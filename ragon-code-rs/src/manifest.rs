@@ -194,7 +194,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     ));
     std::io::Write::write_all(&mut crate::paths::create_fresh(&staging)?, bytes)?;
     // A rename replaces a symlink at `path` instead of writing through it.
-    std::fs::rename(&staging, path)?;
+    crate::paths::publish(&staging, path)?;
     Ok(())
 }
 
@@ -357,5 +357,31 @@ mod tests {
         write_atomic(&path, b"new").unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #6755")]
+    fn write_atomic_and_copy_fresh_sync_before_rename() {
+        use crate::paths::io_trace;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("manifest.json");
+        let staged = dir
+            .path()
+            .join(format!(".manifest.json.{}", std::process::id()));
+        io_trace::take();
+        write_atomic(&path, b"new").unwrap();
+        let mut expected = vec![("sync", staged), ("rename", path.clone())];
+        if cfg!(unix) {
+            expected.push(("sync-dir", dir.path().to_path_buf()));
+        }
+        assert_eq!(io_trace::take(), expected, "bug #6755: write_atomic");
+
+        let copy = dir.path().join("copy");
+        crate::paths::copy_fresh(&path, &copy).unwrap();
+        assert_eq!(
+            io_trace::take(),
+            vec![("sync", copy)],
+            "bug #6755: copy_fresh"
+        );
     }
 }

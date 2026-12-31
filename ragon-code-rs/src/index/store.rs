@@ -101,12 +101,12 @@ pub fn install(
     // Fresh copies: the staging names are predictable, and a planted symlink is not followed.
     crate::paths::copy_fresh(converted, &staged_db)?;
     crate::paths::copy_fresh(scip_file, &staged_scip)?;
-    std::fs::rename(&staged_scip, dir.join(format!("{stem}.scip")))?;
+    crate::paths::publish(&staged_scip, &dir.join(format!("{stem}.scip")))?;
     // A journal left beside the old store must not meet the new one.
     for suffix in ["-wal", "-shm", "-journal"] {
         let _ = std::fs::remove_file(dir.join(format!("{stem}.db{suffix}")));
     }
-    std::fs::rename(&staged_db, dir.join(format!("{stem}.db")))?;
+    crate::paths::publish(&staged_db, &dir.join(format!("{stem}.db")))?;
     entry.store = format!("{stem}.db");
     entry.status = "ok".to_string();
     entry.run_id = format!("{}-{}", now_rfc3339(), std::process::id());

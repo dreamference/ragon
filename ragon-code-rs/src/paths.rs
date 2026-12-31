@@ -367,6 +367,30 @@ pub fn copy_fresh(from: &Path, to: &Path) -> std::io::Result<u64> {
     std::io::copy(&mut std::fs::File::open(from)?, &mut create_fresh(to)?)
 }
 
+/// Renames a staged file into place.
+pub fn publish(staged: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    io_trace::record("rename", to);
+    std::fs::rename(staged, to)
+}
+
+/// The order in which this thread's writes reached the disk and were published, for tests.
+#[cfg(test)]
+pub(crate) mod io_trace {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local!(static EVENTS: RefCell<Vec<(&'static str, PathBuf)>> = const { RefCell::new(Vec::new()) });
+
+    pub fn record(what: &'static str, path: &Path) {
+        EVENTS.with(|events| events.borrow_mut().push((what, path.to_path_buf())));
+    }
+
+    pub fn take() -> Vec<(&'static str, PathBuf)> {
+        EVENTS.with(|events| events.take())
+    }
+}
+
 /// The text of `path` when it is a regular file of at most [`STATE_READ_CAP`] bytes; None when it
 /// is missing, unreadable, larger, or a symlink or anything else, whose target this process must
 /// not read.
