@@ -17,7 +17,10 @@ for name in \
     interleaved_albums_of_one_chat_stay_whole \
     an_album_is_not_mixed_with_or_cut_by_another_topic \
     a_failed_poll_does_not_cut_an_album \
-    a_stop_while_the_poll_retries_still_hands_on_the_album; do
+    a_stop_while_the_poll_retries_still_hands_on_the_album \
+    a_slow_failed_poll_does_not_cut_an_album \
+    telegram_turned_off_still_hands_on_the_held_album \
+    a_stop_while_the_bot_is_asked_its_name_still_hands_on_the_album; do
     RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= cargo test --manifest-path "$fixture/source/ragon-rs/chat/Cargo.toml" --test telegram \
         -j "${CARGO_BUILD_JOBS:-4}" \
         "$name" -- --exact \

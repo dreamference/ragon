@@ -756,6 +756,8 @@ impl Poller {
                 return;
             }
             if self.load_config().is_none() {
+                // Turned off: the parts held are already confirmed to Telegram.
+                self.send_albums(|_| true);
                 return;
             }
             if (self.airgapped)() {
@@ -771,7 +773,10 @@ impl Poller {
             if known_username.is_none() && (self.sets_up || self.status.is_some()) {
                 let me = tokio::select! {
                     res = set_up(&self.api, &self.dir, self.accounts, self.mini_app_url.as_deref(), &self.airgapped) => res,
-                    () = wait_for_stop(&mut self.stop) => return,
+                    () = wait_for_stop(&mut self.stop) => {
+                        self.send_albums(|_| true);
+                        return;
+                    }
                 };
                 // The air gap came on: set up again when it is off.
                 let Some(me) = me else { continue };
@@ -828,8 +833,8 @@ impl Poller {
                     self.send_albums(|album| album.last_part.elapsed() >= ALBUM_QUIET);
                 }
                 Err(err) => {
-                    // Telegram counts the parts read so far; the next poll may still bring the rest.
-                    self.send_albums(|album| album.last_part.elapsed() >= ALBUM_QUIET);
+                    // A failed poll, however long it took, says nothing of an album's end: what is held
+                    // waits for a poll that answers.
                     if err.description.contains("Unauthorized") {
                         self.set_status(RuntimeState::Unauthorized);
                     } else {

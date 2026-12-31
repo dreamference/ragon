@@ -18,6 +18,7 @@ use ragon_chat::store;
 use ragon_chat::store::TelegramConfig;
 use ragon_chat::telegram::Poller;
 use ragon_chat::telegram::Renderer;
+use ragon_chat::telegram::RuntimeState;
 use ragon_chat::telegram::TelegramApi;
 use serde_json::Value;
 use serde_json::json;
@@ -301,6 +302,86 @@ async fn a_failed_poll_does_not_cut_an_album() {
     }
     running.abort();
     assert_eq!(seen(&questions), [("telegram:111", "compare these", 2)]);
+}
+
+/// A failed poll that took longer than the album's quiet time says nothing of the album's end: the
+/// retry still brings the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_failed_poll_does_not_cut_an_album() {
+    let answer: Answer = Arc::new(|method, body, index| match method {
+        "getFile" => ok(json!({ "file_id": body["file_id"], "file_path": "photos/p.jpg" })),
+        "getUpdates" if index == 0 => ok(json!([part_of("77", None, 0, "compare these")])),
+        "getUpdates" if index == 1 => {
+            std::thread::sleep(std::time::Duration::from_millis(1_500));
+            (StatusCode::BAD_GATEWAY, json!({ "ok": false, "description": "Bad Gateway" }))
+        }
+        "getUpdates" if index == 2 => ok(json!([part_of("77", None, 1, "")])),
+        "getUpdates" => {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            ok(json!([]))
+        }
+        _ => ok(json!({ "message_id": 1 })),
+    });
+    let (_stand, api) = stand_in(answer).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let running = tokio::spawn(Poller::new(api, scratch("album-slow-poll-error"), hub).run());
+    let mut questions = Vec::new();
+    while let Ok(Some(next)) = tokio::time::timeout(std::time::Duration::from_secs(5), inbound.recv()).await {
+        questions.push(next);
+    }
+    running.abort();
+    assert_eq!(seen(&questions), [("telegram:111", "compare these", 2)]);
+}
+
+/// Telegram turned off while an album is held: its parts are already counted as read, so it is
+/// handed on as the poller ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn telegram_turned_off_still_hands_on_the_held_album() {
+    let dir = scratch("album-off");
+    let off = dir.clone();
+    let answer: Answer = Arc::new(move |method, body, index| match method {
+        "getFile" => ok(json!({ "file_id": body["file_id"], "file_path": "photos/p.jpg" })),
+        "getUpdates" if index == 0 => ok(json!([part_of("77", None, 0, "compare these")])),
+        "getUpdates" => {
+            std::fs::remove_file(off.join("telegram.json")).unwrap();
+            (StatusCode::BAD_GATEWAY, json!({ "ok": false, "description": "Bad Gateway" }))
+        }
+        _ => ok(json!({ "message_id": 1 })),
+    });
+    let (_stand, api) = stand_in(answer).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    tokio::time::timeout(std::time::Duration::from_secs(10), Poller::new(api, dir, hub).run()).await.expect("the poller goes on");
+    let questions: Vec<Inbound> = std::iter::from_fn(|| inbound.try_recv().ok()).collect();
+    assert_eq!(seen(&questions), [("telegram:111", "compare these", 1)]);
+}
+
+/// A stop while the bot's name is still being asked for also hands on the album held.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_while_the_bot_is_asked_its_name_still_hands_on_the_album() {
+    let (asked_again, mut again) = mpsc::unbounded_channel();
+    let answer: Answer = Arc::new(move |method, body, index| match method {
+        "getFile" => ok(json!({ "file_id": body["file_id"], "file_path": "photos/p.jpg" })),
+        "getMe" => {
+            if index > 0 {
+                let _ = asked_again.send(());
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+            (StatusCode::BAD_GATEWAY, json!({ "ok": false, "description": "Bad Gateway" }))
+        }
+        "getUpdates" if index == 0 => ok(json!([part_of("77", None, 0, "compare these")])),
+        _ => ok(json!({ "message_id": 1 })),
+    });
+    let (_stand, api) = stand_in(answer).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let (status, _state) = tokio::sync::watch::channel(RuntimeState::Retrying);
+    let poller = Poller::new(api, scratch("album-stop-name"), hub).with_stop(stopped).with_status(status);
+    let running = tokio::spawn(poller.run());
+    again.recv().await.unwrap();
+    stop.send(true).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), running).await.expect("the poller goes on").unwrap();
+    let questions: Vec<Inbound> = std::iter::from_fn(|| inbound.try_recv().ok()).collect();
+    assert_eq!(seen(&questions), [("telegram:111", "compare these", 1)]);
 }
 
 /// A stop while the poll waits to be retried still hands on the album it holds: Telegram already
