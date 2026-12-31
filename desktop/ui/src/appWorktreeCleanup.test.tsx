@@ -426,4 +426,32 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
     expect(fs.existsSync(path.join(three, "a.txt"))).toBe(true);
     expect(fs.existsSync(path.join(two, "a.txt"))).toBe(false);
   });
+
+  it.fails("a pass cut short after a removal keeps that snapshot link (bug #6714)", async () => {
+    saveDesktopSetting("worktree-auto-cleanup-enabled", false);
+    await open();
+    const one = await startWorktreeChat("first worktree");
+    const two = await startWorktreeChat("second worktree");
+    const three = await startWorktreeChat("third worktree");
+    const [oneId, twoId] = [started[0].id, started[1].id];
+    longAgo(one, 2020);
+    longAgo(two, 2021);
+    await vi.waitFor(() => expect(Object.keys(prefsStore.read().worktreeThreads as object)).toHaveLength(3));
+    await drainCleanup();
+    let asked: string | null = null;
+    // The second chat's status never arrives: the pass stops here, as when the app is ended.
+    void new WorktreeCleanup().run({ sourceCwd: repo, otherSources: [], spare: "", running: [], shown: null }, prefsStore,
+      async () => ({ config: { desktop: { "worktree-keep-count": 1 } } }), (root) => root ?? checkouts,
+      (threadId) => {
+        if (threadId === oneId) return Promise.resolve({ result: { thread: { status: { type: "idle" } } } });
+        asked = threadId;
+        return new Promise(() => {});
+      }, () => false);
+    await vi.waitFor(() => expect(asked).toBe(twoId), { timeout: 30_000 });
+    expect(checkedOut()).not.toContain(one);
+    expect(checkedOut()).toContain(two);
+    expect(checkedOut()).toContain(three);
+    const links = prefsStore.read().worktreeThreads as Record<string, { snapshot: string | null }>;
+    expect(links[oneId].snapshot).toEqual(expect.stringMatching(/^[0-9a-f]{40,}$/));
+  });
 });
