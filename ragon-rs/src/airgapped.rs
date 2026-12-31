@@ -622,6 +622,7 @@ fn set_default(thread_id: Option<&str>, level: Level) -> Result<Vec<String>, Not
     let Some(path) = ragon_airgapped::user_config_file() else {
         return Err(refused("Could not find a configuration file to write: HOME is not set.".to_string()));
     };
+    let _held = ragon_airgapped::hold_user_config(&path);
     // Only a file that is not there counts as empty: one that cannot be read is not written over.
     let existing = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -1186,6 +1187,31 @@ mod tests {
         if !LEVEL_FIXED_AT_LAUNCH {
             command(Some("test-session"), "off");
             assert_eq!(std::fs::read_to_string(home.join(".ragon/airgapped/test-session")).unwrap(), "off\n");
+        }
+    }
+
+    /// #6315: a fleet import holds the settings file's lock until it is done or has put it back.
+    #[test]
+    fn a_saved_choice_waits_for_whoever_holds_the_users_settings() {
+        let path = ragon_airgapped::user_config_file().unwrap();
+        let writers: [(&str, fn()); 4] = [
+            (TOML_KEY, || drop(command(None::<String>, "default on"))),
+            ("ragon_prompt", || assert_eq!(crate::prompt::use_prompt("terse").1, 0)),
+            ("ragon_compat", || assert_eq!(crate::compat::use_mode("off").1, 0)),
+            ("full_access", || {
+                crate::chat::write_full_access(&ragon_airgapped::user_config_file().unwrap(), true).unwrap();
+            }),
+        ];
+        for (key, write) in writers {
+            let held = ragon_airgapped::hold_user_config(&path).unwrap();
+            std::fs::write(&path, "from = \"the import\"\n").unwrap();
+            let writer = std::thread::spawn(write);
+            std::thread::sleep(Duration::from_millis(500));
+            std::fs::write(&path, "from = \"before\"\n").unwrap();
+            drop(held);
+            writer.join().unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("from = \"before\"") && text.contains(key), "{key}: {text}");
         }
     }
 

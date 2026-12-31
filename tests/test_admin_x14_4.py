@@ -25,6 +25,7 @@ from dreamference.admin.fleet_file import FleetFile
 from dreamference.admin.local_reads import AdminLocalReads
 from dreamference.admin.runner import AdminRunner
 from dreamference.config.admin_settings import AdminSettings
+from dreamference.config.config_file_storage_manager import USER_LOCK_FILE
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.node.node_identity import NodeIdentity
@@ -712,6 +713,12 @@ def _write_during_a_refused_import(
     assert other.ident is not None
     other.join(timeout=30)
     assert not other.is_alive()
+
+
+def test_the_launcher_holds_the_same_lock_for_the_settings_file() -> None:
+    # `/airgapped default` and three more launcher commands, and `ragon sync exclude`, write that file from Rust.
+    source = Path(__file__).parents[1] / "ragon-rs/airgapped/src/lib.rs"
+    assert f'const USER_LOCK_FILE: &str = "{USER_LOCK_FILE}";' in source.read_text(encoding="utf-8")
 
 
 MOMENTS = ("after-the-write", "while-applying", "before-the-put-back")
