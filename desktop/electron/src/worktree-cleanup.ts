@@ -37,6 +37,19 @@ function cleanupSettings(reply: unknown) {
   return worktreeSettings(desktop);
 }
 
+/** What the app-server answers about a checkout's chat. A turn may run in another window or client. */
+function ownerStatus(owner: string, reply: unknown): { state: "active" | "idle" | "missing" } | { state: "unknown"; reason: string } {
+  const error = record(record(reply)?.error);
+  if (error) {
+    // A metadata-only read says this only after checking both persisted and live threads.
+    if (error.code === -32600 && error.message === `thread not loaded: ${owner}`) return { state: "missing" };
+    return { state: "unknown", reason: typeof error.message === "string" ? error.message : "cannot read the chat's status" };
+  }
+  const type = record(record(record(record(reply)?.result)?.thread)?.status)?.type;
+  if (typeof type !== "string") return { state: "unknown", reason: "cannot read the chat's status" };
+  return { state: type === "active" ? "active" : "idle" };
+}
+
 /** Serializes automatic deletion and saves from every window of this app. */
 export class WorktreeCleanup {
   private pending: Promise<void> = Promise.resolve();
@@ -52,6 +65,7 @@ export class WorktreeCleanup {
     prefs: Pick<Prefs, "readWorktreeProtection" | "write">,
     readConfig: () => Promise<unknown>,
     resolveRoot: (root: string | null) => string,
+    readThread: (threadId: string) => Promise<unknown>,
   ): Promise<CleanupResult> {
     return this.serialize(async () => {
       const result: CleanupResult = { removed: [], errors: [] };
@@ -81,10 +95,30 @@ export class WorktreeCleanup {
         entries.push(entry);
       }
       const byRoot = new Map(entries.map((entry) => [entry.root, entry]));
-      for (const checkout of cleanupVictims(entries, settings.keep, kept, saved.permanentWorktrees, spare)) {
+      let excess = entries.length - Math.max(1, settings.keep);
+      let statusFailureShown = false;
+      // Every candidate is offered, oldest first: a chat found active gives its slot to the next one.
+      for (const checkout of cleanupVictims(entries, 1, kept, saved.permanentWorktrees, spare)) {
+        if (excess <= 0) break;
         const entry = byRoot.get(checkout);
         if (!entry?.owner) continue;
         const { owner, sourceRoot } = entry;
+        let status: ReturnType<typeof ownerStatus>;
+        try {
+          status = ownerStatus(owner, await readThread(owner));
+        } catch (error) {
+          // No reply at all: nothing more can be verified, and saved settings wait for this pass.
+          result.errors.push(error instanceof Error ? error.message : String(error));
+          break;
+        }
+        if (status.state === "active") continue;
+        // An unknown status uses up its slot, so a newer checkout is not removed in its place.
+        excess -= 1;
+        if (status.state === "unknown") {
+          if (!statusFailureShown) result.errors.push(status.reason);
+          statusFailureShown = true;
+          continue;
+        }
         try {
           const snapshot = await worktree.remove(sourceRoot, checkout, root, owner);
           saved.worktreeThreads[owner] = { ...saved.worktreeThreads[owner], snapshot };

@@ -199,7 +199,8 @@ async function open(): Promise<void> {
   installMain(checkouts, async (message) => {
     if (message.type === "worktree/cleanup") {
       return cleanup.run(message as unknown as CleanupRequest, prefsStore,
-        async () => answers("config/read", {}), (root) => root ?? checkouts);
+        async () => answers("config/read", {}), (root) => root ?? checkouts,
+        async (threadId) => ({ result: answers("thread/read", { threadId, includeTurns: false }) }));
     }
     if (message.type === "prefs/read") return prefsStore.read();
     if (message.type === "prefs/write") return prefsStore.write(message.values);

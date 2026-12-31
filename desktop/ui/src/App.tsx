@@ -1997,10 +1997,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Keeps the most recent managed worktrees (Settings › Worktrees), snapshotting the ones it removes. */
   const cleanUp = async (sourceCwd: string, spare: string) => {
     try {
-      const otherSources = projects(state, askRoot, (thread) => projectFolder(thread, links))
+      const current = stateRef.current;
+      const otherSources = projects(current, askRoot, (thread) => projectFolder(thread, prefsRef.current.worktreeThreads))
         .map((group) => group.cwd).filter((folder) => folder && folder !== sourceCwd);
-      const running = Object.values(state.threads).filter((entry) => entry.activeTurnId).map((entry) => entry.thread.id);
-      const result = await bridge.worktrees.cleanup({ sourceCwd, otherSources, spare, running, shown: state.selected });
+      const running = Object.keys(current.threads).filter((id) => isWorking(current, id));
+      const result = await bridge.worktrees.cleanup({ sourceCwd, otherSources, spare, running, shown: current.selected });
       const worktreeThreads = { ...prefsRef.current.worktreeThreads };
       for (const { thread, checkout, snapshot } of result.removed) {
         const link = worktreeThreads[thread];

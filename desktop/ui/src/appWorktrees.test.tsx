@@ -163,7 +163,15 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
           Object.assign(storedPrefs, values);
           return retention.write(values);
         },
-      }, async () => answers("config/read", {}), (root) => root ?? worktreeRoot);
+      }, async () => answers("config/read", {}), (root) => root ?? worktreeRoot, async (threadId) => {
+        const params = { threadId, includeTurns: false };
+        requests.push({ id: 0, method: "thread/read", params });
+        try {
+          return { result: answers("thread/read", params) };
+        } catch (error) {
+          return { error: { code: error instanceof Error && "code" in error ? error.code : -32000, message: error instanceof Error ? error.message : String(error) } };
+        }
+      });
     }
     if (message.type === "test/wait-for-source-git") return sourceGit;
     if (message.type === "prefs/read") return { ...storedPrefs };
@@ -4706,8 +4714,8 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(fs.existsSync(idle.root)).toBe(false);
   };
 
-  it.fails("keeps a checkout active in another window according to thread/list (bug #6189)", () => keepActiveCheckout("thread/list"));
-  it.fails("keeps a checkout active in another window according to thread/read (bug #6189)", () => keepActiveCheckout("thread/read"));
+  it("keeps a checkout active in another window according to thread/list (bug #6189)", () => keepActiveCheckout("thread/list"));
+  it("keeps a checkout active in another window according to thread/read (bug #6189)", () => keepActiveCheckout("thread/read"));
 
   it("with the keep count at two, the third worktree chat removes the oldest checkout and keeps the two newest (#3243)", async () => {
     await open(2);

@@ -1316,7 +1316,7 @@ export function createMessageHandler({
         return worktreeCleanup.run(message, prefs, async () => {
           const reply = await server.request("config/read", {}) as { result?: unknown; error?: unknown };
           return reply.error ? null : reply.result;
-        }, worktreeRoot);
+        }, worktreeRoot, (threadId) => server.request("thread/read", { threadId, includeTurns: false }));
       case "worktree/remove":
         return worktree.remove(await folder(message.sourceCwd), message.checkout, worktreeRoot(message.root), message.snapshot);
       case "worktree/restore":
