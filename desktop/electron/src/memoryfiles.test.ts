@@ -129,7 +129,7 @@ describe("the memory files", () => {
     }
   });
 
-  it.skipIf(process.platform !== "win32").fails("#5944 retries a temporarily refused Memory replacement", async () => {
+  it.skipIf(process.platform !== "win32")("#5944 retries a temporarily refused Memory replacement", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-memory-retry-"));
     const root = path.join(home, "memories");
     const file = path.join(root, "MEMORY.md");

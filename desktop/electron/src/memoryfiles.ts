@@ -66,7 +66,18 @@ export async function writeMemoryFile(codexHome: string, name: unknown, text: un
       await handle.close();
     }
     if (version === undefined) {
-      await fs.promises.rename(temp, full);
+      // Windows can briefly refuse a replacement while another save is renaming over the same file.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await fs.promises.rename(temp, full);
+          break;
+        } catch (error) {
+          if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM" || attempt >= 5) {
+            throw error;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10 * attempt));
+        }
+      }
     } else {
       // Keep the comparison and publish together in this process, after the temporary file is ready. Nothing holds
       // another process off: the memory pipeline takes no lock on its files.
