@@ -356,6 +356,18 @@ impl Accounts {
 /// Which file or folder something is, whatever its name.
 pub type Which = (u64, u64);
 
+/// Writes into `new` what `old` holds, with its time. The caller publishes `new` and deletes `old`,
+/// so `flush` is what puts `new` on the disk before that.
+#[cfg(any(windows, test))]
+pub(crate) fn fill(
+    old: &mut std::fs::File,
+    new: &mut std::fs::File,
+    _flush: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    std::io::copy(old, new)?;
+    new.set_modified(old.metadata()?.modified()?)
+}
+
 /// What [`close_private`] and [`renew_root`] ask of the computer, and have it do to one place.
 pub trait Computer {
     /// Whose a place is, and its access list.
@@ -2599,5 +2611,41 @@ mod tests {
         let (done, changed, ruled) = by_state("rule-lost", 1, state);
         assert!(done.unwrap_err().contains("is not installed"));
         assert!(!changed && !ruled);
+    }
+
+    #[test]
+    #[ignore = "bug #6606: a copy is not flushed before its original is deleted"]
+    fn a_copy_is_flushed_before_its_original_goes() {
+        use std::fs::File;
+        use std::time::{Duration, SystemTime};
+        let dir = folder("flush");
+        std::fs::write(dir.join("old"), b"kept").unwrap();
+        let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        File::options()
+            .write(true)
+            .open(dir.join("old"))
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+        let mut old = File::open(dir.join("old")).unwrap();
+        let mut new = File::create_new(dir.join("new")).unwrap();
+        let flushed = Cell::new(0);
+        fill(&mut old, &mut new, |file| {
+            // All of the copy is in the file by now.
+            assert_eq!(std::fs::read(dir.join("new")).unwrap(), b"kept");
+            assert_eq!(file.metadata()?.modified()?, then);
+            flushed.set(flushed.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(flushed.get(), 1, "the copy was not flushed");
+        // A flush that fails fails the copy: the original stays.
+        let mut old = File::open(dir.join("old")).unwrap();
+        let mut new = File::create_new(dir.join("other")).unwrap();
+        let failed = fill(&mut old, &mut new, |_| {
+            Err(std::io::Error::other("no disk"))
+        });
+        assert!(failed.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

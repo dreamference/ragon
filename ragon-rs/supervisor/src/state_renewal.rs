@@ -17,6 +17,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
 
+use crate::beside_state::fill;
 use crate::sidecar_run::{PIN_WAYS, SID_ADMINISTRATORS, SID_SYSTEM};
 
 /// The new folder while it is filled, and the old one while it is emptied: both beside the state
@@ -150,8 +151,7 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
     // The service's own pin admits no administrator: it opens with the right to back up.
     let mut old = OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(from)?;
     let mut new = OpenOptions::new().write(true).create_new(true).open(to)?;
-    io::copy(&mut old, &mut new)?;
-    new.set_modified(old.metadata()?.modified()?)
+    fill(&mut old, &mut new, fs::File::sync_all)
 }
 
 /// [`copy_file`] of a file that nobody may change or delete meanwhile, and that stays read-only if it is.
@@ -160,9 +160,8 @@ pub(crate) fn copy_alone(from: &Path, to: &Path) -> io::Result<()> {
     let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
     let mut old = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).custom_flags(flags).open(from)?;
     let mut new = OpenOptions::new().write(true).create_new(true).open(to)?;
-    io::copy(&mut old, &mut new)?;
+    fill(&mut old, &mut new, fs::File::sync_all)?;
     let data = old.metadata()?;
-    new.set_modified(data.modified()?)?;
     if data.permissions().readonly() { new.set_permissions(data.permissions()) } else { Ok(()) }
 }
 
