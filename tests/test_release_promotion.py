@@ -301,10 +301,6 @@ def _prepare_stage_attempt(work: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu stage_candidate.sh bash script")
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #5486: stage_candidate.sh refuses a rerun without saying how to recover",
-)
 def test_stage_rerun_after_a_failed_attempt_says_how_to_recover(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

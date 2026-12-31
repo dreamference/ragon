@@ -41,6 +41,7 @@ tag="candidate-0.9.12-${GITHUB_SHA:0:12}"
 existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
 if grep -Fxq "$tag" <<<"$existing"; then
   echo "A release already exists for $tag" >&2
+  echo "For an incomplete, unproven candidate, confirm that no proof or promotion is in progress, then delete only the draft release and rerun staging. See docs/dev/release-on-green.md." >&2
   exit 1
 fi
 python3 scripts/release_notes.py --version 0.9.12 > notes.md

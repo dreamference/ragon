@@ -95,6 +95,11 @@ and model digests against the measured trial before carrying its results forward
 short installed-build spot check on each platform and repeat proofs affected by later changes.
 A failed platform holds the entire promotion.
 
+If staging fails after creating the draft, first confirm that the candidate is incomplete
+and unproven, and that no platform proof or promotion is in progress. Delete only that
+draft release, leave its tag in place, and rerun the candidate build at the same commit.
+Keep a proven or published candidate intact.
+
 For a rehearsal, use a private rehearsal repository. Set its `RELEASE_0912_PROVEN_HEAD` and
 `RELEASE_0912_PROVEN_SUMS` to the independently recorded values, then dispatch **Promote the
 0.9.12 candidate** at that commit with the rehearsal input enabled. The hosted verifier reads
