@@ -646,10 +646,16 @@ impl Staged {
 /// Reads a file of a skill folder. Anything but a regular file (through a link too) is an error and
 /// is never opened: opening a pipe waits for its writer.
 pub(crate) fn read_regular(path: &Path) -> std::io::Result<String> {
+    let mut text = String::new();
+    open_regular(path)?.read_to_string(&mut text)?;
+    Ok(text)
+}
+
+fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }
-    std::fs::read_to_string(path)
+    std::fs::File::open(path)
 }
 
 /// Checks a staged skill against the Agent Skills standard (spec §6.2 step 3).
@@ -1431,6 +1437,31 @@ mod tests {
     }
 
     /// #6246: a named pipe with no writer is never opened; reading one blocks for ever.
+    #[cfg(unix)]
+    #[test]
+    fn skill_reads_keep_a_nonblocking_open_handle_across_rename() {
+        use std::os::fd::AsRawFd;
+        let dir = scratch("regular-handle");
+        let path = dir.join("SKILL.md");
+        std::fs::write(&path, "original").unwrap();
+        let mut file = open_regular(&path).unwrap();
+        // SAFETY: the File owns the open descriptor and F_GETFL takes no extra argument.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(flags, -1);
+        assert_ne!(flags & libc::O_NONBLOCK, 0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let other = dir.join("replacement");
+                std::fs::write(&other, "new contents").unwrap();
+                std::fs::rename(other, &path).unwrap();
+            });
+        });
+        let mut original = String::new();
+        file.read_to_string(&mut original).unwrap();
+        assert_eq!(original, "original");
+        assert_eq!(read_regular(&path).unwrap(), "new contents");
+    }
+
     #[cfg(unix)]
     #[test]
     fn file_hashes_does_not_open_a_fifo() {

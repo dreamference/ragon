@@ -170,6 +170,30 @@ mod tests {
         (dir, target, link)
     }
 
+    #[test]
+    fn plain_and_linked_writers_use_private_staging_files() {
+        for linked_config in [false, true] {
+            let (dir, target, link) = linked("kept-staging");
+            let path = if linked_config { &link } else { &target };
+            let reserved = dir.join(format!(".mine.toml.{}.tmp", std::process::id()));
+            std::fs::write(&reserved, b"another writer").unwrap();
+            let start = std::sync::Barrier::new(4);
+            let values = [b"one".repeat(4096), b"two".repeat(4096), b"three".repeat(4096), b"four".repeat(4096)];
+            std::thread::scope(|scope| {
+                for value in &values {
+                    let start = &start;
+                    scope.spawn(move || {
+                        let kept = Kept::find(path).unwrap();
+                        start.wait();
+                        kept.write(value).unwrap();
+                    });
+                }
+            });
+            assert!(values.contains(&std::fs::read(&target).unwrap()));
+            assert_eq!(std::fs::read(&reserved).unwrap(), b"another writer");
+        }
+    }
+
     /// #6204: a linked file is replaced whole and keeps its access list and attributes.
     #[cfg(target_os = "linux")]
     #[test]
