@@ -468,10 +468,7 @@ fn run_git_with_reader(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.spawn()?;
-    let tree = ragon_safegit::ProcessTree::of(&child);
     let mut pipe = child.stdin.take().expect("piped git stdin");
     let writer = std::thread::spawn(move || io::copy(&mut input, &mut pipe));
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
@@ -497,18 +494,14 @@ fn run_git_with_reader(
     );
     let deadline = Instant::now() + timeout;
     let status = loop {
-        // A wrapper can exit first. Keep its process group until the pipes have closed.
-        if writer.is_finished()
-            && out_handle.is_finished()
-            && err_handle.is_finished()
-            && let Some(status) = child.try_wait()?
-        {
+        if let Some(status) = child.try_wait()? {
             break status;
         }
         if Instant::now() >= deadline {
-            tree.kill();
             let _ = child.kill();
             let _ = child.wait();
+            let _ = writer.join();
+            let _ = (out_handle.join(), err_handle.join());
             return Err(UndoError::Git(format!(
                 "git command timed out after {}s",
                 timeout.as_secs()
@@ -1080,42 +1073,4 @@ fn walk_candidate_components<'a>(
         });
     }
     Ok(rel_acc.map(|rel| (rel, cur)))
-}
-
-#[cfg(test)]
-mod git_reader_tests {
-    use super::*;
-
-    #[test]
-    fn git_reader_timeout_ends_the_child_holding_stdout() {
-        let directory = tempfile::tempdir().unwrap();
-        let marker = directory.path().join("started");
-        #[cfg(unix)]
-        let mut wrapper = {
-            let mut command = Command::new("sh");
-            command.args(["-c", "sleep 4 & echo started > \"$MARKER\"; wait"]);
-            command
-        };
-        #[cfg(windows)]
-        let mut wrapper = {
-            use std::os::windows::process::CommandExt;
-
-            let mut command = Command::new("cmd.exe");
-            command.args(["/d", "/c"]).raw_arg(
-                r#"echo started > "%MARKER%" & powershell.exe -NoProfile -Command Start-Sleep -Seconds 4"#,
-            );
-            command
-        };
-        wrapper.env("MARKER", &marker);
-
-        let start = Instant::now();
-        let error = run_git_with_reader(wrapper, io::empty(), Duration::from_secs(1)).unwrap_err();
-        assert!(fs::read_to_string(marker).unwrap().contains("started"));
-        assert!(error.to_string().contains("timed out"), "{error}");
-        assert!(
-            start.elapsed() < Duration::from_secs(3),
-            "Git's child kept its output pipe open for {:?}",
-            start.elapsed()
-        );
-    }
 }

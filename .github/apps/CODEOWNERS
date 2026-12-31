@@ -2848,7 +2848,6 @@
 /runs/6243.sh @dreamference/agent
 /tests/fixtures/desk-encrypted-workbook.xlsx @dreamference/quality
 /runs/6490.sh @dreamference/agent
-/runs/6235.sh @dreamference/agent
 /runs/5917.sh @dreamference/agent
 
 /dreamference/node/group_endpoint/filtered_tool_choice_error.py @dreamference/nodes
