@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux scope=platform-specific kit=none tools=git,node,npm
+# est_minutes=3 needs=none platform=linux scope=platform-specific kit=none tools=node,npm
 set -euo pipefail
 export RUN_REPO=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd -P)}
 export RUN_PLATFORM=${RUN_PLATFORM:-linux}
@@ -12,10 +12,10 @@ if [[ -z ${RUN_EVIDENCE:-} ]]; then
 fi
 source "$RUN_REPO/runs/common.bash"
 start_run 5641 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
-git -C "$RUN_REPO" archive HEAD desktop | tar -xf - -C "$fixture"
-ln -s "$RUN_REPO/ragon-rs" "$fixture/ragon-rs"
-ln -s "$RUN_REPO/tests" "$fixture/tests"
-cd "$fixture/desktop/electron"
+copy_source desktop
+ln -s "$RUN_REPO/ragon-rs" "$fixture/source/ragon-rs"
+ln -s "$RUN_REPO/tests" "$fixture/source/tests"
+cd "$fixture/source/desktop/electron"
 npm ci --no-audit --no-fund --ignore-scripts
 npm test -- src/file-edit.test.ts src/userfs.test.ts src/toml.test.ts
 finish_run
