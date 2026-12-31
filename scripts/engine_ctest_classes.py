@@ -15,8 +15,9 @@ from pathlib import Path
 
 HOST = "host"
 KINDS = {HOST, "gpu", "model"}
-# What a line may end with: nothing, or the one backend whose build has the test.
-BACKENDS = {"", "hip", "metal"}
+# What a line may end with: nothing, the one backend whose build has the test, or PROXYGEN.
+PROXYGEN = "proxygen"  # registered only in a build with proxygen: it may be absent, and is required where registered
+MARKERS = {"", "hip", "metal", PROXYGEN}
 # CTest's JUnit word for a test that passed.
 PASSED = "run"
 # The engine's host test that all of its programs are built, the GPU tests' too. `all` builds them and runs nothing;
@@ -25,8 +26,8 @@ CHECK_PROGRAMS, ALL = "check_programs", "all"
 OLDER = Path(__file__).with_name("engine_ctest_classes")
 
 
-def read_classes(engine: Path) -> dict[str, str]:
-    """{test name: class} of this engine commit."""
+def read_classes(engine: Path, registered: set[str]) -> dict[str, str]:
+    """{test name: class} of this engine commit, without the proxygen tests its build did not register."""
     source = engine / "tests/ctest_classes.txt"
     if not source.exists():
         commit = subprocess.check_output(
@@ -41,20 +42,20 @@ def read_classes(engine: Path) -> dict[str, str]:
         if not line or line.startswith("#"):
             continue
         kind, _, rest = line.partition(" ")
-        name, _, backend = rest.partition(" ")
-        if kind not in KINDS or name in {"", *names} or backend not in BACKENDS:
+        name, _, marker = rest.partition(" ")
+        if kind not in KINDS or name in {"", *names} or marker not in MARKERS:
             sys.exit(f"{source.name}: malformed line, or a second class for its test: {line!r}")
         names.add(name)
         # This gate makes the CUDA build, which does not have the tests of another backend.
-        if not backend:
+        if not marker or (marker == PROXYGEN and name in registered):
             classes[name] = kind
     return classes
 
 
 def host_tests(engine: Path, registered: Path) -> list[str]:
     """The host tests; exits when a registered test has no class or a listed host test is not registered."""
-    classes = read_classes(engine)
     tests = {test["name"] for test in json.loads(registered.read_text(encoding="utf-8"))["tests"]}
+    classes = read_classes(engine, tests)
     if unknown := sorted(tests - classes.keys()):
         sys.exit("Unclassified CTests (assign to host, gpu or model): " + ", ".join(unknown))
     host = sorted(name for name, kind in classes.items() if kind == HOST)
