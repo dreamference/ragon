@@ -417,6 +417,19 @@ impl Replier {
 // ---------------------------------------------------------------------------------------------
 // The connection
 
+/// Waits for `wait`, a time with no subscription, dropping what is queued meanwhile: WeCom has closed
+/// those requests by the time it takes frames again. Each dropped approval frame is reported at once,
+/// and the queue never fills up and holds the renderer.
+async fn dropping<F: std::future::Future>(frames: &mut mpsc::Receiver<Frame>, wait: F) -> F::Output {
+    tokio::pin!(wait);
+    loop {
+        tokio::select! {
+            done = &mut wait => return done,
+            Some(_) = frames.recv() => {}
+        }
+    }
+}
+
 /// How one connection ended.
 #[derive(Debug, PartialEq)]
 enum Ended {
@@ -513,7 +526,7 @@ impl Link {
                     if subscribed {
                         backoff = self.timing.backoff_start;
                     }
-                    tokio::time::sleep(backoff).await;
+                    dropping(&mut self.frames, tokio::time::sleep(backoff)).await;
                     backoff = (backoff * 2).min(BACKOFF_CAP);
                 }
             }
@@ -521,7 +534,8 @@ impl Link {
     }
 
     async fn once(&mut self) -> Ended {
-        let (mut socket, subscribed) = match open(&self.url, &self.config.bot_id, &self.config.secret).await {
+        let opening = open(&self.url, &self.config.bot_id, &self.config.secret);
+        let (mut socket, subscribed) = match dropping(&mut self.frames, opening).await {
             Ok(pair) => pair,
             Err(()) => {
                 eprintln!("ragon chat: WeCom: the connection did not open");
@@ -1082,7 +1096,8 @@ impl Renderer {
         let mut turn = if to == ReplyTo::Final { self.turns.remove(chat) } else { None };
         let mut queued = true;
         for part in crate::render::split(text, MESSAGE_LIMIT) {
-            if !self.authorized(chat, &request) { return true; }
+            // Nobody saw the whole of an approval whose rest is withheld: the caller reports it.
+            if !self.authorized(chat, &request) { return approval.is_none(); }
             let opened = turn.take().map(|t| t.stream_id);
             if !self.replier.slot(chat).await { queued = false; continue; }
             if (self.airgapped)() {
