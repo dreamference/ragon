@@ -939,6 +939,30 @@ async fn a_thread_deleted_here_that_the_hub_does_not_know_is_let_go() {
 }
 
 #[tokio::test]
+#[ignore = "bug #6672"]
+async fn a_thread_deleted_while_the_hub_is_off_is_deleted_once_it_is_back() {
+    let scratch = scratch("delete-hub-off");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    assert_eq!(agent.cycle(&hub_client).await.published.len(), 1);
+    // `ragon sync disable` on the node keeps the store; every route answers 404 until it is on again.
+    let node = &hub.server.config.codex_home;
+    sync_store::set_enabled(node, false).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    for _ in 0..4 {
+        assert!(!agent.cycle(&hub_client).await.errors.is_empty(), "the hub is off");
+    }
+    sync_store::set_enabled(node, true).unwrap();
+    assert!(hub.server.sync_store().unwrap().record(THREAD).is_some(), "the store was kept");
+    agent.cycle(&hub_client).await;
+    assert!(hub.server.sync_store().unwrap().record(THREAD).is_none(), "the deletion was forgotten while the hub was off");
+}
+
+#[tokio::test]
 async fn a_deletion_codex_could_not_carry_out_is_reported_and_still_holds() {
     let scratch = scratch("delete-fails");
     let hub = hub(&scratch.dir, true).await;
