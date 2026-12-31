@@ -12,8 +12,9 @@ use crate::status::outcome_text;
 #[cfg(windows)]
 use crate::windows::install as system;
 use crate::{FileLedger, Role, Settings};
-use serde::{Deserialize, Serialize};
+use ragon_supervisor::followed_primary::{self, Places, Said};
 use ragon_supervisor::installed_node::{self, FoundNode, Unsure};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -313,14 +314,35 @@ pub(crate) fn role(home: &Path) -> Role {
     role_found(installed_node::find(), service_fact().as_deref(), home)
 }
 
-/// `found` is what the system starts.
-fn role_found(_found: Result<Option<FoundNode>, Unsure>, fact: Option<&Path>, home: &Path) -> Role {
-    role_beside(fact, home)
+/// `found` is what the system starts. Each installed node service says in its own state folder whom it
+/// follows, wherever that folder is; `fact` stands for the one in the usual folder, where none is found.
+/// Every service has to say that it follows nobody before the home of a person is asked.
+fn role_found(found: Result<Option<FoundNode>, Unsure>, fact: Option<&Path>, home: &Path) -> Role {
+    let services: Vec<Places> = match found {
+        Ok(None) => return role_beside(fact, home),
+        Ok(Some(node)) => vec![Places::installed(&node.state).run_by(&node.program)],
+        Err(Unsure::Several {
+            nodes: Some(nodes), ..
+        }) => nodes.iter().map(Places::of_several).collect(),
+        Err(_) => return Role::Unknown,
+    };
+    let mut known = true;
+    for service in services {
+        match followed_primary::said(&service) {
+            Said::Primary(primary) if !primary.is_empty() => return Role::NonPrimary,
+            Said::Nobody => {}
+            _ => known = false,
+        }
+    }
+    if known {
+        role_beside(None, home)
+    } else {
+        Role::Unknown
+    }
 }
 
 /// Where the service of a Mac or Windows node says whom it follows: pairing writes nothing into a
-/// person's home there. The usual state folder of that service (`FACT_FILE` in the supervisor, which
-/// this program does not link).
+/// person's home there. The usual state folder of that service, for when none is found installed.
 fn service_fact() -> Option<PathBuf> {
     let state = if cfg!(target_os = "macos") {
         PathBuf::from("/Library/Application Support/Ragon/node")
@@ -369,19 +391,14 @@ fn role_beside(fact: Option<&Path>, home: &Path) -> Role {
         .iter()
         .any(|key| settings.get(*key).is_some_and(|value| !value.is_null()));
     let waits = !chosen && settings.get("unpaired") == Some(&Value::Bool(true));
-    // The rule of the web server (`only_primary`): the record of a pairing, or the pinned key of a
-    // primary beside this node's certificate. What cannot be looked at is there.
-    let cluster = home.join(".local/share/dreamference/cluster-tls");
-    let pin = settings_folder(home).join("primary-jwt.pub.pem");
+    // The record of a pairing, or the pinned key of a primary. A Linux node that was paired before
+    // there were certificates keeps the key alone: nothing says that it is the primary. What cannot be
+    // looked at is there.
     let is_there = |file: PathBuf| {
         fs::metadata(file).map_or_else(|error| error.kind() != io::ErrorKind::NotFound, |_| true)
     };
-    let certified = || {
-        ["node.pem", "trust.pem"]
-            .iter()
-            .all(|name| is_there(cluster.join(name)))
-    };
-    let paired = is_there(cluster.join("paired")) || (is_there(pin) && certified());
+    let paired = is_there(home.join(".local/share/dreamference/cluster-tls/paired"))
+        || is_there(settings_folder(home).join("primary-jwt.pub.pem"));
     // A node on its own is its own primary.
     if waits || paired {
         Role::NonPrimary
@@ -499,7 +516,13 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let state = home.path().join("elsewhere");
         let usual = home.path().join("follows.json");
-        let role = || role_found(installed(&[("ragon-node", &state)]), Some(&usual), home.path());
+        let role = || {
+            role_found(
+                installed(&[("ragon-node", &state)]),
+                Some(&usual),
+                home.path(),
+            )
+        };
         says(&state, r#"{"primary": "another-node"}"#);
         assert_eq!(role(), Role::NonPrimary);
         says(&state, r#"{"primary": null}"#);
@@ -543,7 +566,11 @@ mod tests {
         fs::create_dir_all(&settings).unwrap();
         fs::write(settings.join("primary-jwt.pub.pem"), "key").unwrap();
         assert_eq!(role_beside(None, home.path()), Role::NonPrimary);
-        fs::write(settings.join("node-advertise.json"), r#"{"auth": "primary"}"#).unwrap();
+        fs::write(
+            settings.join("node-advertise.json"),
+            r#"{"auth": "primary"}"#,
+        )
+        .unwrap();
         assert_eq!(role_beside(None, home.path()), Role::Primary);
     }
 }

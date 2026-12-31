@@ -230,13 +230,13 @@ struct Recipient {
     room: String,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct Journal {
     alerts: Vec<Alert>,
     refused_key: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Alert {
     kind: Kind,
     /// The ledger's episode; none when the ledger itself cannot be read.
@@ -245,7 +245,7 @@ struct Alert {
     deliveries: Vec<Delivery>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Delivery {
     account: String,
     attempts: u8,
@@ -316,6 +316,8 @@ pub struct Sender<T> {
     paths: Paths,
     transport: T,
     journal: Option<Journal>,
+    /// The record in memory is not on disk: it is written before anything else is done.
+    unsaved: bool,
 }
 
 impl<T: Transport> Sender<T> {
@@ -325,6 +327,7 @@ impl<T: Transport> Sender<T> {
             paths,
             transport,
             journal: None,
+            unsaved: false,
         }
     }
 
@@ -341,6 +344,7 @@ impl<T: Transport> Sender<T> {
         }) {
             return Ok(());
         }
+        let before = journal.clone();
         if journal.alerts.len() >= ALERT_LIMIT {
             let oldest = journal.alerts.iter().position(Alert::finished);
             journal.alerts.remove(oldest.unwrap_or(0));
@@ -351,7 +355,7 @@ impl<T: Transport> Sender<T> {
             at: now,
             deliveries: Vec::new(),
         });
-        self.save()
+        self.save_or_undo(before)
     }
 
     /// The incident is over: a later fault is news again, also one with the same episode, as
@@ -361,14 +365,14 @@ impl<T: Transport> Sender<T> {
     /// The record of alerts cannot be used.
     pub fn settle(&mut self) -> Result<(), Held> {
         let journal = self.journal()?;
-        let before = journal.alerts.len();
+        let before = journal.clone();
         journal
             .alerts
             .retain(|alert| alert.kind != Kind::Attention || !alert.finished());
-        if journal.alerts.len() == before {
+        if journal.alerts.len() == before.alerts.len() {
             return Ok(());
         }
-        self.save()
+        self.save_or_undo(before)
     }
 
     /// Make at most one attempt, so that a slow homeserver cannot delay the next sample much.
@@ -402,6 +406,9 @@ impl<T: Transport> Sender<T> {
     }
 
     fn attempt(&mut self, now: u64) -> Result<Pumped, Held> {
+        if self.unsaved {
+            self.save()?;
+        }
         if self.journal()?.alerts.iter().all(Alert::finished) {
             return Ok(Pumped::Quiet);
         }
@@ -409,6 +416,7 @@ impl<T: Transport> Sender<T> {
         let Some((alert, position, recipient)) = self.due(&recipients, now)? else {
             return Ok(Pumped::Quiet);
         };
+        let before = self.journal()?.clone();
         let request = {
             let alert = &mut self.journal()?.alerts[alert];
             let request = request(&key, homeserver, alert, recipient);
@@ -421,7 +429,7 @@ impl<T: Transport> Sender<T> {
             request
         };
         // Spend the attempt before making it, so that a crash loop cannot repeat it without end.
-        self.save()?;
+        self.save_or_undo(before)?;
         let reply = self.transport.put(&request).unwrap_or_default();
         let journal = self.journal()?;
         let delivery = &mut journal.alerts[alert].deliveries[position];
@@ -532,17 +540,24 @@ impl<T: Transport> Sender<T> {
         self.journal.as_mut().ok_or(Held::JournalUnavailable)
     }
 
+    /// What could not be written stays in memory and is written later: the answer to an attempt,
+    /// which may refuse the key or ask for a wait, happened whether or not it is on disk.
     fn save(&mut self) -> Result<(), Held> {
         let journal = self.journal()?;
         let bytes = serde_json::to_vec(journal).map_err(|_| Held::JournalUnavailable)?;
         let saved = write_private(&self.paths.journal, &bytes);
-        if saved.is_err() {
-            // What is not on disk did not happen: read it again, so that no attempt is spent that
-            // was never made.
-            self.journal = None;
-            let _ = self.journal();
-        }
+        self.unsaved = saved.is_err();
         saved.map_err(|_| Held::JournalUnavailable)
+    }
+
+    /// For a change that has to be on disk before it counts, such as an attempt about to be made:
+    /// when it cannot be written it did not happen, and nothing is spent.
+    fn save_or_undo(&mut self, before: Journal) -> Result<(), Held> {
+        let saved = self.save();
+        if saved.is_err() {
+            self.journal = Some(before);
+        }
+        saved
     }
 }
 

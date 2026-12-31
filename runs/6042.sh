@@ -29,6 +29,6 @@ work=$(mktemp -d) || exit 1
 rm -f "$work/ragon-rs/Cargo.toml"
 manifest=$work/ragon-rs/watchdog/Cargo.toml
 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target} cargo test --manifest-path "$manifest" \
-    --lib attempts_that_could_not_be_recorded_are_not_spent 2>&1 | tee "$work/log" || exit 1
+    --lib alert_tests:: 2>&1 | tee "$work/log" || exit 1
 # A name that matches no test would pass as well.
 grep -q '^test result: ok\. [1-9]' "$work/log" && result=PASS

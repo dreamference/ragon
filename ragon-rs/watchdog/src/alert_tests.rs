@@ -529,7 +529,9 @@ impl Transport for Blocks {
 }
 
 /// One attempt whose answer cannot be written, a pump while nothing can, then a writable folder.
-fn answered_but_not_recorded(answer: Reply) -> (tempfile::TempDir, Paths, Rc<RefCell<usize>>, Sender<Blocks>) {
+fn answered_but_not_recorded(
+    answer: Reply,
+) -> (tempfile::TempDir, Paths, Rc<RefCell<usize>>, Sender<Blocks>) {
     let dir = tempfile::tempdir().unwrap();
     let paths = folder(dir.path(), "http://127.0.0.1:6167");
     let asked = Rc::new(RefCell::new(0));
