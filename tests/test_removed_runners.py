@@ -14,6 +14,7 @@ import pytest
 from dreamference.admin.result_adapters import AdminResultAdapters
 from dreamference.admin.runner import AdminRunner
 from dreamference.advisor.native_model_server import NativeModelServer
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import dreamference_cli_controller as controller
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.config import removed_runners
@@ -192,15 +193,13 @@ def test_the_command_that_said_it_hands_over_without_the_old_name(
     assert [env.get("DREAMFERENCE_AGENT") for env in handed] == ["codex"]
 
 
-@pytest.mark.xfail(
-    os.name == "nt",
-    strict=True,
-    raises=IndexError,
-    reason="bug #5123: the autouse fixture replaces the native command",
-)
 def test_the_advisor_asks_the_native_server_without_the_old_name(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _no_real_advisor_machine_folder,
 ) -> None:
+    monkeypatch.setattr(
+        NativeModelServer, "_command", staticmethod(_no_real_advisor_machine_folder)
+    )
+    monkeypatch.setattr(WindowsServiceManager, "node_folder", staticmethod(lambda: tmp_path))
     monkeypatch.setenv("DREAMFERENCE_AGENT", "cline")
     handed: list[dict[str, str]] = []
 
@@ -282,19 +281,15 @@ def admin_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         ("adapter.list", "Report", {"available": False}),
     ],
 )
-@pytest.mark.xfail(
-    os.name == "nt",
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5123: the Admin actions in this fixture require a Linux node",
-)
 def test_admin_says_it_once_and_keeps_the_choice(
     action: str,
     kind: str,
     inputs: dict[str, Any],
     admin_config: Path,
     capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(AdminRunner, "platform_name", classmethod(lambda cls: "linux"))
     answer = _admin(action, inputs)
     shown = AdminResultAdapters.adapt(kind, answer, AdminResultAdapters.Context(action=action))
     assert json.dumps(shown).count(NOTICE) == 1
