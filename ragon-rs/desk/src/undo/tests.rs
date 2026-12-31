@@ -1330,6 +1330,34 @@ fn an_empty_folder_with_a_non_utf8_name_does_not_stop_snapshots() {
     assert_eq!(fs::read(&doc).unwrap(), b"before");
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #5493"]
+fn a_too_large_file_with_a_non_utf8_name_does_not_stop_snapshots() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let fx = Fixture::new();
+    let limits = Limits { max_file_bytes: 100, ..Limits::default() };
+    let store = SnapshotStore::open_with_home_check(&fx.ragon_home, &fx.folder, limits, Some(&fx.user_home)).unwrap();
+    let dir = fx.folder.join(OsStr::from_bytes(b"d\xfe"));
+    let large = dir.join(OsStr::from_bytes(b"a\xffb"));
+    let doc = fx.folder.join("document.txt");
+    fs::create_dir(&dir).unwrap();
+    fs::write(&large, [7u8; 101]).unwrap();
+    fs::write(&doc, b"before").unwrap();
+
+    let saved = store.snapshot_at(Some("t"), None, 1).unwrap_or_else(|err| {
+        panic!("a large file with a byte name prevented the snapshot: {err}")
+    });
+    assert!(saved.notices()[0].starts_with("d\u{fffd}/a\u{fffd}b is over"), "{:?}", saved.notices());
+    fs::write(&doc, b"after").unwrap();
+
+    let undone = store.undo_at(UndoTarget::Change(saved.snapshot.id), 2).unwrap();
+    assert_eq!(undone.preserved_oversized, Vec::<String>::new());
+    assert_eq!(fs::read(&large).unwrap(), [7u8; 101]);
+    assert_eq!(fs::read(&doc).unwrap(), b"before");
+}
+
 #[test]
 fn empty_initial_folder_restores_to_empty_and_leaf_symlinks_are_not_task_drafts() {
     let fx = Fixture::new();
