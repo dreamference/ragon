@@ -30,6 +30,8 @@ PRUNABLE: Final[tuple] = ("data/actions_artifacts", "data/actions_log", "log", "
 # Keep the existing grace period before reclaiming files left in staging.
 DUMP_STAGING: Final[str] = "dumps"
 DUMP_ACTIVE_S: Final[int] = 3600
+# Data folders set aside beside the live one, by a restore or a move. The forge never deletes them.
+SET_ASIDE: Final[str] = "data.*"
 
 
 class ForgeStorage:
@@ -77,6 +79,22 @@ class ForgeStorage:
             "other": max(0, total - repositories - logs - dumps),
             "total": total,
         }
+
+    @classmethod
+    def set_aside(cls) -> str:
+        """Name the set-aside data folders and their sizes, for the person to remove.
+
+        Returns:
+            str: One sentence with each folder and its size; empty when there is none.
+        """
+        folders = sorted(p for p in ForgeSettings.data_dir().parent.glob(SET_ASIDE) if p.is_dir())
+        if not folders:
+            return ""
+        named = ", ".join(f"{folder} ({cls.size(folder) / GB:.2f} GB)" for folder in folders)
+        return (
+            f"Set-aside forge data, which the forge never deletes: {named}. Remove by hand what "
+            "you no longer need, not while a restore is unfinished."
+        )
 
     @classmethod
     def night_running(cls) -> bool:
@@ -225,8 +243,10 @@ class ForgeStorage:
         free += removed / GB
         lines.append(f"🧹 Removed {removed / GB:.2f} GB of artefacts, logs and local dumps.")
         if free < wanted:
+            kept = cls.set_aside()
             lines.append(
                 "❌ Still below the floor. The newest backup is kept. Free space on this node."
+                f"{' ' + kept if kept else ''}"
             )
         return lines
 

@@ -6,10 +6,8 @@ unfrozen, and a move or promotion that works keeps the old data beside the new. 
 
 import io
 import json
-import os
 import subprocess
 import tarfile
-import time
 from pathlib import Path
 
 import pytest
@@ -411,34 +409,6 @@ def test_a_hand_over_named_outside_the_set_names_is_not_kept(monkeypatch):
     assert not (ForgeBackup.received_dir() / "evil").exists()
 
 
-# -- the data a move set aside ---------------------------------------------------------------------
-
-
-def test_set_aside_data_is_removed_only_after_the_back_window():
-    parent = ForgeSettings.data_dir().parent
-    old = parent / "data.record-20200901-000000"
-    recent = parent / f"data.before-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
-    for folder in (old, recent):
-        (folder / "git").mkdir(parents=True)
-    (parent / "data.notes").write_text("a file, not a data folder", encoding="utf-8")
-    month_ago = time.time() - 31 * 86400
-    os.utime(old, (month_ago, month_ago))
-    assert ForgeMove.prune_old_data() == [old.name]
-    assert not old.exists() and recent.is_dir() and (parent / "data.notes").exists()
-
-
-def test_data_set_aside_today_is_kept_although_the_folder_itself_is_old():
-    # A rename keeps the folder's own time, which is when a file last went into it (set-up time).
-    parent = ForgeSettings.data_dir().parent
-    today = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    aside = parent / f"data.record-{today}"
-    (aside / "git").mkdir(parents=True)
-    months_ago = time.time() - 120 * 86400
-    os.utime(aside, (months_ago, months_ago))
-    assert ForgeMove.prune_old_data() == []
-    assert aside.is_dir()
-
-
 @pytest.mark.parametrize("stops, starts", [(False, True), (True, False)])
 def test_a_record_that_does_not_become_a_mirror_answers_one(stops, starts, monkeypatch):
     ForgeSettings.update_state(role=ROLE_RECORD)
@@ -454,53 +424,6 @@ def test_a_record_that_does_not_become_a_mirror_answers_one(stops, starts, monke
     if not stops:
         assert ForgeSettings.data_dir().is_dir(), "a running forge's data was moved aside"
         assert ForgeSettings.role() == ROLE_RECORD
-
-
-DAY = 86400
-
-
-def set_aside(name: str, folder_days: float) -> Path:
-    """A folder beside the live data, last written `folder_days` ago."""
-    folder = ForgeSettings.data_dir().parent / name
-    (folder / "git").mkdir(parents=True, exist_ok=True)
-    when = time.time() - folder_days * DAY
-    os.utime(folder, (when, when))
-    return folder
-
-
-def stamp(days_ago: float) -> str:
-    return time.strftime("%Y%m%d-%H%M%S", time.gmtime(time.time() - days_ago * DAY))
-
-
-def test_old_data_goes_after_thirty_days_by_its_trailing_stamp_and_the_live_data_stays():
-    stays = [
-        set_aside("data", 120),
-        set_aside(f"data.record-{stamp(10)}", 120),
-        set_aside(f"data.record-{stamp(40)}-restored", 0),
-    ]
-    goes = [
-        set_aside(f"data.record-{stamp(31)}", 0),
-        set_aside("data.record-20151399-999999", 60),
-    ]
-    assert ForgeMove.prune_old_data() == sorted(folder.name for folder in goes)
-    assert all(folder.is_dir() for folder in stays)
-    assert not any(folder.exists() for folder in goes)
-
-
-@pytest.mark.skipif(
-    not hasattr(time, "tzset"),
-    reason="POSIX time.tzset() process timezone reload is unavailable on Windows",
-)
-def test_the_stamp_of_old_data_is_utc_whatever_the_time_zone(monkeypatch):
-    # Thirty days and six hours ago in UTC: twelve hours behind UTC, local time would make it 29.75.
-    folder = set_aside(f"data.record-{stamp(30.25)}", 0)
-    monkeypatch.setenv("TZ", "Etc/GMT+12")
-    time.tzset()
-    try:
-        assert ForgeMove.prune_old_data() == [folder.name]
-    finally:
-        monkeypatch.undo()
-        time.tzset()
 
 
 # -- the restore's later refusals, and a pull whose record does not confirm [key]

@@ -9,10 +9,7 @@ Pushes after that set are lost from the forge, not from the agents' worktrees, w
 left of it serves the forced commands of older nodes.
 """
 
-import calendar
 import json
-import re
-import shutil
 import sys
 import time
 from pathlib import Path
@@ -751,36 +748,3 @@ class ForgeMove:
         print(json.dumps(result))
         sys.stdout.flush()
         return 0 if result["ok"] else 1
-
-    @classmethod
-    def old_data(cls) -> list[Path]:
-        """List the data folders a move or a restore set aside.
-
-        Returns:
-            list[Path]: Data folders a move or a restore set aside.
-        """
-        parent = ForgeSettings.data_dir().parent
-        return sorted(p for p in parent.glob("data.*") if p.is_dir())
-
-    @classmethod
-    def prune_old_data(cls, days: int = 30) -> list[str]:
-        """Remove set-aside data folders older than the `--back` window.
-
-        Args:
-            days: The window.
-
-        Returns:
-            list[str]: The folders removed.
-        """
-        removed = []
-        for folder in cls.old_data():
-            # A rename keeps the folder's own time, so the stamp in its name says when it went aside.
-            stamp = re.search(r"(\d{8}-\d{6})$", folder.name)
-            try:
-                aside = calendar.timegm(time.strptime(stamp[1], "%Y%m%d-%H%M%S")) if stamp else None
-            except ValueError:
-                aside = None
-            if time.time() - (aside or folder.stat().st_mtime) > days * 86400:
-                shutil.rmtree(folder, ignore_errors=True)
-                removed.append(folder.name)
-        return removed

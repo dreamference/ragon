@@ -56,7 +56,7 @@ A `pre-receive.d/ragon-anonymity` hook (bash, inside the container, which has no
 
 ## Storage budget
 
-`forge status` reports use by kind. Below the node's floor plus 10 GB (150 GB, 175 GB while a `ragon-swe-*` unit runs) the tick prunes artefacts, then logs, then the local dump, oldest first; repositories never. Artefacts and logs expire after 7 days on the record (`[actions]`).
+`forge status` reports use by kind. Below the node's floor plus 10 GB (150 GB, 175 GB while a `ragon-swe-*` unit runs) the tick prunes artefacts, then logs, then the local dump, oldest first; repositories never. Artefacts and logs expire after 7 days on the record (`[actions]`). Set-aside data folders (`data.before-*`, `data.restoring-*` and any other `data.*` beside `data`) are never deleted by the product: `forge status` and the `Still below the floor` line name each with its size, for the person to remove.
 
 ## Mirrors
 

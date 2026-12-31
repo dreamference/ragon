@@ -354,7 +354,6 @@ def set_aside_data() -> list[str]:
     return named
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6758: status does not name set-aside data")
 def test_status_names_the_set_aside_data_and_its_size(monkeypatch, capsys):
     from dreamference.forge.forge_container import ForgeContainer
 
@@ -366,7 +365,6 @@ def test_status_names_the_set_aside_data_and_its_size(monkeypatch, capsys):
     assert f"{ForgeSettings.data_dir()} (" not in shown, "the live data is not set aside"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6758: the low-disk line does not name set-aside data")
 def test_the_low_disk_line_names_the_set_aside_data_and_its_size():
     from dreamference.forge.forge_storage import ForgeStorage
 

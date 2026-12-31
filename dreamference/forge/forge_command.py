@@ -666,6 +666,8 @@ class ForgeCommand:
             f"{ForgeStorage.free_gb():.0f} GB free on the disk"
         ]
         lines += [f"⚠️  {warning}" for warning in ForgeStorage.warnings(usage)]
+        if kept := ForgeStorage.set_aside():
+            lines.append(f"💡 {kept}")
         return lines
 
     @classmethod
