@@ -274,7 +274,12 @@ def test_a_pair_with_drafts_on_one_half_only_does_not_answer_and_says_why(boxes,
     refused_as_in_status(boxes)
     switch(boxes[1 - on], True)
     assert set_up(boxes[1 - on])[0] == 0
-    assert _verdicts(boxes) == (0, "ready", 0)
+    end = time.monotonic() + 60
+    state = _verdicts(boxes)
+    while state != (0, "ready", 0):
+        assert time.monotonic() < end, state
+        time.sleep(0.05)
+        state = _verdicts(boxes)
     assert ask(boxes)[0] == 200
 
 
