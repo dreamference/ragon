@@ -24,6 +24,7 @@ function sameHex(a, b) { // constant time over equal-length strings
 }
 
 export class Bridge {
+  #lastRef = 0; // highest element ref any snapshot returned; never reset
   #api; #WebSocket; #subtle; #random; #ws = null; #state = "idle"; #key = null; #cnonce = null; #snonce = null;
   #scopes = new Scopes(); #popupBudget = new Map();
   constructor({ api, WebSocketImpl, subtle, randomHex, onState = () => {} }) {
@@ -197,8 +198,12 @@ export class Bridge {
     await api.scripting.executeScript({ target: { tabId: args.tab }, files: ["src/content.js"] });
     const live = await this.#tabOf(ws, thread, args.tab);
     if (live.url !== t.url) throw new Error("tab navigated");
-    const r = await api.tabs.sendMessage(args.tab, { ragon: cmd, ref: args.ref, text: args.text });
-    return cmd === "snapshot" ? untrusted(r) : r;
+    const r = await api.tabs.sendMessage(args.tab,
+      { ragon: cmd, ref: args.ref, text: args.text, ...(cmd === "snapshot" ? { after: this.#lastRef } : {}) });
+    if (cmd !== "snapshot") return r;
+    // Each document counts on its own, so the highest ref handed out is kept here.
+    for (const e of r?.elements ?? []) this.#lastRef = Math.max(this.#lastRef, Number(String(e.ref).slice(1)) || 0);
+    return untrusted(r);
   }
 
   // A tab opened by an agent tab: adopt one per command, close the rest, tell the server.

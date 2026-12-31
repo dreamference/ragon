@@ -34,8 +34,11 @@
   };
   const kind = (el) => (el.tagName === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : el.tagName.toLowerCase());
 
-  function snapshot() {
+  // The background script names the last number it has seen, so that a new document does not
+  // hand out the refs of the one before it. It only ever raises the count.
+  function snapshot(after) {
     refs = new Map();
+    if (Number.isSafeInteger(after) && after > nextRef) nextRef = after;
     const elements = [];
     for (const el of document.querySelectorAll(INTERACTIVE)) {
       if (elements.length >= MAX_ELEMENTS) break;
@@ -79,7 +82,7 @@
   api.runtime.onMessage.addListener((msg, sender) => {
     if (sender.id !== api.runtime.id || msg?.ragon === undefined) return undefined;
     try {
-      if (msg.ragon === "snapshot") return Promise.resolve(snapshot());
+      if (msg.ragon === "snapshot") return Promise.resolve(snapshot(msg.after));
       if (msg.ragon === "click") return Promise.resolve(click(msg.ref));
       if (msg.ragon === "type") return Promise.resolve(type(msg.ref, String(msg.text ?? "")));
     } catch (e) {
