@@ -2033,6 +2033,8 @@ fn pin_only_rejoin_with(home: &Path, bundle: &Bundle, install: &mut dyn FnMut(&B
 
 /// A client's join from its first look at NetBird to the record of it.
 async fn enrol_alone(home: &Path, node: Node, bundle: &Bundle, network: impl std::future::Future<Output = Result<(), String>>) -> Result<Vec<String>, String> {
+    // Not released before `node.json` is written: a leave in between would be recorded as joined.
+    let _lock = netbird_lock()?;
     enrol(home, node, bundle, network).await
 }
 
@@ -2071,7 +2073,8 @@ async fn join_primary_peer(state: &Path, bundle: &Bundle, client: &reqwest::Clie
 }
 
 async fn join_network_as(home: &Path, bundle: &Bundle, client: &reqwest::Client, peer_name: Option<&str>) -> Result<(), String> {
-    let _lock = netbird_lock()?;
+    // A client's join holds it already (`enrol_alone`), and a second take would wait for itself.
+    let _lock = peer_name.map(|_| netbird_lock()).transpose()?;
     let folder = if peer_name.is_some() { home.to_path_buf() } else { home.join("remote") };
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let os = os_name();
@@ -2229,9 +2232,10 @@ fn netbird_lock() -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// The same host and port: another port of the host is another server.
 fn is_nodes_management(url: &str, bundle: &Bundle) -> bool {
-    let host = management_host(url);
-    host.is_some() && host == management_host(&bundle.management_url)
+    let server = |url: &str| Some((management_host(url)?, reqwest::Url::parse(url).ok()?.port_or_known_default()?));
+    server(url).is_some_and(|found| Some(found) == server(&bundle.management_url))
 }
 
 /// A client connected to another network is its owner's: joining here would end that connection. One
