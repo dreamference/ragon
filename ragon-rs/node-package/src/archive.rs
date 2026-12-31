@@ -195,6 +195,15 @@ fn extract(entry: impl Read, out: File, dest: &Path, want: &crate::manifest::Ent
 /// `tree` last, for [`crate::manifest::whole`]. On any mismatch the
 /// files and folders this call made are removed again and nothing else has changed.
 pub fn stage(archive: &Path, tree: &Path, models: &Path) -> Result<Staged, String> {
+    stage_with_manifest_sync(archive, tree, models, File::sync_all)
+}
+
+fn stage_with_manifest_sync(
+    archive: &Path,
+    tree: &Path,
+    models: &Path,
+    _sync_manifest: impl FnOnce(&File) -> std::io::Result<()>,
+) -> Result<Staged, String> {
     let mut opened = open(archive)?;
     let incoming_root = models.join(INCOMING);
     let mut made = Made::default();
@@ -569,6 +578,32 @@ ef01 *two.zip
         }
         found.sort();
         found
+    }
+
+    #[test]
+    #[ignore = "bug #6613: staging does not sync the manifest"]
+    fn stage_syncs_manifest_before_returning() {
+        let dir = tmp();
+        let (zip, tree, models) = (dir.join("a.zip"), dir.join("staging"), dir.join("models"));
+        write_zip(&zip, &voice_files(), None);
+        std::fs::create_dir_all(&tree).unwrap();
+        let existing = tree.join("already-installed");
+        std::fs::write(&existing, b"keep").unwrap();
+
+        let outcome = stage_with_manifest_sync(&zip, &tree, &models, |_| {
+            let text = std::fs::read_to_string(tree.join(MANIFEST)).unwrap();
+            assert_eq!(Manifest::parse(&text).unwrap(), open(&zip).unwrap().manifest);
+            assert!(tree.join("bin/sidecars/voice.json").is_file());
+            Err(std::io::Error::other("fixture manifest sync failure"))
+        });
+        let remaining = entries(&tree);
+        let incoming_remains = models.join(INCOMING).exists();
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let error = outcome.expect_err("the manifest sync failure must reach the caller");
+        assert!(error.contains(MANIFEST) && error.contains("fixture manifest sync failure"), "{error}");
+        assert_eq!(remaining, [existing]);
+        assert!(!incoming_remains);
     }
 
     #[test]
