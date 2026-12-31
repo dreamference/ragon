@@ -6,7 +6,6 @@ import http.client
 import io
 import json
 import socket
-import sys
 import threading
 import urllib.error
 import urllib.parse
@@ -426,9 +425,6 @@ def _run_supervised(argv, release, workers, errors):
     assert len(workers) == 1
 
 
-@pytest.mark.xfail(
-    sys.platform == "darwin", strict=True, reason="bug #6691: the memory watchdog thread is tracked"
-)
 @pytest.mark.parametrize("selected", ["embedder", "service"])
 @pytest.mark.parametrize("raises", [False, True], ids=["returns", "raises"])
 def test_selected_server_exits_the_daemon(tmp_path, monkeypatch, selected, raises) -> None:
@@ -443,6 +439,8 @@ def test_selected_server_exits_the_daemon(tmp_path, monkeypatch, selected, raise
     exits = []
     errors = []
     workers = _track_workers(monkeypatch, errors)
+    # On a Mac main() starts the memory watchdog too, a thread that is no server's.
+    monkeypatch.setattr(siglip_onnx_server.footprint_watchdog, "start", lambda cap: None)
 
     def serve_component(component):
         if component == selected:
