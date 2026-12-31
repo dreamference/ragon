@@ -232,3 +232,42 @@ describe("the model and effort menu", () => {
     expect(document.activeElement).toBe(chip);
   });
 });
+
+describe("editing a queued message (bug #6549)", () => {
+  const noop = () => {};
+
+  it.fails("a queued message keeps its lines after an edit (bug #6549)", async () => {
+    const onEditQueued = vi.fn();
+    const text = "first line\nAttached file (in this thread's folder):\n- notes.txt";
+    const item = { id: "queued-1", input: [{ type: "text", text, text_elements: [] }] } as unknown as ComposerProps["queue"][number];
+    act(() => root.render(
+      <DraftComposer
+        placeholder="" running sending={false} enterBehaviour="enter" followUp="queue"
+        root="/project" browser={null} context={{ view: "work", hasThread: true }}
+        history={new PromptHistory()} threadTexts={[]} attachments={[]} onRemoveAttachment={noop}
+        queue={[item]} onSteerQueued={noop} onDropQueued={noop} onEditQueued={onEditQueued} onMoveQueued={noop}
+        approvalOpen={false} onApprovalKey={noop} onSend={noop} onStop={noop} onEditPrevious={noop}
+        onCommand={noop} onFiles={noop} onPaste={noop} searchFiles={async () => []} skills={[]}
+        leading={null} onAttach={noop} onWorkInProject={null} models={[]} model={null} effort={null}
+        recentModels={[]} picker="closed" setPicker={noop} onPick={noop} plan={null} onTogglePlan={noop}
+      />,
+    ));
+    const pencil = () => host.querySelector<HTMLButtonElement>(".queued button.icon")!;
+    const editor = () => host.querySelector<HTMLInputElement | HTMLTextAreaElement>(".queued-edit")!;
+    const press = (shiftKey: boolean) => act(async () => {
+      editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true, cancelable: true }));
+    });
+    act(() => { pencil().click(); });
+    // One character more than the editor itself holds, as a key typed at the end gives it.
+    act(() => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(editor()), "value")!.set!.call(editor(), `${editor().value}!`);
+      editor().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press(false);
+    expect(onEditQueued).toHaveBeenCalledExactlyOnceWith(item, `${text}!`);
+    // Shift+Enter belongs to the field (a new line): nothing is saved.
+    act(() => { pencil().click(); });
+    await press(true);
+    expect(onEditQueued).toHaveBeenCalledTimes(1);
+  });
+});
