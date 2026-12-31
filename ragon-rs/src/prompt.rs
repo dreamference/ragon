@@ -622,12 +622,13 @@ async fn show(codex_home: &Path, prompt: &Prompt, composed: bool) -> i32 {
 }
 
 /// Writes `ragon_prompt = "<name>"` to the user's configuration file. Returns the lines and the code.
-fn use_prompt(name: &str) -> (Vec<String>, i32) {
+pub(crate) fn use_prompt(name: &str) -> (Vec<String>, i32) {
     let named = std::env::var("DREAMFERENCE_CONFIG_PATH").ok();
     let path = choice_file(named.as_deref(), ragon_node_locator::home_dir().as_deref());
     let Some(path) = path else {
         return (vec!["Could not find a configuration file to write: HOME is not set.".to_string()], 1);
     };
+    let _held = ragon_airgapped::hold_user_config(&path);
     let existing = match crate::read_config_for_update(&path) {
         Ok(text) => text,
         Err(err) => return (vec![format!("Could not read {}: {err}", path.display())], 1),

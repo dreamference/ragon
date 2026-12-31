@@ -362,7 +362,7 @@ fn with_choice(existing: &str, mode: Mode) -> Result<String, toml_edit::TomlErro
 }
 
 /// `ragon compat use <mode>`: writes the choice into the user's config file.
-fn use_mode(value: &str) -> (Vec<String>, i32) {
+pub(crate) fn use_mode(value: &str) -> (Vec<String>, i32) {
     let Some(mode) = Mode::parse(value) else {
         return (vec![unknown_value(&format!("`{value}`"))], 2);
     };
@@ -372,6 +372,7 @@ fn use_mode(value: &str) -> (Vec<String>, i32) {
     let Some(path) = user_config_file() else {
         return (vec!["Could not find the configuration file to write: HOME is not set.".to_string()], 1);
     };
+    let _held = ragon_airgapped::hold_user_config(&path);
     let existing = match crate::read_config_for_update(&path) {
         Ok(text) => text,
         Err(err) => return (vec![format!("Could not read {}: {err}", path.display())], 1),

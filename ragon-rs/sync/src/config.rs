@@ -184,6 +184,7 @@ fn expand_for(path: &str, home: Option<&Path>, windows: bool) -> Option<PathBuf>
 /// `ragon sync exclude <folder>`: adds the folder to `[sync] exclude` in the user's configuration,
 /// keeping the rest of the file as it is. Returns false when it was already there.
 pub fn add_exclude(config: &Path, folder: &Path) -> Result<bool, String> {
+    let _held = ragon_airgapped::hold_user_config(config);
     let text = match std::fs::read_to_string(config) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -273,6 +274,23 @@ mod tests {
         assert!(settings.excluded(&text_of(&secret)));
         assert!(!settings.excluded(&text_of(&abs("home/u/work/secretive"))), "a folder, not a prefix of a name");
         assert!(!settings.excluded(&text_of(&abs("home/u/work"))));
+    }
+
+    /// #6315: a fleet import holds the settings file's lock until it is done or has put it back.
+    #[test]
+    fn exclude_waits_for_whoever_holds_the_users_settings() {
+        let config = scratch("held").join(".config/dreamference/config.toml");
+        let held = ragon_airgapped::hold_user_config(&config).unwrap();
+        std::fs::write(&config, "from = \"the import\"\n").unwrap();
+        let file = config.clone();
+        let writer = std::thread::spawn(move || add_exclude(&file, &abs("w/secret")));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::fs::write(&config, "from = \"before\"\n").unwrap();
+        drop(held);
+        assert_eq!(writer.join().unwrap(), Ok(true));
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(text.starts_with("from = \"before\"\n"), "{text}");
+        assert_eq!(Settings::parse(&text, None).exclude, [abs("w/secret")]);
     }
 
     #[test]
