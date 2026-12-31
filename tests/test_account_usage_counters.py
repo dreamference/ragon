@@ -8,15 +8,16 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from test_accounts_oauth import call, sign_in
+from test_admin_accounts import PrimaryAccountsEnv
 
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.usage import TEXT, UsageCounters
-
 from dreamference.node.service_key import ServiceKey
-from test_accounts_oauth import call, sign_in
-from test_admin_accounts import PrimaryAccountsEnv
+from dreamference.vllm_server.model_gate_service import ModelGateService
 
 PLANTED = "the secret plan for the launch party"
 
@@ -269,6 +270,8 @@ def test_admin_usage_life_cycle_populates_daily_peaks():
     with closing(store.db):
         oauth = AccountsService.build(store)
         desktop = sign_in(oauth, "ana", "member-pass", machine="desk")
+        sign_in(oauth, "ana", "member-pass", client_id="ragon-web")
+        sign_in(oauth, "ana", "member-pass", client_id="ragon-web", machine="public-web")
         browser = sign_in(oauth, "ana", "member-pass", client_id="ragon-web", machine="public-web")
         user_token = desktop["access_token"]
         assert (
@@ -285,7 +288,24 @@ def test_admin_usage_life_cycle_populates_daily_peaks():
             "content-type": "application/json",
             "x-ragon-web-session": browser["refresh_token"],
         }
-        route = "/ragon/v1/usage/web-sessions"
+        route = "/internal/usage/web-sessions"
+        with AccountsService.server(oauth, port=0) as listener:
+            assert listener.server_address[0] == "127.0.0.1"
+        assert not ModelGateService.is_account_route(route)
+        assert not AccountsSecondary.forwarded(route)
+        payload = b'{"sessions":2}'
+        for authorization in ("", f"Bearer {user_token}"):
+            assert (
+                oauth.handle("POST", route, {**headers, "authorization": authorization}, payload)[0]
+                == 401
+            )
+        assert (
+            oauth.handle(
+                "POST", route, {**headers, "x-ragon-web-session": desktop["refresh_token"]}, payload
+            )[0]
+            == 401
+        )
+        assert oauth.handle("POST", route, headers, b'{"sessions":2,"user":"ana"}')[0] == 400
         for count in (1, 2, 1, 2):
             assert (
                 oauth.handle("POST", route, headers, json.dumps({"sessions": count}).encode())[0]
@@ -299,5 +319,5 @@ def test_admin_usage_life_cycle_populates_daily_peaks():
     report = primary.run("node.user.usage", {"from": day, "to": day, "by": "user"})
     assert report["ok"], report
     assert [row for row in report["fields"]["rows"] if row["key"] == "ana"] == [
-        {"key": "ana", "devices": 2, "sessions": 2, "tokens": 15, "keys": 1}
+        {"key": "ana", "devices": 3, "sessions": 3, "tokens": 15, "keys": 1}
     ]
