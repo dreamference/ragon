@@ -212,6 +212,17 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     await vi.waitFor(() => expect(host.textContent).toContain("history cannot be changed now"));
   });
 
+  it("does not write over an edit of the reverted file made before the refusal, and says so (bug #6335)", async () => {
+    await showChangedTurn(false, false, null, { onRevert: () => {
+      fs.writeFileSync(path.join(repo, "b.txt"), "bravo, edited meanwhile\n");
+      return { code: -32000, message: "history cannot be changed now" };
+    } });
+    window.confirm = () => true;
+    await act(async () => host.querySelector<HTMLButtonElement>('button[title="Undo this turn and what it changed"]')!.click());
+    await vi.waitFor(() => expect(host.textContent).toContain("could not be put back"), { timeout: 15_000 });
+    expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("bravo, edited meanwhile\n");
+  });
+
   it("shell_edit_does_not_reuse_prior_patch (#6446)", async () => {
     await showChangedTurn(false);
     await act(async () => host.querySelector<HTMLButtonElement>('button.bar-action[aria-label="Review"]')!.click());

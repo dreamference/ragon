@@ -3008,3 +3008,6 @@
 /runs/6386.sh                                      @dreamference/release
 /runs/6380.sh @dreamference/security
 /runs/6319.sh @dreamference/web
+/runs/6320.sh @dreamference/desktop
+/runs/6335.sh @dreamference/desktop
+/runs/6339.sh @dreamference/desktop
