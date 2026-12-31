@@ -100,12 +100,12 @@ for part in $parts; do
         check "#2703 and #2617 the locks of install.sh" 10 0 0 pytests tests/test_install_sh_lock.py
         ;;
     crates)
-        check "#2454 VERSION names the version that runs" 5 5 0 crate update-rollback --test version_file
+        check "#2454 VERSION names the version that runs" 6 6 0 crate update-rollback --test version_file
         check "#3731 the archive's own list stays in the tree" 1 1 1 crate node-package --lib -- \
             the_tree_keeps_the_archives_own_list
         check "#3731 a failed unpacking takes back what it made" 2 2 1 crate node-package --lib -- \
             a_bad_last_member_leaves_the_tree what_lies_at_a_name_of_the_archive
-        check "#2454 an interrupted or unsynced VERSION" 2 2 0 crate update-rollback --lib -- version_file::tests
+        check "#2454 an interrupted or unsynced VERSION" 3 4 0 crate update-rollback --lib -- version_file::tests
         ;;
     launcher)
         rmdir "$tree/codex" 2>/dev/null
