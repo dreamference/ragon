@@ -1429,6 +1429,81 @@ async fn review_5615_incomplete_family_retries_without_deleting() {
     assert!(writer.state.kept.contains_key(THREAD), "retry must discover the offline child");
 }
 
+const BROKEN: &str = "01501d9e-35a4-7942-99ae-c3151dc1b0b0";
+
+/// A device with a published THREAD, EXEC and REVERTED, and one empty rollout that never got its first line.
+#[cfg(unix)]
+async fn broken_rollout_beside_three_threads(tag: &str) -> (Scratch, Hub, PathBuf, HubClient, Agent) {
+    let scratch = scratch(tag);
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    for id in [THREAD, EXEC, REVERTED] {
+        write(&rollout_path(&home, id), &meta_line(id, "cli", "/w"));
+    }
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    assert_eq!(writer.cycle(&client).await.published.len(), 3);
+    (scratch, hub, home, client, writer)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "bug #6677"]
+async fn one_empty_rollout_holds_back_only_what_may_belong_to_a_deleted_family() {
+    let (_scratch, hub, home, client, mut writer) = broken_rollout_beside_three_threads("broken-rollout").await;
+    append(&rollout_path(&home, THREAD), "offline");
+    deleted_elsewhere(&hub, THREAD).await;
+    writer.cycle(&client).await;
+    assert!(writer.state.kept.contains_key(THREAD), "a deletion is known from here on");
+
+    write(&rollout_path(&home, BROKEN), "");
+    write(&rollout_path(&home, SECRET_PROJECT), &child_meta(SECRET_PROJECT, THREAD));
+    append(&rollout_path(&home, EXEC), &said("AgentMessage", "a new turn"));
+    std::fs::remove_file(rollout_path(&home, REVERTED)).unwrap();
+    let mut errors = Vec::new();
+    for _ in 0..3 {
+        errors = writer.cycle(&client).await.errors;
+    }
+    let store = hub.server.sync_store().unwrap();
+    assert_eq!(store.record(EXEC).unwrap().length, std::fs::metadata(rollout_path(&home, EXEC)).unwrap().len(), "the new turn stayed on the device");
+    assert!(store.record(REVERTED).is_none(), "the thread deleted here stayed on the hub");
+    assert!(store.record(SECRET_PROJECT).is_none(), "a deleted thread's sub-agent was published");
+    assert!(errors.iter().any(|err| err.contains("incomplete") && err.contains(BROKEN)), "{errors:?}");
+
+    // Once the file reads, the family is decided: the sub-agent is private, the thread goes up.
+    write(&rollout_path(&home, BROKEN), &meta_line(BROKEN, "cli", "/w"));
+    let report = writer.cycle(&client).await;
+    assert!(store.record(BROKEN).is_some() && store.record(SECRET_PROJECT).is_none(), "{report:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "bug #6677"]
+async fn a_deletion_that_waits_for_an_empty_rollout_does_not_hold_other_threads_decisions() {
+    let (_scratch, hub, home, client, mut writer) = broken_rollout_beside_three_threads("broken-decision").await;
+    let broken = rollout_path(&home, BROKEN);
+    write(&broken, "");
+    deleted_elsewhere(&hub, THREAD).await;
+    let archive = reqwest::Client::new()
+        .post(format!("{}/api/sync/threads/{EXEC}/meta", hub.base))
+        .header("Cookie", phone(&hub, auth::Scope::Control))
+        .header("Origin", &hub.base)
+        .json(&serde_json::json!({ "archived": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(archive.status().as_u16(), 200);
+    for _ in 0..2 {
+        writer.cycle(&client).await;
+    }
+    assert!(rollout_path(&home, THREAD).exists(), "an incomplete family was archived");
+    assert!(!rollout_path(&home, EXEC).exists(), "the other thread's archive waited too");
+
+    std::fs::remove_file(&broken).unwrap();
+    writer.cycle(&client).await;
+    assert!(archived_path(&home).is_file(), "the waiting deletion was not carried out");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn review_5615_turn_started_inside_delete_survives_restart() {
