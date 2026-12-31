@@ -185,6 +185,40 @@ fn three_changes_undo_the_second_then_undo_the_undo() {
     );
 }
 
+/// The value of one extended attribute of a file, or `None` where the file does not have it.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn attribute(file: &Path, name: &str) -> Option<Vec<u8>> {
+    let mut value = [0u8; 256];
+    let length = rustix::fs::getxattr(file, name, &mut value[..]).ok()?;
+    Some(value[..length].to_vec())
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn set_attribute(file: &Path, name: &str, value: &[u8]) {
+    rustix::fs::setxattr(file, name, value, rustix::fs::XattrFlags::empty()).expect("set attribute");
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[test]
+#[ignore = "bug #4694"]
+fn undo_brings_a_deleted_file_back_with_its_extended_attributes() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    // A `:` is an ordinary character of a name here, and of the name of an attribute.
+    let file = fx.folder.join("plan: draft.txt");
+    fs::write(&file, "text\n").unwrap();
+    set_attribute(&file, "user.ragon:tags", b"red\0blue");
+    set_attribute(&file, "user.ragon.empty", b"");
+
+    store.snapshot_at(Some("task"), None, 100).unwrap();
+    fs::remove_file(&file).unwrap();
+    store.undo_at(UndoTarget::Latest, 110).unwrap();
+
+    assert_eq!(fs::read_to_string(&file).unwrap(), "text\n");
+    assert_eq!(attribute(&file, "user.ragon:tags").as_deref(), Some(&b"red\0blue"[..]));
+    assert_eq!(attribute(&file, "user.ragon.empty").as_deref(), Some(&b""[..]));
+}
+
 // bug #5936: a different task can take a snapshot after the window chose an ID.
 #[test]
 fn numbered_restore_refuses_a_snapshot_chosen_before_another_task() {
