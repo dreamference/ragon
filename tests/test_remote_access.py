@@ -3546,7 +3546,7 @@ def test_a_purge_that_fails_keeps_what_a_second_one_needs(monkeypatch, capsys, f
             assert RemoteSettings.read_private("admin-token") is not None
             if not works("hooks"):
                 return 1
-            return cls._settle(record, record["hooks_name"], unconfirmed=False)
+            return cls._settle(record, record["hooks_name"])
         return int(not works("hooks"))
 
     monkeypatch.setattr(RemoteHooks, "off_if_on", classmethod(close_hooks))
