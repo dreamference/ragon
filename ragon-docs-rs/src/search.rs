@@ -191,6 +191,8 @@ pub struct Searcher {
     /// Adjacent chunks of one document become one result (on by default; the evaluation turns it
     /// off to count chunks as Phase 0 did).
     pub merge_adjacent: bool,
+    /// The collections whose database the last [`Searcher::refresh`] could not open, and why.
+    unreadable: Vec<(String, String)>,
 }
 
 impl Default for Searcher {
@@ -198,6 +200,7 @@ impl Default for Searcher {
         Searcher {
             opened: Vec::new(),
             merge_adjacent: true,
+            unreadable: Vec::new(),
         }
     }
 }
@@ -207,6 +210,7 @@ impl Searcher {
     /// is reopened.
     pub fn refresh(&mut self, collections: &[Collection]) -> Result<()> {
         let mut kept = Vec::new();
+        self.unreadable.clear();
         for collection in collections {
             let path = crate::config::db_path(&collection.name);
             let now = stamp(&path);
@@ -220,13 +224,18 @@ impl Searcher {
                 kept.push(opened);
                 continue;
             }
-            if let Some(conn) = store::open_ro(&path)? {
-                kept.push(Opened {
+            match store::open_ro(&path) {
+                Ok(Some(conn)) => kept.push(Opened {
                     collection: collection.clone(),
                     conn,
                     vectors: None,
                     stamp: now,
-                });
+                }),
+                Ok(None) => {}
+                // One collection that cannot be read does not stop the search of the others.
+                Err(e) => self
+                    .unreadable
+                    .push((collection.name.clone(), format!("{e:#}"))),
             }
         }
         self.opened = kept;
@@ -248,6 +257,12 @@ impl Searcher {
     ) -> Result<Answer> {
         let mut answer = Answer::default();
         let (words, runs) = query_terms(query);
+        answer.notes.extend(
+            self.unreadable
+                .iter()
+                .filter(|(name, _)| filters.collection.as_ref().is_none_or(|c| c == name))
+                .map(|(_, why)| why.clone()),
+        );
         let chosen: Vec<usize> = (0..self.opened.len())
             .filter(|i| {
                 filters
@@ -257,10 +272,12 @@ impl Searcher {
             })
             .collect();
         if chosen.is_empty() {
-            answer.notes.push(match &filters.collection {
-                Some(name) => format!("no indexed collection named `{name}`"),
-                None => "no collection has been indexed yet".to_string(),
-            });
+            if answer.notes.is_empty() {
+                answer.notes.push(match &filters.collection {
+                    Some(name) => format!("no indexed collection named `{name}`"),
+                    None => "no collection has been indexed yet".to_string(),
+                });
+            }
             return Ok(answer);
         }
         let allowed: HashMap<usize, Option<HashSet<i64>>> = chosen

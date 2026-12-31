@@ -125,6 +125,7 @@
 /runs/6760.sh @dreamference/nodes
 /runs/6758.sh @dreamference/nodes
 /runs/6807.ps1 @dreamference/nodes
+/runs/6732.sh @dreamference/local-index
 /runs/4947.sh @dreamference/quality
 /runs/6199.sh @dreamference/night-shift
 /runs/298.sh @dreamference/desktop

@@ -4504,7 +4504,6 @@ fn rebuild_skips_an_unreadable_subfolder_but_refuses_an_unreadable_root() {
 
 #[test]
 #[cfg(target_os = "linux")]
-#[ignore = "bug #6732"]
 fn a_search_names_an_interrupted_collection_and_still_searches_the_others() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home, mut docs, host) = one_note();
@@ -4544,9 +4543,15 @@ os._exit(0)
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let all = search(&[]);
-    assert!(all.contains("note.md") && all.contains("interrupted"), "{all}");
+    assert!(
+        all.contains("note.md") && all.contains("interrupted"),
+        "{all}"
+    );
     let other = search(&["--collection", "documents"]);
-    assert!(other.contains("note.md") && !other.contains("interrupted"), "{other}");
+    assert!(
+        other.contains("note.md") && !other.contains("interrupted"),
+        "{other}"
+    );
     let broken = search(&["--collection", "downloads"]);
     assert!(broken.contains("interrupted"), "{broken}");
 }

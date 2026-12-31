@@ -1525,7 +1525,12 @@ pub enum FileIndexed {
 /// The document row of a one-document collection (PDF_SEARCH §3.4): its id, status and how many
 /// chunks still lack a vector.
 fn single_document(db: &Path) -> Result<Option<(i64, String, i64)>> {
-    let Some(conn) = store::open_ro(db)? else {
+    // Its caller writes the database, so what an interrupted writer left is rolled back here.
+    let opened = store::open_ro(db).or_else(|_| {
+        drop(store::open_rw(db)?);
+        store::open_ro(db)
+    })?;
+    let Some(conn) = opened else {
         return Ok(None);
     };
     let row = conn.query_row(
@@ -2047,12 +2052,13 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "bug #6732"]
     fn an_interrupted_one_document_index_is_recovered_before_it_is_read() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("docs/c.db");
         store::tests::interrupted_index(&db);
-        let (_, status, missing) = single_document(&db).unwrap().expect("the document is there");
+        let (_, status, missing) = single_document(&db)
+            .unwrap()
+            .expect("the document is there");
         assert_eq!((status.as_str(), missing), ("ok", 0));
     }
 
