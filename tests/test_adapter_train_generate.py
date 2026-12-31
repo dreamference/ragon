@@ -950,9 +950,6 @@ def test_adapter_train_generate_detect_drops_when_the_parent_cannot_be_checked_o
     assert not list((generate.gen_dir / "worktrees").iterdir())
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #5404: a repository-wide prune drops every moved worktree"
-)
 @pytest.mark.parametrize("gone", [False, True])
 def test_adapter_train_generate_removes_only_its_own_worktree(setup, tmp_path, gone):
     """An attempt's worktree goes alone; one whose folder is elsewhere keeps its commits (#5404)."""

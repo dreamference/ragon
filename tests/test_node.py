@@ -3431,9 +3431,6 @@ def test_a_job_binds_at_most_sixteen_paths(job_node, tmp_path, monkeypatch):
         NodeJob.validate(job_request(binds=paths))
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #5404: a repository-wide prune drops every moved worktree"
-)
 @pytest.mark.parametrize("folder", ["as made", "own .git", "gone"])
 def test_removing_a_jobs_worktree_keeps_the_git_data_of_a_moved_one(job_node, tmp_path, folder):
     """A job's worktree goes alone; one whose folder is elsewhere for now keeps its commits (#5404)."""

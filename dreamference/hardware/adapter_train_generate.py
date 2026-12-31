@@ -1123,7 +1123,8 @@ class AdapterTrainGenerate:
         if worktree.is_dir():
             self._git(self.clone, "worktree", "remove", "--force", str(worktree))
             shutil.rmtree(worktree, ignore_errors=True)
-        self._git(self.clone, "worktree", "prune")
+        # The entry of a tree that is gone; `worktree prune` would drop every moved worktree too.
+        self._git(self.clone, "worktree", "remove", "--force", str(worktree))
         if branch:
             self._git(self.clone, "branch", "-D", branch)
 

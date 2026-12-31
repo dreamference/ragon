@@ -800,7 +800,8 @@ class NodeJob:
         """Removes a finished job's worktree, also when the job replaced its `.git`.
 
         Git refuses to remove a tree whose `.git` is not the link it wrote; the tree and the
-        job's own repository in it are then deleted here and the stale entry pruned.
+        job's own repository in it are then deleted here, and git clears the entry of a tree that is
+        gone. Never `git worktree prune`: it drops every worktree whose folder is elsewhere.
 
         Args:
             repo: The job's bare repository.
@@ -809,7 +810,7 @@ class NodeJob:
         cls._git(["--git-dir", str(repo), "worktree", "remove", "--force", str(tree)])
         if tree.exists():
             shutil.rmtree(tree, ignore_errors=True)
-            cls._git(["--git-dir", str(repo), "worktree", "prune"])
+            cls._git(["--git-dir", str(repo), "worktree", "remove", "--force", str(tree)])
 
     # -- the environment (§13.6) ------------------------------------------------------------------
 
@@ -1073,18 +1074,7 @@ class NodeJob:
             except ValueError:
                 repo = None
             if repo is not None and repo.is_dir():
-                if (directory / "tree").exists():
-                    cls._git(
-                        [
-                            "--git-dir",
-                            str(repo),
-                            "worktree",
-                            "remove",
-                            "--force",
-                            str(directory / "tree"),
-                        ]
-                    )
-                cls._git(["--git-dir", str(repo), "worktree", "prune"])
+                cls._remove_tree(repo, directory / "tree")
                 cls._git(["--git-dir", str(repo), "update-ref", "-d", f"refs/jobs/{record['id']}"])
                 cls._git(["--git-dir", str(repo), "branch", "-D", f"job/{record['id']}"])
             shutil.rmtree(directory, ignore_errors=True)

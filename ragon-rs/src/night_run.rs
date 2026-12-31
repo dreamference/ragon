@@ -1280,10 +1280,7 @@ fn commit(task: &Value, attempt: &Attempt, remote: bool) -> Result<String, Strin
     args.extend(["commit", "-q", "--no-verify", "-m", message.as_str()]);
     git_checked(&attempt.worktree, &args)?;
     let branch = format!("night/{}", night::text(task, "id"));
-    let worktree = attempt.worktree.to_string_lossy().into_owned();
-    let _ = git(&repo, &["worktree", "remove", "--force", &worktree]);
-    let _ = std::fs::remove_dir_all(&attempt.worktree);
-    let _ = git(&repo, &["worktree", "prune"]);
+    remove_checkout(&repo, &attempt.worktree);
     git_checked(&repo, &["branch", "-M", &attempt.branch, &branch])?;
     Ok(branch)
 }
@@ -1293,11 +1290,18 @@ fn discard(task: &Value, attempt: &Attempt) {
 }
 
 fn remove_worktree(repo: &Path, worktree: &Path, branch: &str) {
+    remove_checkout(repo, worktree);
+    let _ = git(repo, &["branch", "-D", branch]);
+}
+
+/// Removes one worktree and git's entry for it. Not with `git worktree prune`, which drops the git data of
+/// every worktree of the repository whose folder is elsewhere. The second call clears the entry of a
+/// checkout that git refused to remove, one with a broken `.git` for one.
+fn remove_checkout(repo: &Path, worktree: &Path) {
     let text = worktree.to_string_lossy().into_owned();
     let _ = git(repo, &["worktree", "remove", "--force", &text]);
     let _ = std::fs::remove_dir_all(worktree);
-    let _ = git(repo, &["worktree", "prune"]);
-    let _ = git(repo, &["branch", "-D", branch]);
+    let _ = git(repo, &["worktree", "remove", "--force", &text]);
 }
 
 /// A task none of whose attempts left a change: stalled, then no-change (a time-out counts as

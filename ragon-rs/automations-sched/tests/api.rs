@@ -706,7 +706,6 @@ fn managed_retry_checkout_supports_diff_apply_and_discard() {
 /// worktree of the user whose folder is elsewhere for now keeps its git data, and with it the commits no
 /// branch has.
 #[test]
-#[ignore = "bug #5404"]
 fn discard_keeps_the_git_data_of_a_moved_worktree() {
     for folder_gone in [false, true] {
         let (rig, work, repo, wt) = managed_rig("run-42");

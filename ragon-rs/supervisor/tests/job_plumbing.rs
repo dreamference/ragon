@@ -449,7 +449,6 @@ fn server_job_prune_removes_only_the_jobs_past_their_keep() {
 /// #5404: a job that replaced its worktree's `.git` loses its own entry only. A worktree whose folder
 /// is elsewhere for now keeps its git data.
 #[test]
-#[ignore = "bug #5404"]
 fn removing_a_jobs_tree_keeps_the_git_data_of_a_moved_worktree() {
     let root = temp("moved-tree");
     let repo = root.join("app.git");

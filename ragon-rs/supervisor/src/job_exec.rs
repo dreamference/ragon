@@ -203,13 +203,14 @@ fn plain(path: PathBuf) -> PathBuf {
     }
 }
 
-/// Removes a job's worktree, also when the job replaced its `.git`.
+/// Removes a job's worktree, also when the job replaced its `.git`: git clears the entry once the folder is
+/// gone. Not with `git worktree prune`, which drops every worktree whose folder is elsewhere.
 pub fn remove_tree(repo: &Path, tree: &Path) {
     let (r, t) = (path_str(repo), path_str(tree));
     git(&["--git-dir", &r, "worktree", "remove", "--force", &t]);
     if tree.exists() {
         let _ = std::fs::remove_dir_all(tree);
-        git(&["--git-dir", &r, "worktree", "prune"]);
+        git(&["--git-dir", &r, "worktree", "remove", "--force", &t]);
     }
 }
 

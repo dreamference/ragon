@@ -1405,7 +1405,12 @@ impl Api {
         }
 
         if let (Some(root), Some(branch)) = (repo_root.as_deref(), record.branch.as_deref()) {
-            let _ = git_long(root, &["worktree", "prune"]);
+            // The entry of this run only, when its folder is gone. `git worktree prune` would drop the git data
+            // of every worktree whose folder is elsewhere. Git finds a missing folder by its real path only.
+            if let Some(wt) = wt_path.as_deref().filter(|wt| !wt.exists()) {
+                let gone = crate::host::canonicalize_existing_prefix(wt);
+                let _ = git_long(root, &["worktree", "remove", "--force", &gone.to_string_lossy()]);
+            }
             let deleted = git_long(root, &["branch", "-D", "--", branch]).is_ok_and(|o| o.status.success());
             if !deleted && git_ok(root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
                 record.worktree = None;

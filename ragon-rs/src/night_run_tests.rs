@@ -219,7 +219,6 @@ fn a_stalled_attempt_is_nudged_and_the_only_change_needs_no_comparison() {
 /// now keeps its git data, and with it the commits no branch has.
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #5404"]
 fn a_night_keeps_the_git_data_of_a_moved_worktree() {
     let (repo, dir, fake) = setup("moved", &["change", "nothing", "nothing"]);
     let (own, away) = (repo.with_file_name("own"), repo.with_file_name("away"));

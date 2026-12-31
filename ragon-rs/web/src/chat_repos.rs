@@ -3244,11 +3244,18 @@ async fn repo_current(
     )
 }
 
-async fn cleanup_losing_worktree(server: &Server, base_git: &Path, worktree_dir: &Path, branch: Option<&str>) {
+/// Removes one worktree of `base.git`, or only git's entry for it when its folder is gone. Never `git
+/// worktree prune`: that drops the git data of every checkout whose folder is elsewhere.
+async fn remove_worktree(server: &Server, base_git: &Path, worktree_dir: &Path) {
     let dir_str = worktree_dir.to_string_lossy().into_owned();
     let _ = run_git(server, Some(base_git), &["worktree", "remove", "--force", &dir_str], false).await;
+}
+
+async fn cleanup_losing_worktree(server: &Server, base_git: &Path, worktree_dir: &Path, branch: Option<&str>) {
+    remove_worktree(server, base_git, worktree_dir).await;
     let _ = std::fs::remove_dir_all(worktree_dir);
-    let _ = run_git(server, Some(base_git), &["worktree", "prune"], false).await;
+    // The entry of a worktree git refused to remove, one with a broken `.git` for one.
+    remove_worktree(server, base_git, worktree_dir).await;
     if let Some(branch_name) = branch {
         let _ = run_git(server, Some(base_git), &["branch", "-D", branch_name], false).await;
     }
@@ -3323,10 +3330,11 @@ async fn ensure_worktree(
     forge_repo: &ForgeRepo,
     branch: Option<&str>,
 ) -> Result<(), String> {
-    let _ = run_git(server, Some(base_git), &["worktree", "prune"], false).await;
     if worktree_dir.exists() {
         return Err("the checkout folder exists but is not a worktree; remove it at the node".to_string());
     }
+    // Its folder is gone: git refuses to add a worktree where it still has an entry for one.
+    remove_worktree(server, base_git, worktree_dir).await;
     if let Some(parent) = worktree_dir.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -5323,7 +5331,6 @@ async fn is_branch_checked_out_in_other_worktree(
     current_worktree: &Path,
     branch: &str,
 ) -> Result<bool, String> {
-    let _ = run_git(server, Some(base_git), &["worktree", "prune"], false).await;
     let out = run_git_checked(server, Some(base_git), &["worktree", "list", "--porcelain"], false).await?;
     let target_ref = format!("refs/heads/{branch}");
     let mut wt_path: Option<PathBuf> = None;
@@ -11379,7 +11386,6 @@ mod tests {
     /// #5404: opening a checkout, cleaning one up and looking for a branch leave the git data of every other
     /// worktree alone, also of one whose folder is elsewhere for now.
     #[tokio::test]
-    #[ignore = "bug #5404"]
     async fn a_moved_checkout_keeps_its_git_data() {
         let s = scratch("moved-checkout");
         let bare = make_bare_repo(&s.dir, "org/widget");
