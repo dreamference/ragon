@@ -443,6 +443,10 @@ def test_server_start_serves_the_model_that_init_saved(launched_after_init):
     assert "--speculative-config" not in cmd
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32", strict=True, raises=AssertionError,
+    reason="bug #6590: the fixture records the Windows Advisor service query",
+)
 def test_server_start_gives_the_engine_the_drafter_that_init_saved(launched_after_init):
     speculative = json.loads(_value(launched_after_init(), "--speculative-config") or "{}")
     assert speculative.get("model") == resolve_model_hf_repo("qwen2.5-coder-1.5b")
