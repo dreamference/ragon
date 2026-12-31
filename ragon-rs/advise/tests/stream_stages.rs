@@ -663,3 +663,56 @@ fn a_busy_stage_still_reports_busy_with_either_client() {
         assert_eq!(outcome(home.path()), "skipped");
     }
 }
+
+/// A front that says at `/v1/models` how far the load for a question is, as the pair's front does: it
+/// loads for `loading` after the question came, then takes `answering` for the answer.
+fn loading_front(loading: Duration, answering: Duration) -> String {
+    let (listener, url) = listener();
+    let state = std::sync::Arc::new(std::sync::Mutex::new("idle"));
+    thread::spawn(move || {
+        for socket in listener.incoming() {
+            let (mut socket, state) = (socket.unwrap(), state.clone());
+            thread::spawn(move || {
+                let mut first = [0; 4];
+                socket.peek(&mut first).unwrap();
+                let asked = &first == b"POST";
+                request(&mut socket);
+                let body = if asked {
+                    *state.lock().unwrap() = "loading";
+                    sleep(loading);
+                    *state.lock().unwrap() = "loaded";
+                    sleep(answering);
+                    *state.lock().unwrap() = "idle";
+                    json!({"choices": [{"message": {"content": META.trim()}}]})
+                } else {
+                    json!({"data": [{"id": "fixture", "state": "ready", "load": *state.lock().unwrap()}]})
+                }
+                .to_string();
+                // The client may have given up.
+                let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            });
+        }
+    });
+    url
+}
+
+/// Asks by hand with the time limit on and an answer limit of 2 s; also what was shown meanwhile.
+fn ask_a_loading_front(loading: Duration, answering: Duration) -> (bool, Duration, String) {
+    let home = tempfile::tempdir().unwrap();
+    let mut env = env(home.path(), &loading_front(loading, answering), ms(2000), true);
+    env.stream = false;
+    let (mut shown, began) = (String::new(), Instant::now());
+    let answered = ask_answer(&env, "q", home.path(), |text| {
+        shown.push_str(text);
+        Ok(())
+    });
+    (answered.is_ok(), began.elapsed(), shown)
+}
+
+#[test]
+#[ignore = "bug #4844"]
+fn the_time_to_answer_starts_once_the_pair_has_loaded() {
+    let (answered, took, shown) = ask_a_loading_front(ms(3500), ms(300));
+    assert!(answered, "a load of 3.5 s and an answer of 0.3 s under a limit of 2 s to answer: ended after {took:?}");
+    assert!(shown.contains("loading"), "the load is not said: {shown:?}");
+}

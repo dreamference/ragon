@@ -302,6 +302,7 @@
 /scripts/advisor_answer_record.py              @dreamference/quality
 /scripts/advisor_gate_prompts.py               @dreamference/quality
 /tests/test_advisor_stage_answers.py           @dreamference/quality
+/tests/test_advisor_load_state.py             @dreamference/quality
 /scripts/ask_conformance_rig/                  @dreamference/quality
 /tests/test_messenger_matrix_supervised.py       @dreamference/quality
 /tests/test_messenger_round_trip.py              @dreamference/quality
