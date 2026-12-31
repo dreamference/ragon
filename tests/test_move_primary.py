@@ -463,6 +463,28 @@ def test_an_unreachable_new_primary_during_roll_back_names_the_manual_steps(grou
     assert any(MEMBER in line for line in answer["manual"])
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6379: a helper that refused is reported as not rolled back",
+)
+def test_a_helper_that_refused_the_new_key_is_not_reported_as_not_rolled_back(group):
+    """A refusal changed nothing, so the roll back asks nothing of that helper (#6379)."""
+    real = group.execute
+
+    def refusing(signer: str, node: str, action: str, inputs: dict) -> dict:
+        if action == mp.TICKET_KEY and node == MEMBER:
+            return {"ok": False, "summary": "refused: the ticket's life is too long"}
+        return real(signer, node, action, inputs)
+
+    group.execute = refusing
+    answer = group.move()
+
+    assert not answer["ok"], answer
+    assert answer["manual"] == [], answer["summary"]
+    assert group.helpers[OLD] == group.helpers[NEW] == group.helpers[MEMBER]
+
+
 def test_node_steps_refuse_what_they_do_not_take(tmp_path, monkeypatch):
     """The node side refuses what it does not take.
 

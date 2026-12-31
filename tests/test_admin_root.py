@@ -572,6 +572,25 @@ def test_primary_key_set_replaces_the_pin_and_the_old_key_stops_working(box):
     assert fresh.returncode == 0, fresh.stderr
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6379: the helper refuses a default ticket when its clock is two seconds behind",
+)
+def test_root_ticket_accepted_when_helper_clock_lags_signer(box):
+    signer_now = 1_800_000_000
+    box._fake("date", f"#!/bin/sh\nprintf '%s\\n' {signer_now - 2}\n")
+    args = ["set", box.other_pub]
+    ticket = RootTicket.issue(
+        str(box.ticket_key), "move-key", NODE, "primary-key", args, now=signer_now
+    )
+
+    result = box.run("primary-key", *args, stdin=ticket)
+
+    assert result.returncode == 0, result.stderr
+    assert box.pinned("ticket_key") == box.other_pub + "\n"
+
+
 def _relocate(rendered: str, root: Path, text: str) -> str:
     for prefix in ("/etc/", "/var/lib/", "/run/", "/usr/local/lib/"):
         rendered = rendered.replace(prefix, f"{root}{prefix}")
