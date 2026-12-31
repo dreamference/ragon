@@ -136,7 +136,7 @@ def test_single_failed_recovery_is_terminal(pair):
     server = pair.root / "spark1/server"
     left_down = not server.exists()
     server.touch()  # the watcher runs until the teardown and would see the stopped server again
-    pair.forget()
+    pair.forget(1)  # only this box was stopped on purpose
     assert tries == 4 and rc == 1 and left_down, (tries, rc, left_down, last(out))
 
 
