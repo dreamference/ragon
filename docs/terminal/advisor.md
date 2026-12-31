@@ -79,7 +79,7 @@ A consultation you ask for sends your question, the folder's uncommitted changes
 
 A consultation the session starts sends more: your messages in the session, its steps with the output of its commands, a summary of the session, and the changes in the folder since the session's first steps, commits and new files included. Long parts are cut short.
 
-The changes are the file contents as they stand in the diff, so anything secret in them is sent too, and so is anything secret in a message or a command's output. In a new file, what looks like a key, a password or a token is taken out first, but do not rely on it. Commit, stash or remove what the advisor should not see before you ask, or name it in `.gitignore` when it is a new file, and set the level to `off`, or `RAGON_ADVISOR_LEVEL` to `off` for one session, when nothing should be sent on its own.
+The changes are the file contents as they stand in the diff, so anything secret in them is sent too, and so is anything secret in a message or a command's output. In a new file, what looks like a key, a password or a token is taken out first, but do not rely on it. A question you ask compares the folder with the current `HEAD`. A consultation the session starts can also send what was committed since the session started, so a commit does not keep a change from the advisor. Keep secrets out of the changes, the messages and the command output, and name new files that must stay here in `.gitignore`. Set the level to `off`, or `RAGON_ADVISOR_LEVEL` to `off` for one session, when nothing should be sent on its own.
 
 The advisor node is one of your own machines. Air gap limits a consultation to the paired node on your network. If the advisor cannot be reached when you ask, you get the reason and no advice.
 

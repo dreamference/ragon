@@ -19,7 +19,7 @@ prepare_indexers() {
     local pins=$RUN_REPO/dreamference/cli/code_index_pins/code-index.sha256 arch pin url toolchain
     case "$(uname -m)" in
         aarch64) arch=arm64 ;;
-        x86_64) arch=amd64 ;;
+        x86_64) arch=amd64 pins=${pins%.sha256}-x86_64.sha256 ;;
         *) return 1 ;;
     esac
     read -r pin _ _ url _ < <(grep -F "/scip-linux-$arch.tar.gz" "$pins") || return 1
