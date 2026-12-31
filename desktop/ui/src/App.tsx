@@ -35,7 +35,7 @@ import { inGitInternals, resolvedPath } from "./files";
 import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
 import { minimum as minimumTextContrast, ratio as textContrast } from "./admin/palette/contrast";
-import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, sanitize, savePrefs, type Prefs, type WorktreeLink } from "./prefs";
+import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, type Prefs, type WorktreeLink } from "./prefs";
 import { offeredPlugins, pluginMentions, type OfferedPlugin } from "./plugins";
 import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
 import { theme, useShownTheme } from "./theme";
@@ -180,7 +180,7 @@ import { ProjectPage } from "./ProjectPage";
 import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, looksLikeFilesTask, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
 import { elicitationAnswer, shownElicitation } from "./elicitation";
-import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
+import { ACROSS_REPOS_KEY, carry, defaultCheckout, projectFolder, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
 import { commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen } from "./turns";
@@ -1995,49 +1995,22 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   /** Keeps the most recent managed worktrees (Settings › Worktrees), snapshotting the ones it removes. */
-  const cleanUp = async (sourceCwd: string, spare: string | null) => {
+  const cleanUp = async (sourceCwd: string, spare: string) => {
     try {
-      // The settings and, below, the pins as saved now: another window may have changed them since this one
-      // loaded (#6318). Ones that cannot be read remove nothing.
-      const { config } = (await client.request("config/read", {})) as { config?: { desktop?: Record<string, unknown> | null } | null };
-      const settings = worktreeSettings(config?.desktop);
-      if (!settings.autoCleanup) return;
-      // Counted across repositories (DESKTOP §16 B25): every repository a thread or project of this window works in.
-      const sources = settings.acrossRepos
-        ? [sourceCwd, ...new Set(projects(state, askRoot, (thread) => projectFolder(thread, links)).map((group) => group.cwd).filter((folder) => folder && folder !== sourceCwd))]
-        : [sourceCwd];
-      const listed = cleanupPool(await Promise.all(sources.map((source, index) => bridge.worktrees.list(source, settings.root).catch((error) => {
-        if (index === 0) throw error;
-        return [];
-      }))));
+      const otherSources = projects(state, askRoot, (thread) => projectFolder(thread, links))
+        .map((group) => group.cwd).filter((folder) => folder && folder !== sourceCwd);
       const running = Object.values(state.threads).filter((entry) => entry.activeTurnId).map((entry) => entry.thread.id);
-      const saved = sanitize(await bridge.readPrefs());
-      // This window's own pins count too: one just made may not be saved yet.
-      const kept = protectedOwners(running, state.selected, [...saved.pinnedThreads, ...prefsRef.current.pinnedThreads]);
-      const permanent = [...saved.permanentWorktrees, ...prefsRef.current.permanentWorktrees, ...permanentWorktrees];
-      // Terminal checkouts share this root. Only a matching desktop link establishes
-      // ownership; neither an old directory timestamp nor a missing owner means idle.
-      const desktopEntries = [];
-      for (const entry of listed) {
-        if (!entry.owner) continue;
-        const checkout = prefsRef.current.worktreeThreads[entry.owner]?.checkout;
-        if (!checkout) continue;
-        if (checkout !== entry.root && !(await bridge.sameFolders(checkout, [entry.root]).catch(() => [])).length) continue;
-        if (checkout === spare || permanent.includes(checkout)) kept.add(entry.owner);
-        desktopEntries.push(entry);
+      const result = await bridge.worktrees.cleanup({ sourceCwd, otherSources, spare, running, shown: state.selected });
+      const worktreeThreads = { ...prefsRef.current.worktreeThreads };
+      for (const { thread, checkout, snapshot } of result.removed) {
+        const link = worktreeThreads[thread];
+        if (link?.checkout === checkout) worktreeThreads[thread] = { ...link, snapshot };
       }
-      const victims = cleanupVictims(desktopEntries.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0, permanent: entry.permanent })), settings.keep, kept, permanent, spare);
-      for (const checkout of victims) {
-        const owner = listed.find((entry) => entry.root === checkout)?.owner ?? null;
-        const source = listed.find((entry) => entry.root === checkout)?.sourceRoot ?? sourceCwd;
-        try {
-          const kept = await bridge.worktrees.remove(source, checkout, settings.root, owner ?? `cleanup-${Date.now()}`);
-          if (owner && prefsRef.current.worktreeThreads[owner]) setLink(owner, { ...prefsRef.current.worktreeThreads[owner], snapshot: kept });
-        } catch (error) {
-          // One that is refused (it holds another repository's work, say) does not end the clean-up of the others.
-          notice(error);
-        }
+      if (result.removed.length) {
+        prefsRef.current = { ...prefsRef.current, worktreeThreads };
+        setPrefs(prefsRef.current);
       }
+      for (const error of result.errors) notice(error);
     } catch (error) {
       notice(error);
     }

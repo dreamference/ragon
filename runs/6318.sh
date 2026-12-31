@@ -16,5 +16,8 @@ install_js
 cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/appWorktreeCleanup.test.tsx --reporter=json --outputFile="$RUN_EVIDENCE/cleanup.json"
-expect_vitest_passes "$RUN_EVIDENCE/cleanup.json" 4
+expect_vitest_passes "$RUN_EVIDENCE/cleanup.json" 10
+cd "$fixture/source/desktop/electron"
+npm test -- src/main-router.test.ts -t '#6318' --reporter=json --outputFile="$RUN_EVIDENCE/cleanup-ipc.json"
+expect_vitest_passes "$RUN_EVIDENCE/cleanup-ipc.json" 1 '#6318'
 finish_run

@@ -1011,6 +1011,14 @@ const cases = {
     fs.writeFileSync(path.join(checkout, "codex-thread.json"), JSON.stringify({ version: 1, ownerThreadId: thread }));
     return [base, value([expect.objectContaining({ root: checkout, sourceRoot: f.home, headSha: sha, owner: thread })])];
   },
+  "worktree/cleanup": (f) => {
+    const read = vi.spyOn(f.server, "request").mockResolvedValueOnce({ result: {} });
+    return [{ sourceCwd: f.home, otherSources: [], spare: f.home, running: [], shown: null },
+      value({ removed: [], errors: [] }, () => {
+        expect(read).toHaveBeenCalledWith("config/read", {});
+        expect(desktop.execFile).not.toHaveBeenCalled();
+      })];
+  },
   "worktree/remove": (f) => {
     // What a clean managed worktree of the fixture repository has: its own Git directory with the link back, and a ref that keeps HEAD.
     const common = path.join(f.home, ".git");
@@ -1367,6 +1375,34 @@ it.each(Object.entries(cases))("routes %s", async (type, scenario) => {
     await expect(result).resolves.toEqual(outcome.value);
     outcome.check?.();
   }
+});
+
+it("serializes desktop config and pin saves against automatic worktree cleanup (#6318)", async () => {
+  const f = fixture();
+  let resolveConfig!: (reply: unknown) => void;
+  const config = new Promise((resolve) => { resolveConfig = resolve; });
+  const read = vi.spyOn(f.server, "request").mockReturnValueOnce(config);
+  const send = vi.spyOn(f.server, "send").mockResolvedValue(undefined);
+  const cleanup = f.handle({
+    type: "worktree/cleanup", sourceCwd: f.home, otherSources: [], spare: f.home, running: [], shown: null,
+  }, f.own);
+  const configSave = f.handle({ type: "work/send", message: {
+    id: 21, method: "config/value/write",
+    params: { keyPath: "desktop.worktree-keep-count", value: 3, mergeStrategy: "upsert" },
+  } }, f.own);
+  const pin = f.handle({ type: "prefs/write", values: { pinnedThreads: [thread] } }, f.own);
+  try {
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledWith("config/read", {});
+    expect(send).not.toHaveBeenCalled();
+    expect(f.prefs.read().pinnedThreads).toEqual([]);
+  } finally {
+    resolveConfig({ result: { config: { desktop: { "worktree-auto-cleanup-enabled": false } } } });
+    await Promise.all([cleanup, configSave, pin]);
+  }
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ method: "config/value/write" }), undefined);
+  expect(f.prefs.read().pinnedThreads).toEqual([thread]);
 });
 
 it("reports an unconfirmed Night Shift start within 30 seconds (bug #5634)", async () => {

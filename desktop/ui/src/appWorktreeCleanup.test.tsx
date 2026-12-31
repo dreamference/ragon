@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import * as realGit from "../../electron/src/git";
 import { Prefs } from "../../electron/src/prefs";
+import { WorktreeCleanup, type CleanupRequest } from "../../electron/src/worktree-cleanup";
 import { installMain, settled, sent } from "./desktopMain.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -194,7 +195,12 @@ async function open(): Promise<void> {
     }
   };
 
+  const cleanup = new WorktreeCleanup();
   installMain(checkouts, async (message) => {
+    if (message.type === "worktree/cleanup") {
+      return cleanup.run(message as unknown as CleanupRequest, prefsStore,
+        async () => answers("config/read", {}), (root) => root ?? checkouts);
+    }
     if (message.type === "prefs/read") return prefsStore.read();
     if (message.type === "prefs/write") return prefsStore.write(message.values);
     if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: path.join(dir, "ask") };

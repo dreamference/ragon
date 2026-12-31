@@ -12,6 +12,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { Prefs } from "../../electron/src/prefs";
+import { WorktreeCleanup, type CleanupRequest } from "../../electron/src/worktree-cleanup";
 import { bindThread, create } from "../../electron/src/worktree";
 import * as realGit from "../../electron/src/git";
 import { ACCOUNT_FREE_NODE, installMain, settled, sent } from "./desktopMain.testkit";
@@ -144,7 +146,25 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
       default: return {};
     }
   };
+  const cleanup = new WorktreeCleanup();
+  const retention = new Prefs(path.join(dir, "retention-prefs"));
   installMain(null, async (message) => {
+    if (message.type === "worktree/cleanup") {
+      return cleanup.run(message as unknown as CleanupRequest, {
+        readWorktreeProtection: () => {
+          retention.write({
+            pinnedThreads: storedPrefs.pinnedThreads ?? [],
+            permanentWorktrees: storedPrefs.permanentWorktrees ?? [],
+            worktreeThreads: storedPrefs.worktreeThreads ?? {},
+          });
+          return retention.readWorktreeProtection();
+        },
+        write: (values) => {
+          Object.assign(storedPrefs, values);
+          return retention.write(values);
+        },
+      }, async () => answers("config/read", {}), (root) => root ?? worktreeRoot);
+    }
     if (message.type === "test/wait-for-source-git") return sourceGit;
     if (message.type === "prefs/read") return { ...storedPrefs };
     if (message.type === "prefs/write") return Object.assign(storedPrefs, message.values);

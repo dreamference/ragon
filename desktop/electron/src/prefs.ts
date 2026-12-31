@@ -81,6 +81,7 @@ export function withDefaults(stored: unknown, schema: Record<string, PrefSpec> =
 export class Prefs {
   private readonly file: string;
   private readonly schema: Record<string, PrefSpec>;
+  private recoveredDamagedPrefs = false;
 
   constructor(folder: string, schema: Record<string, PrefSpec> = SCHEMA) {
     this.file = path.join(folder, "prefs.json");
@@ -108,6 +109,26 @@ export class Prefs {
     return withDefaults(stored, this.schema, damaged);
   }
 
+  /** Protections for automatic deletion must come from readable saved preferences. */
+  readWorktreeProtection(): {
+    pinnedThreads: string[];
+    permanentWorktrees: string[];
+    worktreeThreads: Record<string, { checkout: string; [key: string]: Json }>;
+  } | null {
+    const { stored, damaged } = this.load();
+    if (damaged || this.recoveredDamagedPrefs || !stored) return null;
+    const { pinnedThreads = [], permanentWorktrees = [], worktreeThreads = {} } = stored;
+    if (invalid("pinnedThreads", pinnedThreads, this.schema) ||
+        invalid("permanentWorktrees", permanentWorktrees, this.schema) ||
+        !isPlainObject(worktreeThreads) ||
+        Object.values(worktreeThreads).some((link) => !isPlainObject(link) || typeof link.checkout !== "string")) return null;
+    return {
+      pinnedThreads: pinnedThreads as string[],
+      permanentWorktrees: permanentWorktrees as string[],
+      worktreeThreads: worktreeThreads as Record<string, { checkout: string; [key: string]: Json }>,
+    };
+  }
+
   /** Only a stored choice can authorize creating or deleting earlier-question copies. */
   recallChoice(): boolean | null {
     const choice = this.load().stored?.recallQuestions;
@@ -128,7 +149,11 @@ export class Prefs {
     const text = JSON.stringify(saved, null, 2);
     if (text.length > MAX_BYTES) throw new Error("the preferences would be too large");
     fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-    if (damaged) fs.copyFileSync(this.file, `${this.file}.${randomUUID()}.bak`, fs.constants.COPYFILE_EXCL);
+    if (damaged) {
+      // A routine save may recover the file with defaults. The old pins are still unknown to this app.
+      this.recoveredDamagedPrefs = true;
+      fs.copyFileSync(this.file, `${this.file}.${randomUUID()}.bak`, fs.constants.COPYFILE_EXCL);
+    }
     const temporary = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(temporary, text, { mode: 0o600 });
     fs.renameSync(temporary, this.file);

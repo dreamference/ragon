@@ -77,6 +77,7 @@ import { WindowHub, type WindowKind } from "./windows";
 import { TerminalMirror } from "./terminal-mirror";
 import { WindowSession, cascade, follow } from "./window-state";
 import * as worktree from "./worktree";
+import { WorktreeCleanup } from "./worktree-cleanup";
 import { installMenu, installTray, type MenuCommand, keepAwake, notify, setMenuLanguage, showAppMenu, showContextMenu, updateTray } from "./shell";
 import { Notices } from "./notices";
 import { SyncHost } from "./sync-host";
@@ -882,6 +883,7 @@ export function createMessageHandler({
   startupAudit, sshProjects, closeSshProject, sshConnections, mcpSignin, remoteAwake, remoteSessions,
 }: MessageHandlerContext) {
   let editors: Editor[] | null = null;
+  const worktreeCleanup = new WorktreeCleanup();
   /** The worktree root the page read from the agent's config, or `$CODEX_HOME/worktrees`. */
   const worktreeRoot = (root: string | null) => {
     if (root) return worktree.checkWorktreeRoot(root);
@@ -983,7 +985,15 @@ export function createMessageHandler({
         // then vetted against the policy like every message (server.ts).
         const routed = hub.outgoing(String(own.webContents.id), message.message);
         if (routed.reply) send(own, { channel: "work://message", payload: routed.reply });
-        if (routed.send !== null) await server.send(routed.send, message.waited_ms);
+        if (routed.send !== null) {
+          const request = routed.send;
+          const method = (request as { method?: unknown }).method;
+          const send = () => server.send(request, message.waited_ms);
+          // The app-server serializes config/read with both writes. Holding dispatch here also
+          // prevents a write submitted after that read from running while Git removes a checkout.
+          if (method === "config/value/write" || method === "config/batchWrite") await worktreeCleanup.serialize(send);
+          else await send();
+        }
         // The page answered a request for the user (an approval): the pet stops waiting on it.
         const sent = message.message as { id?: unknown; method?: unknown; result?: unknown; error?: unknown };
         if (sent && sent.id !== undefined && sent.method === undefined && petStatus.answered(sent.id)) sendPet();
@@ -1302,6 +1312,11 @@ export function createMessageHandler({
         return worktree.bindThread(await git.checkRoot(message.checkout), message.thread);
       case "worktree/list":
         return worktree.list(await folder(message.sourceCwd), worktreeRoot(message.root));
+      case "worktree/cleanup":
+        return worktreeCleanup.run(message, prefs, async () => {
+          const reply = await server.request("config/read", {}) as { result?: unknown; error?: unknown };
+          return reply.error ? null : reply.result;
+        }, worktreeRoot);
       case "worktree/remove":
         return worktree.remove(await folder(message.sourceCwd), message.checkout, worktreeRoot(message.root), message.snapshot);
       case "worktree/restore":
@@ -1585,7 +1600,7 @@ export function createMessageHandler({
       case "prefs/read":
         return prefs.read();
       case "prefs/write": {
-        const written = prefs.write(message.values);
+        const written = await worktreeCleanup.serialize(() => prefs.write(message.values));
         if ("keepRemoteAwake" in message.values) remoteAwake.setPreference(written.keepRemoteAwake === true);
         if (["petShown", "petSize", "petImage"].some((key) => key in (message.values ?? {}))) syncPet();
         if ("recallQuestions" in (message.values ?? {})) syncRecall();
