@@ -2462,3 +2462,35 @@ fn a_run_left_for_the_scheduler_starts_the_runner_once() {
     });
     assert_eq!(std::fs::read_to_string(&started).unwrap().lines().collect::<Vec<_>>(), [run_id]);
 }
+
+// Bug #2661: on Windows only the elevated sandbox admits a scheduler; while none runs, nothing is saved.
+#[test]
+#[ignore = "bug #2661"]
+fn on_windows_add_and_resume_say_that_nothing_runs_until_a_scheduler_runs() {
+    let mut h = Harness::new();
+    h.env.editor = replacing_editor(&[("status = \"PAUSED\"", "status = \"ACTIVE\"")]);
+    let store = h.store();
+    let run = |system: &str, args: &[&str]| {
+        let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        ragon_automations_cli::run_with_env_on(system, &owned, &h.env)
+    };
+    let add = |id: &'static str| ["add", "--id", id, "--name", "n", "--rrule", "RRULE:FREQ=HOURLY;INTERVAL=1", "--cwd", ".", "--prompt", "Check."];
+    let paused = |id: &str| store.load(id).unwrap().file.unwrap().status == ragon_automations::AutomationStatus::Paused;
+    // Linux and macOS save as before.
+    assert_eq!(run("linux", &add("nightly")).exit_code, 0);
+    assert_eq!(run("linux", &["pause", "nightly"]).exit_code, 0);
+    for args in [&add("new")[..], &["resume", "nightly"], &["edit", "nightly"]] {
+        let answer = run("windows", args);
+        assert_eq!(answer.exit_code, 1, "{}: {}", args[0], answer.stdout);
+        assert!(answer.stderr.contains("Nothing on this PC runs scheduled automations now"), "{}: {}", args[0], answer.stderr);
+    }
+    assert!(store.load("new").is_err() && paused("nightly"), "nothing was saved");
+    let lock = store.sidecars_root().join(".scheduler.lock");
+    let scheduler = ragon_automations_sched::host::acquire_instance_lock(&lock).expect("no other scheduler");
+    for args in [&add("new")[..], &["resume", "nightly"], &["pause", "nightly"], &["edit", "nightly"]] {
+        let answer = run("windows", args);
+        assert_eq!(answer.exit_code, 0, "{}: {}", args[0], answer.stderr);
+    }
+    assert!(!paused("nightly"));
+    drop(scheduler);
+}

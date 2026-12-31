@@ -20,7 +20,7 @@ use crate::doctor::run_doctor;
 use crate::remote::{ApiClient, WEB_PAIRING_SETUP, create_private_dir, write_private_file};
 use crate::{Environment, Output};
 
-pub fn dispatch(raw_args: &[String], env: &Environment) -> Output {
+pub fn dispatch(_system: &str, raw_args: &[String], env: &Environment) -> Output {
     let cmd = match parse(raw_args) {
         Ok(cmd) => cmd,
         Err(msg) => {
