@@ -1081,3 +1081,45 @@ def test_restore_refuses_second_restore_while_first_is_writing(tmp_path):
 
     with patch.object(AccountsThreadMove, "_restore", side_effect=during_restore):
         assert AccountsThreadMove.restore(record) == record["before"]["home"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6754: move-threads writes into the owner's own home")
+@pytest.mark.parametrize("where", [".", "../home", "ask/inner", "sessions/inner"])
+def test_a_root_inside_the_owners_home_is_refused_before_anything_is_written(
+    tmp_path, capsys, where
+):
+    home = _home(tmp_path)
+    store, move = _move_command(tmp_path, home)
+    (home / "web").mkdir()
+    (home / "web/served-account.json").write_text('{"user_id": "owner"}\n', encoding="utf-8")
+    root = home / where
+    before, entries = AccountsThreadMove._content(home), sorted(home.rglob("*"))
+    backup = tmp_path / "bk"
+    args = [*move, "--root", str(root), "--backup", str(backup)]
+    code = _admin(store, [*args, "--manifest", str(tmp_path / "m.json")])
+    assert AccountsThreadMove._content(home) == before
+    assert sorted(home.rglob("*")) == entries
+    assert code == 1
+    assert "the owner's home" in "".join(capsys.readouterr())
+    with pytest.raises(AccountsError, match="the owner's home"):
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], backup)
+    with pytest.raises(AccountsError, match="the owner's home"):
+        AccountsThreadMove.prepare_root(home, root, "7")
+    assert AccountsThreadMove._content(home) == before
+    assert sorted(home.rglob("*")) == entries
+    assert json.loads((home / "web/served-account.json").read_text()) == {"user_id": "owner"}
+    assert not backup.exists()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6754: a move takes over another account's root")
+@pytest.mark.parametrize("served", ['{"user_id": "user-1"}\n', "[]", "not json"])
+def test_a_root_that_serves_another_account_is_refused(tmp_path, served):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "user-1")
+    marker = root / "web/served-account.json"
+    marker.write_text(served, encoding="utf-8")
+    (root / "config.toml").unlink()
+    with pytest.raises(AccountsError, match="another account"):
+        AccountsThreadMove.prepare_root(home, root, "user-2")
+    assert marker.read_text(encoding="utf-8") == served
+    assert not (root / "config.toml").exists()
