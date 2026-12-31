@@ -551,6 +551,8 @@ const ALBUM_QUIET: Duration = Duration::from_secs(1);
 /// The parts of an album read so far; one question when no further part comes.
 struct Album {
     chat_id: i64,
+    /// The topic the parts were sent in, as the messages say it.
+    topic: Option<i64>,
     /// Telegram's `media_group_id`.
     group: String,
     /// The hub's key, resolved once for the album: a second look could open a second topic.
@@ -826,7 +828,8 @@ impl Poller {
                     self.send_albums(|album| album.last_part.elapsed() >= ALBUM_QUIET);
                 }
                 Err(err) => {
-                    self.send_albums(|_| true);
+                    // Telegram counts the parts read so far; the next poll may still bring the rest.
+                    self.send_albums(|album| album.last_part.elapsed() >= ALBUM_QUIET);
                     if err.description.contains("Unauthorized") {
                         self.set_status(RuntimeState::Unauthorized);
                     } else {
@@ -835,7 +838,10 @@ impl Poller {
                     eprintln!("ragon chat: Telegram: {err}; retrying in {}s", backoff.as_secs());
                     tokio::select! {
                         () = tokio::time::sleep(backoff) => {}
-                        () = wait_for_stop(&mut self.stop) => return,
+                        () = wait_for_stop(&mut self.stop) => {
+                            self.send_albums(|_| true);
+                            return;
+                        }
                     }
                     backoff = (backoff * 2).min(Duration::from_secs(300));
                 }
@@ -858,10 +864,15 @@ impl Poller {
 
     /// One update. A part of an album is held for [`Poller::run`] to hand on.
     pub async fn handle(&mut self, update: &Value) {
-        // Whatever else arrives from a chat (a `/stop`, a next question) goes after its album.
-        let from = update.pointer("/message/chat/id").or_else(|| update.pointer("/callback_query/message/chat/id")).and_then(Value::as_i64);
-        let group = update.pointer("/message/media_group_id").and_then(Value::as_str);
-        self.send_albums(|album| from.is_none_or(|chat| chat == album.chat_id) && group != Some(album.group.as_str()));
+        // Whatever else arrives from a chat (a `/stop`, a next question) goes after its album. A part
+        // of another album does not cut one, nor does a message of another topic.
+        if update.pointer("/message/media_group_id").is_none() {
+            let other = update.get("message").or_else(|| update.pointer("/callback_query/message"));
+            let from = other.and_then(|message| message.pointer("/chat/id")).and_then(Value::as_i64);
+            let topic = other.and_then(topic_of_message);
+            // The main chat may be any topic's: the hub's key sends it to the one last used.
+            self.send_albums(|album| from.is_none_or(|chat| chat == album.chat_id) && (topic.is_none() || album.topic.is_none() || topic == album.topic));
+        }
         let paired = paired_users(&self.dir, self.accounts);
         if let Some(message) = update.get("message") {
             let Some(chat_id) = message.pointer("/chat/id").and_then(Value::as_i64) else { return };
@@ -930,7 +941,8 @@ impl Poller {
                 let _ = self.hub.send(Inbound::Text { chat: key, text });
                 return;
             }
-            let held = self.albums.iter().position(|album| album.chat_id == chat_id && group == Some(album.group.as_str()));
+            let group = message.get("media_group_id").and_then(Value::as_str);
+            let held = self.albums.iter().position(|album| album.chat_id == chat_id && album.topic == message_topic && group == Some(album.group.as_str()));
             let key = match held {
                 Some(i) => self.albums[i].key.clone(),
                 None => topic_key(chat_id, self.resolve_topic(chat_id, message_topic).await),
@@ -950,7 +962,7 @@ impl Poller {
             };
             let last_part = Instant::now();
             let Some(i) = held else {
-                self.albums.push(Album { chat_id, group: group.to_string(), key, text, attachments, dropped, last_part });
+                self.albums.push(Album { chat_id, topic: message_topic, group: group.to_string(), key, text, attachments, dropped, last_part });
                 return;
             };
             let album = &mut self.albums[i];
