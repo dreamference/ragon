@@ -851,6 +851,18 @@ describe("managed worktrees", () => {
     await expect(worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: "relative" })).rejects.toThrow("absolute");
   }, 45_000);
 
+  it.fails.each(["feature/über", "issue#42", "a+b(c),d=e"])("start from the chosen branch %s (bug #6715)", async (branch) => {
+    const { source, root } = repo();
+    run(source, "checkout", "-q", "-b", branch);
+    fs.writeFileSync(path.join(source, "src", "main.py"), "print('chosen')\n");
+    run(source, "commit", "-q", "-am", "chosen");
+    const chosen = run(source, "rev-parse", "HEAD");
+    run(source, "checkout", "-q", "main");
+    const created = await worktree.create({ sourceCwd: source, base: branch, withChanges: false, worktreeRoot: root });
+    expect(created.headSha).toBe(chosen);
+    expect(run(created.root, "rev-parse", "HEAD")).toBe(chosen);
+  }, 30_000);
+
   it("restores a binary snapshot larger than the diff display buffer (bug #6183)", async () => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
