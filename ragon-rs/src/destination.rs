@@ -176,13 +176,10 @@ impl Network {
     }
 
     fn remember_at(path: &Path, live: Option<Self>) -> Result<Option<Self>> {
-        let stored = match read_record(path) {
-            // The live network is written below, which moves a damaged record aside.
-            Err(error) if live.is_some() && is_damaged(&error) => serde_json::json!({}),
-            other => other?,
-        };
+        let stored = read_record(path)?;
         if let Some(network) = live {
-            if Self::recorded(&stored)?.as_ref() != Some(&network) {
+            // A saved network that cannot be read is replaced by the live one.
+            if Self::recorded(&stored).ok().flatten().as_ref() != Some(&network) {
                 update_record(path, |record| {
                     record["netbird_network"] = Value::String(network.addresses.join(" "));
                     record["netbird_domain"] = Value::String(network.domain.clone());
@@ -311,7 +308,42 @@ fn routed_by(_: IpAddr, _: &[if_addrs::Interface]) -> Result<bool> {
     bail!("cannot determine the route to the node on this platform")
 }
 
+/// The record. A damaged one is moved aside by the first read of it, under the lock of its writers.
 fn read_record(path: &Path) -> io::Result<Value> {
+    match parse_record(path) {
+        Ok(record) if record.is_object() => Ok(record),
+        Err(error) if !is_damaged(&error) => Err(error),
+        _ => {
+            let _lock = record_lock(path)?;
+            quarantined_record(path)
+        }
+    }
+}
+
+fn record_lock(path: &Path) -> io::Result<std::fs::File> {
+    crate::node::node_file_lock(path.parent().unwrap_or_else(|| Path::new(".")))
+}
+
+/// The record for a caller that holds [`record_lock`]: one that is not a JSON object is renamed
+/// to [`damaged_path`] and read as empty. It is read again here, as a writer may have been first.
+fn quarantined_record(path: &Path) -> io::Result<Value> {
+    match parse_record(path) {
+        Ok(record) if record.is_object() => Ok(record),
+        Err(error) if !is_damaged(&error) => Err(error),
+        _ => {
+            let kept = damaged_path(path);
+            fs::rename(path, &kept)?;
+            eprintln!(
+                "{} was damaged; it is kept as {} and written anew.",
+                path.display(),
+                kept.display()
+            );
+            Ok(serde_json::json!({}))
+        }
+    }
+}
+
+fn parse_record(path: &Path) -> io::Result<Value> {
     match fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(serde_json::json!({})),
@@ -326,7 +358,8 @@ fn is_damaged(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof)
 }
 
-/// Where [`update_record`] keeps a damaged record. While it is there, a record without a VPN network
+/// Where [`quarantined_record`] keeps a damaged record. While it is there, a record without a
+/// VPN network
 /// proves nothing: the damaged one may have named it.
 fn damaged_path(path: &Path) -> PathBuf {
     path.with_extension("json.damaged")
@@ -336,21 +369,8 @@ pub(crate) fn update_record(
     path: &Path,
     update: impl FnOnce(&mut Value) -> io::Result<()>,
 ) -> io::Result<()> {
-    let _lock = crate::node::node_file_lock(path.parent().unwrap_or_else(|| Path::new(".")))?;
-    let mut record = match read_record(path) {
-        Ok(record) if record.is_object() => record,
-        Err(error) if !is_damaged(&error) => return Err(error),
-        _ => {
-            let kept = damaged_path(path);
-            fs::rename(path, &kept)?;
-            eprintln!(
-                "{} was damaged; it is kept as {} and written anew.",
-                path.display(),
-                kept.display()
-            );
-            serde_json::json!({})
-        }
-    };
+    let _lock = record_lock(path)?;
+    let mut record = quarantined_record(path)?;
     update(&mut record)?;
     if record.is_null() {
         return fs::remove_file(path);
