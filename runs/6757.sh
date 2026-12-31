@@ -1,29 +1,15 @@
 #!/usr/bin/env bash
-# est_minutes=15 needs=none platform=linux scope=shared
-# The test creates its own files and repositories.
+# est_minutes=6 needs=none platform=linux,spark,mac scope=shared kit=none tools=git,cargo
+# A failed git status falls back to stat comparison instead of reporting a clean tree.
 set -euo pipefail
-
-issue=6757
-repo=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
-head=${RUN_HEAD:-$(git -C "$repo" rev-parse HEAD)}
-platform=${RUN_PLATFORM:-$(uname -s)-$(uname -m)}
-log=$(mktemp)
-
-receipt() {
-    local rc=$? result=FAIL
-    rm -f -- "$log"
-    if (( rc == 0 )); then result=PASS; fi
-    printf 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none\n' "$issue" "$result" "$platform" "$head"
-    if (( rc != 0 )); then exit 1; fi
-}
-trap receipt EXIT
-
-cd "$repo/ragon-code-rs"
-check() {
-    local target=$1 test=$2
-    cargo test --locked -j 4 --lib "$test" -- --exact >"$log" 2>&1 || { tail -n 25 "$log"; exit 1; }
-    grep -Fxq "test $test ... ok" "$log" || { tail -n 25 "$log"; exit 1; }
-    printf 'PASS %s::%s\n' "$target" "$test"
-}
-
-check src/changed.rs changed::tests::failed_git_status_falls_back_to_stat_and_detects_working_tree_edit
+export RUN_REPO="${RUN_REPO:-$(cd -- "$(dirname -- "$0")/.." && pwd)}"
+export RUN_HEAD="${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}"
+export RUN_ISSUE="${RUN_ISSUE:-6757}"
+export RUN_PLATFORM="${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]' | sed 's/^darwin$/mac/')}"
+export RUN_EVIDENCE="${RUN_EVIDENCE:-${TMPDIR:-/tmp}/ragon-proof-6757-$RUN_HEAD}"
+source "$RUN_REPO/runs/common.bash"
+start_run 6757 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+source "$RUN_REPO/runs/index-proof.bash"
+prepare_index
+prove_index changed::tests::failed_git_status_falls_back_to_stat_and_detects_working_tree_edit --lib
+finish_run
