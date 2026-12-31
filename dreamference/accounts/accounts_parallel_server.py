@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Final
 
 from dreamference.accounts.accounts_enterprise_provider import PROVIDER_IO_SCOPE
+from dreamference.accounts.lifecycle import WIPE_IO_SCOPE
 
 Request = socket.socket | tuple[bytes, socket.socket]
 MAX_CONNECTIONS: Final[int] = 8
@@ -26,6 +27,7 @@ class AccountsParallelServer(ThreadingHTTPServer):
         self.writer_refusal: str | None = None
         self.maintenance: Callable[[], None] | None = None
         self._next_maintenance = time.monotonic() + 3600
+        self._maintainer: threading.Thread | None = None
         self._connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._accounts = threading.Lock()
         self._callbacks = threading.BoundedSemaphore(MAX_CALLBACKS)
@@ -38,10 +40,23 @@ class AccountsParallelServer(ThreadingHTTPServer):
         now = time.monotonic()
         if self.maintenance is not None and now >= self._next_maintenance:
             self._next_maintenance = now + 3600
-            with self.account_request(callback=False):
-                # The refusal can arrive while this waits for the account lock.
-                if not self.writer_refusal:
-                    self.maintenance()
+            self.start_maintenance()
+
+    def start_maintenance(self) -> None:
+        """Run maintenance beside the accept loop, one run at a time; a wipe may take long."""
+        if self._maintainer is not None and self._maintainer.is_alive():
+            return
+        maintainer = threading.Thread(
+            target=self._maintain, name="accounts-maintenance", daemon=True
+        )
+        maintainer.start()
+        self._maintainer = maintainer
+
+    def _maintain(self) -> None:
+        with self.account_request(callback=False):
+            # The refusal can arrive while this waits for the account lock.
+            if self.maintenance is not None and not self.writer_refusal:
+                self.maintenance()
 
     def process_request(self, request: Request, client_address: tuple[str, int]) -> None:
         """Hold new connections in the listen queue while every slot is taken."""
@@ -66,14 +81,14 @@ class AccountsParallelServer(ThreadingHTTPServer):
         Yields False, and admits nothing, when too many callbacks are already waiting.
         """
         if not callback:
-            with self._accounts:
+            with self._accounts, self._wipes_outside():
                 yield True
             return
         if not self._callbacks.acquire(blocking=False):
             yield False
             return
         try:
-            with self._provider, self._accounts:
+            with self._provider, self._accounts, self._wipes_outside():
                 token = PROVIDER_IO_SCOPE.set(self.provider_io)
                 try:
                     yield True
@@ -83,8 +98,17 @@ class AccountsParallelServer(ThreadingHTTPServer):
             self._callbacks.release()
 
     @contextmanager
+    def _wipes_outside(self) -> Iterator[None]:
+        """Let another account request run while this one erases an account's files."""
+        token = WIPE_IO_SCOPE.set(self.provider_io)
+        try:
+            yield
+        finally:
+            WIPE_IO_SCOPE.reset(token)
+
+    @contextmanager
     def provider_io(self) -> Iterator[None]:
-        """Let another account request run during transport, reacquiring even on failure."""
+        """Let another account request run during slow work, reacquiring even on failure."""
         self._accounts.release()
         try:
             yield

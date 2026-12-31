@@ -548,9 +548,10 @@ class AccountsService:
         try:
             if isinstance(oauth, AccountsOauth):
                 life = AccountLifecycle(oauth.store)
-                cls._maintain_primary(oauth, life)
                 if isinstance(httpd, AccountsParallelServer):
                     httpd.maintenance = lambda: cls._maintain_primary(oauth, life)
+                else:
+                    cls._maintain_primary(oauth, life)
                 Thread(
                     target=oauth.remote_policy.feedback.sweep_until_stopped,
                     args=(stop_feedback, cls.log),
@@ -567,6 +568,9 @@ class AccountsService:
                         daemon=True,
                     ).start()
             cls.log(f"accounts service on {LISTEN_HOST}:{httpd.server_address[1]}")
+            if isinstance(httpd, AccountsParallelServer):
+                # Last, when this thread has no more use for the store; a slow wipe delays nobody.
+                httpd.start_maintenance()
             with contextlib.suppress(KeyboardInterrupt):
                 httpd.serve_forever()
         finally:

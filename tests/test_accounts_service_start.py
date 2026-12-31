@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -356,10 +357,12 @@ class DueSweep:
         self.thread = threading.Thread(
             target=lambda: self.statuses.append(AccountsService.serve(oauth, 0)), daemon=True
         )
+        self.thread.start()
+        assert serving.wait(10)
+        self._let_the_startup_run_end()
+        waiting.clear()
         self.httpd._accounts.acquire()
         try:
-            self.thread.start()
-            assert serving.wait(10)
             # Removed after the sweep at startup, so only the hourly one can erase it.
             AccountLifecycle(store, clock=lambda: 1.0).remove("expired", "admin")
             httpd._next_maintenance = 0
@@ -367,6 +370,14 @@ class DueSweep:
         except BaseException:
             self.httpd._accounts.release()
             raise
+
+    def _let_the_startup_run_end(self) -> None:
+        """The run at startup has its own thread; it is over before the account is removed."""
+        deadline = time.monotonic() + 10
+        while self.httpd._maintainer is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert self.httpd._maintainer is not None
+        self.httpd._maintainer.join(10)
 
     def finish(self) -> int:
         """Release the account lock and return the service's exit status once it has stopped."""
@@ -454,13 +465,50 @@ def test_primary_listener_erases_on_the_hour_without_requests(tmp_path, monkeypa
 
     def serve(server):
         nonlocal moment
+        server._maintainer.join(10)
         AccountLifecycle(store, clock=lambda: 1.0).remove("person", "admin")
         moment += 3599
         server.service_actions()
         assert store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
         moment += 1
         server.service_actions()
+        server._maintainer.join(10)
         assert not store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
 
     monkeypatch.setattr(accounts_parallel_server.AccountsParallelServer, "serve_forever", serve)
     assert AccountsService.main(["--port", "0", "--store", str(path)]) == 0
+
+
+def test_the_listener_serves_while_the_startup_erasure_wipes(tmp_path, monkeypatch):
+    from dreamference.accounts import accounts_parallel_server
+
+    path = tmp_path / "accounts.db"
+    store = AccountsStore(path, primary_name="fixture", audit_sink=[].append)
+    store.create_user("admin", "adminpw")
+    uid = store.create_user("person", "personpw")["user_id"]
+    AccountLifecycle(store, clock=lambda: 1.0).remove("person", "admin")
+    release = threading.Event()
+    released_in_time: list[bool] = []
+    served: list[bool] = []
+
+    def wipe(self: AccountLifecycle, user_id: str, username: str) -> None:
+        released_in_time.append(release.wait(5))
+
+    monkeypatch.setattr(AccountLifecycle, "_wipe_home", wipe)
+    monkeypatch.setattr(
+        accounts_service.AccountsEnterpriseRecheckRunner, "start", lambda self: None
+    )
+    oauth = AccountsService.build(store)
+    monkeypatch.setattr(oauth.control_watch, "start_sweeper", lambda log: None)
+    monkeypatch.setattr(AccountsService, "build", classmethod(lambda cls, store: oauth))
+
+    def serve(server):
+        served.append(not released_in_time)
+        release.set()
+        server._maintainer.join(10)
+
+    monkeypatch.setattr(accounts_parallel_server.AccountsParallelServer, "serve_forever", serve)
+    assert AccountsService.main(["--port", "0", "--store", str(path)]) == 0
+    assert served == [True], "the listener waited for the wipe"
+    assert released_in_time == [True]
+    assert not store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()

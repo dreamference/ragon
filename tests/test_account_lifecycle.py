@@ -2,13 +2,18 @@
 
 import hashlib
 import json
+import threading
+from collections.abc import Callable
 from contextlib import closing
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from dreamference.accounts import lifecycle
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_parallel_server import AccountsParallelServer
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.lifecycle import EXPORT_PATH, KEEP_SECONDS, AccountLifecycle
 
@@ -127,25 +132,54 @@ def test_an_account_cannot_be_restored_while_its_files_are_wiped(fx: Fixture) ->
     fx.life.remove("ana", "root")
     fx.now += KEEP_SECONDS
 
-    with closing(AccountsStore(fx.store.path, "node", fx.lines.append).db) as connection:
-        other = AccountsStore(fx.store.path, "node", fx.lines.append)
-        second = AccountLifecycle(other, wipe=lambda uid, name: None, clock=lambda: fx.now)
+    refused: list[str] = []
+    active = threading.Lock()
+    found = threading.Event()
 
-        def wipe(user_id: str, username: str) -> None:
+    def wipe(user_id: str, username: str) -> None:
+        # Two wipers in one directory trip over each other's deletions.
+        if not active.acquire(blocking=False):
+            raise FileNotFoundError("another wiper removed the entry")
+        try:
             kept = connection.execute(
                 "SELECT 1 FROM lifecycle_removed WHERE user_id = ?", (user_id,)
             )
             assert kept.fetchone(), "the rows stay until the files are gone"
-            # Another process finds the same expired account and may finish it, never restore it.
-            with pytest.raises(AccountsError, match="is over"):
-                second.restore("ana", "root")
+            # Another process finds the same expired account: it waits, and never restores it.
+            thread.start()
+            assert found.wait(10)
+            thread.join(0.5)
+            assert thread.is_alive(), refused
             fx.wiped.append(username)
+        finally:
+            active.release()
 
+    def restore() -> None:
+        other = AccountsStore(fx.store.path, "node", fx.lines.append)
+
+        def clock() -> float:
+            found.set()
+            return fx.now
+
+        second = AccountLifecycle(other, wipe=wipe, clock=clock)
+        try:
+            second.restore("ana", "root")
+        except AccountsError as error:
+            refused.append(str(error))
+        finally:
+            other.db.close()
+
+    thread = threading.Thread(target=restore, daemon=True)
+    with closing(AccountsStore(fx.store.path, "node", fx.lines.append).db) as connection:
         fx.life.wipe = wipe
-        fx.life.sweep()
-        other.db.close()
+        assert fx.life.sweep() == ["ana"]
+    thread.join(10)
 
+    assert not thread.is_alive()
+    assert len(refused) == 1 and "is over" in refused[0] and "pending" not in refused[0], refused
+    assert not any("FileNotFoundError" in line for line in fx.lines), fx.lines
     assert fx.wiped == ["ana"]
+    assert not list(fx.store.path.parent.glob(".erase-*"))
     assert not fx.store.db.execute("SELECT 1 FROM users WHERE username = 'ana'").fetchone()
     assert fx.life.removed() == []
 
@@ -534,3 +568,92 @@ def test_overdue_legacy_erasure_preserves_account_id_for_unmanaged_copies(fx):
     assert fx.wiped == ["ana"]
     assert not fx.store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
     assert any(uid in line and "backup" in line and "--root" in line for line in fx.lines)
+
+
+def test_a_slow_erasure_in_the_service_holds_up_no_other_request(fx: Fixture) -> None:
+    fx.life.remove("ana", "root")
+    fx.now += KEEP_SECONDS
+    wiping, release, waiting = threading.Event(), threading.Event(), threading.Event()
+    released_in_time: list[bool] = []
+
+    def wipe(user_id: str, username: str) -> None:
+        wiping.set()
+        released_in_time.append(release.wait(5))
+
+    fx.life.wipe = wipe
+    server = AccountsParallelServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+
+    def request(action: Callable[[], object]) -> threading.Thread:
+        def run() -> None:
+            with server.account_request(callback=False):
+                action()
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread
+
+    def purge_again() -> None:
+        waiting.set()
+        with pytest.raises(AccountsError, match="is over"):
+            fx.life.restore("ana", "root")
+
+    try:
+        server.maintenance = fx.life.sweep
+        server._next_maintenance = 0
+        server.service_actions()
+        assert wiping.wait(10)
+        assert not released_in_time, "the accept loop waited for the wipe"
+        # A request for the same account waits for the wiper without holding the others up.
+        second = request(purge_again)
+        assert waiting.wait(2), "the service lock is held during the wipe"
+        third = request(lambda: fx.store.create_user("ben", "benpw"))
+        third.join(2)
+        assert not third.is_alive(), "the service lock is held during the wipe"
+        assert second.is_alive()
+    finally:
+        release.set()
+        for thread in threading.enumerate():
+            if thread is not threading.current_thread() and thread.daemon:
+                thread.join(10)
+        server.server_close()
+
+    assert released_in_time == [True]
+    assert not fx.store.db.execute("SELECT 1 FROM users WHERE username = 'ana'").fetchone()
+
+
+def test_self_erasure_in_the_service_holds_up_no_other_request(fx: Fixture) -> None:
+    release, wiping = threading.Event(), threading.Event()
+    released_in_time: list[bool] = []
+    results: list[dict[str, Any]] = []
+
+    def wipe(user_id: str, username: str) -> None:
+        wiping.set()
+        released_in_time.append(release.wait(5))
+
+    fx.life.wipe = wipe
+    server = AccountsParallelServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+
+    def delete() -> None:
+        with server.account_request(callback=False):
+            results.append(fx.life.start_removal("ana", "self", erase_id=fx.uid))
+
+    def write() -> None:
+        with server.account_request(callback=False):
+            fx.store.create_user("ben", "benpw")
+
+    threads = [threading.Thread(target=target, daemon=True) for target in (delete, write)]
+    try:
+        threads[0].start()
+        assert wiping.wait(10)
+        threads[1].start()
+        threads[1].join(2)
+        assert not threads[1].is_alive(), "the service lock is held during the wipe"
+    finally:
+        release.set()
+        for thread in threads:
+            if thread.ident is not None:
+                thread.join(10)
+        server.server_close()
+
+    assert released_in_time == [True]
+    assert results[0]["erasurePending"] is False

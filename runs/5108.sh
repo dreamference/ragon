@@ -7,7 +7,10 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 5108 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 6 \
+run_pytest 9 \
+    tests/test_account_lifecycle.py::test_a_slow_erasure_in_the_service_holds_up_no_other_request \
+    tests/test_account_lifecycle.py::test_self_erasure_in_the_service_holds_up_no_other_request \
+    tests/test_accounts_service_start.py::test_the_listener_serves_while_the_startup_erasure_wipes \
     tests/test_account_lifecycle.py::test_slow_erasure_allows_an_unrelated_account_write \
     tests/test_account_lifecycle.py::test_an_account_cannot_be_restored_while_its_files_are_wiped \
     tests/test_account_lifecycle.py::test_a_failed_wipe_keeps_the_expired_account_for_the_next_sweep \

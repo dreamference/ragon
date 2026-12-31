@@ -19,11 +19,14 @@ Every user-facing text is in ``TEXT``, English source with keys ready for the tr
 
 import hashlib
 import json
+import os
 import secrets
 import shutil
 import sqlite3
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Final
 
@@ -31,6 +34,7 @@ from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_home import HOMES, AccountsHome
 from dreamference.accounts.accounts_store import KEY_STORE_UNAVAILABLE, AccountsStore
 from dreamference.accounts.accounts_thread_move import DATABASES, INDEX_FILES
+from dreamference.config.file_lock import FileLock
 
 KEEP_SECONDS: Final[int] = 30 * 24 * 3600
 EXPORT_SECONDS: Final[int] = 24 * 3600
@@ -38,6 +42,11 @@ KIND_KEY: Final[str] = "key"
 KIND_SESSION: Final[str] = "session"
 STOP_KINDS: Final[tuple[str, ...]] = ("device", KIND_KEY, KIND_SESSION)
 EXPORT_PATH: Final[str] = "/ragon/v1/export/"
+
+# A server that serializes its requests sets this to let others run while an erasure waits on files.
+WIPE_IO_SCOPE: Final[ContextVar[Callable[[], AbstractContextManager[None]] | None]] = ContextVar(
+    "wipe_io_scope", default=None
+)
 
 TEXT: Final[dict[str, str]] = {
     "lifecycle.removed": "{name} is disabled. Their keys and devices are revoked. Their data is kept until {date}.",
@@ -412,6 +421,7 @@ class AccountLifecycle:
 
         An expired keep is never restored, so nothing brings the account back in between; its rows
         stay until the files are gone, and a wipe that failed or was cut off is done again.
+        One account has one wiper at a time, across processes: a second one waits and looks again.
         """
         db = self.store.db
         # Under the lock: a restore that began before the keep was over is finished by now.
@@ -419,7 +429,27 @@ class AccountLifecycle:
             db.execute("BEGIN IMMEDIATE")
             if not self._erasable(user_id):
                 return False
-        self.wipe(user_id, username)
+        outside = WIPE_IO_SCOPE.get() or nullcontext
+        lock = self.store.path.parent / f".erase-{user_id}.lock"
+        # Closing the file releases the lock, so a killed wiper holds up nobody.
+        with os.fdopen(os.open(lock, os.O_RDONLY | os.O_CREAT, 0o644), "rb") as handle:
+            with outside():
+                FileLock.lock(handle)
+            erased = self._erase_locked(user_id, username, outside)
+            if erased or not self._erasable(user_id):
+                # Windows refuses while another wiper has it open; the last one removes it.
+                with suppress(OSError):
+                    lock.unlink()
+        return erased
+
+    def _erase_locked(
+        self, user_id: str, username: str, outside: Callable[[], AbstractContextManager[None]]
+    ) -> bool:
+        db = self.store.db
+        if not self._erasable(user_id):
+            return False
+        with outside():
+            self.wipe(user_id, username)
         with db:
             db.execute("BEGIN IMMEDIATE")
             if not self._erasable(user_id):
