@@ -643,6 +643,67 @@ fn fetch_reports_an_html_shell_without_readable_body_text() {
     );
 }
 
+/// A human check whose only readable words are its title: the rest is a script.
+const TITLE_ONLY_HUMAN_CHECK: &[u8] = b"<html><head><title>Are you a robot?</title></head>\
+    <body><script>challenge()</script><noscript>Enable JavaScript</noscript></body></html>";
+
+#[test]
+#[ignore = "bug #5465: a human check that is only a title loses its note"]
+fn fetch_names_a_human_check_that_is_only_a_title() {
+    let server = Server::start(|_| response("200 OK", "text/html", TITLE_ONLY_HUMAN_CHECK, ""));
+    let output = fetch(&[&server.base], &[]);
+    let printed = stdout(&output);
+    assert!(output.status.success(), "{printed}");
+    assert!(
+        printed.starts_with("[a human check, not the page: "),
+        "{printed}"
+    );
+    assert!(printed.contains("do not cite it"), "{printed}");
+}
+
+#[test]
+#[ignore = "bug #5465: a human check that is only a title becomes a source"]
+fn read_does_not_number_a_human_check_that_is_only_a_title() {
+    let pages = Server::start(|_| response("200 OK", "text/html", TITLE_ONLY_HUMAN_CHECK, ""));
+    let json = format!(
+        r#"{{"query": "q", "answers": [], "unresponsive_engines": [],
+          "results": [{{"title": "Shop", "url": "{}/shop", "content": "shop snippet", "engine": "e"}}]}}"#,
+        pages.base
+    );
+    let searxng =
+        Server::start(move |_| response("200 OK", "application/json", json.as_bytes(), ""));
+    let output = search(
+        &["--read", "q", "--json"],
+        &[("DREAMFERENCE_SEARXNG_URL", &searxng.base)],
+    );
+    let printed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(printed["sources"][0]["number"], 0, "{printed}");
+    let error = printed["sources"][0]["error"].as_str().unwrap();
+    assert!(error.starts_with("a human check, not the page"), "{error}");
+}
+
+/// An HTTP error is reported with its status, whether or not its page has readable text.
+#[test]
+fn fetch_reports_the_status_of_an_error_page_without_readable_body_text() {
+    for status in ["403 Forbidden", "503 Service Unavailable"] {
+        let server = Server::start(move |_| {
+            response(
+                status,
+                "text/html",
+                b"<title>Error</title><body><script>start()</script></body>",
+                "",
+            )
+        });
+        let output = fetch(&[&server.base], &[]);
+        assert_eq!(output.status.code(), Some(1));
+        let printed = stdout(&output);
+        assert!(
+            printed.starts_with(&format!("❌ request failed: HTTP {status}")),
+            "{printed}"
+        );
+    }
+}
+
 /// An agent like a share link's walk uses, which resolves only loopback addresses: a walk that
 /// requested the Google URL it should only have read fails here instead of leaving the machine.
 fn loopback_only_agent() -> ureq::Agent {
@@ -1440,6 +1501,45 @@ fn the_router_is_tried_first_and_only_addresses_that_answer_are_kept() {
             .iter()
             .any(|line| line.starts_with("GET /invented"))
     );
+}
+
+/// The router's own snippet is what is cited, so an address only has to answer.
+#[test]
+#[ignore = "bug #5465: a router address that needs JavaScript counts as dead"]
+fn a_router_address_that_answers_with_a_page_that_needs_javascript_is_kept() {
+    let pages = Server::start(|_| {
+        response(
+            "200 OK",
+            "text/html",
+            b"<title>App</title><body><script>start()</script></body>",
+            "",
+        )
+    });
+    let body = format!(
+        r#"{{"results": [{{"url": "{}/app", "title": "App page", "snippet": "found"}}]}}"#,
+        pages.base
+    );
+    let router =
+        Server::start(move |_| response("200 OK", "application/json", body.as_bytes(), ""));
+    let searxng =
+        Server::start(|_| response("200 OK", "application/json", SEARXNG_JSON.as_bytes(), ""));
+    let home = router_home(
+        "shell",
+        "\"router\", \"searxng\"",
+        Some(&format!("{}/route", router.base)),
+    );
+    let output = search(
+        &["lisbon"],
+        &[
+            ("DREAMFERENCE_SEARXNG_URL", &searxng.base),
+            ("HOME", home.to_str().unwrap()),
+        ],
+    );
+    let printed = stdout(&output);
+    assert!(output.status.success(), "{printed}");
+    assert!(printed.contains("App page"), "{printed}");
+    assert!(!printed.contains("NOTE"), "{printed}");
+    assert!(searxng.requests().is_empty());
 }
 
 #[test]
