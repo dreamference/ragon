@@ -61,7 +61,7 @@ const UNREADABLE: &str = "could not be read, so it is not indexed";
 /// A workbook's worksheets as located units.
 pub fn sheets(bytes: &[u8]) -> Result<Vec<Unit>> {
     let bounded_ods = ods::without_oversized_sheets(bytes)?;
-    let (bounded_xls, oversized_xls) = xls::without_oversized_sheets(bytes)?;
+    let (bounded_xls, skipped_xls) = xls::without_oversized_sheets(bytes)?;
     let source = bounded_ods
         .as_ref()
         .map_or(bounded_xls.as_deref().unwrap_or(bytes), |(zip, _)| {
@@ -81,8 +81,8 @@ pub fn sheets(bytes: &[u8]) -> Result<Vec<Unit>> {
     let mut read = 0usize;
     for (number, (index, name)) in names.into_iter().enumerate() {
         let group = number as u32 + 1;
-        if oversized_xls.contains(&index) {
-            units.push(sheet_notice(&name, group, &mut line, TOO_LARGE));
+        if let Some((_, notice)) = skipped_xls.iter().find(|(sheet, _)| *sheet == index) {
+            units.push(sheet_notice(&name, group, &mut line, notice));
             continue;
         }
         if let Some((_, notice)) = bounded_ods

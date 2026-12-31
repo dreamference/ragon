@@ -1,17 +1,25 @@
 //! Preflight for BIFF workbooks. Calamine builds every XLS range in its constructor.
+//! The preflight must not refuse what Calamine opens: it follows the container as Calamine does,
+//! short last sector included, and a sheet it cannot measure is skipped alone.
 
 use anyhow::{anyhow, ensure, Context, Result};
 use std::collections::HashSet;
 
-use super::MAX_CELLS;
+use super::{MAX_CELLS, TOO_LARGE, UNREADABLE};
 
 const CFB: &[u8] = &[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 const END: usize = 0xffff_fffe;
-const FREE: usize = 0xffff_ffff;
+/// Sector numbers from here up are markers, not sectors.
+const RESERVED: usize = 0xffff_fffa;
+const DIF_SECTOR: usize = 0xffff_fffc;
 const MINI_SIZE: usize = 64;
 const MINI_CUTOFF: usize = 4096;
 
-pub(super) fn without_oversized_sheets(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Vec<usize>)> {
+/// The bytes without the sheets that are not to be read, and each of those sheets' place in the
+/// workbook with the notice that says why.
+type Bounded = (Option<Vec<u8>>, Vec<(usize, &'static str)>);
+
+pub(super) fn without_oversized_sheets(bytes: &[u8]) -> Result<Bounded> {
     if !bytes.starts_with(CFB) {
         return Ok((None, Vec::new()));
     }
@@ -39,17 +47,21 @@ pub(super) fn without_oversized_sheets(bytes: &[u8]) -> Result<(Option<Vec<u8>>,
     };
 
     let mut retained = 0;
-    let mut oversized = Vec::new();
+    let mut skipped = Vec::new();
+    let mut positions = Vec::new();
     for (index, &(position, start)) in pointers.iter().enumerate() {
-        ensure!(start >= cursor, "XLS sheet overlaps workbook metadata");
-        let cost = sheet_cells(&book, start).context("could not inspect XLS sheet")?;
-        if cost > MAX_CELLS - retained {
-            oversized.push((index, position));
-        } else {
-            retained += cost;
-        }
+        let notice = match sheet_cells(&book, start) {
+            Some(cost) if cost <= MAX_CELLS - retained => {
+                retained += cost;
+                continue;
+            }
+            Some(_) => TOO_LARGE,
+            None => UNREADABLE,
+        };
+        skipped.push((index, notice));
+        positions.push(position);
     }
-    if oversized.is_empty() {
+    if skipped.is_empty() {
         return Ok((None, Vec::new()));
     }
 
@@ -57,15 +69,12 @@ pub(super) fn without_oversized_sheets(bytes: &[u8]) -> Result<(Option<Vec<u8>>,
     // sheet offsets stay intact, and Calamine does not see their dimensions or cells.
     let mut bounded = bytes.to_vec();
     let eof = u32::try_from(globals_eof)?.to_le_bytes();
-    for &(_, position) in &oversized {
+    for &position in &positions {
         for (offset, byte) in eof.into_iter().enumerate() {
             bounded[stream.file_offset(position + offset)] = byte;
         }
     }
-    Ok((
-        Some(bounded),
-        oversized.into_iter().map(|(index, _)| index).collect(),
-    ))
+    Ok((Some(bounded), skipped))
 }
 
 fn sheet_cells(book: &[u8], mut cursor: usize) -> Option<usize> {
@@ -75,7 +84,8 @@ fn sheet_cells(book: &[u8], mut cursor: usize) -> Option<usize> {
     let (mut first_col, mut last_col) = (usize::MAX, 0);
     let mut before_bof = true;
     let mut depth = 0;
-    loop {
+    // A stream may end without an EOF record; Calamine then keeps what it has read.
+    while cursor != book.len() {
         let (kind, body) = record(book, &mut cursor)?;
         match kind {
             0x0809 if before_bof => before_bof = false,
@@ -139,24 +149,53 @@ fn record<'a>(book: &'a [u8], cursor: &mut usize) -> Option<(usize, &'a [u8])> {
     Some((kind, book.get(start..*cursor)?))
 }
 
+/// A stream of the compound file as the runs of file bytes that hold it. A run is shorter than
+/// its sector where the file ends early.
 struct Stream {
-    offsets: Vec<usize>,
-    block: usize,
+    /// Where each run starts in the stream, where in the file, and how long it is.
+    runs: Vec<(usize, usize, usize)>,
     len: usize,
 }
 
 impl Stream {
+    fn new() -> Self {
+        Self {
+            runs: Vec::new(),
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, offset: usize, count: usize) {
+        if count > 0 {
+            self.runs.push((self.len, offset, count));
+            self.len += count;
+        }
+    }
+
     fn file_offset(&self, position: usize) -> usize {
-        self.offsets[position / self.block] + position % self.block
+        let run = self.runs.partition_point(|run| run.0 <= position) - 1;
+        let (start, offset, _) = self.runs[run];
+        offset + position - start
     }
 
     fn read(&self, bytes: &[u8]) -> Vec<u8> {
         let mut contents = Vec::with_capacity(self.len);
-        for &offset in &self.offsets {
-            let count = (self.len - contents.len()).min(self.block);
+        for &(_, offset, count) in &self.runs {
             contents.extend_from_slice(&bytes[offset..offset + count]);
         }
         contents
+    }
+
+    /// The part of this stream from `from`, at most `count` bytes, appended to `to`.
+    fn copy_runs(&self, mut from: usize, count: usize, to: &mut Stream) {
+        let end = self.len.min(from.saturating_add(count));
+        while from < end {
+            let run = self.runs.partition_point(|run| run.0 <= from) - 1;
+            let (start, offset, length) = self.runs[run];
+            let part = (start + length).min(end) - from;
+            to.push(offset + from - start, part);
+            from += part;
+        }
     }
 }
 
@@ -166,38 +205,55 @@ fn workbook_stream(bytes: &[u8]) -> Result<Option<Stream>> {
         Some(12) => 4096,
         _ => return Err(anyhow!("invalid compound-file sector size")),
     };
-    let blocks = bytes.len() / block;
+    let last = bytes.len() / block;
     let invalid = || anyhow!("invalid compound-file sector chain");
-    let offset = |id: usize| id.checked_add(1).filter(|n| *n < blocks).map(|n| n * block);
+    // Where a sector starts in the file and how much of it the file holds, maybe nothing.
+    let extent = |id: usize| -> Result<(usize, usize)> {
+        ensure!(id <= last, "invalid compound-file sector chain");
+        let start = id
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(block))
+            .ok_or_else(invalid)?
+            .min(bytes.len());
+        Ok((start, block.min(bytes.len() - start)))
+    };
     let sector = |id| {
-        let start = offset(id).ok_or_else(invalid)?;
-        Ok::<_, anyhow::Error>(&bytes[start..start + block])
+        let (start, count) = extent(id)?;
+        Ok::<_, anyhow::Error>(&bytes[start..start + count])
     };
     let header = bytes.get(..512).ok_or_else(invalid)?;
-    let fat_count = u32_at(header, 44).unwrap();
-    ensure!(fat_count < blocks, "too many compound-file FAT sectors");
-    let mut fat_ids: Vec<_> = words(&header[76..]).filter(|id| *id != FREE).collect();
+    let mut fat_ids: Vec<_> = words(&header[76..]).collect();
     let mut dif = u32_at(header, 68).unwrap();
-    for _ in 0..u32_at(header, 72).unwrap().min(blocks) {
-        let part = sector(dif)?;
-        fat_ids.extend(words(&part[..block - 4]).filter(|id| *id != FREE));
-        dif = u32_at(part, block - 4).unwrap();
+    let mut seen_dif = HashSet::new();
+    while dif < RESERVED {
+        ensure!(seen_dif.insert(dif), "invalid compound-file DIFAT");
+        let mut part: Vec<_> = words(sector(dif)?).collect();
+        dif = part.pop().ok_or_else(invalid)?;
+        fat_ids.extend(part);
     }
-    ensure!(
-        fat_ids.len() == fat_count && (dif == END || dif == FREE),
-        "invalid compound-file DIFAT"
-    );
     let mut fat = Vec::new();
     let mut seen_fat = HashSet::new();
-    for id in fat_ids {
+    for id in fat_ids.into_iter().filter(|id| *id < DIF_SECTOR) {
         ensure!(seen_fat.insert(id), "repeated compound-file FAT sector");
         fat.extend(words(sector(id)?));
     }
+    // A chain is followed only until the stream has its length, as Calamine does.
+    let regular = |start, len: usize| -> Result<Stream> {
+        let mut stream = Stream::new();
+        for id in chain(&fat, start) {
+            let (offset, count) = extent(id?)?;
+            stream.push(offset, count.min(len - stream.len));
+            if stream.len >= len {
+                break;
+            }
+        }
+        Ok(stream)
+    };
 
     let mut root = None;
     let mut books = [None; 4];
-    for id in chain(&fat, u32_at(header, 48).unwrap(), blocks)? {
-        for entry in sector(id)?.chunks_exact(128) {
+    for id in chain(&fat, u32_at(header, 48).unwrap()) {
+        for entry in sector(id?)?.chunks_exact(128) {
             let start = u32_at(entry, 116).unwrap();
             let len = if block == 512 {
                 u32_at(entry, 120).unwrap()
@@ -210,9 +266,8 @@ fn workbook_stream(bytes: &[u8]) -> Result<Option<Stream>> {
                 .take_while(|code| *code != 0)
                 .collect();
             let name = String::from_utf16_lossy(&name);
-            if name == "Root Entry" && root.is_none() {
-                root = Some((start, len));
-            }
+            // The first entry is the root, whatever its name.
+            root.get_or_insert((start, len));
             // Calamine tries these spellings in this order.
             if let Some(index) = ["Workbook", "Book", "WORKBOOK", "BOOK"]
                 .iter()
@@ -225,64 +280,40 @@ fn workbook_stream(bytes: &[u8]) -> Result<Option<Stream>> {
     let Some((start, len)) = books.into_iter().flatten().next() else {
         return Ok(None);
     };
-    ensure!(len <= bytes.len(), "compound-file stream is too long");
-    let regular = |start, len: usize| -> Result<Stream> {
-        let sectors = chain(&fat, start, blocks)?;
-        ensure!(
-            sectors.len() >= len.div_ceil(block),
-            "short compound-file stream"
-        );
-        let offsets = sectors
-            .into_iter()
-            .take(len.div_ceil(block))
-            .map(|id| offset(id).ok_or_else(invalid))
-            .collect::<Result<_>>()?;
-        Ok(Stream {
-            offsets,
-            block,
-            len,
-        })
-    };
     if len >= MINI_CUTOFF {
         return regular(start, len).map(Some);
     }
     let (root_start, root_len) = root.ok_or_else(invalid)?;
-    ensure!(
-        root_len <= bytes.len(),
-        "compound-file mini stream is too long"
-    );
     let root = regular(root_start, root_len)?;
-    let mini_fat_count = u32_at(header, 64).unwrap();
-    ensure!(
-        mini_fat_count < blocks,
-        "too many compound-file mini FAT sectors"
-    );
-    let mini_fat = regular(u32_at(header, 60).unwrap(), mini_fat_count * block)?.read(bytes);
+    let mini_fat_len = u32_at(header, 64).unwrap().saturating_mul(block);
+    let mini_fat = regular(u32_at(header, 60).unwrap(), mini_fat_len)?.read(bytes);
     let mini_fat: Vec<_> = words(&mini_fat).collect();
-    let count = len.div_ceil(MINI_SIZE);
-    let ids = chain(&mini_fat, start, root_len / MINI_SIZE)?;
-    ensure!(ids.len() >= count, "short compound-file mini stream");
-    let offsets = ids
-        .into_iter()
-        .take(count)
-        .map(|id| root.file_offset(id * MINI_SIZE))
-        .collect();
-    Ok(Some(Stream {
-        offsets,
-        block: MINI_SIZE,
-        len,
-    }))
+    let mut stream = Stream::new();
+    for id in chain(&mini_fat, start) {
+        root.copy_runs(
+            id?.saturating_mul(MINI_SIZE),
+            MINI_SIZE.min(len - stream.len),
+            &mut stream,
+        );
+        if stream.len >= len {
+            break;
+        }
+    }
+    Ok(Some(stream))
 }
 
-fn chain(fat: &[usize], mut id: usize, limit: usize) -> Result<Vec<usize>> {
+/// The sector numbers of the chain that starts at `id`; a chain that loops is an error.
+fn chain(fat: &[usize], id: usize) -> impl Iterator<Item = Result<usize>> + '_ {
     let mut seen = HashSet::new();
-    let mut ids = Vec::new();
-    while id != END {
-        ensure!(id < limit && seen.insert(id), "invalid compound-file chain");
-        ids.push(id);
-        id = *fat.get(id).context("missing compound-file FAT entry")?;
-    }
-    Ok(ids)
+    let mut next = Some(id);
+    std::iter::from_fn(move || {
+        let id = next.take().filter(|id| *id != END)?;
+        if !seen.insert(id) {
+            return Some(Err(anyhow!("invalid compound-file chain")));
+        }
+        next = fat.get(id).copied();
+        Some(Ok(id))
+    })
 }
 
 fn words(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
