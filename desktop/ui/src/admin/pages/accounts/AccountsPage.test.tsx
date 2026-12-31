@@ -66,7 +66,9 @@ function server(state: State) {
       else if (action === "node.user.demote") who().role = "user";
       else if (action === "node.group.set") {
         const group = String(inputs.group);
-        const next = { name: group, members: [...new Set((inputs.members as string[] | undefined) ?? [])].sort(), sessions: (inputs.sessions as number) ?? null, tokensPerDay: (inputs.tokensPerDay as number) ?? null };
+        const kept = state.groups.find(g => g.name === group) ?? { name: group, members: [], sessions: null, tokensPerDay: null };
+        const next = { ...kept, ...(inputs as Partial<typeof kept>), name: group };
+        next.members = [...new Set(next.members)].sort();
         state.groups = [...state.groups.filter(g => g.name !== group), next];
       } else if (action === "node.group.remove") state.groups = state.groups.filter(g => g.name !== inputs.group);
       return { summary: `done ${action}` };
@@ -224,6 +226,36 @@ describe("Admin Accounts page buttons", () => {
     expect(state.people.find(p => p.username === "ana")!.role).toBe("user");
     expect(control("accounts.person-promote")).toBeTruthy();
     expect(control("accounts.person-demote")).toBeNull();
+  });
+
+  it.fails("keeps what a group edit leaves alone and names what it clears before saving (bug #6377)", async () => {
+    const state = { ...fresh(), groups: [{ name: "crew", members: ["root"], sessions: 1, tokensPerDay: 100 }] };
+    const n = await open(state);
+    const form = control("accounts.groups")!.querySelector("form")!;
+    const [sessions, tokens] = Array.from(form.querySelectorAll<HTMLInputElement>("input[type=number]"));
+    const box = (name: string) => Array.from(form.querySelectorAll<HTMLInputElement>("fieldset input[type=checkbox]"))
+      .find(input => input.parentElement!.textContent!.trim() === name)!;
+
+    // The saved group shows once its name is typed; only the edited field is sent.
+    await typeInto(form.querySelector<HTMLInputElement>("input[required]")!, "crew");
+    expect([sessions.value, tokens.value, box("root").checked, box("ana").checked]).toEqual(["1", "100", true, false]);
+    await typeInto(sessions, "4");
+    await pressAndSettle(n, form.querySelector<HTMLElement>("button"));
+    expect(n.received).toEqual([{ action: "node.group.set", inputs: { group: "crew", sessions: 4 } }]);
+    expect(groupRow("crew")).toEqual(["crew", "root", "4 sessions · 100 tokens / day"]);
+
+    // Emptying a limit and unticking the last member are asked about, by name, and sent as explicit clears.
+    await typeInto(tokens, "");
+    await act(async () => box("root").click());
+    await press(form.querySelector<HTMLElement>("button"));
+    expect(n.received).toHaveLength(1);
+    const asked = host.querySelector("dialog")!.textContent!;
+    expect(asked).toContain("Removes every member from the group.");
+    expect(asked).toContain("Clears the group's daily token limit.");
+    expect(asked).not.toContain("Clears the group's session limit.");
+    await confirm(n);
+    expect(n.received[1]).toEqual({ action: "node.group.set", inputs: { group: "crew", members: [], tokensPerDay: null } });
+    expect(groupRow("crew")).toEqual(["crew", "No members", "4 sessions · No limit tokens / day"]);
   });
 
   it("creates, changes and removes a group with the groups form and its table button", async () => {
