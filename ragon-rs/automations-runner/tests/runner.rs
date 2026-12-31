@@ -841,7 +841,6 @@ fn kept_worktrees_are_capped_at_fifteen_without_losing_work() {
         assert!(rec.findings && checkout(n).is_dir(), "{rec:?}");
         let mut rec = fx.store.load_run(&auto.id, &rec.run_id).unwrap();
         match n {
-            0 => rec.pinned = true,
             2 => rec.state = RunState::Running,
             4 => {
                 std::fs::write(checkout(n).join("committed.txt"), "kept").unwrap();
@@ -851,6 +850,14 @@ fn kept_worktrees_are_capped_at_fifteen_without_losing_work() {
             _ => {}
         }
         fx.store.save_run(&rec).unwrap();
+        if n == 0 {
+            // A run's own save never changes the pin (#6299), which a person sets.
+            let path = fx.store.run_record_path(&rec.automation_id, &rec.run_id);
+            let mut stored: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            stored["pinned"] = json!(true);
+            std::fs::write(&path, stored.to_string()).unwrap();
+            assert!(fx.store.load_run(&rec.automation_id, &rec.run_id).unwrap().pinned);
+        }
     }
 
     assert!(!checkout(3).exists(), "a clean checkout beyond the newest fifteen is left behind");
