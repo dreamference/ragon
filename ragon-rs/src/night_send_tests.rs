@@ -507,6 +507,58 @@ fn a_node_that_does_not_answer_is_asked_once_and_its_tasks_stay_sent() {
 }
 
 #[test]
+#[ignore = "bug #6279"]
+fn a_task_the_node_does_not_know_does_not_block_the_next() {
+    let (dir, _) = sent("unknown-first", "sent");
+    let second = "20261214-0901-def";
+    let mut other: Value = task(&dir);
+    other["id"] = json!(second);
+    other["branch"] = json!(format!("night/{second}"));
+    std::fs::write(dir.join("tasks").join(format!("{second}.json")), other.to_string()).unwrap_or_default();
+
+    let node_places = crate::night_node::Places::for_jobs(&dir.join("empty-node-jobs"));
+    let (unknown_code, unknown_body) =
+        crate::night_node::serve(&node_places, "night-status", &[ID.to_string()], chrono::Local::now()).expect("served");
+    assert_eq!((unknown_code, &unknown_body), (1, &json!({"error": "no such task from another node"})));
+    let unknown = Reply { code: unknown_code, stdout: format!("{unknown_body}\n"), stderr: String::new() };
+
+    let second_result = json!({"branch": format!("night/{second}"), "last_message": "Added the line.", "test_result": "passed"});
+    let transport = Fake::new(move |request, _| {
+        if request == format!("night-status {ID}") {
+            unknown.clone()
+        } else if request == format!("night-status {second}") {
+            ok(json!({"status": "done", "result": second_result.clone(), "attempts": 1}))
+        } else {
+            ok(json!({"status": "done"}))
+        }
+    });
+    let lines = collect(&dir, &transport, &tasks_of(&dir));
+
+    // Other exit-1 errors must still leave their task sent rather than marking it failed.
+    let (other_dir, _) = sent("other-exit-one", "sent");
+    let other_transport = Fake::new(|_, _| Reply {
+        code: 1,
+        stdout: format!("{}\n", json!({"error": "temporary store read error"})),
+        stderr: String::new(),
+    });
+    collect(&other_dir, &other_transport, &tasks_of(&other_dir));
+    assert_eq!(task(&other_dir)["status"], "sent");
+
+    let second_after = read_task(&dir.join("tasks").join(format!("{second}.json"))).expect("second task");
+    let first_after = task(&dir);
+    assert_eq!(
+        second_after["status"],
+        "done",
+        "second task was not brought back: lines={lines:?}, calls={:?}",
+        transport.calls()
+    );
+    assert_eq!(second_after["result"]["branch"], format!("night/{second}"));
+    assert_eq!(second_after["result"]["node"], "spark");
+    assert!(transport.calls().contains(&format!("node night-fetched {second}")));
+    assert_eq!(first_after["status"], "failed", "unknown first task stayed active: {first_after}");
+}
+
+#[test]
 fn a_node_that_is_no_longer_paired_leaves_the_task_sent_with_a_note() {
     let (dir, _) = sent("unpaired-later", "sent");
     let mut transport = Fake::new(|_, _| ok(json!({})));
