@@ -13397,6 +13397,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tokio-tungstenite",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -13545,6 +13546,7 @@ dependencies = [
  "tokio-tungstenite",
  "toml 0.9.11+spec-1.1.0",
  "tower",
+ "unicode-segmentation",
  "x509-parser 0.18.1",
 ]
 
