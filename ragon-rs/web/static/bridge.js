@@ -341,7 +341,7 @@
   const scheme = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
   let chosen = null;
   try {
-    const stored = JSON.parse(window.localStorage.getItem("ragon.prefs") || "null");
+    const stored = JSON.parse(window.localStorage.getItem("ragon.prefs.browser") || window.localStorage.getItem("ragon.prefs") || "null");
     if (stored && (stored.theme === "light" || stored.theme === "dark")) chosen = stored.theme;
   } catch (_) {
     // No storage (a private window, blocked site data): the system's theme.

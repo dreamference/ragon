@@ -223,33 +223,79 @@ export function sanitize(stored: unknown): Prefs {
 /** A confirmed username, undefined for an account-free browser, or null until confirmed. */
 export type WebPrefsScope = string | undefined | null;
 
+/**
+ * What a browser without an account saves. Nothing writes STORAGE_KEY in a browser any more: it holds what was saved before
+ * preferences were kept by account.
+ */
+const BROWSER_KEY = `${STORAGE_KEY}.browser`;
+/** The account that old entry went to, as this origin's pages read it; the transaction in claimOldPrefs decides. */
+const OWNER_KEY = `${STORAGE_KEY}.handed-over`;
+
 function webPrefsKey(scope: WebPrefsScope): string | null {
   if (scope === null) return null;
-  return scope === undefined ? STORAGE_KEY : `${STORAGE_KEY}.account.${encodeURIComponent(scope)}`;
+  return scope === undefined ? BROWSER_KEY : `${STORAGE_KEY}.account.${encodeURIComponent(scope)}`;
+}
+
+/** Where the theme of the first paint is kept (boot.tsx; ragon web's bridge.js reads the same two). */
+export function themeStorageKey(): string {
+  try {
+    return localStorage.getItem(BROWSER_KEY) === null ? STORAGE_KEY : BROWSER_KEY;
+  } catch {
+    return STORAGE_KEY;
+  }
 }
 
 /**
- * What a browser saved before preferences were kept by account goes to the first account that signs in there, once. The old
- * entry stays for the browser's own store.
+ * The old entry goes to the first account that signs in here. One IndexedDB transaction names that account for every tab and
+ * process of the origin; nothing is copied, and the account reads the old entry until it saves its own. Without IndexedDB no
+ * account gets it.
  */
-function handOver(key: string): void {
-  const done = `${STORAGE_KEY}.handed-over`;
-  try {
-    if (localStorage.getItem(done) !== null) return;
-    const old = localStorage.getItem(STORAGE_KEY);
-    if (old !== null && localStorage.getItem(key) === null) localStorage.setItem(key, old);
-    localStorage.setItem(done, "1");
-  } catch {
-    // Blocked storage: nothing to hand over.
-  }
+export function claimOldPrefs(scope: WebPrefsScope): Promise<void> {
+  if (typeof scope !== "string") return Promise.resolve();
+  return new Promise((resolve) => {
+    try {
+      const opening = indexedDB.open(STORAGE_KEY, 1);
+      opening.onupgradeneeded = () => { opening.result.createObjectStore("claim"); };
+      opening.onerror = () => resolve();
+      opening.onsuccess = () => {
+        const database = opening.result;
+        const transaction = database.transaction("claim", "readwrite");
+        const claim = transaction.objectStore("claim");
+        const held = claim.get("owner");
+        let owner = scope;
+        held.onsuccess = () => {
+          if (typeof held.result === "string") owner = held.result;
+          else claim.put(scope, "owner");
+        };
+        const end = () => {
+          database.close();
+          resolve();
+        };
+        transaction.onabort = end;
+        transaction.oncomplete = () => {
+          try {
+            localStorage.setItem(OWNER_KEY, owner);
+          } catch {
+            // Blocked or full storage: the next sign-in notes it.
+          }
+          end();
+        };
+      };
+    } catch {
+      resolve();
+    }
+  });
 }
 
 export function readWebPrefs(scope: WebPrefsScope): Prefs {
   const key = webPrefsKey(scope);
   if (key === null) return { ...DEFAULT_PREFS };
-  if (scope !== undefined) handOver(key);
   try {
-    return sanitize(JSON.parse(localStorage.getItem(key) ?? "{}"));
+    let stored = localStorage.getItem(key);
+    if (stored === null && (scope === undefined || localStorage.getItem(OWNER_KEY) === scope)) {
+      stored = localStorage.getItem(STORAGE_KEY);
+    }
+    return sanitize(JSON.parse(stored ?? "{}"));
   } catch {
     return { ...UNREADABLE_PREFS };
   }

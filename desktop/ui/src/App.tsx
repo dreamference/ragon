@@ -35,7 +35,7 @@ import { inGitInternals, parentOf, resolvedPath } from "./files";
 import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
 import { minimum as minimumTextContrast, ratio as textContrast } from "./admin/palette/contrast";
-import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, readWebPrefs, savePrefs, type Prefs, type WebPrefsScope, type WorktreeLink } from "./prefs";
+import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, claimOldPrefs, loadPrefs, readWebPrefs, savePrefs, type Prefs, type WebPrefsScope, type WorktreeLink } from "./prefs";
 import { offeredPlugins, pluginMentions, type OfferedPlugin } from "./plugins";
 import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
 import { theme, useShownTheme } from "./theme";
@@ -486,6 +486,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         if (publicPage) scope = publicUser ?? null;
         else if (next === null) scope = (await webBrowserOnly()) ? undefined : null;
         else if (next !== "refused") scope = next.signedIn ? next.user : next.accounts === false && next.local ? undefined : null;
+        if (scope !== webPrefsScope.current) await claimOldPrefs(scope);
         if (seq !== accountRead.current) return;
         selectWebPrefs.current(scope);
       }

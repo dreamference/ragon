@@ -7,7 +7,7 @@ import { App } from "./App";
 import { PetView } from "./PetView";
 import { QuickView } from "./QuickView";
 import { host } from "./bridge";
-import { STORAGE_KEY } from "./prefs";
+import { themeStorageKey } from "./prefs";
 import { browserThemeHost, startTheme } from "./theme";
 import { installTitleTips } from "./titletips";
 
@@ -15,7 +15,7 @@ import { installTitleTips } from "./titletips";
 document.documentElement.dataset.host = host();
 
 // The theme (theme.ts): set before the first render, then kept on the system's or the user's choice.
-startTheme(browserThemeHost(host(), STORAGE_KEY));
+startTheme(browserThemeHost(host(), themeStorageKey()));
 
 // Every title shows as the app's own tooltip (titletips.ts).
 installTitleTips(document);
