@@ -15,4 +15,7 @@ cd "$fixture/src/codex-rs"
 name=suite::resume::exec_reports_rejected_image
 env -u CODEX_SANDBOX_NETWORK_DISABLED cargo test -p codex-exec --test all "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/tests.log"
 expect_cargo_pass "$RUN_EVIDENCE/tests.log" "$name" || exit 1
+name=tests::attached_images_are_one_snapshot_taken_before_the_turn
+env -u CODEX_SANDBOX_NETWORK_DISABLED cargo test -p codex-exec --lib "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/snapshot.log"
+expect_cargo_pass "$RUN_EVIDENCE/snapshot.log" "$name" || exit 1
 finish_run
