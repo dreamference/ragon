@@ -538,6 +538,34 @@ def test_rotation_write_failure_preserves_retained_archives(tmp_path, monkeypatc
         assert actual == originals
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6603: an archive rename failure discards the previous log")
+def test_rotation_archive_rename_failure_keeps_previous_log(tmp_path):
+    sink = LogFileSink(tmp_path, "rotate", max_bytes=8, clock=lambda: EPOCH)
+    (tmp_path / "rotate.log").write_bytes(b"current\n")
+    (tmp_path / "rotate.1.log").write_bytes(b"previous\n")
+    obstacles = [tmp_path / f"rotate.{number}.log.gz" for number in range(2, 5)]
+    for obstacle in obstacles:
+        obstacle.mkdir()
+        (obstacle / "keep").touch()
+
+    with pytest.raises(OSError):
+        sink.rotate()
+    # Retry once with the obstacle still present, then remove it.
+    try:
+        sink.rotate()
+    except OSError:
+        pass
+    for obstacle in obstacles:
+        (obstacle / "keep").unlink()
+        obstacle.rmdir()
+
+    with (tmp_path / "rotate.log").open("ab") as peer:
+        peer.write(b"peer line\n")
+    assert sink.rotate()
+    assert gzip.decompress(obstacles[0].read_bytes()) == b"previous\n"
+    sink.close()
+
+
 def test_log_file_rotate_reopens_when_the_lock_is_held_elsewhere(tmp_path, monkeypatch):
     import dreamference.config.log_file_sink as sink_module
 

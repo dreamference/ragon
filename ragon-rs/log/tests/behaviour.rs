@@ -223,6 +223,40 @@ fn rotation_write_failure_preserves_retained_archives() {
 }
 
 #[test]
+#[ignore = "bug #6603: an archive rename failure discards the previous log"]
+fn rotation_archive_rename_failure_keeps_previous_log() {
+    use std::{fs, io::{Read, Write}};
+
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("engine.log");
+    let previous = dir.path().join("engine.1.log");
+    let archive = |number| dir.path().join(format!("engine.{number}.log.gz"));
+    fs::write(&current, b"current\n").unwrap();
+    fs::write(&previous, b"previous\n").unwrap();
+    for number in 2..=4 {
+        fs::create_dir(archive(number)).unwrap();
+        fs::write(archive(number).join("keep"), b"obstacle").unwrap();
+    }
+
+    let mut sink = FileSink::new(dir.path(), "engine", Rotation { max_bytes: 8, ..Rotation::default() });
+    assert!(!sink.write(Level::Info, "during failure", 1_000));
+    // Retry once with the obstacle still present, then remove it.
+    let _ = sink.write(Level::Info, "during retry", 2_000);
+    for number in 2..=4 {
+        fs::remove_dir_all(archive(number)).unwrap();
+    }
+    // A peer writer can refill the current file while the archives are blocked.
+    fs::OpenOptions::new().create(true).append(true).open(current).unwrap()
+        .write_all(b"peer line\n").unwrap();
+    assert!(sink.write(Level::Info, "after recovery", 3_000));
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(fs::File::open(archive(2)).expect("previous log must be recoverable"))
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, b"previous\n");
+}
+
+#[test]
 fn an_unwritable_directory_drops_counts_and_never_raises() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("not-a-dir");
