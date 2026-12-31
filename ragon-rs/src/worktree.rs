@@ -1099,9 +1099,9 @@ mod tests {
 
     #[test]
     fn canonical_paths_lose_windows_verbatim_prefix_for_git() {
-        assert_eq!(plain(PathBuf::from(r"\\?\C:\Users\a\repo")), PathBuf::from(r"C:\Users\a\repo"));
+        assert_eq!(plain(PathBuf::from(r"\\?\C:\repo")), PathBuf::from(r"C:\repo"));
         assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share")), PathBuf::from(r"\\server\share"));
-        assert_eq!(plain(PathBuf::from("/home/a/repo")), PathBuf::from("/home/a/repo"));
+        assert_eq!(plain(PathBuf::from("/var/tmp/repo")), PathBuf::from("/var/tmp/repo"));
     }
 
     #[test]
