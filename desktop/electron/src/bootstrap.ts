@@ -4,7 +4,7 @@
 import { app } from "electron";
 
 import appConfig from "../app.json";
-import { claimAppIdentity } from "./app-identity";
+import { claimAppIdentity, ownsProtocol } from "./app-identity";
 import { auditSeconds, workTarget } from "./args";
 import { applySessionRules } from "./egress";
 import { main } from "./main";
@@ -21,7 +21,7 @@ export async function bootstrap(): Promise<void> {
     }
     return;
   }
-  app.setAsDefaultProtocolClient(appConfig.scheme);
+  if (ownsProtocol()) app.setAsDefaultProtocolClient(appConfig.scheme);
   // Windows: the app's ID, before any notification or window (app-identity.ts).
   claimAppIdentity();
   applySessionRules();

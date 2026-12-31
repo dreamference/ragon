@@ -12,6 +12,7 @@ import path from "node:path";
 import { app, shell } from "electron";
 
 import appConfig from "../app.json";
+import { installedVersion } from "./installed-version";
 import { pathKey } from "./platform";
 
 export const APP_USER_MODEL_ID: string = appConfig.identifier;
@@ -54,6 +55,28 @@ const electronHost = (): IdentityHost => ({
   read: (file) => shell.readShortcutLink(file),
   update: (file, target, id) => shell.writeShortcutLink(file, "update", { target, appUserModelId: id }),
 });
+
+/**
+ * Whether `ragon://` is this copy's to take. Windows keeps one handler per user, so there only the installed
+ * app takes it: the program the Start menu entry installer.nsi makes starts, or the version a machine that
+ * keeps two runs in its place (installed-version.ts). A portable or extracted copy would leave the handler
+ * naming a folder that is later deleted.
+ */
+export function ownsProtocol(host: IdentityHost = electronHost(), inPlaceOf: (program: string) => string[] | null = installedVersion): boolean {
+  if (host.platform !== "win32") return true;
+  const { entry } = shortcutFolders(host.env);
+  if (!entry) return false;
+  try {
+    const target = host.read(entry).target;
+    const own = pathKey(host.exe, host.platform);
+    if (pathKey(target, host.platform) === own) return true;
+    const instead = inPlaceOf(target);
+    return instead !== null && pathKey(instead[0], host.platform) === own;
+  } catch {
+    // No entry, so nothing is installed; or no version may start.
+    return false;
+  }
+}
 
 /**
  * On Windows: the app's ID for this process, and in the shortcuts that start this executable.

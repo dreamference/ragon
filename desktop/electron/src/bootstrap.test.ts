@@ -23,10 +23,13 @@ const app = vi.hoisted(() => ({
   commandLine: { appendSwitch: vi.fn() },
 }));
 const shell = vi.hoisted(() => ({ readShortcutLink: vi.fn(), writeShortcutLink: vi.fn(() => true) }));
+const installedVersion = vi.hoisted(() => vi.fn((_program: string): string[] | null => null));
 const main = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock("electron", () => ({ app, shell, session: { defaultSession: session } }));
 vi.mock("./main", () => ({ main }));
+// What a machine that keeps two versions starts in place of a program (its own tests: installed-version).
+vi.mock("./installed-version", () => ({ installedVersion }));
 
 import { bootstrap } from "./bootstrap";
 
@@ -127,7 +130,7 @@ describe("the ragon:// handler on Windows", () => {
     fs.rmSync(folder, { recursive: true, force: true });
   });
 
-  it.fails("bug #6644: a portable copy leaves the installed copy's handler alone", async () => {
+  it("#6644: a portable copy leaves the installed copy's handler alone", async () => {
     startMenuStarts(path.join(folder, "Programs", "Ragon", "App", "Ragon.exe"));
     await bootstrap();
     expect(main).toHaveBeenCalledTimes(1);
@@ -138,5 +141,20 @@ describe("the ragon:// handler on Windows", () => {
     startMenuStarts(process.execPath);
     await bootstrap();
     expect(app.setAsDefaultProtocolClient).toHaveBeenCalledWith("ragon");
+  });
+
+  it("the version started in the installed one's place takes it", async () => {
+    const entry = path.join(folder, "Programs", "Ragon", "App", "Ragon.exe");
+    startMenuStarts(entry);
+    installedVersion.mockImplementation((program) => (program === entry ? [process.execPath] : null));
+    await bootstrap();
+    expect(app.setAsDefaultProtocolClient).toHaveBeenCalledWith("ragon");
+  });
+
+  it("leaves Linux and macOS registering as before, with no Start menu to read", async () => {
+    Object.defineProperty(process, "platform", { value: "linux" });
+    await bootstrap();
+    expect(app.setAsDefaultProtocolClient).toHaveBeenCalledWith("ragon");
+    expect(shell.readShortcutLink).not.toHaveBeenCalled();
   });
 });
