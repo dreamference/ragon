@@ -1023,6 +1023,7 @@ def test_a_public_key_file_that_holds_part_of_a_key_is_made_whole(kept):
 
 
 @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX shell ssh-keygen wrapper")
 @pytest.mark.parametrize("missing", ["both files", "the public file"])
 def test_two_callers_at_once_get_the_one_key(missing, tmp_path, monkeypatch):
     """The first one's ssh-keygen stops half way, with an empty `.pub`, until the second one had its turn."""
@@ -1035,7 +1036,7 @@ def test_two_callers_at_once_get_the_one_key(missing, tmp_path, monkeypatch):
     tool.write_text(
         f"""#!/bin/sh
 for file; do :; done
-{real} "$@" </dev/null || exit 1
+{shlex.quote(real)} "$@" </dev/null || exit 1
 mkdir '{half}' 2>/dev/null || exit 0
 if [ "$1" = -q ]; then mv "$file.pub" "$file.kept"; : >"$file.pub"; fi
 n=0; while [ ! -e '{go}' ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done
@@ -1059,6 +1060,7 @@ if [ "$1" = -q ]; then mv "$file.kept" "$file.pub"; fi
         wait_until = time.monotonic() + 20
         while not half.exists() and time.monotonic() < wait_until:
             time.sleep(0.01)
+        assert half.exists(), "the ssh-keygen fixture never reached the pause"
         second = pool.submit(NodePairing.ensure_key)
         wait([second], timeout=1)
         go.touch()
