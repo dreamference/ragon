@@ -1671,6 +1671,86 @@ async fn archived_on_laptop(tag: &str) -> (Scratch, Hub, PathBuf, PathBuf, HubCl
     (scratch, hub, home, ragon, client)
 }
 
+/// Deletes a synced conversation on another device and stops this device's agent while its
+/// `ragon archive` command number `stop_at` runs, before that command moved a file. Returns with
+/// the normal stand-in back in place.
+#[cfg(unix)]
+async fn stopped_during_archive(tag: &str, stop_at: usize, child: Option<&str>) -> (Scratch, Hub, PathBuf, PathBuf, HubClient) {
+    let scratch = scratch(tag);
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    write(&rollout_path(&home, THREAD), &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    if let Some(child) = child {
+        write(&rollout_path(&home, child), &format!("{}{}", child_meta(child, THREAD), said("UserMessage", "sub")));
+    }
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle_with_clock(&client, || DAY).await;
+    deleted_elsewhere(&hub, THREAD).await;
+    let normal = std::fs::read_to_string(&ragon).unwrap();
+    let (bin, started) = (ragon.parent().unwrap().to_path_buf(), scratch.dir.join("stopped-here"));
+    let stop = format!(
+        "if [ \"$1\" = archive ] && [ \"$(grep -c '^archive' '{}')\" = {stop_at} ]; then : > '{}'; exec sleep 20; fi\nif [",
+        bin.join("calls").display(),
+        started.display()
+    );
+    std::fs::write(&ragon, normal.replacen("if [", &format!("{stop} "), 1)).unwrap();
+    {
+        let stopped = async {
+            while !started.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            _ = writer.cycle_with_clock(&client, || DAY) => panic!("the archive command did not wait"),
+            _ = stopped => {}
+        }
+    }
+    drop(writer);
+    std::fs::write(&ragon, normal).unwrap();
+    (scratch, hub, home, ragon, client)
+}
+
+/// Bug #6725: an agent stopped before `ragon archive` ran tries the deletion again.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "bug #6725"]
+async fn an_archive_that_never_ran_is_retried() {
+    let (scratch, _hub, home, ragon, client) = stopped_during_archive("archive-never-ran", 1, None).await;
+    assert!(rollout_path(&home, THREAD).is_file());
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let report = writer.cycle_with_clock(&client, || DAY).await;
+    assert!(!writer.state.kept.contains_key(THREAD), "{:?}", report.errors);
+    assert!(archived_path(&home).is_file(), "{:?}", report.errors);
+    assert_eq!(calls(&scratch.dir.join("writer-bin")), [format!("archive {THREAD}"), format!("archive {THREAD}")]);
+}
+
+/// Bug #6725: the same when the agent stopped between two members of a spawn family.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "bug #6725"]
+async fn a_family_archived_only_in_part_is_finished() {
+    let child = "01501d9e-35a4-7942-99ae-c3151dc10002";
+    let (_scratch, _hub, home, ragon, client) = stopped_during_archive("archive-in-part", 2, Some(child)).await;
+    assert!(archived_path(&home).is_file() && rollout_path(&home, child).is_file());
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let report = writer.cycle_with_clock(&client, || DAY).await;
+    assert!(!writer.state.kept.contains_key(THREAD), "{:?}", report.errors);
+    assert!(!rollout_path(&home, child).exists(), "{:?}", report.errors);
+}
+
+/// An interrupted archive whose files have changed since is still kept, as before.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_turn_after_an_interrupted_archive_keeps_the_conversation() {
+    let (_scratch, _hub, home, ragon, client) = stopped_during_archive("archive-then-turn", 1, None).await;
+    append(&rollout_path(&home, THREAD), &said("AgentMessage", "written after the stop"));
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle_with_clock(&client, || DAY).await;
+    assert!(writer.state.kept.contains_key(THREAD));
+    assert!(rollout_path(&home, THREAD).is_file());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn day_three_turn_keeps_the_archive() {
