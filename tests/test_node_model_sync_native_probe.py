@@ -10,6 +10,7 @@ import socketserver
 import subprocess
 import threading
 import time
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -178,3 +179,16 @@ def test_established_copy_reports_unresponsive_ssh_peer(monkeypatch, tmp_path, c
         raise TimeoutError("SSH waited until the fixture closed the silent transport")
     assert result == 1
     assert "the transfer stopped before adoption" in capsys.readouterr().err
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6274: a damaged blob in the cache is kept")
+def test_a_received_model_replaces_a_damaged_blob(tmp_path):
+    blob = Path("models--org--m", "blobs", sha256(b"complete weights").hexdigest())
+    staging, hub = tmp_path / "staging", tmp_path / "hub"
+    (staging / blob).parent.mkdir(parents=True)
+    (staging / blob).write_bytes(b"complete weights")
+    (hub / blob).parent.mkdir(parents=True)
+    (hub / blob).write_bytes(b"short")
+
+    assert NodeModelSync._merge(staging, hub) == (1, 0)
+    assert (hub / blob).read_bytes() == b"complete weights"
