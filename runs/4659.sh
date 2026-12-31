@@ -4,7 +4,9 @@
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
-start_run 4659 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+issue=${1:-4659}
+[[ $issue == 4659 || $issue == 5679 ]] || exit 1
+start_run "$issue" 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 cd "$RUN_REPO" || exit 1
 export PYTHONDONTWRITEBYTECODE=1
 if [[ -n ${PYTHON:-} ]]; then
