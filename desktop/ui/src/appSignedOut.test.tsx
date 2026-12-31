@@ -840,3 +840,35 @@ describe("#6120 Work attachment refusal", () => {
     expect(sent.filter((message) => message.type === "work/attach" || message.type === "ask/upload")).toEqual([]);
   });
 });
+
+describe("a turn that runs while it cannot be read who is signed in (#6600)", () => {
+  it.fails("is still stopped by the button and by Escape (bug #6600)", async () => {
+    account = ANN;
+    await open();
+    await openChat();
+    await settle();
+    await write(composer(), "go on");
+    await press("Enter", {}, composer());
+    await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(1));
+    await news("work://message", { method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1", items: [], status: "inProgress", error: null } } });
+    await settle();
+    // The reading fails: nothing says who is signed in, and no sign-in dialog covers the window.
+    account = new Error("busy");
+    await accountChanged();
+    await settle();
+    expect(page()).toContain("It is not known right now which account is signed in");
+    const stop = labelled("Stop");
+    expect(stop, "a Stop control is on screen").toBeDefined();
+    await click(stop);
+    await settle();
+    expect(requests("turn/interrupt").map((sentOne) => sentOne.message!.params)).toEqual([{ threadId: "thread-1", turnId: "turn-1" }]);
+    // That turn ends and another is running: Escape stops it too.
+    const turn = (method: string, id: string, status: string) => news("work://message", { method, params: { threadId: "thread-1", turn: { id, items: [], status, error: null } } });
+    await turn("turn/completed", "turn-1", "interrupted");
+    await turn("turn/started", "turn-2", "inProgress");
+    await settle();
+    await press("Escape", {}, document.body);
+    await settle();
+    expect(requests("turn/interrupt").map((sentOne) => sentOne.message!.params)[1]).toEqual({ threadId: "thread-1", turnId: "turn-2" });
+  });
+});
