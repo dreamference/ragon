@@ -145,6 +145,18 @@ class ModelServer:
         self._health = (time.monotonic(), alive)
         return alive
 
+    def served(self, seconds: float) -> str:
+        """Return the first model the server lists.
+
+        Raises:
+            ValueError: It lists none.
+        """
+        with urllib.request.urlopen(f"{self.url}/models", timeout=seconds) as response:
+            listed = json.load(response).get("data")
+        if not listed or not listed[0].get("id"):
+            raise ValueError("the model server lists no model")
+        return str(listed[0]["id"])
+
     def complete(self, system: str, user: str, tokens: int, seconds: float) -> str:
         """Return one whole reply as it was written; nothing at all when the model did not come to its end.
 
@@ -155,7 +167,8 @@ class ModelServer:
             seconds: How long to wait.
         """
         body = {
-            "model": self.model,
+            # Asked for each reply: the server may start later than this service, or change its model.
+            "model": self.model or self.served(min(2, seconds)),
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "max_tokens": tokens,
             "temperature": 0.0,
@@ -629,7 +642,7 @@ def main(argv: list[str] | None = None) -> int:
         "--repository", type=Path, default=root, help="checkout whose public pages are indexed"
     )
     parser.add_argument("--model-url", default="http://127.0.0.1:8000/v1")
-    parser.add_argument("--model", default="ragon")
+    parser.add_argument("--model", default="", help="default: the first one the server lists")
     parser.add_argument("--speech-url", default="http://127.0.0.1:8100/v1")
     parser.add_argument("--speech-model", default="Systran/faster-whisper-small")
     parser.add_argument("--leads-file", type=Path, required=True)
