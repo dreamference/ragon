@@ -40,6 +40,8 @@ pub enum Do {
     StartTurn { group: String, sender: String, thread: String, text: String },
     /// Interrupts the running turn in this group.
     Interrupt { thread: String, turn: String },
+    /// End the background terminals a stopped turn's command `items` started.
+    EndCommands { thread: String, items: Vec<String> },
     /// One message into the group, each part already carrying the prefix.
     Send { group: String, sender: String, parts: Vec<Styled>, reply_to: Option<u64> },
     /// Answer a server request with its method's refusal payload.
@@ -58,6 +60,8 @@ struct State {
     reply_to: Option<u64>,
     turn: Option<String>,
     stop_pending: bool,
+    /// The items of the commands the running turn started.
+    commands: Vec<String>,
     answer: String,
     waiting: VecDeque<(String, String, u64)>,
 }
@@ -203,6 +207,7 @@ impl GroupTurns {
         state.running = Some(sender.clone());
         state.reply_to = Some(timestamp);
         state.answer.clear();
+        state.commands.clear();
         vec![Do::StartTurn { group: group.to_string(), sender, thread, text }]
     }
 
@@ -218,6 +223,14 @@ impl GroupTurns {
                     if state.stop_pending {
                         return vec![Do::Interrupt { thread: thread.to_owned(), turn: turn.clone() }];
                     }
+                }
+                Vec::new()
+            }
+            AgentEvent::ToolStarted { item, command: Some(_), .. } => {
+                if let Some(state) = self.groups.get_mut(&group)
+                    && state.running.is_some()
+                {
+                    state.commands.push(item.clone());
                 }
                 Vec::new()
             }
@@ -246,13 +259,17 @@ impl GroupTurns {
                 let state = self.groups.get_mut(&group).expect("group owning this thread");
                 let Some(sender) = state.running.take() else { return Vec::new() };
                 state.turn = None;
-                state.stop_pending = false;
+                let stopped = std::mem::take(&mut state.stop_pending);
+                let items = std::mem::take(&mut state.commands);
                 let answer = std::mem::take(&mut state.answer);
                 let reply_to = state.reply_to.take();
                 let mut done = match error {
                     Some(_) => vec![notice(&group, &sender, "I could not answer that.", reply_to)],
                     None => vec![Do::Send { group: group.clone(), sender, parts: answer_parts(answer.trim()), reply_to }],
                 };
+                if stopped && !items.is_empty() {
+                    done.insert(0, Do::EndCommands { thread: thread.to_owned(), items });
+                }
                 done.extend(self.next(&group));
                 done
             }

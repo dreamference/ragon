@@ -5,7 +5,7 @@
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6359 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
-copy_source ragon-rs tests codex-patches/Cargo.lock
+copy_source ragon-rs tests contracts codex-patches/Cargo.lock
 cd "$fixture/source/ragon-rs"
 # As the release export does: one workspace, the crates' own empty tables dropped, its lockfile.
 for manifest in */Cargo.toml; do

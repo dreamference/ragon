@@ -869,6 +869,14 @@ impl Daemon {
                             let actions = self.bridge.on_agent(event, now_ms());
                             self.carry_out(actions).await;
                         }
+                        Translated::EndTerminals { thread, items, processes, cursor } => {
+                            if let Some(cursor) = cursor {
+                                self.list_terminals(thread.clone(), items, Some(cursor)).await;
+                            }
+                            for process in processes {
+                                self.request("thread/backgroundTerminals/terminate", json!({ "threadId": thread, "processId": process }), Pending::Other).await;
+                            }
+                        }
                         Translated::Respond(response) => {
                             if let Some(agent) = self.agent.as_mut() {
                                 let _ = agent.connection.send(response).await;
@@ -1050,6 +1058,7 @@ impl Daemon {
                 Do::Interrupt { thread, turn } => {
                     self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other).await;
                 }
+                Do::EndCommands { thread, items } => self.list_terminals(thread, items, None).await,
                 Do::Send { group, sender, parts, mut reply_to } => {
                     for part in parts {
                         if let Some(thread) = self.group_turns.thread(&group)
@@ -1488,6 +1497,7 @@ impl Daemon {
                 self.start_turn(None, thread, input).await;
             }
             Action::Interrupt { thread, turn } => self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other).await,
+            Action::EndCommands { thread, items } => self.list_terminals(thread, items, None).await,
             Action::AnswerApproval { id, result } => {
                 if let Some(agent) = self.agent.as_mut()
                     && agent.connection.send(json!({ "id": id, "result": result })).await.is_err()
@@ -1534,6 +1544,12 @@ impl Daemon {
                 Box::pin(self.carry_out(actions)).await;
             }
         }
+    }
+
+    /// Asks for the thread's background terminals; the answer ends those `items` started.
+    async fn list_terminals(&mut self, thread: String, items: Vec<String>, cursor: Option<String>) {
+        let params = json!({ "threadId": thread, "cursor": cursor });
+        self.request("thread/backgroundTerminals/list", params, Pending::Terminals { thread, items }).await;
     }
 
     async fn request(&mut self, method: &str, params: Value, pending: Pending) {
@@ -3817,14 +3833,15 @@ for line in sys.stdin:
         let _ = std::fs::remove_dir_all(&dir);
 
         assert!(
-            !after_restart.is_empty(),
-            "accepted follow-up acknowledged with 'Queued; I'll take it next.' received neither a resumed answer nor an interruption notice after bridge restart"
+            after_restart.iter().any(|m| {
+                m.contains("Second question") || m.contains("restarted before your last question was answered")
+            }),
+            "accepted follow-up acknowledged with 'Queued; I'll take it next.' received neither a resumed answer nor an interruption notice after bridge restart: {after_restart:?}"
         );
     }
 
     /// `/stop` ends the command of the turn it stops, and not one an earlier turn left running.
     #[tokio::test]
-    #[ignore = "bug #6327"]
     async fn stop_ends_the_command_of_the_stopped_turn_only() {
         use futures::{SinkExt, StreamExt};
         use std::sync::{Arc, Mutex};

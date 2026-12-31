@@ -1433,7 +1433,6 @@ async fn a_resumed_gateway_does_not_run_an_already_accepted_message_after_restar
 }
 
 #[tokio::test]
-#[ignore = "bug #6327"]
 async fn stop_ends_the_command_of_the_stopped_turn_only() {
     use ragon_chat::agent::{AgentCommand, AgentHandle, CONNECTED};
     use ragon_chat::hub::{Hub, HubConfig};

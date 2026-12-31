@@ -58,6 +58,8 @@ pub enum Pending {
     StartTurn { thread: String },
     /// The owner's follow-up steered into a turn: refused, it is asked next (§19.4).
     Steer { thread: String, text: String },
+    /// A page of the thread's background terminals, asked for to end those `items` started.
+    Terminals { thread: String, items: Vec<String> },
     Other,
 }
 
@@ -65,6 +67,8 @@ pub enum Pending {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Translated {
     Event(AgentEvent),
+    /// Terminals of a stopped turn to end, and the page to ask for next.
+    EndTerminals { thread: String, items: Vec<String>, processes: Vec<String>, cursor: Option<String> },
     /// The answer to a group's `thread/start`: the thread, or why there is none.
     GroupThread { group: String, result: Result<String, String> },
     /// A response to send at once: a server request the bridge never serves.
@@ -131,6 +135,18 @@ impl Translator {
                     }
                     (Pending::StartTurn { thread }, Some(error)) => vec![Translated::Event(AgentEvent::TurnCompleted { thread, error: Some(error) })],
                     (Pending::Steer { thread, text }, Some(_)) => vec![Translated::Event(AgentEvent::SteerFailed { thread, text })],
+                    (Pending::Terminals { thread, items }, None) => {
+                        let processes = message
+                            .pointer("/result/data")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter(|terminal| terminal["itemId"].as_str().is_some_and(|item| items.iter().any(|ours| ours == item)))
+                            .filter_map(|terminal| terminal["processId"].as_str().map(str::to_string))
+                            .collect();
+                        let cursor = message.pointer("/result/nextCursor").and_then(Value::as_str).map(str::to_string);
+                        vec![Translated::EndTerminals { thread, items, processes, cursor }]
+                    }
                     _ => Vec::new(),
                 }
             }

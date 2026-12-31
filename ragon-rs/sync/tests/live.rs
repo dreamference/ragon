@@ -1334,7 +1334,6 @@ mod real_app_server {
 }
 
 #[tokio::test]
-#[ignore = "bug #6327"]
 async fn a_stop_from_a_following_device_ends_the_command_of_the_stopped_turn_only() {
     let scratch = scratch("stop-command");
     let socket = scratch.0.join("s.sock");

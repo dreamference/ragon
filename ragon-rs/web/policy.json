@@ -45,6 +45,8 @@
     "thread/goal/clear",
     "thread/shellCommand",
     "thread/backgroundTerminals/clean",
+    "thread/backgroundTerminals/list",
+    "thread/backgroundTerminals/terminate",
     "turn/start",
     "turn/steer",
     "turn/interrupt",
@@ -86,7 +88,9 @@
     "thread/name/set",
     "turn/start",
     "turn/steer",
-    "turn/interrupt"
+    "turn/interrupt",
+    "thread/backgroundTerminals/list",
+    "thread/backgroundTerminals/terminate"
   ],
   "allowedNotifications": [
     "initialized"

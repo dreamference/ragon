@@ -3049,7 +3049,6 @@ fn a_heartbeat_belongs_to_the_account_of_the_bound_sign_in() {
 }
 
 #[test]
-#[ignore = "bug #6327"]
 fn a_heartbeats_time_limit_ends_the_command_of_its_turn_only() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Heartbeat, "p", RunMode::Local);

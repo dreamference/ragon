@@ -1571,6 +1571,8 @@ fn wait_for_turn<T: Transport>(
         helpers: HashSet::new(),
         asked: Vec::new(),
     });
+    // The command items of the heartbeat's turn, on an app-server that stays up after the run.
+    let mut commands: Vec<String> = Vec::new();
     let end = |state, error: Option<String>, final_message: String, file_changed: bool| TurnEnd {
         state,
         error,
@@ -1580,8 +1582,10 @@ fn wait_for_turn<T: Transport>(
     loop {
         let left = clock.left(Instant::now());
         if left.is_zero() {
-            if shared.as_ref().is_none_or(|mine| mine.turn_is_mine) {
-                interrupt(client, thread_id, turn_id);
+            match &shared {
+                None => interrupt(client, thread_id, turn_id),
+                Some(mine) if mine.turn_is_mine => stop_shared_turn(client, thread_id, turn_id, commands),
+                Some(_) => {}
             }
             let note = if waiting_for_approval { "needs approval at the time limit" } else { "time limit reached" };
             return end(RunState::TimedOut, Some(note.to_owned()), final_message, file_changed);
@@ -1605,6 +1609,9 @@ fn wait_for_turn<T: Transport>(
                 let from = params.get("threadId").and_then(Value::as_str);
                 if from.is_none_or(|t| t == thread_id) {
                     clock.observe(Instant::now(), &method, &params);
+                }
+                if shared.is_some() {
+                    note_command(&mut commands, &method, &params, thread_id, turn_id);
                 }
                 if let Some(mine) = &mut shared {
                     let known = mine.turn_is_mine;
@@ -1697,7 +1704,7 @@ fn wait_for_turn<T: Transport>(
                 } else if may_be_ours {
                     if mine.asked.len() >= MAX_ASKED {
                         if mine.turn_is_mine {
-                            interrupt(client, thread_id, turn_id);
+                            stop_shared_turn(client, thread_id, turn_id, std::mem::take(&mut commands));
                         }
                         let error = format!("more than {MAX_ASKED} requests of other chats are waiting for an answer");
                         return end(RunState::Failed, Some(error), final_message, file_changed);
@@ -1734,6 +1741,55 @@ fn answer<T: Transport>(
         let _ = client.respond(&asked.id, result);
     } else {
         let _ = client.respond_error(&asked.id, -32601, "method not supported by the runner");
+    }
+}
+
+/// Keeps the item of a command the turn started.
+fn note_command(commands: &mut Vec<String>, method: &str, params: &Value, thread_id: &str, turn_id: Option<&str>) {
+    let text = |path: &str| params.pointer(path).and_then(Value::as_str);
+    if method == "item/started"
+        && text("/threadId") == Some(thread_id)
+        && text("/turnId") == turn_id
+        && text("/item/type") == Some("commandExecution")
+        && let Some(item) = text("/item/id")
+    {
+        commands.push(item.to_owned());
+    }
+}
+
+/// Interrupts a turn on an app-server that stays up, and ends the background terminals its
+/// `commands` started (the interrupt leaves them running; those of earlier turns are not ours).
+fn stop_shared_turn<T: Transport>(client: &mut Client<T>, thread_id: &str, turn_id: Option<&str>, mut commands: Vec<String>) {
+    const WAIT: Duration = Duration::from_secs(10);
+    let Some(turn_id) = turn_id else { return };
+    let _ = client.request("turn/interrupt", json!({"threadId": thread_id, "turnId": turn_id}), WAIT);
+    // What arrived before the answer may name a command not read yet.
+    while let Ok(message) = client.next(Duration::ZERO) {
+        if let Incoming::Notification { method, params } = message {
+            note_command(&mut commands, &method, &params, thread_id, Some(turn_id));
+        }
+    }
+    if commands.is_empty() {
+        return;
+    }
+    let mut ours = Vec::new();
+    let mut cursor = Value::Null;
+    loop {
+        let Ok(page) = client.request("thread/backgroundTerminals/list", json!({"threadId": thread_id, "cursor": cursor}), WAIT) else { break };
+        for terminal in page["data"].as_array().into_iter().flatten() {
+            if terminal["itemId"].as_str().is_some_and(|item| commands.iter().any(|c| c == item))
+                && let Some(process) = terminal["processId"].as_str()
+            {
+                ours.push(process.to_owned());
+            }
+        }
+        cursor = page["nextCursor"].clone();
+        if cursor.as_str().is_none() {
+            break;
+        }
+    }
+    for process in ours {
+        let _ = client.request("thread/backgroundTerminals/terminate", json!({"threadId": thread_id, "processId": process}), WAIT);
     }
 }
 

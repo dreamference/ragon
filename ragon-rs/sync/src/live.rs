@@ -111,6 +111,9 @@ struct Shared {
     attached: Mutex<BTreeMap<String, String>>,
     /// The turn running in each thread.
     turns: Mutex<HashMap<String, String>>,
+    /// The command items of each thread's latest turn that started one, with that turn: what a stop
+    /// ends with it.
+    commands: Mutex<HashMap<String, (String, Vec<String>)>>,
     /// The `[sync]` settings of the last look: which threads are kept here.
     settings: Mutex<Settings>,
     closed: Mutex<bool>,
@@ -193,6 +196,16 @@ impl Connection {
                             shared.turns.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.clone(), turn.to_string());
                         }
                     }
+                    "item/started" if value.pointer("/params/item/type").and_then(Value::as_str) == Some("commandExecution") => {
+                        if let (Some(thread), Some(turn), Some(item)) = (&thread, value.pointer("/params/turnId").and_then(Value::as_str), value.pointer("/params/item/id").and_then(Value::as_str)) {
+                            let mut commands = shared.commands.lock().unwrap_or_else(|p| p.into_inner());
+                            let started = commands.entry(thread.clone()).or_default();
+                            if started.0 != turn {
+                                *started = (turn.to_string(), Vec::new());
+                            }
+                            started.1.push(item.to_string());
+                        }
+                    }
                     "turn/completed" => {
                         if let Some(thread) = &thread {
                             shared.turns.lock().unwrap_or_else(|p| p.into_inner()).remove(thread);
@@ -263,6 +276,35 @@ impl Connection {
         self.shared.waiting.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), sender);
         self.send_raw(vetted)?;
         self.await_answer(&id, receiver).await
+    }
+
+    /// Ends the thread's background terminals that the stopped `turn` started (the server's interrupt
+    /// leaves them running); those of earlier turns keep running.
+    async fn end_commands(&self, policy: &Policy, codex_home: &Path, thread: &str, turn: &str) -> Result<(), String> {
+        let items = match self.shared.commands.lock().unwrap_or_else(|p| p.into_inner()).get(thread) {
+            Some((of, items)) if of == turn => items.clone(),
+            _ => return Ok(()),
+        };
+        let mut ours = Vec::new();
+        let mut cursor = Value::Null;
+        loop {
+            let page = self.user_request(policy, codex_home, "thread/backgroundTerminals/list", json!({ "threadId": thread, "cursor": cursor })).await?;
+            for terminal in page["data"].as_array().into_iter().flatten() {
+                if terminal["itemId"].as_str().is_some_and(|item| items.iter().any(|ours| ours == item))
+                    && let Some(process) = terminal["processId"].as_str()
+                {
+                    ours.push(process.to_string());
+                }
+            }
+            cursor = page["nextCursor"].clone();
+            if cursor.as_str().is_none() {
+                break;
+            }
+        }
+        for process in ours {
+            self.user_request(policy, codex_home, "thread/backgroundTerminals/terminate", json!({ "threadId": thread, "processId": process })).await?;
+        }
+        Ok(())
     }
 
     fn vet(&self, policy: &Policy, codex_home: &Path, message: Value) -> Result<Value, String> {
@@ -396,6 +438,7 @@ impl Connection {
                 self.published(&thread).await.ok_or(KEPT)?;
                 let turn = self.shared.turns.lock().unwrap_or_else(|p| p.into_inner()).get(&thread).cloned().ok_or("no turn is running")?;
                 self.user_request(policy, codex_home, "turn/interrupt", json!({ "threadId": thread, "turnId": turn })).await?;
+                self.end_commands(policy, codex_home, &thread, &turn).await?;
                 Ok(Some(thread))
             }
             "start" => {

@@ -525,6 +525,8 @@ pub enum Action {
     /// Start a turn: the text, and each image the model is shown (`localImage`).
     StartTurn { thread: String, text: String, images: Vec<String> },
     Interrupt { thread: String, turn: String },
+    /// End the thread's background terminals that a stopped turn's command `items` started.
+    EndCommands { thread: String, items: Vec<String> },
     /// A JSON-RPC response to a server request: `{decision: accept|decline}` or `DynamicToolResponse`.
     AnswerApproval { id: Value, result: Value },
     /// Read `/api/automations` for a `view` call of `automation_update`.
@@ -722,6 +724,8 @@ pub struct Bridge {
     /// `ragon web` refuses this bridge; `Some(true)` once the owner was told.
     not_served: Option<bool>,
     lost_answer: bool,
+    /// The items of the commands the running turn started: what Stop and a bound end with it.
+    commands: Vec<String>,
 }
 
 /// Appends a follow-up's text to a question's, a blank line between.
@@ -811,6 +815,7 @@ impl Bridge {
             down_since: None,
             not_served: None,
             down_notified: false,
+            commands: Vec::new(),
             lost_answer: false,
         }
     }
@@ -1102,6 +1107,7 @@ impl Bridge {
     /// thread opens (§19.8); earlier nothing showed until the thread was open.
     fn begin(&mut self, message: OwnerMessage, now: u64) -> Vec<Action> {
         let mut actions = Vec::new();
+        self.commands.clear();
         if self.status_line && self.edits() && self.status.is_none() {
             self.status = Some(Status { last_ms: now, shown: String::new(), updates: 0, streamed: 0 });
             actions.push(Action::Status(StatusLine::Open(WORKING.to_string())));
@@ -1439,6 +1445,12 @@ impl Bridge {
                     self.withdrawn(|a| a.local.is_none());
                     self.approvals.retain(|a| a.local.is_some());
                     self.last_activity_ms = Some(now);
+                    // Stopped by the owner or by a bound: the commands it started end too (the server's
+                    // interrupt leaves them running).
+                    let items = std::mem::take(&mut self.commands);
+                    if (stopping || (limit_reason.is_some() && error.is_some())) && !items.is_empty() {
+                        actions.push(Action::EndCommands { thread: thread.clone(), items });
+                    }
                     // Interrupted by its bounds (limits.rs): a final turn asks for the answer from what
                     // was found; the final turn out of time too ends with what it wrote.
                     if let Some(reason) = limit_reason.filter(|_| error.is_some() && !stopping && !self.airgapped()) {
@@ -1575,6 +1587,9 @@ impl Bridge {
                     && *running == thread
                 {
                     watch.tool_started(&item, command.as_deref(), now);
+                    if command.is_some() {
+                        self.commands.push(item);
+                    }
                 }
             }
             AgentEvent::ToolCompleted { thread, item } => {

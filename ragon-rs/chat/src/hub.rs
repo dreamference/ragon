@@ -394,6 +394,39 @@ impl HubConfig {
     }
 }
 
+/// Ends the thread's background terminals that `commands` (a turn's command items) started; those
+/// left by earlier turns keep running.
+async fn end_commands(agent: AgentHandle, thread: String, commands: HashSet<String>) {
+    let mut ours = Vec::new();
+    let mut cursor = Value::Null;
+    loop {
+        let params = json!({ "threadId": thread, "cursor": cursor });
+        let page = match agent.request("thread/backgroundTerminals/list", params).await {
+            Ok(page) => page,
+            Err(err) => {
+                eprintln!("ragon chat: the commands of a stopped turn could not be listed: {err}");
+                break;
+            }
+        };
+        for terminal in page["data"].as_array().into_iter().flatten() {
+            if terminal["itemId"].as_str().is_some_and(|item| commands.contains(item))
+                && let Some(process) = terminal["processId"].as_str()
+            {
+                ours.push(process.to_string());
+            }
+        }
+        cursor = page["nextCursor"].clone();
+        if cursor.as_str().is_none() {
+            break;
+        }
+    }
+    for process in ours {
+        if let Err(err) = agent.request("thread/backgroundTerminals/terminate", json!({ "threadId": thread, "processId": process })).await {
+            eprintln!("ragon chat: a command of a stopped turn could not be ended: {err}");
+        }
+    }
+}
+
 /// One turn the bridge started, until it completes.
 struct Turn {
     chat: String,
@@ -439,6 +472,8 @@ struct Turn {
     changes: Changes,
     /// It was running when an earlier bridge stopped: how it ended is only what is read back.
     taken_up: bool,
+    /// The items of the commands it started: what Stop and a bound end with it.
+    commands: HashSet<String>,
 }
 
 /// The file changes of a turn: those proposed, by item, so an approval names them (and a group's is
@@ -607,6 +642,7 @@ impl Turn {
             sender: None,
             changes: Changes::default(),
             taken_up: false,
+            commands: HashSet::new(),
         }
     }
 
@@ -2986,6 +3022,9 @@ impl Hub {
                 {
                     let item = params.pointer("/item/id").and_then(Value::as_str).unwrap_or_default();
                     let command = (kind == "commandExecution").then(|| params.pointer("/item/command").and_then(Value::as_str).unwrap_or("a command"));
+                    if command.is_some() {
+                        turn.commands.insert(item.to_string());
+                    }
                     turn.watch.tool_started(item, command, now_ms());
                 }
             }
@@ -3039,6 +3078,12 @@ impl Hub {
         let withheld = self.ends_withheld(thread).await;
         let Some(mut turn) = self.turns.remove(thread) else { return };
         self.unmark_browser(thread);
+        // Stopped by the chat or by a bound: the commands it started end too (the server's interrupt
+        // leaves them running). Its items are all here by now.
+        let cut_off = turn.limit_reason.is_some() && turn_value.get("status").and_then(Value::as_str) != Some("completed");
+        if (turn.stopped || cut_off) && !turn.commands.is_empty() {
+            tokio::spawn(end_commands(self.agent_for(&turn.chat), thread.to_string(), std::mem::take(&mut turn.commands)));
+        }
         // A turn read back after a reconnection carries its items itself.
         if let Some(items) = turn_value.get("items").and_then(Value::as_array) {
             for item in items.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("agentMessage")) {
@@ -5285,6 +5330,7 @@ mod tests {
             chat: "telegram:1".to_string(),
             to: "telegram:1".to_string(),
             taken_up: false,
+            commands: HashSet::new(),
             link: crate::agent::AgentHandle::channel().0.id(),
             id: None,
             items: items.iter().map(|(id, text, phase)| (id.to_string(), text.to_string(), phase.map(str::to_string))).collect(),
