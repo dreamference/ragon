@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from "vitest";
 import { findRanges, occurrences } from "./find";
+import { renderMarkdown } from "./markdown";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -83,6 +84,11 @@ describe("findRanges across formatting", () => {
   it("finds a phrase across bold, a link and nested formatting (bug #6564)", () => {
     const ranges = rangesIn('<ul><li>the <strong>very <em>last</em></strong> <span class="link">step</span></li></ul>', "very last step");
     expect(ranges.map((range) => range.toString())).toEqual(["very last step"]);
+  });
+
+  it("finds a phrase across a Markdown soft break and inline code (bug #6564)", () => {
+    const ranges = rangesIn(renderMarkdown("First: Deploy\n`staging` today. Then stop."), "Deploy staging today");
+    expect(ranges.map((range) => range.toString())).toEqual(["Deploy\nstaging today"]);
   });
 
   it("never joins the text of two blocks, two messages or two lines", () => {
