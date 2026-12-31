@@ -530,7 +530,8 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     fs.writeFileSync(path.join(repo, "a.txt"), "alpha\npending\n");
 
     const actual = await vi.importActual<typeof import("../../shared/server")>("../../shared/server");
-    const releaseIndex = Promise.withResolvers<void>();
+    let releaseIndex = (): void => undefined;
+    const indexReleased = new Promise<void>((resolve) => { releaseIndex = resolve; });
     let indexPrepared = false;
     vi.mocked(runProgram).mockImplementation((file, args, options, reply) => {
       actual.runProgram(file, args, options, (error, stdout, stderr) => {
@@ -540,7 +541,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
         }
         // Real Git has prepared the destination index. Pause its reply before the hand-off copies the files.
         indexPrepared = true;
-        void releaseIndex.promise.then(() => reply(error, stdout, stderr));
+        void indexReleased.then(() => reply(error, stdout, stderr));
       });
     });
 
@@ -563,7 +564,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(requests.some((request) => request.method === "turn/start")).toBe(false);
 
       // Allow the move to finish copying and then send the preserved draft.
-      releaseIndex.resolve();
+      releaseIndex();
       await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("worktree"), { timeout: 15_000 });
       await settled();
       await click(host.querySelector('.composer button[aria-label="Send"]'), "Send after handoff");
@@ -578,7 +579,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       ).toBe(true);
       expect(fs.existsSync(path.join(repo, "turn.txt"))).toBe(false);
     } finally {
-      releaseIndex.resolve();
+      releaseIndex();
     }
   });
 });
