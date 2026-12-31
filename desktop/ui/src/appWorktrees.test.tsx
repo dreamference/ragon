@@ -4993,3 +4993,64 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await archiveAfterSourceChange("source removed");
   });
 });
+
+describe("a cloud task being started from a new chat", { timeout: 120_000 }, () => {
+  const creations = () => sent.filter((message) => message.type === "cloud/create").length;
+  const reservations = () => sent.filter((message) => message.type === "worktree/reservation" && message.operation === "use").length;
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+
+  /** A new chat with the cloud environment chosen and a message written: answers what presses Enter in it (`now`: without `act`, from inside one). */
+  async function writtenInCloud() {
+    cloud = [{ id: "env-1", label: "Spark" }];
+    await open(4);
+    await click(host.querySelector(".new-thread-button"));
+    await click(host.querySelector(".location-chip"));
+    await click(await vi.waitFor(() => {
+      const found = [...host.querySelectorAll('[role="menuitemradio"]')].find((candidate) => candidate.textContent?.includes("Cloud: Spark"));
+      expect(found).toBeDefined();
+      return found!;
+    }));
+    const area = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => type(area, "run the checks"));
+    const now = () => area.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    return Object.assign(async () => { await act(async () => { now(); }); }, { now });
+  }
+  /** Enter, and again while the window still reads what the place offers (#4122): until `count()` grows. */
+  async function enterUntil(enter: () => Promise<void>, count: () => number) {
+    const before = count();
+    for (let turn = 0; turn < 50 && count() === before; turn++) {
+      await enter();
+      if (count() === before) await settle();
+    }
+    expect(count(), host.textContent?.slice(0, 600)).toBe(before + 1);
+  }
+
+  it.fails("is one task when Enter comes again before the window shows that it is being sent (bug #6702)", async () => {
+    const enter = await writtenInCloud();
+    mainAnswers["cloud/create"] = () => {
+      // Pressed from inside the first creation: the page has not yet drawn that it is sending, as on a quick second Enter.
+      if (creations() === 1) void enter.now();
+      return new Promise(() => {});
+    };
+    await enterUntil(enter, reservations);
+    await settle();
+    expect(creations()).toBe(1);
+  });
+
+  it("does not hold the next send back after a reservation or a creation that failed", async () => {
+    const enter = await writtenInCloud();
+    let refuse = true;
+    mainAnswers["worktree/reservation"] = (message) => {
+      if (message.operation === "use" && refuse) throw new Error("the folder is being moved");
+      return null;
+    };
+    mainAnswers["cloud/create"] = () => { throw new Error("no cloud here"); };
+    await enterUntil(enter, reservations);
+    await settle();
+    expect(creations()).toBe(0);
+    refuse = false;
+    await enterUntil(enter, creations);
+    await settle();
+    await enterUntil(enter, creations);
+  });
+});
