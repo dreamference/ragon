@@ -1,4 +1,4 @@
-# est_minutes=8 needs=none platform=windows scope=platform-specific kit=none tools=cargo,tar
+# est_minutes=8 needs=none platform=windows scope=platform-specific kit=none tools=cargo,git,tar
 # covers: #5484. On NTFS, Undo leaves a surplus folder or link whose named streams it does not store, names it, undoes
 # the rest, and refuses before any change when another entry has to take its place.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')

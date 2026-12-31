@@ -486,6 +486,20 @@ fn undo_does_not_destroy_the_stream_of_a_folder_it_cannot_keep() {
 
     let _ = store.undo_at(UndoTarget::Change(1), 2);
     assert_eq!(fs::read(stream(&added, "note")).expect("the stream of the folder"), b"only here");
+    drop(store);
+    let cli = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_cli_with_io(&argv, Some(&fx.folder), Some(fx.home.as_os_str()), None, None, None, &mut out, &mut err);
+        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    };
+    let (code, _, err) = cli(&[]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("There is no other saved change to undo. section/added was left in place"), "{err}");
+    let (code, out, err) = cli(&["--change", "1", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"preserved_streams\"") && !err.contains("The named streams of section/added"), "{out}\n{err}");
+    assert_eq!(fs::read(stream(&added, "note")).expect("the stream of the folder"), b"only here");
 }
 
 /// The rest is undone, the user hears what stayed and why, and the next undo is not stuck on it.
@@ -501,7 +515,8 @@ fn a_folder_or_link_left_for_its_streams_is_named_and_the_rest_is_undone() {
     fs::create_dir(&added).unwrap();
     fs::write(added.join("page"), b"page").unwrap();
     fs::write(stream(&added, "note"), b"of the folder").unwrap();
-    link_dir(&fx.outside(), &link);
+    let outside = fx.outside();
+    link_dir(&outside, &link);
     // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT: the link itself, not its target.
     let of_link = |write: bool| {
         let mut how = fs::OpenOptions::new();
@@ -509,6 +524,7 @@ fn a_folder_or_link_left_for_its_streams_is_named_and_the_rest_is_undone() {
         how.open(stream(&link, "note")).unwrap()
     };
     of_link(true).write_all(b"of the link").unwrap();
+    assert!(stream_names(&outside).is_empty());
 
     let undone = store.undo_at(UndoTarget::Latest, 2).unwrap();
     assert_eq!(undone.preserved_streams, ["added", "link"]);
