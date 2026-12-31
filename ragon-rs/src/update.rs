@@ -6321,6 +6321,10 @@ pub(crate) mod tests {
 #[path = "update_e2e.rs"]
 mod e2e;
 
+#[cfg(test)]
+#[path = "update_app_record_tests.rs"]
+mod app_record_tests;
+
 /// `ragon update` on Windows from the published release to the build under test (tracker #1021, #699).
 /// windows.yml installs the one, signs and serves the other, starts this test by name and compares
 /// the programs afterwards; only GitHub and the release key are stood in for.

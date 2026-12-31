@@ -616,6 +616,7 @@
 /runs/5956.sh                                   @dreamference/release
 /runs/5958.sh                                   @dreamference/release
 /ragon-rs/src/update_e2e.rs                      @dreamference/release
+/ragon-rs/src/update_app_record_tests.rs         @dreamference/release
 /tests/test_install_node_upgrade_e2e.py          @dreamference/release
 /ragon-rs/src/update_rollback.rs                 @dreamference/release
 /ragon-rs/update-rollback/                       @dreamference/release
