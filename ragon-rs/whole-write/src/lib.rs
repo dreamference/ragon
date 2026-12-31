@@ -998,6 +998,23 @@ mod tests {
         }
     }
 
+    /// A name that leaves no room for the stream's name: the file system refuses the mark's path
+    /// as a volume without streams does (`InvalidFilename`).
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6723"]
+    fn a_copy_to_a_volume_without_streams_succeeds() {
+        let folder = tempfile::tempdir().unwrap();
+        let [source, _, _, _] = from_the_internet(folder.path());
+        let target = folder.path().join("t".repeat(250));
+        std::fs::write(&target, OLD).unwrap();
+        let refused = std::fs::metadata(mark_of(&target)).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidFilename);
+
+        copy_with(&source, &target, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+    }
+
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn a_copy_that_fails_after_the_mark_puts_the_old_mark_back() {
