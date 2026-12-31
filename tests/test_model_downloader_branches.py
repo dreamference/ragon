@@ -155,7 +155,6 @@ def _prepared(tmp_path, monkeypatch, *, docker, snapshot):
         ModelDownloader, "get_model_snapshot_dir", classmethod(lambda cls, *a, **k: snapshot)
     )
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/docker" if docker else None)
-    monkeypatch.setitem(__import__("sys").modules, "tensorizer", None)
 
 
 def test_a_model_without_a_tensorized_dir_is_not_tensorized(tmp_path, monkeypatch):
@@ -179,26 +178,6 @@ def test_a_snapshot_outside_the_hub_cache_is_never_given_to_the_container(tmp_pa
     monkeypatch.setattr("subprocess.run", run)
     assert ModelDownloader.tensorize_model(KEY, force=True) is False
     assert not any(cmd and cmd[0] == "docker" for cmd in commands)
-
-
-def test_the_vllm_script_fallback_keeps_the_tensors_and_copies_only_metadata(tmp_path, monkeypatch):
-    snapshot = tmp_path / "snapshot"
-    snapshot.mkdir()
-    (snapshot / "config.json").write_text("{}", encoding="utf-8")
-    (snapshot / "model.safetensors").write_bytes(b"w")
-    _prepared(tmp_path, monkeypatch, docker=False, snapshot=snapshot)
-
-    def run(cmd, *args, **kwargs):
-        tdir = ModelDownloader.get_tensorized_dir(KEY)
-        (tdir / "model.tensors").write_bytes(b"t")
-        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr("subprocess.run", run)
-    assert ModelDownloader.tensorize_model(KEY, force=True) is True
-    tdir = ModelDownloader.get_tensorized_dir(KEY)
-    assert (tdir / "model.tensors").read_bytes() == b"t"
-    assert (tdir / "config.json").exists()
-    assert not (tdir / "model.safetensors").exists()
 
 
 def _no_host_gate(monkeypatch):

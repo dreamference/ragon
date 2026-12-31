@@ -681,73 +681,7 @@ def test_a_model_refused_for_memory_is_told_the_budget_it_was_compared_against(m
     assert f"{total * 0.95:.1f} GB" in msg and "available" not in msg
 
 
-def test_a_serialization_that_fails_midway_leaves_no_tensors_file(tmp_path, monkeypatch):
-    # A truncated model.tensors is non-empty, so is_model_tensorized() took it for a finished one.
-    import types
-
-    from dreamference.hardware import ModelDownloader
-    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
-
-    model_key = "qwen3.8-27b-nvfp4-dflash2"
-    snapshot = tmp_path / "snapshot"
-    snapshot.mkdir()
-    # Fixed at import from the real home: point it at the test's folder.
-    monkeypatch.setattr(ModelDownloader, "TENSORIZER_CACHE_HOME", tmp_path / "tensorizer")
-    monkeypatch.setattr(VLLMServerManager, "check_host_safety", classmethod(lambda cls: None))
-    monkeypatch.setattr(
-        ModelDownloader, "is_model_downloaded", classmethod(lambda cls, *a, **k: True)
-    )
-    monkeypatch.setattr(
-        ModelDownloader, "get_model_snapshot_dir", classmethod(lambda cls, *a, **k: snapshot)
-    )
-    monkeypatch.setattr("shutil.which", lambda name: None)
-    partials_at_fallback = []
-    written = []
-
-    def fallback(*args, **kwargs):
-        partials_at_fallback.extend(ModelDownloader.get_tensorized_dir(model_key).glob("*.partial"))
-        return types.SimpleNamespace(returncode=1, stdout="", stderr="")
-
-    monkeypatch.setattr("subprocess.run", fallback)
-
-    class Serializer:
-        def __init__(self, path):
-            self.path = path
-
-        def write_module(self, model):
-            written.append(Path(self.path).name)
-            Path(self.path).write_bytes(b"half a checkpoint")
-            raise RuntimeError("out of memory")
-
-    torch = types.ModuleType("torch")
-    torch.tensor = lambda *a, **k: None
-    nn = types.ModuleType("torch.nn")
-    nn.Parameter = lambda *a, **k: None
-    torch.nn = nn
-    model = types.SimpleNamespace(register_parameter=lambda *a: None)
-    transformers = types.ModuleType("transformers")
-    transformers.AutoModelForCausalLM = types.SimpleNamespace(from_pretrained=lambda *a, **k: model)
-    tensorizer = types.ModuleType("tensorizer")
-    tensorizer.TensorSerializer = Serializer
-    for name, module in {
-        "torch": torch,
-        "torch.nn": nn,
-        "transformers": transformers,
-        "tensorizer": tensorizer,
-    }.items():
-        monkeypatch.setitem(sys.modules, name, module)
-
-    ModelDownloader.tensorize_model(model_key, force=True)
-    assert ModelDownloader.is_model_tensorized(model_key) is False
-    assert not (ModelDownloader.get_tensorized_dir(model_key) / "model.tensors").exists()
-    # A kill midway skips every except, so the file being written must not have the final name.
-    assert written and "model.tensors" not in written
-    assert not list(ModelDownloader.get_tensorized_dir(model_key).iterdir())
-
-    assert partials_at_fallback == []
-
-
-def test_a_tensorization_whose_every_attempt_fails_reports_failure(tmp_path, monkeypatch, capsys):
+def test_a_tensorization_that_cannot_run_reports_failure(tmp_path, monkeypatch, capsys):
     # It returned True, the docstring's "present or successfully created", with nothing created.
     import types
 
@@ -769,8 +703,6 @@ def test_a_tensorization_whose_every_attempt_fails_reports_failure(tmp_path, mon
     monkeypatch.setattr(
         "subprocess.run", lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="")
     )
-    # None in sys.modules makes the import raise ImportError: no local tensorizer.
-    monkeypatch.setitem(sys.modules, "tensorizer", None)
 
     assert ModelDownloader.tensorize_model(model_key, force=True) is False
     assert ModelDownloader.is_model_tensorized(model_key) is False
@@ -1198,26 +1130,19 @@ def test_tensorize_runs_the_container_with_the_dreamference_cache_mounted(tmp_pa
 
 
 def test_a_failed_container_leaves_no_tensors_file(tmp_path, monkeypatch):
-    from dreamference.hardware import ModelDownloader
+    tdir, docker_runs, written, _ = _tensorize_in_docker(tmp_path, monkeypatch, returncode=1)
+    assert docker_runs and written
+    assert not list(tdir.iterdir())
 
-    partials_at_fallback = []
 
-    def observe_fallback(_):
-        run = subprocess.run
+def test_a_serialization_that_fails_midway_leaves_no_tensors_file(tmp_path, monkeypatch):
+    # A truncated model.tensors is non-empty, so is_model_tensorized() took it for a finished one.
+    def fail(_):
+        raise OSError("out of memory")
 
-        def fallback(argv, *args, **kwargs):
-            tdir = ModelDownloader.get_tensorized_dir("qwen3.8-27b-nvfp4-dflash2")
-            partials_at_fallback.append(list(tdir.glob("*.partial")))
-            return run(argv, *args, **kwargs)
-
-        monkeypatch.setattr("subprocess.run", fallback)
-
-    tdir, docker_runs, _, _ = _tensorize_in_docker(
-        tmp_path, monkeypatch, returncode=1, during=observe_fallback
-    )
-    assert docker_runs
-    assert not (tdir / "model.tensors").exists()
-    assert partials_at_fallback == [[]]
+    tdir, _, written, _ = _tensorize_in_docker(tmp_path, monkeypatch, during=fail)
+    assert written and "model.tensors" not in [path.name for path in written]
+    assert not list(tdir.iterdir())
 
 
 def test_the_container_writes_the_tensors_under_another_name_and_the_host_renames_it(
@@ -1330,70 +1255,6 @@ def test_a_failed_container_removal_is_reported_and_keeps_the_interrupt(
 def test_tensorize_does_not_run_a_container_whose_image_is_missing(tmp_path, monkeypatch):
     _, docker_runs, _, _ = _tensorize_in_docker(tmp_path, monkeypatch, image_ready=False)
     assert docker_runs == []
-
-
-def test_tensorize_on_the_host_runs_no_code_and_unpickles_nothing_from_the_repository(
-    tmp_path, monkeypatch
-):
-    # The host attempt loaded any named repository with trust_remote_code=True and no
-    # use_safetensors: its modeling .py ran, and .bin weights were unpickled, outside any container.
-    import types
-
-    from dreamference.hardware import ModelDownloader
-    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
-
-    model_key = "qwen3.8-27b-nvfp4-dflash2"
-    snapshot = tmp_path / "snapshot"
-    snapshot.mkdir()
-    monkeypatch.setattr(ModelDownloader, "TENSORIZER_CACHE_HOME", tmp_path / "tensorizer")
-    monkeypatch.setattr(VLLMServerManager, "check_host_safety", classmethod(lambda cls: None))
-    monkeypatch.setattr(
-        ModelDownloader, "is_model_downloaded", classmethod(lambda cls, *a, **k: True)
-    )
-    monkeypatch.setattr(
-        ModelDownloader, "get_model_snapshot_dir", classmethod(lambda cls, *a, **k: snapshot)
-    )
-    monkeypatch.setattr("shutil.which", lambda name: None)
-    monkeypatch.setattr(
-        "subprocess.run", lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="")
-    )
-    loads = []
-
-    def from_pretrained(path, **kwargs):
-        loads.append(kwargs)
-        return types.SimpleNamespace(register_parameter=lambda *a: None)
-
-    class Serializer:
-        def __init__(self, path):
-            self.path = path
-
-        def write_module(self, model):
-            Path(self.path).write_bytes(b"tensors")
-
-        def close(self):
-            pass
-
-    torch = types.ModuleType("torch")
-    torch.tensor = lambda *a, **k: None
-    nn = types.ModuleType("torch.nn")
-    nn.Parameter = lambda *a, **k: None
-    torch.nn = nn
-    transformers = types.ModuleType("transformers")
-    transformers.AutoModelForCausalLM = types.SimpleNamespace(from_pretrained=from_pretrained)
-    tensorizer = types.ModuleType("tensorizer")
-    tensorizer.TensorSerializer = Serializer
-    for name, module in {
-        "torch": torch,
-        "torch.nn": nn,
-        "transformers": transformers,
-        "tensorizer": tensorizer,
-    }.items():
-        monkeypatch.setitem(sys.modules, name, module)
-
-    ModelDownloader.tensorize_model(model_key, force=True)
-    assert len(loads) == 1
-    assert loads[0]["trust_remote_code"] is False
-    assert loads[0]["use_safetensors"] is True
 
 
 def test_the_sparse_head_comes_with_the_ragon_engine_recipe_once_it_has_the_feature(monkeypatch):
