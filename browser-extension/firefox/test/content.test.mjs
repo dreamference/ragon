@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
+import { Bridge } from "../src/bridge.mjs";
+import { fakeBrowser, FakeSocket, serverHandshake, subtle, randomHex, until } from "./sim.mjs";
 
 // A tiny fake DOM is enough for the content script's refusals: file inputs, passwords, stale refs.
 function load(elements) {
@@ -55,6 +57,41 @@ test("only the latest snapshot supplies usable refs", async () => {
   await call({ ragon: "click", ref: latest.elements[0].ref });
   assert.equal(els[0].clicked, true);
 });
+
+for (const [how, args] of [["navigate", "https://b.test/"], ["reload", "https://a.test/"]]) {
+  test(`a ref from the document before a ${how} cannot click the new document`, async () => {
+    const token = "ab".repeat(32);
+    const api = fakeBrowser();
+    let page = load([{ tag: "BUTTON", text: "Cancel" }, { tag: "BUTTON", text: "Preview" }]);
+    api.pageAnswer = (m) => page.call(m);
+    const bridge = new Bridge({ api, WebSocketImpl: FakeSocket, subtle, randomHex });
+    bridge.connect(`rgx1.40111.${token}`);
+    const sock = FakeSocket.last;
+    await serverHandshake(sock, token);
+    let id = 0;
+    const ask = async (cmd, a = {}) => {
+      const n = sock.out.length;
+      sock.deliver(JSON.stringify({ id: ++id, thread: "t1", cmd, args: a }));
+      await until(() => sock.out.length > n);
+      return JSON.parse(sock.out.at(-1));
+    };
+    const tab = (await ask("open_scope", { url: "https://a.test/" })).result.tabs[0];
+    const first = (await ask("snapshot", { tab })).result.elements;
+
+    await ask("navigate", { tab, url: args });
+    page = load([{ tag: "BUTTON", text: "Delete" }, { tag: "BUTTON", text: "Buy" }]);
+    const latest = (await ask("snapshot", { tab })).result.elements;
+
+    for (const old of first) {
+      const reply = await ask("click", { tab, ref: old.ref });
+      assert.equal(reply.ok, false, old.ref);
+      assert.match(reply.error, /stale/);
+    }
+    assert.ok(page.els.every((e) => e.clicked === undefined));
+    assert.equal((await ask("click", { tab, ref: latest[1].ref })).ok, true);
+    assert.equal(page.els[1].clicked, true);
+  });
+}
 
 test("messages from another sender are ignored", () => {
   const { call } = load([]);
