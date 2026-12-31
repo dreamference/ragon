@@ -1,6 +1,7 @@
-# needs=none platform=windows est_minutes=5 scope=platform-specific
+# needs=none platform=windows est_minutes=15 scope=platform-specific tools=cargo.exe,tar.exe
 # covers: the native Admin worker of ragon.exe in the web home of a Windows node: the installed node
-# identity, the service's engine log and server.options. RUN_KIT holds the built ragon.exe (or the packed one).
+# identity, the service's engine log and server.options. Also tests Admin entry from an ordinary home.
+# RUN_KIT holds the built ragon.exe (or the packed one). RUN_REPO supplies the native Web route test.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 function Require([bool]$Condition, [string]$Why) {
@@ -10,7 +11,7 @@ function Require([bool]$Condition, [string]$Why) {
 $result = 'FAIL'
 $fixture = $null
 $saved = @{ RAGON_NODE_DIR = $env:RAGON_NODE_DIR; RAGON_NODE_STATE_DIR = $env:RAGON_NODE_STATE_DIR
-    USERPROFILE = $env:USERPROFILE; HOME = $env:HOME }
+    USERPROFILE = $env:USERPROFILE; HOME = $env:HOME; DREAMFERENCE_ACCOUNTS_ENABLED = $env:DREAMFERENCE_ACCOUNTS_ENABLED }
 try {
     Require ([bool]$env:RUN_KIT -and [bool]$env:RUN_EVIDENCE) 'RUN_KIT and RUN_EVIDENCE are required'
     $null = New-Item -ItemType Directory -Force -Path $env:RUN_EVIDENCE
@@ -52,6 +53,25 @@ try {
     Require ($LASTEXITCODE -eq 0) 'admin-exec failed'
     $options | Set-Content -LiteralPath (Join-Path $env:RUN_EVIDENCE '6527-options.log')
     Require (($options -join "`n").Contains('Server start options are managed with the local server command')) 'server.options does not say what is missing'
+    # Exercise the real Admin bootstrap route in a separate Web home, using the native Windows build.
+    $archive = Join-Path $fixture 'source.tar'
+    $source = (New-Item -ItemType Directory -Path (Join-Path $fixture 'source')).FullName
+    & tar.exe -cf $archive -C $env:RUN_REPO --exclude=target ragon-rs
+    Require ($LASTEXITCODE -eq 0) 'Could not pack the Web source'
+    & tar.exe -xf $archive -C $source
+    Require ($LASTEXITCODE -eq 0) 'Could not unpack the Web source'
+    Remove-Item -LiteralPath (Join-Path $source 'ragon-rs/Cargo.toml')
+    # Cargo uses the build account's normal toolchain, not the service fixture's profile.
+    $env:USERPROFILE = $saved.USERPROFILE
+    $env:HOME = $saved.HOME
+    $env:DREAMFERENCE_ACCOUNTS_ENABLED = $null
+    $name = 'admin::runtime::windows_web_without_its_own_node_identity_explains_admin_entry'
+    $manifest = Join-Path $source 'ragon-rs/web/Cargo.toml'
+    $log = Join-Path $env:RUN_EVIDENCE '6527-entry.log'
+    & cargo.exe test --manifest-path $manifest --lib --jobs 4 --target-dir (Join-Path $fixture 'target') $name -- --exact 2>&1 |
+        ForEach-Object { "$_" } | Set-Content -LiteralPath $log
+    Require ($LASTEXITCODE -eq 0) 'The ordinary-home Admin entry test failed'
+    Require (Select-String -Quiet -LiteralPath $log -SimpleMatch "test $name ... ok") 'The Admin entry test did not run'
     $result = 'PASS'
 } catch {
     Write-Output "$_"

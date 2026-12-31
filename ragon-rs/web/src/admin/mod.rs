@@ -2247,6 +2247,9 @@ fn nodes(server: &Server) -> Response {
             json!({ "id": node.id, "name": node.name, "lock": lock })
         })
         .collect();
+    if list.is_empty() && fleet.requires_node_identity() {
+        return failure(StatusCode::SERVICE_UNAVAILABLE, text::NODE_IDENTITY_MISSING, json!({ "refused": "node_identity_missing" }));
+    }
     // Ask's mode on this node (`ask::ACTING_ENV`), read at every connect: the page drops any review card it
     // still holds when the node says `advisor` (a card kept from before a restart never sends).
     let ask_mode = if server.admin.parts().ask_acting { "acting" } else { "advisor" };

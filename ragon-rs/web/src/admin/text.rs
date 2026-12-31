@@ -15,6 +15,7 @@ pub const KEY_REFUSED: &str = "admin.keyRefused";
 pub const NOT_READY: &str = "admin.notReady";
 pub const MEMBER_BUSY: &str = "admin.memberBusy";
 pub const BAD_REQUEST: &str = "admin.badRequest";
+pub const NODE_IDENTITY_MISSING: &str = "admin.nodeIdentityMissing";
 pub const UNKNOWN_NODE: &str = "admin.unknownNode";
 pub const SAME_NONCE_RUNNING: &str = "admin.sameNonceRunning";
 pub const NONCE_USED: &str = "admin.nonceUsed";
@@ -54,6 +55,7 @@ pub fn english(key: &str) -> &'static str {
         NOT_READY => "This part of Admin mode is not available yet.",
         MEMBER_BUSY => "The node is busy with other requests. Nothing ran. Try again in a moment.",
         BAD_REQUEST => "The request is not one Admin mode accepts.",
+        NODE_IDENTITY_MISSING => "This Windows Web home has no node identity. Open Admin on the node's Web service.",
         UNKNOWN_NODE => "No such node.",
         SAME_NONCE_RUNNING => "That request is still running.",
         NONCE_USED => "That request nonce was already used for another action.",

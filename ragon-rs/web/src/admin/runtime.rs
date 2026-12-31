@@ -209,7 +209,7 @@ pub fn install(server: &Server, home: &Path) {
     install_for_platform(server, home, cfg!(windows));
 }
 
-fn install_for_platform(server: &Server, home: &Path, _windows: bool) {
+fn install_for_platform(server: &Server, home: &Path, windows: bool) {
     let home_buf = home.to_path_buf();
     let launcher = server.config.launch.ragon.clone();
     let resolver_home = home_buf.clone();
@@ -223,6 +223,7 @@ fn install_for_platform(server: &Server, home: &Path, _windows: bool) {
     ));
     let runtime = Arc::new(LocalRuntime {
         home: home_buf,
+        windows,
         launcher,
         resolver,
         catalogue: server.policy.admin_actions.clone(),
@@ -255,6 +256,7 @@ fn install_for_platform(server: &Server, home: &Path, _windows: bool) {
 #[derive(Clone)]
 struct LocalRuntime {
     home: PathBuf,
+    windows: bool,
     launcher: PathBuf,
     resolver: super::warm_worker::ExecutableResolver,
     catalogue: AdminCatalogue,
@@ -267,6 +269,10 @@ struct LocalRuntime {
 }
 
 impl Fleet for LocalRuntime {
+    fn requires_node_identity(&self) -> bool {
+        self.windows
+    }
+
     fn serves_primary(&self) -> bool {
         super::messages::LogDir::role_advertisement(&self.config())
             .ok()
@@ -1939,36 +1945,64 @@ impl hop::Transport for LocalRuntime {
     }
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn windows_web_without_its_own_node_identity_explains_admin_entry() {
+    use axum::body::{Body, to_bytes};
+    use axum::extract::ConnectInfo;
+    use axum::http::{Request, StatusCode, header};
+    use tower::ServiceExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut config = crate::server::Config::for_test(home.path(), home.path().join(".ragon"), 3102);
+    let account_config = home.path().join("accounts.toml");
+    std::fs::write(&account_config, "[accounts]\nenabled = false\n").unwrap();
+    config.user_config = Some(account_config);
+    let server = Server::new(config).unwrap();
+    if cfg!(windows) {
+        install(&server, home.path());
+    } else {
+        install_for_platform(&server, home.path(), true);
+    }
+    let cookie = format!("{}={}", crate::auth::SESSION_COOKIE, server.mint_internal_session());
+    let router = crate::server::router(server);
+    let enter = |cookie: &str| {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/admin/nodes")
+            .header(header::HOST, "127.0.0.1:3102")
+            .header(header::ORIGIN, "http://127.0.0.1:3102")
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(ConnectInfo("127.0.0.1:50000".parse::<std::net::SocketAddr>().unwrap()))
+            .body(Body::from("{}"))
+            .unwrap();
+        router.clone().oneshot(request)
+    };
+
+    assert_eq!(enter("").await.unwrap().status(), StatusCode::NOT_FOUND);
+    let response = enter(&cookie).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(body["refused"], "node_identity_missing");
+    assert!(body["error"].as_str().unwrap().contains("node identity"));
+
+    let id_file = crate::cli::admin_node_id_file(home.path());
+    std::fs::create_dir_all(id_file.parent().unwrap()).unwrap();
+    let id = "11111111-1111-4111-8111-111111111111";
+    std::fs::write(id_file, format!("{id}\n")).unwrap();
+    let response = enter(&cookie).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(body["nodes"][0]["id"], id);
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
     use crate::server::Config;
-
-    #[tokio::test]
-    async fn windows_web_without_its_own_node_identity_explains_admin_entry() {
-        let home = tempfile::tempdir().unwrap();
-        let server = Server::new(Config::for_test(home.path(), home.path().join("ragon"), 3102)).unwrap();
-        install_for_platform(&server, home.path(), true);
-
-        let response = super::super::nodes(&server);
-        assert_eq!(response.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        let body = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
-        let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["refused"], "node_identity_missing");
-        assert!(body["error"].as_str().unwrap().contains("node identity"));
-
-        let id_file = crate::cli::admin_node_id_file(home.path());
-        std::fs::create_dir_all(id_file.parent().unwrap()).unwrap();
-        let id = "11111111-1111-4111-8111-111111111111";
-        std::fs::write(id_file, format!("{id}\n")).unwrap();
-        let response = super::super::nodes(&server);
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
-        let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["nodes"][0]["id"], id);
-    }
 
     /// The primary's receipt answers as the real helper writes them (tests/test_admin_exec.py
     /// replays every step against it).

@@ -179,6 +179,11 @@ pub struct NodeInfo {
 pub trait Fleet: Send + Sync {
     fn nodes(&self) -> Vec<NodeInfo>;
 
+    /// Whether an empty inventory prevents this Web home from opening Admin.
+    fn requires_node_identity(&self) -> bool {
+        false
+    }
+
     /// Whether this serving node has the primary role. A fleet list alone cannot establish that.
     fn serves_primary(&self) -> bool {
         false
