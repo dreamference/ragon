@@ -21,6 +21,13 @@ describe("--version", () => {
     expect(versionText("Ragon", "0.9.0", "/opt/res", read)).toBe("Ragon 0.9.0\nragon 0.9.0\n");
   });
 
+  // bug #6639: the version resource drops the stamp, which About keeps.
+  it.fails("prints the release the app was packaged as, as About says it", () => {
+    const read = (file: string) =>
+      file === path.join("/opt/res", APP_VERSION_FILE) ? "0.9.12+g18dc7bb2bc92\n" : "ragon 0.9.12\n";
+    expect(versionText("Ragon", "0.9.12", "/opt/res", read)).toBe("Ragon 0.9.12+g18dc7bb2bc92\nragon 0.9.12\n");
+  });
+
   it("says when no ragon is bundled or the app is not packaged", () => {
     const missing = () => {
       throw new Error("ENOENT");
