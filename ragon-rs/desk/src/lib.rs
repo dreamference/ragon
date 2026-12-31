@@ -293,7 +293,8 @@ mod tests {
     fn a_pdf_check_never_offers_the_office_install() {
         let home = tempfile::tempdir().unwrap();
         installed_desk(home.path());
-        let env = env::testing::env(home.path(), false, "http://127.0.0.1:9");
+        let endpoint = format!("http://{}:9", std::net::Ipv4Addr::LOCALHOST);
+        let env = env::testing::env(home.path(), false, &endpoint);
         let source = Office { asked: std::cell::Cell::new(0), accept: false };
         for file in ["packet.pdf", "PACKET.PDF"] {
             assert_eq!(check_with_office(&env, file, &source, &[]), 0);
