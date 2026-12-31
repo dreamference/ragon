@@ -580,9 +580,11 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
     if (error.code === "ENOENT") return null;
     throw error;
   }) : null;
-  const current = name ? await snapshot(root, name, true,
-    (checkout, base, tree) => checkStagedVersions(checkout, base, tree, "removing the worktree")) : null;
   const head = name ? (await git(root, ["rev-parse", "HEAD"])).trim() : null;
+  // A retry checks the staged versions below, against the snapshot it will keep.
+  const current = name ? await snapshot(root, name, true, pending === null
+    ? (checkout, base, tree) => checkStagedVersions(checkout, base, tree, "removing the worktree")
+    : undefined) : null;
   let saved = current;
   let refresh = true;
   if (pending !== null) {
@@ -594,9 +596,13 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
     if (await diff("D")) {
       // Only a deletion-only retry at the recorded HEAD may reuse the intact snapshot.
       if (record[1] !== head) throw new GitError("cannot verify the snapshot from the interrupted worktree removal");
+      // Git may already have removed working files that are still staged and safely in the saved snapshot.
+      await checkStagedVersions(root, record[1], recorded ?? record[1], "removing the worktree");
       if (await diff("d")) throw new GitError("the worktree changed after the interrupted removal. Preserve the new work before retrying.");
       saved = recorded;
       refresh = false;
+    } else if (head) {
+      await checkStagedVersions(root, head, current ?? head, "removing the worktree");
     }
   }
   for (const [dir, tree] of [[root, current ?? "HEAD"], [admin, null]] as const) {
