@@ -5,11 +5,12 @@ specs/DREAMFERENCE_RAGON_EGRESS.md). It builds a throwaway node and a throwaway 
 machine: the node's `ragon web serve` on a free loopback port with its sync hub turned on
 (`ragon sync enable`), and a device paired with it by a code from `ragon web pair`, exactly as a user
 pairs a laptop. The device is signed in to the node, whose machine certificate it trusts, since an
-agent syncs only with its own primary. The device holds two rollouts, an interactive thread and a `ragon exec` session. It
-then runs one cycle of the device's agent (`ragon sync agent --once`) under `strace -f`, and passes
-only if every connection went to the hub's port, no name was asked of a resolver, the interactive
-thread reached the hub and the `ragon exec` session did not (O2). The node is named to the device in
-`DREAMFERENCE_VLLM_HOST`, as every unattended caller names it, so the cycle browses for nothing.
+agent syncs only with its own primary. The device holds two rollouts, an interactive thread and a
+`ragon exec` session. It then runs one cycle of the device's agent (`ragon sync agent --once`) under
+`strace -f`, and passes only if every connection went to the hub's port, no name was asked of a
+resolver, the interactive thread reached the hub and the `ragon exec` session did not (O2). The node
+is named to the device in `DREAMFERENCE_VLLM_HOST`, as every unattended caller names it, so the
+cycle browses for nothing.
 No model server is needed: sync never talks to one.
 """
 
