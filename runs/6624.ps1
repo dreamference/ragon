@@ -1,6 +1,5 @@
 param(
-    [Parameter(Mandatory = $true)][string]$SetupScript,
-    [switch]$RequirePass
+    [Parameter(Mandatory = $true)][string]$SetupScript
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,20 +10,9 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -or
 
 # Match the adapter's hexadecimal request. List returns before any host mutation.
 $request = [BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes('{"operation":"List"}')).Replace('-', '')
-$expectedFailure = !$RequirePass # Strict xfail for bug #6624.
 $source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $SetupScript).Path)
 $script = [scriptblock]::Create("`$setupInput = '$request'`n$source")
-try {
-    $json = & $script
-} catch {
-    if ($expectedFailure -and $_.Exception -is [ArgumentException] -and
-        $_.ScriptStackTrace -match 'Get-SetupLinks' -and
-        $_.Exception.Message -like '*Value does not fall within the expected range*') {
-        Write-Output 'XFAIL #6624: Windows PowerShell could not read an NLM GUID.'
-        exit 0
-    }
-    throw
-}
+$json = & $script
 
 if ($json -notmatch '^\[') { throw 'List did not return a JSON array.' }
 $connections = ConvertFrom-Json -InputObject $json
@@ -35,5 +23,4 @@ foreach ($connection in $connections) {
         throw 'List returned an empty adapter or network GUID.'
     }
 }
-if ($expectedFailure) { throw 'XPASS #6624: remove the strict expected failure.' }
 Write-Output 'PASS #6624: List returned connected hardware with adapter and network GUIDs.'

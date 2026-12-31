@@ -19,6 +19,6 @@ else
     export RAGON_6624_SETUP_SCRIPT=$(wslpath -w "$setup_script")
 fi
 powershell.exe -NoProfile -NonInteractive -Command \
-    '& ([scriptblock]::Create([Console]::In.ReadToEnd())) -SetupScript $env:RAGON_6624_SETUP_SCRIPT -RequirePass' \
+    '& ([scriptblock]::Create([Console]::In.ReadToEnd())) -SetupScript $env:RAGON_6624_SETUP_SCRIPT' \
     < "$root/runs/6624.ps1"
 result=PASS

@@ -9,6 +9,47 @@ for ($i = 0; $i -lt $bytes.Length; $i++) {
 }
 $request = ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($bytes))
 
+# Windows PowerShell cannot marshal NLM's GUID results through IDispatch.
+# Use the typed COM vtable for those two calls. Slots follow the Windows SDK's
+# netlistmgr.idl through GetAdapterId and GetNetworkId.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace Ragon.NetworkSetup {
+    [ComImport, Guid("DCB00005-570F-4A9B-8D69-199FDBA5723B")]
+    [InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    interface INetworkConnection {
+        [return: MarshalAs(UnmanagedType.Interface)] object GetNetwork();
+        [return: MarshalAs(UnmanagedType.VariantBool)] bool IsConnectedToInternet();
+        [return: MarshalAs(UnmanagedType.VariantBool)] bool IsConnected();
+        int GetConnectivity();
+        Guid GetConnectionId();
+        Guid GetAdapterId();
+    }
+
+    [ComImport, Guid("DCB00002-570F-4A9B-8D69-199FDBA5723B")]
+    [InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    interface INetwork {
+        [return: MarshalAs(UnmanagedType.BStr)] string GetName();
+        void SetName([MarshalAs(UnmanagedType.BStr)] string name);
+        [return: MarshalAs(UnmanagedType.BStr)] string GetDescription();
+        void SetDescription([MarshalAs(UnmanagedType.BStr)] string description);
+        Guid GetNetworkId();
+    }
+
+    public static class Ids {
+        public static string Adapter(object link) {
+            return ((INetworkConnection)link).GetAdapterId().ToString("D");
+        }
+
+        public static string Network(object network) {
+            return ((INetwork)network).GetNetworkId().ToString("D");
+        }
+    }
+}
+'@
+
 # NLM identifies the Windows profile independently of the adapter GUID. A shared
 # NLM network has one category for all its connections and cannot be changed here.
 $nlmClass = [type]::GetTypeFromCLSID([guid]'DCB00C01-570F-4A9B-8D69-199FDBA5723B')
@@ -17,8 +58,8 @@ function Get-SetupLinks {
     foreach ($link in $nlm.GetNetworkConnections()) {
         $network = $link.GetNetwork()
         [pscustomobject]@{
-            Adapter = ([guid]$link.GetAdapterId()).ToString('D')
-            Network = ([guid]$network.GetNetworkId()).ToString('D')
+            Adapter = [Ragon.NetworkSetup.Ids]::Adapter($link)
+            Network = [Ragon.NetworkSetup.Ids]::Network($network)
             Online = $link.IsConnected
             Profile = $network
         }
