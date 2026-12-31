@@ -1,4 +1,5 @@
 """The JetBrains core tests run on landings of a release line too, not on main alone (#1208)."""
+
 from pathlib import Path
 
 import yaml
