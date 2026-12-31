@@ -5,6 +5,7 @@ The kernel's tables are a made-up tree in a scratch folder; no disk of this mach
 
 import plistlib
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ def linux(tmp_path, monkeypatch):
     """A machine whose mounts and disks the test states; returns `mount`, `disk` and `apart`."""
     from dreamference.forge import forge_disk
 
+    windows = sys.platform == "win32"
     system, table = tmp_path / "sys", tmp_path / "mountinfo"
     lines: list[str] = []
     monkeypatch.setattr(forge_disk, "SYSTEM", system)
@@ -25,6 +27,8 @@ def linux(tmp_path, monkeypatch):
         @staticmethod
         def disk(number: str, *parts: str, slaves: tuple[str, ...] = ()) -> Path:
             """A block device: `sda`, or `sda sda1` for a partition of it."""
+            if windows:
+                pytest.skip("Windows cannot create Linux block-device paths")
             folder = system / "devices" / Path(*parts)
             folder.mkdir(parents=True, exist_ok=True)
             if len(parts) > 1:
@@ -55,7 +59,6 @@ def linux(tmp_path, monkeypatch):
     return Machine
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6588: Windows cannot create Linux block-device paths")
 def test_linux_device_fixture_skips_on_windows(monkeypatch, request):
     monkeypatch.setattr("sys.platform", "win32")
     linux = request.getfixturevalue("linux")
