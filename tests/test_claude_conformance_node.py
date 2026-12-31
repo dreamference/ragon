@@ -130,11 +130,6 @@ def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path, monkeypatch
     assert after <= {"claude-thinking-keys.json"}, "the command writes nothing on the node"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #920: the refusal of an image on a node without image input has no rule",
-)
 def test_a_node_without_image_input_that_refuses_images_passes(gate, tmp_path):
     gate.engine.server.vision = False
     path = tmp_path / "macos.json"
@@ -171,11 +166,6 @@ def test_a_node_that_refuses_the_images_it_says_it_takes_fails(gate, monkeypatch
     assert "does not take images" in said and " 0 disagree" not in said
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #920: a node that says it takes no images may take or drop one unseen",
-)
 def test_a_node_that_takes_the_images_it_says_it_does_not_take_fails(gate, monkeypatch):
     gate.engine.server.vision = False
     shows = classmethod(lambda cls, chat: False)

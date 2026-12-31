@@ -9,6 +9,7 @@ verifies on its way back, and the token count is the engine's own. Nothing on th
 A row whose effect cannot be seen from outside, whose answer a healthy node does not give on demand
 (an engine failure, a benchmark run), or for which the node would fetch an image from the web, is
 counted as "not seen here", with its reason. It is never counted as agreeing; the stub run covers it.
+So is an image that a node refuses as CL-20 asks because its model takes none, by its own model list.
 
     RAGON_API_KEY=... claude_conformance_node.py [--url URL] [--ca FILE] [--counts N] [--out FILE]
 
@@ -21,6 +22,7 @@ import contextlib
 import http.client
 import json
 import os
+import re
 import ssl
 import sys
 import time
@@ -56,6 +58,13 @@ UNSEEN: Final = "not seen here"
 EFFECT: Final = "whether the engine got the field cannot be seen from outside"
 WEB: Final = "the node would fetch an image from the web for it"
 UNPROVOKED: Final = "a healthy node does not give this answer on demand"
+NO_IMAGES: Final = "the model of this node takes no images, and the node refuses them as it should"
+IMAGE: Final = '"type": "image"'
+IMAGE_REFUSED: Final = re.compile(  # CL-20, as the suite puts an error no rule expects
+    r"(refused without a rule|400 invalid_request_error): "
+    r"The model this node serves on .+ does not take images\."
+)
+WITH_IMAGES: Final = frozenset({"dgx-spark"})  # where a node that takes none is at fault
 # What only a failing engine, a benchmark run or a long silence brings about.
 FAILURES: Final = frozenset(
     ("403", "429", "500", "503", "504", "529", "permission_error", "rate_limit_error")
@@ -87,6 +96,7 @@ class NodeConformance(conformance.Conformance):
         self.key = key
         self.context = context
         self.model = MODEL
+        self.takes_images = True
         self.sent = 0
         self.reasons: Counter[str] = Counter()
         self.start()
@@ -104,6 +114,8 @@ class NodeConformance(conformance.Conformance):
         if status != 200 or not isinstance(listed, dict) or not listed["data"]:
             raise SetupError(f"The node lists no model (HTTP {status}).")
         self.model = str(listed["data"][0]["id"])
+        said = conformance.look(listed["data"][:1], "capabilities.image_input.supported")
+        self.takes_images = said != "no"
         status, _, answer = self.send("POST", "/v1/messages", ASK, SIGNED)
         if status in (401, 403):
             raise SetupError("The node refuses the key.")
@@ -166,6 +178,12 @@ class NodeConformance(conformance.Conformance):
             self.reasons[WEB] += 1
             return UNSEEN
         seen = super().verdict(rule, row)
+        if not self.takes_images and IMAGE in rule.block + rule.send:
+            if IMAGE_REFUSED.fullmatch(seen):
+                self.reasons[NO_IMAGES] += 1
+                return UNSEEN
+            if row.target == "partly" and seen != "refused":
+                return f"{seen}, though its model list says it takes no images"
         if seen == UNSEEN:
             self.reasons[EFFECT] += 1
         elif seen == "absent" and rule.problem(row, seen) and self.unprovoked(row):
@@ -410,6 +428,7 @@ def key_of(file: Path) -> str:
 def run(suite: NodeConformance, counts: int, platform: str | None = None) -> dict[str, Any]:
     """Puts every row and check to the node; the report as a record."""
     begun = time.monotonic()
+    suite.takes_images |= platform in WITH_IMAGES
     rules = conformance.load_rules()
     verdicts: dict[tuple[str, ...], tuple[str, str, bool]] = {}
     tally: Counter[str] = Counter()
