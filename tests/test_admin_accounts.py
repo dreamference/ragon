@@ -11,6 +11,7 @@ import pytest
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.runner import AdminRunner
@@ -511,3 +512,16 @@ def test_admin_can_see_pending_private_home_and_retry_instructions(primary_env) 
     assert entry["name"] == "ana" and uid in entry["erasurePending"]
     assert "root" in entry["erasurePending"] and "retry" in entry["erasurePending"]
     assert entry["erasurePending"] in answer["summary"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6377: a partial group edit replaces the whole group")
+def test_group_session_limit_edit_preserves_members_and_daily_limit(primary_env) -> None:
+    groups = AccountsGroups(primary_env.store_path.parent / GROUPS_FILE)
+    made = {"group": "research", "members": ["ana"], "tokensPerDay": 50000}
+    assert primary_env.run("node.group.set", made)["ok"]
+    assert primary_env.run("node.group.set", {"group": "research", "sessions": 4})["ok"]
+    assert groups.list_groups()["research"] == {
+        "members": ["ana"],
+        "sessions": 4,
+        "tokensPerDay": 50000,
+    }
