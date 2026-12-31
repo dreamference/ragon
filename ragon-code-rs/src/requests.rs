@@ -54,6 +54,8 @@ fn append_with(state_dir: &Path, request: Request, before_write: impl FnOnce()) 
     let mut file = options.open(path(state_dir))?;
     before_write();
     writeln!(file, "{}", request.word())?;
+    // Closing alone leaves the lock with a program another thread is just starting (fork copies it).
+    lock.unlock()?;
     Ok(())
 }
 
