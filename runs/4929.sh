@@ -35,10 +35,13 @@ if [[ " $parts " == *" python "* ]]; then
         test_a_switch_with_a_field_of_the_wrong_type_is_unusable \
         test_hooks_off_recovers_a_wrong_field_when_no_name_is_recorded \
         test_a_purge_leaves_its_lock_to_the_command_that_waits_for_it \
-        test_what_a_purge_left_outside_the_folder_is_tried_again; do
+        test_what_a_purge_left_outside_the_folder_is_tried_again \
+        test_a_relay_command_judges_the_secrets_before_it_changes_the_box; do
         grep -Eq "^PASSED tests/test_remote_records.py::$name(\[|$)" "$work/pytest.log" ||
             { echo "No green test $name"; exit 1; }
     done
+    grep -Eq "^PASSED tests/test_remote_hooks.py::test_a_closed_hooks_name_does_not_fail_the_daily_renewal$" \
+        "$work/pytest.log" || { echo "No green test of the closed hooks name"; exit 1; }
 fi
 
 if [[ " $parts " == *" rust "* ]]; then
