@@ -22,13 +22,13 @@
 import { accountState, runRagon, signOut, type AccountState, type Run } from "../../../desktop/electron/src/account";
 import { codexHome } from "../../../desktop/electron/src/bridge";
 import { primaryMessage, runWithInput, type PrimaryAnswer, type PrimaryLook, type RunWithInput } from "../../../desktop/electron/src/primary";
-import { AUTH_FILE, AUTH_SETTLE_MS, SignInFollower, watchFolder, type Watch } from "../../../desktop/electron/src/signin-follow";
+import { AUTH_FILE, AUTH_SETTLE_MS, pinFolder, SignInFollower, watchAbove, watchFolder, type Watch } from "../../../desktop/electron/src/signin-follow";
 import { signIn, type Requester, type SignInResult } from "../../../desktop/shared/login";
 import { stringsFor } from "./strings";
 import { POLICY, PolicyFilter, refusal, type Refusal } from "./policy";
 
 export type { AccountState, SignInResult, Watch };
-export { AUTH_FILE, AUTH_SETTLE_MS, watchFolder };
+export { AUTH_FILE, AUTH_SETTLE_MS, pinFolder, watchAbove, watchFolder };
 
 /** What the gate needs of the extension host; every part is handed in, so the gate runs without the editor. */
 export interface AccountHost {

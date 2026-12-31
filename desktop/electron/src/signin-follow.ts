@@ -27,6 +27,45 @@ export const PRIMARY_FILE = "primary.json";
 /** Writing them is several events (a lock, a temporary file, a rename, the other file); they are read as one. */
 export const AUTH_SETTLE_MS = 250;
 
+/**
+ * A folder held open from the moment it is watched. Stat alone does not tell it from one made in its place: ext4
+ * can give the new folder the old inode and time of birth, but not while the old one is open, and an open
+ * folder that was removed has no link left. Windows holds nothing: its file ids are not given out again.
+ */
+export function pinFolder(folder: string): { stat: fs.BigIntStats | null; gone(): boolean; close(): void } {
+  let fd: number | null = null;
+  let stat: fs.BigIntStats | null = null;
+  try {
+    if (process.platform !== "win32") fd = fs.openSync(folder, "r");
+    stat = fd === null ? fs.statSync(folder, { bigint: true }) : fs.fstatSync(fd, { bigint: true });
+  } catch {
+    // Not to be opened or read: the caller's own look at the folder is all there is.
+  }
+  return {
+    stat,
+    gone: () => fd !== null && fs.fstatSync(fd, { bigint: true }).nlink === 0n,
+    close: () => {
+      if (fd !== null) fs.closeSync(fd);
+      fd = null;
+    },
+  };
+}
+
+/**
+ * Calls `changed` when something happens to `folder` itself, as the folder above it tells it: a watch on a folder
+ * that was removed says nothing more. Null when no watch is to be had.
+ */
+export function watchAbove(folder: string, changed: () => void, lost: () => void, watch: Watch = watchFolder): { close(): void } | null {
+  const own = path.basename(folder);
+  try {
+    return watch(path.dirname(folder), (name) => {
+      if (name === null || path.basename(name) === own) changed();
+    }, lost);
+  } catch {
+    return null;
+  }
+}
+
 /** The folder, not the files: each is replaced by a rename, which ends a watch on the file itself. */
 export const watchFolder: Watch = (folder, listener, lost) => {
   const watcher = fs.watch(folder, { persistent: false }, (_event, name) => listener(name === null ? null : String(name)));
@@ -68,6 +107,16 @@ interface Known {
 /** What an own action left behind: who is signed in, nothing that is known, or a change the next reading takes as it is. */
 export type After = { user: string } | "unknown" | "taken";
 
+/** Whether `folder` is still the one that was pinned. */
+function sameFolder(pin: ReturnType<typeof pinFolder>, folder: string): boolean {
+  try {
+    const now = fs.statSync(folder, { bigint: true });
+    return !pin.gone() && (!pin.stat || (now.dev === pin.stat.dev && now.ino === pin.stat.ino && now.birthtimeNs === pin.stat.birthtimeNs));
+  } catch {
+    return false;
+  }
+}
+
 export class SignInFollower {
   /** Null when not known: before the first reading, and after an own action that failed half-way. */
   private known: Known | null = null;
@@ -79,16 +128,36 @@ export class SignInFollower {
   private settled = 0;
   private checking: Promise<void> | null = null;
   private again = false;
-  private armed = false;
+  private armed: { home: string; pin: ReturnType<typeof pinFolder>; handle: { close(): void } } | null = null;
+  private above: { home: string; handle: { close(): void } } | null = null;
+  /** A watched folder went away: what was written since is to be read when one is watched again. */
+  private unseen = false;
 
   constructor(private readonly host: FollowHost) {}
 
-  /** Watches the host's home folder, once it exists; called again until then. */
+  /** Watches the host's home folder once it exists, and again when another has taken its place. */
   arm(): void {
     const home = this.host.home();
-    if (this.armed || !home || !fs.existsSync(home)) return;
-    this.armed = true;
-    this.watch(home);
+    if (!home) return;
+    if (this.above?.home !== home) {
+      this.above?.handle.close();
+      const handle = watchAbove(home, () => this.arm(), () => (this.above = null));
+      this.above = handle && { home, handle };
+    }
+    const armed = this.armed;
+    if (armed && armed.home === home && sameFolder(armed.pin, home)) return;
+    if (armed) {
+      armed.handle.close();
+      armed.pin.close();
+      this.armed = null;
+      this.unseen = true;
+    }
+    if (!fs.existsSync(home)) return;
+    this.armed = { home, pin: pinFolder(home), handle: this.watch(home) };
+    if (this.unseen) {
+      this.unseen = false;
+      void this.changed();
+    }
   }
 
   /** Watches `home`; a folder that cannot be watched gives a handle that does nothing. */

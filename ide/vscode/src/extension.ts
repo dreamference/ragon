@@ -7,7 +7,7 @@ import type { Run } from "../../../desktop/electron/src/account";
 import { codexHome } from "../../../desktop/electron/src/bridge";
 import { listNodes } from "../../../desktop/electron/src/nodes";
 import { restartDelay, type RestartPolicy } from "../../../desktop/shared/server";
-import { AUTH_FILE, AccountGate, isAccountMessage, watchFolder, type Watch } from "./account";
+import { AccountGate, isAccountMessage, pinFolder, watchAbove, watchFolder, type Watch } from "./account";
 import {
   AppServer,
   DEFAULT_RESTART,
@@ -168,8 +168,11 @@ function attachSurface(
     dev: bigint;
     ino: bigint;
     birthtimeNs: bigint;
+    pin: ReturnType<typeof pinFolder>;
     handle: { close(): void };
   } | null = null;
+  /** The watch on the folder above CODEX_HOME, which tells of it being removed or made while nobody asks. */
+  let authAbove: { home: string; handle: { close(): void } } | null = null;
   /** A sign-in or sign-out may have gone unseen since the last watch. */
   let authUnseen = false;
   let authRetry: ReturnType<typeof setTimeout> | null = null;
@@ -349,53 +352,49 @@ function attachSurface(
     }, options.authWatchRetryMs ?? AUTH_WATCH_RETRY_MS);
   }
 
+  function closeAuthWatch(): void {
+    if (!authWatch) return;
+    authWatch.handle.close();
+    authWatch.pin.close();
+    authWatch = null;
+  }
+
   function ensureAuthWatch(): void {
     if (disposed) return;
     const home = codexHome(env);
-    const dir = home ? directoryIdentity(home) : null;
-    if (!home || !dir) {
-      if (authWatch) {
-        authWatch.handle.close();
-        authWatch = null;
-      }
-      return;
+    if (home && authAbove?.home !== home) {
+      authAbove?.handle.close();
+      const handle = watchAbove(home, () => ensureAuthWatch(), () => (authAbove = null));
+      authAbove = handle && { home, handle };
     }
+    const dir = home ? directoryIdentity(home) : null;
     if (
       authWatch &&
+      dir &&
       authWatch.home === home &&
       authWatch.dev === dir.dev &&
       authWatch.ino === dir.ino &&
-      authWatch.birthtimeNs === dir.birthtimeNs
+      authWatch.birthtimeNs === dir.birthtimeNs &&
+      !authWatch.pin.gone()
     ) {
       return;
     }
     if (authWatch) {
-      authWatch.handle.close();
-      authWatch = null;
+      closeAuthWatch();
+      // What was written between the old folder's end and the next watch was seen by none.
+      authUnseen = true;
     }
+    if (!home || !dir) return;
     let attached = false;
-    const selfName = path.basename(home);
     let lost = false;
+    const pin = pinFolder(home);
     const handle = gate.watchAuth(
       home,
       (folder, listener) => {
-        const inner = watchImpl(folder, (name) => {
-          listener(name);
-          if (name !== null && name !== AUTH_FILE && path.basename(name) === selfName) {
-            // The folder itself was touched, and this watch may be dead. A folder made again within a
-            // tick has the old one's inode and time of birth, so its identity does not tell (#6634).
-            if (authWatch && authWatch.handle === handle) {
-              authWatch.handle.close();
-              authWatch = null;
-              authUnseen = true;
-            }
-            ensureAuthWatch();
-          }
-        }, () => {
+        const inner = watchImpl(folder, listener, () => {
           lost = true;
           if (disposed || !authWatch || authWatch.handle !== handle) return;
-          authWatch.handle.close();
-          authWatch = null;
+          closeAuthWatch();
           retryAuthWatch();
         });
         attached = true;
@@ -405,10 +404,11 @@ function attachSurface(
     );
     if (!attached || lost) {
       handle.close();
+      pin.close();
       retryAuthWatch();
       return;
     }
-    authWatch = { home, dev: dir.dev, ino: dir.ino, birthtimeNs: dir.birthtimeNs, handle };
+    authWatch = { home, dev: dir.dev, ino: dir.ino, birthtimeNs: dir.birthtimeNs, pin, handle };
     if (authUnseen) {
       authUnseen = false;
       void gate.authChanged();
@@ -605,10 +605,9 @@ function attachSurface(
       activeSessions.delete(session);
       onDisposed?.();
       if (authRetry) clearTimeout(authRetry);
-      if (authWatch) {
-        authWatch.handle.close();
-        authWatch = null;
-      }
+      authAbove?.handle.close();
+      authAbove = null;
+      closeAuthWatch();
       for (const diff of diffSessions.values()) {
         documents?.sessions.delete(diff);
         diff.reset();
