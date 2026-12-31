@@ -74,12 +74,12 @@ def test_endpoints_returns_structured_items_and_keeps_cli_text(
     assert "/v1/chat/completions" in capsys.readouterr().out
 
 
-def test_node_status_returns_structured_local_and_paired_items(
+def test_node_status_returns_structured_local_items(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """2/8 `node.status`: structured local advertisement rows and paired-node API/SSH status."""
+    """2/8 `node.status`: structured local advertisement rows and CLI status."""
     _home, node_id = _seed_home(monkeypatch, tmp_path)
     monkeypatch.setattr(NodeServiceFile, "read", classmethod(lambda _cls: {"node": node_id}))
     monkeypatch.setattr(NodeAdvertiser, "ragon_web_available", classmethod(lambda _cls: True))
@@ -114,6 +114,16 @@ def test_node_status_returns_structured_local_and_paired_items(
     assert len(local_out["fields"]["items"]) == 2
     assert local_out["fields"]["items"][1]["isSelf"] is True
 
+    parser = DreamferenceCLIController.build_parser()
+    with pytest.raises(SystemExit) as stop:
+        DreamferenceCLIController.run_cli(args=parser.parse_args(["node", "status"]))
+    assert stop.value.code == 0
+    assert "Node id:" in capsys.readouterr().out
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6371: status reply is bytes")
+def test_node_status_decodes_paired_api_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Return structured status from the paired member's HTTP reply."""
     peer_id = "22222222-2222-4222-8222-222222222222"
     monkeypatch.setattr(
         NodePairing,
@@ -140,7 +150,7 @@ def test_node_status_returns_structured_local_and_paired_items(
         classmethod(
             lambda _cls, *_a, **_kw: (
                 200,
-                {"online": True, "health": "ok", "port": 8000, "sessions": 2},
+                b'{"online": true, "health": "ok", "port": 8000, "sessions": 2}',
             )
         ),
     )
@@ -150,18 +160,14 @@ def test_node_status_returns_structured_local_and_paired_items(
         airgapped=False,
         lists={"node.list": ["member-a"]},
     )
-    assert paired_out["ok"] is True
+    assert paired_out["ok"] is True, paired_out["summary"]
     assert paired_out["fields"]["transport"] == "api"
     adapted = AdminResultAdapters.adapt(
         "Report", paired_out, AdminResultAdapters.Context(action="node.status")
     )
     assert adapted["items"][0]["id"] == peer_id
-
-    parser = DreamferenceCLIController.build_parser()
-    with pytest.raises(SystemExit) as stop:
-        DreamferenceCLIController.run_cli(args=parser.parse_args(["node", "status"]))
-    assert stop.value.code == 0
-    assert "Node id:" in capsys.readouterr().out
+    assert paired_out["fields"]["items"][0]["online"] is True
+    assert paired_out["fields"]["items"][0]["sessions"] == 2
 
 
 def test_node_id_reads_uuid_without_mutating_uninitialized_home(
