@@ -11,14 +11,16 @@ try {
         Start-ReleaseServer
         Reset-Release
         $env:RAGON_TEST_SETUP_EXIT = '1'
-        $Code = Invoke-Install "-Version $Tag -NoPath"
+        $Code = Invoke-Install "-Version $Tag -Role client -NoPath"
         Assert-True (Test-Said 'The desktop app was NOT installed (the installer exited with 1).') 'the failed Setup is said'
-        Assert-True ($Code -ne 0) "install.ps1 exits non-zero (got $Code)"
+        Assert-True ($Code -eq 1) "install.ps1 exits 1 (got $Code)"
+        Assert-True (Test-Said 'ERROR: Ragon is installed, but its desktop app is not.') 'the install ends with the app failure'
+        Assert-True (-not (Test-Said 'Done.')) 'the install does not say Done'
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $Prefix 'desktop-app'))) 'no record of an app is written'
-        $Result = 'PASS'
     } finally {
         Close-StandIn
     }
+    $Result = 'PASS'
 } catch {
     Write-Host $_
 }
