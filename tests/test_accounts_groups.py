@@ -132,3 +132,53 @@ def test_concurrent_writers_serialize_without_dropping_updates(groups, monkeypat
 
     assert groups.effective_limits("member-a") == {"sessions": None, "tokensPerDay": None}
     assert groups.effective_limits("member-b") == {"sessions": 4, "tokensPerDay": 1000}
+
+
+def test_a_group_edit_and_an_account_removal_do_not_overwrite_each_other(groups, monkeypatch):
+    """The admin runner and the account service write the same file from two processes."""
+    groups.set_group("team", ["member-a", "member-b"])
+    other = AccountsGroups(groups._path)
+    ready = Event()
+    release = Event()
+    started = Event()
+    save = groups._save
+
+    def pause_before_save(data):
+        ready.set()
+        if not release.wait(10):
+            raise RuntimeError("The test did not release the first writer")
+        save(data)
+
+    def remove_account():
+        started.set()
+        other.forget_user("member-a")
+
+    monkeypatch.setattr(groups, "_save", pause_before_save)
+    with ThreadPoolExecutor(max_workers=2) as writers:
+        first = writers.submit(groups.edit_group, "team", {"sessions": 4})
+        try:
+            if not ready.wait(10):
+                raise RuntimeError("The first writer did not reach its save")
+            second = writers.submit(remove_account)
+            if not started.wait(10):
+                raise RuntimeError("The second writer did not start")
+            with suppress(TimeoutError):
+                second.result(timeout=1)
+        finally:
+            release.set()
+        first.result(timeout=10)
+        second.result(timeout=10)
+
+    assert groups.list_groups()["team"] == {
+        "members": ["member-b"],
+        "sessions": 4,
+        "tokensPerDay": None,
+    }
+
+
+@pytest.mark.parametrize("members", [None, "ann", 7, {"ann": True}, [["ann"]]])
+def test_members_that_are_not_a_list_of_names_are_refused(groups, members):
+    groups.set_group("team", ["bob"])
+    with pytest.raises(AccountsError):
+        groups.edit_group("team", {"members": members})
+    assert groups.list_groups()["team"]["members"] == ["bob"]
