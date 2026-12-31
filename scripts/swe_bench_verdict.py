@@ -284,10 +284,6 @@ def main(argv: list[str] | None = None) -> int:
         return ERROR
     try:
         slice_ids = read_slice(args.slice)
-        wanted = set(slice_ids)
-        counts = paired(
-            slice_ids, load_run(args.baseline, wanted), load_run(args.candidate, wanted)
-        )
         baseline_forms, candidate_forms = run_forms(args.baseline), run_forms(args.candidate)
         forms = sorted({*baseline_forms, *candidate_forms})
         if len(forms) > 1 and not args.allow_mixed_forms:
@@ -295,6 +291,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"different benchmark forms ({', '.join(forms)}) are not compared; "
                 f"pass {ALLOW_MIXED_FLAG} to do it anyway"
             )
+        wanted = set(slice_ids)
+        counts = paired(
+            slice_ids, load_run(args.baseline, wanted), load_run(args.candidate, wanted)
+        )
     except VerdictError as error:
         print(f"❌ {error}", file=sys.stderr)  # noqa: T201
         return ERROR
