@@ -108,6 +108,7 @@ def primary(kind: str, creds: Path) -> None:
         *gate.CONTROL_SOURCES,
         gate.PAUSE_SOURCE,
         gate.MANAGED_SOURCE,
+        *gate.TURNS_SOURCES,
         gate.CLOUD_SOURCE,
         *gate.EXEC_REGISTRY_SOURCES,
         *gate.CLAUDE_SOURCES,
