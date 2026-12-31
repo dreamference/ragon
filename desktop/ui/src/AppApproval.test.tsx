@@ -2,6 +2,7 @@
 // The approval cards of the whole window: a request comes from the app-server, and the card shows all
 // it asks for. One request for each field, so a field left out of the card fails here.
 import { act } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -37,7 +38,7 @@ const receive = (payload: unknown) => act(async () => {
 });
 
 /** The window with one task running: its agent has started the change `i1` and the command `c1`. */
-async function openTask(features: Record<string, unknown> = {}, folderViews: Record<string, string> = {}) {
+async function openTask(features: Record<string, unknown> = {}, folderViews: Record<string, string> = {}, main: Record<string, unknown> = {}) {
   const answers: Record<string, unknown> = {
     "config/read": { config: { features } },
     "thread/start": { thread: THREAD },
@@ -51,6 +52,7 @@ async function openTask(features: Record<string, unknown> = {}, folderViews: Rec
   };
   window.electronBridge = {
     sendMessageFromView: async (message: { type: string; message?: unknown }) => {
+      if (message.type in main) return main[message.type];
       if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return { cwd: FOLDER };
@@ -174,6 +176,41 @@ describe("the approval card", () => {
     await receive({ id: "key", method: RUN, params: { ...about(RUN), command: "ls", cwd: "/scratch/other" } });
     await key("Enter");
     expect(answerOf("key")!.result).toEqual({ decision: "accept" });
+  });
+
+  describe("a key in an empty text box of the review pane (bug #6704)", () => {
+    const GIT = {
+      "editors/list": [],
+      "git/missing": null,
+      "git/repos": [FOLDER],
+      "git/status": { root: FOLDER, branch: "main", head: "9f2c4a7", upstream: null, ahead: 0, behind: 0, files: [{ path: "a.txt", staged: ".", unstaged: "M", from: null }] },
+      "git/diff": { scope: "unstaged", diff: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new", against: null },
+    };
+    const BOXES: [string, () => HTMLTextAreaElement | null][] = [
+      ["comment", () => host.querySelector(".comment-draft textarea")],
+      ["commit message", () => host.querySelector('textarea[aria-label="Commit message"]')],
+    ];
+
+    it.fails.each(BOXES.flatMap(([name, box]) => ["Enter", "Escape"].map((pressed) => [pressed, name, box] as const)))("%s in the empty %s box answers no approval", async (pressed, name, box) => {
+      await openTask({}, {}, GIT);
+      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Review"]')!.click());
+      await vi.waitFor(() => expect(host.querySelector(".add-comment")).not.toBeNull());
+      if (name === "comment") await act(async () => host.querySelector<HTMLButtonElement>(".add-comment")!.click());
+      await receive({ id: "typing", method: RUN, params: { ...about(RUN), command: "ls" } });
+      expect(card().textContent).toContain("Run this command?");
+      const field = box()!;
+      field.focus();
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe("");
+      // For a key the user presses, React renders between its own listener and the window's: the box Escape closes is gone by then.
+      const render = () => flushSync(() => undefined);
+      document.addEventListener("keydown", render, { once: true });
+      await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: pressed, bubbles: true, cancelable: true })); });
+      expect(answerOf("typing")).toBeUndefined();
+      // The composer, with nothing typed, still takes the key.
+      await key(pressed);
+      expect(answerOf("typing")!.result).toEqual({ decision: pressed === "Enter" ? "accept" : "decline" });
+    });
   });
 
   const started = (id: string, changes: unknown) => receive({ method: "item/started", params: { ...ids, item: { type: "fileChange", id, status: "inProgress", changes } } });
