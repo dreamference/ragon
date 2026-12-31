@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.accounts import lifecycle
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.lifecycle import EXPORT_PATH, KEEP_SECONDS, AccountLifecycle
@@ -124,6 +125,20 @@ def test_slow_erasure_allows_an_unrelated_account_write(fx: Fixture) -> None:
     assert fx.store.db.execute("SELECT must_change FROM users WHERE username = 'root'").fetchone()[
         0
     ]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5108: the erasure notices are not in the catalog")
+def test_erasure_notices_come_from_the_text_catalog(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lifecycle, "TEXT", {key: key for key in lifecycle.TEXT})
+    messages = [
+        fx.life.remove("ana", "root")["message"],
+        AccountLifecycle.pending_message(fx.uid),
+        fx.life.purge("ana", "root", "rootpw")["message"],
+    ]
+    for message in messages:
+        assert all(word.startswith("lifecycle.") for word in message.split()), message
 
 
 def test_export_goes_to_the_person_once_and_the_admin_never_sees_it(fx: Fixture) -> None:
