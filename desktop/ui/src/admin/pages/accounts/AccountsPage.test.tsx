@@ -258,6 +258,64 @@ describe("Admin Accounts page buttons", () => {
     expect(groupRow("crew")).toEqual(["crew", "No members", "4 sessions · No limit tokens / day"]);
   });
 
+  it("drops unsaved group edits when the name moves to another group (bug #6377)", async () => {
+    const state = { ...fresh(), groups: [
+      { name: "crew", members: ["root"], sessions: 1, tokensPerDay: 100 },
+      { name: "ops", members: ["ana"], sessions: 2, tokensPerDay: 200 },
+    ] };
+    const n = await open(state);
+    const form = control("accounts.groups")!.querySelector("form")!;
+    const name = form.querySelector<HTMLInputElement>("input[required]")!;
+    const [sessions, tokens] = Array.from(form.querySelectorAll<HTMLInputElement>("input[type=number]"));
+    const box = (who: string) => Array.from(form.querySelectorAll<HTMLInputElement>("fieldset input[type=checkbox]"))
+      .find(input => input.parentElement!.textContent!.trim() === who)!;
+    const shown = () => [sessions.value, tokens.value, box("root").checked, box("ana").checked];
+    const editCrew = async () => {
+      await typeInto(name, "crew");
+      await typeInto(sessions, "9");
+      await typeInto(tokens, "");
+      await act(async () => box("root").click());
+    };
+
+    // Never submitted.
+    await editCrew();
+    await typeInto(name, "ops");
+    expect(shown()).toEqual(["2", "200", false, true]);
+
+    // Cancelled in the confirmation of the clears.
+    await editCrew();
+    await press(form.querySelector<HTMLElement>("button"));
+    await press(host.querySelector<HTMLElement>("dialog .dialog-buttons button"));
+    expect(host.querySelector("dialog")).toBeNull();
+    await typeInto(name, "ops");
+    expect(shown()).toEqual(["2", "200", false, true]);
+
+    // Away into a name that is no group, and back: the saved group shows again.
+    await editCrew();
+    await typeInto(name, "crew2");
+    await typeInto(name, "crew");
+    expect(shown()).toEqual(["1", "100", true, false]);
+
+    await typeInto(name, "ops");
+    await typeInto(sessions, "5");
+    await pressAndSettle(n, form.querySelector<HTMLElement>("button"));
+    expect(n.received).toEqual([{ action: "node.group.set", inputs: { group: "ops", sessions: 5 } }]);
+  });
+
+  it("keeps what was picked for a group that is not saved yet while its name is typed (bug #6377)", async () => {
+    const state = fresh();
+    const n = await open(state);
+    const form = control("accounts.groups")!.querySelector("form")!;
+    const name = form.querySelector<HTMLInputElement>("input[required]")!;
+    const ana = Array.from(form.querySelectorAll<HTMLInputElement>("fieldset input[type=checkbox]"))
+      .find(input => input.parentElement!.textContent!.trim() === "ana")!;
+    await act(async () => ana.click());
+    await typeInto(name, "ne");
+    await typeInto(name, "new");
+    await pressAndSettle(n, form.querySelector<HTMLElement>("button"));
+    expect(n.received).toEqual([{ action: "node.group.set", inputs: { group: "new", members: ["ana"] } }]);
+  });
+
   it("creates, changes and removes a group with the groups form and its table button", async () => {
     const state = { ...fresh(), groups: [{ name: "crew", members: ["root"], sessions: 1, tokensPerDay: 100 }] };
     const n = await open(state);
