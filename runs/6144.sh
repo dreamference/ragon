@@ -17,6 +17,8 @@ tests=(
     remote_join::tests::a_client_whose_status_cannot_be_read_is_not_disconnected
     remote_join::tests::a_client_that_is_connecting_to_another_network_is_left_alone
     remote_join::tests::a_join_waits_for_another_join_on_this_computer
+    remote_join::tests::a_client_connected_to_another_port_of_the_nodes_host_is_left_alone
+    remote_join::tests::a_join_keeps_netbird_until_its_record_is_written
     remote_join::tests::the_service_is_installed_and_started_only_as_far_as_it_is_missing
 )
 cargo test --release -p ragon-launcher --lib -- --exact "${tests[@]}" 2>&1 | tee "$RUN_EVIDENCE/tests.log"
