@@ -639,6 +639,11 @@ pub(super) fn streams(file: &File) -> Result<Vec<(Vec<u8>, u64)>> {
 }
 
 /// [`streams`] of the entry `name` itself, a link and not what it leads to.
+/// The named streams of a file, and whether one of them could not be read, which here is an error.
+pub(super) fn file_streams(file: &File, _: u64) -> Result<(Vec<(Vec<u8>, u64)>, bool)> {
+    Ok((streams(file)?, false))
+}
+
 pub(super) fn streams_at(dir: &File, name: &OsStr) -> Result<Vec<(Vec<u8>, u64)>> {
     streams(&entry(dir, name, FILE_READ_ATTRIBUTES, SHARED, FILE_OPEN, 0)?)
 }
@@ -655,7 +660,7 @@ fn stream(file: &File, name: &[u8], access: u32, make: u32) -> Result<File> {
 }
 
 /// Opens a named stream of an open file to read it.
-pub(super) fn open_stream(file: &File, name: &[u8]) -> Result<File> {
+pub(super) fn open_stream(file: &File, name: &[u8], _: u64) -> Result<File> {
     patient(|| stream(file, name, FILE_GENERIC_READ, FILE_OPEN))
 }
 

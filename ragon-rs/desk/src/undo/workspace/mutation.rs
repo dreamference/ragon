@@ -660,6 +660,7 @@ mod tests {
             name: "prepared".into(),
             id: stamp(&private.dir, "prepared".as_ref()).unwrap().unwrap(),
             folder_rights: false,
+            unset_attribute: false,
         };
         assert!(prepared.install(&destination, "document".as_ref()).is_err());
         assert_eq!(fs::read(temp.path().join("document")).unwrap(), b"live");
@@ -725,6 +726,7 @@ mod tests {
                 .unwrap()
                 .unwrap(),
             folder_rights: false,
+            unset_attribute: false,
         };
         assert!(
             temp_existing
@@ -742,6 +744,7 @@ mod tests {
             name: "prep-fresh".into(),
             id: stamp(&private.dir, "prep-fresh".as_ref()).unwrap().unwrap(),
             folder_rights: false,
+            unset_attribute: false,
         };
         assert!(
             temp_fresh

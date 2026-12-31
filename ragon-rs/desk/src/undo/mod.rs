@@ -117,7 +117,15 @@ pub struct SnapshotRecord {
     /// The Git tree with the named streams of the files (Windows), when any file has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streams: Option<String>,
-    /// Folders, links and too large files with named streams, which are not kept (Windows).
+    /// The same for the extended attributes of the files (Linux and macOS). A field of its own: a
+    /// release from before them must not read them as Windows streams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<String>,
+    /// Whether extended attributes were looked at. Without it, none in the snapshot says nothing.
+    #[serde(default)]
+    pub attributes_read: bool,
+    /// Folders, links and too large files with named streams, which are not kept (Windows), and files
+    /// whose extended attributes were too large or could not be read (Linux and macOS).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unkept_streams: Vec<String>,
     /// Set when a `--latest-for-task` undo took this snapshot: the snapshot it went back to. The next
@@ -137,10 +145,31 @@ pub struct SnapshotOutcome {
     pub new_unkept_streams: Vec<String>,
 }
 
+impl SnapshotRecord {
+    /// Whether the snapshot was taken on Linux or macOS before extended attributes were stored.
+    pub(crate) fn lacks_attributes(&self) -> bool {
+        cfg!(unix) && !self.attributes_read
+    }
+}
+
+/// Where the tree of [`write_streams`] is recorded: as streams on Windows, as attributes elsewhere.
+fn split_streams(tree: Option<String>) -> (Option<String>, Option<String>) {
+    if cfg!(windows) { (tree, None) } else { (None, tree) }
+}
+
+/// What the user is told of a file that came back without one of its extended attributes.
+fn unset_attributes_notice(path: &str) -> String {
+    format!(
+        "{} came back without some of its extended attributes, which the system did not let Undo set.",
+        printable(path)
+    )
+}
+
 /// What the user is told of an entry whose named streams are not kept.
 pub(crate) fn unkept_streams_notice(path: &str) -> String {
+    let kind = if cfg!(windows) { "named streams" } else { "extended attributes" };
     format!(
-        "The named streams of {} (extra data, such as the mark of a download) are not stored for Undo.",
+        "The {kind} of {} (extra data, such as the mark of a download) are not stored for Undo.",
         printable(path)
     )
 }
@@ -201,6 +230,8 @@ pub struct UndoOutcome {
     /// streams cannot be stored (Windows).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preserved_streams: Vec<String>,
+    /// Files that came back without one of their extended attributes, which the system refused.
+    pub unset_attributes: Vec<String>,
 }
 
 /// Errors produced by snapshot and undo operations.
@@ -489,6 +520,7 @@ impl SnapshotStore {
             && last.empty_dirs == walk.empty_dirs
             && last.oversized == walk.oversized
             && last.unkept_streams == walk.unkept
+            && !last.lacks_attributes()
             && tree_exists(&self.store_dir, last.id)
             && read_snapshot(&self.store_dir, last).is_ok_and(|prev| prev == walk.entries)
         {
@@ -503,7 +535,7 @@ impl SnapshotStore {
         let id = meta.next_id;
         meta.next_id = id_after(meta.next_id)?;
         let tree = write_snapshot_tree(&self.store_dir, id, &walk.entries)?;
-        let streams = write_streams(&self.store_dir, id, &walk.entries)?;
+        let (streams, attributes) = split_streams(write_streams(&self.store_dir, id, &walk.entries)?);
         let told = meta.snapshots.last().map_or(&[][..], |last| &last.unkept_streams);
         let new_unkept_streams = walk.unkept.iter().filter(|path| !told.contains(path)).cloned().collect();
 
@@ -524,6 +556,8 @@ impl SnapshotStore {
             empty_dirs: walk.empty_dirs,
             oversized: walk.oversized,
             streams,
+            attributes,
+            attributes_read: cfg!(unix),
             unkept_streams: walk.unkept,
             stepped_to: None,
         };
@@ -601,6 +635,7 @@ impl SnapshotStore {
         let streams = write_streams(&self.store_dir, present_id, &present_walk.entries)?;
 
         git_store::sync_recovery(&self.store_dir, present_id, streams.is_some())?;
+        let (streams, attributes) = split_streams(streams);
 
         let mut saved_present = SnapshotRecord {
             id: present_id,
@@ -613,6 +648,8 @@ impl SnapshotStore {
             empty_dirs: present_walk.empty_dirs.clone(),
             oversized: present_walk.oversized.clone(),
             streams,
+            attributes,
+            attributes_read: cfg!(unix),
             unkept_streams: present_walk.unkept.clone(),
             stepped_to: None,
         };
@@ -659,6 +696,7 @@ impl SnapshotStore {
             saved_present,
             preserved_oversized: done.oversized,
             preserved_streams: done.streamed,
+            unset_attributes: done.unset_attributes,
         })
     }
 
@@ -1309,6 +1347,9 @@ pub(crate) fn run_cli_with_io(
                 [&outcome.restored, &outcome.saved_present].into_iter().flat_map(|r| &r.unkept_streams).collect();
             for path in unkept.into_iter().filter(|path| !outcome.preserved_streams.contains(path)) {
                 let _ = writeln!(stderr, "Note: {}", unkept_streams_notice(path));
+            }
+            for path in &outcome.unset_attributes {
+                let _ = writeln!(stderr, "Note: {}", unset_attributes_notice(path));
             }
             if json {
                 match serde_json::to_string_pretty(&outcome) {

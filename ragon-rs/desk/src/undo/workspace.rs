@@ -109,6 +109,7 @@ pub(super) struct Scan {
 pub(super) struct Restored {
     pub(super) oversized: Vec<String>,
     pub(super) streamed: Vec<String>,
+    pub(super) unset_attributes: Vec<String>,
     pub(super) changed: bool,
 }
 
@@ -152,7 +153,12 @@ impl Scan {
         left: &BTreeSet<RelPath>,
     ) -> Result<bool, UndoError> {
         let present = self.entries.iter().filter(|(rel, _)| !left.contains(*rel));
-        Ok(present.ne(files.iter()) || self.folders_differ(record, left)?)
+        let changed = if record.lacks_attributes() {
+            present.map(|(rel, e)| (rel, &e.mode, &e.oid)).ne(files.iter().map(|(rel, e)| (rel, &e.mode, &e.oid)))
+        } else {
+            present.ne(files.iter())
+        };
+        Ok(changed || self.folders_differ(record, left)?)
     }
 
     /// Whether restoring `record` would add or remove an empty folder. One that differs only by a
@@ -308,7 +314,10 @@ impl Workspace {
                     if mount_id(&file)? != mount || Stamp::for_file(&file)? != current {
                         return Err(changed());
                     }
-                    let named = os::streams(&file)?;
+                    let (named, unread) = os::file_streams(&file, max)?;
+                    if unread {
+                        scan.unkept.push(rel.display_lossy());
+                    }
                     let bytes = named.iter().fold(current.size, |sum, (_, size)| sum.saturating_add(*size));
                     if bytes > max {
                         scan.oversized.push(OversizedFile { path: metadata_name(&rel)?, bytes });
@@ -319,11 +328,11 @@ impl Workspace {
                     let mode = os::stored_mode(current, dir, &file, folder_rights)?;
                     let mut streams = BTreeMap::new();
                     for (name, size) in &named {
-                        let stream = os::open_stream(&file, name)?.take(*size);
+                        let stream = os::open_stream(&file, name, *size)?.take(*size);
                         streams.insert(name.clone(), git_store::hash_blob(store, stream)?);
                     }
                     let oid = git_store::hash_blob(store, file.try_clone()?.take(current.size))?;
-                    if os::streams(&file)? != named {
+                    if os::file_streams(&file, max)?.0 != named {
                         return Err(changed());
                     }
                     (mode, oid, streams)
@@ -586,6 +595,11 @@ impl Workspace {
         max: u64,
     ) -> Result<Restored, UndoError> {
         let files = git_store::read_snapshot(store, target)?;
+        // A snapshot from before the attributes were stored says nothing about them: a file that
+        // differs in nothing else is left as it is.
+        if target.lacks_attributes() {
+            scan.entries.values_mut().for_each(|entry| entry.streams.clear());
+        }
         let dirs = record_dirs(target, &files)?;
         let omitted: BTreeSet<_> = target
             .oversized
@@ -733,6 +747,7 @@ impl Workspace {
             .cloned()
             .collect();
 
+        let mut unset_attributes = Vec::new();
         // Restrict only this scoped worker. The caller still needs access to its store.
         let private = PrivateStage::new(store, &self.name, &self.root)?;
         let result = std::thread::scope(|scope| {
@@ -817,7 +832,11 @@ impl Workspace {
                         }
                         let vp = self.verified_parent(&rel, &scan)?;
                         verify(&vp.dir, &leaf(&rel), None)?;
+                        let unset = temp.unset_attribute;
                         temp.install_verified(&mutation, self, &vp)?;
+                        if unset {
+                            unset_attributes.push(rel.display_lossy());
+                        }
                     }
                     Ok::<_, UndoError>(true)
                 })
@@ -829,6 +848,7 @@ impl Workspace {
         Ok(Restored {
             oversized: kept,
             streamed: left.iter().map(RelPath::display_lossy).collect(),
+            unset_attributes,
             changed,
         })
     }
@@ -873,6 +893,8 @@ struct Temporary {
     id: Stamp,
     /// Whether the file gets the rights of the folder it is published in.
     folder_rights: bool,
+    /// Whether the system refused one of the file's stored extended attributes.
+    unset_attribute: bool,
 }
 
 impl Temporary {
@@ -897,6 +919,7 @@ impl Temporary {
             name: name.into(),
             id: Stamp::for_file(&file)?,
             folder_rights: false,
+            unset_attribute: false,
         };
         let copied = io::copy(&mut (&input).take(prepared.size), &mut file)?;
         if copied != prepared.size || Stamp::for_file(&input)? != prepared {
@@ -954,17 +977,28 @@ impl Temporary {
                 Some(f) => Stamp::for_file(f)?,
                 None => stamp(dir, name.as_ref())?.ok_or_else(changed)?,
             };
-            let temp = Self {
+            // Written to only where a file has extended attributes to put back.
+            #[cfg_attr(windows, allow(unused_mut))]
+            let mut temp = Self {
                 dir: dir.try_clone()?,
                 name,
                 id,
                 folder_rights: entry.mode == "100755",
+                unset_attribute: false,
             };
             if let Some(file) = file {
                 if !temp.folder_rights {
                     os::set_private(&file)?;
                 }
                 git_store::stream_blob(store, &entry.oid, file.try_clone()?, max)?;
+                // An attribute the system refuses (macOS guards some) does not cost the file: the
+                // user is told. It goes on before the rights, which may forbid writing.
+                #[cfg(unix)]
+                for (name, oid) in &entry.streams {
+                    let value = git_store::read_blob(store, oid, max)?;
+                    temp.unset_attribute |= os::set_attribute(&file, name, &value).is_err();
+                }
+                #[cfg(windows)]
                 for (name, oid) in &entry.streams {
                     os::create_stream(&file, name)
                         .map_err(UndoError::from)

@@ -200,7 +200,6 @@ fn set_attribute(file: &Path, name: &str, value: &[u8]) {
 
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 #[test]
-#[ignore = "bug #4694"]
 fn undo_brings_a_deleted_file_back_with_its_extended_attributes() {
     let fx = Fixture::new();
     let store = fx.store();
@@ -209,6 +208,8 @@ fn undo_brings_a_deleted_file_back_with_its_extended_attributes() {
     fs::write(&file, "text\n").unwrap();
     set_attribute(&file, "user.ragon:tags", b"red\0blue");
     set_attribute(&file, "user.ragon.empty", b"");
+    // Longer than the first buffer it is read into.
+    set_attribute(&file, "user.ragon.long", &[b'x'; 2000]);
 
     store.snapshot_at(Some("task"), None, 100).unwrap();
     fs::remove_file(&file).unwrap();
@@ -217,6 +218,74 @@ fn undo_brings_a_deleted_file_back_with_its_extended_attributes() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "text\n");
     assert_eq!(attribute(&file, "user.ragon:tags").as_deref(), Some(&b"red\0blue"[..]));
     assert_eq!(attribute(&file, "user.ragon.empty").as_deref(), Some(&b""[..]));
+    let mut long = [0u8; 4096];
+    let length = rustix::fs::getxattr(&file, "user.ragon.long", &mut long[..]).unwrap();
+    assert_eq!(&long[..length], &[b'x'; 2000]);
+}
+
+// bug #4694: an attribute counts towards the size of its file, and is read no further than that.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[test]
+fn a_file_with_an_attribute_over_the_limit_is_not_stored() {
+    let fx = Fixture::new();
+    let limits = Limits { max_file_bytes: 100, ..Limits::default() };
+    let store = SnapshotStore::open_with_home_check(&fx.ragon_home, &fx.folder, limits, Some(&fx.user_home)).unwrap();
+    let file = fx.folder.join("small.txt");
+    fs::write(&file, "text\n").unwrap();
+    set_attribute(&file, "user.ragon.long", &[b'x'; 2000]);
+
+    let taken = store.snapshot_at(Some("task"), None, 100).unwrap();
+
+    assert_eq!(taken.snapshot.oversized.len(), 1);
+    assert_eq!(taken.snapshot.unkept_streams, ["small.txt"]);
+}
+
+// bug #4694: a change to an attribute alone is a change like any other.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[test]
+fn undo_puts_a_changed_extended_attribute_back() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let file = fx.folder.join("report.txt");
+    fs::write(&file, "text\n").unwrap();
+    set_attribute(&file, "user.ragon.tag", b"before");
+
+    store.snapshot_at(Some("task"), None, 100).unwrap();
+    set_attribute(&file, "user.ragon.tag", b"after");
+    let outcome = store.undo_at(UndoTarget::Latest, 110).unwrap();
+
+    assert_eq!(attribute(&file, "user.ragon.tag").as_deref(), Some(&b"before"[..]));
+    assert!(outcome.unset_attributes.is_empty());
+    store.undo_at(UndoTarget::Latest, 120).unwrap();
+    assert_eq!(attribute(&file, "user.ragon.tag").as_deref(), Some(&b"after"[..]));
+}
+
+// bug #4694: a snapshot from before attributes were stored must not take them off a file.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[test]
+fn a_snapshot_without_attributes_leaves_those_of_unchanged_files() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let file = fx.folder.join("tagged.txt");
+    let other = fx.folder.join("other.txt");
+    fs::write(&file, "text\n").unwrap();
+    fs::write(&other, "before\n").unwrap();
+    store.snapshot_at(Some("task"), None, 100).unwrap();
+
+    // As an earlier release wrote the list.
+    let metadata = store.store_dir.join(METADATA_FILE);
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+    for record in json["snapshots"].as_array_mut().unwrap() {
+        record.as_object_mut().unwrap().remove("attributes_read").expect("recorded");
+    }
+    fs::write(&metadata, serde_json::to_vec(&json).unwrap()).unwrap();
+    set_attribute(&file, "user.ragon.tag", b"kept");
+    assert!(matches!(store.undo_at(UndoTarget::Latest, 110), Err(UndoError::NoDifferentSnapshot)));
+
+    fs::write(&other, "after\n").unwrap();
+    store.undo_at(UndoTarget::Latest, 120).unwrap();
+    assert_eq!(fs::read_to_string(&other).unwrap(), "before\n");
+    assert_eq!(attribute(&file, "user.ragon.tag").as_deref(), Some(&b"kept"[..]));
 }
 
 // bug #5936: a different task can take a snapshot after the window chose an ID.

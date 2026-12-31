@@ -662,7 +662,7 @@ pub(crate) fn tree_exists(store_dir: &Path, id: u64) -> bool {
 /// Lets go of a snapshot. What only it held is removed by the next [`prune_unreachable_objects`].
 pub(crate) fn delete_snapshot_refs(store_dir: &Path, record: &SnapshotRecord) -> Result<(), UndoError> {
     run_git_checked(store_dir, &["update-ref", "-d", &snapshot_ref(record.id)], &[])?;
-    if record.streams.is_some() {
+    if record.streams.is_some() || record.attributes.is_some() {
         run_git_checked(store_dir, &["update-ref", "-d", &streams_ref(record.id)], &[])?;
     }
     Ok(())
@@ -670,6 +670,10 @@ pub(crate) fn delete_snapshot_refs(store_dir: &Path, record: &SnapshotRecord) ->
 
 /// The name of the list in the tree of [`write_streams`]; its other entries are named by object ID.
 const STREAM_LIST: &str = "streams";
+
+/// What stands between a path and a stream's name in the list: a byte no path of Windows has, and
+/// elsewhere what no path below a folder holds, as a name there may have a `:`.
+const STREAM_NAME_AFTER: &[u8] = if cfg!(windows) { b":" } else { b"//" };
 
 /// Keeps which file has which named streams, in a tree of its own beside the snapshot's: a Git path
 /// cannot name a stream. Answers with the tree, or `None` where no file has any.
@@ -684,7 +688,7 @@ pub(super) fn write_streams(
         for (name, oid) in &entry.streams {
             write!(list, "{oid} ")?;
             list.extend_from_slice(rel.as_bytes());
-            list.push(b':');
+            list.extend_from_slice(STREAM_NAME_AFTER);
             list.extend_from_slice(name);
             list.push(0);
             objects.insert(oid);
@@ -714,7 +718,7 @@ pub(super) fn read_snapshot(
     record: &SnapshotRecord,
 ) -> Result<BTreeMap<RelPath, TreeEntry>, UndoError> {
     let mut entries = read_snapshot_tree(store_dir, record.id)?;
-    let Some(tree) = &record.streams else {
+    let Some(tree) = record.streams.as_ref().or(record.attributes.as_ref()) else {
         return Ok(entries);
     };
     let damaged = || UndoError::Git("the stored list of named streams is damaged".into());
@@ -724,15 +728,16 @@ pub(super) fn read_snapshot(
     let list = run_git_checked(store_dir, &["cat-file", "blob", &format!("{tree}:{STREAM_LIST}")], &[])?;
     for line in list.split(|b| *b == 0).filter(|line| !line.is_empty()) {
         let at = |byte| line.iter().position(|b| *b == byte).ok_or_else(damaged);
-        // Neither an object ID nor a path of Windows has a `:`.
-        let (space, colon) = (at(b' ')?, at(b':')?);
+        // No object ID has a space.
+        let space = at(b' ')?;
+        let after = line.windows(STREAM_NAME_AFTER.len()).position(|w| w == STREAM_NAME_AFTER).ok_or_else(damaged)?;
         let oid = std::str::from_utf8(&line[..space]).map_err(|_| damaged())?;
-        let rel = RelPath::from_bytes(line.get(space + 1..colon).ok_or_else(damaged)?)?;
+        let rel = RelPath::from_bytes(line.get(space + 1..after).ok_or_else(damaged)?)?;
         if !is_valid_oid(oid) {
             return Err(damaged());
         }
         let entry = entries.get_mut(&rel).ok_or_else(damaged)?;
-        entry.streams.insert(line[colon + 1..].to_vec(), oid.to_string());
+        entry.streams.insert(line[after + STREAM_NAME_AFTER.len()..].to_vec(), oid.to_string());
     }
     Ok(entries)
 }
@@ -822,6 +827,17 @@ pub(crate) fn read_snapshot_tree(
         );
     }
     Ok(entries)
+}
+
+/// A stored blob of at most `max` bytes, whole.
+#[cfg(unix)]
+pub(super) fn read_blob(store_dir: &Path, oid: &str, max: u64) -> Result<Vec<u8>, UndoError> {
+    let size = run_git_checked(store_dir, &["cat-file", "-s", oid], &[])?;
+    let size = std::str::from_utf8(&size).ok().and_then(|s| s.trim().parse::<u64>().ok());
+    if !size.is_some_and(|size| size <= max) {
+        return Err(UndoError::Git("invalid stored attribute length".into()));
+    }
+    run_git_checked(store_dir, &["cat-file", "blob", oid], &[])
 }
 
 /// Stream a bounded blob into an exclusively opened private file.

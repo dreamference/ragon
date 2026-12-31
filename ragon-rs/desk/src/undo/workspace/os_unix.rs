@@ -175,7 +175,8 @@ pub(super) fn create_file(dir: &File, name: &OsStr) -> io::Result<File> {
     .into())
 }
 
-// Named streams are a thing of Windows: nothing here has one, and none is ever opened or made.
+// Named streams are a thing of Windows: no folder or link has one here. What a file has of the kind
+// is its extended attributes.
 
 pub(super) fn streams(_: &File) -> io::Result<Vec<(Vec<u8>, u64)>> {
     Ok(Vec::new())
@@ -185,11 +186,90 @@ pub(super) fn streams_at(_: &File, _: &OsStr) -> io::Result<Vec<(Vec<u8>, u64)>>
     Ok(Vec::new())
 }
 
-pub(super) fn open_stream(_: &File, _: &[u8]) -> io::Result<File> {
+/// Whether an extended attribute is the user's data, to be stored and put back. On Linux the other
+/// name spaces hold rights (ACLs, capabilities, labels), which a restored file must not be given from a
+/// store. macOS writes the two left out here itself.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn is_kept_attribute(name: &[u8]) -> bool {
+    if cfg!(target_os = "linux") {
+        name.starts_with(b"user.")
+    } else {
+        name != b"com.apple.provenance" && name != b"com.apple.macl"
+    }
+}
+
+/// Reads a whole list or value, in a larger buffer until there is room to spare: a full buffer may
+/// be a part of it (macOS reads a resource fork in parts). `None` for one longer than `max`.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn whole(max: u64, read: impl Fn(&mut [u8]) -> rustix::io::Result<usize>) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = vec![0; 1024];
+    loop {
+        match read(&mut bytes) {
+            Ok(length) if length < bytes.len() => {
+                bytes.truncate(length);
+                return Ok((length as u64 <= max).then_some(bytes));
+            }
+            Ok(_) | Err(rustix::io::Errno::RANGE) if bytes.len() as u64 > max => return Ok(None),
+            Ok(_) | Err(rustix::io::Errno::RANGE) => bytes.resize(bytes.len() * 2, 0),
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+/// The extended attributes of a file that are stored, with the length of each, and whether one of
+/// them could not be read. A value longer than `max` counts as one byte more than that, and is not
+/// read on: its file is too large to store.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+pub(super) fn file_streams(file: &File, max: u64) -> io::Result<(Vec<(Vec<u8>, u64)>, bool)> {
+    // Linux ends a list at 64 KiB, macOS soon after.
+    let names = match whole(1 << 20, |bytes| at::flistxattr(file, bytes)) {
+        Ok(names) => names.ok_or_else(|| io::Error::from(io::ErrorKind::FileTooLarge))?,
+        // A volume without extended attributes has none to lose.
+        Err(err) if err.raw_os_error() == Some(libc::ENOTSUP) => return Ok((Vec::new(), false)),
+        Err(err) => return Err(err),
+    };
+    let (mut found, mut unread) = (Vec::new(), false);
+    for name in names.split(|b| *b == 0).filter(|name| !name.is_empty() && is_kept_attribute(name)) {
+        match whole(max, |bytes| at::fgetxattr(file, name, bytes)) {
+            Ok(value) => {
+                let length = value.map_or(max.saturating_add(1), |value| value.len() as u64);
+                found.push((name.to_vec(), length));
+            }
+            Err(_) => unread = true,
+        }
+    }
+    found.sort();
+    Ok((found, unread))
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+pub(super) fn open_stream(file: &File, name: &[u8], size: u64) -> io::Result<io::Cursor<Vec<u8>>> {
+    // One that grew since it was listed is found by the listing that follows.
+    let value = whole(size, |bytes| at::fgetxattr(file, name, bytes))?;
+    Ok(io::Cursor::new(value.unwrap_or_default()))
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+pub(super) fn set_attribute(file: &File, name: &[u8], value: &[u8]) -> io::Result<()> {
+    // A store that was changed gets no right onto a file through this.
+    if !is_kept_attribute(name) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(at::fsetxattr(file, name, value, at::XattrFlags::empty())?)
+}
+
+#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+pub(super) fn file_streams(_: &File, _: u64) -> io::Result<(Vec<(Vec<u8>, u64)>, bool)> {
+    Ok((Vec::new(), false))
+}
+
+#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+pub(super) fn open_stream(_: &File, _: &[u8], _: u64) -> io::Result<File> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-pub(super) fn create_stream(_: &File, _: &[u8]) -> io::Result<File> {
+#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+pub(super) fn set_attribute(_: &File, _: &[u8], _: &[u8]) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
