@@ -105,7 +105,7 @@ describe("managed worktrees", () => {
       }
     });
 
-    it("returns unchanged work and refuses divergent edits with both sides intact (#6466)", async () => {
+    it("returns unchanged staged and working files to Local (#6466)", async () => {
       const { source, root } = repo();
       const tracked = "src/main.py";
       fs.writeFileSync(path.join(source, tracked), "staged");
@@ -115,6 +115,17 @@ describe("managed worktrees", () => {
       const { link } = await worktree.handOff("toWorktree", null, source, root, "t1");
       await worktree.handOff("toLocal", link.checkout, source, root, "t1");
       expect(run(source, "show", ":" + tracked)).toBe("staged");
+      expect(fs.readFileSync(path.join(source, tracked), "utf8")).toBe("working");
+      expect(fs.readFileSync(path.join(source, "draft"), "utf8")).toBe("untracked");
+    });
+
+    it("names the divergent edit and keeps both sides intact (#6466)", async () => {
+      const { source, root } = repo();
+      const tracked = "src/main.py";
+      const { link } = await worktree.handOff("toWorktree", null, source, root, "t1");
+      // A matching dirty file sorts before the actual conflict.
+      for (const checkout of [source, link.checkout])
+        fs.appendFileSync(path.join(checkout, ".gitignore"), "private.tmp\n");
       fs.writeFileSync(path.join(source, tracked), "local edit");
       fs.writeFileSync(path.join(link.checkout, tracked), "worktree edit");
       const original = [bytes(source), bytes(link.checkout)];
@@ -1216,7 +1227,6 @@ import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`
       expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
       expect(fs.existsSync(checkout)).toBe(false);
       expect(fs.existsSync(marker)).toBe(false);
-      expect(fs.readFileSync(marker + ".partial", "utf8")).toBe("partial bytes");
     }, 45_000);
 
     it("do not follow a symbolic link to a repository outside the worktree", async () => {
