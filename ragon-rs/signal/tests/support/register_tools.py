@@ -199,6 +199,10 @@ def sudo(args):
             sys.exit("fixture could not read settings")
         if command[1] == "bind" and (HOME / "refuse-code").exists():
             sys.exit("fixture could not make the owner's code")
+        # A bridge from 0.9.9 or older has no `credential` command: it prints its usage.
+        if command[1] == "credential" and (HOME / "oldest-bridge").exists():
+            print("Usage: ragon signal setup [--name NAME] | remove [--name NAME]", file=sys.stderr)
+            sys.exit(2)
         # A bridge binary installed before `credential --strict`: what it answers.
         if command[1] == "credential" and "--strict" in command and (HOME / "old-bridge").exists():
             print("`ragon signal credential` takes no `--strict`", file=sys.stderr)

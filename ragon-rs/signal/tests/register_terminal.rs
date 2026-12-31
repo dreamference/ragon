@@ -336,10 +336,27 @@ fn removing_works_with_an_installed_bridge_that_has_no_strict_credential() {
     assert!(done.called(&["sudo", "rm", "-rf"]), "{}", done.output);
 }
 
-fn keeps_a_bad_binding(name: &str, old_bridge: bool, binding: &str) {
+#[test]
+fn removing_works_with_an_installed_bridge_that_has_no_credential_command() {
+    let done = set_up_change_remove("oldest-bridge", |home| {
+        std::fs::write(home.join("oldest-bridge"), "").unwrap();
+        // Such a bridge never had an account binding.
+        std::fs::remove_file(home.join("root/var/lib/ragon-signal/binding.json")).unwrap();
+    });
+    assert_eq!(done.code, Some(0), "{}", done.output);
+    assert!(first_call(&done, "removePin").is_some(), "{}", done.output);
+    assert!(done.called(&["sudo", "rm", "-rf"]), "{}", done.output);
+}
+
+#[test]
+fn removal_keeps_a_binding_a_bridge_without_a_credential_command_cannot_name() {
+    keeps_a_bad_binding("oldest-bound", "oldest-bridge", OTHERS_BINDING);
+}
+
+fn keeps_a_bad_binding(name: &str, bridge: &str, binding: &str) {
     let done = set_up_change_remove(name, |home| {
-        if old_bridge {
-            std::fs::write(home.join("old-bridge"), "").unwrap();
+        if !bridge.is_empty() {
+            std::fs::write(home.join(bridge), "").unwrap();
         }
         std::fs::write(home.join("root/var/lib/ragon-signal/binding.json"), binding).unwrap();
     });
@@ -353,17 +370,17 @@ const OTHERS_BINDING: &str = r#"{"username":"fixture","key":"sk-ragon-fixture","
 
 #[test]
 fn removal_keeps_an_unreadable_binding_of_an_old_bridge() {
-    keeps_a_bad_binding("old-unreadable", true, "{");
+    keeps_a_bad_binding("old-unreadable", "old-bridge", "{");
 }
 
 #[test]
 fn removal_keeps_another_numbers_binding_of_an_old_bridge() {
-    keeps_a_bad_binding("old-other", true, OTHERS_BINDING);
+    keeps_a_bad_binding("old-other", "old-bridge", OTHERS_BINDING);
 }
 
 #[test]
 fn removal_keeps_a_binding_the_current_bridge_refuses() {
-    keeps_a_bad_binding("new-unreadable", false, "{");
+    keeps_a_bad_binding("new-unreadable", "", "{");
 }
 
 /// What a setup killed during the QR link or the CAPTCHA leaves: a state folder without settings.
