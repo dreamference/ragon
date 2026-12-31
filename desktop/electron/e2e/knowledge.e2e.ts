@@ -48,7 +48,13 @@ test("a project's page in Ask: instructions, knowledge made searchable, its ques
     await expect(project).toContainText("No files yet.");
     await project.getByRole("button", { name: "Add files…" }).click();
     await expect(project.locator(".project-files")).toContainText("checklist.md");
-    await expect(project.locator(".knowledge-reach")).toContainText("searches these files", { timeout: 30_000 });
+    // The real index takes its time, and an open page reads its state only once: opened again, as a user would.
+    await expect(async () => {
+      await page.locator(".thread", { hasText: "GB10" }).first().click();
+      await expect(project).toHaveCount(0);
+      await page.locator(".server-project h2", { hasText: "Adapters" }).click();
+      await expect(project.locator(".knowledge-reach")).toContainText("searches these files", { timeout: 2_000 });
+    }).toPass({ timeout: 60_000 });
     await expect.poll(() => runs(home).filter((args) => args[0] === "docs").map((args) => args[1])).toEqual(expect.arrayContaining(["add", "reindex"]));
     const added = runs(home).find((args) => args[0] === "docs" && args[1] === "add") as string[];
     expect(added[2]).toMatch(/[\\/]projects[\\/]proj-1[\\/]knowledge$/);
