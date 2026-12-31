@@ -64,8 +64,8 @@ END;
 
 # What a release without the trigger left behind.
 FORGET_USED: Final[str] = (
-    "DELETE FROM refresh_used WHERE session_id IN"
-    " (SELECT rowid FROM tokens WHERE revoked IS NOT NULL)"
+    "DELETE FROM refresh_used WHERE session_id NOT IN"
+    " (SELECT rowid FROM tokens WHERE revoked IS NULL)"
 )
 
 LIVE_SESSION: Final[str] = (
