@@ -1,0 +1,61 @@
+diff --git a/codex-rs/apply-patch/src/file_update_tests.rs b/codex-rs/apply-patch/src/file_update_tests.rs
+index 2c1891d..0db6cd8 100644
+--- a/codex-rs/apply-patch/src/file_update_tests.rs
++++ b/codex-rs/apply-patch/src/file_update_tests.rs
+@@ -266,6 +266,56 @@ async fn test_unified_diff_insert_at_eof() {
+     assert_eq!(expected, diff);
+ }
+ 
++#[cfg(unix)]
++#[tokio::test]
++#[ignore = "bug #6367: moving an executable file to a fresh path drops execute bits"]
++async fn move_to_fresh_path_keeps_executable_mode() {
++    use std::os::unix::fs::PermissionsExt;
++
++    let dir = tempdir().unwrap();
++    let root = dir.path().canonicalize().unwrap();
++    let src = root.join("run.sh");
++    let dest = root.join("bin/renamed.sh");
++    fs::write(&src, "#!/bin/sh\nprintf 'before\\n'\n").unwrap();
++    fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
++
++    let patch = wrap_patch(concat!(
++        "*** Update File: run.sh\n",
++        "*** Move to: bin/renamed.sh\n",
++        "@@\n",
++        "-printf 'before\\n'\n",
++        "+printf 'moved-ok\\n'",
++    ));
++
++    let mut stdout = Vec::new();
++    let mut stderr = Vec::new();
++    apply_patch(
++        &patch,
++        &PathUri::from_host_native_path(&root).expect("absolute test path"),
++        &mut stdout,
++        &mut stderr,
++        LOCAL_FS.as_ref(),
++        /*sandbox*/ None,
++    )
++    .await
++    .expect("move patch should apply");
++
++    assert!(!src.exists(), "original script should be removed");
++    assert_eq!(
++        fs::read_to_string(&dest).unwrap(),
++        "#!/bin/sh\nprintf 'moved-ok\\n'\n"
++    );
++    let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
++    let invoke = std::process::Command::new(&dest).output();
++    assert!(
++        mode & 0o111 != 0 && invoke.is_ok(),
++        "moved script lost execute permission (mode {mode:04o}); direct invocation: {invoke:?}"
++    );
++    let out = invoke.unwrap();
++    assert!(out.status.success(), "{out:?}");
++    assert_eq!(String::from_utf8_lossy(&out.stdout), "moved-ok\n");
++}
++
+ #[tokio::test]
+ async fn test_unified_diff_interleaved_changes() {
+     // Original file with six lines.
