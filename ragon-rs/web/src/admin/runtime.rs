@@ -3085,6 +3085,7 @@ exec "$HOME/runner-tests" --exact admin::runtime::tests::native_admin_worker_fix
             });
             let runtime = LocalRuntime {
                 home: node.home.clone(),
+                windows: true,
                 launcher: native,
                 resolver: resolver.clone(),
                 catalogue: server.policy.admin_actions.clone(),
