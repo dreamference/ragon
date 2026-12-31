@@ -1241,15 +1241,32 @@ pub const PAIR_NO_ACCOUNTS: i32 = 3;
 /// ends the signed-in user's binding of that Signal account, which also revokes its key. Nothing to
 /// end (no accounts, or no such binding) is success.
 #[cfg(any(unix, windows))]
-async fn unbind_signal(identity: &str, gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
+async fn unbind_signal(identity: &str, owner: Option<&str>, gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
+    let by_hand = match owner {
+        Some(owner) => format!("Sign in as {owner} and remove Signal {identity} on the Account page under Bindings."),
+        None => format!("Signal {identity} may still be bound to your account: remove it on the Account page under Bindings."),
+    };
     if super::gate_accounts_lenient(gate).await == Some(false) {
+        if owner.is_some() {
+            writeln!(io.out, "{by_hand}")?;
+            return Ok(Outcome::done(1));
+        }
         return Ok(Outcome::done(0));
     }
-    let by_hand = format!("Signal {identity} may still be bound to your account: remove it on the Account page under Bindings.");
     let primary = connect(gate, codex_home).await?;
     if primary.bearer().is_none() {
         writeln!(io.out, "Not signed in. {by_hand}")?;
         return Ok(Outcome::done(1));
+    }
+    if let Some(owner) = owner {
+        let response = primary.authed_json(reqwest::Method::GET, "/ragon/v1/users/me", None).await?;
+        let verified = response.status().is_success()
+            && response.json::<Value>().await.ok()
+                .is_some_and(|user| user["username"].as_str() == Some(owner));
+        if !verified {
+            writeln!(io.out, "{by_hand}")?;
+            return Ok(Outcome::done(1));
+        }
     }
     let response = primary.authed_json(reqwest::Method::GET, "/ragon/v1/bindings", None).await?;
     let status = response.status();
@@ -1287,7 +1304,12 @@ async fn pair_signal(args: &[String], resolve_gate: impl std::future::Future<Out
     if args.iter().any(|a| a == "--remove")
         && let Some(identity) = flag("--identity")
     {
-        return unbind_signal(&identity, &resolve_gate.await?, codex_home, io).await;
+        let owner = flag("--owner");
+        if args.iter().any(|arg| arg == "--owner") && owner.as_ref().is_none_or(|owner| owner.is_empty() || owner.starts_with("--")) {
+            writeln!(io.out, "Provide the Ragon account name after --owner.")?;
+            return Ok(Outcome::done(2));
+        }
+        return unbind_signal(&identity, owner.as_deref(), &resolve_gate.await?, codex_home, io).await;
     }
     let (Some(identity), Some(out)) = (flag("--identity"), flag("--out")) else {
         writeln!(io.out, "Usage: ragon pair signal --identity +NUMBER --out FILE (ragon signal setup runs it), or --remove to end the binding")?;
@@ -1358,7 +1380,10 @@ async fn pair_signal(args: &[String], resolve_gate: impl std::future::Future<Out
     if let Err(err) = file.write_all(binding.as_bytes()) {
         drop(file);
         let _ = std::fs::remove_file(&out);
-        return Err(err).with_context(|| format!("could not write {out}"));
+        return Err(err).with_context(|| format!(
+            "could not write {out}; sign in as {} and remove Signal {identity} on the Account page under Bindings",
+            bound.username,
+        ));
     }
     writeln!(io.out, "Signal {identity} is bound to {} on {}.", bound.username, primary.node_name())?;
     Ok(Outcome::done(0))
