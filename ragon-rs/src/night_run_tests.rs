@@ -162,7 +162,6 @@ fn three_attempts_the_regression_filter_keeps_the_one_whose_tests_pass() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #6719"]
 fn a_failed_status_write_is_not_reported_as_done() {
     let (repo, dir, fake) = setup("unrecorded", &["unrecorded"]);
     let id = queue(&dir, &repo, None, "Add hello.txt");

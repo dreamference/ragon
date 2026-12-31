@@ -356,7 +356,10 @@ pub(crate) fn run_with_level(dir: &Path, options: &Options, level: &dyn Fn() -> 
             break;
         }
         let record = run_task(dir, &task, options);
-        lines.push(format!("{id}: {}", night::text(&record, "status")));
+        match record["unrecorded"].as_str() {
+            Some(problem) => lines.push(format!("{id}: {problem}")),
+            None => lines.push(format!("{id}: {}", night::text(&record, "status"))),
+        }
         ended.push(record);
     }
     if ended.is_empty() {
@@ -446,18 +449,38 @@ fn truthy(value: &Value) -> bool {
 }
 
 /// Moves a task to `status` unless it was cancelled meanwhile, then it becomes `cancelled`.
+/// When that cannot be written, the record given back is the one that was meant, marked
+/// `not recorded` with the reason under `unrecorded`; the queue still holds the old status.
 fn transition(dir: &Path, id: &str, status: &str, change: impl FnOnce(&mut Value)) -> Value {
-    let updated = night::update_task(dir, id, |task| {
+    let mut change = Some(change);
+    let mut apply = |task: &mut Value| {
         let cancelling = CANCELLING.contains(&task["status"].as_str().unwrap_or_default());
         if cancelling && status != "cancelled" {
             night::set_status(task, "cancelled", None);
         } else {
-            change(task);
+            if let Some(change) = change.take() {
+                change(task);
+            }
             night::set_status(task, status, None);
         }
+    };
+    let mut meant = None;
+    let updated = night::update_task(dir, id, |task| {
+        apply(task);
+        meant = Some(task.clone());
         Ok(task.clone())
     });
-    updated.unwrap_or_else(|_| json!({"id": id, "status": status}))
+    updated.unwrap_or_else(|error| {
+        let mut task = meant.unwrap_or_else(|| {
+            let path = dir.join("tasks").join(format!("{id}.json"));
+            let mut task = night::read_task(&path).unwrap_or_else(|| json!({"id": id}));
+            apply(&mut task);
+            task
+        });
+        task["unrecorded"] = json!(format!("could not record {}: {error}", night::text(&task, "status")));
+        task["status"] = json!(UNRECORDED);
+        task
+    })
 }
 
 fn cancel_requested(dir: &Path, id: &str) -> bool {
@@ -1449,6 +1472,9 @@ fn write_report(dir: &Path, started: chrono::DateTime<chrono::Local>, tasks: &[V
     Ok(path)
 }
 
+/// The report's status for a task whose last status write failed. Never written to the queue.
+const UNRECORDED: &str = "not recorded";
+
 const VERDICTS: &[(&str, &str)] = &[
     ("done", "finished, its changes are on a branch"),
     ("no-change", "ran and changed nothing"),
@@ -1456,6 +1482,7 @@ const VERDICTS: &[(&str, &str)] = &[
     ("failed", "failed"),
     ("interrupted", "cut off by the end of the window"),
     ("cancelled", "cancelled"),
+    (UNRECORDED, "its last status could not be written to the queue"),
 ];
 
 const STAGE_WORDS: &[(&str, &str)] = &[
@@ -1561,8 +1588,14 @@ fn task_block(task: &Value) -> Vec<String> {
     let id = night::text(task, "id");
     let status = night::text(task, "status");
     let mut lines = vec![format!("### {id} — {status}"), String::new(), format!("- Task: {}", first_line(task))];
+    let problem = task["unrecorded"].as_str();
+    if let Some(problem) = problem {
+        lines.push(format!("- Not recorded: {problem}"));
+    }
     if let Some(branch) = result["branch"].as_str() {
-        lines.push(format!("- Branch: `{branch}`, not merged; `ragon night apply {id}` brings it into your checkout"));
+        // `apply` reads the branch from the queue, which does not have it then.
+        let apply = if problem.is_some() { String::new() } else { format!("; `ragon night apply {id}` brings it into your checkout") };
+        lines.push(format!("- Branch: `{branch}`, not merged{apply}"));
     }
     if let Some(stat) = result["diff_stat"].as_str().filter(|s| !s.is_empty()) {
         lines.push(format!("- Changes: {}", stat.lines().last().unwrap_or_default().trim()));
