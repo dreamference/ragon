@@ -1231,11 +1231,11 @@ public static class RagonTestEnvironment {
 }
 "@
     }
-    $Key = [pscustomobject]@{ Path = "C:\Windows" }
+    $Key = [pscustomobject]@{ Path = "C:\Windows"; Kind = $null }
     $Key | Add-Member ScriptMethod GetValue { $this.Path }
     $Key | Add-Member ScriptMethod GetValueNames { "Path" }
     $Key | Add-Member ScriptMethod GetValueKind { "ExpandString" }
-    $Key | Add-Member ScriptMethod SetValue { param($Name, $Value, $Kind) $this.Path = $Value }
+    $Key | Add-Member ScriptMethod SetValue { param($Name, $Value, $Kind) $this.Path = $Value; $this.Kind = "$Kind" }
     $Key | Add-Member ScriptMethod Close { }
     $Machine = [pscustomobject]@{ Key = $Key }
     $Machine | Add-Member ScriptMethod OpenSubKey { $this.Key }
@@ -1249,6 +1249,7 @@ public static class RagonTestEnvironment {
         $Values["${Scope}:RAGON_PATH_CHANGED"] = "somebody's own"
         [RagonTestEnvironment]::Changes = 0
         $Key.Path = "C:\Windows"
+        $Key.Kind = $null
         if ($Scope -eq "Machine") {
             Invoke-Expression (& $InMemory $Tree.Find($Named, $true))
             Edit-NodeMachinePath "C:\Ragon" $true
@@ -1257,8 +1258,18 @@ public static class RagonTestEnvironment {
             Invoke-Expression (& $InMemory $Tree.Find($Adds, $true))
         }
         Check "the $Scope PATH has the program folder" $Key.Path "C:\Windows;C:\Ragon"
+        Check "the $Scope PATH keeps its value kind" $Key.Kind "ExpandString"
         Check "Windows is told of the new $Scope PATH" ([RagonTestEnvironment]::Changes -ge 2) $true
         Check "the $Scope environment has what it had, and nothing else" (@($Values.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join "|") "${Scope}:RAGON_PATH_CHANGED=somebody's own"
+        if ($Scope -eq "Machine") {
+            [RagonTestEnvironment]::Changes = 0
+            $Key.Kind = $null
+            Edit-NodeMachinePath "C:\Ragon" $false
+            Check "the Machine PATH removes the program folder" $Key.Path "C:\Windows"
+            Check "the Machine PATH keeps its value kind on removal" $Key.Kind "ExpandString"
+            Check "Windows is told of the Machine PATH removal" ([RagonTestEnvironment]::Changes -ge 2) $true
+            Check "the Machine environment keeps what it had on removal" (@($Values.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join "|") "Machine:RAGON_PATH_CHANGED=somebody's own"
+        }
     }
 }
 
