@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=10 needs=none platform=linux scope=shared kit=none tools=cargo
-# covers: The photos of a Telegram album reach the hub as one question with its caption.
+# covers: The photos of a Telegram album reach the hub as one question with its caption, also when albums interleave, sit in two topics or a poll fails between them.
 set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 export RUN_ISSUE="${RUN_ISSUE:-6568}"
@@ -12,9 +12,16 @@ start_run 6568 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source ragon-rs
 # The crate builds beside its neighbours, without the folder's workspace file.
 rm -- "$fixture/source/ragon-rs/Cargo.toml"
-cargo test --manifest-path "$fixture/source/ragon-rs/chat/Cargo.toml" --test telegram \
-    -j "${CARGO_BUILD_JOBS:-4}" \
-    a_captioned_album_is_one_question -- --exact \
-    2>&1 | tee "$RUN_EVIDENCE/6568.log"
-expect_cargo_pass "$RUN_EVIDENCE/6568.log" a_captioned_album_is_one_question
+for name in \
+    a_captioned_album_is_one_question \
+    interleaved_albums_of_one_chat_stay_whole \
+    an_album_is_not_mixed_with_or_cut_by_another_topic \
+    a_failed_poll_does_not_cut_an_album \
+    a_stop_while_the_poll_retries_still_hands_on_the_album; do
+    RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= cargo test --manifest-path "$fixture/source/ragon-rs/chat/Cargo.toml" --test telegram \
+        -j "${CARGO_BUILD_JOBS:-4}" \
+        "$name" -- --exact \
+        2>&1 | tee "$RUN_EVIDENCE/6568-$name.log"
+    expect_cargo_pass "$RUN_EVIDENCE/6568-$name.log" "$name"
+done
 finish_run
