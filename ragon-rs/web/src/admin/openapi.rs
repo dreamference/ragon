@@ -76,6 +76,13 @@ fn operation(op: &Operation, catalogue: &AdminCatalogue) -> Value {
                 ),
                 None => (json!({"type":"string","enum":spec}), true),
             };
+            // A saved group's limits are cleared with null and its members with an empty list.
+            let mut field = field;
+            if crate::policy::clears_field(&op.id, name, &Value::Null) {
+                field["type"] = json!([field["type"], "null"]);
+            } else if crate::policy::clears_field(&op.id, name, &json!([])) {
+                field["minItems"] = json!(0);
+            }
             let mandatory = mandatory || (op.id == "admin.key.mint" && name == "scope");
             if op.method == "GET" {
                 parameters.push(parameter(name, "query", mandatory, field));
@@ -183,6 +190,18 @@ mod schema_tests {
         assert_eq!(upload["properties"]["type"]["const"], "image/png");
         assert_eq!(upload["properties"]["data"]["writeOnly"], true);
         assert_eq!(upload["additionalProperties"], false);
+    }
+
+    #[test]
+    fn only_a_group_edit_takes_the_values_that_clear() {
+        let doc = document(&crate::policy::Policy::embedded().admin_actions);
+        let fields = |path: &str| doc["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"].clone();
+        let group = fields("/nodes/{nodeId}/account-groups:set");
+        assert_eq!(group["members"]["minItems"], 0);
+        assert_eq!(group["sessions"]["type"], json!(["integer", "null"]));
+        assert_eq!(group["tokensPerDay"]["type"], json!(["integer", "null"]));
+        assert_eq!(group["group"]["type"], "string");
+        assert_eq!(fields("/nodes/{nodeId}/accounts:limits")["sessions"]["type"], "integer");
     }
 
     #[test]

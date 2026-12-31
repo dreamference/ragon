@@ -34,6 +34,13 @@ _READ: Final[str] = "read"
 _DANGER: Final[str] = "danger"
 _FLEET_KIND: Final[str] = "action:fleet"
 _MINT_ACTIONS_FIELD: Final[tuple[str, str]] = ("admin.key.mint", "actions")
+# A saved group's fields that an edit may clear, each with the value that says so (also in
+# policy.rs and policy.ts). Every other optional field is left out, never empty.
+_CLEARS: Final[dict[tuple[str, str], object]] = {
+    ("node.group.set", "members"): [],
+    ("node.group.set", "sessions"): None,
+    ("node.group.set", "tokensPerDay"): None,
+}
 _SAFE_KIND: Final[str] = "action:safe"
 _UPLOAD_FIELDS: Final[frozenset[str]] = frozenset({"name", "type", "size", "data"})
 _UPLOAD_PARTS: Final[int] = 3
@@ -524,6 +531,8 @@ def _vet_fields(
             if optional or kind == _BOOL:
                 continue
             raise AdminRefusalError(f"`{owner}`: `{key}` is missing")
+        if (owner, key) in _CLEARS and given[key] == _CLEARS[owner, key]:
+            continue
         if (owner, key) == _MINT_ACTIONS_FIELD and given.get("scope") is None:
             kind = "list:action:safe"
         why = _why(kind, given[key], given, context)

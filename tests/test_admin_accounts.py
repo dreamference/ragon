@@ -514,7 +514,6 @@ def test_admin_can_see_pending_private_home_and_retry_instructions(primary_env) 
     assert entry["erasurePending"] in answer["summary"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6377: a partial group edit replaces the whole group")
 def test_group_session_limit_edit_preserves_members_and_daily_limit(primary_env) -> None:
     groups = AccountsGroups(primary_env.store_path.parent / GROUPS_FILE)
     made = {"group": "research", "members": ["ana"], "tokensPerDay": 50000}
@@ -525,3 +524,19 @@ def test_group_session_limit_edit_preserves_members_and_daily_limit(primary_env)
         "sessions": 4,
         "tokensPerDay": 50000,
     }
+
+
+def test_group_edit_clears_only_the_fields_sent_empty(primary_env) -> None:
+    made = {"group": "research", "members": ["ana"], "sessions": 4, "tokensPerDay": 50000}
+    assert primary_env.run("node.group.set", made)["ok"]
+    for sent, saved in (
+        ({"tokensPerDay": None}, {"members": ["ana"], "sessions": 4, "tokensPerDay": None}),
+        ({"members": []}, {"members": [], "sessions": 4, "tokensPerDay": None}),
+        ({"members": ["ana"]}, {"members": ["ana"], "sessions": 4, "tokensPerDay": None}),
+        ({"sessions": None}, {"members": ["ana"], "sessions": None, "tokensPerDay": None}),
+    ):
+        answer = primary_env.run("node.group.set", {"group": "research", **sent})
+        assert answer["ok"], answer
+        assert answer["fields"] == {"group": "research", **saved}
+        listed = primary_env.run("node.group.list")["fields"]["groups"]
+        assert listed == [{"name": "research", **saved}]

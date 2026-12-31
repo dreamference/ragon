@@ -3423,6 +3423,77 @@
         "job": "0123456789abcdef"
       },
       "accept": false
+    },
+    {
+      "name": "a group edit that names one limit",
+      "message": {
+        "type": "admin/run",
+        "node": "alpha",
+        "action": "node.group.set",
+        "inputs": {
+          "group": "team-a",
+          "sessions": 4
+        },
+        "nonce": "8d0f7780-8536-41ef-a2e5-6d8f0c2c1a40"
+      },
+      "accept": true
+    },
+    {
+      "name": "a group edit that clears its members and limits",
+      "message": {
+        "type": "admin/run",
+        "node": "alpha",
+        "action": "node.group.set",
+        "inputs": {
+          "group": "team-a",
+          "members": [],
+          "sessions": null,
+          "tokensPerDay": null
+        },
+        "nonce": "8d0f7780-8536-41ef-a2e5-6d8f0c2c1a40"
+      },
+      "accept": true
+    },
+    {
+      "name": "a group edit with null members",
+      "message": {
+        "type": "admin/run",
+        "node": "alpha",
+        "action": "node.group.set",
+        "inputs": {
+          "group": "team-a",
+          "members": null
+        },
+        "nonce": "8d0f7780-8536-41ef-a2e5-6d8f0c2c1a40"
+      },
+      "accept": false
+    },
+    {
+      "name": "a group edit with a null name",
+      "message": {
+        "type": "admin/run",
+        "node": "alpha",
+        "action": "node.group.set",
+        "inputs": {
+          "group": null
+        },
+        "nonce": "8d0f7780-8536-41ef-a2e5-6d8f0c2c1a40"
+      },
+      "accept": false
+    },
+    {
+      "name": "a person's limits with a null limit",
+      "message": {
+        "type": "admin/run",
+        "node": "alpha",
+        "action": "node.user.limits",
+        "inputs": {
+          "name": "user-one",
+          "sessions": null
+        },
+        "nonce": "8d0f7780-8536-41ef-a2e5-6d8f0c2c1a40"
+      },
+      "accept": false
     }
   ]
 }

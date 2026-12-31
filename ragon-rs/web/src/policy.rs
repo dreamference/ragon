@@ -1367,6 +1367,17 @@ fn is_shard(value: &str) -> bool {
     })
 }
 
+/// Whether `item` clears this field of a saved group (also in policy.ts and catalogue.py): an empty
+/// member list, or null for a limit. Every other optional field is left out, never empty.
+pub(crate) fn clears_field(owner: &str, key: &str, item: &Value) -> bool {
+    owner == "node.group.set"
+        && match key {
+            "members" => item.as_array().is_some_and(Vec::is_empty),
+            "sessions" | "tokensPerDay" => item.is_null(),
+            _ => false,
+        }
+}
+
 /// A field counts as given when present, and a bool only when true.
 fn admin_present(inputs: &Map<String, Value>, field: &str) -> bool {
     inputs.get(field).is_some_and(|value| *value != Value::Bool(false))
@@ -1739,6 +1750,9 @@ impl AdminVetter<'_> {
                 }
                 return Err(format!("`{owner}`: `{key}` is missing"));
             };
+            if clears_field(owner, key, item) {
+                continue;
+            }
             // Unscoped requests retain the legacy safe-action set.
             let kind = if owner == "admin.key.mint" && key == "actions" && !given.contains_key("scope") {
                 Ok("list:action:safe")

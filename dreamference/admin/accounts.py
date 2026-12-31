@@ -896,22 +896,21 @@ class AdminAccounts:
         self, store: AccountsStore, admin: str, inputs: Mapping[str, Any]
     ) -> dict[str, Any]:
         group_name = str(inputs["group"])
-        members_raw = inputs.get("members") or []
-        members = [str(member) for member in members_raw]
-        for member in members:
-            self._active_person(store, member)
-        sessions = inputs.get(SESSIONS_FIELD) if SESSIONS_FIELD in inputs else None
-        tokens = inputs.get(TOKENS_FIELD) if TOKENS_FIELD in inputs else None
-        groups = AccountsGroups(self.groups_path)
-        groups.set_group(group_name, members, sessions=sessions, tokens_per_day=tokens)
+        # A field that is not sent stays as it is; an empty list or None clears it.
+        changes = {
+            field: inputs[field]
+            for field in ("members", SESSIONS_FIELD, TOKENS_FIELD)
+            if field in inputs
+        }
+        for member in changes.get("members", ()):
+            self._active_person(store, str(member))
+        saved = AccountsGroups(self.groups_path).edit_group(group_name, changes)
         store.audit(f"group-set:group={group_name}:by={admin}", admin, "admin", "ok")
         return {
             "summary": TEXT["group_saved"].format(group=group_name),
             "fields": {
                 "group": group_name,
-                "members": sorted(set(members)),
-                "sessions": sessions,
-                "tokensPerDay": tokens,
+                **saved,
             },
         }
 

@@ -644,6 +644,7 @@ class AdminVetter {
         if (optional || kind === "bool") continue;
         throw new AdminRefusal(`\`${owner}\`: \`${key}\` is missing`);
       }
+      if (clearsField(owner, key, given[key])) continue;
       const grantKind = owner === "admin.key.mint" && key === "actions" && !own(given, "scope") ? "list:action:safe" : kind;
       const why = this.value(grantKind, given[key], given);
       if (why) throw new AdminRefusal(`\`${owner}\`: \`${key}\` is ${why}`);
@@ -663,6 +664,14 @@ class AdminVetter {
       if (group.filter((field) => present(inputs, field)).length > 1) throw new AdminRefusal(`\`${name}\`: takes at most one of ${group.map((field) => `\`${field}\``).join(", ")}`);
     }
   }
+}
+
+/** Whether `value` clears this field of a saved group (also in policy.rs and catalogue.py): an empty member
+ * list, or null for a limit. Every other optional field is left out, never empty. */
+export function clearsField(owner: string, key: string, value: unknown): boolean {
+  if (owner !== "node.group.set") return false;
+  if (key === "members") return Array.isArray(value) && value.length === 0;
+  return (key === "sessions" || key === "tokensPerDay") && value === null;
 }
 
 function hostPort(value: string): boolean {

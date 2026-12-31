@@ -21,6 +21,7 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
 
@@ -87,21 +88,50 @@ class AccountsGroups:
         Raises:
             AccountsError: On a bad name or limit, or a member already in another group.
         """
+        self.edit_group(
+            name, {"members": members, "sessions": sessions, "tokensPerDay": tokens_per_day}
+        )
+
+    def edit_group(self, name: str, changes: Mapping[str, Any]) -> dict[str, Any]:
+        """Creates a group or changes only the named fields of the saved one.
+
+        Args:
+            name: The group name.
+            changes: Any of `members`, `sessions` and `tokensPerDay`. A field that is not here
+                stays as it is; an empty member list or a None limit clears it.
+
+        Returns:
+            dict[str, Any]: The group as saved.
+
+        Raises:
+            AccountsError: On a bad name or limit, or a member already in another group.
+        """
         self._check_name(name)
-        names = sorted(set(members))
-        for member in names:
-            self._check_name(member)
         with exclusive(self._path):
             data = self._load()
+            group = {
+                "members": [],
+                **self._limits(None, None),
+                **data["groups"].get(name, {}),
+                **changes,
+            }
+            members = group["members"]
+            if not isinstance(members, (list, tuple, set, frozenset)):
+                raise AccountsError(TEXT["bad_name"])
+            for member in members:
+                self._check_name(member)
+            names = sorted(set(members))
             if name not in data["groups"] and len(data["groups"]) >= MAX_GROUPS:
                 raise AccountsError(TEXT["too_many"])
             if len(names) > MAX_MEMBERS:
                 raise AccountsError(TEXT["too_many"])
-            for other, group in data["groups"].items():
-                if other != name and set(group["members"]) & set(names):
+            for other, entry in data["groups"].items():
+                if other != name and set(entry["members"]) & set(names):
                     raise AccountsError(TEXT["taken"])
-            data["groups"][name] = {"members": names, **self._limits(sessions, tokens_per_day)}
+            saved = {"members": names, **self._limits(group["sessions"], group["tokensPerDay"])}
+            data["groups"][name] = saved
             self._save(data)
+        return dict(saved)
 
     def remove_group(self, name: str) -> None:
         """Removes a group; its members fall back to the fleet default.
