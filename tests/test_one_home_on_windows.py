@@ -21,6 +21,7 @@ MAY_READ_HOME = {
     "src/auth/pin.rs": "not compiled for Windows",
     "src/supervisor_macos.rs": "macOS",
     "supervisor/src/job_exec.rs": "Linux and macOS jobs",
+    "supervisor/src/cli.rs": "macOS, whether the installed service's home is set",
     "remote-node/src/paths.rs": "Windows ignores HOME there",
     "log/src/writer.rs": "diagnostics, in LOCALAPPDATA on Windows",
     "log/src/telemetry/mod.rs": "diagnostics, in LOCALAPPDATA on Windows",
@@ -50,8 +51,10 @@ def test_no_part_reads_home_by_a_rule_of_its_own() -> None:
 
 
 def test_no_patch_adds_a_home_rule_of_its_own() -> None:
-    """A patched crate asks `ragon_airgapped::home_dir`: `std::env::home_dir` takes no `HOME` on Windows,
-    and nowhere the second folder when the first is not set."""
+    """A patched crate asks `ragon_airgapped::home_dir`.
+
+    `std::env::home_dir` takes no `HOME` on Windows, and nowhere the second folder when the first is not set.
+    """
     patches = sorted((CRATES.parent / "codex-patches").glob("*.patch"))
     assert patches, "the search no longer finds the patches"
     reads = [

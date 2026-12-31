@@ -165,7 +165,7 @@ def test_two_copies_to_one_name_at_once_each_publish_a_whole_file(tmp_path, monk
     def first():
         try:
             hard_link_or_copy(name, source)
-        except BaseException as error:  # also what `slow` asserts
+        except (AssertionError, OSError) as error:  # also what `slow` asserts
             raised.append(error)
 
     monkeypatch.setattr(os, "link", not_linked)
