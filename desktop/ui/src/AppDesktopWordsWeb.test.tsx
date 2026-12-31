@@ -121,3 +121,15 @@ describe("Import on the web client's Plugins page (#1189)", () => {
     expect(host.textContent).not.toContain("Import skills");
   });
 });
+
+describe("the web sidebar", () => {
+  // The device list is gone from the server (GET /devices answers 404), so nothing may lead there.
+  it.fails("the_web_sidebar_has_no_link_to_the_removed_device_list (bug #5552)", async () => {
+    window.location.hash = "#work";
+    root = createRoot(host);
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(host.querySelector('button[aria-label="Customize"]')).not.toBeNull());
+    await act(async () => new Promise((done) => setTimeout(done, 20)));
+    expect(host.querySelector('a[href="/devices"]')).toBeNull();
+  });
+});
