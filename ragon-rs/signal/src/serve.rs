@@ -1387,9 +1387,12 @@ impl Daemon {
         let owner = self.owner();
         match action {
             Action::Reply(reply) => {
-                let (gone, _) = self.send_reply(&reply, 0).await;
+                let (gone, whole) = self.send_reply(&reply, 0).await;
                 if gone > 0 {
                     self.record_binding_answer();
+                }
+                if !whole {
+                    self.send_with(&Styled::plain("Part of the answer above could not be delivered. Ask for it again."), &[]).await;
                 }
             }
             Action::Notice(text) => {
@@ -2000,7 +2003,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #6375"]
     async fn a_refused_part_of_a_final_answer_is_reported_to_the_chat() {
         let dir = std::env::temp_dir().join(format!("signal-refused-part-{:032x}", rand::random::<u128>()));
         let mut daemon = fake_daemon(&dir, 9);

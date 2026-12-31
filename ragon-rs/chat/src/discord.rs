@@ -1345,8 +1345,15 @@ impl Renderer {
             Outbound::Message { markdown, .. } => {
                 self.end_turn(chat, channel).await;
                 let text = to_discord(&markdown);
+                let mut missed = false;
                 for part in render::split(&text, MESSAGE_LIMIT) {
-                    let _ = self.send(chat, channel, message(&part)).await?;
+                    if let Err(err) = self.send(chat, channel, message(&part)).await? {
+                        eprintln!("ragon chat: Discord refused an answer: {err}");
+                        missed = true;
+                    }
+                }
+                if missed {
+                    let _ = self.send(chat, channel, message(crate::hub::INCOMPLETE_ANSWER)).await?;
                 }
             }
             Outbound::Notice { text, .. } if text.starts_with(AIRGAP_LINE) => self.say(chat, channel, &text).await,

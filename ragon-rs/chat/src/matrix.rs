@@ -939,6 +939,7 @@ impl Renderer {
             }
             Outbound::Message { chat, markdown } => {
                 let mut unsent = Vec::new();
+                let mut lost = false;
                 for part in render::split(&markdown, MESSAGE_LIMIT) {
                     if let Err(err) = self.deliver(&room, Self::formatted(&part, "m.text")).await {
                         eprintln!("ragon chat: Matrix refused an answer: {err}");
@@ -947,8 +948,14 @@ impl Renderer {
                         }
                         if matches!(err.errcode.as_str(), "M_UNREACHABLE" | "M_UNKNOWN" | "M_LIMIT_EXCEEDED") {
                             unsent.push(part.to_string());
+                        } else {
+                            lost = true;
                         }
                     }
+                }
+                // Refused for good: said here. What may pass is the hub's to send again or to report.
+                if lost {
+                    let _ = self.deliver(&room, json!({ "msgtype": "m.notice", "body": crate::hub::INCOMPLETE_ANSWER })).await;
                 }
                 if !unsent.is_empty() {
                     self.unshown.not_delivered(&chat, markdown.clone(), unsent.join("\n\n"));

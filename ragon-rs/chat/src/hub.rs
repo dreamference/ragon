@@ -282,6 +282,9 @@ fn place(key: String) -> (String, String) {
     (base_of(&key).to_string(), key)
 }
 
+/// What a chat is told after an answer of which a part did not arrive.
+pub(crate) const INCOMPLETE_ANSWER: &str = "Part of the answer above could not be delivered. Ask for it again.";
+
 /// The automation reports a messenger refused, each with its chat, in the bridge's folder.
 const UNSENT_REPORTS_FILE: &str = "automation-report-unsent.json";
 
@@ -3733,9 +3736,11 @@ impl Hub {
         }
     }
 
-    /// A message a messenger refused: an automation report waits for the next look at the reports.
+    /// A message a messenger refused: an automation report waits for the next look at the reports, and
+    /// an answer is said to be incomplete.
     fn not_delivered(&mut self, chat: String, markdown: &str, unsent: String) {
         if !self.reports_sent.iter().any(|sent| sent == markdown) {
+            self.notice(&chat, INCOMPLETE_ANSWER);
             return;
         }
         self.report_sent(&unsent);

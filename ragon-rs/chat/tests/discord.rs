@@ -1644,7 +1644,6 @@ async fn stop_ends_the_command_of_the_stopped_turn_only() {
 
 /// #6375: a part of a final answer that Discord refused is said to the chat.
 #[tokio::test]
-#[ignore = "bug #6375"]
 async fn a_refused_part_of_a_final_answer_is_reported_to_the_chat() {
     let refusing: Answer = Arc::new(|call, index| {
         if call == "POST /channels/222/messages" && index == 0 {

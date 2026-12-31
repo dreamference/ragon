@@ -3348,7 +3348,6 @@ async fn a_batch_of_more_than_a_hundred_updates_is_refused() {
 
 /// #6375: a part of a final answer that Telegram refused is said to the chat.
 #[tokio::test]
-#[ignore = "bug #6375"]
 async fn a_refused_part_of_a_final_answer_is_reported_to_the_chat() {
     let refusing: Answer = Arc::new(|method, body, _| {
         if method == "sendMessage" && body["text"].as_str().is_some_and(|text| text.contains("REFUSE-ME")) {

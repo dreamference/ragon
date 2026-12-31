@@ -1240,6 +1240,7 @@ impl Renderer {
             return Some(false);
         }
         let parts = blocks::split(blocks::to_blocks(markdown), blocks::MESSAGE_CHARS, blocks::MESSAGE_BLOCKS);
+        let mut missed = false;
         for (n, part) in parts.into_iter().enumerate() {
             let params = in_topic(json!({ "chat_id": chat_id, "rich_message": { "blocks": part } }), topic);
             match self.conversation("sendRichMessage", params).await? {
@@ -1251,10 +1252,22 @@ impl Renderer {
                     eprintln!("ragon chat: Telegram refused a rich message ({err}); sending it as HTML");
                     return Some(false);
                 }
-                Err(err) => eprintln!("ragon chat: Telegram refused part of a rich answer: {err}"),
+                Err(err) => {
+                    eprintln!("ragon chat: Telegram refused part of a rich answer: {err}");
+                    missed = true;
+                }
             }
         }
+        if missed {
+            self.say_incomplete(chat_id, topic).await?;
+        }
         Some(true)
+    }
+
+    async fn say_incomplete(&self, chat_id: i64, topic: Option<i64>) -> Option<()> {
+        let params = in_topic(json!({ "chat_id": chat_id, "text": crate::hub::INCOMPLETE_ANSWER }), topic);
+        let _ = self.conversation("sendMessage", params).await?;
+        Some(())
     }
 
     async fn draft(&self, key: &str, chat_id: i64, topic: Option<i64>, text: &str) -> Option<()> {
@@ -1348,10 +1361,15 @@ impl Renderer {
                 if self.send_rich(chat_id, topic, &markdown).await? {
                     return Some(());
                 }
+                let mut missed = false;
                 for part in render::split(&markdown, MESSAGE_LIMIT) {
                     if let Err(err) = self.send_markdown(chat_id, topic, &part).await? {
                         eprintln!("ragon chat: Telegram refused an answer: {err}");
+                        missed = true;
                     }
+                }
+                if missed {
+                    self.say_incomplete(chat_id, topic).await?;
                 }
             }
             Outbound::Notice { text, .. } => {

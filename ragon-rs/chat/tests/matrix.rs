@@ -1329,7 +1329,6 @@ async fn matrix_automation_report_retries_after_homeserver_send_error() {
 
 /// #6375: an answer the homeserver refused is said to the chat.
 #[tokio::test]
-#[ignore = "bug #6375"]
 async fn a_refused_part_of_a_final_answer_is_reported_to_the_chat() {
     let (stand, root) = stand_in().await;
     let (dir, _) = setup("answer-refused", &root);
