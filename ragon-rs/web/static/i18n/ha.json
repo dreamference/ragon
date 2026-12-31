@@ -143,6 +143,8 @@
   "access.js.passwordReset": "Sake saida kalmar sirri na {user}.",
   "access.js.signInPrompt": "Shiga da asusun Ragon na ka.",
   "access.js.signInFailed": "Shigarwa ba ta yi nasara ba.",
+  "access.js.tooManyMinutes": "An yi ƙoƙari da yawa. Jira minti {n} sannan ka sake gwadawa.",
+  "access.js.tooManySeconds": "An yi ƙoƙari da yawa. Jira daƙiƙa {n} sannan ka sake gwadawa.",
   "access.js.nameTaken": "An riga an ɗauki {name}. Zaɓi wani sunan asusun daban.",
   "access.js.createInvalid": "Zaɓi sunan asusun mai haruffa, lambobi, '.', '_' ko '-' daga 1 zuwa 32, da kalmar sirri wadda ba ta wuce haruffa 256 ba.",
   "access.js.createFailed": "Ba a iya ƙirƙirar asusun ba.",

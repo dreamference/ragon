@@ -462,7 +462,7 @@ describe("the sign-in limit's wait", () => {
     return env.byId.get("message")!.textContent;
   }
 
-  it.fails("says that there were too many attempts and how long to wait (bug #6520)", async () => {
+  it("says that there were too many attempts and how long to wait (bug #6520)", async () => {
     expect(await refusedSignIn(400, "invalid_grant", "900")).toBe("Too many attempts. Wait 15 min and try again.");
     expect(await refusedSignIn(400, "invalid_grant", "90")).toBe("Too many attempts. Wait 2 min and try again.");
     expect(await refusedSignIn(400, "invalid_grant", "1")).toBe("Too many attempts. Wait 1 s and try again.");

@@ -143,6 +143,8 @@
   "access.js.passwordReset": "Сброс пароля для {user}.",
   "access.js.signInPrompt": "Войдите с помощью учётной записи Ragon.",
   "access.js.signInFailed": "Не удалось войти.",
+  "access.js.tooManyMinutes": "Слишком много попыток. Подождите {n} мин и повторите.",
+  "access.js.tooManySeconds": "Слишком много попыток. Подождите {n} с и повторите.",
   "access.js.nameTaken": "Имя {name} уже занято. Выберите другое имя пользователя.",
   "access.js.createInvalid": "Выберите имя пользователя из 1–32 букв, цифр, '.', '_' или '-' и пароль не длиннее 256 символов.",
   "access.js.createFailed": "Не удалось создать учётную запись.",

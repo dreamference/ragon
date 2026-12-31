@@ -143,6 +143,8 @@
   "access.js.passwordReset": "已为 {user} 重置密码。",
   "access.js.signInPrompt": "请使用您的 Ragon 账户登录。",
   "access.js.signInFailed": "登录失败。",
+  "access.js.tooManyMinutes": "尝试次数过多。请等待 {n} 分钟后重试。",
+  "access.js.tooManySeconds": "尝试次数过多。请等待 {n} 秒后重试。",
   "access.js.nameTaken": "{name} 已被占用。请选择其他用户名。",
   "access.js.createInvalid": "请选择由 1 到 32 个字母、数字、'.'、'_' 或 '-' 组成的用户名，以及不超过 256 个字符的密码。",
   "access.js.createFailed": "无法创建账户。",

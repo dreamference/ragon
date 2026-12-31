@@ -143,6 +143,8 @@
   "access.js.passwordReset": "{user} का पासवर्ड रीसेट।",
   "access.js.signInPrompt": "अपने Ragon खाते से साइन इन करें।",
   "access.js.signInFailed": "साइन इन असफल रहा।",
+  "access.js.tooManyMinutes": "बहुत अधिक प्रयास हुए। {n} मिनट रुकें और फिर कोशिश करें।",
+  "access.js.tooManySeconds": "बहुत अधिक प्रयास हुए। {n} से. रुकें और फिर कोशिश करें।",
   "access.js.nameTaken": "{name} पहले से लिया जा चुका है। कोई दूसरा उपयोगकर्ता नाम चुनें।",
   "access.js.createInvalid": "1 से 32 अक्षरों, अंकों, '.', '_' या '-' का उपयोगकर्ता नाम और अधिकतम 256 वर्णों का पासवर्ड चुनें।",
   "access.js.createFailed": "अकाउंट नहीं बनाया जा सका।",

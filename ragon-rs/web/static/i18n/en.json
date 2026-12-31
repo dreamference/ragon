@@ -143,6 +143,8 @@
   "access.js.passwordReset": "Password reset for {user}.",
   "access.js.signInPrompt": "Sign in with your Ragon account.",
   "access.js.signInFailed": "Sign in failed.",
+  "access.js.tooManyMinutes": "Too many attempts. Wait {n} min and try again.",
+  "access.js.tooManySeconds": "Too many attempts. Wait {n} s and try again.",
   "access.js.nameTaken": "{name} is already taken. Choose a different username.",
   "access.js.createInvalid": "Choose a username of 1 to 32 letters, digits, '.', '_' or '-', and a password of at most 256 characters.",
   "access.js.createFailed": "The account could not be created.",

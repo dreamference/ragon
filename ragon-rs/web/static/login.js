@@ -124,7 +124,7 @@
     if (body) headers["Content-Type"] = "application/json";
     if (token) headers.Authorization = "Bearer " + token;
     return fetch(url, { method: method || "POST", headers: headers, body: body ? JSON.stringify(body) : undefined })
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, body: j }; }); });
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, body: j, wait: r.headers && r.headers.get("Retry-After") }; }); });
   }
   // The next person on this tab must not send what the last one typed: empty both password fields
   // and hide the new-password one, on every sign-in, at Sign out and when the account name changes.
@@ -282,6 +282,13 @@
     }
     return t("access.js.createInvalid", "Choose a username of 1 to 32 letters, digits, '.', '_' or '-', and a password of at most 256 characters.");
   }
+  // A sign-in limit answers like a wrong password, with `Retry-After`: the page says to wait, and how long.
+  function waitText(header) {
+    var seconds = /^\d+$/.test(header || "") ? Number(header) : 0;
+    if (!seconds) return "";
+    return seconds < 60 ? t("access.js.tooManySeconds", "Too many attempts. Wait {n} s and try again.", { n: seconds })
+      : t("access.js.tooManyMinutes", "Too many attempts. Wait {n} min and try again.", { n: Math.ceil(seconds / 60) });
+  }
   function hasBrowserAccount() {
     return useAppSession && path === "/signin" && Boolean(localStorage.getItem("ragon.account.token"));
   }
@@ -322,7 +329,8 @@
       var own = r.body && (r.body.error_description || (r.body.error && r.body.error.message));
       if (!r.ok && code === "first_account_on_node" && r.body.error_description) { say(r.body.error_description, true); return; }
       if (!r.ok && code === "first_account_on_node" && own) { say(own, true); return; }
-      if (!r.ok) { say(refusal(r.body, signInRefusal(r.body, create)), true); return; }
+      var wait = code === "invalid_grant" || code === "rate_limited" ? waitText(r.wait) : "";
+      if (!r.ok) { say(refusal(r.body, wait || signInRefusal(r.body, create)), true); return; }
       store(r.body, rememberBrowser ? "device" : undefined, undefined, then).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } });
     });
   }
