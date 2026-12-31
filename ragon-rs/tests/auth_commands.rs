@@ -751,6 +751,40 @@ async fn logout_all_deletes_the_sessions_then_the_stored_sign_in() {
     assert!(!stub.seen.lock().unwrap().iter().any(|r| r.contains("/keys")), "API keys are kept");
 }
 
+#[test]
+#[ignore = "bug #6519: a node gets the client instructions after logout"]
+async fn logout_says_how_to_pair_sync_again() {
+    let stub = stub(&[]);
+    let cases = [
+        ("client", Some(false), Some("To pair sync again, run `ragon web pair` on your node, then `ragon sync enable` on this device.")),
+        ("unpaired", None, None),
+        ("node", Some(true), Some("To pair sync again, run `ragon sync enable`.")),
+    ];
+
+    for (mode, logout_args) in [("plain", &[][..]), ("all", &["--all"][..])] {
+        for (role, local, expected_hint) in cases {
+            let home = tempdir(&format!("logout-sync-{mode}-{role}"));
+            let (login, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+            assert_eq!(login.code, 0, "{out}");
+            if let Some(local) = local {
+                ragon_sync::config::DeviceFile {
+                    device: "fixture-device".into(),
+                    name: "fixture".into(),
+                    secret: "fixture".into(),
+                    port: 3100,
+                    local,
+                }.save(&home).unwrap();
+            }
+
+            let (outcome, out) = run("logout", logout_args, &stub, &home, "").await;
+            assert_eq!(outcome.code, 0, "{mode}/{role}: {out}");
+            let hint = out.lines().find(|line| line.starts_with("To pair sync again"));
+            assert_eq!(hint, expected_hint, "{mode}/{role}: {out}");
+            assert!(!home.join("sync/device.toml").exists());
+        }
+    }
+}
+
 async fn pair(args: &[&str], stub: &Stub, home: &Path) -> (i32, String) {
     let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
     let mut input = Cursor::new(Vec::new());
