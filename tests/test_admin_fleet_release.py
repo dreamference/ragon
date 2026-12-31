@@ -155,6 +155,27 @@ def test_a_member_with_a_closed_port_is_reported_as_unreachable(
     assert answer["log"] == [f"{MEMBER}: failed: The node is not reachable."]
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=subprocess.TimeoutExpired,
+    reason="bug #6813: the helper gives up as soon as the product's own wait for a member ends",
+)
+def test_a_member_that_drops_the_connection_is_reported_as_unreachable(
+    installed: Path, member: dict[str, Any], tmp_path: Path
+) -> None:
+    # A listener that accepts nothing and whose queue is full answers a new connection with
+    # silence (Linux), as a host that drops connections does.
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(0)
+        with socket.create_connection(silent.getsockname()):
+            _hold_key(f"https://127.0.0.1:{silent.getsockname()[1]}", member["ca"])
+            answer = _resume(installed, tmp_path)
+
+    assert member["seen"] == []
+    assert answer["log"] == [f"{MEMBER}: failed: The node is not reachable."]
+
+
 @pytest.mark.parametrize(
     ("status", "body", "summary"),
     [
