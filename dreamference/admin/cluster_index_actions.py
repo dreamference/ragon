@@ -999,9 +999,35 @@ class AdminClusterIndexActions:
             return
         from dreamference.node.move_primary import MovePrimary
 
+        store = MovePrimary.paths()["accounts"]
+        if not store.exists() and cls._new_accounts(payload, store):
+            return
+        # SQLite's backup into a database that is there leaves it as it was when it fails.
         ans = MovePrimary.node_accounts_take({"accounts": payload})
         if not ans.get("ok"):
             raise ValueError(str(ans.get("summary") or "Could not restore accounts database."))
+
+    @staticmethod
+    def _new_accounts(payload: str, store: Path) -> bool:
+        """Builds the first accounts database beside its place and links it there when whole.
+
+        So a failure leaves nothing to remove, and a database another process made meanwhile is
+        never replaced: False then, as on a disk without links.
+        """
+        from dreamference.node.move_primary import MovePrimary
+
+        store.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=store.parent, prefix=f".{store.name}.")
+        os.close(fd)
+        staged = Path(name)
+        try:
+            MovePrimary.node_accounts_take({"accounts": payload}, staged)
+            with contextlib.suppress(OSError):
+                store.hardlink_to(staged)
+                return True
+            return False
+        finally:
+            staged.unlink(missing_ok=True)
 
     @classmethod
     def _check_accounts(cls, payload: object) -> None:
@@ -1087,22 +1113,18 @@ class AdminClusterIndexActions:
             return False
         return isinstance(record, dict) and record.get("imported") is True
 
-    @classmethod
-    def _save_accounts(cls) -> Callable[[], None]:
-        """SQLite's backup leaves a database it fails on as it was; a new one stays empty.
+    @staticmethod
+    @contextlib.contextmanager
+    def _nobody_else_writes() -> Iterator[None]:
+        """Holds the settings file's lock and the gate's, from the checks to the put-back.
 
-        So only a new, empty file is removed: one with content is another writer's.
+        So a save made meanwhile waits, then changes what the import left or what was put back.
         """
-        from dreamference.node.move_primary import MovePrimary
-
-        store = MovePrimary.paths()["accounts"]
-        existed = store.exists()
-
-        def put_back() -> None:
-            if not existed and store.is_file() and not store.stat().st_size:
-                store.unlink(missing_ok=True)
-
-        return put_back
+        with (
+            ConfigFileStorageManager.writing(ConfigPathResolver.user_path()),
+            GateSettings().locked(),
+        ):
+            yield
 
     @classmethod
     def fleet_import(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -1113,30 +1135,33 @@ class AdminClusterIndexActions:
         if blob is None:
             return cls._refused("This is not a fleet file.")
         try:
-            applied = FleetFile.restore(
-                blob,
-                str(inputs.get("passphrase") or ""),
-                {
-                    "settings": cls._apply_settings,
-                    "nodes": cls._apply_nodes,
-                    "placement": cls._apply_placement,
-                    ACCOUNTS: cls._apply_accounts,
-                },
-                {
-                    "settings": cls._check_settings,
-                    "nodes": cls._check_nodes,
-                    "placement": cls._check_placement,
-                    ACCOUNTS: cls._check_accounts,
-                },
-                {
-                    "settings": lambda: cls._save_files([ConfigPathResolver.user_path()]),
-                    "nodes": cls._save_nodes,
-                    ACCOUNTS: cls._save_accounts,
-                    "placement": lambda: cls._save_files(
-                        [GateSettings().gate_dir / name for name in (SETTINGS_FILE, PLACEMENT_FILE)]
-                    ),
-                },
-            )
+            with cls._nobody_else_writes():
+                applied = FleetFile.restore(
+                    blob,
+                    str(inputs.get("passphrase") or ""),
+                    {
+                        "settings": cls._apply_settings,
+                        "nodes": cls._apply_nodes,
+                        "placement": cls._apply_placement,
+                        ACCOUNTS: cls._apply_accounts,
+                    },
+                    {
+                        "settings": cls._check_settings,
+                        "nodes": cls._check_nodes,
+                        "placement": cls._check_placement,
+                        ACCOUNTS: cls._check_accounts,
+                    },
+                    {
+                        "settings": lambda: cls._save_files([ConfigPathResolver.user_path()]),
+                        "nodes": cls._save_nodes,
+                        "placement": lambda: cls._save_files(
+                            [
+                                GateSettings().gate_dir / name
+                                for name in (SETTINGS_FILE, PLACEMENT_FILE)
+                            ]
+                        ),
+                    },
+                )
         except (OSError, ValueError) as err:
             return cls._refused(str(err))
         return {
