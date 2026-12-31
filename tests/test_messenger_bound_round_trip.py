@@ -89,12 +89,17 @@ def accounts(tmp_path):
     signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
     store.create_user("alice", PASSWORD)
     service = AccountsService.server(AccountsOauth(store, signer, log=lambda _l: None), port=0)
-    thread = Thread(target=service.serve_forever)
-    thread.start()
-    bridge = store.ensure_service_account("node-1")["username"]
-    yield service.server_address[1], store.mint_key(bridge, "node")
-    service.shutdown()
-    thread.join()
+    try:
+        key = store.mint_key(store.ensure_service_account("node-1")["username"], "node")
+        thread = Thread(target=service.serve_forever)
+        thread.start()
+        try:
+            yield service.server_address[1], key
+        finally:
+            service.shutdown()
+            thread.join()
+    finally:
+        service.server_close()
 
 
 def test_a_paired_chat_gets_the_models_answer(claim, tmp_path, monkeypatch, accounts):
