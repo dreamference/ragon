@@ -25,6 +25,7 @@ from dreamference.forge import (
     ForgeBackup,
     ForgeContainer,
     ForgeRepositories,
+    ForgeService,
     ForgeSettings,
 )
 from dreamference.forge.forge_command import ForgeCommand
@@ -230,7 +231,6 @@ def test_a_node_that_does_not_answer_in_time_is_reported(tmp_path, monkeypatch, 
     assert "node-b did not store the backup in time" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6618: manual backup silently succeeds")
 @pytest.mark.parametrize(
     ("role", "primary", "message"),
     [
@@ -239,7 +239,7 @@ def test_a_node_that_does_not_answer_in_time_is_reported(tmp_path, monkeypatch, 
     ],
 )
 def test_manual_backup_fails_loudly_when_node_is_not_active_record(
-    monkeypatch, capsys, role, primary, message,
+    monkeypatch, capsys, role, primary, message
 ):
     ForgeSettings.update_state(role=role)
     monkeypatch.setattr(NodePrimaryOnly, "primary", classmethod(lambda cls: primary))
@@ -252,10 +252,16 @@ def test_manual_backup_fails_loudly_when_node_is_not_active_record(
     assert not list(ForgeBackup.local_dir().glob("forge-*"))
 
 
-def test_a_mirror_node_takes_no_backup(monkeypatch):
+def test_a_mirror_node_takes_no_scheduled_backup(monkeypatch, capsys):
     ForgeSettings.update_state(role=ROLE_MIRROR)
     monkeypatch.setattr(ForgeBackup, "take", classmethod(lambda cls: pytest.fail("took a set")))
-    assert ForgeBackup.run() == 0
+    unit = ForgeService.units()["ragon-forge-backup.service"]
+    command = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+    parser = argparse.ArgumentParser()
+    ForgeCommand.add_parser(parser.add_subparsers())
+    args = parser.parse_args(["forge", *command.split(" forge ", 1)[1].split()])
+    assert ForgeCommand.dispatch(args) == 0
+    assert capsys.readouterr().out == ""
 
 
 def test_a_push_during_the_dump_makes_no_set(monkeypatch, capsys):

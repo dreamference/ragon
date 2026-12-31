@@ -149,7 +149,9 @@ class ForgeService:
                 "[Unit]\nDescription=Ragon forge tick\n\n[Timer]\nOnBootSec=5min\n"
                 "OnUnitActiveSec=10min\n\n[Install]\nWantedBy=timers.target\n"
             ),
-            "ragon-forge-backup.service": oneshot("Ragon forge: nightly backup", "backup"),
+            "ragon-forge-backup.service": oneshot(
+                "Ragon forge: nightly backup", "backup --scheduled"
+            ),
             "ragon-forge-backup.timer": (
                 "[Unit]\nDescription=Ragon forge nightly backup\n\n[Timer]\n"
                 "OnCalendar=*-*-* 06:30:00\nPersistent=true\n\n"
