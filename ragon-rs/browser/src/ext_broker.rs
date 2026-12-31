@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, TryLockError};
@@ -155,10 +155,15 @@ fn peer_is_ragon(stream: &UnixStream) -> bool {
     ok && peer_trusted(uid, euid(), None)
 }
 
+fn pairing_in_use() -> io::Error {
+    io::Error::new(io::ErrorKind::AddrInUse, "another `ragon browser pair` is running")
+}
+
 /// The pairing side: listens on the socket and relays validated commands to the link.
 pub struct Broker {
     listener: UnixListener,
     path: PathBuf,
+    _lock: fs::File,
 }
 
 impl Broker {
@@ -177,21 +182,32 @@ impl Broker {
             Err(e) => return Err(e),
         }
         check_dir(&dir)?;
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(dir.join("link.lock"))?;
+        let meta = lock.metadata()?;
+        if !meta.is_file() || meta.uid() != euid() || meta.mode() & 0o077 != 0 {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the pairing lock is not private to this user"));
+        }
+        lock.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => pairing_in_use(),
+            fs::TryLockError::Error(error) => error,
+        })?;
         let path = socket_path(home);
         if fs::symlink_metadata(&path).is_ok() {
             check_socket(&path)?;
             if UnixStream::connect(&path).is_ok() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    "another `ragon browser pair` is running",
-                ));
+                return Err(pairing_in_use());
             }
             fs::remove_file(&path)?;
         }
         let listener = UnixListener::bind(&path)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
-        Ok(Self { listener, path })
+        Ok(Self { listener, path, _lock: lock })
     }
 
     /// Tells every server that asks that the extension has not connected yet, until `done`: the
@@ -664,6 +680,30 @@ mod tests {
         let mut reply = String::new();
         r.read_line(&mut reply).unwrap();
         serde_json::from_str(&reply).unwrap()
+    }
+
+    #[test]
+    fn only_one_pairing_recovers_a_stale_socket() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = broker_dir(home.path());
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).unwrap();
+        let path = socket_path(home.path());
+        drop(UnixListener::bind(&path).unwrap());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Model another pairing between taking ownership and binding the new listener.
+        let lock = fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(dir.join("link.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let error = Broker::bind(home.path()).err().expect("another pairing already owns recovery");
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        assert!(path.exists(), "contender changed the socket path");
+        drop(lock);
+
+        let broker = Broker::bind(home.path()).unwrap();
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(broker);
+        assert!(!path.exists());
     }
 
     #[test]

@@ -823,7 +823,7 @@ pub fn provenance(skill_dir: &Path) -> Provenance {
     }
 }
 
-/// Moves a staged skill to `skills_root/<name>` and writes its record. Refuses to replace a skill
+/// Writes a staged skill's record and moves it to `skills_root/<name>`. Refuses to replace a skill
 /// that is already there: every change of a skill's text goes through `remove` and `add` again.
 pub fn commit(staged: &Staged, skills_root: &Path, mut origin: Origin) -> Result<PathBuf, String> {
     let destination = skills_root.join(&staged.name);
@@ -835,9 +835,9 @@ pub fn commit(staged: &Staged, skills_root: &Path, mut origin: Origin) -> Result
             staged.name
         ));
     }
+    origin.files = file_hashes(&staged.dir);
+    origin.write(&staged.dir).map_err(|error| format!("could not write the skill record: {error}"))?;
     std::fs::rename(&staged.dir, &destination).map_err(|error| format!("could not install {}: {error}", staged.name))?;
-    origin.files = file_hashes(&destination);
-    origin.write(&destination).map_err(|error| format!("installed, but its record could not be written: {error}"))?;
     Ok(destination)
 }
 
@@ -1309,6 +1309,20 @@ mod tests {
             let result = validate(&folder);
             assert!(result.as_ref().is_err_and(|error| error.contains(&format!("{nested}/SKILL.md is a second skill"))), "{result:?}");
         }
+    }
+
+    #[test]
+    fn failed_origin_write_does_not_publish_skill() {
+        let root = scratch("failed-origin-write");
+        let skills = root.join("skills");
+        let staging = staging_dir(&skills, "origin-write").unwrap();
+        std::fs::write(staging.join("SKILL.md"), SKILL).unwrap();
+        let staged = validate(&staging).unwrap();
+        // An existing directory cannot be atomically replaced by the origin file.
+        std::fs::create_dir(staging.join(ORIGIN_FILE)).unwrap();
+
+        assert!(commit(&staged, &skills, Origin::default()).is_err());
+        assert!(!skills.join(&staged.name).exists(), "skill was published without its origin");
     }
 
     #[test]

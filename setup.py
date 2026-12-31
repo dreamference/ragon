@@ -70,6 +70,7 @@ setup(
             "mypy==2.4.0",
             "pytest-xdist==3.8.0",
             "python-docx>=1.2.0",
+            "olefile==0.47",
             "openpyxl>=3.1.5",
             "python-pptx>=1.0.2",
             "pypdf>=7.2.0",

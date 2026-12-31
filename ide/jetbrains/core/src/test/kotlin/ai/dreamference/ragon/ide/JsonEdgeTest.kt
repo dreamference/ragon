@@ -26,6 +26,12 @@ class JsonEdgeTest {
         }
     }
 
+    @Test fun aNonHexUnicodeEscapeIsRefusedAsJsonException() {
+        for (bad in listOf("\"\\uzzzz\"", "\"\\u+041\"", "\"\\u-001\"")) {
+            assertFailsWith<JsonException>(bad) { Json.parse(bad) }
+        }
+    }
+
     @Test fun numbersKeepIntegersAsLongsAndFallBackToDoublesWhenTheyDoNotFit() {
         assertEquals(0L, Json.parse("-0"))
         assertEquals(-12L, Json.parse("-12"))

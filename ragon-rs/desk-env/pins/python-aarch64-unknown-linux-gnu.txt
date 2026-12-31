@@ -11,6 +11,7 @@ kiwisolver==1.5.1 --hash=sha256:d27c2123977cb9269c30a49ba45f03a4323017ef693e19db
 lxml==6.2.0 --hash=sha256:e8b839786f66fce6aa003767e3c37de9d10293233cd0c9677fb0c679d188c36f # license: BSD-3-Clause
 matplotlib==3.11.2 --hash=sha256:1b9a7ad579856284135e401ecc918c5f8a017ee30539298862a109f51b971710 # license: LicenseRef-Matplotlib
 numpy==2.5.5 --hash=sha256:a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a # license: BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0
+olefile==0.47 --hash=sha256:543c7da2a7adadf21214938bb79c83ea12b473a4b6ee4ad4bf854e7715e13d1f # license: BSD-2-Clause AND MIT-CMU
 openpyxl==3.1.5 --hash=sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2 # license: MIT
 packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 # license: Apache-2.0 OR BSD-2-Clause
 pandas==3.1.1 --hash=sha256:0f628bb9a4681695da1dcc04efef86bc8c67095300d8da928b9886259cb0dada # license: BSD-3-Clause

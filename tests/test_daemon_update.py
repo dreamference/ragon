@@ -1,9 +1,8 @@
 """`ragon app-server daemon update` with the built `ragon` against a real gate (tracker #886).
 
 `RAGON_CONFORM_RAGON` names the binary (remote_conform.binary). The primary is a gate service with
-a mock model behind it, and the `ragon` its script runs is a stand-in on PATH that writes down that
-it was called: no test here reaches a release. The Windows workflow runs the tests that need no
-running daemon.
+a mock model behind it. The shell scripts record which launcher they resolved and the update
+they would run. The Windows workflow runs the tests that need no running daemon.
 """
 
 import asyncio
@@ -58,15 +57,13 @@ class HeldModel(MockModel):
             feeding.cancel()
 
 
-def client_environment(root, port, called):
-    """The client's environment, with a `ragon` on PATH that only writes down its words."""
+def client_environment(root, port):
+    """The client environment with a second launcher on PATH."""
     env = environment(root, port)
     shim = root / "bin" / ("ragon.cmd" if WINDOWS else "ragon")
     shim.parent.mkdir()
     shim.write_text(
-        f'@echo off\r\n>>"{called}" echo %*\r\n'
-        if WINDOWS
-        else f'#!/bin/sh\necho "$@" >> "{called}"\n',
+        "@exit /b 99\r\n" if WINDOWS else "#!/bin/sh\nexit 99\n",
         encoding="utf-8",
     )
     shim.chmod(0o755)
@@ -98,11 +95,44 @@ def test_the_node_folder_is_a_resolved_path(monkeypatch, tmp_path):
     assert fresh_root() == real / "r886-x"
 
 
+def _record_update_target(monkeypatch):
+    # Exercise the shipped script's selection and checks. Replace its final update side effect.
+    if WINDOWS:
+        name = "POWERSHELL_INSTALL_SCRIPT"
+        launch = b"& $ragon.Source update\r\nexit $LASTEXITCODE\r\n"
+        record = (
+            b"Set-Content -LiteralPath $env:RAGON_TEST_UPDATE_TARGET -Value $ragon.Source -Encoding UTF8\r\n"
+            b"Set-Content -LiteralPath $env:RAGON_TEST_UPDATE_CALLED -Value 'update' -Encoding ASCII\r\n"
+        )
+    else:
+        name = "INSTALL_SCRIPT"
+        launch = b'exec "$ragon_bin" update\n'
+        record = (
+            b'printf "%s\\n" "$ragon_bin" > "$RAGON_TEST_UPDATE_TARGET"\n'
+            b'printf "%s\\n" update > "$RAGON_TEST_UPDATE_CALLED"\n'
+        )
+    script = getattr(model_gate_service, name)
+    assert script.count(launch) == 1
+    monkeypatch.setattr(model_gate_service, name, script.replace(launch, record))
+
+
+def _stage_invoked_launcher(built, root):
+    ragon = root / "invoked" / ("ragon.exe" if WINDOWS else "ragon")
+    ragon.parent.mkdir()
+    try:
+        os.link(built, ragon)
+    except OSError:
+        shutil.copy2(built, ragon)
+    return ragon
+
+
 @pytest.fixture
 def node(monkeypatch):
     """A client's home and its primary, whose two switches are on."""
-    ragon = Path(binary("ragon")).resolve()
+    built = Path(binary("ragon")).resolve()
     root = fresh_root()
+    ragon = _stage_invoked_launcher(built, root)
+    _record_update_target(monkeypatch)
     model = HeldModel()
     asyncio.run(model.start())
     policy = {"enabled": True}
@@ -132,7 +162,10 @@ def node(monkeypatch):
     home = root / "codex"
     write_config(root, port)
     called = root / "called"
-    env = client_environment(root, port, called)
+    target = root / "update-target"
+    env = client_environment(root, port)
+    env["RAGON_TEST_UPDATE_CALLED"] = str(called)
+    env["RAGON_TEST_UPDATE_TARGET"] = str(target)
 
     def daemon(action):
         return subprocess.run(
@@ -163,7 +196,7 @@ def node(monkeypatch):
     try:
         yield SimpleNamespace(
             ragon=ragon, home=home, state=home / "app-server-daemon", gate=gate, asked=asked,
-            called=called, daemon=daemon, switch=switch, primary=primary, model=model,
+            called=called, target=target, daemon=daemon, switch=switch, primary=primary, model=model,
         )  # fmt: skip
     finally:
         model.free.set()
@@ -212,6 +245,15 @@ def record(node, name="daemon.pid"):
 
 def environment_digest(node):
     return (node.state / "environment").read_text(encoding="utf-8").split()
+
+
+def test_the_invoking_install_is_updated_when_another_is_first_on_path(node):
+    node.switch(True)
+    reply(node.daemon("update"))
+    assert SCRIPT in node.asked
+    assert node.called.read_text(encoding="utf-8").strip() == "update"
+    target = Path(node.target.read_text(encoding="utf-8-sig").strip())
+    assert target.samefile(node.ragon), target
 
 
 @pytest.mark.parametrize("selection", [None, "pinned", "legacy"])

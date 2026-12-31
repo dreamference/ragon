@@ -57,16 +57,26 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_executable(path: &Path) -> bool {
     let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
-    extensions
+    is_windows_executable(path, &extensions)
+}
+
+#[cfg(any(not(unix), test))]
+fn is_windows_executable(path: &Path, extensions: &str) -> bool {
+    let mut extensions = extensions
         .split(';')
         .filter_map(|extension| extension.strip_prefix('.'))
-        .filter(|extension| !extension.is_empty())
-        .any(|extension| {
-            let mut candidate = path.as_os_str().to_owned();
-            candidate.push(".");
-            candidate.push(extension.to_ascii_lowercase());
-            Path::new(&candidate).is_file()
-        })
+        .filter(|extension| !extension.is_empty());
+    if let Some(ending) = path.extension().and_then(|ending| ending.to_str())
+        && extensions.clone().any(|extension| ending.eq_ignore_ascii_case(extension))
+    {
+        return path.is_file();
+    }
+    extensions.any(|extension| {
+        let mut candidate = path.as_os_str().to_owned();
+        candidate.push(".");
+        candidate.push(extension.to_ascii_lowercase());
+        Path::new(&candidate).is_file()
+    })
 }
 
 /// The outcome for one skill.
@@ -162,6 +172,20 @@ mod tests {
         // A file on PATH that cannot be executed is not a program, and a path is not looked up.
         assert!(!host.has_program("not-executable"));
         assert!(!host.has_program("../gh"));
+    }
+
+    #[test]
+    fn windows_preflight_accepts_explicit_exe_name() {
+        let dir = crate::testing::scratch("preflight-windows-extension");
+        let executable = dir.join("git.exe");
+        std::fs::write(&executable, "").unwrap();
+        let data = dir.join("notes.txt");
+        std::fs::write(&data, "").unwrap();
+        let extensions = ".EXE;.CMD";
+
+        assert!(is_windows_executable(&dir.join("git"), extensions));
+        assert!(is_windows_executable(&executable, extensions));
+        assert!(!is_windows_executable(&data, extensions));
     }
 
     #[test]

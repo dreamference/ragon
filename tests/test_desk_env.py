@@ -1567,3 +1567,27 @@ def test_the_check_report_is_utf8_whatever_the_code_page(monkeypatch):
     stderr.flush()
     assert raw_out.getvalue().decode("utf-8").strip() == excerpt
     assert raw_err.getvalue().decode("utf-8").strip() == excerpt
+
+
+def test_check_encrypted_xlsx_reports_password(desk, tmp_path):
+    import openpyxl
+
+    locked = tmp_path / "locked.xlsx"
+    shutil.copyfile(Path(__file__).with_name("fixtures") / "desk-encrypted-workbook.xlsx", locked)
+    damaged = tmp_path / "damaged.xlsx"
+    damaged.write_bytes(b"not an Excel document")
+    unlocked = tmp_path / "unlocked.xlsx"
+    book = openpyxl.Workbook()
+    book.active.append(["pens", 12])
+    book.create_sheet("Summary")
+    book.save(unlocked)
+    sources = (locked, damaged, unlocked)
+    original = [path.read_bytes() for path in sources]
+
+    encrypted, corrupt, unencrypted = (_check(desk, path) for path in sources)
+
+    assert [path.read_bytes() for path in sources] == original
+    assert (encrypted.returncode, corrupt.returncode, unencrypted.returncode) == (2, 2, 0)
+    assert "File is not a zip file" in corrupt.stdout
+    assert "2 sheets" in unencrypted.stdout
+    assert "requires a password" in encrypted.stdout

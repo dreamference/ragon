@@ -405,6 +405,20 @@ function openSidebarView(): FakeWebviewView {
   return view;
 }
 
+test("a missing workspace directory is omitted when starting the panel (#6073)", async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-start-panel-"));
+  onTestFinished(() => fs.rmSync(temp, { recursive: true, force: true }));
+  registered.workspaceFolders = [{ uri: Uri.file(path.join(temp, "missing")) }];
+  const harness = createHarness({ codexHome: temp });
+  const spawnServer = vi.fn(harness.options.spawnServer!);
+  activate(context, { ...harness.options, workspaceFolder: undefined, spawnServer });
+
+  const { bridge } = connectPreload(openSidebarView().webview);
+  await expect(bridge.sendMessageFromView({ type: "work/start" })).resolves.toMatchObject({ started: true });
+  expect(spawnServer).toHaveBeenCalledOnce();
+  expect(spawnServer.mock.calls[0][2]?.cwd).toBeUndefined();
+});
+
 test("the panel shows and attaches only selected editor context", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-editor-context-"));
   const file = Uri.file(path.join(root, "example.txt"));

@@ -73,6 +73,15 @@ def test_commands_page_lists_the_everyday_commands() -> None:
     assert "Mac" in server, "ragon server runs on the Mac node too"
 
 
+def test_explicit_worktree_flag_explains_how_to_find_the_checkout() -> None:
+    text = DOC.read_text(encoding="utf-8")
+    options = text.split("## Choose where and how a task runs", 1)[1].split("\n## ", 1)[0]
+    flag_row = next(line for line in options.splitlines() if line.startswith("| `--worktree`"))
+    assert "`git worktree list`" in flag_row
+    assert "`ragon worktree list`" in flag_row
+    assert "`ragon worktree on`" in flag_row
+
+
 def _launcher_source() -> str:
     parts = [
         p.read_text(encoding="utf-8", errors="ignore")

@@ -826,7 +826,9 @@ impl Poller {
                 let cursor = response.get("get_updates_buf").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
                 WechatState::update(&self.dir, |state| {
                     state.version_refused = false;
-                    state.paused_until = 0;
+                    if state.paused_until <= store::now_secs() {
+                        state.paused_until = 0;
+                    }
                     if let Some(cursor) = cursor {
                         state.cursor = cursor;
                     }

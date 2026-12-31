@@ -42,7 +42,7 @@ use ragon_chat::wechat_ilink::SetupResult;
 use ragon_chat::wechat_ilink::Step;
 use serde_json::Value;
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 const TOKEN: &str = "ilink-SECRET-bot-token";
 const BOT: &str = "bot@im.bot";
@@ -57,11 +57,18 @@ struct Call {
     body: Value,
 }
 
+#[derive(Default)]
+struct PollGate {
+    entered: Notify,
+    release: Notify,
+}
+
 /// The stand-in server: every call recorded, queued answers for the long polls.
 #[derive(Clone, Default)]
 struct Stand {
     calls: Arc<Mutex<Vec<Call>>>,
     updates: Arc<Mutex<VecDeque<Value>>>,
+    poll_gate: Arc<Mutex<Option<Arc<PollGate>>>>,
     statuses: Arc<Mutex<VecDeque<Value>>>,
     /// Answers `sendmessage` with this body instead of `{"ret":0}`.
     send_answer: Arc<Mutex<Option<Value>>>,
@@ -103,6 +110,11 @@ async fn ilink(State(stand): State<Stand>, method: Method, uri: Uri, headers: He
             return (StatusCode::FOUND, [("location", target)]).into_response();
         }
         ("POST", "/ilink/bot/getupdates") => {
+            let gate = stand.poll_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
             let cursor = call.body["get_updates_buf"].as_str().unwrap_or_default().to_string();
             stand.updates.lock().unwrap().pop_front().unwrap_or_else(|| json!({ "ret": 0, "msgs": [], "get_updates_buf": cursor }))
         }
@@ -766,6 +778,31 @@ async fn errcode_minus_14_pauses_for_an_hour_and_status_says_when_it_ends() {
     assert_eq!(rig.stand.calls_to("/ilink/bot/getupdates").len(), polls + 1);
     assert_eq!(WechatState::load(&rig.dir).paused_until, 0);
     assert!(wechat_ilink::health_line(&rig.dir, Lang::En).is_none());
+}
+
+#[tokio::test]
+async fn a_pause_recorded_during_a_poll_survives_it() {
+    let mut rig = rig("concurrent-pause", false, false).await;
+    let gate = Arc::new(PollGate::default());
+    *rig.stand.poll_gate.lock().unwrap() = Some(gate.clone());
+    rig.stand.updates.lock().unwrap().push_back(batch("after", vec![]));
+
+    let until = store::now_secs() + wechat_ilink::PAUSE_SECS;
+    let record_pause = async {
+        gate.entered.notified().await;
+        WechatState::update(&rig.dir, |state| state.paused_until = until);
+        gate.release.notify_one();
+    };
+    let (step, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(rig.poller.step(), record_pause)
+    })
+    .await
+    .expect("the poll reached the server and got its reply");
+
+    assert!(matches!(step, Step::Again(wait) if wait.is_zero()));
+    let state = WechatState::load(&rig.dir);
+    assert_eq!(state.cursor, "after");
+    assert_eq!(state.paused_until, until);
 }
 
 #[tokio::test]

@@ -29,6 +29,7 @@ PYTHON_DISTRIBUTIONS: Final[frozenset[str]] = frozenset(
         "lxml",
         "matplotlib",
         "numpy",
+        "olefile",
         "openpyxl",
         "packaging",
         "pandas",

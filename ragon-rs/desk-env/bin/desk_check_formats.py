@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
+from zipfile import BadZipFile
 
 if TYPE_CHECKING:
     from openpyxl.formula.tokenizer import Token
@@ -233,12 +234,32 @@ def _numeric_text(cell, value: object, *, header_row: bool) -> bool:
     return bool(NUMBER.fullmatch(stripped)) and not bool(LEADING_ZERO.fullmatch(stripped))
 
 
+def _encrypted_office_package(path: Path) -> bool:
+    from olefile import STGTY_STREAM, OleFileIO, isOleFile
+
+    try:
+        if not isOleFile(str(path)):
+            return False
+        with OleFileIO(str(path)) as package:
+            return all(
+                package.exists(name) and package.get_type(name) == STGTY_STREAM
+                for name in ("EncryptionInfo", "EncryptedPackage")
+            )
+    except (OSError, ValueError):
+        return False
+
+
 def _sheet(path: Path, result: Inspection, *, recalculated: bool) -> None:
     from openpyxl import load_workbook
 
-    with closing(
-        load_workbook(path, read_only=True, data_only=recalculated, keep_links=False)
-    ) as book:
+    try:
+        workbook = load_workbook(path, read_only=True, data_only=recalculated, keep_links=False)
+    except BadZipFile as error:
+        if _encrypted_office_package(path):
+            raise ValueError("This workbook requires a password to open.") from error
+        raise
+
+    with closing(workbook) as book:
         if not recalculated:
             result.facts.append(_count(len(book.sheetnames), "sheet"))
         for sheet in book.worksheets:

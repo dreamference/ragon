@@ -1175,7 +1175,7 @@ impl Api {
             Err(refused) => return refused,
         };
         let (_, night_base, _) = self.night_task_meta(record);
-        let (patch, label) = if let Some(wt) = wt_dir {
+        let (from, to, label, read_error) = if let Some(wt) = wt_dir {
             let (wt_head, _, tree) = match worktree_tree(wt) {
                 Ok(found) => found,
                 Err(msg) => return error(500, format!("could not read the run's worktree: {msg}")),
@@ -1184,31 +1184,32 @@ impl Api {
                 .filter(|b| git_ok(&into, &["cat-file", "-e", &format!("{b}^{{commit}}")]))
                 .or_else(|| git_trimmed(&into, &["merge-base", "HEAD", &wt_head]).ok())
                 .unwrap_or(wt_head);
-            let diff = match git_long(&into, &["diff", "--binary", "--full-index", &base, &tree]) {
-                Ok(out) if out.status.success() => out.stdout,
-                _ => return error(500, "could not read the changes from the run's worktree"),
-            };
             let name = record.branch.clone().unwrap_or_else(|| record.run_id.clone());
-            (diff, name)
+            (base, tree, name, "could not read the changes from the run's worktree")
         } else {
             let branch = record.branch.as_deref().expect("branch checked above");
             let branch_ref = format!("refs/heads/{branch}");
-            if !git_ok(&into, &["rev-parse", "--verify", "--quiet", &branch_ref]) {
-                return error(409, format!("branch `{branch}` is not present in {}", into.display()));
-            }
+            let branch_head = match git_trimmed(&into, &["rev-parse", "--verify", "--quiet", &branch_ref]) {
+                Ok(head) => head,
+                Err(_) => return error(409, format!("branch `{branch}` is not present in {}", into.display())),
+            };
             let base = match night_base
                 .filter(|b| git_ok(&into, &["cat-file", "-e", &format!("{b}^{{commit}}")]))
-                .or_else(|| git_trimmed(&into, &["merge-base", "HEAD", &branch_ref]).ok())
+                .or_else(|| git_trimmed(&into, &["merge-base", "HEAD", &branch_head]).ok())
             {
                 Some(base) => base,
                 None => return error(500, format!("could not determine base commit for `{branch}`")),
             };
-            let diff = match git_long(&into, &["diff", "--binary", "--full-index", &base, &branch_ref]) {
-                Ok(out) if out.status.success() => out.stdout,
-                _ => return error(500, format!("could not read the changes on `{branch}`")),
-            };
-            (diff, branch.to_owned())
+            (base, branch_head, branch.to_owned(), "could not read the changes from the run's branch")
         };
+
+        let patch = match git_long(&into, &["diff", "--binary", "--full-index", &from, &to, "--"]) {
+            Ok(out) if out.status.success() => out.stdout,
+            _ => return error(500, read_error),
+        };
+        if let Err(detail) = check_unindexed_apply(&into, &from, &to) {
+            return error(409, format!("Not applied: {detail} The changes on {label} were kept."));
+        }
 
         if patch.is_empty() {
             return reply(
@@ -2152,8 +2153,62 @@ fn git_commit_tree(wt: &Path, tree: &str, parent: &str, message: &str) -> Result
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// Refuse paths that an unindexed working-tree patch cannot safely transfer.
+/// Check both input trees and the destination's current attributes without changing its index.
+pub fn check_unindexed_apply(dir: &Path, from: &str, to: &str) -> Result<(), String> {
+    let changes = git_long(dir, &["diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", from, to, "--"])?;
+    if !changes.status.success() {
+        return Err("Could not check the changed paths.".to_owned());
+    }
+    let mut fields = changes.stdout.strip_suffix(&[0]).unwrap_or(&changes.stdout).split(|byte| *byte == 0);
+    let mut paths = Vec::new();
+    while let Some(header) = fields.next().filter(|header| !header.is_empty()) {
+        let path = fields.next().ok_or("Could not read the changed paths.")?;
+        let mut modes = header.strip_prefix(b":").ok_or("Could not read the changed modes.")?.split(|byte| *byte == b' ');
+        if modes.by_ref().take(2).any(|mode| mode == b"160000") {
+            return Err(format!("Submodule {:?} cannot be transferred by Apply.", String::from_utf8_lossy(path)));
+        }
+        paths.extend_from_slice(path);
+        paths.push(0);
+    }
+    if paths.is_empty() {
+        return Ok(());
+    }
+
+    let private = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let index = private.path().join("index");
+    for tree in [None, Some(from), Some(to)] {
+        let mut args = vec!["check-attr", "-z", "--stdin", "filter"];
+        if let Some(tree) = tree {
+            let mut read = ragon_safegit::command(dir, &["read-tree", tree]).map_err(|error| error.to_string())?;
+            read.env("GIT_INDEX_FILE", &index);
+            if !ragon_safegit::run(read, GIT_LONG_TIMEOUT).is_ok_and(|output| output.status.success()) {
+                return Err("Could not read the Git attributes from the source trees.".to_owned());
+            }
+            args.insert(1, "--cached");
+        }
+        let mut check = ragon_safegit::command(dir, &args).map_err(|error| error.to_string())?;
+        if tree.is_some() {
+            check.env("GIT_INDEX_FILE", &index);
+        }
+        let attributes = git_with_stdin_command(check, &paths)?;
+        if !attributes.status.success() {
+            return Err("Could not check the Git attributes of changed paths.".to_owned());
+        }
+        let fields: Vec<_> = attributes.stdout.split(|byte| *byte == 0).collect();
+        if let Some([path, _, _]) = fields.chunks_exact(3).find(|parts| parts[2] == b"lfs") {
+            return Err(format!("Git LFS path {:?} cannot be transferred by Apply.", String::from_utf8_lossy(path)));
+        }
+    }
+    Ok(())
+}
+
 fn git_with_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<Output, String> {
-    let mut cmd = ragon_safegit::command(dir, args).map_err(|e| e.to_string())?;
+    let cmd = ragon_safegit::command(dir, args).map_err(|e| e.to_string())?;
+    git_with_stdin_command(cmd, input)
+}
+
+fn git_with_stdin_command(mut cmd: std::process::Command, input: &[u8]) -> Result<Output, String> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

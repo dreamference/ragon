@@ -58,6 +58,22 @@ function repo(): { source: string; root: string } {
 }
 
 describe("managed worktrees", () => {
+  it("handoff preserves the source and branch when an LFS path cannot be applied", async () => {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    run(checkout, "switch", "-qc", "large-file");
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 12\n`;
+    fs.writeFileSync(path.join(checkout, ".gitattributes"), "*.bin filter=lfs\n");
+    fs.writeFileSync(path.join(checkout, "data.bin"), pointer);
+    fs.writeFileSync(path.join(checkout, "ordinary.txt"), "keep the draft\n");
+
+    await expect(worktree.handOff("toLocal", checkout, source, root, "thread")).rejects.toThrow("data.bin");
+    expect(run(checkout, "branch", "--show-current")).toBe("large-file");
+    expect(run(source, "branch", "--show-current")).toBe("main");
+    expect(fs.readFileSync(path.join(checkout, "data.bin"), "utf8")).toBe(pointer);
+    expect(fs.existsSync(path.join(source, "ordinary.txt"))).toBe(false);
+  });
+
   it("restores the intact snapshot after an interrupted worktree removal (#6188)", async () => {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });

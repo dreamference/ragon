@@ -2,11 +2,13 @@
 
 import http.client
 import json
+import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -33,6 +35,33 @@ def test_the_index_is_the_canvas_page():
         status, kind, body = _get(path)
         assert status == 200 and kind.startswith("text/html")
         assert body.decode("utf-8") == web_canvas.CANVAS_HTML
+
+
+def test_status_polling_does_not_depend_on_mermaid():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required to run the canvas script")
+    status, _, body = _get("/")
+    assert status == 200
+    script = body.decode("utf-8").rsplit("<script>", 1)[1].split("</script>", 1)[0]
+    fixture = """
+globalThis.setInterval = (callback, delay) => console.log(callback.name, delay);
+globalThis.fetch = async (url) => {
+    console.log(url);
+    return {json: async () => ({hardware: {}, vllm: {models: []}, context: {}})};
+};
+globalThis.document = {getElementById: () => ({style: {}})};
+"""
+    result = subprocess.run(
+        [str(Path(node).resolve())],
+        input=fixture + script,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["fetchStatus 3000", "/api/status"]
 
 
 def test_the_status_endpoint_reports_hardware_server_and_index(monkeypatch):

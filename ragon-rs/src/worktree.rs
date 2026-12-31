@@ -728,6 +728,9 @@ pub fn command(codex_home: &Path, cwd: &Path, line: &str, in_session: bool) -> (
     let words: Vec<&str> = line.split_whitespace().collect();
     let usage = if in_session { USAGE } else { CLI_USAGE };
     match words.as_slice() {
+        ["status" | "on" | "off" | "list" | "apply" | "discard", "--help" | "-h"] if !in_session => {
+            (vec![usage.to_string()], 0)
+        }
         [] | ["status"] => (status(codex_home, cwd, in_session), 0),
         ["on"] => set(codex_home, Mode::Worktree, in_session),
         ["off"] => set(codex_home, Mode::Local, in_session),
@@ -939,9 +942,14 @@ fn apply_session(mut session: Session, into: &Path) -> (Vec<String>, i32) {
 /// does not apply cleanly. `branch` names where the changes are, for the refusal's advice.
 pub fn apply_between(into: &Path, from: &str, to: &str, branch: &str) -> Result<Vec<String>, Vec<String>> {
     let into = git_text(into, &["rev-parse", "--show-toplevel"]).map_or_else(|| into.to_path_buf(), PathBuf::from);
-    let diff = git(&into, &["diff", "--binary", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", from, to], None)
+    let unreadable = || vec![format!("Could not read the changes on {branch}.")];
+    let tree = |revision: &str| git_text(&into, &["rev-parse", "--verify", "--end-of-options", &format!("{revision}^{{tree}}")]);
+    let (from, to) = (tree(from).ok_or_else(unreadable)?, tree(to).ok_or_else(unreadable)?);
+    let diff = git(&into, &["diff", "--binary", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", &from, &to, "--"], None)
         .filter(|output| output.status.success())
-        .ok_or_else(|| vec![format!("Could not read the changes on {branch}.")])?;
+        .ok_or_else(unreadable)?;
+    ragon_automations_sched::api::check_unindexed_apply(&into, &from, &to)
+        .map_err(|detail| vec![format!("Not applied: {detail} The changes on {branch} were kept.")])?;
     if diff.stdout.is_empty() {
         return Ok(vec![format!("Nothing to apply: {branch} has no change that is not in {} already.", into.display())]);
     }
@@ -960,7 +968,7 @@ pub fn apply_between(into: &Path, from: &str, to: &str, branch: &str) -> Result<
         let why = applied.map(|output| String::from_utf8_lossy(&output.stderr).trim().to_string()).unwrap_or_default();
         return Err(vec![format!("Not applied: git apply failed in {} ({why}).", into.display())]);
     }
-    let stat = git_text(&into, &["diff", "--stat", from, to]).unwrap_or_default();
+    let stat = git_text(&into, &["diff", "--stat", &from, &to, "--"]).unwrap_or_default();
     let mut lines = vec![format!("Applied {branch} to {} as uncommitted changes: review them with git diff, then commit.", into.display())];
     lines.extend(stat.lines().map(|line| format!("  {}", line.trim())));
     Ok(lines)
@@ -1690,6 +1698,20 @@ mod tests {
     }
 
     #[test]
+    fn nested_worktree_help_does_not_dispatch_an_action() {
+        let fixture = Fixture::new("nested-help");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        for action in ["status", "on", "off", "list", "apply", "discard"] {
+            for flag in ["--help", "-h"] {
+                let (lines, code) = command(&home, &repo, &format!("{action} {flag}"), false);
+                assert_eq!((lines, code), (vec![CLI_USAGE.to_string()], 0), "{action} {flag}");
+            }
+        }
+        let (lines, code) = command(&home, &repo, "status --help", true);
+        assert_eq!((lines, code), (vec!["Unknown: status --help".to_string(), USAGE.to_string()], 2));
+    }
+
+    #[test]
     fn a_bare_command_is_status_and_apply_or_discard_in_place_fails() {
         let fixture = Fixture::new("in-place");
         let (home, repo) = (fixture.home(), fixture.repo());
@@ -2059,6 +2081,52 @@ mod tests {
     fn check_out_submodule(session: &Session) -> PathBuf {
         run_git(&session.checkout, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
         session.checkout.join("sub_module")
+    }
+
+    #[test]
+    fn apply_refuses_unsupported_gitlinks_before_mutating_checkout() {
+        let fixture = Fixture::new("apply-submodule");
+        let session = session_with_submodule(&fixture);
+        let repo = fixture.repo();
+        run_git(&repo, &["-c", "protocol.file.allow=always", "submodule", "update", "--init"]);
+        let base = run_git(&repo, &["rev-parse", "HEAD"]);
+        let old_pin = run_git(&repo.join("sub_module"), &["rev-parse", "HEAD"]);
+        let submodule = check_out_submodule(&session);
+        let new_pin = commit_work(&submodule);
+        std::fs::write(session.checkout.join("ordinary.txt"), "keep the draft\n").unwrap();
+        run_git(&session.checkout, &["add", "-A"]);
+        run_git(&session.checkout, &["commit", "-qm", "advance the submodule"]);
+        let source = run_git(&session.checkout, &["rev-parse", "HEAD"]);
+
+        let refused = apply_between(&repo, &base, &source, &session.branch)
+            .expect_err("applying a gitlink should fail before writing normal files");
+        assert!(refused.join("\n").contains("sub_module"), "{refused:?}");
+        assert!(!repo.join("ordinary.txt").exists());
+        assert_eq!(run_git(&repo.join("sub_module"), &["rev-parse", "HEAD"]), old_pin);
+        assert_eq!(run_git(&submodule, &["rev-parse", "HEAD"]), new_pin);
+        assert_eq!(run_git(&session.checkout, &["rev-parse", "HEAD"]), source);
+    }
+
+    #[test]
+    fn apply_refuses_a_git_lfs_path_before_writing_a_pointer() {
+        let fixture = Fixture::new("apply-lfs");
+        let repo = fixture.repo();
+        let base = run_git(&repo, &["rev-parse", "HEAD"]);
+        run_git(&repo, &["switch", "-qc", "large-file"]);
+        std::fs::write(repo.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+        let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12\n", "a".repeat(64));
+        std::fs::write(repo.join("data.bin"), pointer).unwrap();
+        run_git(&repo, &["add", "-A"]);
+        run_git(&repo, &["commit", "-qm", "add the large file pointer"]);
+        let source = run_git(&repo, &["rev-parse", "HEAD"]);
+        run_git(&repo, &["switch", "-q", "main"]);
+
+        let refused = apply_between(&repo, &base, &source, "large-file")
+            .expect_err("applying an LFS path should fail before writing the pointer");
+        assert!(refused.join("\n").contains("data.bin"), "{refused:?}");
+        assert!(!repo.join("data.bin").exists());
+        assert!(!repo.join(".gitattributes").exists());
+        assert_eq!(run_git(&repo, &["rev-parse", "large-file"]), source);
     }
 
     #[test]

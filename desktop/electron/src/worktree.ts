@@ -166,6 +166,44 @@ export async function snapshot(checkout: string, name: string, preserveExisting 
 /** `git` with a private index. */
 const gitWith = (cwd: string, env: Record<string, string>, args: string[]) => git(cwd, args, undefined, 60_000, env);
 
+/** Check the snapshot's changed paths before any switch or unindexed apply. */
+async function checkSnapshotApplicable(from: string, to: string, snapshotSha: string): Promise<void> {
+  const base = `${snapshotSha}^`;
+  const raw = await gitPatch(from, ["diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", base, snapshotSha, "--"]);
+  const fields = raw.toString("latin1").split("\0");
+  const paths: string[] = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const name = fields[i + 1];
+    if (fields[i].slice(1).split(" ", 2).includes("160000")) {
+      throw new GitError(`Submodule ${JSON.stringify(Buffer.from(name, "latin1").toString())} cannot be transferred by a patch. The snapshot was kept.`);
+    }
+    paths.push(name);
+  }
+  if (!paths.length) return;
+  const input = Buffer.from(paths.join("\0") + "\0", "latin1");
+  const attributes = async (checkout: string, env: Record<string, string>, options: string[]) => {
+    const result = await git(checkout, ["check-attr", ...options, "-z", "--stdin", "filter"], input, 60_000, env, "latin1");
+    const values = result.split("\0");
+    for (let i = 0; i + 2 < values.length; i += 3) {
+      if (values[i + 2] === "lfs") {
+        throw new GitError(`Git LFS path ${JSON.stringify(Buffer.from(values[i], "latin1").toString())} cannot be transferred by a patch. The snapshot was kept.`);
+      }
+    }
+  };
+  await attributes(to, {}, []);
+  const gitDir = printedPath(await git(from, ["rev-parse", "--absolute-git-dir"]));
+  const index = path.join(gitDir, `ragon-apply-${crypto.randomUUID()}.index`);
+  const env = { GIT_INDEX_FILE: index };
+  try {
+    for (const tree of [base, snapshotSha]) {
+      await gitWith(from, env, ["read-tree", tree]);
+      await attributes(from, env, ["--cached"]);
+    }
+  } finally {
+    await userFs.removeFile(index);
+  }
+}
+
 /** Applies `snapshotSha`'s changes against its parent to `checkout`'s work tree (the index untouched). */
 async function applySnapshot(checkout: string, snapshotSha: string): Promise<void> {
   const patch = await gitPatch(checkout, ["diff", "--binary", `${snapshotSha}^`, snapshotSha]);
@@ -636,6 +674,7 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
   }
   await checkNestedHandoff(from);
   const saved = await snapshot(from, `${threadId}-${direction}-${Date.now()}`, false, checkStagedVersions);
+  if (saved) await checkSnapshotApplicable(from, to, saved);
   const fromHead = (await git(from, ["rev-parse", "HEAD"])).trim();
   const toHead = (await git(to, ["rev-parse", "HEAD"])).trim();
   const branch = await branchOf(from);

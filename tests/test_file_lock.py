@@ -209,3 +209,26 @@ def test_msvcrt_fallback_translates_oserror_only_when_nonblocking(
             FileLock.lock(handle, wait=True)
         assert blocking_exc.value is underlying
         assert not isinstance(blocking_exc.value, BlockingIOError)
+
+
+def test_file_lock_windows_wait_retries_after_crt_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts = 0
+
+    def wait_for_lock(fd: int, mode: int, nbytes: int) -> None:
+        nonlocal attempts
+        assert (fd, mode, nbytes, handle.tell()) == (handle.fileno(), 1, 1, 0)
+        attempts += 1
+        if attempts < 3:
+            raise OSError(errno.EDEADLK, "Windows lock wait expired")
+
+    monkeypatch.setattr(file_lock_module, "fcntl", None)
+    monkeypatch.setattr(
+        file_lock_module,
+        "msvcrt",
+        types.SimpleNamespace(LK_LOCK=1, LK_NBLCK=2, locking=wait_for_lock),
+    )
+    with (tmp_path / "windows-wait.lock").open("w+", encoding="utf-8") as handle:
+        FileLock.lock(handle)
+    assert attempts == 3

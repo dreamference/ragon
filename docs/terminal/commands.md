@@ -28,7 +28,7 @@ Use `ragon worktree on` before starting a new interactive session in a Git repos
 | `-i <file>` | An image to attach. |
 | `-c <key=value>`, `-p <profile>` | A setting for one run or a saved configuration profile. |
 | `-a on-request`, `-s workspace-write` | Approval policy and filesystem sandbox. |
-| `--worktree` | Start an interactive session in a Git worktree. |
+| `--worktree` | Start an interactive session in a detached Git worktree. Find it with `git worktree list`. `ragon worktree list`, `ragon worktree apply` and `ragon worktree discard` manage sessions started through `ragon worktree on`. |
 
 ## Commands inside an interactive session
 

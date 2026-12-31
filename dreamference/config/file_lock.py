@@ -40,13 +40,17 @@ class FileLock:
         if msvcrt is None:
             raise RuntimeError("file locking needs fcntl (POSIX) or msvcrt (Windows)")
         mode = msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK
-        try:
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), mode, 1)
-        except OSError as error:
-            if wait:
-                raise
-            raise BlockingIOError(errno.EWOULDBLOCK, str(error)) from error
+        while True:
+            try:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), mode, 1)
+                return
+            except OSError as error:
+                if not wait:
+                    raise BlockingIOError(errno.EWOULDBLOCK, str(error)) from error
+                # LK_LOCK waits in the CRT, but gives up after ten attempts.
+                if error.errno != errno.EDEADLK:
+                    raise
 
     @classmethod
     def unlock(cls, handle: IO[Any]) -> None:
