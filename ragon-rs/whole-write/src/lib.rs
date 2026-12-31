@@ -244,6 +244,10 @@ fn copy_into_new(staged: &Path, place: &Path) -> io::Result<()> {
         .write(true)
         .create_new(true)
         .open(place)?;
+    #[cfg(test)]
+    if let Some(hook) = AFTER_RESERVE.with(|hook| hook.take()) {
+        hook(staged);
+    }
     let copied = std::fs::copy(staged, place);
     if copied.is_err() {
         let _ = std::fs::remove_file(place);
@@ -509,6 +513,9 @@ thread_local! {
     /// Runs with the staged file; the publish step then answers as macOS does on exFAT or SMB.
     #[cfg(not(windows))]
     static REFUSE_PUBLISH: std::cell::Cell<Option<Box<dyn FnOnce(&Path)>>> = std::cell::Cell::new(None);
+    /// Runs with the staged file, once the target's name is taken and before the copy into it.
+    #[cfg(not(windows))]
+    static AFTER_RESERVE: std::cell::Cell<Option<Box<dyn FnOnce(&Path)>>> = std::cell::Cell::new(None);
 }
 
 #[cfg(test)]
@@ -865,6 +872,29 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "source");
         assert_eq!(names(folder.path()), ["source", "target"]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_failed_copy_into_a_reserved_name_leaves_a_file_renamed_over_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("source");
+        let target = folder.path().join("target");
+        std::fs::write(&source, "source").unwrap();
+        let theirs = folder.path().join("theirs");
+        std::fs::write(&theirs, OLD).unwrap();
+        let taken = target.clone();
+        REFUSE_PUBLISH.set(Some(Box::new(|_| {})));
+        AFTER_RESERVE.set(Some(Box::new(move |staged| {
+            std::fs::rename(theirs, taken).unwrap();
+            std::fs::remove_file(staged).unwrap();
+        })));
+
+        assert_eq!(
+            copy(&source, &target).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(std::fs::read_to_string(&target).ok().as_deref(), Some(OLD));
     }
 
     #[cfg(windows)]
