@@ -24,6 +24,7 @@ import collections
 import contextlib
 import dataclasses
 import hashlib
+import http.client
 import http.server
 import json
 import os
@@ -490,6 +491,27 @@ def stand_in_server(folder, platform):
     server.write_text(LATE_SERVER.format(python=sys.executable))
     server.chmod(0o755)
     return server
+
+
+@pytest.mark.xfail(reason="bug #5425: GLOBAL catalogue fixture returns 404", strict=True)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/backend-api/ps/plugins/list?scope=GLOBAL&limit=200",
+        "/backend-api/ps/plugins/installed?scope=GLOBAL",
+    ],
+)
+def test_t11_primary_serves_the_global_plugin_catalogue(path):
+    primary = FakePrimary()
+    try:
+        connection = http.client.HTTPConnection(*primary.server.server_address, timeout=5)
+        with contextlib.closing(connection) as client:
+            client.request("GET", path)
+            response = client.getresponse()
+            assert response.status == 200
+            assert json.load(response)["plugins"] == []
+    finally:
+        primary.close()
 
 
 def test_t11_the_stand_in_app_server_is_a_file_windows_can_start(tmp_path):
