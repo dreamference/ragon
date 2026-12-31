@@ -29,3 +29,7 @@ for check in \
         --lib "$name" -- --exact | tee "$fixture/test.log"
     grep -Fxq "test $name ... ok" "$fixture/test.log"
 done
+daemon_name=an_allowed_group_tag_is_answered_into_the_group_with_the_prefix_and_every_other_group_message_is_dropped_unstored
+cargo test --manifest-path "$fixture/ragon-rs/signal/Cargo.toml" -j "${CARGO_BUILD_JOBS:-4}" \
+    --test daemon "$daemon_name" -- --exact | tee "$fixture/test.log"
+grep -Fxq "test $daemon_name ... ok" "$fixture/test.log"
