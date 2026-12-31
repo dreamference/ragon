@@ -10,6 +10,8 @@ mkdir "$fixture/home"
 export HOME="$fixture/home" USERPROFILE="$fixture/home"
 unset DREAMFERENCE_CONFIG_PATH DREAMFERENCE_SEARXNG_URL
 cd "$fixture"
+# The launcher's manifest there belongs to the Codex workspace; with it, cargo refuses these crates.
+rm ragon-rs/Cargo.toml
 
 # proof LOG MANIFEST TARGET... : one named test must run and pass.
 proof() {
