@@ -1281,7 +1281,7 @@ jobs:
           set -o pipefail
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_advisor_stream_real_app_server.py 2>&1 | tee "$RUNNER_TEMP/advisor-stream.log"
-          grep -q '^55 passed in ' "$RUNNER_TEMP/advisor-stream.log" || { echo "::error::not all 55 advisor cases passed"; exit 1; }
+          grep -qE '^55 passed(, [0-9]+ warnings?)? in ' "$RUNNER_TEMP/advisor-stream.log" || { echo "::error::not all 55 advisor cases passed"; exit 1; }
       # Tracker #3855: the browser tools of a phone chat, the output digest, Ragon's own settings and print
       # mode, each against the built ragon. A skip, like anything else but "N passed", fails the release.
       # Tracker #3661, #3675: and that a session asks the vendor for nothing.
