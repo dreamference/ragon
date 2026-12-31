@@ -2223,7 +2223,6 @@ fn a_run_that_waits_behind_another_run_leaves_no_note() {
 }
 
 #[test]
-#[ignore = "bug #6546"]
 fn expired_model_and_slot_waits_do_not_start_when_wake_frees_resources() {
     // What the run waits for, and the reason its skip gives.
     for (wait, reason) in [("model", "model down"), ("slot", "node busy"), ("place", "node busy")] {
@@ -2247,4 +2246,22 @@ fn expired_model_and_slot_waits_do_not_start_when_wake_frees_resources() {
         assert_eq!(skipped.len(), 1, "{wait}");
         assert_eq!(skipped[0].skip_reason.as_deref(), Some(reason), "{wait}");
     }
+}
+
+#[test]
+fn a_project_held_behind_the_one_before_it_is_not_overdue_after_a_sleep() {
+    let projects = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let mut rig = rig(HOURLY);
+    let patch = AutomationPatch {
+        cwds: Some(projects.iter().map(|dir| dir.path().display().to_string()).collect()),
+        ..AutomationPatch::default()
+    };
+    rig.store.update("watch", &patch, None, T0).unwrap();
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert_eq!(rig.machine.started.len(), 1, "one project at a time");
+    // The first project ends and the machine sleeps before the next tick.
+    rig.machine.running = 0;
+    rig.tick(T0 + HOUR + 45 * MIN);
+    assert_eq!(rig.machine.started.len(), 2, "{:?}", rig.records());
 }
