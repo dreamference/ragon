@@ -157,7 +157,10 @@ class LogFileSink:
             return 0
 
     def rotate(self) -> bool:
-        """Rotate under the lock; return whether this process did it."""
+        """Rotate under the lock; return whether this process did it.
+
+        False too while the new archive cannot be put in place: it is kept and tried again.
+        """
         lock_fd = os.open(self.directory / f"{self.component}.lock", os.O_RDWR | os.O_CREAT, 0o600)
         with os.fdopen(lock_fd, "r+b") as lock:
             # On Windows this locks the first byte; the Rust sink locks the whole file, so they exclude each other.
@@ -174,7 +177,7 @@ class LogFileSink:
                     self.close()
                 self._shift()
                 self._open()
-                return True
+                return not self._own("rotation.pending").exists()
             finally:
                 FileLock.unlock(lock)
 
@@ -208,11 +211,13 @@ class LogFileSink:
         recovering = pending.exists()
         if not recovering:
             self._stage_and_move_live(pending)
-        # After the live rename, the pending archive is the only copy of the previous log.
-        if not recovering or second.exists():
-            self._shift_archives()
-        if pending.exists():
-            pending.replace(second)
+        # After the live rename, the pending archive is the only copy of the previous log. One that
+        # cannot be put in place (a reader holds it on Windows) only delays the rotation.
+        with suppress(OSError):
+            if not recovering or second.exists():
+                self._shift_archives()
+            if pending.exists():
+                pending.replace(second)
         cutoff = self.clock() - MAX_AGE_S
         for old in self.directory.glob(f"{self.component}.[0-9]*"):
             try:

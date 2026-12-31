@@ -222,11 +222,16 @@ impl FileSink {
         let pending = self.pending_archive();
         let second = self.numbered(2, true);
         let result = (|| {
+            // An archive that cannot be put in place, one a reader holds on Windows for example, only
+            // delays the rotation: the pending file stays, the live file takes the lines, and the next
+            // check tries again. An error from here would drop the line.
             if pending.try_exists()? {
-                if second.try_exists()? {
-                    self.shift_archives()?;
-                }
-                fs::rename(&pending, &second)?;
+                let _ = (|| {
+                    if second.try_exists()? {
+                        self.shift_archives()?;
+                    }
+                    fs::rename(&pending, &second)
+                })();
                 self.delete_old();
                 return Ok(true);
             }
@@ -257,10 +262,8 @@ impl FileSink {
                 return Err(error);
             }
             // After the live rename, the pending archive is the only copy of the previous log.
-            self.shift_archives()?;
-            if has_plain {
-                fs::rename(&pending, &second)?;
-            }
+            // A failure to publish it is a delay too, and the caller opens the new live file.
+            let _ = self.shift_archives().and_then(|()| if has_plain { fs::rename(&pending, &second) } else { Ok(()) });
             self.delete_old();
             Ok(true)
         })();
