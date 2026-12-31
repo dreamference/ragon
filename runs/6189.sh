@@ -13,5 +13,5 @@ copy_source desktop ragon-rs/web/policy.json
 cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/appWorktrees.test.tsx -t '#6189' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/vitest.json"
-expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 2 '#6189'
+expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 5 '#6189'
 finish_run
