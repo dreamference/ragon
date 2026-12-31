@@ -18,6 +18,10 @@ This guide covers the Linux setup. Use `ragon signal setup --dry-run` to preview
 
 For Signal. Signal, the Signal logo, and all related names, designs, and slogans are registered trademarks of Signal Technology Foundation.
 
+## Move an existing bridge to your Ragon account
+
+When `ragon signal migrate` prompts you, send an ordinary question in Note to Self. The old device is retired after Signal accepts part of Ragon's answer through the new account binding. If the command times out, wait for the answer and run it again.
+
 ## What linking shares
 
 Your thread continues after a pause by default. See [conversation settings](overview.md#keep-or-start-a-conversation) to start fresh or enable a timeout.
