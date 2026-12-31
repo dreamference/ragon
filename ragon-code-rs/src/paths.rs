@@ -364,7 +364,33 @@ pub fn create_fresh(path: &Path) -> std::io::Result<std::fs::File> {
 
 /// [`create_fresh`] filled with a copy of `from`.
 pub fn copy_fresh(from: &Path, to: &Path) -> std::io::Result<u64> {
-    std::io::copy(&mut std::fs::File::open(from)?, &mut create_fresh(to)?)
+    let mut copy = create_fresh(to)?;
+    let bytes = std::io::copy(&mut std::fs::File::open(from)?, &mut copy)?;
+    sync_file(&copy, to)?;
+    Ok(bytes)
+}
+
+/// Puts a staged file's contents on disk: renamed before that, it can be left empty by a power
+/// loss.
+pub fn sync_file(file: &std::fs::File, path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    io_trace::record("sync", path);
+    #[cfg(not(test))]
+    let _ = path;
+    file.sync_all()
+}
+
+/// Puts the renames made in `dir` on disk. Best effort: they are already visible, and not every
+/// filesystem can sync a directory. Windows cannot open one this way.
+pub fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(handle) = std::fs::File::open(dir) {
+        #[cfg(test)]
+        io_trace::record("sync-dir", dir);
+        let _ = handle.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// Renames a staged file into place.

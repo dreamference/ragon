@@ -192,9 +192,14 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         path.file_name().unwrap().to_string_lossy(),
         std::process::id()
     ));
-    std::io::Write::write_all(&mut crate::paths::create_fresh(&staging)?, bytes)?;
+    let mut file = crate::paths::create_fresh(&staging)?;
+    std::io::Write::write_all(&mut file, bytes)?;
+    crate::paths::sync_file(&file, &staging)?;
+    // Closed before the rename, which Windows refuses for a file still open without sharing.
+    drop(file);
     // A rename replaces a symlink at `path` instead of writing through it.
     crate::paths::publish(&staging, path)?;
+    crate::paths::sync_dir(dir);
     Ok(())
 }
 
@@ -360,7 +365,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6755")]
     fn write_atomic_and_copy_fresh_sync_before_rename() {
         use crate::paths::io_trace;
         let dir = tempfile::tempdir().unwrap();
