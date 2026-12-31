@@ -130,7 +130,7 @@ describe("an old heartbeat with a filtered minutely rule (#6788)", () => {
       floorMinutes: 5,
     }).occurrencesUtc;
 
-  it.fails("bug #6788: shows the coming runs", () => {
+  it("bug #6788: shows the coming runs", () => {
     expect(next("FREQ=MINUTELY;BYHOUR=9;BYMINUTE=0", "2026-08-01T00:00:00Z")).toEqual([
       "2026-08-01T09:00:00Z",
       "2026-08-02T09:00:00Z",
@@ -139,7 +139,7 @@ describe("an old heartbeat with a filtered minutely rule (#6788)", () => {
   });
 
   // The runner walks from the anchor: the five-minute spacing starts again on Monday at 00:00.
-  it.fails("bug #6788: keeps the spacing of the run of slots it is in", () => {
+  it("bug #6788: keeps the spacing of the run of slots it is in", () => {
     expect(next("FREQ=MINUTELY;BYDAY=MO,TU,WE,TH,FR", "2026-08-05T12:02:00Z")).toEqual([
       "2026-08-05T12:05:00Z",
       "2026-08-05T12:10:00Z",

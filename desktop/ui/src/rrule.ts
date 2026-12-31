@@ -582,23 +582,47 @@ export function previewRrule(options: {
       const base = localTupleMs({ ...anchorLocal, second });
       const stepMs = parsed.interval * 60_000;
       minGapMs = (options.floorMinutes ?? 0) * 60_000;
-      let startStep = 0;
-      if (parsed.count === null && stepMs >= minGapMs && options.afterMs > anchorMs) {
-        const after = localTupleMs(utcToLocal(options.afterMs, effectiveTz));
-        startStep = Math.max(0, Math.floor((after - base - 2 * 86_400_000) / stepMs));
-      }
-      for (let i = startStep; i < startStep + maxIterations; i++) {
+      const slotAt = (i: number): LocalDateTime | null => {
         const slot = new Date(base + i * stepMs);
         const loc = {
           year: slot.getUTCFullYear(), month: slot.getUTCMonth() + 1, day: slot.getUTCDate(),
           hour: slot.getUTCHours(), minute: slot.getUTCMinutes(), second,
         };
-        if (parsed.byMonth && !parsed.byMonth.includes(loc.month)) continue;
-        if (parsed.byMonthDay && !matchingMonthDays(loc.year, loc.month, parsed, anchorLocal.day).includes(loc.day)) continue;
-        if (parsed.byDay && !parsed.byDay.some((d) => d.day === weekdayCodeOf(loc.year, loc.month, loc.day))) continue;
-        if (parsed.byHour && !parsed.byHour.includes(loc.hour)) continue;
-        if (parsed.byMinute && !parsed.byMinute.includes(loc.minute)) continue;
-        if (acceptPeriodCandidates([localToUtcMs(loc, effectiveTz)])) break;
+        if (parsed.byMonth && !parsed.byMonth.includes(loc.month)) return null;
+        if (parsed.byMonthDay && !matchingMonthDays(loc.year, loc.month, parsed, anchorLocal.day).includes(loc.day)) return null;
+        if (parsed.byDay && !parsed.byDay.some((d) => d.day === weekdayCodeOf(loc.year, loc.month, loc.day))) return null;
+        if (parsed.byHour && !parsed.byHour.includes(loc.hour)) return null;
+        if (parsed.byMinute && !parsed.byMinute.includes(loc.minute)) return null;
+        return loc;
+      };
+      let startStep = 0;
+      let skipped = 0;
+      if (parsed.count === null && options.afterMs > anchorMs) {
+        const after = localTupleMs(utcToLocal(options.afterMs, effectiveTz));
+        const near = Math.max(0, Math.floor((after - base - 2 * 86_400_000) / stepMs));
+        if (stepMs >= minGapMs) {
+          startStep = near;
+        } else {
+          // Below the floor, which slots are kept depends on those before them. The scheduler keeps a
+          // slot that is at least the floor after the one before it whatever came earlier: start at
+          // the last such slot before `after`. A rule with none in reach is walked from the anchor.
+          let later: { i: number; loc: LocalDateTime } | null = null;
+          for (let i = near; i >= 0 && i > near - maxIterations; i--) {
+            const loc = slotAt(i);
+            if (!loc) continue;
+            if (later && (later.i - i) * stepMs >= minGapMs &&
+              localToUtcMs(later.loc, effectiveTz) - localToUtcMs(loc, effectiveTz) >= minGapMs) {
+              startStep = later.i;
+              skipped = near - startStep;
+              break;
+            }
+            later = { i, loc };
+          }
+        }
+      }
+      for (let i = startStep; i < startStep + skipped + maxIterations; i++) {
+        const loc = slotAt(i);
+        if (loc && acceptPeriodCandidates([localToUtcMs(loc, effectiveTz)])) break;
       }
     } else {
       const stepMs = interval * 60_000;
