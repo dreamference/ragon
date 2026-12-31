@@ -676,6 +676,9 @@ enum Phase {
         added: Vec<String>,
         /// The question, for a later `/night add`'s context.
         asked: String,
+        /// The air gap stopped it: nothing of its answer or its end is relayed, also once the gap
+        /// has cleared (§11).
+        withheld: bool,
     },
 }
 
@@ -1179,6 +1182,7 @@ impl Bridge {
             limit_reason: None,
             added: Vec::new(),
             asked: message.text.clone(),
+            withheld: false,
         };
         if with_attachments {
             vec![Action::Typing(true), Action::Upload { thread, attachments: message.attachments }]
@@ -1488,7 +1492,7 @@ impl Bridge {
                 if unanswered && interrupted && !self.airgapped() {
                     actions.push(Action::Notice("Stopped.".to_string()));
                 }
-                if running && let Phase::Running { answer, stopping, watch, limit_reason, started_ms, asked, .. } = std::mem::replace(&mut self.phase, Phase::Idle) {
+                if running && let Phase::Running { answer, stopping, watch, limit_reason, started_ms, asked, withheld, .. } = std::mem::replace(&mut self.phase, Phase::Idle) {
                     // The agent's requests end with its turn; the bridge's own offers stay.
                     self.withdrawn(|a| a.local.is_none());
                     self.approvals.retain(|a| a.local.is_some());
@@ -1498,6 +1502,10 @@ impl Bridge {
                     let items = std::mem::take(&mut self.commands);
                     if (stopping || (limit_reason.is_some() && error.is_some())) && !items.is_empty() {
                         actions.push(Action::EndCommands { thread: thread.clone(), items });
+                    }
+                    if withheld {
+                        actions.extend(self.next(now));
+                        return actions;
                     }
                     // Interrupted by its bounds (limits.rs): a final turn asks for the answer from what
                     // was found; the final turn out of time too ends with what it wrote.
@@ -1522,6 +1530,7 @@ impl Bridge {
                                 limit_reason: None,
                                 added: Vec::new(),
                                 asked: asked.clone(),
+                                withheld: false,
                             };
                             actions.push(Action::StartTurn { thread, text: limits::final_text(&reason), images: Vec::new() });
                             return actions;
@@ -1833,8 +1842,9 @@ impl Bridge {
                         actions.push(Action::AnswerApproval { id: approval.id, result });
                     }
                 }
-                if let Phase::Running { thread, turn, stopping, .. } = &mut self.phase {
+                if let Phase::Running { thread, turn, stopping, withheld, .. } = &mut self.phase {
                     *stopping = true;
+                    *withheld = true;
                     if let Some(turn) = turn {
                         actions.push(Action::Interrupt { thread: thread.clone(), turn: turn.clone() });
                     }
@@ -3124,7 +3134,29 @@ mod tests {
         b.on_airgap(true, 2);
         b.on_airgap(false, 3);
         let end = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 4);
-        assert!(replies(&end).iter().all(|reply| reply.ends_with("(stopped)")) && notices(&end).is_empty(), "{end:?}");
+        assert!(replies(&end).is_empty() && notices(&end).is_empty(), "{end:?}");
+    }
+
+    /// §11: nor is it after the air gap has cleared, whatever still arrives of it and though the
+    /// owner says `/stop` again then.
+    #[test]
+    fn a_turn_the_air_gap_stopped_stays_unrelayed_after_the_gap_clears() {
+        for stop_again in [false, true] {
+            let mut b = connected();
+            b.on_message(msg("go", 1), 0);
+            b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+            b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+            b.on_agent(AgentEvent::Delta { thread: "t1".into(), text: "secret".into() }, 0);
+            b.on_airgap(true, 1);
+            b.on_airgap(false, 2);
+            b.on_agent(AgentEvent::Delta { thread: "t1".into(), text: " more".into() }, 2);
+            if stop_again {
+                b.on_message(msg("/stop", 2), 3);
+            }
+            let end = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 4);
+            assert!(replies(&end).is_empty(), "stop again: {stop_again}: {end:?}");
+            assert!(!b.is_busy());
+        }
     }
 
     #[test]

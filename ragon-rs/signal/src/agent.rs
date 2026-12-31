@@ -267,7 +267,9 @@ impl Translator {
                         let stashed = self.errors.remove(&thread);
                         self.files.remove(&thread);
                         let error = match status {
-                            "failed" => Some(params.pointer("/turn/error/message").and_then(Value::as_str).map(str::to_string).or(stashed).unwrap_or_else(|| "the turn failed".to_string())),
+                            // `interrupted` is the status's word: a failure that only reads so is told apart.
+                            "failed" => Some(params.pointer("/turn/error/message").and_then(Value::as_str).map(str::to_string).or(stashed).unwrap_or_else(|| "the turn failed".to_string()))
+                                .map(|error| if error == "interrupted" { format!("the turn failed: {error}") } else { error }),
                             "interrupted" => Some("interrupted".to_string()),
                             _ => None,
                         };
@@ -1015,6 +1017,14 @@ mod tests {
             events(&mut t, json!({"method": "turn/completed", "params": {"threadId": "a", "turn": {"status": "interrupted"}}})),
             vec![AgentEvent::TurnCompleted { thread: "a".to_string(), error: Some("interrupted".to_string()) }]
         );
+    }
+
+    /// Only the status says that a turn was interrupted, not the words of a failure.
+    #[test]
+    fn a_failure_that_reads_interrupted_is_not_an_interrupted_turn() {
+        let mut t = Translator::default();
+        let done = events(&mut t, json!({"method": "turn/completed", "params": {"threadId": "a", "turn": {"status": "failed", "error": {"message": "interrupted"}}}}));
+        assert_eq!(done, vec![AgentEvent::TurnCompleted { thread: "a".to_string(), error: Some("the turn failed: interrupted".to_string()) }]);
     }
 
     #[test]
