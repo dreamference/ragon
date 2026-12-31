@@ -3127,7 +3127,8 @@ class VLLMServerManager:
         if local_start:
             self._startup_credential = launch["api_key"]
         ModelGate.remove(port)
-        ModelGate.stop_web()  # One left from a launch with the gate.
+        if not self._another_gate_runs(port):
+            ModelGate.stop_web()  # One left from a launch with the gate.
         return cmd
 
     @staticmethod

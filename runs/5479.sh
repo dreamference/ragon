@@ -7,7 +7,7 @@ start_run 5479 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 prepare_run_python 'tzlocal>=5.0' || exit 1
 copy_source . || exit 1
 cd "$fixture/source"
-run_pytest 7 \
+run_pytest 8 \
     tests/test_service_port_conflicts.py::test_late_gate_bind_failure_leaves_existing_shared_units_enabled \
     tests/test_service_port_conflicts.py::test_a_failed_start_stops_shared_units_only_as_the_last_gate \
     tests/test_server_start_refusals.py::test_an_abandoned_launch_disarms_the_watchdog_and_takes_the_gate_down \
