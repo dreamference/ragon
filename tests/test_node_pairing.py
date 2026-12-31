@@ -5327,11 +5327,17 @@ from dreamference.accounts.accounts_service import AccountsService
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_serve import NodeServe
+from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
 from tests.test_node_pairing import PUSH_HOST, PUSH_PORT, PUSH_USER, PushRecording
 
 root, stop_after = Path(sys.argv[1]), sys.argv[2]
 recording = PushRecording(root)
+NodeServiceFile.service_path = root / "node.service"
+NodeServiceFile.net_interfaces = root / "net"
+if sys.platform == "linux" and stop_after == "--follow-primary":
+    NodeServiceFile.service_path.write_text(NodeServiceFile.render(8000, NodeIdentity.read(), "1"))
+    NodeServiceFile.net_interfaces.mkdir()
 NodeSettings.features = staticmethod(lambda: {NODE_PAIRING_V2: True})
 AccountsService.follow_role = classmethod(lambda cls: None)
 NodeServe.admin_executable = classmethod(lambda cls: A_RAGON_ADMIN)
@@ -5352,7 +5358,15 @@ NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     ("stop_after", "how"),
     [
         ("node authorize", "cli"),
-        ("--follow-primary", "cli"),
+        pytest.param(
+            "--follow-primary",
+            "cli",
+            marks=pytest.mark.xfail(
+                sys.platform == "linux",
+                strict=True,
+                reason="bug #6587: the SSH stand-in rejects the advertised node's interface query",
+            ),
+        ),
         ("node authorize", "pairing"),
     ],
 )
