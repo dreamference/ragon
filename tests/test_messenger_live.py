@@ -861,6 +861,41 @@ def test_an_unpaired_sender_signs_in_asks_for_a_code_sends_it_and_waits(tmp_path
     assert sent == ["AB12CD"]
 
 
+@pytest.mark.parametrize("asks_for_the_primary", [True, False], ids=["0.9.12", "0.9.11"])
+def test_a_first_sign_in_confirms_the_primary_where_ragon_asks_for_it(
+    tmp_path, asks_for_the_primary
+):
+    """Tracker #6579: from 0.9.12 a sign-in without a terminal stops without `--fingerprint`."""
+    ragon = fake_ragon(
+        tmp_path,
+        "import json, pathlib, sys\n"
+        f"new, calls = {asks_for_the_primary}, pathlib.Path({str(tmp_path / 'calls')!r})\n"
+        "args = sys.argv[1:]\n"
+        "if '--look' in args:\n"
+        "    if not new:\n"
+        "        print('usage: ragon login')\n"
+        "        raise SystemExit(2)\n"
+        "    print(json.dumps({'name': 'node', 'certificate': 'BA78-16BF'}))\n"
+        "    raise SystemExit(0)\n"
+        "calls.write_text(json.dumps([args, sys.stdin.read()]))\n"
+        "given = args[-2:] == ['--fingerprint', 'BA78-16BF']\n"
+        "raise SystemExit(0 if given == new else 1)\n",
+    )
+    pairing.sign_in(ragon, {}, "tester", "secret")
+    args, typed = json.loads((tmp_path / "calls").read_text(encoding="utf-8"))
+    assert args[:4] == ["login", "--username", "tester", "--password-stdin"]
+    assert typed == "secret\n"
+
+
+def test_a_refused_sign_in_says_whether_the_primary_was_shown_and_nothing_else(tmp_path):
+    ragon = fake_ragon(
+        tmp_path, "import sys\nsys.stdin.read()\nprint('a private text')\nraise SystemExit(1)\n"
+    )
+    with pytest.raises(pairing.Unpairable, match=r"\(exit 1, primary not shown\)$") as refused:
+        pairing.sign_in(ragon, {}, "tester", "secret")
+    assert "private" not in str(refused.value)
+
+
 def test_pairing_without_a_service_key_or_a_login_names_the_owner_step(tmp_path, monkeypatch):
     ragon = fake_ragon(tmp_path, "print('Not signed in')\nraise SystemExit(1)\n")
     with pytest.raises(pairing.Unpairable, match="service key"):
