@@ -162,6 +162,36 @@ where
     (result, prompts)
 }
 
+#[test]
+#[ignore = "bug #6598: the client waits forever after a dispatcher panic"]
+fn a_dispatcher_panic_reaches_the_rig_caller() {
+    let (done, result) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let entered = AtomicBool::new(false);
+        let unwind = std::panic::catch_unwind(|| {
+            let env = Env::new();
+            run_call(
+                &env,
+                "thr-1",
+                "browser_open",
+                json!({}),
+                |_| unreachable!("the fixture never asks for approval"),
+                |_, _, _| {
+                    entered.store(true, Ordering::Relaxed);
+                    panic!("fixture dispatcher panic");
+                },
+            )
+        });
+        done.send((entered.load(Ordering::Relaxed), unwind.is_err()))
+            .unwrap();
+    });
+    let outcome = result
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the rig hung after the dispatcher panicked");
+    worker.join().unwrap();
+    assert_eq!(outcome, (true, true));
+}
+
 pub(crate) fn text_of(result: &Value) -> String {
     result["content"][0]["text"]
         .as_str()
