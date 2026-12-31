@@ -28,6 +28,7 @@ from dreamference.node.move_primary import MovePrimary
 from dreamference.node.node_admin_hop import NodeAdminHop
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_settings import NodeSettings
+from tests.test_accounts_enterprise import Node, assert_company_sign_in
 
 
 @pytest.fixture(autouse=True)
@@ -769,6 +770,37 @@ def test_a_move_over_the_real_hop_relays_through_the_new_primary(group, monkeypa
     with at(group.homes[OLD]):
         refused = wire.run(MEMBER, mp.CHECK, {})
     assert refused["refused"] == "bad_signature"
+
+
+
+def test_company_sign_in_after_live_move(group, monkeypatch, capfd):
+    with at(group.homes[OLD]):
+        accounts = MovePrimary.paths()["accounts"]
+        accounts.unlink()
+        node = Node(accounts)
+        node.pass_test()
+        user = node.link()
+        assert_company_sign_in(node, user)
+        node.store.db.close()
+
+    OverTheHop(group, monkeypatch)
+    wire = MovePrimary.Wire(OLD, {"id": "admin-1", "username": "admin"})
+    with at(group.homes[OLD]):
+        answer = MovePrimary.run({"primaryId": NEW}, wire, list(GROUP), OLD)
+    assert answer["ok"], answer
+
+    with at(group.homes[NEW]):
+        node.path = MovePrimary.paths()["accounts"]
+        node.restart()
+        try:
+            assert_company_sign_in(node, user)
+        finally:
+            node.store.db.close()
+
+    assert "Company sign-in setup was carried over." in answer["summary"]
+    output = capfd.readouterr()
+    assert node.secret not in repr((answer, output, node.logs, node.answers))
+    assert all(node.secret.encode() not in data for data, _mode in group.state()["files"].values())
 
 
 def test_a_failure_at_each_call_of_the_real_wire_rolls_every_node_back(

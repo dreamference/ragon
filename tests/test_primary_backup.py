@@ -35,6 +35,8 @@ from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.old_way_nodes import OldWayNodes
 
+from tests.test_accounts_enterprise import Node, assert_company_sign_in
+
 # The fixtures and helpers of a cluster in one process per machine.
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
@@ -135,6 +137,31 @@ def back_up(machine):
     done = machine.backups.run()
     assert done["ok"], done
     return done["fields"]["file"], done["summary"]
+
+
+
+def test_company_sign_in_after_restore_on_a_fresh_primary(first, second, capfd):
+    node = Node(first.backups.accounts_path)
+    node.pass_test()
+    user = node.link()
+    assert_company_sign_in(node, user)
+    node.store.db.close()
+    name, _ = back_up(first)
+
+    second.use()
+    answer = second.backups.restore(name, PASS, destination="nas")
+    node.path = second.backups.accounts_path
+    node.restart()
+    try:
+        assert_company_sign_in(node, user)
+    finally:
+        node.store.db.close()
+
+    assert "Company sign-in setup was carried over." in answer["summary"]
+    output = capfd.readouterr()
+    assert node.secret not in repr((answer, output, node.logs, node.answers))
+    assert node.secret.encode() not in second.files()
+    assert node.secret.encode() not in (first.share / "nas" / name).read_bytes()
 
 
 def lose(machine):

@@ -118,6 +118,16 @@ class Node:
         return user
 
 
+def assert_company_sign_in(node: Node, user: dict) -> None:
+    """Complete a provider sign-in and verify the resulting local session."""
+    started = node.start("signin")
+    answer = node.finish(started)
+    assert answer["ok"], answer
+    status, tokens = node.post("handoff", handle=started["handle"])
+    assert status == 200
+    assert node.oauth.signer.verify(tokens["access_token"])["sub"] == user["user_id"]
+
+
 @pytest.fixture
 def node(tmp_path):
     return Node(tmp_path / "accounts.db")
