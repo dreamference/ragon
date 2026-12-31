@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux,mac,windows scope=shared
+# est_minutes=1 needs=none platform=linux,mac scope=shared
 set -eu
 
 platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}

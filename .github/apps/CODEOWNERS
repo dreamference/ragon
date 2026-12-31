@@ -1980,7 +1980,6 @@
 /ragon-rs/safegit/src/programs.rs  @dreamference/agent
 /ragon-rs/safegit/tests/programs.rs  @dreamference/agent
 /runs/4850.sh                                    @dreamference/nodes
-/runs/4850-prototype.sh                          @dreamference/nodes
 /runs/4850-send.sh                               @dreamference/nodes
 /runs/4850_prototype.py                          @dreamference/nodes
 /runs/4966.sh                                    @dreamference/quality
