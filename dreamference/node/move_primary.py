@@ -210,6 +210,9 @@ TEXT: Final[dict[str, str]] = {
     "rolled_back": "Every change was rolled back; {old} is still the primary.",
     "not_rolled_back": "Not rolled back on {nodes}. Run the steps below at each of them.",
     "manual_restore": "On {node}: ragon-admin node primary {old}",
+    "manual_follow": "On {node}: ragon-admin node primary {primary} ({fault})",
+    "no_ca": "the CA of {primary} is not known yet",
+    "other_ca": "another CA is pinned for {primary} in {path}",
     "manual_self": "On {node}: ragon-admin node primary --self ({fault})",
     "manual_seal": "On {node}: rm ~/.config/dreamference/primary-jwt.pub.pem",
     "unknown_seal": (
@@ -528,6 +531,8 @@ class MovePrimary:
             "forgotten": [],
             "lines": [],
             "manual": [],
+            "no_ca": [],  # the nodes that pinned no CA for the new primary before the move
+            "pending": {},  # what a follower's services still need, by node
             "transport": transport,
             "log": log or (lambda _line: None),
         }
@@ -626,6 +631,7 @@ class MovePrimary:
         so rolling back could leave two primaries; the admin finishes the last step by hand.
         """
         new, old = move["target"], move["own"]
+        cls.switch_followers(move)
         cls.forget(move)
         line = TEXT["manual_seal"].format(node=new)
         move["manual"].append(line)
@@ -726,17 +732,22 @@ class MovePrimary:
             step, inputs = RESTORE, {"move": move["id"]}
             if node in move["forgotten"]:  # its copies are gone: it pins the old primary again
                 step, inputs = FOLLOW, {"primaryId": own, "jwtKey": move["own_key"]}
+            if node in move["no_ca"]:
+                inputs["dropCa"] = target
+            inputs["switch"] = node in move["members"]  # no other node's services changed yet
             routes = [move["via"][node]]
             if node not in (own, target):
                 routes.append(target if routes[0] == own else own)
             for attempt, route in enumerate(routes, start=1):
                 move["via"][node] = route
                 try:
-                    cls.ask(move, node, step, inputs)
+                    pending = cls.ask(move, node, step, inputs).get("pending")
                 except MovePrimary.StepError:
                     if attempt == len(routes):
                         raise
                 else:
+                    if pending:
+                        cls.follow_by_hand(move, node, own, pending)
                     break
             move["via"][node] = own
 
@@ -790,8 +801,10 @@ class MovePrimary:
         """
         checked: dict[str, Answer] = {}
         for node in [move["own"], move["target"], *move["members"]]:
-            answer = cls.ask(move, node, CHECK, {"primaryId": move["own"]})
+            answer = cls.ask(move, node, CHECK, {"primaryId": move["own"], "caOf": move["target"]})
             checked[node] = answer
+            if answer.get("caPinned") is False:
+                move["no_ca"].append(node)
             if node == move["own"] and not answer.get("primary"):
                 raise cls.StepError(node, TEXT["not_primary"])
             if node != move["own"] and answer.get("follows") != move["own"]:
@@ -890,18 +903,45 @@ class MovePrimary:
         answer = cls.ask(move, move["target"], TAKE)
         move["jwt_key"] = str(answer.get("jwtKey") or "")
         move["ticket_key"] = str(answer.get("ticketKey") or "")
+        move["ca"] = str(answer.get("caPem") or "")
 
     @classmethod
     def follow(cls, move: dict[str, Any], node: str) -> None:
-        """One node pins the new primary and its key, then shows that it follows it."""
+        """One node pins the new primary, its key and its CA, then shows that it follows it.
+
+        A member's services follow at once. The old primary's wait for the seal
+        (`switch_followers`): until then its accounts service answers for the whole group.
+        """
         inputs = {"primaryId": move["target"], "jwtKey": move["jwt_key"]}
         cls.restore_later(move, node)
-        cls.ask(move, node, FOLLOW, inputs)
+        switch = node != move["own"]
+        followed = cls.ask(move, node, FOLLOW, {**inputs, "caPem": move["ca"], "switch": switch})
+        move["pending"][node] = followed.get("pending")
         if node != move["own"]:
             move["via"][node] = move["target"]
         answer = cls.ask(move, node, CHECK, inputs)
         if answer.get("follows") != move["target"] or not answer.get("keyMatches"):
             raise cls.StepError(node, TEXT["follow_mismatch"].format(node=node, new=move["target"]))
+
+    @classmethod
+    def switch_followers(cls, move: dict[str, Any]) -> None:
+        """The old primary's services follow, now that the move stands; names what is left by hand."""
+        own, new = move["own"], move["target"]
+        inputs = {"primaryId": new, "jwtKey": move["jwt_key"], "caPem": move["ca"], "switch": True}
+        try:
+            move["pending"][own] = cls.ask(move, own, FOLLOW, inputs).get("pending")
+        except MovePrimary.StepError as failure:
+            move["pending"][own] = failure.reason
+        for node, pending in move["pending"].items():
+            if pending:
+                cls.follow_by_hand(move, node, new, pending)
+
+    @staticmethod
+    def follow_by_hand(move: dict[str, Any], node: str, primary: str, fault: str) -> None:
+        """Adds the manual step for a node that follows `primary` while its services do not."""
+        line = TEXT["manual_follow"].format(node=node, primary=primary, fault=fault)
+        if line not in move["manual"]:
+            move["manual"].append(line)
 
     @classmethod
     def step_members(cls, move: dict[str, Any]) -> None:
@@ -985,6 +1025,7 @@ class MovePrimary:
             if not sealed:
                 raise
         move["sealed"] = True
+        cls.switch_followers(move)
 
     @classmethod
     def sealed(cls, move: dict[str, Any]) -> bool | None:
@@ -1158,7 +1199,45 @@ class MovePrimary:
                     path.with_name(path.name + suffix).unlink(missing_ok=True)
             elif (folder / name).exists():
                 cls.restore_file(name, path, folder)
-        return {"ok": True}
+        cls.drop_ca(inputs)
+        return {"ok": True, "pending": cls.switch_role() if inputs.get("switch") else ""}
+
+    @classmethod
+    def drop_ca(cls, inputs: Mapping[str, Any]) -> None:
+        """A roll back removes the CA that the move pinned here for `inputs["dropCa"]`."""
+        from dreamference.accounts.accounts_secondary import AccountsSecondary
+
+        node = str(inputs.get("dropCa") or "")
+        if not node:
+            return
+        if not NODE_ID.fullmatch(node):
+            raise ValueError(node)
+        AccountsSecondary.machine_ca_path(node).unlink(missing_ok=True)
+        AccountsSecondary.ca_path(node).unlink(missing_ok=True)
+
+    @classmethod
+    def pin_ca(cls, primary: str, pem: str) -> str:
+        """Pins the CA of the new primary's gate; why it is not pinned, or empty.
+
+        One that is pinned already stays, as in `ragon-admin node primary`: another one is named.
+        """
+        from cryptography import x509
+
+        from dreamference.accounts.accounts_secondary import AccountsSecondary
+        from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+        path, ca = AccountsSecondary.ca_path(primary), pem.encode("ascii")
+        if ca:
+            x509.load_pem_x509_certificate(ca)
+        if path.is_file():
+            differs = ca and path.read_bytes().strip() != ca.strip()
+            return TEXT["other_ca"].format(primary=primary, path=path) if differs else ""
+        if not ca:
+            return TEXT["no_ca"].format(primary=primary)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        AccountsSecondary.machine_ca_path(primary).unlink(missing_ok=True)
+        ModelGateTls.write_private(path, ca)
+        return ""
 
     @classmethod
     def restore_file(cls, name: str, path: Path, folder: Path) -> None:
@@ -1323,7 +1402,7 @@ class MovePrimary:
 
     @classmethod
     def node_take(cls, _inputs: Mapping[str, Any]) -> Answer:
-        """Makes this node the primary; returns its JWT public key and its ticket public key.
+        """Makes this node the primary; returns its public keys and its gate's CA, if it has one.
 
         Both keys are made here when missing (the JWT key as the accounts service makes it, the
         `admin-ticket` key beside it, mode 0600); neither private key leaves the node.
@@ -1333,6 +1412,7 @@ class MovePrimary:
         from dreamference.accounts.accounts_envelope_jwt import AccountsEnvelopeJwt
         from dreamference.accounts.accounts_jwt import AccountsJwt
         from dreamference.node.node_settings import NodeSettings
+        from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
         paths = cls.paths()
         AccountsJwt(paths["signingKey"], issuer="")  # the JWT key, as the accounts service makes it
@@ -1341,8 +1421,10 @@ class MovePrimary:
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
         ).decode("ascii")
         ticket_key = cls.ticket_public(paths["ticketKey"], paths["ticketPublic"])
+        ca = ModelGateTls.directory() / CA_CERT
+        ca_pem = ca.read_text(encoding="ascii") if ca.is_file() else ""
         NodeSettings.set_self_primary()
-        return {"ok": True, "jwtKey": jwt_key, "ticketKey": ticket_key}
+        return {"ok": True, "jwtKey": jwt_key, "ticketKey": ticket_key, "caPem": ca_pem}
 
     @classmethod
     def ticket_public(cls, private_path: Path, public_path: Path) -> str:
@@ -1367,7 +1449,11 @@ class MovePrimary:
 
     @classmethod
     def node_follow(cls, inputs: Mapping[str, Any]) -> Answer:
-        """Pins the new primary and the key its envelopes are checked with (`primary-jwt.pub.pem`)."""
+        """Pins the new primary, the key its envelopes are checked with and its gate's CA.
+
+        With `switch` this node's services follow it too. `pending` in the answer names what did
+        not: the node follows the new primary all the same.
+        """
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -1380,14 +1466,20 @@ class MovePrimary:
         pem = str(inputs["jwtKey"]).encode("ascii")
         if not isinstance(serialization.load_pem_public_key(pem), rsa.RSAPublicKey):
             raise ValueError("jwtKey")
+        cls.drop_ca(inputs)
+        ca = inputs.get("caPem")
+        pending = [] if ca is None else [cls.pin_ca(primary, str(ca))]
         cls.write(cls.paths()["primaryKey"], NodeAdminRuntime.pin_bytes(primary, pem), PUBLIC_MODE)
         NodeSettings.set_pinned_primary(primary)
         NodeSettings.set_pairing("")  # it was the old primary's, and the new one has no record
-        return {"ok": True}
+        if inputs.get("switch"):
+            pending.append(cls.switch_role())
+        return {"ok": True, "pending": ", ".join(filter(None, pending))}
 
     @classmethod
     def node_check(cls, inputs: Mapping[str, Any]) -> Answer:
-        """What this node follows, whether it pins the given key, whether it has a root helper."""
+        """What this node follows, which key and CA it pins, whether it has a root helper."""
+        from dreamference.accounts.accounts_secondary import AccountsSecondary
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
         from dreamference.node.node_leave import NodeLeave
         from dreamference.node.node_settings import NodeSettings
@@ -1405,8 +1497,12 @@ class MovePrimary:
             pinned.read_bytes() == NodeAdminRuntime.pin_bytes(str(follows), expected)
         )
         public = paths["ticketPublic"]
+        ca_of = str(inputs.get("caOf") or "")
+        if ca_of and not NODE_ID.fullmatch(ca_of):
+            raise ValueError(ca_of)
         return {
             "ok": True,
+            "caPinned": AccountsSecondary.ca_path(ca_of).is_file() if ca_of else None,
             "steps": [step for step in NODE_STEPS if step not in NOT_HERE or step in cls.WIRED],
             "primary": primary,
             "follows": follows,

@@ -374,7 +374,8 @@ def test_a_mocked_failure_at_each_step_rolls_every_node_back(tmp_path, signing_k
     clean = FakeGroup(tmp_path / "clean", signing_keys, monkeypatch)
     assert clean.move()["ok"]
     seal = next(i for i, call in enumerate(clean.calls) if call[2] == mp.SEAL)
-    assert clean.calls[seal + 1 :] == [(OLD, OLD, mp.FORGET)], "the seal is not the last change"
+    # After the seal only the old primary, where the wizard runs, changes: its own services follow.
+    assert clean.calls[seal + 1 :] == [(OLD, OLD, mp.FOLLOW), (OLD, OLD, mp.FORGET)]
     assert seal > 30, "the move made fewer calls than its steps need"
 
     for index in range(seal + 1):
@@ -482,11 +483,6 @@ def pinned_ca(group: FakeGroup, node: str) -> bytes | None:
         return path.read_bytes() if path.is_file() else None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6748: a primary move pins no CA and leaves the followers' accounts services",
-)
 def test_a_move_pins_the_new_primarys_ca_and_switches_every_accounts_service(group, monkeypatch):
     """What `ragon-admin node primary <id>` does for the accounts service, the move does too."""
     before, ca = followers_services(group, monkeypatch)
@@ -515,6 +511,72 @@ def test_a_move_pins_the_new_primarys_ca_and_switches_every_accounts_service(gro
     assert [follows for _node, follows, _ca in restarted] == [NEW, NEW, None, NEW]
     assert restarted[-1][2], "the old primary's service started before the CA was there"
     assert answer["manual"] == []
+
+
+@pytest.mark.parametrize("failing", [mp.TICKET_KEY, mp.SEAL])
+def test_a_roll_back_puts_the_accounts_services_and_the_pinned_ca_back(group, monkeypatch, failing):
+    """At the seal the members have no copies any more; before it each restores its own."""
+    followers_services(group, monkeypatch)
+    before = group.state()
+    real, switched = group.execute, []
+
+    def refusing(signer: str, node: str, action: str, inputs: dict) -> dict:
+        if action == failing:
+            switched.append(["--secondary" in accounts_unit(group, OLD), pinned_ca(group, MEMBER)])
+            return {"ok": False, "summary": "refused"}
+        return real(signer, node, action, inputs)
+
+    group.execute = refusing
+    started = []
+
+    def accounts_service_follows(_cls, original=AccountsService.follow_role):
+        started.append((Path.home().name, NodeSettings.pinned_primary()))
+        return original()
+
+    monkeypatch.setattr(AccountsService, "follow_role", classmethod(accounts_service_follows))
+    answer = group.move()
+
+    assert not answer["ok"]
+    assert answer["manual"] == [], answer["summary"]
+    assert switched[0][0] is False and switched[0][1], "the old primary's service must wait"
+    assert started == [(MEMBER, NEW), (OTHER, NEW), (OTHER, OLD), (MEMBER, OLD)]
+    assert group.state() == before
+
+
+def test_a_follower_whose_ca_or_services_are_not_done_gets_a_manual_step(group, monkeypatch):
+    """The move stands; each line names the node, the command and what is left."""
+    followers_services(group, monkeypatch)
+    with at(group.homes[MEMBER]):
+        other = AccountsSecondary.ca_path(NEW)
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b"another certificate")
+
+    def accounts_service_follows(_cls):
+        if Path.home() == group.homes[OLD]:
+            raise OSError("disk full")
+        return True
+
+    monkeypatch.setattr(AccountsService, "follow_role", classmethod(accounts_service_follows))
+    answer = group.move()
+
+    assert answer["ok"], answer
+    assert pinned_ca(group, MEMBER) == b"another certificate", "a pinned CA was replaced"
+    command = f"ragon-admin node primary {NEW}"
+    assert answer["manual"] == [
+        f"On {MEMBER}: {command} (another CA is pinned for {NEW} in {other})",
+        f"On {OLD}: {command} (accounts service (disk full))",
+    ]
+
+
+def test_a_new_primary_without_a_ca_leaves_every_follower_a_manual_step(group):
+    """Its gate never started, so nobody can pin its CA yet."""
+    (group.homes[NEW] / ".local/share/dreamference/tls" / CA_CERT).unlink()
+    answer = group.move()
+    assert answer["ok"], answer
+    assert [line.split(":")[0] for line in answer["manual"]] == [
+        f"On {node}" for node in (MEMBER, OTHER, OLD)
+    ]
+    assert all(f"the CA of {NEW} is not known yet" in line for line in answer["manual"])
 
 
 def test_nothing_starts_when_a_node_is_busy_or_the_target_is_wrong(group):
@@ -597,6 +659,11 @@ def test_node_steps_refuse_what_they_do_not_take(tmp_path, monkeypatch):
     assert not MovePrimary.node_step(mp.SNAPSHOT, {"move": "../../etc"})["ok"]
     assert not MovePrimary.node_step(mp.FOLLOW, {"primaryId": "x", "jwtKey": "not a key"})["ok"]
     assert not MovePrimary.node_step(mp.FOLLOW, {"primaryId": "a b", "jwtKey": ""})["ok"]
+    AccountsJwt(tmp_path / "key", issuer="")
+    follow = {"primaryId": "x", "jwtKey": MovePrimary.jwt_public(tmp_path / "key")}
+    assert not MovePrimary.node_step(mp.FOLLOW, {**follow, "caPem": "not a certificate"})["ok"]
+    assert not MovePrimary.node_step(mp.FOLLOW, {**follow, "dropCa": "../x"})["ok"]
+    assert not MovePrimary.node_step(mp.CHECK, {"caOf": "../x"})["ok"]
     assert not MovePrimary.node_step(mp.ACCOUNTS_TAKE, {"accounts": "bm90IHNxbGl0ZQ=="})["ok"]
     for step in mp.NOT_HERE:
         assert not MovePrimary.node_step(step, {})["ok"]
