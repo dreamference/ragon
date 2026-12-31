@@ -711,6 +711,40 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6789"]
+    fn a_new_download_sweeps_the_partial_files_an_ended_process_left() {
+        let home = super::canonical_tempdir();
+        let folder = home.path().join("Downloads/Ragon");
+        // A process that is killed runs no `Drop`.
+        let interrupted = || {
+            let mut sink = DownloadSink::create(home.path(), "big.dat").unwrap();
+            sink.write(b"partial").unwrap();
+            let stage = sink.path.clone();
+            std::mem::forget(sink);
+            stage
+        };
+        let hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+        let backdate = |path: &Path| {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(hours_ago).unwrap();
+        };
+        let stale = interrupted();
+        let recent = interrupted();
+        backdate(&stale);
+        // Old files that only look alike are the user's.
+        let other = folder.join(".ragon-download-notes.partial");
+        std::fs::write(&other, b"mine").unwrap();
+        backdate(&other);
+
+        let saved = save_download(home.path(), "a.txt", b"ok").unwrap();
+
+        assert!(!stale.exists(), "a partial file left long ago is still there");
+        assert!(recent.exists(), "a partial file that may be in flight was removed");
+        assert!(other.exists());
+        assert!(saved.exists());
+    }
+
+    #[test]
     fn a_sink_streams_chunks_and_discard_removes_the_partial_file() {
         let dir = super::canonical_tempdir();
         let home = dir.path().join("h");
