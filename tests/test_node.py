@@ -5239,13 +5239,14 @@ def test_fetch_acknowledges_only_complete_results(tmp_path, monkeypatch, capsys,
         assert f"node fetch {job_id}" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("has_output", [False, True], ids=["no-files", "utime-refused"])
-def test_fetch_reports_or_acknowledges_results(tmp_path, monkeypatch, capsys, has_output):
+@pytest.mark.parametrize("case", ["no-files", "utime-refused", "chmod-refused"])
+def test_fetch_reports_or_acknowledges_results(tmp_path, monkeypatch, capsys, case):
     import io
     import tarfile
 
     from dreamference.node import NodeJobSender, NodePairing
 
+    has_output = case != "no-files"
     job_id = "20151002-1200-abc"
     record = paired_record()
     NodeJobSender._remember(job_id, record, str(tmp_path), "repo")
@@ -5267,25 +5268,36 @@ def test_fetch_reports_or_acknowledges_results(tmp_path, monkeypatch, capsys, ha
         with tarfile.open(stream, "w") as archive:
             member = tarfile.TarInfo(received.name)
             member.size = len(payload)
+            member.mode = 0o755
             archive.addfile(member, io.BytesIO(payload))
         monkeypatch.setattr(
-            NodePairing, "ssh_command", staticmethod(lambda *args: ["cat", str(stream)])
+            NodePairing,
+            "ssh_command",
+            staticmethod(
+                lambda *args: [
+                    sys.executable,
+                    "-c",
+                    "import pathlib,sys;sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())",
+                    str(stream),
+                ]
+            ),
         )
-        real_utime = os.utime
+        attr = "utime" if case == "utime-refused" else "chmod"
+        real_fn = getattr(os, attr)
 
-        def refuse_received_time(path, *args, **kwargs):
+        def refuse_received_attr(path, *args, **kwargs):
             if Path(path) == received:
                 refused.append(path)
-                raise PermissionError("test filesystem refuses the received file time")
-            return real_utime(path, *args, **kwargs)
+                raise PermissionError(f"test filesystem refuses the received file {attr}")
+            return real_fn(path, *args, **kwargs)
 
-        monkeypatch.setattr(os, "utime", refuse_received_time)
+        monkeypatch.setattr(os, attr, refuse_received_attr)
 
     status = NodeJobSender.fetch(job_id)
     shown = capsys.readouterr().out
     if has_output:
         assert received.read_bytes() == payload
-        assert refused, "the receiver tried to set the file time"
+        assert refused, "the receiver tried to set the file attribute"
     assert status == 0 and f"job-fetched {job_id}" in requests, shown
     if not has_output:
         assert re.search(

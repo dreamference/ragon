@@ -7,7 +7,7 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 5220 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 8 \
+run_pytest 9 \
     tests/test_node.py::test_fetch_reports_that_a_finished_job_changed_no_files \
     tests/test_node.py::test_fetch_reports_or_acknowledges_results \
     tests/test_node.py::test_fetch_acknowledges_only_complete_results \
