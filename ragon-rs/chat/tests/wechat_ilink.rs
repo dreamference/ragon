@@ -1855,6 +1855,26 @@ async fn bug_3730_a_yes_written_under_a_question_that_is_gone_needs_the_code_of_
     }
 }
 
+/// The code under an earlier list of choices still picks that choice while a newer question takes any text.
+#[tokio::test]
+async fn a_number_with_the_shown_code_picks_that_choice_under_a_free_text_question() {
+    let mut rig = rig("pick-earlier", false, false).await;
+    open_question(&mut rig, &["Red", "Blue"], 70).await;
+    rig.events.send(json!({ "id": 71, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "questions": [{ "id": "q2", "header": "Name", "question": "Which name?", "options": [] }] } })).unwrap();
+    until("the newer question", || rig.stand.sent_texts().iter().any(|t| t.contains("Which name?"))).await;
+    let text = rig.stand.sent_texts().into_iter().find(|t| t.contains("Which one?")).unwrap();
+    let code: String = text.split("(code ").nth(1).unwrap().chars().take(4).collect();
+    rig.poll(batch("q1", vec![msg(2, USER, &format!("2 {code}"), "ctx-2")])).await;
+    until("answered", || !rig.responses.lock().unwrap().is_empty()).await;
+    settle().await;
+    {
+        let responses = rig.responses.lock().unwrap();
+        assert_eq!(responses.len(), 1, "the newer question is still open");
+        assert_eq!((&responses[0].0, &responses[0].1), (&json!(70), &json!({ "answers": { "q1": { "answers": ["Blue"] } } })));
+    }
+    assert_eq!(rig.turn_starts().len(), 1);
+}
+
 /// The bare code `ragon pair` prints pairs a revoked binder again, as it does one never paired.
 #[tokio::test]
 async fn a_revoked_binder_pairs_again_with_the_bare_code() {

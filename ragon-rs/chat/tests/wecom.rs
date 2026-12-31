@@ -642,6 +642,29 @@ async fn a_number_with_the_shown_code_picks_that_choice() {
     assert_eq!(rig.turn_starts().len(), 1);
 }
 
+/// The code under an earlier list of choices still picks that choice while a newer question takes any text.
+#[tokio::test]
+async fn a_number_with_the_shown_code_picks_that_choice_under_a_free_text_question() {
+    let rig = default_rig("pick-earlier").await;
+    rig.deliver(callback("req-1", "m1", OWNER, None, "ask me"));
+    until("the thread", || !rig.turn_starts().is_empty()).await;
+    let options: Vec<Value> = ["Red", "Blue"].iter().map(|label| json!({ "label": label, "description": "" })).collect();
+    rig.events.send(json!({ "id": 70, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "questions": [{ "id": "q1", "header": "Pick", "question": "Which one?", "options": options }] } })).unwrap();
+    until("the question", || rig.stand.texts().iter().any(|t| t.contains("Which one?"))).await;
+    rig.events.send(json!({ "id": 71, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "questions": [{ "id": "q2", "header": "Name", "question": "Which name?", "options": [] }] } })).unwrap();
+    until("the newer question", || rig.stand.texts().iter().any(|t| t.contains("Which name?"))).await;
+    let text = rig.stand.texts().into_iter().find(|t| t.contains("Which one?")).unwrap();
+    let code: String = text.split("(code ").nth(1).unwrap().chars().take(4).collect();
+    rig.deliver(callback("req-2", "m2", OWNER, None, &format!("2 {code}")));
+    until("answered", || !rig.responses.lock().unwrap().is_empty()).await;
+    {
+        let responses = rig.responses.lock().unwrap();
+        assert_eq!(responses.len(), 1, "the newer question is still open");
+        assert_eq!((&responses[0].0, &responses[0].1), (&json!(70), &json!({ "answers": { "q1": { "answers": ["Blue"] } } })));
+    }
+    assert_eq!(rig.turn_starts().len(), 1);
+}
+
 /// Tracker #2450: the whole test runs on one thread, so a busy host holds the bridge and the
 /// stand-in service up together; that must not end the link the other tests talk over.
 #[tokio::test]
