@@ -64,6 +64,13 @@ case "$mode" in
   stall) msg="I'll make the change now." ;;
   unrecorded) echo "call $n" > "$wt/hello.txt"; for f in "$root"/night/tasks/*.lock; do rm "$f"; mkdir "$f"; done; msg='Changed hello.txt.' ;;
   held) mkdir "$wt/held"; echo x > "$wt/held/file"; echo held/ >> "$root/repo/.git/info/exclude"; chmod 500 "$wt/held"; msg='Nothing needed changing.' ;;
+
+  commit)
+    echo "call $n" > "$wt/hello.txt"
+    git -C "$wt" add hello.txt && git -C "$wt" commit -q -m own && git -C "$wt" rev-parse HEAD > "$root/own" || exit 1
+    msg='Nothing needed changing.'
+    ;;
+  held) mkdir "$wt/held"; echo x > "$wt/held/file"; echo held/ >> "$root/repo/.git/info/exclude"; chmod 500 "$wt/held"; msg='Nothing needed changing.' ;;
   *) msg='Nothing needed changing.' ;;
 esac
 printf '%s' "$msg" > "$last"
@@ -272,6 +279,25 @@ fn attempts_that_change_nothing_leave_no_branch() {
     let report = read(outcome.report.as_deref().unwrap_or(Path::new("/nonexistent")));
     assert!(report.contains("- Best of 3: 3 of 3 attempts ran; none chosen"), "{report}");
     assert!(report.contains("- Last message: Nothing needed changing."), "{report}");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #5491"]
+fn an_attempt_that_committed_itself_keeps_its_commit_under_a_ref() {
+    let (repo, dir, fake) = setup("own-commit", &["commit"]);
+    let id = queue(&dir, &repo, None, "Add hello.txt");
+    let mut options = options(&fake);
+    options.best_of = 1;
+    options.nudges = 0;
+    let outcome = run(&dir, &options);
+    let root = repo.parent().unwrap_or(&repo);
+    let own = read(&root.join("own")).trim().to_string();
+    assert!(!own.is_empty(), "the stand-in made no commit: {:?}", outcome.lines);
+    let refs = git(&repo, &["for-each-ref", "--format=%(refname)", "--contains", &own]).unwrap_or_default();
+    let name = refs.lines().next().unwrap_or_default();
+    assert!(!name.is_empty(), "the agent's own commit went with its branch: {:?}", outcome.lines);
+    assert!(task(&dir, &id)["history"].to_string().contains(name), "no note names {name}: {}", task(&dir, &id));
 }
 
 #[test]

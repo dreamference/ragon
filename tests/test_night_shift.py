@@ -140,6 +140,14 @@ FAKE_RAGON = textwrap.dedent("""\
         os.makedirs(sub)
         subprocess.run(["git", "-C", sub, "init", "-q"], check=True)
         mode = "change"
+    if mode == "commit":
+        import subprocess
+        with open(os.path.join(cwd, "hello.txt"), "w") as handle:
+            handle.write("hi\\n")
+        subprocess.run(["git", "-C", cwd, "add", "hello.txt"], check=True)
+        subprocess.run(["git", "-C", cwd, "commit", "-q", "-m", "own"], check=True)
+        with open(os.path.join(cwd, "..", "..", "own"), "w") as handle:
+            subprocess.run(["git", "-C", cwd, "rev-parse", "HEAD"], stdout=handle, check=True)
     acts = mode in ("change", "refine") or (mode == "stall_then_act" and prompt == {nudge!r}) \\
         or (mode == "act_on_resume" and resume)
     if acts:
@@ -1472,6 +1480,17 @@ def test_no_change_and_no_announcement_is_no_change(setup, monkeypatch):
     assert status == "no-change"
     assert len(calls(setup)) == 1
     assert git(setup["repo"], "branch", "--list", "night/*").stdout == ""
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5491: the branch goes with the agent's own commit")
+def test_a_commit_the_agent_made_itself_is_kept_under_a_named_ref(setup, monkeypatch):
+    status, record, _ = run_task(setup, monkeypatch, "commit")
+    assert status == "no-change"
+    commit = (setup["night"] / "own").read_text().strip()
+    refs = git(setup["repo"], "for-each-ref", "--format=%(refname)", "--contains", commit).stdout
+    assert refs, "the agent's own commit went with its branch"
+    notes = [entry.get("note", "") for entry in record["history"]]
+    assert any(refs.split()[0] in note for note in notes), notes
 
 
 def test_a_staging_error_fails_before_acceptance_and_keeps_edits(setup, monkeypatch):

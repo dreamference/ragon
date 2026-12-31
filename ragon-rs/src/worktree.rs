@@ -2587,6 +2587,76 @@ mod tests {
         refs.lines().map(str::to_string).collect()
     }
 
+    #[test]
+    #[ignore = "bug #5491"]
+    fn prune_keeps_commits_when_the_session_tree_matches_its_base() {
+        let fixture = Fixture::new("prune-cancelling-commits");
+        let (session, _) = session_with_a_commit(&fixture);
+        run_git(&session.checkout, &["revert", "--no-edit", "HEAD"]);
+        let tip = run_git(&session.checkout, &["rev-parse", "HEAD"]);
+        assert_ne!(tip, session.base);
+        let base_tree = run_git(&fixture.repo(), &["rev-parse", "HEAD^{tree}"]);
+        assert_eq!(current_tree(&session.checkout).expect("session tree"), base_tree);
+
+        next_start(&fixture);
+
+        assert!(!refs_with(&fixture, &tip).is_empty(), "session commits lost their last named ref");
+    }
+
+    #[test]
+    #[ignore = "bug #5491"]
+    fn discard_keeps_the_single_commits_of_a_session_whose_folder_is_there() {
+        let fixture = Fixture::new("discard-commits");
+        let (session, commit) = session_with_a_commit(&fixture);
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!refs_with(&fixture, &commit).is_empty(), "the discard dropped the session's commit: {lines:?}");
+    }
+
+    #[test]
+    #[ignore = "bug #5491"]
+    fn discard_from_inside_leaves_another_branch_where_it_is() {
+        let fixture = Fixture::new("discard-other-branch");
+        let (session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        run_git(&session.checkout, &["checkout", "-q", "-b", "mine"]);
+        let commit = commit_work(&session.checkout);
+        let (lines, code) = discard(&session, true);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(run_git(&fixture.repo(), &["rev-parse", "mine"]), commit, "the discard moved another branch: {lines:?}");
+    }
+
+    #[test]
+    #[ignore = "bug #5491"]
+    fn a_second_discard_leaves_the_first_snapshot() {
+        let fixture = Fixture::new("discard-twice");
+        let (session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        std::fs::write(session.checkout.join("first.txt"), "first\n").unwrap();
+        assert_eq!(discard(&session, true).1, 0);
+        let first = run_git(&fixture.repo(), &["rev-parse", &snapshot_of(&session)]);
+        std::fs::write(session.checkout.join("second.txt"), "second\n").unwrap();
+        let (lines, code) = discard(&session, true);
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!refs_with(&fixture, &first).is_empty(), "the second discard overwrote the first snapshot: {lines:?}");
+    }
+
+    /// The recorded tree is named by a ref of the source's own worktree, so that Git reads it where
+    /// the changes are applied and fails to read it in the session: the second read of an apply that
+    /// finds nothing new fails, as when the folder vanishes between the two.
+    #[test]
+    #[ignore = "bug #5491"]
+    fn an_apply_whose_second_read_fails_does_not_count_the_commits_as_applied() {
+        let fixture = Fixture::new("apply-unread");
+        let (mut session, commit) = session_with_a_commit(&fixture);
+        run_git(&fixture.repo(), &["update-ref", "refs/worktree/applied", &commit]);
+        session.applied = Some("refs/worktree/applied".to_string());
+        session.write().unwrap();
+        let record = session.home.join(RECORD);
+        let (lines, code) = apply_session(session, &fixture.repo());
+        assert_eq!(code, 0, "{lines:?}");
+        let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(record).unwrap()).unwrap();
+        assert!(written["applied_commit"].is_null(), "a commit that was not applied is recorded as applied: {written}");
+    }
+
     fn snapshot_of(session: &Session) -> String {
         format!("{SNAPSHOTS}/{}", session.id)
     }
