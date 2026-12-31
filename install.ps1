@@ -722,9 +722,10 @@ function Edit-NodeMachinePath([string]$Dir, [bool]$Add) {
         if ($Add) { $Entries += $Dir }
         $Key.SetValue("Path", ($Entries -join ";"), $Kind)
     } finally { $Key.Close() }
-    # Setting and clearing a machine variable broadcasts WM_SETTINGCHANGE.
-    [Environment]::SetEnvironmentVariable("RAGON_PATH_CHANGED", "1", "Machine")
-    [Environment]::SetEnvironmentVariable("RAGON_PATH_CHANGED", $null, "Machine")
+    # Setting and clearing a machine variable broadcasts WM_SETTINGCHANGE. Its name is nobody else's.
+    $Notice = "RAGON_PATH_CHANGED_" + [Guid]::NewGuid().ToString("N")
+    [Environment]::SetEnvironmentVariable($Notice, "1", "Machine")
+    [Environment]::SetEnvironmentVariable($Notice, $null, "Machine")
 }
 
 # Checks the host before anything is changed; returns the list of problems.
@@ -1045,6 +1046,11 @@ function Invoke-NodeSidecars($Paths, $Tools, $Expect) {
     try {
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Zip).Hash.ToLower() -ne $Expect.Sidecars) {
             throw "the sidecar archive changed after it was checked; nothing was installed."
+        }
+        # Kept data can still have the journal of an install that never became healthy: the models of
+        # before it go back first, as the store takes one change at a time.
+        if (Test-Path -LiteralPath (Join-Path $Paths.Models ".rollback\journal.json")) {
+            Invoke-NodeTool $Tools.Ragon @("sidecars", "rollback-models", "--models", $Paths.Models) | Out-Null
         }
         Invoke-NodeTool $Tools.Ragon @("sidecars", "stage", "--archive", $Zip, "--tree", $Paths.Current, "--models", $Paths.Models) | Out-Null
         try {
@@ -2645,9 +2651,10 @@ if (-not $NoPath) {
     if (-not ($Entries -contains $InstallDir)) {
         $Key.SetValue("Path", (($Entries + $InstallDir) -join ";"), $Kind)
         # Setting and clearing a user variable through .NET broadcasts WM_SETTINGCHANGE, so new
-        # terminals see the PATH just written.
-        [Environment]::SetEnvironmentVariable("RAGON_PATH_CHANGED", "1", "User")
-        [Environment]::SetEnvironmentVariable("RAGON_PATH_CHANGED", $null, "User")
+        # terminals see the PATH just written. Its name is nobody else's.
+        $Notice = "RAGON_PATH_CHANGED_" + [Guid]::NewGuid().ToString("N")
+        [Environment]::SetEnvironmentVariable($Notice, "1", "User")
+        [Environment]::SetEnvironmentVariable($Notice, $null, "User")
         Say "Added $InstallDir to your PATH (new terminals see it)."
     }
     $Key.Close()

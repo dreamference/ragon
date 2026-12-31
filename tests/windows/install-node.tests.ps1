@@ -1323,9 +1323,8 @@ if ($SshConsentOnly) {
 if (-not $Regression -or $Regression -eq 5609) { Test-KeepDataUninstall }
 if (-not $Regression -or $Regression -eq 5627) { Test-UnicodeNodeRecord }
 if (-not $Regression -or $Regression -eq 5620) { Test-ClientPublishFailure }
-# Expected to fail, so only when asked for by number (tests/test_install_node_ps1.py).
-if ($Regression -eq 5004) { Test-KeptSidecarJournal }
-if ($Regression -eq 4764) { Test-PathChangeNotice }
+if (-not $Regression -or $Regression -eq 5004) { Test-KeptSidecarJournal }
+if (-not $Regression -or $Regression -eq 4764) { Test-PathChangeNotice }
 if ($Regression) {
     if ($Failures -or -not $Count) { throw "$Failures of $Count regression checks failed" }
     Write-Host "All $Count regression checks passed."

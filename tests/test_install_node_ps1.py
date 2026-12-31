@@ -633,9 +633,6 @@ def test_a_regression_number_still_picks_its_own_case(number: str, check: str) -
     assert LATE_SSH_CHECK not in output
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #5004: a kept model journal stops the next install; PATH notice"
-)
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
 @pytest.mark.parametrize("number", ["5004", "4764"])
 def test_an_install_settles_kept_models_and_leaves_the_environment_alone(number: str) -> None:
