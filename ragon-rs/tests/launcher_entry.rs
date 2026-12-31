@@ -968,7 +968,6 @@ fn telemetry_store_runs_until_its_owner_lets_go() {
 }
 
 #[test]
-#[ignore = "bug #6514: a missing Night Shift task gives a successful shell status"]
 fn missing_night_task_fails_in_the_shell() {
     let dir = home().join("night-project");
     std::fs::create_dir(&dir).unwrap();

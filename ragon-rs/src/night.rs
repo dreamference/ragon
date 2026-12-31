@@ -282,7 +282,7 @@ pub fn command(args: &str, cwd: &Path) -> Vec<String> {
         return vec![refusal];
     }
     match night_dir() {
-        Some(dir) => run_as_client(&dir, Request::from_line(args), cwd),
+        Some(dir) => run_as_client(&dir, Request::from_line(args), cwd).0,
         None => vec!["Night Shift: could not resolve CODEX_HOME".to_string()],
     }
 }
@@ -320,11 +320,12 @@ pub fn run_cli(args: &[String]) -> i32 {
         println!("{refusal}");
         return 1;
     }
-    let failed = matches!(request, Request::Usage(_));
-    for line in run_as_client(&dir, request, &cwd) {
+    let usage = matches!(request, Request::Usage(_));
+    let (lines, missing_task) = run_as_client(&dir, request, &cwd);
+    for line in lines {
         println!("{line}");
     }
-    i32::from(failed) * 2
+    if usage { 2 } else { i32::from(missing_task) }
 }
 
 /// Shares template dispatch between the manual runners and the automation scheduler.
@@ -425,9 +426,9 @@ pub(crate) fn runner_present() -> bool {
 /// [`run`], and on a client without ragon-admin the sender's part (night_send.rs): a task queued
 /// `--on <node>` is handed over at once, and `/night list` and `/night show` first ask the nodes
 /// about what they hold.
-fn run_as_client(dir: &Path, request: Request, cwd: &Path) -> Vec<String> {
+fn run_as_client(dir: &Path, request: Request, cwd: &Path) -> (Vec<String>, bool) {
     if !crate::night_send::is_sender(runner_present()) {
-        return run(dir, request, cwd);
+        return command_output(lines(dir, request, cwd));
     }
     let repo = repo_root(cwd);
     let mut before = Vec::new();
@@ -435,41 +436,48 @@ fn run_as_client(dir: &Path, request: Request, cwd: &Path) -> Vec<String> {
         before = crate::night_send::refresh(dir, repo);
     }
     let for_a_node = matches!(&request, Request::Add { on: Some(_), .. });
-    let mut lines = run(dir, request, cwd);
+    let (mut lines, missing_task) = command_output(lines(dir, request, cwd));
     let id = lines.first().and_then(|line| line.strip_prefix("Queued ")).and_then(|rest| rest.split_whitespace().next()).map(str::to_string);
     if let (true, Some(repo), Some(id)) = (for_a_node, &repo, id) {
         lines.extend(crate::night_send::after_add(dir, repo, &id));
     }
     before.extend(lines);
-    before.iter().map(|line| printable(line)).collect()
+    (before.iter().map(|line| printable(line)).collect(), missing_task)
 }
 
 /// Does what `request` asks, in queue directory `dir`, for the repository containing `cwd`. Every
 /// line is `printable`: the shell form prints it, and the TUI's history writes a line's text to the
 /// terminal as it is.
 pub fn run(dir: &Path, request: Request, cwd: &Path) -> Vec<String> {
-    lines(dir, request, cwd).iter().map(|line| printable(line)).collect()
+    command_output(lines(dir, request, cwd)).0
 }
 
-fn lines(dir: &Path, request: Request, cwd: &Path) -> Vec<String> {
+fn command_output(result: Result<Vec<String>, String>) -> (Vec<String>, bool) {
+    match result {
+        Ok(lines) => (lines.iter().map(|line| printable(line)).collect(), false),
+        Err(missing_task) => (vec![printable(&missing_task)], true),
+    }
+}
+
+fn lines(dir: &Path, request: Request, cwd: &Path) -> Result<Vec<String>, String> {
     let repo = match repo_root(cwd) {
         Some(repo) => repo,
         None if matches!(request, Request::Usage(_) | Request::ListAll) => PathBuf::new(),
-        None => return vec!["Night Shift needs a git repository, and this directory is not in one.".to_string()],
+        None => return Ok(vec!["Night Shift needs a git repository, and this directory is not in one.".to_string()]),
     };
-    match request {
+    Ok(match request {
         Request::Usage(text) => vec![text],
         Request::List => list(dir, &repo),
         Request::ListAll => list_all(dir),
         Request::Retry(id) => retry(dir, &repo, cwd, &id),
         Request::Add { test, on, best_of, task } => add(dir, &repo, cwd, test, on, best_of, &task, None),
         Request::Show(id) => show(dir, &repo, &id),
-        Request::Apply(id) => apply(dir, &repo, cwd, &id),
+        Request::Apply(id) => return apply(dir, &repo, cwd, &id),
         Request::ApplyAttempt(id, k) => apply_attempt(dir, &repo, cwd, &id, k),
-        Request::Drop(id) => drop_task(dir, &repo, &id),
+        Request::Drop(id) => return drop_task(dir, &repo, &id),
         Request::Report => report(dir, &repo),
         Request::Send => crate::night_send::command_send(dir, &repo, runner_present()),
-    }
+    })
 }
 
 /// The signed-in username and user id: the `email` claim holds the username and `chatgpt_user_id`
@@ -843,13 +851,13 @@ fn apply_attempt(dir: &Path, repo: &Path, cwd: &Path, id: &str, k: u32) -> Vec<S
 /// `/night apply <id>`: the task's branch, from its base, applied to the checkout `cwd` is in as
 /// uncommitted changes, all or nothing (worktree.rs's `apply_between`, shared with
 /// `/worktree apply`). The runner never merges; this is the user's step, taken when they ask.
-fn apply(dir: &Path, repo: &Path, cwd: &Path, id: &str) -> Vec<String> {
+fn apply(dir: &Path, repo: &Path, cwd: &Path, id: &str) -> Result<Vec<String>, String> {
     let Some((task, storage)) = find_result(dir, repo, id) else {
-        return vec![format!("No task {id} for this repository (see /night list).")];
+        return Err(format!("No task {id} for this repository (see /night list)."));
     };
     let id = text(&task, "id");
     let Some(branch) = task["result"]["branch"].as_str() else {
-        return vec![format!("{id} is {}: it has no branch to apply.", text(&task, "status"))];
+        return Ok(vec![format!("{id} is {}: it has no branch to apply.", text(&task, "status"))]);
     };
     let mut lines = Vec::new();
     if let Some(at) = task["applied"]["at"].as_str() {
@@ -877,12 +885,12 @@ fn apply(dir: &Path, repo: &Path, cwd: &Path, id: &str) -> Vec<String> {
         }
         Err(refused) => lines.extend(refused),
     }
-    lines
+    Ok(lines)
 }
 
-fn drop_task(dir: &Path, repo: &Path, id: &str) -> Vec<String> {
+fn drop_task(dir: &Path, repo: &Path, id: &str) -> Result<Vec<String>, String> {
     let Some(found) = find(dir, repo, id) else {
-        return vec![format!("No task {id} for this repository (see /night list).")];
+        return Err(format!("No task {id} for this repository (see /night list)."));
     };
     let id = text(&found, "id");
     let id = id.as_str();
@@ -897,7 +905,7 @@ fn drop_task(dir: &Path, repo: &Path, id: &str) -> Vec<String> {
         set_status(task, next, None);
         Ok(next)
     });
-    match outcome {
+    Ok(match outcome {
         Ok("cancelled") => vec![format!("Cancelled {id}.")],
         Ok(_) if text(&found, "status") == "sent" => vec![format!(
             "{id} is on {}; the next night run here tells that node to stop it.",
@@ -905,7 +913,7 @@ fn drop_task(dir: &Path, repo: &Path, id: &str) -> Vec<String> {
         )],
         Ok(_) => vec![format!("{id} is running; it stops at its next step.")],
         Err(message) => vec![message],
-    }
+    })
 }
 
 fn report(dir: &Path, repo: &Path) -> Vec<String> {
@@ -1605,9 +1613,9 @@ mod tests {
         assert!(show(&dir, &repo, &id).iter().any(|line| line == "  Rename a function"));
         // A unique suffix is enough to name a task.
         let suffix = &id[id.len() - 3..];
-        assert_eq!(drop_task(&dir, &repo, suffix), vec![format!("Cancelled {id}.")]);
+        assert_eq!(drop_task(&dir, &repo, suffix).unwrap(), vec![format!("Cancelled {id}.")]);
         assert_eq!(text(&tasks_for(&dir, &repo)[0], "status"), "cancelled");
-        assert!(drop_task(&dir, &repo, &id)[0].contains("nothing to cancel"));
+        assert!(drop_task(&dir, &repo, &id).unwrap()[0].contains("nothing to cancel"));
         // No staging or lock files are mistaken for tasks.
         assert_eq!(tasks_for(&dir, &repo).len(), 1);
     }
@@ -1711,7 +1719,7 @@ mod tests {
             Ok(())
         })
         .unwrap_or_default();
-        assert!(drop_task(&dir, &repo, &id)[0].contains("tells that node to stop it"));
+        assert!(drop_task(&dir, &repo, &id).unwrap()[0].contains("tells that node to stop it"));
         assert_eq!(text(&tasks_for(&dir, &repo)[0], "status"), "cancel-requested");
         // Without --on the field is there and empty: the runner reads it as "run it here".
         run(&dir, Request::from_line("add Here"), &repo);
@@ -1728,7 +1736,7 @@ mod tests {
             Ok(())
         })
         .unwrap_or_default();
-        assert!(drop_task(&dir, &repo, &id)[0].contains("stops at its next step"));
+        assert!(drop_task(&dir, &repo, &id).unwrap()[0].contains("stops at its next step"));
         assert_eq!(text(&tasks_for(&dir, &repo)[0], "status"), "cancel-requested");
     }
 
