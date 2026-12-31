@@ -436,10 +436,10 @@ class AccountLifecycle:
             with outside():
                 FileLock.lock(handle)
             erased = self._erase_locked(user_id, username, outside)
-            if erased or not self._erasable(user_id):
-                # Windows refuses while another wiper has it open; the last one removes it.
-                with suppress(OSError):
-                    lock.unlink()
+        if erased or not self._erasable(user_id):
+            # Windows refuses while another wiper has it open; the last one removes it.
+            with suppress(OSError):
+                lock.unlink(missing_ok=True)
         return erased
 
     def _erase_locked(

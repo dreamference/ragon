@@ -575,6 +575,8 @@ def test_a_slow_erasure_in_the_service_holds_up_no_other_request(fx: Fixture) ->
     fx.now += KEEP_SECONDS
     wiping, release, waiting = threading.Event(), threading.Event(), threading.Event()
     released_in_time: list[bool] = []
+    refused: list[str] = []
+    started: list[threading.Thread] = []
 
     def wipe(user_id: str, username: str) -> None:
         wiping.set()
@@ -590,12 +592,15 @@ def test_a_slow_erasure_in_the_service_holds_up_no_other_request(fx: Fixture) ->
 
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
+        started.append(thread)
         return thread
 
     def purge_again() -> None:
         waiting.set()
-        with pytest.raises(AccountsError, match="is over"):
+        try:
             fx.life.restore("ana", "root")
+        except AccountsError as error:
+            refused.append(str(error))
 
     try:
         server.maintenance = fx.life.sweep
@@ -612,12 +617,13 @@ def test_a_slow_erasure_in_the_service_holds_up_no_other_request(fx: Fixture) ->
         assert second.is_alive()
     finally:
         release.set()
-        for thread in threading.enumerate():
-            if thread is not threading.current_thread() and thread.daemon:
+        for thread in [*started, getattr(server, "_maintainer", None)]:
+            if thread is not None:
                 thread.join(10)
         server.server_close()
 
     assert released_in_time == [True]
+    assert len(refused) == 1 and "is over" in refused[0] and "pending" not in refused[0], refused
     assert not fx.store.db.execute("SELECT 1 FROM users WHERE username = 'ana'").fetchone()
 
 

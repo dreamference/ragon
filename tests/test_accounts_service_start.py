@@ -305,6 +305,14 @@ def test_feedback_retention_runs_without_requests(
     assert store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone() is None
 
 
+def _join_maintenance(server: AccountsParallelServer) -> None:
+    """Wait for the server's maintenance thread, where one was started."""
+    maintainer = getattr(server, "_maintainer", None)
+    if maintainer is not None:
+        maintainer.join(10)
+        assert not maintainer.is_alive()
+
+
 class DueSweep:
     """A served primary whose hourly erasure is due and waits for the held account lock."""
 
@@ -374,16 +382,17 @@ class DueSweep:
     def _let_the_startup_run_end(self) -> None:
         """The run at startup has its own thread; it is over before the account is removed."""
         deadline = time.monotonic() + 10
-        while self.httpd._maintainer is None and time.monotonic() < deadline:
+        while getattr(self.httpd, "_maintainer", None) is None and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert self.httpd._maintainer is not None
-        self.httpd._maintainer.join(10)
+        _join_maintenance(self.httpd)
 
     def finish(self) -> int:
         """Release the account lock and return the service's exit status once it has stopped."""
         self.httpd._accounts.release()
         self.httpd.shutdown()
         self.thread.join(10)
+        # The hourly run has its own thread; it is over before the rows and files are read.
+        _join_maintenance(self.httpd)
         assert not self.thread.is_alive()
         return self.statuses[0]
 
@@ -465,14 +474,14 @@ def test_primary_listener_erases_on_the_hour_without_requests(tmp_path, monkeypa
 
     def serve(server):
         nonlocal moment
-        server._maintainer.join(10)
+        _join_maintenance(server)
         AccountLifecycle(store, clock=lambda: 1.0).remove("person", "admin")
         moment += 3599
         server.service_actions()
         assert store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
         moment += 1
         server.service_actions()
-        server._maintainer.join(10)
+        _join_maintenance(server)
         assert not store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
 
     monkeypatch.setattr(accounts_parallel_server.AccountsParallelServer, "serve_forever", serve)
@@ -505,7 +514,7 @@ def test_the_listener_serves_while_the_startup_erasure_wipes(tmp_path, monkeypat
     def serve(server):
         served.append(not released_in_time)
         release.set()
-        server._maintainer.join(10)
+        _join_maintenance(server)
 
     monkeypatch.setattr(accounts_parallel_server.AccountsParallelServer, "serve_forever", serve)
     assert AccountsService.main(["--port", "0", "--store", str(path)]) == 0
