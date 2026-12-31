@@ -608,7 +608,7 @@ describe("an edit of a hunk whose file changes meanwhile", () => {
       expect(buttons("Save")).toHaveLength(0);
     };
 
-    it.fails("bug #6716: does not carry the draft to a distant hunk that now has its former lines", async () => {
+    it("bug #6716: does not carry the draft to a distant hunk that now has its former lines", async () => {
       const dir = await twice(eight("eight"), block);
       const typed = await draft(0, "eight", "eight, mine");
       const newer = text(eight("eight, by the agent"), eight("eight"));
@@ -617,7 +617,7 @@ describe("an edit of a hunk whose file changes meanwhile", () => {
       await keptReadOnly(dir, typed, newer);
     });
 
-    it.fails("bug #6716: does not carry the draft to a hunk that took the line number its own had", async () => {
+    it("bug #6716: does not carry the draft to a hunk that took the line number its own had", async () => {
       const dir = await twice(block, eight("eight"));
       const typed = await draft(0, "eight", "eight, mine");
       // 34 lines on top move the first copy to where the second one was.

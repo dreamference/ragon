@@ -10,7 +10,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type Mouse
 
 import * as bridge from "./bridge";
 import { anchorLine, findingMessage, repoPath, type Finding } from "./findings";
-import { canPatchHunk, commentsMessage, editable, editPatch, zeroContext, fingerprint, hunkNewText, hunkPatch, parseDiff, splitRows, type DiffLine, type FileDiff, type ReviewComment } from "./diff";
+import { canPatchHunk, commentsMessage, editable, editPatch, zeroContext, fingerprint, hunkNewText, hunkPatch, parseDiff, splitRows, type DiffLine, type FileDiff, type Hunk, type ReviewComment } from "./diff";
 import { Icon } from "./icons";
 import { keyLabel } from "./keymap";
 import { filesIn, repoName, repoOption, turnBase, turnLines, type Lines } from "./repos";
@@ -117,7 +117,9 @@ export function ReviewPane(props: ReviewPaneProps) {
   const [draft, setDraft] = useState<AnchoredComment | null>(null);
   const [message, setMessage] = useState("");
   /** A hunk being edited in place (item 16): where it was and its lines (`base`) when Edit was pressed, whether no other hunk of the file had those lines (`only`), and the text so far. */
-  const [editing, setEditing] = useState<{ root: string; path: string; start: number; base: string; only: boolean; text: string } | null>(null);
+  const [editing, setEditing] = useState<{ root: string; path: string; base: string; only: boolean; text: string } | null>(null);
+  /** Where the edited hunk was in the last diff that had it. */
+  const editPlace = useRef<Pick<Hunk, "oldStart" | "newStart"> | null>(null);
   const [includeUnstaged, setIncludeUnstaged] = useState(false);
   const [forcePush, setForcePush] = useState(props.forcePushDefault);
   const [editors, setEditors] = useState<bridge.Editor[]>([]);
@@ -334,10 +336,16 @@ export function ReviewPane(props: ReviewPaneProps) {
   const conflicts = new Set(ready ? status?.files.filter((file) => file.staged === "U").map((file) => file.path) : []);
   // The diff is read again under a draft. The draft goes with the hunk that still has the lines it was made from,
   // also when that hunk moved; with none, it is kept on screen but cannot be saved over the lines there now.
+  // Staging a hunk before it moves only its old start, a change of the lines above only its new one: a hunk
+  // with neither is another place that has the same lines, and with two such hunks the place is not known.
   const draftHere = editing !== null && ready && scope === "unstaged" && editing.root === root;
   const editedFile = draftHere ? files.find((file) => file.path === editing.path && !conflicts.has(file.path)) : undefined;
-  const sameLines = editedFile?.hunks.filter((hunk, index) => editable(editedFile, index) && hunkNewText(hunk) === editing?.base) ?? [];
-  const editedHunk = sameLines.find((hunk) => hunk.newStart === editing?.start) ?? (editing?.only && sameLines.length === 1 ? sameLines[0] : undefined);
+  const samePlace = editedFile?.hunks.filter((hunk, index) => editable(editedFile, index) && hunkNewText(hunk) === editing?.base &&
+    (hunk.newStart === editPlace.current?.newStart || (editing?.only && hunk.oldStart === editPlace.current?.oldStart))) ?? [];
+  const editedHunk = samePlace.length === 1 ? samePlace[0] : undefined;
+  useEffect(() => {
+    if (editedHunk) editPlace.current = editedHunk;
+  }, [editedHunk]);
   const draftLeft = draftHere && !editedHunk;
   const wholeFiles = files.filter((file) => !conflicts.has(file.path));
   const wholeFilePaths = wholeFiles.map((file) => file.path);
@@ -367,7 +375,8 @@ export function ReviewPane(props: ReviewPaneProps) {
           {editable(file, index) && file.hunks[index] !== editedHunk ? (
             <button className="link-button" disabled={draftLeft} title={draftLeft ? "Close the kept edit first" : undefined} onClick={() => {
               const base = hunkNewText(file.hunks[index]);
-              setEditing({ root, path: file.path, start: file.hunks[index].newStart, base, only: file.hunks.filter((hunk) => hunkNewText(hunk) === base).length === 1, text: base });
+              editPlace.current = file.hunks[index];
+              setEditing({ root, path: file.path, base, only: file.hunks.filter((hunk) => hunkNewText(hunk) === base).length === 1, text: base });
             }}>Edit</button>
           ) : null}
           <button className="link-button" onClick={() => void step("stage", () => bridge.git.apply(root, patch, { cached: true }))}>Stage hunk</button>
