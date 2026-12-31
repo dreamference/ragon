@@ -3230,6 +3230,48 @@ def test_out_files_are_kept_beside_the_job_and_never_committed(job_node, capsysb
             NodeJob.validate(job_request(**changes))
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6268: tracked files under --out are committed deleted")
+@pytest.mark.parametrize("elsewhere", [True, False])
+def test_out_on_a_tracked_folder_leaves_it_out_of_the_commit(job_node, tmp_path, elsewhere):
+    from dreamference.node import NodeJob
+
+    def run(*args):
+        return subprocess.run(
+            ["git", "-C", str(tmp_path / "source"), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    (tmp_path / "source" / "ckpt").mkdir()
+    for name in (".gitkeep", "base.txt", "old.txt"):
+        (tmp_path / "source" / "ckpt" / name).write_text("base\n", encoding="utf-8")
+    run("add", "-A")
+    run("commit", "-q", "-m", "baseline")
+    run("push", "-q", str(job_node["repo"]), "HEAD:refs/jobs/y")
+    script = "echo w > ckpt/w.bin && echo new > ckpt/base.txt && rm ckpt/old.txt"
+    if elsewhere:
+        script += " && echo two >> data.txt"
+    job = NodeJob.submit(
+        job_request(commit=run("rev-parse", "HEAD"), out="ckpt", command=["bash", "-c", script]),
+        "/x",
+    )
+    assert NodeJob.execute(job["id"]) == 0
+    record = NodeJob.read(job["id"])
+    assert record["out_files"] == 3
+    if not elsewhere:
+        # Nothing but the output folder changed: there is nothing to commit.
+        assert record["branch"] is None, record.get("note")
+        return
+    changed = subprocess.run(
+        ["git", "--git-dir", str(job_node["repo"]), "show", "--name-status", "--format="]
+        + [f"job/{job['id']}"],
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    assert changed == ["M", "data.txt"]
+
+
 def test_a_job_cannot_make_the_node_run_its_git_hooks(job_node, tmp_path):
     from dreamference.node import NodeJob
 
