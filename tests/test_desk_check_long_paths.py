@@ -73,7 +73,9 @@ def test_previews_of_a_long_basename_are_published(desk_check, tmp_path, monkeyp
 
 
 @pytest.mark.skipif(os.name != "nt", reason="requires the Windows filesystem")
-def test_a_short_input_publishes_three_real_previews_twice(desk_check, tmp_path, monkeypatch, capsys):
+def test_a_short_input_publishes_three_real_previews_twice(
+    desk_check, tmp_path, monkeypatch, capsys
+):
     from reportlab.pdfgen.canvas import Canvas
 
     # Keep the ordinary input below MAX_PATH and make the output layout exceed it.
