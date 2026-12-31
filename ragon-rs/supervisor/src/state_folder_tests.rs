@@ -29,8 +29,8 @@ impl Drop for Node {
     fn drop(&mut self) {
         // A test that failed may leave an entry that denies the deletion.
         #[cfg(target_os = "macos")]
-        // Not `chmod -R`: from macOS 27.3 on it waits for ever at a test's named pipe.
-        let _ = std::process::Command::new("/usr/bin/find").arg(&self.base).args(["!", "-type", "p", "-exec", "/bin/chmod", "-h", "-N", "{}", ";"]).status();
+        // Not `chmod -R`: on macOS 27.3 it was seen waiting for ever at a test's named pipe.
+        let _ = std::process::Command::new("/usr/bin/find").arg(&self.base).args(["!", "-type", "p", "!", "-type", "l", "-exec", "/bin/chmod", "-N", "{}", ";"]).status();
         let _ = std::fs::remove_dir_all(&self.base);
     }
 }
