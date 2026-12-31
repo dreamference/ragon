@@ -629,3 +629,50 @@ def test_restore_accepts_legacy_unicode_index_counts(tmp_path, with_after):
     else:
         del record["after"]
     assert AccountsThreadMove.restore(record) == before
+
+
+@pytest.mark.parametrize("changed", ["db", "index"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_restore_preserves_same_count_edits(tmp_path, changed, interrupted):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    if interrupted:
+        with (
+            patch.object(AccountsThreadMove, "_delete_rows", side_effect=OSError("stopped")),
+            pytest.raises(OSError, match="stopped"),
+        ):
+            AccountsThreadMove.restore(record)
+    if changed == "db":
+        db_path = home / "state_5.sqlite"
+        with contextlib.closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("UPDATE threads SET title = ? WHERE id = ?", ("later edit", OWNER_SIGNAL))
+        before = db_path.read_bytes()
+    else:
+        db_path = home / "history.jsonl"
+        before = db_path.read_bytes().replace(b'"ts":', b'"updated":')
+        assert before != db_path.read_bytes()
+        db_path.write_bytes(before)
+    root_before = AccountsThreadMove.manifest(root)
+
+    with pytest.raises(AccountsError, match="used since|changed since"):
+        AccountsThreadMove.restore(record)
+    assert db_path.read_bytes() == before
+    assert AccountsThreadMove.manifest(root) == root_before
+
+
+def test_restore_refuses_second_restore_while_first_is_writing(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    restore = AccountsThreadMove._restore
+
+    def during_restore(*args, **kwargs):
+        with patch.object(AccountsThreadMove, "_restore", wraps=restore) as second:
+            with pytest.raises(AccountsError, match="another move-threads or --restore"):
+                AccountsThreadMove.restore(record)
+            second.assert_not_called()
+        return restore(*args, **kwargs)
+
+    with patch.object(AccountsThreadMove, "_restore", side_effect=during_restore):
+        assert AccountsThreadMove.restore(record) == record["before"]["home"]
