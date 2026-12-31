@@ -3981,3 +3981,29 @@ os.execv({real:?}, [{real:?}] + sys.argv[1:])
     assert!(error.contains("timed out after 1 s"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(30));
 }
+
+#[test]
+#[ignore = "bug #6493: eviction can remove an entry during lock acquisition"]
+fn eviction_holds_the_entry_lock_while_removing() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, _home) = scratch_home();
+    let cache = ragon_docs::config::pdf_cache_dir();
+    std::fs::create_dir_all(&cache).unwrap();
+    let name = "pdf-000000000001";
+    let db = ragon_docs::config::db_path(name);
+    let lock_path = cache.join(format!("{name}.lock"));
+    std::fs::write(&db, "cached").unwrap();
+    let gate = std::fs::File::create(cache.join("entries.lock")).unwrap();
+    ragon_docs::host::flock(&gate, false).unwrap();
+    let opened = std::fs::File::create(&lock_path).unwrap();
+
+    assert_eq!(ragon_docs::pdf_search::evict(0, 1, &[]), 0);
+    assert!(db.exists() && lock_path.exists());
+    ragon_docs::host::flock(&opened, false).unwrap();
+    drop(gate);
+    assert_eq!(ragon_docs::pdf_search::evict(0, 1, &[]), 0);
+    drop(opened);
+
+    assert_eq!(ragon_docs::pdf_search::evict(0, 1, &[]), 1);
+    assert!(!db.exists() && !lock_path.exists());
+}
