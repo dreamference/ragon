@@ -370,6 +370,15 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6731"]
+    fn a_dead_first_address_does_not_drop_the_image() {
+        // The server listens on IPv4 loopback only, so nothing answers on the first address.
+        let port = serve(vec![("/img", "200 OK", "", PNG.to_vec())]);
+        let f = fetcher(&["::1", "127.0.0.1"]);
+        assert_eq!(get(&f, format!("http://ok.test:{port}/img"), 100).unwrap(), PNG);
+    }
+
+    #[test]
     fn a_redirect_to_a_non_exempt_host_is_checked_again() {
         let port = serve(vec![("/r", "301 Moved Permanently", "Location: http://evil.test:1/x.png\r\n", Vec::new())]);
         let err = get(&local_fetcher(), format!("http://ok.test:{port}/r"), 100).unwrap_err();

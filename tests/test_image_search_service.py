@@ -641,6 +641,53 @@ def test_a_relative_redirect_is_followed_on_the_same_host():
     assert body.startswith(b"\xff\xd8\xff")
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6731: only the first resolved address is tried")
+def test_a_dead_first_address_does_not_drop_the_image(monkeypatch):
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class _Image(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "7")
+            self.end_headers()
+            self.wfile.write(b"\xff\xd8\xffdata")
+
+        def log_message(self, fmt, *args):
+            pass
+
+    def resolver(host, port):
+        # One entry per socket type, as `getaddrinfo` answers; nothing listens on the first.
+        return [(2, kind, 0, "", (ip, 0)) for ip in ("::1", "127.0.0.1") for kind in (1, 2)]
+
+    real_connect = socket.create_connection
+    tried = []
+
+    def watching_connect(address, timeout=None, *args, **kwargs):
+        tried.append((address[0], timeout))
+        return real_connect(address, timeout, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "create_connection", watching_connect)
+    server = HTTPServer(("127.0.0.1", 0), _Image)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        body = HardenedFetcher.fetch(
+            f"http://ok.test:{server.server_address[1]}/a",
+            1024,
+            5.0,
+            allow_hosts=frozenset({"ok.test"}),
+            resolver=resolver,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert body == b"\xff\xd8\xffdata"
+    # Each address once, and a silent first one could not have used up the whole limit.
+    assert [ip for ip, _ in tried] == ["::1", "127.0.0.1"]
+    assert tried[0][1] < 5.0
+
+
 def test_a_redirect_to_a_private_host_is_refused_on_the_second_hop():
     answers = {"img.example": "8.8.8.8", "internal.example": "10.1.2.3"}
 
