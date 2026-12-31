@@ -1431,3 +1431,214 @@ async fn a_resumed_gateway_does_not_run_an_already_accepted_message_after_restar
         "replayed Discord message 1001 started a second turn after bridge restart"
     );
 }
+
+#[tokio::test]
+#[ignore = "bug #6327"]
+async fn stop_ends_the_command_of_the_stopped_turn_only() {
+    use ragon_chat::agent::{AgentCommand, AgentHandle, CONNECTED};
+    use ragon_chat::hub::{Hub, HubConfig};
+    use ragon_web_server::policy::{POLICY_JSON, Policy, PromptSource};
+    use std::collections::HashSet;
+
+    struct BridgePrompts(std::path::PathBuf);
+    impl PromptSource for BridgePrompts {
+        fn composed(&self, _name: &str) -> Result<String, String> {
+            Ok("fixture chat prompt".to_string())
+        }
+        fn new_scratch_folder(&self, _prompt: &str) -> Result<String, String> {
+            std::fs::create_dir_all(&self.0).unwrap();
+            Ok(self.0.to_string_lossy().into_owned())
+        }
+        fn scratch_folder_of(&self, _thread_id: &str) -> Option<String> {
+            Some(self.0.to_string_lossy().into_owned())
+        }
+        fn airgapped_on(&self, _thread_id: Option<&str>) -> bool {
+            false
+        }
+        fn is_bridge(&self) -> bool {
+            true
+        }
+    }
+
+    let (_stand, api) = stand_in(default_answer()).await;
+    let dir = scratch("stop-turn-terminals");
+    let cwd = dir.join("ask");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cwd_str = cwd.to_string_lossy().into_owned();
+
+    let live_terminals: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
+    let terminals = live_terminals.clone();
+    let (agent, mut commands) = AgentHandle::channel();
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+    let prompts = BridgePrompts(cwd);
+    let policy = Policy::parse(POLICY_JSON).unwrap();
+
+    tokio::spawn(async move {
+        let mut pending = HashSet::new();
+        let mut next_id = 1u64;
+        let mut turn_num = 0u32;
+        while let Some(command) = commands.recv().await {
+            match command {
+                AgentCommand::Request { method, params, reply, .. } => {
+                    let id = next_id;
+                    next_id += 1;
+                    if let Err(err) = policy.vet_outgoing(&json!({ "id": id, "method": &method, "params": &params }), &mut pending, &prompts) {
+                        let _ = reply.send(Err(err));
+                        continue;
+                    }
+                    let answer = match method.as_str() {
+                        "thread/start" => Ok(json!({ "thread": { "id": "thread-1" } })),
+                        "thread/name/set" => Ok(json!({})),
+                        "turn/start" => {
+                            turn_num += 1;
+                            let turn_id = format!("turn-{turn_num}");
+                            let item_id = format!("item-{turn_num}");
+                            let proc_id = format!("{}", 100 + turn_num);
+                            let cmd = if turn_num == 1 { "sleep 300 &" } else { "sleep 600" };
+                            terminals.lock().unwrap().push((item_id.clone(), proc_id.clone(), cmd.to_string()));
+                            let _ = events_tx.send(json!({
+                                "method": "turn/started",
+                                "params": { "threadId": "thread-1", "turn": { "id": turn_id } }
+                            }));
+                            let _ = events_tx.send(json!({
+                                "method": "item/started",
+                                "params": {
+                                    "threadId": "thread-1",
+                                    "turnId": turn_id,
+                                    "startedAtMs": 1000 * u64::from(turn_num),
+                                    "item": {
+                                        "type": "commandExecution",
+                                        "id": item_id,
+                                        "command": cmd,
+                                        "cwd": cwd_str,
+                                        "processId": proc_id,
+                                        "status": "inProgress",
+                                        "commandActions": []
+                                    }
+                                }
+                            }));
+                            if turn_num == 1 {
+                                let _ = events_tx.send(json!({
+                                    "method": "turn/completed",
+                                    "params": { "threadId": "thread-1", "turn": { "id": "turn-1", "status": "completed" } }
+                                }));
+                            }
+                            Ok(json!({ "turn": { "id": format!("turn-{turn_num}") } }))
+                        }
+                        "turn/interrupt" => {
+                            let turn_id = params.get("turnId").and_then(Value::as_str).unwrap_or("turn-2").to_string();
+                            let _ = events_tx.send(json!({
+                                "method": "turn/completed",
+                                "params": { "threadId": "thread-1", "turn": { "id": turn_id, "status": "interrupted" } }
+                            }));
+                            Ok(json!({}))
+                        }
+                        "thread/backgroundTerminals/list" => {
+                            let data: Vec<Value> = terminals
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .map(|(item_id, process_id, command)| {
+                                    json!({
+                                        "itemId": item_id,
+                                        "processId": process_id,
+                                        "command": command,
+                                        "cwd": cwd_str,
+                                        "osPid": null,
+                                        "cpuPercent": null,
+                                        "rssKb": null
+                                    })
+                                })
+                                .collect();
+                            Ok(json!({ "data": data, "nextCursor": null }))
+                        }
+                        "thread/backgroundTerminals/terminate" | "command/exec/terminate" => {
+                            let target = params.get("processId").and_then(Value::as_str).unwrap_or_default();
+                            let mut guard = terminals.lock().unwrap();
+                            let before = guard.len();
+                            guard.retain(|(_, pid, _)| pid != target);
+                            Ok(json!({ "terminated": guard.len() != before }))
+                        }
+                        "thread/backgroundTerminals/clean" => {
+                            terminals.lock().unwrap().clear();
+                            Ok(json!({}))
+                        }
+                        _ => Ok(json!({})),
+                    };
+                    let _ = reply.send(answer);
+                }
+                AgentCommand::Web { path, reply, .. } => {
+                    let answer = match path.strip_prefix("/api/airgapped?thread=") {
+                        Some(thread) => json!({ "thread": thread, "level": "off" }),
+                        None => json!({}),
+                    };
+                    let _ = reply.send(Ok(answer));
+                }
+                AgentCommand::WebRequest { reply, .. } => {
+                    let _ = reply.send(Ok(json!({})));
+                }
+                AgentCommand::MadeFiles { reply, .. } => {
+                    let _ = reply.send(Ok(Vec::new()));
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+    let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel();
+    let mut events = Events::new(api, dir.clone(), inbound_tx, None);
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), agent, Box::new(|| false));
+    hub.add_adapter("discord", outbound_tx);
+    hub.on_event(json!({ "method": CONNECTED, "params": { "link": "own" } })).await;
+
+    // Turn 1 starts a background terminal ("101") and completes with it still running.
+    let mut first = dm("111", "222", "start background server");
+    first["id"] = json!("101");
+    events.handle("MESSAGE_CREATE", &first).await;
+    while let Ok(msg) = inbound_rx.try_recv() {
+        hub.on_inbound(msg).await;
+    }
+    while let Ok(ev) = events_rx.try_recv() {
+        hub.on_event(ev).await;
+    }
+
+    // Turn 2 starts a long shell command ("102") that is still running when /stop arrives.
+    let mut second = dm("111", "222", "sleep 600");
+    second["id"] = json!("102");
+    events.handle("MESSAGE_CREATE", &second).await;
+    while let Ok(msg) = inbound_rx.try_recv() {
+        hub.on_inbound(msg).await;
+    }
+    while let Ok(ev) = events_rx.try_recv() {
+        hub.on_event(ev).await;
+    }
+    assert_eq!(
+        live_terminals.lock().unwrap().iter().map(|(_, pid, _)| pid.as_str()).collect::<Vec<_>>(),
+        vec!["101", "102"]
+    );
+
+    let mut stop = dm("111", "222", "/stop");
+    stop["id"] = json!("103");
+    events.handle("MESSAGE_CREATE", &stop).await;
+    while let Ok(msg) = inbound_rx.try_recv() {
+        hub.on_inbound(msg).await;
+    }
+    for _ in 0..20 {
+        while let Ok(ev) = events_rx.try_recv() {
+            hub.on_event(ev).await;
+        }
+        if live_terminals.lock().unwrap().iter().map(|(_, pid, _)| pid.as_str()).collect::<Vec<_>>() == ["101"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let remaining: Vec<String> = live_terminals.lock().unwrap().iter().map(|(_, pid, _)| pid.clone()).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        remaining,
+        vec!["101".to_string()],
+        "expected /stop to terminate turn-2's command (102) while leaving turn-1's terminal (101) alive"
+    );
+}

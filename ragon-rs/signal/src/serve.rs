@@ -3821,4 +3821,139 @@ for line in sys.stdin:
             "accepted follow-up acknowledged with 'Queued; I'll take it next.' received neither a resumed answer nor an interruption notice after bridge restart"
         );
     }
+
+    /// `/stop` ends the command of the turn it stops, and not one an earlier turn left running.
+    #[tokio::test]
+    #[ignore = "bug #6327"]
+    async fn stop_ends_the_command_of_the_stopped_turn_only() {
+        use futures::{SinkExt, StreamExt};
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let dir = exclusive_dir();
+        let state = dir.join("state");
+        std::fs::create_dir_all(state.join("signal-cli")).unwrap();
+        let log = dir.join("sent.log");
+        let ended: Arc<Mutex<Vec<String>>> = Arc::default();
+        let turns: Arc<Mutex<u32>> = Arc::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (ended_srv, turns_srv) = (ended.clone(), turns.clone());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (ended, turns) = (ended_srv.clone(), turns_srv.clone());
+                tokio::spawn(async move {
+                    let mut peek = [0u8; 16];
+                    let n = stream.peek(&mut peek).await.unwrap_or(0);
+                    if peek[..n].starts_with(b"GET /api/") || peek[..n].starts_with(b"PUT /api/") {
+                        let mut buf = [0u8; 4096];
+                        let _ = stream.read(&mut buf).await;
+                        let body = json!({ "level": "off", "thread": "th-1", "files": [] }).to_string();
+                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                        return;
+                    }
+                    let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else { return };
+                    while let Some(Ok(Message::Text(text))) = socket.next().await {
+                        let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                        let request = &frame["message"]["message"];
+                        let (id, method) = (&request["id"], request["method"].as_str().unwrap_or_default());
+                        let mut out = vec![json!({ "answer": frame["call"], "result": {} })];
+                        let event = |payload: Value| json!({ "event": { "channel": "work://message", "payload": payload } });
+                        match method {
+                            "thread/start" | "thread/resume" => out.push(event(json!({ "id": id, "result": { "thread": { "id": "th-1", "turns": [] } } }))),
+                            "turn/start" => {
+                                let turn = {
+                                    let mut turns = turns.lock().unwrap();
+                                    *turns += 1;
+                                    *turns
+                                };
+                                let turn_id = format!("tu-{turn}");
+                                out.push(event(json!({ "id": id, "result": { "turn": { "id": turn_id } } })));
+                                out.push(event(json!({ "method": "turn/started", "params": { "threadId": "th-1", "turn": { "id": turn_id } } })));
+                                out.push(event(json!({ "method": "item/started", "params": { "threadId": "th-1", "turnId": turn_id,
+                                    "item": { "type": "commandExecution", "id": format!("item-{turn}"), "command": "sleep 600" } } })));
+                                if turn == 1 {
+                                    out.push(event(json!({ "method": "turn/completed", "params": { "threadId": "th-1", "turn": { "id": turn_id, "status": "completed" } } })));
+                                }
+                            }
+                            "turn/interrupt" => {
+                                out.push(event(json!({ "id": id, "result": {} })));
+                                out.push(event(json!({ "method": "turn/completed", "params": { "threadId": "th-1", "turn": { "id": request["params"]["turnId"], "status": "interrupted" } } })));
+                            }
+                            "thread/backgroundTerminals/list" => out.push(event(json!({ "id": id, "result": { "data": [
+                                { "itemId": "item-1", "processId": "101" }, { "itemId": "item-2", "processId": "102" }
+                            ], "nextCursor": null } }))),
+                            "thread/backgroundTerminals/terminate" => {
+                                ended.lock().unwrap().push(request["params"]["processId"].as_str().unwrap_or_default().to_string());
+                                out.push(event(json!({ "id": id, "result": { "terminated": true } })));
+                            }
+                            _ if id.is_u64() => out.push(event(json!({ "id": id, "result": {} }))),
+                            _ => {}
+                        }
+                        for value in out {
+                            if socket.send(Message::Text(value.to_string().into())).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let config = Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".to_string(),
+            own_uuid: Some("bridge".to_string()),
+            owner: Some(crate::gate::Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+            binding: None,
+            port,
+            node: "test-node".to_string(),
+            signal_cli: crate::test_support::python(),
+            signal_cli_args: crate::test_support::fixture(Some(&log), &[], true),
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: crate::bridge::Delivery::Messages,
+        };
+        let launch = Launch::for_config(&config, &state);
+        let conversation = open_conversation(&state, port, "ragon_device=test").await.unwrap();
+        let (out, _rx) = tokio::sync::watch::channel(None);
+        let (mut daemon, _msgs) = start_daemon(DaemonStart {
+            state_dir: &state,
+            runtime_dir: None,
+            config,
+            cookie: "ragon_device=test".to_string(),
+            fallback_cookie: None,
+            conversation_out: out,
+            launch: &launch,
+            group_filter: None,
+            conversation: &conversation,
+        })
+        .unwrap_or_else(|_| panic!("start_daemon"));
+        daemon.poll_airgap().await;
+        daemon.connect().await;
+        while daemon.agent.as_ref().is_some_and(|a| a.starting.is_some()) {
+            let incoming = daemon.agent.as_mut().unwrap().incoming.recv().await.unwrap();
+            daemon.on_incoming(incoming).await;
+        }
+
+        let start = now_ms();
+        for (number, text) in ["start the server", "sleep 600", "/stop"].into_iter().enumerate() {
+            let envelope = json!({ "envelope": { "sourceUuid": "owner", "sourceDevice": 1, "timestamp": start + number as u64, "dataMessage": { "message": text } } });
+            daemon.on_signal(envelope).await;
+            // Read until the server has been quiet for a while.
+            while let Ok(Some(incoming)) = tokio::time::timeout(Duration::from_millis(500), daemon.agent.as_mut().unwrap().incoming.recv()).await {
+                daemon.on_incoming(incoming).await;
+            }
+        }
+
+        let ended = ended.lock().unwrap().clone();
+        daemon.signal.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(ended, ["102"], "/stop ends the stopped turn's command and no other");
+    }
 }

@@ -215,6 +215,9 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     reply(res);
                 }
                 "thread/settings/update" => reply(json!({})),
+                "thread/backgroundTerminals/list" => reply(json!({"data": [
+                    {"itemId": "cmd-of-an-earlier-turn", "processId": "6"}, {"itemId": "cmd1", "processId": "7"}
+                ], "nextCursor": null})),
                 "thread/start" => {
                     if let Some(path) = &stub.warning_record {
                         let record: ragon_automations::RunRecord = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -3043,4 +3046,19 @@ fn a_heartbeat_belongs_to_the_account_of_the_bound_sign_in() {
         change(&fx.codex_home);
         assert!(!run_as_bob(&fx), "{case} names no account");
     }
+}
+
+#[test]
+#[ignore = "bug #6327"]
+fn a_heartbeats_time_limit_ends_the_command_of_its_turn_only() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Heartbeat, "p", RunMode::Local);
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Stuck), false, Some(ms(600)));
+    assert_eq!(rec.state, RunState::TimedOut, "{rec:?}");
+    let ended: Vec<Value> = everything_sent(&log)
+        .into_iter()
+        .filter(|m| m["method"] == "thread/backgroundTerminals/terminate")
+        .map(|m| m["params"]["processId"].clone())
+        .collect();
+    assert_eq!(ended, [json!("7")]);
 }

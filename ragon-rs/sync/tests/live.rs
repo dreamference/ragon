@@ -106,6 +106,9 @@ async fn fake_app_server_with_turn_gate(
                     }
                     let thread = value.pointer("/params/threadId").and_then(Value::as_str).unwrap_or_default();
                     let result = match method {
+                        "thread/backgroundTerminals/list" => Some(json!({ "data": [
+                            { "itemId": "cmd-old", "processId": "6" }, { "itemId": "cmd-now", "processId": "7" }
+                        ], "nextCursor": null })),
                         "thread/loaded/list" => Some(json!({ "data": [T, HIDDEN, EPHEMERAL], "nextCursor": null })),
                         "thread/resume" | "thread/read" => described(thread).map(|thread| json!({ "thread": thread })),
                         "thread/start" => Some(json!({ "thread": { "id": NEW, "cwd": value.pointer("/params/cwd").cloned().unwrap_or(Value::Null) } })),
@@ -1328,4 +1331,37 @@ mod real_app_server {
         pub_task.abort();
         poll_task.abort();
     }
+}
+
+#[tokio::test]
+#[ignore = "bug #6327"]
+async fn a_stop_from_a_following_device_ends_the_command_of_the_stopped_turn_only() {
+    let scratch = scratch("stop-command");
+    let socket = scratch.0.join("s.sock");
+    let (mut heard_rx, say) = fake_app_server(&socket).await;
+    let (events, mut news) = mpsc::unbounded_channel();
+    let connection = Connection::open(&socket, events).await.unwrap();
+    connection.attach_loaded(&Settings::default()).await;
+    let item = |turn: &str, id: &str| json!({ "method": "item/started", "params": { "threadId": T, "turnId": turn, "item": { "type": "commandExecution", "id": id, "command": "sleep 600" } } });
+    say.send(item("turn-0", "cmd-old")).unwrap();
+    say.send(json!({ "method": "turn/started", "params": { "threadId": T, "turn": { "id": "turn-1" } } })).unwrap();
+    say.send(item("turn-1", "cmd-now")).unwrap();
+    // The second command item has been read once both have come through.
+    for _ in 0..2 {
+        loop {
+            let (_, message) = tokio::time::timeout(Duration::from_secs(10), news.recv()).await.expect("the news came").unwrap();
+            if message["method"] == "item/started" {
+                break;
+            }
+        }
+    }
+    heard_so_far(&mut heard_rx);
+    let (policy, home) = (Policy::embedded(), scratch.0.join("home"));
+    connection.carry_out(&policy, &home, &json!({ "kind": "stop", "thread": T })).await.unwrap();
+    let ended: Vec<Value> = heard_so_far(&mut heard_rx)
+        .into_iter()
+        .filter(|m| m["method"] == "thread/backgroundTerminals/terminate")
+        .map(|m| m["params"]["processId"].clone())
+        .collect();
+    assert_eq!(ended, [json!("7")]);
 }
