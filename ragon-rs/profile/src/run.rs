@@ -292,14 +292,15 @@ fn lone(
         let g = s.usage_completion.unwrap_or(s.chunks.len() as u64);
         (first, last, 0, 0, g, 0.0, "client")
     };
-    if cold && source == "server" && reused > COLD_REUSED_MAX {
-        return Ok(Err(format!("a cold request reused {reused} tokens")));
-    }
     let line = lines.last().cloned();
     let (prompt_tokens, reused) = match (&line, source) {
         (Some(l), "client") => (l.prompt_tokens, l.reused_tokens),
         _ => (prompt_tokens, reused),
     };
+    // After the request line: without server counters it alone says what was reused.
+    if cold && reused > COLD_REUSED_MAX {
+        return Ok(Err(format!("a cold request reused {reused} tokens")));
+    }
     let lens: Vec<usize> = s.chunks.iter().map(|c| c.1).collect();
     let per_chunk = f::tokens_per_chunk(&lens, generated);
     let ev: Vec<(f64, u64)> = s
@@ -714,6 +715,14 @@ fn fan(
                 "a repeated prefix reused only {} tokens",
                 l.reused_tokens
             )));
+        }
+    }
+    // Every stream reused: the head was there before this batch. Streams sent at once may take it from
+    // one another, so one that reused it does not show that.
+    if !expect_warm && use_lines {
+        let least = lines.iter().map(|l| l.reused_tokens).min().unwrap_or(0);
+        if least > COLD_REUSED_MAX {
+            return Ok(Err(format!("a cold prefix reused {least} tokens")));
         }
     }
     let mut used = vec![false; lines.len()];

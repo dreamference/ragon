@@ -700,7 +700,6 @@ fn caching_fake(dir: &Path) -> (String, PathBuf) {
 }
 
 #[test]
-#[ignore = "bug #6750"]
 fn a_cold_request_that_the_server_had_cached_is_discarded_in_every_shape() {
     let mut failures = Vec::new();
     for shape in [Shape::OneStream, Shape::FourStreams, Shape::Fanout32] {
