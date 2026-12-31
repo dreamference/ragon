@@ -464,9 +464,17 @@ All run on the primary, whatever node is picked; a secondary stores no accounts.
 | `node.user.promote`, `node.user.demote` | `name pick:node.user.list` | old and new role; the last admin is refused | danger (`cuts` when demoting oneself) | — | — | — | 1 |
 | `node.user.key` | `name pick:node.user.list`, `keyName name`, or `revoke pick:node.user.keys` | mint: `once.key` and the snippets of AUTH §13; revoke: revoked | danger (mint), risky (revoke) | — | — | — | 1 |
 | `node.user.log` | `days int:1..90` | the audit lines of AUTH §9 | read | — | — | — | 1 |
-| `node.user.usage` | `from`, `to` (dates, any period the counters hold), `by` [user, group, day] | counts only: signed-in devices, running sessions, tokens per day, API keys; never conversation content (answers 12, 61); export as CSV | read | — | — | — | 1 |
+| `node.user.usage` | `from`, `to` (dates, any period the counters hold), `by` [user, group, day] | counts only: signed-in devices, web sessions, tokens per day, API keys; never conversation content (answers 12, 61); export as CSV | read | — | — | — | 1 |
 | `node.user.export` | — | the export as a download (no tokens, key hashes only) | risky (the file lists everyone) | — | — | — | 1 |
 | `node.user.import` | `file upload:json:1MB` | users added, changed, refused | danger | — | — | — | 1 |
+
+Admin Usage records UTC daily maxima for distinct signed-in devices, issued API keys,
+and active web sessions. The primary accounts service samples devices, keys and its
+local browser sign-ins on account activity and during maintenance. The public web
+listener reports its active session count to the primary's loopback accounts route,
+authenticated with the node service key. An opaque web session credential identifies
+the account at that boundary, and the body contains only the count. Samples stay on
+the node. Reporting or repeating a sample never adds to the token ledger.
 
 ### 7.5 Remote access (wave 1)
 
@@ -1060,7 +1068,7 @@ Each answer of the owner is one or more requirements, numbered RQ-<answer>.<n>. 
 | RQ-29.1 | Per user a maximum of sessions at once and of tokens per day, with a fleet default. | A10, A32 |
 | RQ-29.2 | At a limit the user gets a plain message saying which limit and when it resets. | A10 |
 | RQ-60.1 | Simple named groups, used for limits, placement ("reserved for the team") and usage totals; no per-group permissions, no group admins. | A10, A32 |
-| RQ-12.1 | Usage per user: signed-in devices, running sessions, tokens per day, API keys; counts only. | A9, A33 |
+| RQ-12.1 | Usage per user: signed-in devices, web sessions, tokens per day, API keys; counts only. | A9, A33 |
 | RQ-12.2 | Never conversation content, in any page, API answer or export. | A9, A64 |
 | RQ-61.1 | Usage reports on demand only: the usage page shows any period picked and exports it; no scheduled summary. | A33 |
 | RQ-52.1 | Delete user disables the account and revokes its keys and devices at once. | A13 |
