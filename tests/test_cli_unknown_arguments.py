@@ -10,6 +10,7 @@ import os
 import socket
 import subprocess
 from collections.abc import Iterator
+from unittest.mock import patch
 
 import pytest
 
@@ -129,9 +130,10 @@ def test_every_command_refuses_an_unknown_argument(
     monkeypatch.setattr(socket.socket, "connect", refuse("a connection"))
     # The command whose stray words reach its own code, past argparse.
     monkeypatch.setattr(NodeJobSender, "run", classmethod(refuse("node run")))
-    monkeypatch.setattr(os, "environ", dict(os.environ))  # run_cli sets NO_PROXY
 
-    with pytest.raises(SystemExit) as exit_info:
+    # run_cli sets NO_PROXY. os.environ itself stays: a module that is first imported in here and
+    # keeps it (rich does) would otherwise read this copy in every later test of the process.
+    with patch.dict(os.environ), pytest.raises(SystemExit) as exit_info:
         DreamferenceCLIController.run_cli([*argv, stray])
     output = capsys.readouterr()
     assert exit_info.value.code not in (0, None), [*argv, stray]
