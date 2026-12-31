@@ -712,14 +712,21 @@ impl Agent {
         Ok(())
     }
 
-    fn archive_matches(&self, thread: &str, archive: &ArchivedFamily) -> Result<bool, String> {
+    /// Whether the family's files are the recorded ones, unchanged, all of them archived; with
+    /// `or_live`, a file still under `sessions/` counts too.
+    fn archive_matches(&self, thread: &str, archive: &ArchivedFamily, or_live: bool) -> Result<bool, String> {
         let (_, locals) = self.family_files(thread)?;
         if locals.len() != archive.files.len() {
             return Ok(false);
         }
         let root = self.codex_home.join("archived_sessions");
         for local in locals {
-            let path = local.path.strip_prefix(&root).ok().and_then(Path::to_str);
+            // A recorded name is a file's name alone; live files sit in dated folders.
+            let path = if or_live && !local.archived {
+                local.path.file_name().and_then(|name| name.to_str())
+            } else {
+                local.path.strip_prefix(&root).ok().and_then(Path::to_str)
+            };
             let Some(expected) = path.and_then(|name| archive.files.get(name)) else {
                 return Ok(false);
             };
@@ -733,7 +740,7 @@ impl Agent {
 
     async fn check_archive(&mut self, thread: &str, now: u64, report: &mut Report) {
         let archive = &self.state.archives[thread];
-        match (archive.archived_at, self.archive_matches(thread, archive)) {
+        match (archive.archived_at, self.archive_matches(thread, archive, false)) {
             (Some(start), Ok(true)) if now.saturating_sub(start) < REMOTE_DELETE_GRACE_SECONDS => return,
             (Some(_), Ok(true)) => match self.codex(&["delete", "--force", thread]).await {
                 Ok(()) => report.applied.push(format!("deleted {thread}")),
@@ -751,6 +758,9 @@ impl Agent {
                 report.errors.push(format!("could not verify archive {thread}: {err}"));
                 return;
             }
+            // The agent stopped before the command was through and no file has changed since: only
+            // the intent goes, and the tombstone, still past the cursor, archives the rest (§5.4).
+            (None, Ok(false)) if matches!(self.archive_matches(thread, archive, true), Ok(true)) => {}
             (_, Ok(false)) => self.keep(thread, "its archive changed", report),
         }
         self.state.archives.remove(thread);

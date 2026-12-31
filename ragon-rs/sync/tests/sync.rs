@@ -1714,7 +1714,6 @@ async fn stopped_during_archive(tag: &str, stop_at: usize, child: Option<&str>) 
 /// Bug #6725: an agent stopped before `ragon archive` ran tries the deletion again.
 #[cfg(unix)]
 #[tokio::test]
-#[ignore = "bug #6725"]
 async fn an_archive_that_never_ran_is_retried() {
     let (scratch, _hub, home, ragon, client) = stopped_during_archive("archive-never-ran", 1, None).await;
     assert!(rollout_path(&home, THREAD).is_file());
@@ -1728,7 +1727,6 @@ async fn an_archive_that_never_ran_is_retried() {
 /// Bug #6725: the same when the agent stopped between two members of a spawn family.
 #[cfg(unix)]
 #[tokio::test]
-#[ignore = "bug #6725"]
 async fn a_family_archived_only_in_part_is_finished() {
     let child = "01501d9e-35a4-7942-99ae-c3151dc10002";
     let (_scratch, _hub, home, ragon, client) = stopped_during_archive("archive-in-part", 2, Some(child)).await;
