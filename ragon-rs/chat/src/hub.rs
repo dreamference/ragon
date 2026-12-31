@@ -1213,8 +1213,8 @@ pub struct Hub {
     /// The user name of the account that owns this home, read when asked (with accounts on, the
     /// hub's own link acts only for chats bound to it); `None` inside means unknown, which is no one.
     owner: Option<OwnerReader>,
-    /// Binding keys `ragon web` refused with 403, and when: their chats are told once a day.
-    refused: HashMap<String, Instant>,
+    /// Binding keys `ragon web` refused with 403, when, and the home's account then: their chats are told once a day.
+    refused: HashMap<String, (Instant, Option<String>)>,
     /// The computer is signed in to another primary than this bridge was set up with, and its chats were told.
     stopped: bool,
     /// Binding keys of the owner that the primary said still stand, at the last time it was asked:
@@ -1738,7 +1738,21 @@ impl Hub {
     /// Whether `ragon web` refused this chat's binding key lately (it serves another account).
     fn chat_refused(&self, chat: &str) -> bool {
         let Some(binding) = crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).cloned() else { return false };
-        self.refused.get(&binding.key).is_some_and(|at| at.elapsed() < crate::agent::FORBIDDEN_RETRY)
+        self.refused.get(&binding.key).is_some_and(|(at, _)| at.elapsed() < crate::agent::FORBIDDEN_RETRY)
+    }
+
+    /// Another account signed in on this computer since `ragon web` refused this chat's key: the refusal is
+    /// forgotten with the link that waits it out, so the message at hand asks again on a new one.
+    fn ask_again_after_sign_in(&mut self, chat: &str) {
+        if self.refused.is_empty() {
+            return;
+        }
+        let Some(binding) = crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).cloned() else { return };
+        let account = self.owner.as_ref().and_then(|owner| owner());
+        if self.refused.get(&binding.key).is_some_and(|(_, then)| *then != account) {
+            self.refused.remove(&binding.key);
+            self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&binding.key);
+        }
     }
 
     /// The reply of a chat whose account does not run on this machine: once a day per chat.
@@ -2055,6 +2069,9 @@ impl Hub {
             && (crate::wecom::group_of(chat).is_some() || Groups::load(&self.config.dir).is_allowed(chat))
         {
             return;
+        }
+        if let Some(chat) = named {
+            self.ask_again_after_sign_in(chat);
         }
         self.log_inbound(&message);
         match message {
@@ -3256,7 +3273,8 @@ impl Hub {
         if method == crate::agent::FORBIDDEN_EVENT {
             // A binding's link was refused (403): its chats are told once a day, and no turn waits on it.
             let Some(key) = params.get("key").and_then(Value::as_str) else { return };
-            self.refused.insert(key.to_string(), Instant::now());
+            let account = self.owner.as_ref().and_then(|owner| owner());
+            self.refused.insert(key.to_string(), (Instant::now(), account));
             let chats: Vec<String> = crate::bindings::Bindings::load(&self.config.dir).chats_of_key(key);
             for chat in chats {
                 self.other_account(&chat);

@@ -1172,7 +1172,6 @@ async fn a_bound_telegram_chat_pushes_and_merges_its_checkout() {
 /// Bug #6912: a chat refused while nobody was signed in on this computer is served by the first message
 /// after its account signed in, not ten minutes later.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "bug #6912"]
 async fn a_refused_chat_is_answered_once_its_account_signs_in() {
     const CHAT: &str = "matrix:!room:example";
     let scratch = scratch("signed-in-later");
