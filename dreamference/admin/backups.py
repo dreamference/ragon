@@ -1690,7 +1690,11 @@ class AdminBackups:
             self._save_state(state)
         elsewhere = BackupFolders(self.home)
         elsewhere.root = Path(history)
-        if history and elsewhere.size():
+        held = bool(history)
+        if held:
+            with contextlib.suppress(OSError):  # unreadable: named, not a failed backup
+                held = elsewhere.size() > 0
+        if held:
             left_out.append(CUSTOM_HISTORY_LEFT_OUT.format(path=history))
         if authority:
             sections[AUTHORITY] = authority

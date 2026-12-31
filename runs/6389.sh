@@ -7,7 +7,8 @@ start_run 6389 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 require_linux
 prepare_run_python
 cd "$RUN_REPO"
-run_pytest 2 \
+run_pytest 3 \
     tests/test_primary_backup.py::test_backup_includes_or_reports_custom_codex_home_history \
-    tests/test_primary_backup.py::test_a_scheduled_backup_without_codex_home_still_reports_the_custom_history
+    tests/test_primary_backup.py::test_a_scheduled_backup_without_codex_home_still_reports_the_custom_history \
+    tests/test_primary_backup.py::test_an_unreadable_custom_history_is_reported_and_does_not_fail_the_backup
 finish_run

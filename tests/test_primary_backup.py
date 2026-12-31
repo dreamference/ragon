@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import stat
 import tarfile
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -796,6 +797,23 @@ def test_a_scheduled_backup_without_codex_home_still_reports_the_custom_history(
 
     monkeypatch.setenv("CODEX_HOME", str(backups.home / ".ragon"))
     assert "CODEX_HOME" not in backups.run()["summary"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs a folder this user cannot enter"
+)
+def test_an_unreadable_custom_history_is_reported_and_does_not_fail_the_backup(
+    standalone_backups, tmp_path, monkeypatch
+):
+    custom_home = tmp_path / "custom-history"
+    custom_home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(custom_home))
+    custom_home.chmod(0)
+    try:
+        result = standalone_backups.run()
+    finally:
+        custom_home.chmod(0o700)
+    assert result["ok"] and str(custom_home) in result["summary"], result
 
 
 def test_users_with_a_home_of_their_own_are_named_as_left_out(first, tmp_path, monkeypatch):
