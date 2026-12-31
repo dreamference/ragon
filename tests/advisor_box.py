@@ -395,6 +395,12 @@ def main(argv: list[str]) -> int:
     config = json.loads((Path.home() / "box.json").read_text())
     _pair(config)
     _become(config)
+    from dreamference.cli.advisor_command import AdvisorCommand
+
+    # A box of a chain plays a Mac: its command offers the chain by the switch alone, whatever this host is.
+    AdvisorCommand.chain_enabled = classmethod(
+        lambda cls, path=None: cls._enabled("advisor_mac_chain", path)
+    )
     if argv[0] == "serve":
         from dreamference.node.node_serve import NodeServe
 
@@ -410,12 +416,6 @@ def main(argv: list[str]) -> int:
 
         gate = runpy.run_path(str(TESTS.parent / "scripts" / "advisor_answer_gate.py"))
         return gate["main"]([*argv[1:], "--config", str(Path.home() / "ragon.toml")])
-    from dreamference.cli.advisor_command import AdvisorCommand
-
-    # A box of a chain plays a Mac: its command offers the chain by the switch alone, whatever this host is.
-    AdvisorCommand.chain_enabled = classmethod(
-        lambda cls, path=None: cls._enabled("advisor_mac_chain", path)
-    )
     return AdvisorCommand.run(argv[1:], AdvisorCommand.default_env(str(Path.home() / "ragon.toml")))
 
 
