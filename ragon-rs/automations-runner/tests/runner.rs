@@ -802,6 +802,74 @@ fn quiet_worktree_run_releases_clean_checkout_and_branch() {
     assert!(checkout.join("found.txt").is_file());
 }
 
+/// One worktree run under its own id, `minute` minutes after the first.
+fn kept_run(fx: &Fixture, auto: &LoadedAutomation, minute: i64, touch: bool) -> ragon_automations::RunRecord {
+    let (transport, _log) = spawn_stub(Stub::new(Turn::Complete { text: "look at this", touch }));
+    let input = RunInput {
+        store: &fx.store,
+        automation: auto,
+        run_id: format!("run-{minute:02}"),
+        scheduled_at_ms: 1_799_999_000_000 + minute * 60_000,
+        project: fx.project.clone(),
+        machine: Some("node-a".to_owned()),
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let host = FakeHost { airgapped: false, desk_work: fx.desk_work, no_browser: false };
+    run(&input, &host, |_cwd, _air, _browser| Ok(Client::new(transport)))
+}
+
+#[test]
+#[ignore = "bug #5752: kept run worktrees are not capped"]
+fn kept_worktrees_are_capped_at_fifteen_without_losing_work() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    let checkout = |n: i64| fx.codex_home.join(format!("session-worktrees/run-{n:02}"));
+    let branch_exists = |n: i64| {
+        Command::new("git")
+            .args(["show-ref", "--verify", "--quiet", &format!("refs/heads/automation/daily-check/run-{n:02}")])
+            .current_dir(&fx.project)
+            .status()
+            .unwrap()
+            .success()
+    };
+    for n in 0..20 {
+        // Runs 0 to 4 end up older than the newest fifteen: pinned, unsaved work, still running,
+        // nothing to lose, and a commit that only its branch holds.
+        let rec = kept_run(&fx, &auto, n, n == 1);
+        assert_eq!(rec.state, RunState::Done, "{rec:?}");
+        assert!(rec.findings && checkout(n).is_dir(), "{rec:?}");
+        let mut rec = fx.store.load_run(&auto.id, &rec.run_id).unwrap();
+        match n {
+            0 => rec.pinned = true,
+            2 => rec.state = RunState::Running,
+            4 => {
+                std::fs::write(checkout(n).join("committed.txt"), "kept").unwrap();
+                git(&checkout(n), &["add", "committed.txt"]);
+                git(&checkout(n), &["commit", "-q", "-m", "work of the run"]);
+            }
+            _ => {}
+        }
+        fx.store.save_run(&rec).unwrap();
+    }
+
+    assert!(!checkout(3).exists(), "a clean checkout beyond the newest fifteen is left behind");
+    assert!(!checkout(4).exists());
+    for n in [0, 1, 2].into_iter().chain(5..20) {
+        assert!(checkout(n).is_dir(), "run {n} lost its checkout");
+    }
+    assert!(checkout(1).join("found.txt").is_file());
+    for n in [3, 4] {
+        git(&fx.project, &["show-ref", "--verify", "--quiet", &format!("refs/ragon/snapshots/run-{n:02}")]);
+        let rec = fx.store.load_run(&auto.id, &format!("run-{n:02}")).unwrap();
+        assert!(rec.worktree.is_none(), "{rec:?}");
+        assert_eq!(rec.branch.is_some(), n == 4, "{rec:?}");
+    }
+    assert!(!branch_exists(3), "a branch with nothing of its own is left behind");
+    assert!(branch_exists(4), "the run's commit lost its branch");
+}
+
 #[test]
 fn local_mode_counts_only_what_the_run_changed() {
     let fx = fixture();
