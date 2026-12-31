@@ -5049,7 +5049,9 @@ pub(crate) mod tests {
             installed_launcher_version(&dir, "ragon")
         };
         let limit = ANSWER_BYTES as usize;
-        let whole = format!("{:limit$}", "ragon 0.9.11");
+        // Not a padded `format!`: its width ends one below this limit.
+        let version = "ragon 0.9.11";
+        let whole = format!("{version}{}", " ".repeat(limit - version.len()));
         assert_eq!(whole.len(), limit);
         assert_eq!(ask(&whole, &whole).expect("both answers are as long as they may be"), "0.9.11");
         // One byte more, and it is no version any more.
