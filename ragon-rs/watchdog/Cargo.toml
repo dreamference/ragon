@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 crc32fast = "1"
 ragon-airgapped = { path = "../airgapped" }
+# Which node services are installed, and what each says of its primary.
+ragon-supervisor = { path = "../supervisor" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9.5"

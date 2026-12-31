@@ -13,6 +13,7 @@ use crate::status::outcome_text;
 use crate::windows::install as system;
 use crate::{FileLedger, Role, Settings};
 use serde::{Deserialize, Serialize};
+use ragon_supervisor::installed_node::{self, FoundNode, Unsure};
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -309,7 +310,12 @@ pub(crate) fn settings(home: &Path) -> Settings {
 /// As the node reads it (`NodeSettings.role`), but a file it would ignore proves nothing here.
 /// A machine that is paired, or waits to be, is not the primary, also without a role in its settings.
 pub(crate) fn role(home: &Path) -> Role {
-    role_beside(service_fact().as_deref(), home)
+    role_found(installed_node::find(), service_fact().as_deref(), home)
+}
+
+/// `found` is what the system starts.
+fn role_found(_found: Result<Option<FoundNode>, Unsure>, fact: Option<&Path>, home: &Path) -> Role {
+    role_beside(fact, home)
 }
 
 /// Where the service of a Mac or Windows node says whom it follows: pairing writes nothing into a
@@ -466,5 +472,78 @@ mod tests {
             fs::write(&fact, said).unwrap();
             assert_eq!(role(), Role::Unknown, "{said}");
         }
+    }
+
+    /// The Windows services as the system lists them, each with its own state folder.
+    fn installed(services: &[(&str, &Path)]) -> Result<Option<FoundNode>, Unsure> {
+        let lines: Vec<_> = services
+            .iter()
+            .map(|(name, state)| {
+                let line = format!(
+                    r#"ragon server run --service --name {name} --state-dir "{}""#,
+                    state.display()
+                );
+                ((*name).to_owned(), Ok(line))
+            })
+            .collect();
+        installed_node::among(&lines)
+    }
+
+    fn says(state: &Path, said: &str) {
+        fs::create_dir_all(state).unwrap();
+        fs::write(state.join("follows.json"), said).unwrap();
+    }
+
+    #[test]
+    fn the_installed_service_is_asked_wherever_its_state_is() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join("elsewhere");
+        let usual = home.path().join("follows.json");
+        let role = || role_found(installed(&[("ragon-node", &state)]), Some(&usual), home.path());
+        says(&state, r#"{"primary": "another-node"}"#);
+        assert_eq!(role(), Role::NonPrimary);
+        says(&state, r#"{"primary": null}"#);
+        assert_eq!(role(), Role::Primary);
+        // It cannot tell, or has not said yet.
+        says(&state, r#"{"primary": ""}"#);
+        assert_eq!(role(), Role::Unknown);
+        fs::remove_file(state.join("follows.json")).unwrap();
+        assert_eq!(role(), Role::Unknown);
+    }
+
+    #[test]
+    fn each_of_two_installed_services_is_asked() {
+        let home = tempfile::tempdir().unwrap();
+        let (one, other) = (home.path().join("one"), home.path().join("other"));
+        let usual = one.join("follows.json");
+        let role = || {
+            let found = installed(&[("ragon-node", &one), ("ragon-second", &other)]);
+            role_found(found, Some(&usual), home.path())
+        };
+        says(&one, r#"{"primary": null}"#);
+        says(&other, r#"{"primary": "another-node"}"#);
+        assert_eq!(role(), Role::NonPrimary);
+        says(&other, r#"{"primary": null}"#);
+        assert_eq!(role(), Role::Primary);
+        fs::remove_file(other.join("follows.json")).unwrap();
+        assert_eq!(role(), Role::Unknown);
+    }
+
+    #[test]
+    fn a_service_that_cannot_be_read_leaves_the_role_unknown() {
+        let home = tempfile::tempdir().unwrap();
+        let found = Err(Unsure::Unread("closed".to_owned()));
+        assert_eq!(role_found(found, None, home.path()), Role::Unknown);
+    }
+
+    #[test]
+    fn a_pinned_key_without_a_certificate_is_not_a_confirmed_primary() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = home.path().join(".config/dreamference");
+        fs::create_dir_all(&settings).unwrap();
+        fs::write(settings.join("primary-jwt.pub.pem"), "key").unwrap();
+        assert_eq!(role_beside(None, home.path()), Role::NonPrimary);
+        fs::write(settings.join("node-advertise.json"), r#"{"auth": "primary"}"#).unwrap();
+        assert_eq!(role_beside(None, home.path()), Role::Primary);
     }
 }

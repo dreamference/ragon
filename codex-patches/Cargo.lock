@@ -13321,6 +13321,7 @@ dependencies = [
  "crc32fast",
  "ragon-airgapped",
  "ragon-node-monitor",
+ "ragon-supervisor",
  "ragon-update-rollback",
  "rustix 1.1.4",
  "serde",

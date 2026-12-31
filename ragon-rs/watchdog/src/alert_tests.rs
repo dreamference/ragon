@@ -475,6 +475,8 @@ fn the_program_links_no_other_service() {
         [
             "crc32fast",
             "ragon-airgapped",
+            // The lookup of the installed node services, which calls none of them (tracker #6040).
+            "ragon-supervisor",
             "serde",
             "serde_json",
             "toml"
@@ -507,4 +509,63 @@ fn attempts_that_could_not_be_recorded_are_not_spent() {
     std::fs::remove_dir(&blocked).unwrap();
     assert_eq!(fixture.pump(now), Pumped::Delivered);
     assert_eq!(fixture.asked(), 1);
+}
+
+/// Answers once, after it made the record of alerts unwritable.
+struct Blocks {
+    journal: std::path::PathBuf,
+    answer: Reply,
+    asked: Rc<RefCell<usize>>,
+}
+
+impl Transport for Blocks {
+    fn put(&mut self, _request: &Request) -> io::Result<Reply> {
+        *self.asked.borrow_mut() += 1;
+        if *self.asked.borrow() == 1 {
+            std::fs::create_dir(self.journal.with_extension("next"))?;
+        }
+        Ok(self.answer.clone())
+    }
+}
+
+/// One attempt whose answer cannot be written, a pump while nothing can, then a writable folder.
+fn answered_but_not_recorded(answer: Reply) -> (tempfile::TempDir, Paths, Rc<RefCell<usize>>, Sender<Blocks>) {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = folder(dir.path(), "http://127.0.0.1:6167");
+    let asked = Rc::new(RefCell::new(0));
+    let transport = Blocks {
+        journal: paths.journal.clone(),
+        answer,
+        asked: asked.clone(),
+    };
+    let mut sender = Sender::new(paths.clone(), transport);
+    sender.queue(Kind::Attention, Some(1), NOW).unwrap();
+    let held = Pumped::Held(Held::JournalUnavailable);
+    assert_eq!(sender.pump(enabled(), Role::Primary, NOW), held);
+    sender.pump(enabled(), Role::Primary, NOW);
+    std::fs::remove_dir(paths.journal.with_extension("next")).unwrap();
+    (dir, paths, asked, sender)
+}
+
+#[test]
+fn a_refused_key_stays_refused_when_the_answer_cannot_be_written() {
+    let (_dir, paths, asked, mut sender) = answered_but_not_recorded(reply(401));
+    let refused = Pumped::Held(Held::KeyRefused);
+    assert_eq!(sender.pump(enabled(), Role::Primary, NOW), refused);
+    assert_eq!(*asked.borrow(), 1);
+    // It is on disk by now: a new process knows it too.
+    let mut again = Sender::new(paths, Recorded::default());
+    assert_eq!(again.pump(enabled(), Role::Primary, NOW), refused);
+}
+
+#[test]
+fn a_wait_the_server_asked_for_stays_when_the_answer_cannot_be_written() {
+    let mut answer = reply(429);
+    answer.retry_after_s = RETRY_WAITS_S[0] + 3000;
+    let (_dir, paths, asked, mut sender) = answered_but_not_recorded(answer);
+    let later = NOW + RETRY_WAITS_S[0];
+    assert_eq!(sender.pump(enabled(), Role::Primary, later), Pumped::Quiet);
+    assert_eq!(*asked.borrow(), 1);
+    let mut again = Sender::new(paths, Recorded::default());
+    assert_eq!(again.pump(enabled(), Role::Primary, later), Pumped::Quiet);
 }
