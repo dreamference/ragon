@@ -723,6 +723,65 @@ mod tests {
         }
     }
 
+    /// `left.txt` and `right.txt` are hard links of `note`: what is written to one of the names is in all three.
+    #[ignore = "bug #6250"]
+    #[tokio::test]
+    async fn two_moves_to_hard_linked_targets_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "note"] {
+            std::fs::write(dir.path().join(name), name).unwrap();
+        }
+        for link in ["left.txt", "right.txt"] {
+            std::fs::hard_link(dir.path().join("note"), dir.path().join(link)).unwrap();
+        }
+        let folder = PathUri::from_host_native_path(dir.path()).unwrap();
+        let at = |name: &str| folder.join(name).unwrap();
+        let go = |from: &str, to: &str| Step::Move(at(from), at(to));
+        for (steps, refused) in [
+            (vec![go("a", "left.txt"), go("b", "right.txt")], true),
+            (vec![Step::Add(at("left.txt")), go("b", "right.txt")], true),
+            (
+                vec![Step::Edit(at("left.txt")), Step::Add(at("right.txt"))],
+                true,
+            ),
+            (vec![go("a", "left.txt"), Step::Edit(at("right.txt"))], true),
+            (vec![go("a", "left.txt"), go("right.txt", "c")], true),
+            // A name that is deleted first is a file of its own when it is written again.
+            (
+                vec![
+                    go("a", "left.txt"),
+                    Step::Delete(at("right.txt")),
+                    go("b", "right.txt"),
+                ],
+                false,
+            ),
+            (
+                vec![go("a", "left.txt"), Step::Delete(at("right.txt"))],
+                false,
+            ),
+            (
+                vec![Step::Edit(at("note")), Step::Delete(at("left.txt"))],
+                false,
+            ),
+            (
+                vec![Step::Edit(at("left.txt")), Step::Edit(at("right.txt"))],
+                false,
+            ),
+            (vec![Step::Edit(at("note")), go("note", "left.txt")], false),
+            (vec![go("a", "left.txt"), Step::Edit(at("b"))], false),
+        ] {
+            let result = ensure_nothing_lost(&steps, LOCAL_FS.as_ref(), None).await;
+            assert_eq!(result.is_err(), refused, "{steps:?}: {result:?}");
+            if let Err(error) = result {
+                let error = error.to_string();
+                assert!(
+                    error.contains("left.txt") && error.contains("right.txt"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn deleting_a_link_is_not_deleting_its_file() {
