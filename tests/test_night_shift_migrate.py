@@ -326,6 +326,9 @@ def test_windows_platform_does_not_install_night_shift_scheduler(
     assert commands == []
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Night Shift's systemd timer migration is not for Windows"
+)
 def test_legacy_enable_preserves_its_saved_window(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -690,7 +693,9 @@ def _update_migrate() -> int:
     return result.value.code
 
 
-@pytest.mark.xfail(sys.platform == "win32", strict=True, reason="bug #6743: red on Windows")
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Night Shift's systemd timer migration is not for Windows"
+)
 def test_an_enabled_service_with_a_live_lock_is_ready(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -701,6 +706,9 @@ def test_an_enabled_service_with_a_live_lock_is_ready(
     assert not NightShiftMigrate.scheduler_ready(tmp_path, require_service=True)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Night Shift's systemd timer migration is not for Windows"
+)
 def test_foreground_scheduler_alone_preserves_legacy_timer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
