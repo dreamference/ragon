@@ -2124,6 +2124,86 @@ mod tests {
         assert!(Session::read(&session.home).unwrap().applied.is_some());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_git_apply_does_not_block_the_next_apply() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new("apply-failed");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let lines = |last: &str| format!("first\n{}{last}\n", "same\n".repeat(20));
+        std::fs::write(repo.join("sub/long.txt"), lines("last")).unwrap();
+        git(&repo, &["add", "-A"], None);
+        git(&repo, &["commit", "-qm", "long"], None);
+        let (session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(session.checkout.join("sub/long.txt"), lines("theirs")).unwrap();
+        // `git apply --check` passes, but the file cannot be replaced.
+        let locked = |mode| std::fs::set_permissions(repo.join("sub"), std::fs::Permissions::from_mode(mode)).unwrap();
+        locked(0o555);
+        let (refused, code) = command(&home, &repo, &format!("apply {}", session.id), false);
+        locked(0o755);
+        assert_eq!(code, 1, "{refused:?}");
+        assert!(refused[0].starts_with("Not applied: git apply failed"), "{refused:?}");
+        std::fs::write(repo.join("sub/long.txt"), lines("last").replace("first", "mine")).unwrap();
+
+        let (applied, code) = command(&home, &repo, &format!("apply {}", session.id), false);
+
+        assert_eq!(code, 0, "{applied:?}");
+        assert_eq!(std::fs::read_to_string(repo.join("sub/long.txt")).unwrap(), lines("theirs").replace("first", "mine"));
+    }
+
+    /// Runs `apply` into `into` and stops the process's part of it right after Git wrote.
+    fn interrupted_apply(session: &Session, into: &Path) {
+        let interrupted = std::panic::catch_unwind(|| {
+            apply_session_with(session.clone(), into, || panic!("interrupted after Git wrote"));
+        });
+        assert!(interrupted.is_err());
+    }
+
+    #[test]
+    fn the_changed_files_refusal_names_a_way_to_apply_again() {
+        let fixture = Fixture::new("apply-changed");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        let changed = "def login():\n    return True\n";
+        std::fs::write(session.checkout.join("auth.py"), changed).unwrap();
+        std::fs::write(session.checkout.join("added.py"), "x = 1\n").unwrap();
+        interrupted_apply(&session, &repo);
+        std::fs::write(repo.join("auth.py"), "def login():\n    return None\n").unwrap();
+
+        let (refused, code) = command(&home, &repo, &format!("apply {}", session.id), false);
+        assert_eq!(code, 1, "{refused:?}");
+        // Do what it says: restore what was there, delete what Apply added.
+        let restore = refused.iter().find_map(|line| line.trim().strip_prefix("git restore ")).unwrap_or_else(|| panic!("{refused:?}"));
+        let args: Vec<&str> = std::iter::once("restore").chain(restore.split(' ')).collect();
+        assert!(git(&repo, &args, None).is_some_and(|output| output.status.success()), "{refused:?}");
+        assert!(refused.iter().any(|line| line.trim() == "delete added.py"), "{refused:?}");
+        std::fs::remove_file(repo.join("added.py")).unwrap();
+
+        let (applied, code) = command(&home, &repo, &format!("apply {}", session.id), false);
+
+        assert_eq!(code, 0, "{applied:?}");
+        assert_eq!(std::fs::read_to_string(repo.join("auth.py")).unwrap(), changed);
+        assert_eq!(std::fs::read_to_string(repo.join("added.py")).unwrap(), "x = 1\n");
+    }
+
+    #[test]
+    fn an_interrupted_apply_into_a_removed_checkout_does_not_block_others() {
+        let fixture = Fixture::new("apply-gone");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        let changed = "def login():\n    return True\n";
+        std::fs::write(session.checkout.join("auth.py"), changed).unwrap();
+        let other = fixture.root.join("other");
+        git(&repo, &["worktree", "add", "-q", "--detach", &other.to_string_lossy()], None);
+        interrupted_apply(&session, &other);
+        std::fs::remove_dir_all(&other).unwrap();
+
+        let (applied, code) = command(&home, &repo, &format!("apply {}", session.id), false);
+
+        assert_eq!(code, 0, "{applied:?}");
+        assert_eq!(std::fs::read_to_string(repo.join("auth.py")).unwrap(), changed);
+    }
+
     #[test]
     fn apply_keeps_what_the_user_committed_since_the_session_began() {
         let fixture = Fixture::new("user-commits");
