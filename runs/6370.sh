@@ -30,7 +30,7 @@ head=$(git -C "$repo" rev-parse HEAD)
 [[ "${RUN_ISSUE:-6370}" == 6370 && "${RUN_HEAD:-$head}" == "$head" ]]
 work=$(mktemp -d "${TMPDIR:-/tmp}/ragon-run-6370.XXXXXX")
 work=$(cd "$work" && pwd)
-git -C "$repo" archive "$head" ragon-rs tests/fixtures codex-patches/Cargo.lock | tar -xf - -C "$work"
+git -C "$repo" archive "$head" ragon-rs tests/fixtures codex-patches/Cargo.lock | tar -xmf - -C "$work"
 
 # The same bridge crates can be built without the launcher in a scratch workspace.
 cd "$work/ragon-rs"
