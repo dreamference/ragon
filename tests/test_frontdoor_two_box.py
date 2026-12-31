@@ -548,6 +548,29 @@ def test_queue_position_is_red_when_a_waiter_never_gets_its_seat(rig, fill_s, mo
     assert "not within 5 s: an answer once a seat is free" in row["detail"], said
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #5284: a partial routing log record raises JSONDecodeError",
+    raises=json.JSONDecodeError,
+)
+def test_routing_log_keeps_complete_rows_when_the_last_row_is_still_being_written(tmp_path):
+    """The log read may include a partial write following the rows the scenario needs."""
+    log = tmp_path / "routing.jsonl"
+    row = {"session": "complete", "node": "node-a"}
+    log.write_text(json.dumps(row) + '\n{"session":', encoding="utf-8")
+    cluster = types.SimpleNamespace(
+        routing_log=[
+            sys.executable,
+            "-c",
+            "from pathlib import Path; import sys; sys.stdout.write(Path(sys.argv[1]).read_text())",
+            str(log),
+        ],
+        limit_s=2,
+    )
+
+    assert suite.Suite(cluster).rows() == [row]
+
+
 def test_a_node_that_answers_a_client_is_red(rig):
     for node_id, box in rig.boxes.items():  # as a machine that is no paired node
         (box.folder / "node.json").write_text(json.dumps({"node_id": node_id}))
