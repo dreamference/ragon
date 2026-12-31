@@ -9,9 +9,15 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { runProgram } from "../../shared/server";
 import * as realGit from "../../electron/src/git";
 import { fixtureGitArgs } from "../../electron/src/test-git";
 import { installMain, settled, sent, type Sent } from "./desktopMain.testkit";
+
+vi.mock("../../shared/server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../shared/server")>();
+  return { ...actual, runProgram: vi.fn(actual.runProgram) };
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -94,6 +100,7 @@ afterEach(async () => {
   delete window.ragonWindowType;
   sent.length = 0;
   vi.unstubAllGlobals();
+  vi.mocked(runProgram).mockReset();
   fs.rmSync(dir, { recursive: true, force: true });
 }, 60_000);
 
@@ -477,7 +484,9 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     await openChat();
     const before = run(repo, "worktree", "list", "--porcelain");
     await clickHandOffToWorktree();
-    await vi.waitFor(() => expect(host.textContent).toContain("Cannot save the copied location"));
+    // The rejection is reported after Git has copied the files and rolled back registration.
+    await act(async () => settled());
+    expect(host.textContent).toContain("Cannot save the copied location");
     expect(run(repo, "worktree", "list", "--porcelain")).toBe(before);
     await submitComposer("work after the refusal");
     await vi.waitFor(() => {
@@ -520,65 +529,41 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
   it("sending during a hand-off does not write into the old checkout or lose the edit (bug #6311)", async () => {
     fs.writeFileSync(path.join(repo, "a.txt"), "alpha\npending\n");
 
-    const realGitBinary = realGit.gitProgram();
-    expect(realGitBinary).toBeTruthy();
-
-    const binDir = path.join(dir, "bin");
-    fs.mkdirSync(binDir);
-    const snapshotReady = path.join(dir, "snapshot-ready");
-    const holdAfterSnapshot = path.join(dir, "hold-after-snapshot");
-    fs.writeFileSync(holdAfterSnapshot, "hold");
-
-    const wrapperJs = path.join(binDir, "git-wrap.mjs");
-    fs.writeFileSync(
-      wrapperJs,
-      [
-        'import { spawnSync } from "node:child_process";',
-        'import fs from "node:fs";',
-        `const realGit = ${JSON.stringify(realGitBinary)};`,
-        `const ready = ${JSON.stringify(snapshotReady)};`,
-        `const hold = ${JSON.stringify(holdAfterSnapshot)};`,
-        "const args = process.argv.slice(2);",
-        'const result = spawnSync(realGit, args, { stdio: "inherit" });',
-        'if (result.status === 0 && args.includes("update-index") && args.includes("--index-info")) {',
-        '  fs.writeFileSync(ready, "1");',
-        "  const deadline = Date.now() + 5000;",
-        "  const sleeper = new Int32Array(new SharedArrayBuffer(4));",
-        "  while (fs.existsSync(hold) && Date.now() < deadline) Atomics.wait(sleeper, 0, 0, 10);",
-        "}",
-        "process.exit(result.status ?? 1);",
-      ].join("\n"),
-    );
-
-    if (process.platform === "win32") {
-      fs.writeFileSync(path.join(binDir, "git.cmd"), `@"${process.execPath}" "${wrapperJs}" %*\r\n`);
-    } else {
-      const gitSh = path.join(binDir, "git");
-      fs.writeFileSync(gitSh, `#!${process.execPath}\nimport(${JSON.stringify(wrapperJs)});\n`, { mode: 0o755 });
-    }
+    const actual = await vi.importActual<typeof import("../../shared/server")>("../../shared/server");
+    const releaseIndex = Promise.withResolvers<void>();
+    let indexPrepared = false;
+    vi.mocked(runProgram).mockImplementation((file, args, options, reply) => {
+      actual.runProgram(file, args, options, (error, stdout, stderr) => {
+        if (error || !args.includes("update-index") || !args.includes("--index-info")) {
+          reply(error, stdout, stderr);
+          return;
+        }
+        // Real Git has prepared the destination index. Pause its reply before the hand-off copies the files.
+        indexPrepared = true;
+        void releaseIndex.promise.then(() => reply(error, stdout, stderr));
+      });
+    });
 
     onTurnStart = (params) => {
       const targetDir = typeof params.cwd === "string" && params.cwd ? params.cwd : repo;
       fs.writeFileSync(path.join(targetDir, "turn.txt"), "from turn\n");
     };
 
-    const previousPath = process.env.PATH;
-    process.env.PATH = `${binDir}${path.delimiter}${previousPath ?? ""}`;
     try {
       await open();
       await openChat();
 
       await clickHandOffToWorktree();
-      await vi.waitFor(() => expect(fs.existsSync(snapshotReady)).toBe(true), { timeout: 15_000 });
+      await vi.waitFor(() => expect(indexPrepared).toBe(true), { timeout: 15_000 });
 
-      // Send a turn while the move is paused after taking its nonempty snapshot.
+      // Send a turn while the move is paused with its destination index prepared.
       const area = await submitComposer("edit during handoff");
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 60));
       });
 
-      // Allow the move to finish applying the snapshot and cleaning the source checkout.
-      fs.rmSync(holdAfterSnapshot, { force: true });
+      // Allow the move to finish copying and publish the destination.
+      releaseIndex.resolve();
       await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("worktree"), { timeout: 15_000 });
       await settled();
 
@@ -598,8 +583,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       ).toBe(true);
       expect(fs.existsSync(path.join(repo, "turn.txt"))).toBe(false);
     } finally {
-      fs.rmSync(holdAfterSnapshot, { force: true });
-      process.env.PATH = previousPath;
+      releaseIndex.resolve();
     }
   });
 });
