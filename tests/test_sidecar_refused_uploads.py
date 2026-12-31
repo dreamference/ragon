@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from dreamference.chat import image_search_service, speech_native
+from dreamference.chat import image_search_service, sidecar_http_server, speech_native
 from dreamference.chat.embedding import EmbeddingService
 from dreamference.chat.gmail_search_service import GmailSearchService
 from dreamference.chat.sidecar_http_server import SidecarHTTPServer
@@ -216,3 +216,50 @@ def test_callers_are_held_while_a_sidecar_is_late_to_accept():
         for caller in callers:
             caller.close()
         server.server_close()
+
+
+class _Never(BaseHTTPRequestHandler):
+    """Would answer a request that these tests never admit."""
+
+
+def test_every_upload_past_the_drain_places_gets_its_whole_answer(running, monkeypatch):
+    """More refused callers than places: each reads the 503, though it still sends when it comes."""
+    monkeypatch.setattr(sidecar_http_server, "MAX_REFUSALS", 1)
+    server = SidecarHTTPServer(("127.0.0.1", 0), _Never)
+    assert server._active.acquire(blocking=False)  # a request is at work all the time
+    address = running(server)
+    with socket.create_connection(address, timeout=20) as slow:
+        # It holds the only place until the drain's own limit.
+        slow.sendall(_request("POST", "/", LOCAL) + b"x")
+        assert slow.recv(12) == b"HTTP/1.0 503"
+        answers: list[object] = []
+
+        def upload() -> None:
+            try:
+                with socket.create_connection(address, timeout=20) as caller:
+                    caller.sendall(_request("POST", "/", LOCAL) + BODY)
+                    answers.append(_answer(_all(caller)))
+            except OSError as error:
+                answers.append(error)
+
+        callers = [threading.Thread(target=upload) for _ in range(3)]
+        for caller in callers:
+            caller.start()
+        for caller in callers:
+            caller.join(30)
+    assert answers == [(503, {"error": "sidecar busy"})] * 3
+
+
+def test_the_wait_for_a_drain_place_has_an_end(running, monkeypatch):
+    """Whatever holds the places, the accept thread goes on after `PLACE_SECONDS`."""
+    monkeypatch.setattr(sidecar_http_server, "MAX_REFUSALS", 1)
+    monkeypatch.setattr(sidecar_http_server, "PLACE_SECONDS", 0.2, raising=False)
+    server = SidecarHTTPServer(("127.0.0.1", 0), _Never)
+    assert server._active.acquire(blocking=False)
+    assert server._refusals.acquire(blocking=False)  # held for good
+    address = running(server)
+    started = time.monotonic()
+    for _ in range(3):
+        with socket.create_connection(address, timeout=20) as caller:
+            assert _answer(_all(caller))[0] == 503
+    assert time.monotonic() - started < 10
