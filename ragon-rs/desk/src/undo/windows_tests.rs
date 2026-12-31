@@ -472,3 +472,18 @@ fn a_document_with_a_stream_over_the_limit_is_left_in_place_and_named() {
     assert_eq!(fs::read(&doc).unwrap(), b"text");
     assert_eq!(fs::read(stream(&doc, "large")).unwrap(), [7u8; 97]);
 }
+
+/// Undo cannot bring the streams of a folder back, so it does not remove the folder with them (#5484).
+#[test]
+#[ignore = "bug #5484"]
+fn undo_does_not_destroy_the_stream_of_a_folder_it_cannot_keep() {
+    let fx = Fixture::new();
+    let store = fx.open().unwrap();
+    store.snapshot_at(Some("t"), None, 1).unwrap();
+    let added = fx.folder.join("section").join("added");
+    fs::create_dir_all(&added).unwrap();
+    fs::write(stream(&added, "note"), b"only here").unwrap();
+
+    let _ = store.undo_at(UndoTarget::Change(1), 2);
+    assert_eq!(fs::read(stream(&added, "note")).expect("the stream of the folder"), b"only here");
+}
