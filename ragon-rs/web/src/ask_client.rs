@@ -367,6 +367,68 @@ async fn conversation(client: &mut Client, question: &str) -> Result<String, Str
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "bug #5132: unattended Ask waits on a command approval"]
+    async fn unattended_ask_reports_a_waiting_command_approval() {
+        for approval_before_turn_reply in [false, true] {
+            let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let bridge = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let event = |payload| json!({"event": {"channel": "work://message", "payload": payload}});
+                for (call, method, result) in [
+                    (1, "work/start", Value::Null),
+                    (2, "initialize", json!({})),
+                    (3, "initialized", Value::Null),
+                    (4, "thread/start", json!({"thread": {"id": "test-thread"}})),
+                    (5, "turn/start", json!({"turn": {"id": "test-turn"}})),
+                ] {
+                    let frame = ws.next().await.unwrap().unwrap();
+                    let sent: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                    let actual_method = if method == "work/start" {
+                        &sent["message"]["type"]
+                    } else {
+                        &sent["message"]["message"]["method"]
+                    };
+                    assert_eq!(actual_method, method);
+                    ws.send(Message::Text(json!({"answer": call}).to_string().into())).await.unwrap();
+                    let id = &sent["message"]["message"]["id"];
+                    if id.is_null() {
+                        continue;
+                    }
+                    let reply = event(json!({"id": id, "result": result}));
+                    let mut frames = vec![reply];
+                    if method == "turn/start" {
+                        let approval = event(json!({
+                            "id": "awaiting-approval",
+                            "method": "item/commandExecution/requestApproval",
+                            "params": {"threadId": "test-thread", "turnId": "test-turn", "itemId": "test-command"}
+                        }));
+                        let position = usize::from(!approval_before_turn_reply);
+                        frames.insert(position, approval);
+                    }
+                    for frame in frames {
+                        ws.send(Message::Text(frame.to_string().into())).await.unwrap();
+                    }
+                }
+                // The bridge stays connected while it waits for an approval response.
+                assert!(!matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+            };
+            let ask = async {
+                let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let (socket, _) = tokio_tungstenite::client_async(format!("ws://{addr}/ws"), stream).await.unwrap();
+                let mut client = Client { socket, next_call: 0, backlog: Vec::new() };
+                tokio::time::timeout(Duration::from_secs(2), conversation(&mut client, "A question"))
+                    .await
+                    .map_err(|_| "Ask waited until its deadline".to_string())
+                    .and_then(|result| result)
+            };
+            let (_, result) = tokio::join!(bridge, ask);
+            assert_eq!(result, Err("Ask stopped because a command is waiting for approval.".into()));
+        }
+    }
+
     #[test]
     fn saved_from_reads_every_field() {
         let saved = saved_from(r#"{"path":"a/b.png","text":"hello","vision":true}"#).unwrap();
