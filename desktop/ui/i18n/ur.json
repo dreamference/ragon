@@ -2130,5 +2130,6 @@
   "admin.shell.en.messengerThreadHelp": "وقفے کے بعد بھی موجودہ تھریڈ بطورِ طے شدہ جاری رہتا ہے۔ نئے سرے سے شروع کرنے کے لیے /new بھیجیں۔ وقت کی حد چالو کرنے کے لیے نوڈ کی صارف کنفیگریشن کے [chat] حصے میں new_thread_after_hours کو کوئی مثبت عدد دیں۔",
   "admin.backups.backupsText.jobUnread": "اس جاب کی پیش رفت پڑھی نہیں جا سکتی۔ یہ کیسے ختم ہوئی، جوبز میں دیکھیں۔",
   "admin.traces.tracesText.charts.ragon.engine.sessions": "چل رہی سیشنز",
-  "admin.nodes.moveText.companySignInCarried": "کمپنی سائن ان کا سیٹ اپ ساتھ منتقل کر دیا گیا۔"
+  "admin.nodes.moveText.companySignInCarried": "کمپنی سائن ان کا سیٹ اپ ساتھ منتقل کر دیا گیا۔",
+  "admin.shell.en.runOutcomeUnknown": "ہو سکتا ہے کہ کارروائی چل چکی ہو۔ دوبارہ بھیجنے سے پہلے جوبز دیکھیں۔"
 }

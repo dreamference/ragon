@@ -2130,5 +2130,6 @@
   "admin.shell.en.messengerThreadHelp": "If you pause, the current thread go still continue by default. Send /new to start fresh one. To put time limit, set new_thread_after_hours to number wey pass zero for the [chat] section of the node user configuration.",
   "admin.backups.backupsText.jobUnread": "We no fit read how far dis work don reach. Check Work wey dey run to see how e take end.",
   "admin.traces.tracesText.charts.ragon.engine.sessions": "Session wey dey run",
-  "admin.nodes.moveText.companySignInCarried": "Di company sign-in setup don follow go."
+  "admin.nodes.moveText.companySignInCarried": "Di company sign-in setup don follow go.",
+  "admin.shell.en.runOutcomeUnknown": "E fit be say di action don run. Check Work wey dey run before you send am again."
 }

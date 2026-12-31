@@ -2130,5 +2130,6 @@
   "admin.shell.en.messengerThreadHelp": "Par défaut, une pause conserve le fil actuel. Envoyez /new pour repartir de zéro. Pour activer un délai, donnez à new_thread_after_hours un nombre positif dans la section [chat] de la configuration utilisateur du nœud.",
   "admin.backups.backupsText.jobUnread": "Impossible de lire la progression de cette tâche. Consultez Tâches pour savoir comment elle s’est terminée.",
   "admin.traces.tracesText.charts.ragon.engine.sessions": "Sessions en cours",
-  "admin.nodes.moveText.companySignInCarried": "La configuration de la connexion d’entreprise a été reprise."
+  "admin.nodes.moveText.companySignInCarried": "La configuration de la connexion d’entreprise a été reprise.",
+  "admin.shell.en.runOutcomeUnknown": "L’action a peut-être été exécutée. Consultez Tâches avant de l’envoyer à nouveau."
 }

@@ -2130,5 +2130,6 @@
   "admin.shell.en.messengerThreadHelp": "ডিফল্টভাবে বিরতির পরেও বর্তমান থ্রেড চালু থাকে। নতুন করে শুরু করতে /new পাঠান। সময়সীমা চালু করতে নোডের ব্যবহারকারী কনফিগারেশনের [chat] অংশে new_thread_after_hours-এ একটি ধনাত্মক সংখ্যা দিন।",
   "admin.backups.backupsText.jobUnread": "এই জবের অগ্রগতি পড়া যাচ্ছে না। এটি কীভাবে শেষ হয়েছে তা জব-এ দেখুন।",
   "admin.traces.tracesText.charts.ragon.engine.sessions": "চলমান সেশন",
-  "admin.nodes.moveText.companySignInCarried": "কোম্পানি সাইন-ইনের সেটআপ সঙ্গে নেওয়া হয়েছে।"
+  "admin.nodes.moveText.companySignInCarried": "কোম্পানি সাইন-ইনের সেটআপ সঙ্গে নেওয়া হয়েছে।",
+  "admin.shell.en.runOutcomeUnknown": "কাজটি হয়তো চলেছে। আবার জমা দেওয়ার আগে জব দেখে নিন।"
 }

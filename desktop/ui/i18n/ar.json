@@ -2130,5 +2130,6 @@
   "admin.shell.en.messengerThreadHelp": "لا يؤدي التوقف المؤقت افتراضيًا إلى إنهاء المحادثة الحالية. أرسل /new للبدء من جديد. لتفعيل مهلة، اضبط new_thread_after_hours على رقم موجب في القسم [chat] من إعدادات المستخدم على العقدة.",
   "admin.backups.backupsText.jobUnread": "تعذرت قراءة تقدم هذه المهمة. راجع المهام لمعرفة كيف انتهت.",
   "admin.traces.tracesText.charts.ragon.engine.sessions": "الجلسات العاملة",
-  "admin.nodes.moveText.companySignInCarried": "تم نقل إعداد تسجيل دخول المؤسسة."
+  "admin.nodes.moveText.companySignInCarried": "تم نقل إعداد تسجيل دخول المؤسسة.",
+  "admin.shell.en.runOutcomeUnknown": "ربما نُفِّذ الإجراء. تحقّق من «المهام» قبل الإرسال مرة أخرى."
 }

@@ -2130,5 +2130,6 @@
   "admin.shell.en.messengerThreadHelp": "విరామం తర్వాత కూడా డిఫాల్ట్‌గా ప్రస్తుత థ్రెడ్ కొనసాగుతుంది. కొత్తగా ప్రారంభించడానికి /new పంపండి. సమయ పరిమితిని ఆన్ చేయడానికి, నోడ్ వినియోగదారు కాన్ఫిగరేషన్‌లోని [chat] విభాగంలో new_thread_after_hoursకు ధన సంఖ్యను ఇవ్వండి.",
   "admin.backups.backupsText.jobUnread": "ఈ జాబ్ పురోగతిని చదవలేకపోయాము. ఇది ఎలా ముగిసిందో వ్యవహారాలులో చూడండి.",
   "admin.traces.tracesText.charts.ragon.engine.sessions": "నడుస్తున్న సెషన్లు",
-  "admin.nodes.moveText.companySignInCarried": "కంపెనీ సైన్-ఇన్ సెటప్ కూడా బదిలీ చేయబడింది."
+  "admin.nodes.moveText.companySignInCarried": "కంపెనీ సైన్-ఇన్ సెటప్ కూడా బదిలీ చేయబడింది.",
+  "admin.shell.en.runOutcomeUnknown": "చర్య అమలై ఉండవచ్చు. మళ్లీ పంపే ముందు వ్యవహారాలు చూడండి."
 }

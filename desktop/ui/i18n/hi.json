@@ -2130,5 +2130,6 @@
   "admin.shell.en.messengerThreadHelp": "डिफ़ॉल्ट रूप से, रुकने के बाद भी मौजूदा थ्रेड चलता रहता है। नए सिरे से शुरू करने के लिए /new भेजें। समय-सीमा चालू करने के लिए नोड के उपयोगकर्ता कॉन्फ़िगरेशन के [chat] भाग में new_thread_after_hours को कोई धनात्मक संख्या दें।",
   "admin.backups.backupsText.jobUnread": "इस कार्य की प्रगति पढ़ी नहीं जा सकती। यह कैसे समाप्त हुआ, यह कार्य में देखें।",
   "admin.traces.tracesText.charts.ragon.engine.sessions": "चालू सत्र",
-  "admin.nodes.moveText.companySignInCarried": "कंपनी साइन-इन का सेटअप साथ ले जाया गया।"
+  "admin.nodes.moveText.companySignInCarried": "कंपनी साइन-इन का सेटअप साथ ले जाया गया।",
+  "admin.shell.en.runOutcomeUnknown": "हो सकता है कि कार्रवाई चल चुकी हो। दोबारा भेजने से पहले कार्य देखें।"
 }

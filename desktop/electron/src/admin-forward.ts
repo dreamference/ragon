@@ -51,6 +51,15 @@ export interface AdminAnswer {
   body: unknown;
   /** The Retry-After header in whole seconds, on the Ask box's answers and reviews. */
   retryAfter?: number;
+  /** An action was sent and no answer was read: it may have run. Its status is 0. */
+  lost?: true;
+}
+
+/** A request that changes something was written, and what became of it was not read. */
+export class AdminReplyLost extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message);
+  }
 }
 
 type RestRouteEntry = {
@@ -177,8 +186,13 @@ export const pinnedHttps: AdminTransport = (request) =>
       clearTimeout(timer);
       done();
     };
+    // From the write on, a change that is not answered may have been made; a refusing status says it was not.
+    let written = false;
+    let status = 0;
     // `code` is what went wrong in a word, for the sign-in to show: never an address, a key or a token.
-    const fail = (message: string, code?: string): void => finish(() => reject(Object.assign(new Error(message), { code })));
+    const fail = (message: string, code?: string): void => finish(() => reject(written && request.method !== "GET" && status < 400
+      ? new AdminReplyLost(message, code)
+      : Object.assign(new Error(message), { code })));
     const { socket, proven } = primarySocket(url, request);
     const timer = setTimeout(() => {
       fail(ADMIN_TEXT["admin.unreachable"], "ETIMEDOUT");
@@ -196,6 +210,7 @@ export const pinnedHttps: AdminTransport = (request) =>
           createConnection: () => socket,
         },
         (response) => {
+          status = response.statusCode ?? 0;
           const parts: Buffer[] = [];
           let size = 0;
           const replyCap = request.maxBytes ?? ADMIN_REPLY_MAX;
@@ -229,6 +244,7 @@ export const pinnedHttps: AdminTransport = (request) =>
         },
       );
       sent.once("error", (error: NodeJS.ErrnoException) => fail(ADMIN_TEXT["admin.unreachable"], error.code));
+      written = true;
       sent.end(request.body ?? undefined);
     }).catch((error: NodeJS.ErrnoException) => fail(error.message, error.code));
   });
@@ -246,8 +262,21 @@ export class AdminForwarder {
     private readonly caOf: (nodeId: string) => Promise<string | null> = async () => null,
   ) {}
 
-  /** Checks `message` against the catalogue, then forwards it. Refusals throw {@link AdminRefusal} before anything is sent. */
+  /**
+   * Checks `message` against the catalogue, then forwards it. Refusals throw {@link AdminRefusal} before anything is sent.
+   * The page cannot tell one thrown error from another, so an action whose answer was lost is an answer ({@link AdminAnswer.lost}).
+   */
   async forward(message: unknown): Promise<AdminAnswer> {
+    try {
+      return await this.send(message);
+    } catch (error) {
+      const { type, ask } = (message ?? {}) as { type?: unknown; ask?: unknown };
+      if (error instanceof AdminReplyLost && type === "admin/run" && !ask) return { status: 0, body: null, lost: true };
+      throw error;
+    }
+  }
+
+  private async send(message: unknown): Promise<AdminAnswer> {
     const target = await this.target();
     if (!this.sameSession(target)) {
       this.lists.clear();
@@ -420,14 +449,16 @@ export class AdminForwarder {
     if (body !== null) headers["Content-Length"] = String(Buffer.byteLength(body));
     if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
     const reply = await this.transport({ method, url: new URL(path, target.url).toString(), ca, node: target.nodeId, headers, body });
-    if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
+    // The request is out: an answer that cannot be used leaves a change unknown, unless it refused it.
+    const unread = (message: string): Error => (method !== "GET" && reply.status < 400 ? new AdminReplyLost(message) : new Error(message));
+    if (!this.sameSession(await this.target(), target)) throw unread(ADMIN_TEXT["admin.notConnected"]);
     let parsed: unknown = null;
     if (reply.body.length > 0) {
       try {
         parsed = JSON.parse(reply.body);
       } catch {
         // The node's 404 is plain text ("Not found."), and it says nothing a body would add.
-        if (reply.status !== 404) throw new Error(ADMIN_TEXT["admin.notJson"]);
+        if (reply.status !== 404) throw unread(ADMIN_TEXT["admin.notJson"]);
       }
     }
     // Retry-After in whole seconds; forward() keeps it only on the Ask messages' answers.

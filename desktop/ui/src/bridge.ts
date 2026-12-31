@@ -276,7 +276,7 @@ export function listenRemoteSession(listener: (event: RemoteSessionEvent) => voi
 }
 
 export const adminMessage = (message: { type: string }) =>
-  send<{ status: number; body: unknown; retryAfter?: number }>(message);
+  send<{ status: number; body: unknown; retryAfter?: number; lost?: true }>(message);
 
 /** Whether the host said it traces turns; until then, and while it does not, no message says how long it was held. */
 let tracing = false;

@@ -70,7 +70,7 @@ registerKeysHelp(helpEn);
 type ObjectValue = Record<string, unknown>;
 type AdminMessage = { type: string } & ObjectValue;
 /** `retryAfter`: the Retry-After header in seconds, on the Ask routes' answers. */
-type Answer = { status: number; body: unknown; retryAfter?: number };
+type Answer = { status: number; body: unknown; retryAfter?: number; lost?: true };
 type Send = (message: AdminMessage) => Promise<Answer>;
 
 function object(value: unknown): ObjectValue {
@@ -929,13 +929,9 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   const send: Send = async message => {
     if (isAskActing(message) && !ASK_ACTIONS_IN_APP) throw new AskAdvisorError();
     if (isAskActing(message) && askMode !== "acting") throw new AskAdvisorError();
-    const reply = await sendRaw(message).catch((error: unknown) => {
-      if (!inBrowser && message.type === "admin/run" && !message.ask &&
-          !(error instanceof AdminAnswerError) && !(error instanceof InsecureOriginError)) {
-        throw new AdminRunOutcomeUnknown();
-      }
-      throw error;
-    });
+    const reply = await sendRaw(message);
+    // The app's main process knows whether an action left it; what it throws never did.
+    if (reply.lost) throw new AdminRunOutcomeUnknown();
     if (reply.status === 403 && object(reply.body).refused === "ask_advisor") setAskMode("advisor");
     return reply;
   };
