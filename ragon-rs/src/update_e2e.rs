@@ -853,6 +853,44 @@ fn an_update_stopped_after_the_launcher_is_finished_by_the_next_one() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn same_release_retry_repairs_delegate_after_older_updater() {
+    use std::os::unix::fs::MetadataExt;
+
+    const RELEASE: &str = "0.9.12";
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = installed_old();
+    let launcher = bin.join("ragon");
+    std::fs::write(&launcher, program("ragon 0.9.12")).unwrap();
+    for command in [AUTOMATIONS_RUNNER_COMMAND, AUTOMATIONS_CLI_COMMAND, MONITOR_COMMAND] {
+        std::fs::copy(&launcher, bin.join(command)).unwrap();
+    }
+    let mirror = root.path().join(PLUGIN_MIRROR_ASSET);
+    std::fs::write(&mirror, b"existing mirror").unwrap();
+
+    let delegate = bin.join(DELEGATE_COMMAND);
+    assert!(!delegate.exists());
+    let bytes = program("ragon-delegate 0.9.12");
+    let archive = gz(&bytes);
+    let name = format!("{DELEGATE_COMMAND}-{}.gz", target().unwrap());
+    let checksum = format!("{}  {name}\n", hex_sha256(&archive));
+    let release = serve_listed("v0.9.12", false, &key, None, [(name, archive)], &checksum);
+
+    update_node(&release, &bin, &key, RELEASE, false).unwrap();
+    assert_eq!(
+        std::fs::read(&delegate).expect("same-release update should restore the missing delegate"),
+        bytes,
+    );
+    assert!(delegate_is_of(&bin, RELEASE));
+    assert_eq!(version_of(&bin), RELEASE);
+    assert_eq!(std::fs::read(&mirror).unwrap(), b"existing mirror");
+
+    let installed = std::fs::File::open(&delegate).unwrap();
+    update_node(&release, &bin, &key, RELEASE, false).unwrap();
+    assert_eq!(std::fs::metadata(&delegate).unwrap().ino(), installed.metadata().unwrap().ino());
+}
+
 /// Has another `ragon update`, to `tag`, run over `bin` once the update on this thread gets to the place
 /// where one can still come in before `VERSION` is written.
 fn update_in_between(bin: &Path, signer: &SigningKey, tag: &'static str) {
