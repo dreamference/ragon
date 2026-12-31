@@ -720,6 +720,64 @@ def test_a_new_key_is_trusted_only_when_endorsed_and_beside_the_current_keys():
     assert "$Lines = Get-Signers (Get-Content" not in block
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5383: transition key lacks a file lock")
+def test_the_release_transition_key_is_held_during_verification_and_read() -> None:
+    text = script()
+    verification = text.index('Test-Signature $Keygen $Signers "ragon-release-key"')
+    acquisition = text.rindex("$NewKey = Get-Asset ", 0, verification)
+    read = text.index("$Lines += Get-Signers ", verification)
+    held = re.search(r"(?m)^\s*Lock-File \$NewKey\s*$", text[acquisition:read])
+    assert held is not None, "Hold the transition key file while checking and reading it"
+    assert acquisition + held.start() < verification
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5383: transition key lacks a file lock")
+def test_the_installer_holds_the_transition_key_when_calling_the_verifier(tmp_path: Path) -> None:
+    pwsh = shutil.which("pwsh") or shutil.which("powershell")
+    if pwsh is None:
+        pytest.skip("PowerShell is required to exercise release key rotation")
+
+    text = script()
+    begin = text.index('            if ($Assets.ContainsKey("release-key-transition.pub"))')
+    end = text.index("            # LF and no byte-order mark", begin)
+    harness = tmp_path / "key-rotation.ps1"
+    harness.write_text(
+        """param([string]$Work)
+$ErrorActionPreference = 'Stop'
+$Held = New-Object System.Collections.ArrayList
+$Assets = @{ 'release-key-transition.pub' = 1; 'release-key-transition.pub.sig' = 1 }
+$Signers = Join-Path $Work 'signers'
+$Key = Join-Path $Work 'release-key-transition.pub'
+$Lines = @()
+Set-Content -LiteralPath $Key -Value 'ssh-ed25519 fixture'
+function Get-Asset($Name, [switch]$Quiet) { Join-Path $Work $Name }
+function Test-Signature($Keygen, $Signers, $Namespace, $Signature, $Message) {
+    if ($Held.Count -ne 1 -or $Held[0].Name -ne $Message -or -not $Held[0].CanRead) {
+        throw 'The verified release key must have an open read handle'
+    }
+    return $true
+}
+"""
+        + ps_function("Get-Signers")
+        + "\n}\n"
+        + ps_function("Lock-File")
+        + "\n}\ntry {\n"
+        + text[begin:end]
+        + """    if ($Lines -ne 'ragon-release ssh-ed25519 fixture') { throw 'Endorsed key was not added' }
+} finally { foreach ($Handle in $Held) { $Handle.Dispose() } }
+""",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(harness), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_a_signature_counts_only_when_ssh_keygen_accepts_it():
     body = ps_function("Test-Signature")
     assert re.findall(r"return .*", body) == [
