@@ -2202,6 +2202,7 @@ mod mac_app {
 /// 0.9.11 leaves that. The release is a Mac's whatever machine runs the tests; the node's `ragon` is a script.
 mod mac_node_exporter {
     use super::*;
+    use crate::mac_node_update::tests::serve_canary_at;
     use crate::mac_node_update::{MacNode, engine_asset, node_at};
     use std::collections::BTreeMap;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -2335,11 +2336,14 @@ mod mac_node_exporter {
                 }),
                 windows_node: None,
             };
-            tokio::runtime::Builder::new_current_thread()
+            let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .unwrap()
-                .block_on(install_release(&source, None))
+                .unwrap();
+            serve_canary_at(&canary_url(self.root.path()), true, || {
+                runtime.block_on(install_release(&source, None))
+            })
+            .0
         }
 
         /// What the node's `ragon` was asked, but for the question whether a job runs.
@@ -2379,10 +2383,15 @@ mod mac_node_exporter {
         }
     }
 
+    /// Where the engine's address is while an update runs: outside the client and the node.
+    fn canary_url(root: &Path) -> PathBuf {
+        root.join("canary-url")
+    }
+
     /// The node's `ragon`: healthy, with no job, and it writes down what it is asked.
     fn daemon(root: &Path, name: &str) -> Vec<u8> {
         let log = root.join("asked");
-        format!("#!/bin/sh\nshift\necho \"{name} $*\" >> '{}'\n[ \"$1 $2\" != 'job list' ] || echo '[]'\n", log.display()).into_bytes()
+        format!("#!/bin/sh\nshift\necho \"{name} $*\" >> '{}'\n[ \"$1 $2\" != 'job list' ] || echo '[]'\n[ \"$1\" != status ] || cat '{}'\n", log.display(), canary_url(root).display()).into_bytes()
     }
 
     #[test]
@@ -2403,8 +2412,8 @@ mod mac_node_exporter {
         let old_ragon = std::fs::read(mac.node.ragon()).unwrap();
         let started = mac.root.path().join("started");
         let program = format!(
-            "#!/bin/sh\ncase \"$2 $3\" in\n'job list') echo '[]';;\n'start --wait') touch '{}' ;;\n'status ') test -f '{}' ;;\nesac\n",
-            started.display(), started.display(),
+            "#!/bin/sh\ncase \"$2 $3\" in\n'job list') echo '[]';;\n'start --wait') touch '{}' ;;\n'status ') test -f '{}' && cat '{}' ;;\nesac\n",
+            started.display(), started.display(), canary_url(mac.root.path()).display(),
         );
         write(&mac.node.staged_ragon(), program.as_bytes());
         write(&mac.node.staged_exporter(), b"new exporter");

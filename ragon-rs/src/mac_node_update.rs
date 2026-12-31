@@ -691,7 +691,7 @@ where
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
 
@@ -1256,10 +1256,15 @@ mod tests {
     }
 
     fn serve_canary<T>(node: &MacNode, complete: bool, action: impl FnOnce() -> T) -> (T, Vec<String>) {
+        serve_canary_at(&node.prefix.join("canary-url"), complete, action)
+    }
+
+    /// Runs `action` beside an engine whose address, as `ragon server status` prints it, is in `url`.
+    pub(crate) fn serve_canary_at<T>(url: &Path, complete: bool, action: impl FnOnce() -> T) -> (T, Vec<String>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
-        std::fs::write(node.prefix.join("canary-url"), format!("url: http://{address}/v1/models\n")).unwrap();
+        std::fs::write(url, format!("url: http://{address}/v1/models\n")).unwrap();
         let worker = std::thread::spawn(move || {
             let mut requests = Vec::new();
             for mut stream in listener.incoming().flatten() {
