@@ -20,6 +20,7 @@ import {
   validateRrule,
   scheduledViewEnabled,
   WEB_NEEDED,
+  type AutomationHttpMethod,
 } from "./automations";
 import { MONITOR_PATH, maxMonitorBytes, monitorChip } from "./monitor";
 
@@ -111,7 +112,7 @@ describe("desktop automations bridge", () => {
   it("clears a model and an effort sent as null, and keeps those not sent (#1264)", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
-      const send = (method: string, id: string, body: Record<string, unknown>, at: number) =>
+      const send = (method: AutomationHttpMethod, id: string, body: Record<string, unknown>, at: number) =>
         (localAutomationsRequest(codexHome, home, method, `/api/automations${id}`, body, at) as { automation: { file: Record<string, unknown> } }).automation.file;
       send("POST", "", {
         id: "deps", kind: "cron", name: "Deps", prompt: "Look.", status: "PAUSED", rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=30",
