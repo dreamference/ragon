@@ -61,6 +61,24 @@ def test_a_wrong_answer_fails_the_run_and_the_exit_code_says_so(tmp_path: Path) 
     assert report["passed"] is False and report["steps"][0]["passed"] is False
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6867: any words pass")
+@pytest.mark.parametrize(
+    "notice",
+    [
+        "Ragon is not reachable right now: refused",
+        "The answer failed: refused",
+        "Something went wrong; please try again.",
+        "문제가 발생했습니다. 다시 시도해 주세요.",
+    ],
+)
+def test_kakaos_error_sentence_is_not_an_outcome(notice: str) -> None:
+    """Tracker #6867: any words at all passed KakaoTalk's approve and decline steps."""
+    result = acc.run(
+        "kakao", Tester(["pong", notice, "yes", notice, "yes"]), lambda: "s", now=lambda: "t"
+    )
+    assert [r["passed"] for r in result.results] == [True, False, False]
+
+
 def test_the_transcript_and_status_are_written_with_tokens_masked(tmp_path: Path) -> None:
     secret = "A" * 40
     result = acc.run(

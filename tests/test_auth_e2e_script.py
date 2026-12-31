@@ -643,6 +643,19 @@ def test_without_the_owner_step_e11_is_not_run_and_the_gate_stays_green(tmp_path
     assert "pair discord" not in calls.read_text(encoding="utf-8")
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6867: an old driven file passes")
+def test_an_earlier_runs_e11_is_not_this_runs_pass(tmp_path: Path) -> None:
+    """Tracker #6867: the file the bot's run wrote for another build was read as a person's pass."""
+    env, _, evidence = _fake(tmp_path)
+    (evidence / "E11.env").write_text(
+        "RESULT=pass\nDRIVEN_BY=scripts/auth_e2e_discord.py\nAT=2026-01-01T00:00:00Z\n",
+        encoding="utf-8",
+    )
+    done = _gate(tmp_path, "--evidence", str(evidence), env={**env, "AUTH_E2E_REQUIRE_E11": "1"})
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "[FAIL] E11:" in done.stdout
+
+
 def test_a_required_e11_that_was_not_run_fails_the_gate(tmp_path: Path) -> None:
     env, _, evidence = _fake(tmp_path)
     (evidence / "E11.env").unlink()

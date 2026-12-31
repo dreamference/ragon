@@ -142,6 +142,40 @@ def test_each_missing_round_trip_fails_with_its_reason(cut: int, failure: str) -
     assert len(failures) == 1 and failure in failures[0]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6867: an error that quotes the word passes")
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Ragon is not reachable right now: no answer for: Reply with only this word: e11-cafe",
+        "The answer failed: refused",
+        "Sure: e11-cafe",
+    ],
+)
+def test_another_sentence_of_the_bridge_is_a_failure_at_once(said: str) -> None:
+    """Tracker #6867: an error that quotes the question held the word, and passed."""
+    m = _module()
+    events = _green()
+    events[2] = ("MESSAGE_CREATE", _bridge(said))
+    gateway = FakeGateway(events)
+    failures = m.run(FakeRest(), gateway, IDS, PAIRING, "cafe")
+    assert len(failures) == 1 and "instead of e11-cafe" in failures[0]
+    assert said not in failures[0]
+    assert len(gateway.events) == 3, "it waited past the bridge's reply"
+
+
+def test_the_status_line_and_a_growing_draft_are_not_the_answer() -> None:
+    m = _module()
+    events = _green()
+    events[2:3] = [
+        ("MESSAGE_UPDATE", _bridge("Paired to e2e-x on node. Send a message…")),
+        ("MESSAGE_CREATE", _bridge("Working on it…")),
+        ("MESSAGE_UPDATE", _bridge("Working on it… 5 s")),
+        ("MESSAGE_UPDATE", _bridge("e11-c")),
+        ("MESSAGE_UPDATE", _bridge("e11-cafe\n")),
+    ]
+    assert m.run(FakeRest(), FakeGateway(events), IDS, PAIRING, "cafe") == []
+
+
 def _real_pairing_output(code: str) -> str:
     """What `ragon pair discord` prints, built from the format strings in ragon-rs/src/auth/commands.rs."""
     source = (HARNESS.parent.parent / "ragon-rs/src/auth/commands.rs").read_text()

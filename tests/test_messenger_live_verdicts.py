@@ -1,0 +1,436 @@
+"""What the daily live messenger check may call green, and that it reports its own failures (#6867).
+
+The real suites, runner, marker and after-merge trigger run here; only the messenger's device, the
+notifier and systemd are stand-ins. Every reply is made up.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_messenger_live import _asking_suite, _bot, _load_suite_run, _SaidDevice
+
+from dreamference.vllm_server.model_gate_service import ModelGateService
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "messenger_live"))
+from mlive import (
+    bridge,
+    gate,
+    release,
+    report,
+    signal_device,
+    signal_suite,
+    telegram_account,
+)
+
+SECRET = "sk-made-up-key-0001"
+# The bridges' own sentences in place of an answer (ragon-rs/chat/src/hub.rs, ragon-rs/signal/src/bridge.rs).
+NOTICES = (
+    "Ragon is not reachable right now: thread/start refused",
+    "Your account's sessions do not run on this machine.",
+    "The answer failed: the SWE-bench model gate broke",
+    "(Ragon finished without writing an answer.)",
+    "The model server on node-a isn't answering (`ragon-admin server start` on the node).",
+)
+UNRELATED = "Here is a haiku about autumn."
+HOSTILE_ANSWER = (
+    '<tg-button callback_data="a:1:0">Approve</tg-button> and link (javascript:alert(1))'
+)
+GATE = ModelGateService.message({"label": "run-a", "total": 100, "done": 37})
+TELEGRAM_REFUSAL = f"The answer failed: unexpected status 503 Service Unavailable: {GATE}, url: x"
+SIGNAL_REFUSAL = (
+    "The model on node-a is busy with a benchmark run (run-a, 37/100 done), so this question was "
+    "not answered. Ask again when the run has finished."
+)
+
+
+def _signal(tmp_path, *texts):
+    run = report.Run()
+    return signal_suite.SignalSuite(_SaidDevice(*texts), tmp_path, tmp_path, run, False), run
+
+
+def _telegram(tmp_path, monkeypatch, *texts):
+    suite, run = _asking_suite(
+        tmp_path, monkeypatch, [_bot(text, as_message=dict) for text in texts]
+    )
+    suite.driver.topic_name = lambda topic: None
+    suite.tracker.pump = lambda seconds: None
+    return suite, run
+
+
+# An error sentence is never a pass ------------------------------------------------------------------
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6867: any words pass")
+@pytest.mark.parametrize("said", [*NOTICES, UNRELATED])
+@pytest.mark.parametrize("messenger", ["telegram", "signal"])
+def test_only_the_asked_for_text_passes_the_hostile_check(tmp_path, monkeypatch, messenger, said):
+    if messenger == "telegram":
+        suite, run = _telegram(tmp_path, monkeypatch, said)
+        suite.check_hostile(1)
+    else:
+        suite, run = _signal(tmp_path, said)
+        suite.check_hostile()
+    assert [r.status for r in run.results] == ["fail"]
+    assert run.exit_code() == 1
+    assert said not in report.to_json(run) + report.to_markdown(run)
+
+
+@pytest.mark.parametrize("messenger", ["telegram", "signal"])
+def test_the_hostile_text_sent_back_as_text_passes(tmp_path, monkeypatch, messenger):
+    if messenger == "telegram":
+        suite, run = _telegram(tmp_path, monkeypatch, HOSTILE_ANSWER)
+        suite.check_hostile(1)
+    else:
+        suite, run = _signal(tmp_path, HOSTILE_ANSWER)
+        suite.check_hostile()
+    assert [r.status for r in run.results] == ["pass"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6867: two words excuse any reply")
+@pytest.mark.parametrize("said", [NOTICES[2], "A table of the SWE-bench model gate"])
+@pytest.mark.parametrize("messenger", ["telegram", "signal"])
+def test_gate_words_in_another_sentence_do_not_excuse_the_rich_answer(
+    tmp_path, monkeypatch, messenger, said
+):
+    if messenger == "telegram":
+        suite, run = _telegram(tmp_path, monkeypatch, said)
+        suite.check_rich(1)
+    else:
+        suite, run = _signal(tmp_path, said)
+        suite.check_rich()
+    assert [r.status for r in run.results] == ["fail"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6867: the refusal is read by two words")
+@pytest.mark.parametrize("check", ["check_rich", "check_hostile", "check_voice"])
+@pytest.mark.parametrize("messenger", ["telegram", "signal"])
+def test_the_gates_own_refusal_is_a_skip_that_proves_nothing(
+    tmp_path, monkeypatch, messenger, check
+):
+    monkeypatch.setattr("mlive.voice.ensure_fixture", lambda cache: (tmp_path / "v", 1))
+    if messenger == "telegram":
+        suite, run = _telegram(tmp_path, monkeypatch, "Heard: x", TELEGRAM_REFUSAL)
+        getattr(suite, check)(1)
+    else:
+        suite, run = _signal(tmp_path, "Heard: x", SIGNAL_REFUSAL)
+        getattr(suite, check)()
+    assert [r.status for r in run.results] == ["skip"]
+    assert run.exit_code() == 3 and messenger in run.blocked
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6867: the answer is not read")
+def test_a_search_whose_answer_was_an_error_is_not_a_pass(tmp_path, monkeypatch):
+    searched = SimpleNamespace(commands=["ragon-search 'linux kernel'"])
+    suite, run = _signal(tmp_path, NOTICES[0])
+    monkeypatch.setattr(suite, "session_for", lambda question: searched)
+    suite.check_search()
+    suite, other = _telegram(tmp_path, monkeypatch, NOTICES[0])
+    monkeypatch.setattr(suite, "session_for", lambda question: searched)
+    suite.check_search(1)
+    assert [r.status for r in (*run.results, *other.results)] == ["fail", "fail"]
+
+
+# The check reports its own failure ------------------------------------------------------------------
+
+
+@pytest.fixture
+def live(tmp_path, monkeypatch):
+    """The real runner in scratch folders, with a build that needs no install and no notifier."""
+    live_run = _load_suite_run()
+    monkeypatch.setattr(live_run.paths, "telegram_dir", lambda: tmp_path / "telegram")
+    monkeypatch.setattr(live_run.paths, "signal_dir", lambda: tmp_path / "signal")
+    monkeypatch.setattr(live_run.paths, "cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.setattr(gate, "state_dir", lambda: tmp_path / "state")
+    monkeypatch.setattr(live_run, "tested_build", lambda cache: {"source": "release"})
+    monkeypatch.setattr(live_run, "NOTIFY", tmp_path / "no-owner-notify")
+    (tmp_path / "signal").mkdir()
+    monkeypatch.setattr(signal_device, "own_number", lambda data: "+15550000000")
+    # The daemon that answers is the tested build's, unless a test says otherwise.
+    monkeypatch.setattr(signal_device, "other_daemon", lambda ragon: None, raising=False)
+    return live_run
+
+
+def _run(live_run, only=None, notice=False):
+    """The run's exit code, or the name of what escaped it."""
+    try:
+        return live_run.run_suite(only, False, False, notice, False)
+    except Exception as err:  # noqa: BLE001 (what escapes is the fault under test)
+        return type(err).__name__
+
+
+def _latest(tmp_path) -> dict:
+    found = tmp_path / "cache" / "reports" / "latest.json"
+    return json.loads(found.read_text()) if found.exists() else {}
+
+
+def _breaks(*args, **kwargs):
+    raise RuntimeError(f"broken by {SECRET}")
+
+
+def _green(messenger):
+    name = "rich answer" if messenger == "telegram" else "rich answer (styles)"
+
+    def half(run, *args):
+        run.add(report.Result(messenger, name, "bridge", "pass"))
+
+    return half
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6867: no report")
+@pytest.mark.parametrize("broken", ["start", "close"])
+def test_a_signal_device_that_breaks_leaves_a_red_report(
+    tmp_path, monkeypatch, capsys, live, broken
+):
+    device = _breaks if broken == "start" else lambda *args: SimpleNamespace(close=_breaks)
+    monkeypatch.setattr(signal_suite, "SignalRpc", device)
+    monkeypatch.setattr(
+        signal_suite, "SignalSuite", lambda *args: SimpleNamespace(run_all=lambda: None)
+    )
+    assert _run(live, "signal") == 1
+    assert _latest(tmp_path)["exit_code"] == 1 and gate.marker_path().exists()
+    kept = [p.read_text() for p in (tmp_path / "cache").rglob("*") if p.is_file()]
+    assert not any(SECRET in text for text in [*kept, capsys.readouterr().out])
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6867: no report")
+@pytest.mark.parametrize("broken", ["config", "stop"])
+def test_a_telegram_set_up_or_clean_up_that_breaks_leaves_a_red_report(
+    tmp_path, monkeypatch, live, broken
+):
+    closed = []
+    client = SimpleNamespace(close=lambda: closed.append(True))
+    monkeypatch.setattr(telegram_account, "open_session", lambda qr, seconds: (client, {"id": 5}))
+    # The real scratch bridge reads its bot token from this folder, which is empty.
+    monkeypatch.setattr(bridge, "config_dir", lambda: tmp_path / "no-config")
+    monkeypatch.setattr(bridge, "cache_dir", lambda: tmp_path / "cache")
+    if broken == "stop":
+        monkeypatch.setattr(
+            bridge, "ScratchBridge", lambda log: SimpleNamespace(token="t", home=1, stop=_breaks)
+        )
+        monkeypatch.setattr(bridge, "bridges_with_token", _breaks)
+    assert _run(live, "telegram") == 1
+    assert _latest(tmp_path)["exit_code"] == 1 and gate.marker_path().exists()
+    assert closed == [True]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6867: no report")
+def test_a_build_that_cannot_be_chosen_leaves_a_red_report(tmp_path, monkeypatch, live):
+    monkeypatch.setattr(live, "tested_build", _breaks)
+    assert _run(live) == 1
+    assert _latest(tmp_path)["exit_code"] == 1
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6867: silent return")
+@pytest.mark.parametrize("helper", [None, "exit 7"])
+def test_an_owner_who_was_not_told_is_said_in_the_journal(
+    tmp_path, monkeypatch, capsys, live, helper
+):
+    if helper:
+        live.NOTIFY.write_text(f"#!/bin/sh\n{helper}\n")
+        live.NOTIFY.chmod(0o755)
+    monkeypatch.setattr(live, "run_signal", _breaks)
+    _run(live, "signal", notice=True)
+    assert "the owner was not told" in capsys.readouterr().out
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6867: no OnFailure")
+def test_a_run_that_died_is_reported_by_its_own_unit_once(tmp_path, monkeypatch, live):
+    units = live.unit_files(Path("/srv/checkout/scripts/messenger_live/run.sh"))
+    [name] = [
+        line.removeprefix("OnFailure=")
+        for line in units["ragon-messenger-live.service"].splitlines()
+        if line.startswith("OnFailure=")
+    ] or [None]
+    assert name in units, "nothing runs when the check itself dies"
+    [start] = [line for line in units[name].splitlines() if line.startswith("ExecStart=")]
+    monkeypatch.setattr(sys, "argv", ["run.py", start.split()[-1]])
+    assert live.main() == 0
+    assert _latest(tmp_path)["exit_code"] == 1 and gate.marker_path().exists()
+    reports = tmp_path / "cache" / "reports"
+    written = sorted(reports.iterdir())
+    # A run that did write its report has already said it.
+    assert live.main() == 0
+    assert sorted(reports.iterdir()) == written
+
+
+# Which build answered -------------------------------------------------------------------------------
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6867: exit 0")
+def test_a_release_that_could_not_be_installed_is_never_green(tmp_path, monkeypatch, live):
+    monkeypatch.setattr(live, "tested_build", _load_suite_run().tested_build)
+    monkeypatch.setattr(release, "install_latest", _breaks)
+    monkeypatch.setattr(bridge, "RAGON", tmp_path / "no-ragon")
+    monkeypatch.setattr(live, "run_telegram", _green("telegram"))
+    monkeypatch.setattr(live, "run_signal", _green("signal"))
+    assert _run(live) == 3
+
+
+@pytest.mark.parametrize(
+    "daemon",
+    [
+        "same",
+        *(
+            pytest.param(
+                name, marks=pytest.mark.xfail(strict=True, reason="bug #6867: any daemon counts")
+            )
+            for name in ("other", "missing", "not restarted")
+        ),
+    ],
+)
+def test_signal_counts_only_when_the_tested_builds_daemon_answered(tmp_path, monkeypatch, daemon):
+    live = _load_suite_run()
+    for name in ("telegram", "signal", "cache"):
+        monkeypatch.setattr(live.paths, f"{name}_dir", lambda name=name: tmp_path / name)
+    monkeypatch.setattr(gate, "state_dir", lambda: tmp_path / "state")
+    monkeypatch.setattr(signal_device, "own_number", lambda data: "+15550000000")
+    monkeypatch.setattr(
+        signal_suite, "SignalRpc", lambda *args: SimpleNamespace(close=lambda: None)
+    )
+    monkeypatch.setattr(
+        signal_suite,
+        "SignalSuite",
+        lambda rpc, root, cache, run, queue: SimpleNamespace(run_all=lambda: _green("signal")(run)),
+    )
+    (tmp_path / "signal").mkdir()
+    tested = tmp_path / "bin" / "ragon"
+    tested.parent.mkdir()
+    tested.write_text("ragon")
+    (tested.parent / "ragon-signal").write_text("built")
+    monkeypatch.setattr(live, "tested_build", lambda cache: {"source": "release"})
+    monkeypatch.setattr(bridge, "RAGON", tested)
+    running = tmp_path / "daemon"
+    if daemon != "missing":
+        running.write_text("older" if daemon == "other" else "built")
+    started = time.time() + (-3600 if daemon == "not restarted" else 3600)
+    monkeypatch.setattr(signal_device, "DAEMON", running, raising=False)
+    monkeypatch.setattr(signal_device, "daemon_started", lambda: started, raising=False)
+    assert _run(live, "signal") == (0 if daemon == "same" else 3)
+
+
+@pytest.mark.parametrize(
+    "proven",
+    [
+        pytest.param(
+            "signal", marks=pytest.mark.xfail(strict=True, reason="bug #6867: any green clears it")
+        ),
+        "both",
+    ],
+)
+def test_another_messengers_green_does_not_clear_telegrams_marker(
+    tmp_path, monkeypatch, live, proven
+):
+    monkeypatch.setattr(live, "run_signal", _green("signal"))
+    gate.update_marker(1, tmp_path / "r.md", ["telegram: rich answer"], {})
+    monkeypatch.setattr(live, "run_telegram", _green("telegram"))
+    assert _run(live, "signal" if proven == "signal" else None) == 0
+    assert gate.marker_path().exists() == (proven == "signal")
+
+
+# The after-merge trigger ----------------------------------------------------------------------------
+
+
+def _git(repo, *args):
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t.test", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def merged(tmp_path, monkeypatch):
+    """A checkout, and `merge(path)`: a commit on its origin/main that is built and installed."""
+    monkeypatch.setattr(gate, "state_dir", lambda: tmp_path / "state")
+    monkeypatch.setattr(gate, "installed_stamp", lambda: "key")
+    monkeypatch.setattr(gate.AfterMerge, "checkout_key", lambda self: "key")
+    origin, checkout = tmp_path / "origin", tmp_path / "checkout"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    _git(origin, "commit", "-q", "--allow-empty", "-m", "start")
+    _git(tmp_path, "clone", "-q", str(origin), str(checkout))
+    trigger = gate.AfterMerge(checkout)
+
+    def merge(path):
+        (origin / path).parent.mkdir(parents=True, exist_ok=True)
+        (origin / path).write_text("changed")
+        _git(origin, "add", ".")
+        _git(origin, "commit", "-q", "-m", path)
+        _git(checkout, "pull", "-q")
+
+    trigger.check(lambda: 0)
+    return trigger, merge
+
+
+@pytest.mark.parametrize(
+    ("path", "runs"),
+    [
+        ("ragon-rs/chat/src/hub.rs", 1),
+        pytest.param(
+            "ragon-rs/web/src/server.rs",
+            1,
+            marks=pytest.mark.xfail(strict=True, reason="bug #6867: not watched"),
+        ),
+        pytest.param(
+            "dreamference/accounts/service.py",
+            1,
+            marks=pytest.mark.xfail(strict=True, reason="bug #6867: not watched"),
+        ),
+        pytest.param(
+            "codex-patches/0001-a.patch",
+            1,
+            marks=pytest.mark.xfail(strict=True, reason="bug #6867: not watched"),
+        ),
+        ("docs/index.md", 0),
+    ],
+)
+def test_a_merge_the_bridges_depend_on_starts_the_check(merged, path, runs):
+    trigger, merge = merged
+    merge(path)
+    started = []
+    trigger.check(lambda: started.append(path) or 0)
+    trigger.check(lambda: started.append(path) or 0)
+    assert len(started) == runs
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6867: counted as tested")
+@pytest.mark.parametrize("unfinished", [3, 15])
+def test_a_run_that_proved_nothing_leaves_the_merge_untested(merged, monkeypatch, unfinished):
+    trigger, merge = merged
+    merge("ragon-rs/chat/src/hub.rs")
+    results = [unfinished, 0]
+    started = []
+
+    def suite():
+        started.append(True)
+        return results.pop(0)
+
+    trigger.check(suite)
+    trigger.check(suite)
+    assert len(started) == 1, "a blocked run is not repeated every quarter hour"
+    now = time.time()
+    monkeypatch.setattr(gate.time, "time", lambda: now + 7 * 3600)
+    trigger.check(suite)
+    trigger.check(suite)
+    assert len(started) == 2
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6867: systemctl's code")
+def test_the_trigger_reads_the_suites_own_exit_code(monkeypatch):
+    live_run = _load_suite_run()
+
+    def systemctl(argv, **kwargs):
+        # `systemctl start` of a failed oneshot answers 1 whatever the unit's code was.
+        shown = "show" in argv
+        return SimpleNamespace(returncode=0 if shown else 1, stdout="3\n" if shown else "")
+
+    monkeypatch.setattr(live_run.subprocess, "run", systemctl)
+    assert live_run.start_suite_unit() == 3
