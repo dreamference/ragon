@@ -1360,9 +1360,7 @@ def test_reinstall_clears_interrupted_update_journal(tmp_path, release_server):
         prefix / "bin/ragon.previous",
         prefix / "bin/ragon-telemetry-export.previous",
     )
-    stale[0].write_text(
-        '{"previous":"0.9.9","target":"0.9.10","moved":{}}', encoding="utf-8"
-    )
+    stale[0].write_text('{"previous":"0.9.9","target":"0.9.10","moved":{}}', encoding="utf-8")
     for backup in stale[1:]:
         backup.write_bytes(b"old executable")
     retry = installed(tmp_path, release_server, "--no-model")
@@ -1391,15 +1389,11 @@ def test_a_reinstall_that_replaced_ragon_and_then_failed_clears_the_update_journ
         prefix / "bin/ragon.previous",
         prefix / "bin/ragon-telemetry-export.previous",
     )
-    stale[0].write_text(
-        '{"previous":"0.9.9","target":"0.9.10","moved":{}}', encoding="utf-8"
-    )
+    stale[0].write_text('{"previous":"0.9.9","target":"0.9.10","moved":{}}', encoding="utf-8")
     for backup in stale[1:]:
         backup.write_bytes(b"old executable")
     real = MAC_TOOLS[tool]
-    monkeypatch.setitem(
-        MAC_TOOLS, tool, f'case "$*" in *"{target}"*) exit 1;; esac\n' + real
-    )
+    monkeypatch.setitem(MAC_TOOLS, tool, f'case "$*" in *"{target}"*) exit 1;; esac\n' + real)
     retry = installed(tmp_path, release_server, "--no-model", release=release)
     assert retry.returncode == 1 and said in retry.stdout, retry.stdout
     assert [path for path in stale if path.exists()] == []
