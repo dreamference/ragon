@@ -352,12 +352,6 @@ def occupied_service_port(service):
         yield holder
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32",
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5123: Winsock can refuse this bind with access denied",
-)
 def test_gmail_port_hold_matches_the_listener():
     from dreamference.chat.gmail_search_service import GmailSearchService
     from dreamference.chat.image_search_service import CONTAINER_BIND_HOST
@@ -370,7 +364,10 @@ def test_gmail_port_hold_matches_the_listener():
             GmailSearchService._http_server((host, port), None),
         ):
             pytest.fail("the server bound the occupied port")
-        assert conflict.value.errno == errno.EADDRINUSE
+        # Winsock can report WSAEACCES for a refused bind to this live listener.
+        assert conflict.value.errno == errno.EADDRINUSE or (
+            sys.platform == "win32" and getattr(conflict.value, "winerror", None) == 10013
+        )
 
 
 def test_advisor_ports_fit_together():

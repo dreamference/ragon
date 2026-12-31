@@ -17,7 +17,7 @@ import tracemalloc
 import uuid
 import zlib
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import pytest
@@ -952,18 +952,12 @@ def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> 
     assert ProcessAdvisorEngine._start_identity(2**22 + 12345) is None
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32",
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5123: a Windows Path rejects a POSIX absolute path",
-)
 def test_a_mac_is_asked_for_the_start_of_a_process_whatever_the_path_holds(monkeypatch) -> None:
     """Bug #1855: a Mac has no /proc, and the setup of a session whose PATH has no `ps` was refused."""
     from dreamference.advisor import process_engine
 
     def run(argv, **kwargs):
-        if not Path(argv[0]).is_absolute():  # as with a PATH that does not hold it
+        if not PurePosixPath(argv[0]).is_absolute():  # as with a PATH that does not hold it
             raise FileNotFoundError(argv[0])
         return subprocess.CompletedProcess(argv, 0, "Sat Dec 26 10:00:00 2026\n", "")
 
