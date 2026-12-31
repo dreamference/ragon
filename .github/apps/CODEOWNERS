@@ -1980,6 +1980,8 @@
 /desktop/ui/src/appFolderPlace.test.tsx          @dreamference/desktop
 /desktop/ui/src/appRevertTurn.test.tsx           @dreamference/desktop
 /desktop/ui/src/appWorktrees.test.tsx            @dreamference/desktop
+/desktop/ui/src/appWorktreeCleanup.test.tsx      @dreamference/desktop
+/desktop/ui/src/AppStop.test.tsx                 @dreamference/desktop
 /desktop/ui/src/AppFileChange.test.tsx           @dreamference/desktop
 /desktop/ui/src/appSignedOut.test.tsx            @dreamference/desktop
 /tests/test_windows_acl_local_admin_alias.py        @dreamference/nodes @dreamference/security
