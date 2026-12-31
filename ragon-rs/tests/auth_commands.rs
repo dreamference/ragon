@@ -131,6 +131,11 @@ fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: boo
                 ("GET", "/ragon/v1/users/me/sign-in-methods") if taken.contains(&"company-only") => {
                     (200, json!({"password": false, "company": {"issuer": "https://idp.test", "subject": "ab\u{2026}yz"}, "available": true}))
                 }
+                ("GET", "/ragon/v1/bindings") => (200, json!({"bindings": [
+                    {"id": "b-telegram", "chat_kind": "telegram", "chat_identity": "+15551234567"},
+                    {"id": "b-other", "chat_kind": "signal", "chat_identity": "+15557654321"},
+                    {"id": "b-signal", "chat_kind": "signal", "chat_identity": "+15551234567"},
+                ]})),
                 ("GET", "/ragon/v1/users/me/sessions") => (
                     200,
                     json!({"sessions": [
@@ -1500,4 +1505,18 @@ async fn an_account_is_created_only_after_the_replacement_is_agreed() {
     let (_, said) = run("login", &["--form-stdin", "--json", "--replace"], &stub, &home, form).await;
     let answer: Value = serde_json::from_str(said.trim()).unwrap();
     assert_eq!((&answer["ok"], asked(&stub, "POST /ragon/v1/users")), (&json!(true), 1), "{said}");
+}
+
+/// `ragon signal remove` ends the bridge's binding with this command.
+#[tokio::test]
+#[ignore = "bug #4833"]
+async fn pair_signal_remove_ends_that_signal_binding_only() {
+    let (stub, home) = (stub(&[]), tempdir("unbind"));
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let args = ["signal", "--identity", "+15551234567", "--remove"];
+    let (code, out) = pair_in(&args, &stub, &home, &home, "").await;
+    assert_eq!(code, 0, "{out}");
+    let seen = stub.seen.lock().unwrap();
+    let deleted: Vec<&str> = seen.iter().filter_map(|line| line.strip_prefix("DELETE ")).map(|rest| rest.split(' ').next().unwrap()).collect();
+    assert_eq!(deleted, ["/ragon/v1/bindings/b-signal"], "{out}");
 }
