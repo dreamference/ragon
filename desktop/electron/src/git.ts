@@ -716,14 +716,17 @@ export async function apply(root: string, patch: unknown, options: { cached?: bo
   }
   // The index stays ours from the check to the revert: nothing is staged or committed between them.
   await holdingIndex(root, async () => {
+    // A patch that does not fit the work tree is refused in git's own words.
+    await git(root, [...args, "--check", "-"], patchBytes(patch));
     const held = await indexHoldsTurn(patch, options.since ?? null, {
-      git: async (list) => patchText(Buffer.from(await git(root, list, undefined, 60_000, LITERAL, "latin1"), "latin1")),
+      git: async (list, input) => patchText(Buffer.from(await git(root, list, input === undefined ? undefined : patchBytes(input), 60_000, LITERAL, "latin1"), "latin1")),
       read: async (file) => {
         const target = path.join(root, insidePath(root, file));
         const stat = await userFs.statOrNull(target);
         return stat?.isFile() && stat.size <= MAX_OUTPUT ? patchText(await userFs.readBytes(target)) : null;
       },
     });
+    if (typeof held === "object") throw new GitError(`Ragon cannot tell whether the turn's changes to ${held.unknown} are staged or committed, so nothing was changed. Unstage the related changes, or undo their commit, and try Revert again.`);
     if (held) throw new GitError("Some of the turn's changes are staged or committed. Unstage the related changes, or undo their commit, and try Revert again.");
     await run();
   });

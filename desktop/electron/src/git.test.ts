@@ -307,7 +307,7 @@ describe("window-side git", () => {
     expect(fs.readFileSync(file).equals(before)).toBe(true);
   }
 
-  it.fails("#5881 refuses a staged edit of a text file that is too large to compare, and names it", async () => {
+  it("#5881 refuses a staged edit of a text file that is too large to compare, and names it", async () => {
     const rows = Array.from({ length: 17 * 1024 }, (_, index) => `${index} `.padEnd(1023, "x"));
     const { root, write } = turnRepo(rows);
     const file = path.join(root, "t.txt");
@@ -317,7 +317,7 @@ describe("window-side git", () => {
     await refusedByName(root, "t.txt", run(root, "diff"), before);
   }, 60_000);
 
-  it.fails("#5881 refuses a staged edit of a file whose name Git prints in quotes", async () => {
+  it("#5881 refuses a staged edit of a file whose name Git prints in quotes", async () => {
     const { root } = turnRepo(null);
     const name = "\u5909\u66f4.txt";
     const before = Buffer.from("one\n");
@@ -337,7 +337,7 @@ describe("window-side git", () => {
     expect(run(root, "show", `:${name}`)).toBe("two\n");
   });
 
-  it.fails("#5881 refuses a staged edit it cannot find in the file's own encoding, and names the file", async () => {
+  it("#5881 refuses a staged edit it cannot find in the file's own encoding, and names the file", async () => {
     const { root } = turnRepo(null);
     const file = path.join(root, "wide.txt");
     fs.writeFileSync(path.join(root, ".gitattributes"), "wide.txt text working-tree-encoding=UTF-16LE eol=lf\n");

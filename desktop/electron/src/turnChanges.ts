@@ -4,13 +4,13 @@
  *
  * Each changed run of the turn is found in the work tree's file, and compared with what the index and
  * HEAD have in its place (`git diff -U0`). What the turn found unstaged and left unstaged is no reason
- * to refuse, nor is a staged change beside it.
+ * to refuse, nor is a staged change beside it. A file that cannot be compared is named, never passed over.
  */
 
 export interface Sources {
   /** Runs git in the repository and resolves with its output; bytes that are no UTF-8 are kept as in the patch. */
-  git(args: string[]): Promise<string>;
-  /** The text of a file of the work tree in the same way, or null. */
+  git(args: string[], input?: string): Promise<string>;
+  /** The text of a file of the work tree in the same way, or null when it cannot be read whole. */
   read(file: string): Promise<string | null>;
 }
 
@@ -42,8 +42,8 @@ function spans(diff: string): Span[] {
   return found;
 }
 
-/** The changed runs of the turn's hunks, where they are in the file now; `other` is what the turn removed. */
-function turnRuns(section: string, file: string[]): Span[] {
+/** The changed runs of the turn's hunks, where they are in the file now (null: one is not found); `other` is what the turn removed. */
+function turnRuns(section: string, file: string[]): Span[] | null {
   const runs: Span[] = [];
   for (const text of section.split(/^(?=@@ )/m).slice(1)) {
     const [head, ...rest] = text.split("\n");
@@ -55,7 +55,7 @@ function turnRuns(section: string, file: string[]): Span[] {
     for (let at = 0; at + after.length <= file.length; at++) {
       if ((start < 0 || Math.abs(at - wanted) < Math.abs(start - wanted)) && after.every((line, index) => file[at + index] === line)) start = at;
     }
-    if (start < 0) continue; // It cannot be reverted here either: git says why.
+    if (start < 0) return null;
     let at = start;
     let run: Span | null = null;
     for (const line of lines) {
@@ -119,8 +119,17 @@ async function holdsWhole(section: string, file: string, born: boolean, committe
 /** The names of a `-z` list: `--name-status` gives a letter before each. */
 const names = (text: string) => text.split("\0").map((name) => name.replace(/^\n/, "")).filter(Boolean);
 
-/** `since`: when the turn began (Unix seconds); without it any commit may hold the turn's changes. */
-export async function indexHoldsTurn(patch: string, since: number | null, { git, read }: Sources): Promise<boolean> {
+/** The name a section has before or after the turn, as Git reads it: it prints some names in quotes. */
+async function gitName(section: string, before: boolean, git: Sources["git"]): Promise<string> {
+  const record = await git(["apply", "--recount", "--numstat", "-z", ...(before ? ["--reverse"] : []), "-"], section);
+  return record.split("\0")[0].split("\t").slice(2).join("\t");
+}
+
+/**
+ * Whether the index or a commit has some of the turn, or the name of a file for which that cannot be told.
+ * `since`: when the turn began (Unix seconds); without it any commit may hold the turn's changes.
+ */
+export async function indexHoldsTurn(patch: string, since: number | null, { git, read }: Sources): Promise<boolean | { unknown: string }> {
   const listed = names(await git(["diff", "--cached", "--name-status", "--no-renames", "-z"]));
   const staged = new Map<string, string>();
   for (let n = 0; n + 1 < listed.length; n += 2) staged.set(listed[n + 1], listed[n]);
@@ -130,8 +139,9 @@ export async function indexHoldsTurn(patch: string, since: number | null, { git,
   for (const section of patch.split(/^(?=diff --git )/m)) {
     const header = section.split(/^@@ /m)[0];
     const name = (pattern: RegExp) => { const found = pattern.exec(header)?.[1].replace(/\t$/, ""); return found === "/dev/null" ? undefined : found; };
-    const from = name(/^--- (?:a\/)?(.+?)\r?$/m) ?? name(/^rename from (.+?)\r?$/m) ?? name(/^diff --git a\/(.+) b\/\1\r?$/m);
-    const to = name(/^\+\+\+ (?:b\/)?(.+?)\r?$/m) ?? name(/^rename to (.+?)\r?$/m) ?? from;
+    const quoted = header.includes('"');
+    const from = quoted ? await gitName(section, true, git) : name(/^--- (?:a\/)?(.+?)\r?$/m) ?? name(/^rename from (.+?)\r?$/m) ?? name(/^diff --git a\/(.+) b\/\1\r?$/m);
+    const to = quoted ? await gitName(section, false, git) : name(/^\+\+\+ (?:b\/)?(.+?)\r?$/m) ?? name(/^rename to (.+?)\r?$/m) ?? from;
     const added = /^new file mode |^--- \/dev\/null/m.test(header);
     const deleted = /^deleted file mode |^\+\+\+ \/dev\/null/m.test(header);
     const renamed = from !== undefined && to !== undefined && from !== to && !added && !deleted;
@@ -143,16 +153,18 @@ export async function indexHoldsTurn(patch: string, since: number | null, { git,
     }
     const file = deleted ? undefined : to;
     if (!file || !(staged.has(file) || committed(file))) continue;
+    if (/[\udc80-\udcff]/u.test(file)) return { unknown: file }; // A name that is no UTF-8 cannot be handed to git.
     if (!(await git(["ls-files", "-z", "--", file]))) continue; // Untracked: nothing of it is staged or committed.
     if (await holdsWhole(section, file, born, committed(file), git)) return true;
-    const text = await read(file);
-    if (text === null) continue;
-    const lines = linesOf(text);
-    const runs = turnRuns(section, lines);
-    if (!runs.length) {
-      if (!/^@@ /m.test(section) && added && committed(file)) return true;
+    if (!/^@@ /m.test(section)) {
+      if (added && committed(file)) return true;
       continue;
     }
+    const text = await read(file);
+    if (text === null) return { unknown: file };
+    const lines = linesOf(text);
+    const runs = turnRuns(section, lines);
+    if (!runs) return { unknown: file };
     const index = spans(await git([...DIFF, "--", file]));
     const head = born ? spans(await git([...DIFF, "HEAD", "--", file])) : [{ from: 0, to: lines.length, other: [] }];
     if (runs.some((run) => holds(run, lines, index, head, committed(file)))) return true;

@@ -10,7 +10,7 @@ cd "$fixture/source/desktop/electron"
 install_js >"$RUN_EVIDENCE/npm-electron.log" 2>&1
 npm test -- src/git.test.ts -t "$selection" \
     --reporter=json --outputFile="$RUN_EVIDENCE/git.json" >"$RUN_EVIDENCE/git.log" 2>&1
-expect_vitest_passes "$RUN_EVIDENCE/git.json" 12 "$selection"
+expect_vitest_passes "$RUN_EVIDENCE/git.json" 15 "$selection"
 cd ../ui
 install_js >"$RUN_EVIDENCE/npm-ui.log" 2>&1
 npm test -- src/appFolderPlace.test.tsx -t "$selection" \
