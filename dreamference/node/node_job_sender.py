@@ -467,8 +467,7 @@ class NodeJobSender:
         if not (branch_ok and files_ok):
             _say(f"⚠️  The complete result has not arrived. {retry}")
             return False
-        if check_out and not (job.get("branch") or expected or unknown_out):
-            _say(f"The job {job_id} changed no files.")
+        cls._say_when_empty(job_id, job, check_out)
         confirmed = NodePairing.run(record, f"job-fetched {job_id}").returncode == 0
         # The node stamps its shorter keep by its own clock; the next list carries it here.
         if not confirmed:
@@ -476,6 +475,12 @@ class NodeJobSender:
         return confirmed
 
     # -- pieces ----------------------------------------------------------------------------------
+
+    @staticmethod
+    def _say_when_empty(job_id: str, job: dict[str, Any], check_out: bool) -> None:
+        """Say that a fetched job left no branch and no files, if the node listed them."""
+        if check_out and not (job.get("branch") or job.get(OUT_FILES) or OUT_FILES not in job):
+            _say(f"The job {job_id} changed no files.")
 
     @classmethod
     def _ask(cls, job_id: str, request: str, capture: bool) -> int:
