@@ -2267,7 +2267,6 @@ fn a_project_held_behind_the_one_before_it_is_not_overdue_after_a_sleep() {
 }
 
 #[test]
-#[ignore = "bug #6548"]
 fn accepted_run_now_survives_restart_before_first_tick() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + MIN);

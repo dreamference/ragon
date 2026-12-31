@@ -614,8 +614,10 @@ impl Api {
             return error(409, "the automation file is invalid; fix the file first");
         }
         let run_id = make_run_id(now_ms);
-        if !self.control.request_run(id, &run_id) {
-            return error(409, "a run of this automation is already waiting to start");
+        match self.control.request_saved_run(id, &run_id, |run| crate::engine::save_request(&self.store, run)) {
+            Ok(true) => {}
+            Ok(false) => return error(409, "a run of this automation is already waiting to start"),
+            Err(err) => return error(500, &format!("the run request could not be saved: {err}")),
         }
         (self.wake)();
         reply(202, json!({ "accepted": true, "run_id": run_id }))
