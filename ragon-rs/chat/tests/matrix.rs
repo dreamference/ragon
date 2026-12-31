@@ -1369,6 +1369,115 @@ async fn matrix_report_queued_when_the_bridge_stops_is_sent_after_a_restart() {
     assert_eq!(sent, 1, "sent by the bridge that started again, once");
 }
 
+const REPORT: &str = "The nightly check found one failure.";
+
+/// How often each room was sent the report, refused tries included.
+fn report_tries(stand: &Stand, room: &str) -> usize {
+    stand.calls("PUT", "/send/").iter().filter(|(path, body)| path.contains(room) && body["body"] == REPORT).count()
+}
+
+/// The ways a bridge comes to be set up for somebody else while the chat stays the same.
+fn change_setup(dir: &std::path::Path, how: &str) {
+    match how {
+        "chat paired again" => {
+            let mut bindings = ragon_chat::bindings::Bindings::load(dir);
+            bindings.bind("matrix", OWNER, ragon_chat::bindings::Binding { username: "bob".into(), key: "sk-ragon-other".into(), chat: "matrix:!dm:x".into() });
+            bindings.save(dir).unwrap();
+        }
+        "bridge paired with another node" => write_private(&dir.join("primary.json"), &json!({ "gate": "https://other.example", "node": "other" }).to_string()).unwrap(),
+        _ => unreachable!("{how}"),
+    }
+}
+
+/// #6388: a report that waits to be sent again is dropped, not sent, once the chat or the bridge was
+/// paired again between two polls.
+#[tokio::test]
+async fn matrix_waiting_report_is_dropped_when_paired_again_between_polls() {
+    for (n, how) in ["chat paired again", "bridge paired with another node"].into_iter().enumerate() {
+        let (stand, root, dir, mut hub, mut outbound) = report_hub(&format!("report-again-{n}")).await;
+        let (to_hub, mut back) = mpsc::unbounded_channel();
+        let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, to_hub);
+        hub.push_automation_reports().await;
+        deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+        hub.push_automation_reports().await;
+        *stand.unavailable.lock().unwrap() = 1;
+        deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+        assert_eq!(report_tries(&stand, "!dm:x"), 1, "{how}: refused once, so it waits");
+        change_setup(&dir, how);
+        for _ in 0..2 {
+            hub.push_automation_reports().await;
+            deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+        }
+        assert_eq!(report_tries(&stand, "!dm:x"), 1, "{how}: the old report is not sent");
+        assert_eq!(std::fs::read_to_string(dir.join("automation-report-unsent.json")).unwrap(), "[]", "{how}: and no longer waits");
+    }
+}
+
+/// #6388: the same for a report the hub handed over before the change and the messenger sends after it.
+#[tokio::test]
+async fn matrix_report_handed_over_before_a_new_pairing_is_not_sent_after_it() {
+    for (n, how) in ["chat paired again", "bridge paired with another node"].into_iter().enumerate() {
+        let (stand, root, dir, mut hub, mut outbound) = report_hub(&format!("report-handed-{n}")).await;
+        let (to_hub, mut back) = mpsc::unbounded_channel();
+        let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, to_hub);
+        hub.push_automation_reports().await;
+        hub.push_automation_reports().await;
+        change_setup(&dir, how);
+        for _ in 0..2 {
+            deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+            hub.push_automation_reports().await;
+        }
+        assert_eq!(report_tries(&stand, "!dm:x"), 0, "{how}");
+        assert_eq!(std::fs::read_to_string(dir.join("automation-report-unsent.json")).unwrap(), "[]", "{how}: and no longer waits");
+    }
+}
+
+/// #6388: a waiting report that does not say which pairing it was made under is dropped.
+#[tokio::test]
+async fn matrix_waiting_report_without_its_pairing_is_dropped() {
+    let (stand, root, dir, mut hub, mut outbound) = report_hub("report-unnamed").await;
+    let (to_hub, mut back) = mpsc::unbounded_channel();
+    let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, to_hub);
+    hub.push_automation_reports().await;
+    write_private(&dir.join("automation-report-seen"), "10").unwrap();
+    write_private(&dir.join("automation-report-unsent.json"), &json!([{ "id": 1, "chat": "matrix:!dm:x", "text": REPORT }]).to_string()).unwrap();
+    for _ in 0..2 {
+        hub.push_automation_reports().await;
+        deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+    }
+    assert_eq!(report_tries(&stand, "!dm:x"), 0);
+    assert_eq!(std::fs::read_to_string(dir.join("automation-report-unsent.json")).unwrap(), "[]");
+}
+
+/// #6388: with two rooms, the one whose send was refused gets the report again and the other does not.
+#[tokio::test]
+async fn matrix_report_refused_in_one_room_is_not_repeated_in_the_other() {
+    let (stand, root, dir, mut hub, mut outbound) = report_hub("report-two-rooms").await;
+    let mut bindings = ragon_chat::bindings::Bindings::load(&dir);
+    bindings.bind("matrix", "@second:x", ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-second".into(), chat: "matrix:!two:x".into() });
+    bindings.save(&dir).unwrap();
+    // The stand-in has the owner in every room, so the second is a direct chat with the owner too.
+    MatrixState::update(&dir, |state| {
+        state.peers.insert("!two:x".into(), OWNER.into());
+        true
+    })
+    .unwrap();
+    hub.on_inbound(Inbound::Text { chat: "matrix:!two:x".into(), text: "hello".into() }).await;
+    let (to_hub, mut back) = mpsc::unbounded_channel();
+    let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, to_hub);
+    let mut tries = Vec::new();
+    for poll in 0..4 {
+        hub.push_automation_reports().await;
+        // The first room's first try is refused.
+        if poll == 1 {
+            *stand.unavailable.lock().unwrap() = 1;
+        }
+        deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+        tries.push((report_tries(&stand, "!dm:x"), report_tries(&stand, "!two:x")));
+    }
+    assert_eq!(tries, [(0, 0), (1, 1), (2, 1), (2, 1)], "tries after each poll in the refused room and in the other");
+}
+
 /// #6375: an answer with one part refused for a while and one for good is warned about once.
 #[tokio::test]
 async fn matrix_answer_with_two_refused_parts_is_warned_about_once() {

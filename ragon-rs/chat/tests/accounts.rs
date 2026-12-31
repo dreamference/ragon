@@ -951,7 +951,7 @@ async fn a_stopped_bridge_does_not_consume_reports_before_re_pairing() {
     }
     let matrix_out = all(&mut rig.matrix);
     assert!(matrix_out.iter().any(|out| matches!(out, Outbound::Message { chat, markdown } if chat == "matrix:!a:x" && markdown.contains("finished while stopped"))));
-    assert!(matrix_out.iter().any(|out| matches!(out, Outbound::Message { chat, markdown } if chat == "matrix:!a:x" && markdown.contains("ragon://automations/run-2"))));
+    assert!(matrix_out.iter().any(|out| matches!(out, Outbound::Report { chat, markdown, .. } if chat == "matrix:!a:x" && markdown.contains("ragon://automations/run-2"))));
     assert!(matrix_out.iter().any(|out| matches!(out, Outbound::Notice { chat, text } if chat == "matrix:!a:x" && text.contains("Laptop finished"))));
     let telegram_out = all(&mut rig.telegram);
     assert!(telegram_out.iter().any(|out| matches!(out, Outbound::RepoNotice { chat, notice } if chat == "telegram:7" && notice.seq == 2)));
@@ -1064,5 +1064,13 @@ async fn automation_poll_interrupted_by_sign_in_leaves_its_cursor() {
 async fn validation_during_poll_interrupted_by_sign_in_leaves_the_sync_cursor() {
     sign_in_during_report_poll(
         "signin-validation", "/api/sync/notices?after=1", &[("sync-notice-seen", "1")], None, true,
+    ).await;
+}
+
+/// #6388: no report goes out when the setup changes while the owner check is under way.
+#[tokio::test]
+async fn validation_during_poll_interrupted_by_sign_in_leaves_the_automation_cursor() {
+    sign_in_during_report_poll(
+        "signin-automation-validation", "/api/automations/reports?after=200", &[("automation-report-seen", "200")], None, true,
     ).await;
 }
