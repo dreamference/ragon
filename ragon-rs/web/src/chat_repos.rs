@@ -6015,10 +6015,13 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     let mut next_id = initialize_own(&mut upstream, "ragon-web-bounds").await?;
     // What the app-server says while it is being asked is applied after the list, never dropped.
     let mut missed = Vec::new();
-    let resume = json!({ "threadId": thread, "excludeTurns": true });
-    ask_keeping(&mut upstream, &mut next_id, "thread/resume", resume, &mut missed).await?;
+    // With the resume the newest turn, in full: the app-server merges the live turn into that page, running
+    // commands among its items. A turn list of a paginated thread holds only what is stored, not those.
+    let page = json!({ "limit": 1, "sortDirection": "desc", "itemsView": "full" });
+    let resume = json!({ "threadId": thread, "excludeTurns": true, "initialTurnsPage": page });
+    let resumed = ask_keeping(&mut upstream, &mut next_id, "thread/resume", resume, &mut missed).await?;
     // Asked after the resume, so a turn that ends from here on is reported by a notification.
-    let list = json!({ "threadId": thread, "limit": 1, "sortDirection": "desc", "itemsView": "full" });
+    let list = json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" });
     let turns = ask_keeping(&mut upstream, &mut next_id, "thread/turns/list", list, &mut missed).await?;
     // An answer without the turns is a refusal: the app-server has no such thread.
     let latest = turns.pointer("/result/data").and_then(|data| data.get(0));
@@ -6031,7 +6034,10 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
         return Some(());
     }
     follower.running_turns.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.to_string(), turn.to_string());
-    if let Some(items) = latest.and_then(|latest| latest.get("items")).and_then(Value::as_array) {
+    let live = resumed
+        .pointer("/result/initialTurnsPage/data/0")
+        .filter(|live| live.get("id").and_then(Value::as_str) == Some(turn));
+    if let Some(items) = live.and_then(|live| live.get("items")).and_then(Value::as_array) {
         server.chat_repos.reconcile_turn_items(turn, items);
     }
 
