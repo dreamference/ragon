@@ -1,19 +1,29 @@
 #!/usr/bin/env bash
-# est_minutes=1
-# needs=none
+# est_minutes=1 needs=none platform=linux,mac,spark scope=shared kit=none
 set -u
-root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
+root=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)} || exit 1
 cd "$root" || exit 1
-head=$(git rev-parse HEAD)
-platform=$(uname -s | tr '[:upper:]' '[:lower:]')
+head=${RUN_HEAD:-$(git -C "$root" rev-parse HEAD 2>/dev/null)}
+head=${head:-unknown}
+case "$(uname -s)" in
+    Darwin) platform=mac ;;
+    *) platform=linux ;;
+esac
+platform=${RUN_PLATFORM:-$platform}
 fixture=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$fixture"' EXIT
-runner=${PYTHON:-python3}
-if [[ -x .venv/bin/python && -z ${PYTHON:-} ]]; then runner=.venv/bin/python; fi
-if HOME="$fixture" "$runner" -m pytest -q --basetemp="$fixture/tmp" tests/test_server_renamed_container.py tests/test_server_stop_refusal.py; then
+runner=${RUN_PYTHON:-${PYTHON:-}}
+if [[ -z $runner ]]; then
+    runner=python3
+    [[ -x "$root/.venv/bin/python" ]] && runner="$root/.venv/bin/python"
+fi
+if HOME="$fixture" PYTHONPATH="$root" "$runner" -m pytest -q -p no:cacheprovider --basetemp="$fixture/tmp" \
+    tests/test_server_renamed_container.py tests/test_server_stop_refusal.py >"$fixture/log" 2>&1 &&
+    grep -Eq '^[1-9][0-9]* passed' "$fixture/log"; then
     result=PASS
     rc=0
 else
+    cat "$fixture/log"
     result=FAIL
     rc=1
 fi
