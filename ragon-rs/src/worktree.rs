@@ -1651,6 +1651,51 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[ignore = "bug #6678"]
+    fn a_finished_session_whose_pid_belongs_to_another_process_is_not_running() {
+        let fixture = Fixture::new("reused-pid");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (mut session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(session.checkout.join("auth.py"), "changed\n").unwrap();
+        // A process that started after the session's own has its number now.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        session.pid = other.id();
+        session.write().unwrap();
+        let running = session.in_use_elsewhere();
+        let (lines, code) = command(&home, &repo, &format!("discard {}", session.id), false);
+        let _ = other.kill();
+        let _ = other.wait();
+        assert!(!running, "another program's pid kept the session");
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!session.home.exists());
+    }
+
+    /// The same for the marker of a process that resumed the session: it names the start of its writer.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[ignore = "bug #6678"]
+    fn a_marker_whose_pid_belongs_to_another_process_does_not_count() {
+        let fixture = Fixture::new("reused-marker");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (mut session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        session.pid = 0;
+        session.write().unwrap();
+        let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let marker = session.home.join(format!("{USER_PREFIX}{}", other.id()));
+        // Without a start, as earlier versions wrote it: the pid alone counts.
+        std::fs::write(&marker, "").unwrap();
+        let unnamed = session.in_use_elsewhere();
+        std::fs::write(&marker, "1").unwrap();
+        let reused = session.in_use_elsewhere();
+        let _ = other.kill();
+        let _ = other.wait();
+        assert!(unnamed, "a marker without a start must keep counting");
+        assert!(!reused, "another program's pid kept the session");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_record_without_a_pid_is_finished_and_a_process_of_another_user_is_running() {
         let fixture = Fixture::new("pid");
         let (home, repo) = (fixture.home(), fixture.repo());
