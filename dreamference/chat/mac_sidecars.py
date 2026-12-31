@@ -191,6 +191,23 @@ def _images_health(text: str, probe: Callable[[int], bool] | None) -> str:
     return f"degraded (port {', '.join(map(str, dead))} not answering)" if dead else text
 
 
+def _missing_model(name: str) -> bool:
+    """Check the files the native backends actually need without loading or fetching them."""
+    if name == IMAGES:
+        from dreamference.chat.siglip_onnx_server import model_files
+
+        return not all(path.is_file() for path in model_files(DATA_ROOT / IMAGES))
+    if name == SPEECH:
+        from dreamference.chat.speech_faster_whisper import local_model_path
+        from dreamference.chat.speech_unavailable import SpeechUnavailable
+
+        try:
+            local_model_path(str(DATA_ROOT / SPEECH))
+        except (SpeechUnavailable, OSError):
+            return True
+    return False
+
+
 def _label(name: str) -> str:
     return {
         SEARXNG: searxng_macos.LABEL,
@@ -484,6 +501,8 @@ class MacSidecars:
             state = cls.state(name, run)
             if not state.loaded:
                 text = "absent"
+            elif _missing_model(name):
+                text = "unavailable (local model weights missing)"
             elif state.running:
                 text = f"running (pid {state.pid})" if state.pid else "running"
                 text = _images_health(text, probe) if name == IMAGES else text
@@ -536,6 +555,8 @@ def _install(options: dict[str, str], caps: PlatformCaps, run: Runner) -> int:
     for name, ok in results.items():
         if ok:
             _out(f"{_title(name)}: bootstrapped")
+            if _missing_model(name):
+                _err(f"{_title(name)}: unavailable (local model weights missing)")
         else:
             _err(f"{_title(name)}: FAILED to bootstrap")
     return 0 if all(results.values()) else 1

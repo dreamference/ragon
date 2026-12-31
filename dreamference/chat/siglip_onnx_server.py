@@ -209,6 +209,11 @@ def _first_file(folder: Path, names: tuple[str, ...]) -> Path:
     return next((folder / n for n in names if (folder / n).is_file()), folder / names[0])
 
 
+def model_files(folder: Path) -> list[Path]:
+    """The shipped or legacy model paths, including any that are still missing."""
+    return [_first_file(folder, names) for names in MODEL_FILE_NAMES]
+
+
 def main(argv: list[str]) -> int:
     """Runs the embedder from a model folder until stopped (the LaunchDaemon's entry).
 
@@ -226,7 +231,7 @@ def main(argv: list[str]) -> int:
         sys.stderr.write("--model-dir must be an absolute path\n")
         return 2
     folder = Path(model_dir)
-    files = [_first_file(folder, names) for names in MODEL_FILE_NAMES]
+    files = model_files(folder)
     if not all(path.is_file() for path in files):
         sys.stderr.write(
             "the model folder lacks text_model.onnx, vision_model.onnx or tokenizer.json\n"

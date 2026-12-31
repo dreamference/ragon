@@ -125,7 +125,6 @@ def test_install_writes_all_three_and_bootstraps(tmp_path):
     assert not list((tmp_path / "ld").glob("*.new"))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6319: speech reports running without local weights")
 def test_installed_mac_speech_provisions_or_reports_missing_weights(tmp_path, monkeypatch):
     layout = make_bundle(tmp_path / "bundle")
     caps = PlatformCaps.parse(None)
@@ -198,7 +197,7 @@ def test_status_lines_running_absent_stopped_and_crashed():
     lines = MacSidecars.status_lines(run, PlatformCaps.parse(None))
     assert "running (pid 412)" in lines[0] and "memory limit 1024 MiB" in lines[0]
     assert lines[1].startswith("Image search") and ": absent," in lines[1]
-    assert "stopped, last exit 9" in lines[2]
+    assert "local model weights missing), last exit 9" in lines[2]
     assert lines[3].startswith("Sidecar memory budget: ")
     assert MacSidecars.status_lines(run, PlatformCaps.parse(None), only=IMAGES) == [lines[1]]
 
@@ -235,7 +234,9 @@ def test_installer_main(tmp_path, monkeypatch, capsys):
     run = PerLabelLaunchctl({})
     assert mac_sidecars.main(["install", "--bundle", str(layout.root)], run) == 0
     assert (tmp_path / "data/images-data/secret").read_text() == "fixture"
-    assert "bootstrapped" in capsys.readouterr().out
+    output = capsys.readouterr()
+    assert "bootstrapped" in output.out
+    assert output.err.count("unavailable (local model weights missing)") == 2
     assert mac_sidecars.main(["install", "--bundle", "relative"], run) == 2
     bad = tmp_path / "e.json"
     bad.write_text(json.dumps({"sidecar_memory_bytes": {SPEECH: 0}}))
@@ -444,7 +445,12 @@ def test_images_daemon_also_runs_the_8768_image_search_service(tmp_path):
     assert env[image_search_service.DATA_DIR_ENV].startswith("/")
 
 
-def test_images_status_checks_that_8768_answers():
+def test_images_status_checks_that_8768_answers(tmp_path, monkeypatch):
+    monkeypatch.setattr(mac_sidecars, "DATA_ROOT", tmp_path)
+    folder = tmp_path / IMAGES
+    folder.mkdir()
+    for name in ("text_model.onnx", "vision_model.onnx", "tokenizer.json"):
+        (folder / name).touch()
     run = PerLabelLaunchctl({mac_sidecars._label(IMAGES): RUNNING_TEXT})
     seen = []
 

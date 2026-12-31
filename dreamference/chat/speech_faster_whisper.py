@@ -13,6 +13,31 @@ MAX_SEGMENTS: Final[int] = 8192
 MODEL: Final[str] = "Systran/faster-whisper-small"
 
 
+def local_model_path(model_dir: str | None, model: str = MODEL) -> Path:
+    """Resolve complete local speech weights using the same rules as transcription."""
+    if not model_dir or not Path(model_dir).is_absolute():
+        raise SpeechUnavailable("local speech weights are unavailable")
+    root = Path(model_dir).resolve()
+    model_path = root
+    # Older installations pass the per-node Hugging Face cache. Resolve its
+    # snapshot offline; the inference library only ever sees a directory.
+    if not (root / "model.bin").is_file():
+        try:
+            from huggingface_hub import try_to_load_from_cache  # type: ignore[import-not-found]
+
+            cached = try_to_load_from_cache(model, "model.bin", cache_dir=str(root))
+        except (ImportError, OSError, ValueError):
+            cached = None
+        if not isinstance(cached, str):
+            raise SpeechUnavailable("local speech weights are unavailable")
+        model_path = Path(cached).parent
+    for name in ("model.bin", "config.json", "tokenizer.json"):
+        asset = model_path / name
+        if not asset.is_file() or not asset.resolve().is_relative_to(root):
+            raise SpeechUnavailable("local speech weights or tokenizer are unavailable")
+    return model_path
+
+
 class FasterWhisper:
     """faster-whisper on the CPU (int8), loaded on first use so the server starts at once."""
 
@@ -77,26 +102,7 @@ class FasterWhisper:
             from faster_whisper import WhisperModel  # type: ignore[import-not-found]
         except ImportError as exc:
             raise SpeechUnavailable("faster-whisper is not installed in the node runtime") from exc
-        if not self.model_dir or not Path(self.model_dir).is_absolute():
-            raise SpeechUnavailable("local speech weights are unavailable")
-        root = Path(self.model_dir).resolve()
-        model_path = root
-        # Older installations pass the per-node Hugging Face cache. Resolve its
-        # snapshot offline; the inference library only ever sees a directory.
-        if not (root / "model.bin").is_file():
-            try:
-                from huggingface_hub import try_to_load_from_cache  # type: ignore[import-not-found]
-
-                cached = try_to_load_from_cache(self.model_name, "model.bin", cache_dir=str(root))
-            except (ImportError, OSError, ValueError):
-                cached = None
-            if not isinstance(cached, str):
-                raise SpeechUnavailable("local speech weights are unavailable")
-            model_path = Path(cached).parent
-        for name in ("model.bin", "config.json", "tokenizer.json"):
-            asset = model_path / name
-            if not asset.is_file() or not asset.resolve().is_relative_to(root):
-                raise SpeechUnavailable("local speech weights or tokenizer are unavailable")
+        model_path = local_model_path(self.model_dir, self.model_name)
         try:
             self._model = WhisperModel(
                 str(model_path), device="cpu", compute_type="int8", local_files_only=True
