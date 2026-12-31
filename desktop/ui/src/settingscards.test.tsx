@@ -266,6 +266,32 @@ describe("every Settings group is the one card", () => {
     expect(main().textContent).toContain("Saved. New chats read it.");
   });
 
+  it.fails("bug #6543: personal instructions that changed keep what was typed and show the new text on the next Edit", async () => {
+    const personal = (text: string) => ({ path: "/home/you/.ragon/AGENTS.md", text, version: `v:${text}` });
+    vi.mocked(bridge.readPersonal).mockResolvedValueOnce(personal("shown")).mockResolvedValueOnce(personal("newest"));
+    vi.mocked(bridge.writePersonal).mockResolvedValueOnce("changed" as never);
+    await show("personalization");
+    const box = () => main().querySelector<HTMLTextAreaElement>("dialog textarea");
+    const save = () => act(async () => [...main().querySelectorAll<HTMLButtonElement>("dialog button")].find((button) => button.textContent === "Save")!.click());
+    await press("Edit the personal instructions");
+    await choose(box()!, "typed", "input");
+    await save();
+    expect(box()?.value).toBe("typed");
+    expect(bridge.writePersonal).toHaveBeenLastCalledWith("typed", "v:shown");
+    expect(main().textContent).not.toContain("Saved. New chats read it.");
+    // The dialog is modal: what happened is said inside it, not behind it.
+    expect(main().querySelector("dialog [role=alert]")?.textContent).toMatch(/not saved.*still in the box.*Save replaces it/);
+    vi.stubGlobal("confirm", () => true);
+    await press("Cancel");
+    vi.unstubAllGlobals();
+    await press("Edit the personal instructions");
+    expect(box()!.value).toBe("newest");
+    expect(main().querySelector("dialog [role=alert]")).toBeNull();
+    await choose(box()!, "merged", "input");
+    await save();
+    expect(bridge.writePersonal).toHaveBeenLastCalledWith("merged", "v:newest");
+  });
+
   it("Worktrees saves only a whole auto-delete limit from 1 to 200 (#6503)", async () => {
     const { onWorktree } = await show("worktrees");
     const field = main().querySelector<HTMLInputElement>('input[aria-label="Auto-delete limit"]')!;

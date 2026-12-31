@@ -1513,6 +1513,20 @@ it("#6356 saves over a memory file at the size cap with a byte that is not UTF-8
   expect(fs.readFileSync(file, "utf8")).toBe("short");
 });
 
+it.fails("bug #6543: refuses personal instructions over a file that changed since it was shown", async () => {
+  const { agent, handle, own } = fixture();
+  const file = path.join(agent, "AGENTS.md");
+  fs.writeFileSync(file, "Shown.\n");
+  const shown = await handle({ type: "personal/read" }, own) as { text: string; version: string };
+  expect(shown.text).toBe("Shown.\n");
+  fs.appendFileSync(file, "Added since.\n");
+  const edit = { type: "personal/write", text: "Edited.\n", version: shown.version } as const;
+  const answer = await handle(edit, own);
+  expect(fs.readFileSync(file, "utf8")).toBe("Shown.\nAdded since.\n");
+  expect(answer).toBe("changed");
+  expect(fs.readdirSync(agent).filter((name) => name.startsWith("AGENTS.md"))).toEqual(["AGENTS.md"]);
+});
+
 it("keeps the pull-request and recall switches off by default", async () => {
   const { agent, handle, own, home, offline } = fixture();
   await expect(handle({ type: "pr/list", root: home, thread, inbox: "open" }, own)).rejects.toThrow(disabledPr);

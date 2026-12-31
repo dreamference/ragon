@@ -38,3 +38,5 @@
 4857 ragon-docs-rs/src/requests.rs::drain_keeps_concurrent_rebuild
 4758 tests/test_release_install.py::test_install_stops_before_a_download_when_the_shared_update_lock_is_held
 4446 ragon-rs/image-search/src/config.rs::unnamed_image_search_does_not_take_a_port_from_either_of_two_services
+6543 desktop/electron/src/main-router.test.ts::bug #6543: refuses personal instructions over a file that changed since it was shown
+6543 desktop/ui/src/settingscards.test.tsx::bug #6543: personal instructions that changed keep what was typed and show the new text on the next Edit
