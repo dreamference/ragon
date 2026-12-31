@@ -1371,6 +1371,40 @@ def test_reinstall_clears_interrupted_update_journal(tmp_path, release_server):
     assert [path for path in stale if path.exists()] == []
 
 
+@pytest.mark.parametrize(
+    ("tool", "target", "said"),
+    [
+        ("tar", '/mac/lib/.step."*"/ragon-engine-macos', "❌ engine:"),
+        ("install", '/mac/lib/bin/ragon-telemetry-export', "❌ ragon for the node daemon"),
+    ],
+)
+def test_a_reinstall_that_replaced_ragon_and_then_failed_clears_the_update_journal(
+    tmp_path, release_server, monkeypatch, tool, target, said
+):
+    """#6612: the journal belongs to the replaced ragon; a later update must not apply it."""
+    release = mac_release(also=("ragon-telemetry-export",))
+    initial = installed(tmp_path, release_server, "--no-model", release=release)
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+    prefix = tmp_path / "mac/lib"
+    stale = (
+        prefix / ".engine-update-pending",
+        prefix / "bin/ragon.previous",
+        prefix / "bin/ragon-telemetry-export.previous",
+    )
+    stale[0].write_text(
+        '{"previous":"0.9.9","target":"0.9.10","moved":{}}', encoding="utf-8"
+    )
+    for backup in stale[1:]:
+        backup.write_bytes(b"old executable")
+    real = MAC_TOOLS[tool]
+    monkeypatch.setitem(
+        MAC_TOOLS, tool, f'case "$*" in *"{target}"*) exit 1;; esac\n' + real
+    )
+    retry = installed(tmp_path, release_server, "--no-model", release=release)
+    assert retry.returncode == 1 and said in retry.stdout, retry.stdout
+    assert [path for path in stale if path.exists()] == []
+
+
 def test_a_failed_engine_retry_restores_the_only_copy(tmp_path, release_server, monkeypatch):
     prefix = tmp_path / "mac/lib"
     backup = prefix / ".step.previous/engine.old"
