@@ -971,6 +971,10 @@ accessible names, so the checks survive restyling.
   chats, written by chats, the remembered items, delete), then **Custom instructions** with Ragon's
   instructions text (C63). *Check (e2e):* the Settings navigation has "Personalization" and no
   "Memories"; Personalization holds the headings "Memory" and "Custom instructions" in that order.
+  A save of the personal instructions or of a memory file is refused when the file is no longer the
+  one that was shown; the app compares it right before the new text takes its place. Named limit:
+  what another program writes in the instant between that comparison and the replacement is lost,
+  because the app has no way to compare and replace in one step (#6543, #6356).
 - **R34** (D49) Settings › Keyboard shortcuts lists by action: a search field that stays at the top
   with a record-keys button, the Number shortcuts choice only if Q3 brings the C66 mode now (R16, §6),
   a card to every group, and per row the action, a sentence on what it does and the keys as chips, one to a line, each
