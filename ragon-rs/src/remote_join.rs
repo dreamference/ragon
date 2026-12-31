@@ -3874,6 +3874,46 @@ esac
         assert!(!calls(root.path()).contains("down"), "{}", calls(root.path()));
     }
 
+    /// The primary's own join from the look at NetBird on, on a computer whose NetBird is connected to
+    /// `connected_to`.
+    #[cfg(unix)]
+    fn primary_join_with(root: &Path, connected_to: &str) -> Result<(), String> {
+        let netbird = fake_netbird(root, connected_to);
+        let bundle = Bundle { ca: String::new(), ..parse_bundle(&bundle_text(), NODE_ID, false).unwrap() };
+        join_overlay(&netbird, root, &bundle, Some("ragon-primary"), Duration::ZERO)
+    }
+
+    /// Tracker #6683: the owner may reach the primary over that other network.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6683"]
+    fn the_primarys_join_does_not_end_a_connection_to_another_network() {
+        let other = "https://vpn.example.net:443";
+        for (fault, named) in [(None, other), (Some("trying"), other), (Some("mute"), "netbird status")] {
+            let root = tempfile::tempdir().unwrap();
+            if let Some(fault) = fault {
+                std::fs::write(root.path().join(fault), "").unwrap();
+            }
+            let why = primary_join_with(root.path(), other).expect_err("the other connection is not the node's to end");
+            assert!(why.contains(named) && why.contains("ragon node remote setup"), "{fault:?}: {why}");
+            assert_eq!(std::fs::read_to_string(root.path().join("to")).unwrap(), other, "{fault:?}");
+            let calls = calls(root.path());
+            assert!(!calls.contains("down") && !calls.contains("up "), "{fault:?}: {calls}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_primarys_join_replaces_its_own_or_no_connection() {
+        for before in ["", THIS_NODE] {
+            let root = tempfile::tempdir().unwrap();
+            primary_join_with(root.path(), before).unwrap();
+            let calls = calls(root.path());
+            let up = calls.find("up --management-url").expect("joined");
+            assert!(calls.find("down").unwrap() < up && calls.contains("--hostname ragon-primary"), "{before:?}: {calls}");
+        }
+    }
+
     /// A leave or another join could change NetBird between the check and the record of it.
     #[cfg(unix)]
     #[test]
