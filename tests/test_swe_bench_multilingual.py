@@ -426,6 +426,15 @@ def test_the_agent_check_applies_the_test_patch_and_the_fix_before_the_tests(mac
     assert all(execs[i][execs[i].index("-u") + 1] != "0" for i in applies)
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6826: silent timeout is ignored")
+def test_the_agent_check_notes_a_silent_test_command_timeout(machine):
+    docker, _ = machine
+    plain_exec = docker._exec
+    docker._exec = lambda args: (124, "") if "bash" in args else plain_exec(args)
+    note = SweBenchImageBuilder.agent_check(ROWS[0], f"{BUILT}:redis-redis-1", "/usr/bin")
+    assert note == "the test command timed out as the agent's user"
+
+
 def test_the_agent_check_notes_a_patch_that_does_not_apply_instead_of_testing_the_old_tree(machine):
     docker, _ = machine
     docker.present.add(f"{BUILT}:redis-redis-1")

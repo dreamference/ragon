@@ -161,6 +161,16 @@ def test_a_docker_command_that_times_out_or_cannot_start_reads_as_a_failure(monk
     assert SweBenchDocker.run(["ps"]).returncode == 127
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6826: timeout stdout is bytes")
+def test_a_docker_timeout_decodes_partial_output(monkeypatch):
+    def timed_out(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, 1, output=b"partial \xe2\x82\xac")
+
+    monkeypatch.setattr(subprocess, "run", timed_out)
+    result = SweBenchDocker.run(["ps"], timeout=1)
+    assert (result.returncode, result.stdout, result.stderr) == (124, "partial €", "timed out")
+
+
 def test_a_docker_command_without_input_reads_nothing_from_the_terminal(monkeypatch):
     seen = {}
 
