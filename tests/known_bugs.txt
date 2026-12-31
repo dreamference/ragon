@@ -6,7 +6,6 @@
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_with_the_time_limit
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_without_the_time_limit
 3846 ragon-rs/monitor/tests/commands.rs::doctor_fails_and_names_a_notify_command_that_does_not_exist
-3901 tests/test_advisor_real.py::test_advisor_cancel_stops_the_nonstreaming_pair
 3966 ragon-code-rs/tests/index.rs::scip_dotnet_restores_and_indexes_offline_in_a_copy
 3966 ragon-code-rs/tests/index.rs::index_exact_gives_exact_dotnet_answers
 4245 tests/test_admin_route_commands.py::test_a_balancer_route_reaches_its_command
