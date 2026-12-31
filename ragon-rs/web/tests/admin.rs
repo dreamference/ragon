@@ -1951,6 +1951,20 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
     assert_eq!(runs(&env), 0);
 }
 
+/// Bug #6377: the runner gets a group edit as it was sent, a clear as a clear and an unnamed field not at all.
+#[tokio::test]
+async fn a_group_edit_reaches_the_runner_with_its_clears_and_without_the_fields_not_sent() {
+    let env = env("group-edit", true, &["studio.local"]).await;
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true, "summary": "Group crew saved.", "fields": {} }) };
+    let edits = [json!({ "group": "crew", "sessions": 4 }), json!({ "group": "crew", "members": [], "tokensPerDay": null })];
+    for (nonce, inputs) in edits.iter().enumerate() {
+        let (status, body) = send(&env, &Spec::post("run", run_body(N1, "node.group.set", inputs.clone(), nonce as u32 + 30))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let sent: Vec<Value> = env.runs.lock().unwrap().iter().filter(|run| run.action == "node.group.set").map(|run| run.inputs.clone()).collect();
+    assert_eq!(sent, edits);
+}
+
 #[tokio::test]
 async fn forge_status_projects_selected_node_link_and_refuses_unauthorized_or_unavailable() {
     let env = env("forge-a52", true, &["studio.local"]).await;

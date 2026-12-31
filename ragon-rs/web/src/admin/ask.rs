@@ -2848,9 +2848,11 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
         }
     }
     let given = inputs.as_object().ok_or_else(Vec::new)?;
-    for (name, _) in given {
+    for (name, value) in given {
         let spec = declared.get(name).ok_or_else(Vec::new)?;
-        if spec.get("pageOnly").and_then(Value::as_bool) == Some(true) {
+        // A model may fill in inputs nobody named with null or an empty list. In a group edit those
+        // would clear the field, so a clear is made in the page's form, never from the model's words.
+        if spec.get("pageOnly").and_then(Value::as_bool) == Some(true) || crate::policy::clears_field(action, name, value) {
             return Err(Vec::new());
         }
     }
@@ -4115,6 +4117,16 @@ mod tests {
         assert!(bad_value.proposal.is_none());
         let missing = checked(reference, &catalogue, &invite, r#"{"answer":"x","propose":{"action":"node.user.invite","inputs":{"role":"user"}}}"#);
         assert_eq!(missing.body["needs"], json!(["expires"]));
+        // A group edit offers the named limit alone; padding that would clear the rest is no proposal (bug #6377).
+        let limit = question("accounts", "Set the group team-Beta to sessions 8.");
+        let edit = |inputs: Value| {
+            let raw = json!({ "answer": "Review it.", "propose": { "action": "node.group.set", "inputs": inputs } }).to_string();
+            checked(reference, &catalogue, &limit, &raw).proposal.map(|proposal| proposal.inputs)
+        };
+        let named = json!({ "group": "team-Beta", "sessions": 8 });
+        assert_eq!(edit(named.clone()), Some(named));
+        assert_eq!(edit(json!({ "group": "team-Beta", "sessions": 8, "tokensPerDay": null })), None);
+        assert_eq!(edit(json!({ "group": "team-Beta", "sessions": 8, "members": [] })), None);
     }
 
     #[test]
