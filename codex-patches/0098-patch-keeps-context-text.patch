@@ -1,0 +1,70 @@
+diff --git a/codex-rs/apply-patch/src/file_update.rs b/codex-rs/apply-patch/src/file_update.rs
+index b517305..8c965ff 100644
+--- a/codex-rs/apply-patch/src/file_update.rs
++++ b/codex-rs/apply-patch/src/file_update.rs
+@@ -192,40 +192,33 @@ fn compute_replacements(
+         }
+ 
+         if let Some(start_idx) = found {
+-            match update_file_mode {
+-                ApplyPatchFileUpdateMode::NormalizeToLf => {
+-                    replacements.push((start_idx, pattern.len(), new_slice.to_vec()));
++            // Context lines occur in both sides of a patch chunk. Keep those
++            // original lines in place so their exact contents and terminators
++            // survive, especially when the file has mixed line endings.
++            let mut old_start = 0;
++            let mut new_start = 0;
++            for &(old_context, new_context) in &chunk.context_line_indices {
++                // A trailing empty context line can be removed from `pattern`
++                // and `new_slice` above when it represents the final newline.
++                if old_context >= pattern.len() || new_context >= new_slice.len() {
++                    break;
+                 }
+-                ApplyPatchFileUpdateMode::PreserveLineEndings => {
+-                    // Context lines occur in both sides of a patch chunk. Keep those
+-                    // original lines in place so their exact contents and terminators
+-                    // survive, especially when the file has mixed line endings.
+-                    let mut old_start = 0;
+-                    let mut new_start = 0;
+-                    for &(old_context, new_context) in &chunk.context_line_indices {
+-                        // A trailing empty context line can be removed from `pattern`
+-                        // and `new_slice` above when it represents the final newline.
+-                        if old_context >= pattern.len() || new_context >= new_slice.len() {
+-                            break;
+-                        }
+-                        if old_start != old_context || new_start != new_context {
+-                            replacements.push((
+-                                start_idx + old_start,
+-                                old_context - old_start,
+-                                new_slice[new_start..new_context].to_vec(),
+-                            ));
+-                        }
+-                        old_start = old_context + 1;
+-                        new_start = new_context + 1;
+-                    }
+-                    if old_start != pattern.len() || new_start != new_slice.len() {
+-                        replacements.push((
+-                            start_idx + old_start,
+-                            pattern.len() - old_start,
+-                            new_slice[new_start..].to_vec(),
+-                        ));
+-                    }
++                if old_start != old_context || new_start != new_context {
++                    replacements.push((
++                        start_idx + old_start,
++                        old_context - old_start,
++                        new_slice[new_start..new_context].to_vec(),
++                    ));
+                 }
++                old_start = old_context + 1;
++                new_start = new_context + 1;
++            }
++            if old_start != pattern.len() || new_start != new_slice.len() {
++                replacements.push((
++                    start_idx + old_start,
++                    pattern.len() - old_start,
++                    new_slice[new_start..].to_vec(),
++                ));
+             }
+             line_index = start_idx + pattern.len();
+         } else {

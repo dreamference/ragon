@@ -2,12 +2,11 @@ diff --git a/codex-rs/apply-patch/src/file_update_tests.rs b/codex-rs/apply-patc
 index 968082e..a654598 100644
 --- a/codex-rs/apply-patch/src/file_update_tests.rs
 +++ b/codex-rs/apply-patch/src/file_update_tests.rs
-@@ -106,6 +106,41 @@ async fn test_unified_diff_first_line_replacement() {
+@@ -106,6 +106,40 @@ async fn test_unified_diff_first_line_replacement() {
      assert_eq!(expected, diff);
  }
  
 +#[tokio::test]
-+#[ignore = "bug #6364: fuzzy context match overwrites unchanged lines in default mode"]
 +async fn default_update_preserves_fuzzy_context_text() {
 +    let dir = tempdir().unwrap();
 +    let path = dir.path().join("quotes.txt");
