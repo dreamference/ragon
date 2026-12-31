@@ -162,22 +162,26 @@ impl Ledger {
             lines.push("Other files the commands read, most recent first:".to_string());
             push_capped(&mut lines, &self.read, MAX_READ);
         }
+        // What failed always fits: it is built apart and the path lists are cut to what it leaves.
+        let mut tail = String::new();
         if !self.failed.is_empty() {
-            lines.push("Commands that failed since the previous compaction:".to_string());
-            lines.extend(self.failed.iter().map(|(code, command)| format!("- exit {code}: {command}")));
+            tail.push_str("\nCommands that failed since the previous compaction:");
+            tail.extend(self.failed.iter().map(|(code, command)| format!("\n- exit {code}: {command}")));
         }
         if let Some((summary, command)) = &self.last_test {
-            lines.push(format!("Last test result, from `{command}`: {summary}"));
+            tail.push_str(&format!("\nLast test result, from `{command}`: {}", first_line(summary)));
         }
         let mut text = lines.join("\n");
-        if text.len() > MAX_CHARS {
-            let mut end = MAX_CHARS;
+        let limit = MAX_CHARS.saturating_sub(tail.len());
+        if text.len() > limit {
+            let mut end = limit;
             while !text.is_char_boundary(end) {
                 end -= 1;
             }
             text.truncate(end);
             text.push_str("\n…");
         }
+        text.push_str(&tail);
         text
     }
 
@@ -428,7 +432,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6551"]
     fn long_paths_do_not_crowd_out_failures_and_the_test_result() {
         let paths = |kind: &str| (0..40).map(|i| format!("{kind}/{}/file_{i:02}.rs", "d".repeat(70))).collect::<Vec<_>>();
         let ledger = Ledger {
