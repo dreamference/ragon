@@ -84,6 +84,15 @@ env:
   RAGON_DISPLAY_VERSION: ${{ inputs.display_version }}
 
 jobs:
+  engine-runner-required:
+    if: ${{ inputs.engine_proof && inputs.windows_engine_runner == '' && (inputs.windows_x64_runner == 'github' || vars.WINDOWS_X64_RUNNER == '') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a runner for the engine proof
+        run: |
+          echo "::error::Engine proof needs windows_engine_runner or a configured WINDOWS_X64_RUNNER with windows_x64_runner set to box."
+          exit 1
+
   # The small crates and the two standalone ones: minutes, so their failures show long before the
   # Codex build finishes.
   tools:

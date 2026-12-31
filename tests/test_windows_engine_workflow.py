@@ -840,10 +840,6 @@ def _job_fails_naming_runner(spec: dict) -> bool:
     return False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #5487: engine_proof without an engine runner skips every job silently",
-)
 def test_engine_proof_without_a_runner_fails_with_a_message():
     cases = [
         (
