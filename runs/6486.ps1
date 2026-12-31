@@ -4,7 +4,7 @@
 #   runs\6486.ps1 [-Python <python.exe>]     an interpreter with pytest and the Desk PDF packages
 param([string]$Python = 'python')
 $ErrorActionPreference = 'Stop'
-$Root = Split-Path -Parent $PSScriptRoot
+$Root = if ($env:RUN_REPO) { $env:RUN_REPO } else { Split-Path -Parent $PSScriptRoot }
 $Head = if ($env:RUN_HEAD) { $env:RUN_HEAD } else { 'unknown' }
 $Result = 'FAIL'
 Push-Location $Root

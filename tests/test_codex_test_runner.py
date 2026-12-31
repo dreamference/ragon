@@ -1338,17 +1338,31 @@ def test_the_typed_command_exits_non_zero_when_one_codex_test_fails(
 
 def test_an_overlay_on_a_network_share_is_found_under_its_extended_name(tmp_path, monkeypatch):
     r"""Win32 spells the long form of `\\server\share` as `\\?\UNC\server\share`."""
-    monkeypatch.chdir(tmp_path)
-    # A name that only holds backslashes is a plain directory on Linux, so the share is stood in for.
-    snapshots = tmp_path / r"\\?\UNC\server\share\overlay" / "tui"
+    overlay = tmp_path / "overlay"
+    export = tmp_path / "export"
+    snapshots = overlay / "tui"
     snapshots.mkdir(parents=True)
     (snapshots / "expected.snap").write_text("new", encoding="utf-8")
     monkeypatch.setattr(runner_module, "SNAPSHOT_OVERLAY_DIR", r"\\server\share\overlay")
-    expected = tmp_path / r"\\?\C:\export" / "tui" / "expected.snap"
+    expected = export / "tui" / "expected.snap"
     expected.parent.mkdir(parents=True)
     expected.write_text("upstream", encoding="utf-8")
 
+    local_paths = {r"\\?\UNC\server\share\overlay": overlay, r"\\?\C:\export": export}
+
+    def fixture_path(first, *parts):
+        return pathlib.Path(local_paths.get(first, first), *parts)
+
+    def walk_overlay(path):
+        return os.walk(local_paths[path])
+
+    def relative_to_overlay(path, start):
+        return os.path.relpath(path, local_paths[start])
+
     with monkeypatch.context() as windows:
+        windows.setattr(runner_module, "pathlib", SimpleNamespace(Path=fixture_path))
+        paths = SimpleNamespace(relpath=relative_to_overlay)
+        windows.setattr(runner_module, "os", SimpleNamespace(walk=walk_overlay, path=paths))
         windows.setattr(builder_module, "os", SimpleNamespace(name="nt"))
         windows.setattr(builder_module, "Path", lambda path: SimpleNamespace(resolve=lambda: path))
         assert CodexTestRunner._copy_snapshot_overlay(r"C:\export")
