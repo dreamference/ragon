@@ -960,42 +960,59 @@ type Errors = ThreadedErrors;
 /// everywhere, so that it is run where the tests run.
 #[cfg(any(not(unix), test))]
 struct ThreadedErrors {
-    reader: Option<std::thread::JoinHandle<Vec<u8>>>,
+    bytes: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    reader: std::thread::JoinHandle<()>,
+    ended: Option<Instant>,
 }
+
+/// How long after its end a child's standard error is still read, for a process that it left
+/// behind may keep the pipe open.
+#[cfg(any(not(unix), test))]
+const ERRORS_AFTER_EXIT: Duration = Duration::from_millis(500);
 
 #[cfg(any(not(unix), test))]
 impl ThreadedErrors {
     fn new(mut pipe: ChildStderr) -> io::Result<Self> {
+        let bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = std::sync::Arc::downgrade(&bytes);
         let reader = std::thread::Builder::new().spawn(move || {
-            let mut bytes = Vec::new();
-            // What cannot be read is a refusal that is not recognised, never a failed pull.
-            let _ = (&mut pipe)
-                .take(MAX_ERROR_BYTES as u64)
-                .read_to_end(&mut bytes);
-            let _ = io::copy(&mut pipe, &mut io::sink());
-            bytes
+            let mut buffer = [0; 8192];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        // Nobody waits for the words any more: the pipe is closed.
+                        let Some(bytes) = kept.upgrade() else { break };
+                        let Ok(mut bytes) = bytes.lock() else { break };
+                        let room = MAX_ERROR_BYTES - bytes.len();
+                        bytes.extend_from_slice(&buffer[..n.min(room)]);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    // What cannot be read is a refusal that is not recognised, never a failed pull.
+                    Err(_) => break,
+                }
+            }
         })?;
         Ok(Self {
-            reader: Some(reader),
+            bytes,
+            reader,
+            ended: None,
         })
     }
 
-    /// Asked once the child has ended.
-    fn drained(&mut self) -> bool {
-        self.read()
-    }
+    /// Nothing to do: the thread reads all the time.
+    fn read(&mut self) {}
 
-    /// Whether all that an ended child wrote is read.
-    fn read(&mut self) -> bool {
-        self.reader
-            .as_ref()
-            .is_none_or(|reader| reader.is_finished())
+    /// Asked once the child has ended: whether what it wrote is read.
+    fn drained(&mut self) -> bool {
+        self.reader.is_finished()
+            || self.ended.get_or_insert_with(Instant::now).elapsed() >= ERRORS_AFTER_EXIT
     }
 
     fn take(&mut self) -> Vec<u8> {
-        self.reader
-            .take()
-            .and_then(|reader| reader.join().ok())
+        self.bytes
+            .lock()
+            .map(|mut bytes| std::mem::take(&mut *bytes))
             .unwrap_or_default()
     }
 }
