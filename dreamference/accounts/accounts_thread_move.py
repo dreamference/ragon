@@ -25,12 +25,15 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
 
+from dreamference.accounts.accounts_remote_io import read_json_strict, write_json
 from dreamference.accounts.accounts_store import AccountsError
+from dreamference.config.file_lock import FileLock
 
 SIGNAL_ORIGINATORS: Final[frozenset[str]] = frozenset({"ragon-signal", "ling-signal"})
 DATABASES: Final[tuple[str, ...]] = (
@@ -52,8 +55,10 @@ LOGS_TABLE: Final[str] = "logs"
 EDGES_TABLE: Final[str] = "thread_spawn_edges"
 MIGRATIONS_TABLE: Final[str] = "_sqlx_migrations"
 SESSION_META: Final[str] = "session_meta"
+AFTER_CONTENT: Final[str] = "afterContent"
 ALREADY: Final[str] = "already"
 RESTORE_STARTED: Final[str] = "restore-started"  # in the backup folder while a restore writes
+LOCK_FILE: Final[str] = ".move-threads.lock"
 LINK: Final[str] = "-> "
 SESSIONS_MARK: Final[str] = "/sessions/"
 PARENT_SEGMENT: Final[str] = ".."
@@ -185,6 +190,15 @@ class AccountsThreadMove:
         Raises:
             AccountsError: The move did not verify; the owner's home was restored.
         """
+        if dry_run or not threads:
+            return cls._move(home, root, threads, backup, dry_run=dry_run)
+        with cls.locked(home, root):
+            return cls._move(home, root, threads, backup, dry_run=False)
+
+    @classmethod
+    def _move(
+        cls, home: Path, root: Path, threads: list[str], backup: Path, *, dry_run: bool
+    ) -> dict[str, Any]:
         if not dry_run:
             cls._refuse_open(home, root)
         before = {"home": cls.manifest(home), "root": cls.manifest(root)}
@@ -208,12 +222,55 @@ class AccountsThreadMove:
             cls._remove(home, items)
             after = {"home": cls.manifest(home), "root": cls.manifest(root)}
             cls._verify_after(before, after, items)
+            after_content = cls._restore_state(home, root)
         except Exception as error:
             cls._restore(home, root, backup, items)
             message = f"the move did not verify ({error}); the owner's home was restored"
             raise AccountsError(message) from error
         result["after"] = after
+        result[AFTER_CONTENT] = after_content
         return result
+
+    @classmethod
+    @contextlib.contextmanager
+    def locked(cls, *homes: Path) -> Iterator[None]:
+        """Holds the homes for one move or restore; a second one is refused.
+
+        Args:
+            *homes: The homes it changes.
+
+        Raises:
+            AccountsError: Another move or restore holds one of them, or something other than a
+                plain file has the lock's name.
+        """
+        with contextlib.ExitStack() as held:
+            for home in sorted({home.resolve() for home in homes if home.is_dir()}):
+                handle = held.enter_context(cls._lock_file(home / LOCK_FILE))
+                try:
+                    FileLock.lock(handle, wait=False)
+                except BlockingIOError:
+                    raise AccountsError(
+                        f"another move-threads or --restore is running on {home}: run this again"
+                        " when it has finished"
+                    ) from None
+                held.callback(FileLock.unlock, handle)
+            yield
+
+    @classmethod
+    def _lock_file(cls, path: Path) -> BinaryIO:
+        """Opens a lock file without following a link: under sudo a home is another user's."""
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        flags |= getattr(os, "O_NONBLOCK", 0)
+        try:
+            if path.is_symlink():  # where there is no O_NOFOLLOW
+                raise OSError("it is a link")
+            descriptor = os.open(path, flags, PRIVATE_FILE)
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                os.close(descriptor)
+                raise OSError("it is not a plain file")
+        except OSError as error:
+            raise AccountsError(f"{path} cannot be the move's lock: {error}") from error
+        return os.fdopen(descriptor, "r+b")
 
     @classmethod
     def restore(cls, record: dict[str, Any]) -> dict[str, Any]:
@@ -222,7 +279,7 @@ class AccountsThreadMove:
         Only sound while nothing has used the owner's home or the person's root since the move:
         the databases come back from the backup. Both are compared with the manifest's `after`
         before anything is written, and the result with its `before`. A restore that was stopped
-        half way has changed them itself, so its rerun is not compared.
+        half way may only resume at a recorded checkpoint with neither home changed.
 
         Args:
             record: The manifest `move` wrote (`home`, `root`, `backup`, `moved`, `before`).
@@ -239,19 +296,63 @@ class AccountsThreadMove:
             raise AccountsError(f"no backup at {backup}: this manifest records no move")
         files = cls._checked_rollout_path(backup, "files")
         cls._check_rollout_targets(record["moved"], home, root, files)
+        with cls.locked(home, root):
+            return cls._restore_locked(record, home, root, backup)
+
+    @classmethod
+    def _restore_locked(
+        cls, record: dict[str, Any], home: Path, root: Path, backup: Path
+    ) -> dict[str, Any]:
         cls._refuse_open(home, root)
         started = backup / RESTORE_STARTED
-        if record.get("after") and not started.exists():
-            for top, key in ((home, "home"), (root, "root")):
-                if cls.manifest(top) != record["after"][key]:
-                    raise AccountsError(f"{top} was used since the move; nothing was restored")
-        started.touch(mode=PRIVATE_FILE)
-        cls._restore(home, root, backup, record["moved"])
+        state = cls._restore_state(home, root)
+        if started.exists() or started.is_symlink():
+            try:
+                checkpoint = read_json_strict(started)
+            except AccountsError as error:
+                raise AccountsError(
+                    "The interrupted restore has no verified checkpoint."
+                ) from error
+            if checkpoint != state:
+                raise AccountsError("One of the homes changed since the restore checkpoint.")
+        else:
+            cls._verify_restore_start(record, home, root, state)
+            write_json(started, state)
+
+        def checkpoint_after_write() -> None:
+            write_json(started, cls._restore_state(home, root))
+
+        cls._restore(home, root, backup, record["moved"], checkpoint=checkpoint_after_write)
         now = cls.manifest(home)
         if now != record["before"]["home"]:
             raise AccountsError("after the restore the owner's home differs from its manifest")
         started.unlink()
         return now
+
+    @classmethod
+    def _verify_restore_start(
+        cls, record: dict[str, Any], home: Path, root: Path, state: dict[str, str]
+    ) -> None:
+        if record.get("after"):
+            for top, key in ((home, "home"), (root, "root")):
+                if cls.manifest(top) != record["after"][key]:
+                    raise AccountsError(f"{top} was used since the move; nothing was restored")
+        if AFTER_CONTENT in record and state != record[AFTER_CONTENT]:
+            raise AccountsError("One of the homes was used since the move; nothing was restored.")
+
+    @classmethod
+    def _restore_state(cls, home: Path, root: Path) -> dict[str, str]:
+        """Checks the contents a restore can overwrite, including same-count edits."""
+        index_names = tuple(name for name, _ in INDEX_FILES)
+        database_names = tuple(
+            name + suffix for name in DATABASES for suffix in ("", "-wal", "-journal")
+        )
+        result = {}
+        for key, top in (("home", home), ("root", root)):
+            files = cls._manifest_files(top)
+            files.update({name: cls._digest(top / name) for name in database_names + index_names})
+            result[key] = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+        return result
 
     @classmethod
     def manifest(cls, home: Path) -> dict[str, Any]:
@@ -264,12 +365,7 @@ class AccountsThreadMove:
             dict[str, Any]: `threads` (sorted ids), `files` (relative path -> sha256 or link
             target), `rows` (database/table -> count) and `lines` (index file -> line count).
         """
-        files: dict[str, str] = {}
-        files.update(cls._tree(home, home / "ask"))
-        for path in cls._session_paths(home, "*"):
-            if path.is_file():
-                files[path.relative_to(home).as_posix()] = cls._digest(path)
-        files.update(cls._tree(home, home / "shell_snapshots"))
+        files = cls._manifest_files(home)
         rows: dict[str, int] = {}
         threads: list[str] = []
         for path in cls._databases(home):
@@ -286,6 +382,16 @@ class AccountsThreadMove:
             if (home / name).exists()
         }
         return {"threads": threads, "files": files, "rows": rows, "lines": lines}
+
+    @classmethod
+    def _manifest_files(cls, home: Path) -> dict[str, str]:
+        files: dict[str, str] = {}
+        files.update(cls._tree(home, home / "ask"))
+        for path in cls._session_paths(home, "*"):
+            if path.is_file():
+                files[path.relative_to(home).as_posix()] = cls._digest(path)
+        files.update(cls._tree(home, home / "shell_snapshots"))
+        return files
 
     # ------------------------------------------------------------------ planning
 
@@ -611,7 +717,13 @@ class AccountsThreadMove:
 
     @classmethod
     def _restore(
-        cls, home: Path, root: Path, backup: Path, items: dict[str, dict[str, Any]]
+        cls,
+        home: Path,
+        root: Path,
+        backup: Path,
+        items: dict[str, dict[str, Any]],
+        *,
+        checkpoint: Callable[[], None] | None = None,
     ) -> None:
         """Puts the owner's home back from the backup and removes the partial copy in the root."""
         for name in DATABASES:
@@ -624,8 +736,14 @@ class AccountsThreadMove:
             saved = backup / "files" / rel
             if saved.is_symlink() or saved.exists():
                 cls._put(saved, home / rel)
+        if checkpoint is not None:
+            checkpoint()
         cls._unlink(root, items)
+        if checkpoint is not None:
+            checkpoint()
         cls._delete_rows(root, list(items))
+        if checkpoint is not None:
+            checkpoint()
 
     # ------------------------------------------------------------------ helpers
 

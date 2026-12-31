@@ -623,6 +623,7 @@ def test_restore_accepts_legacy_unicode_index_counts(tmp_path, with_after):
     before = legacy_lines(home, AccountsThreadMove.manifest(home))
     record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
     record["before"]["home"] = before
+    record.pop("afterContent", None)
     if with_after:
         for key, top in (("home", home), ("root", root)):
             record["after"][key] = legacy_lines(top, record["after"][key])
@@ -655,7 +656,7 @@ def test_restore_preserves_same_count_edits(tmp_path, changed, interrupted):
         db_path.write_bytes(before)
     root_before = AccountsThreadMove.manifest(root)
 
-    with pytest.raises(AccountsError, match="used since|changed since"):
+    with pytest.raises(AccountsError, match=r"used since|changed since"):
         AccountsThreadMove.restore(record)
     assert db_path.read_bytes() == before
     assert AccountsThreadMove.manifest(root) == root_before
