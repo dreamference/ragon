@@ -1191,14 +1191,15 @@ jobs:
           grep -q '^test result: ok\. 3 passed;' "$RUNNER_TEMP/phone-browser.log" || { echo "::error::not all phone browser approval tests ran"; exit 1; }
       # Tracker #1237: a phone message through the built `ragon chat serve`, `ragon web` and app-server to
       # a stand-in model and back. Without a binary the file skips; the release gate turns that into a
-      # failure, and anything but both cases passed fails on the count.
+      # failure, and anything but all cases passed fails on the count. Tracker #5397: also a paired chat on
+      # a node with accounts.
       - name: Messenger round trip against the built ragon
         run: |
           set -o pipefail
           export RAGON_MESSENGER_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_MESSENGER_BIN"
-          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_round_trip.py 2>&1 | tee "$RUNNER_TEMP/messenger-round-trip.log"
-          grep -q '^2 passed in ' "$RUNNER_TEMP/messenger-round-trip.log" || { echo "::error::not both messenger cases passed"; exit 1; }
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_round_trip.py tests/test_messenger_bound_round_trip.py 2>&1 | tee "$RUNNER_TEMP/messenger-round-trip.log"
+          grep -q '^3 passed in ' "$RUNNER_TEMP/messenger-round-trip.log" || { echo "::error::not all three messenger cases passed"; exit 1; }
       # Tracker #793: a due heartbeat, with no client open, through the built `ragon web`, runner and
       # app-server into its own chat. A missing binary fails under the release gate.
       - name: Heartbeat in its chat against the built ragon

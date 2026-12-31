@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "release-build.yml"
 STEP = "Messenger round trip against the built ragon"
 ROUND_TRIP = "tests/test_messenger_round_trip.py"
+BOUND = "tests/test_messenger_bound_round_trip.py"
 
 
 def _steps() -> list[dict[str, Any]]:
@@ -40,7 +41,7 @@ def _round_trip(**switches: str) -> str:
     }
     env.pop("RAGON_RELEASE_GATE", None)
     run = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", ROUND_TRIP],
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", ROUND_TRIP, BOUND],
         cwd=ROOT,
         env={**env, **switches},
         capture_output=True,
@@ -50,9 +51,9 @@ def _round_trip(**switches: str) -> str:
     return run.stdout.strip().splitlines()[-1]
 
 
-def test_without_a_binary_both_cases_skip_and_fail_under_the_gate() -> None:
-    assert _round_trip().startswith("2 skipped")
-    assert _round_trip(RAGON_RELEASE_GATE="1").startswith("2 failed")
+def test_without_a_binary_all_cases_skip_and_fail_under_the_gate() -> None:
+    assert _round_trip().startswith("3 skipped")
+    assert _round_trip(RAGON_RELEASE_GATE="1").startswith("3 failed")
 
 
 def _run_step(tmp_path: Path, summary: str, status: int = 0, binary: str = "/bin/sh") -> int:
@@ -63,7 +64,7 @@ def _run_step(tmp_path: Path, summary: str, status: int = 0, binary: str = "/bin
         "#!/bin/sh\n"
         f'[ "$1" = -c ] && {{ echo {binary}; exit 0; }}\n'
         '[ "$RAGON_RELEASE_GATE" = 1 ] && [ -x "$RAGON_MESSENGER_BIN" ] || exit 9\n'
-        f'case "$*" in *{ROUND_TRIP}*) echo "{summary}"; exit {status};; esac\nexit 9\n'
+        f'case "$*" in *"{ROUND_TRIP} {BOUND}"*) echo "{summary}"; exit {status};; esac\nexit 9\n'
     )
     python.chmod(0o755)
     env = {"RUNNER_TEMP": str(tmp_path), "PATH": f"{python.parent}:{os.environ['PATH']}"}
@@ -75,10 +76,10 @@ def _run_step(tmp_path: Path, summary: str, status: int = 0, binary: str = "/bin
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a shell stand-in for python")
-def test_the_step_needs_both_cases_passed(tmp_path: Path) -> None:
-    assert _run_step(tmp_path / "both", "2 passed in 36.90s") == 0
-    assert _run_step(tmp_path / "skipped", "2 skipped in 0.14s") != 0
-    assert _run_step(tmp_path / "one-skipped", "1 passed, 1 skipped in 2.00s") != 0
-    assert _run_step(tmp_path / "failed", "2 failed in 3.00s", status=1) != 0
-    assert _run_step(tmp_path / "crash", "2 passed in 36.90s", status=1) != 0
-    assert _run_step(tmp_path / "no-binary", "2 passed in 36.90s", binary="/nonexistent") != 0
+def test_the_step_needs_all_cases_passed(tmp_path: Path) -> None:
+    assert _run_step(tmp_path / "all", "3 passed in 36.90s") == 0
+    assert _run_step(tmp_path / "skipped", "3 skipped in 0.14s") != 0
+    assert _run_step(tmp_path / "one-skipped", "2 passed, 1 skipped in 2.00s") != 0
+    assert _run_step(tmp_path / "failed", "3 failed in 3.00s", status=1) != 0
+    assert _run_step(tmp_path / "crash", "3 passed in 36.90s", status=1) != 0
+    assert _run_step(tmp_path / "no-binary", "3 passed in 36.90s", binary="/nonexistent") != 0
