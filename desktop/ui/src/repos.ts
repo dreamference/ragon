@@ -261,6 +261,7 @@ export function recordRepos(list: readonly ChatRepoSummary[]): void {
 export function resetChatRepos(): void {
   recordedByCwd.clear();
   knownCheckoutIds.clear();
+  pageChatId = null;
   activeChatRepoCwd = null;
   activeFetcher = defaultFetcher;
 }
@@ -298,10 +299,15 @@ export function getActiveChatRepoCwd(): string | null {
   return activeChatRepoCwd;
 }
 
+/** The id this page made itself, so it stays the same when `localStorage` is refused or full. */
+let pageChatId: string | null = null;
+
 /** A stable id for this browser tab/device, kept in `localStorage` for `/api/repos/open`. */
 export function browserChatId(storage?: Pick<Storage, "getItem" | "setItem"> | null): string {
-  const store = storage === undefined ? (typeof localStorage !== "undefined" ? localStorage : null) : storage;
+  let store = storage;
   try {
+    // Reading the `localStorage` property itself throws where storage is refused.
+    if (store === undefined) store = typeof localStorage !== "undefined" ? localStorage : null;
     const existing = store?.getItem(CHAT_ID_KEY)?.trim();
     if (existing) return existing;
   } catch {
@@ -313,13 +319,13 @@ export function browserChatId(storage?: Pick<Storage, "getItem" | "setItem"> | n
   } else {
     for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
   }
-  const generated = `web-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+  pageChatId ??= `web-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
   try {
-    store?.setItem(CHAT_ID_KEY, generated);
+    store?.setItem(CHAT_ID_KEY, pageChatId);
   } catch {
     // Ignore storage quota or security errors.
   }
-  return generated;
+  return pageChatId;
 }
 
 /** Sorts repositories with the most recently pushed first (`pushed_at`), and filters by name (`repo`). */

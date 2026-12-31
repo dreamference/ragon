@@ -1023,7 +1023,7 @@ describe("#6800: the browser chat id without usable localStorage", () => {
     ["there is no storage", null],
   ] as const;
 
-  it.fails.each(shapes)("#6800 keeps one id for the page when %s", (_name, storage) => {
+  it.each(shapes)("#6800 keeps one id for the page when %s", (_name, storage) => {
     const first = browserChatId(storage);
     expect(first).toMatch(/^web-[0-9a-f]{16}$/);
     expect(browserChatId(storage)).toBe(first);
@@ -1031,7 +1031,7 @@ describe("#6800: the browser chat id without usable localStorage", () => {
     expect(browserChatId(storage)).not.toBe(first);
   });
 
-  it.fails("#6800 opens a repository twice as the same chat when reading localStorage itself is refused", async () => {
+  it("#6800 opens a repository twice as the same chat when reading localStorage itself is refused", async () => {
     const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     Object.defineProperty(globalThis, "localStorage", { configurable: true, get: denied });
     try {
