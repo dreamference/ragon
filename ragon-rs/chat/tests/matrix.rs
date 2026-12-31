@@ -1377,6 +1377,8 @@ async fn matrix_answer_with_two_refused_parts_is_warned_about_once() {
     *stand.unavailable.lock().unwrap() = 1;
     let markdown = format!("{}\n\n{} TOOBIG", "a".repeat(15_000), "b".repeat(15_000));
     renderer.render(Outbound::Message { chat: "matrix:!dm:x".into(), markdown }).await;
+    // Twice: what the hub says on hearing of a refusal is rendered by the second round.
+    deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
     deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
     assert_eq!(warnings(&stand), 1);
 }
@@ -1392,6 +1394,8 @@ async fn matrix_answer_worded_like_a_report_is_still_warned_about() {
     deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
     *stand.unavailable.lock().unwrap() = 1;
     renderer.render(Outbound::Message { chat: "matrix:!dm:x".into(), markdown: "The nightly check found one failure.".into() }).await;
+    // Twice: what the hub says on hearing of a refusal is rendered by the second round.
+    deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
     deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
     assert_eq!(warnings(&stand), 1);
 }
