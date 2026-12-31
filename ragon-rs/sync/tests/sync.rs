@@ -1749,6 +1749,84 @@ async fn a_turn_after_an_interrupted_archive_keeps_the_conversation() {
     assert!(rollout_path(&home, THREAD).is_file());
 }
 
+/// Bug #6725: the first cycle after the restart may run before the hub is reachable again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_family_archive_survives_an_offline_first_cycle() {
+    let child = "01501d9e-35a4-7942-99ae-c3151dc10002";
+    for stop_at in [1, 2] {
+        let tag = format!("archive-offline-start-{stop_at}");
+        let (_scratch, _hub, home, ragon, client) = stopped_during_archive(&tag, stop_at, Some(child)).await;
+        let mut writer = agent(&home, &ragon, Settings::default());
+        writer.cycle_with_clock(&away(&home), || DAY).await;
+        let mut errors = Vec::new();
+        for _ in 0..3 {
+            errors.extend(writer.cycle_with_clock(&client, || DAY).await.errors);
+        }
+        assert!(!writer.state.kept.contains_key(THREAD), "stop {stop_at}: {errors:?}");
+        assert!(archived_path(&home).is_file() && !rollout_path(&home, child).exists(), "stop {stop_at}: {errors:?}");
+    }
+}
+
+/// Bug #6725: the intent is carried out here and now; it does not depend on the hub still having the
+/// tombstone when this device reaches it again.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_interrupted_archive_is_finished_without_the_hub() {
+    let (scratch, _hub, home, ragon, _client) = stopped_during_archive("archive-no-hub", 1, None).await;
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let report = writer.cycle_with_clock(&away(&home), || DAY).await;
+    assert!(archived_path(&home).is_file(), "{:?}", report.errors);
+    assert!(!writer.state.kept.contains_key(THREAD), "{:?}", report.errors);
+    assert_eq!(calls(&scratch.dir.join("writer-bin")), [format!("archive {THREAD}"), format!("archive {THREAD}")]);
+}
+
+/// Bug #6725: an `archive` that fails, rather than being interrupted, is tried again for a family too,
+/// also after enough cycles that its subagent has left the hub.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_family_archive_that_failed_is_finished_later() {
+    let scratch = scratch("archive-failed-family");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let child = "01501d9e-35a4-7942-99ae-c3151dc10002";
+    write(&rollout_path(&home, THREAD), &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    write(&rollout_path(&home, child), &format!("{}{}", child_meta(child, THREAD), said("UserMessage", "sub")));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle_with_clock(&client, || DAY).await;
+    deleted_elsewhere(&hub, THREAD).await;
+    let parked = ragon.with_extension("parked");
+    std::fs::rename(&ragon, &parked).unwrap();
+    for _ in 0..3 {
+        let report = writer.cycle_with_clock(&client, || DAY).await;
+        assert!(report.errors.iter().any(|err| err.contains("could not archive")), "{:?}", report.errors);
+    }
+    std::fs::rename(&parked, &ragon).unwrap();
+    let mut errors = Vec::new();
+    for _ in 0..2 {
+        errors.extend(writer.cycle_with_clock(&client, || DAY).await.errors);
+    }
+    assert!(!writer.state.kept.contains_key(THREAD), "{errors:?}");
+    assert!(archived_path(&home).is_file() && !rollout_path(&home, child).exists(), "{errors:?}");
+}
+
+/// Bug #6725: Codex compressing an archived rollout during the grace period is no change to it (§5.2).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rollout_compressed_after_its_archive_is_deleted_after_the_grace() {
+    let (_scratch, _hub, home, ragon, client) = archived_on_laptop("archived-then-compressed").await;
+    let plain = archived_path(&home);
+    let compressed = plain.with_extension("jsonl.zst");
+    std::fs::write(&compressed, zstd::encode_all(&std::fs::read(&plain).unwrap()[..], 3).unwrap()).unwrap();
+    std::fs::remove_file(&plain).unwrap();
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let report = writer.cycle_with_clock(&client, || 2 * DAY).await;
+    assert!(!writer.state.kept.contains_key(THREAD), "{:?}", report.errors);
+    let report = writer.cycle_with_clock(&client, || 9 * DAY).await;
+    assert!(!compressed.exists(), "{:?}", report.errors);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn day_three_turn_keeps_the_archive() {
