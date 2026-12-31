@@ -59,7 +59,7 @@ def result(command, port, tmp_path, companion=None):
         if command[1:2] == ["chat"]:
             from tests.test_messenger_round_trip import endpoint
 
-            gate, _ = stack.enter_context(endpoint(slow=False))
+            gate, _ = stack.enter_context(endpoint(lambda: 0, slow=False))
             env["DREAMFERENCE_VLLM_HOST"] = f"http://{LOCAL}:{gate.server_port}"
         return collect_exit(command, env, port, tmp_path, companion)
 
