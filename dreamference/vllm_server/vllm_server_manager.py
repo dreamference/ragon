@@ -318,6 +318,8 @@ class VLLMServerManager:
         self.launched_container_id: str | None = None
         self.launch_generation: str | None = None
         self.fallback_origin: LaunchOrigin | None = None
+        # The port's generation when the command began; None for a caller that keeps none.
+        self.expected_generation: str | None = None
         self.replaced_engine = False
         self._startup_credential: str | None = None
         self.streamer: VLLMLogStreamer = VLLMLogStreamer()
@@ -3010,8 +3012,14 @@ class VLLMServerManager:
                 return self._launch(cmd, launch, overrides.get("revision"), gate, background)
         with PortTransition.locked(port) as transition, AdvisorServeOnly.admission():
             self._require_fallback_origin(port, transition.generation())
+            self._require_current_start(transition.generation())
             self.launch_generation = transition.advance()
             return self._launch(cmd, launch, overrides.get("revision"), gate, background)
+
+    def _require_current_start(self, generation: str) -> None:
+        """Refuse a start that a stop, removal or newer launch overtook; the port lock is held."""
+        if self.expected_generation is not None and generation != self.expected_generation:
+            raise SystemExit("Start cancelled: the model server was stopped or replaced.")
 
     def _require_fallback_origin(
         self, port: int, generation: str, origin: LaunchOrigin | None = None
@@ -3048,8 +3056,9 @@ class VLLMServerManager:
         sigkill, sigterm = "137", "143"
         if (
             oom_killed == docker_true
-            or exit_code == sigkill
-            or (exit_code == sigterm and not origin.stopped_for_fallback)
+            # After our own `docker stop`, either code is how the engine left: it sends SIGKILL
+            # to one that does not answer SIGTERM.
+            or (exit_code in (sigkill, sigterm) and not origin.stopped_for_fallback)
         ):
             raise SystemExit(
                 "Fallback cancelled: the model server was killed or ran out of memory."
