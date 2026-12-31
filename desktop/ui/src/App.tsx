@@ -1613,21 +1613,33 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // Search over every thread's text (`thread/search`) for the search palette, Ask threads only in Ask and Work ones in Work.
   useEffect(() => {
     const term = search.trim();
-    if (!term || state.server !== "ready") {
-      setFound(null);
-      return;
-    }
+    setFound(null);
+    if (!term || state.server !== "ready") return;
+
     let current = true;
+    const find = async () => {
+      const hits = new Map<string, { thread: Thread; snippet: string }>();
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const answer = await client.request("thread/search", { searchTerm: term, limit: 50, cursor });
+        if (!current) return;
+        for (const hit of answer.data) {
+          if (!hits.has(hit.thread.id)) hits.set(hit.thread.id, hit);
+        }
+        const next = answer.nextCursor;
+        if (!next || seenCursors.has(next)) break;
+        seenCursors.add(next);
+        cursor = next;
+      } while (cursor);
+
+      // Threads whose summary (DESKTOP §16 B43) holds the words are found too, after the server's.
+      const bySummary = summaryMatches(prefsRef.current.summarizeThreads ? prefsRef.current.threadSummaries : {}, Object.values(stateRef.current.threads).map((entry) => entry.thread), term)
+        .filter((thread) => !hits.has(thread.id)).map((thread) => ({ thread, snippet: "" }));
+      setFound({ term, hits: [...hits.values(), ...bySummary].filter(({ thread }) => !thread.ephemeral && !thread.parentThreadId && (view === "ask") === isAskThread(thread, askRoot)) });
+    };
     const timer = setTimeout(() => {
-      client.request("thread/search", { searchTerm: term, limit: 50 })
-        .then((answer) => {
-          // Threads whose summary (DESKTOP §16 B43) holds the words are found too, after the server's.
-          const listed = new Set(answer.data.map((result) => result.thread.id));
-          const bySummary = summaryMatches(prefsRef.current.summarizeThreads ? prefsRef.current.threadSummaries : {}, Object.values(stateRef.current.threads).map((entry) => entry.thread), term)
-            .filter((thread) => !listed.has(thread.id)).map((thread) => ({ thread, snippet: "" }));
-          if (current) setFound({ term, hits: [...answer.data, ...bySummary].filter(({ thread }) => !thread.ephemeral && !thread.parentThreadId && (view === "ask") === isAskThread(thread, askRoot)) });
-        })
-        .catch(notice);
+      void find().catch((error) => { if (current) notice(error); });
     }, 250);
     return () => {
       current = false;

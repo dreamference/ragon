@@ -578,7 +578,7 @@ describe("find and search chats (#3623)", () => {
     await vi.waitFor(() => expect(shown()).toBe("t5"));
   }, 20_000);
 
-  it.fails("finds an Ask chat past a full page of Work matches (#6544)", async () => {
+  it("finds an Ask chat past a full page of Work matches (#6544)", async () => {
     const work = Array.from({ length: 50 }, (_, index) => ({
       thread: question(30 + index, { cwd: FOLDER }), snippet: "pineapple",
     }));
