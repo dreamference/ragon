@@ -600,3 +600,32 @@ def test_move_preserves_unicode_line_separators_in_index_files(tmp_path):
         lines = (top / "history.jsonl").read_text(encoding="utf-8").split("\n")[:-1]
         assert line in lines
         assert all(json.loads(one)["session_id"] for one in lines)
+
+
+@pytest.mark.parametrize("with_after", [True, False])
+def test_restore_accepts_legacy_unicode_index_counts(tmp_path, with_after):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    indices = ((home, "history.jsonl"), (root, "session_index.jsonl"))
+    for top, name in indices:
+        with (top / name).open("a", encoding="utf-8") as index:
+            index.write(json.dumps({"text": "a\u2028b"}, ensure_ascii=False) + "\n")
+
+    def legacy_lines(top, state):
+        return {
+            **state,
+            "lines": {
+                name: len((top / name).read_text(encoding="utf-8").splitlines())
+                for name in state["lines"]
+            },
+        }
+
+    before = legacy_lines(home, AccountsThreadMove.manifest(home))
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    record["before"]["home"] = before
+    if with_after:
+        for key, top in (("home", home), ("root", root)):
+            record["after"][key] = legacy_lines(top, record["after"][key])
+    else:
+        del record["after"]
+    assert AccountsThreadMove.restore(record) == before
