@@ -17,8 +17,9 @@
 //!    the key piped to `ragon-signal account-bind`, never on a command line), and `set-port`;
 //! 4. start the unit and probe: the binding key opens `/ws` and reads the current thread, and the
 //!    bridge's status says it answers with the binding.
-//!    A failure in 2-4 restores `bridge.json` and `binding.json` from the backup, unbinds on the
-//!    primary and starts the unit again: the bridge is back on its cookie as it was.
+//!    A failure in 2-4 restores `bridge.json` and `binding.json` from the backup, and the
+//!    `conversation.json` a first bound start handed over, unbinds on the primary and starts the
+//!    unit again: the bridge is back on its cookie as it was.
 //! 5. wait until the bridge has answered a message through the binding (`bindingAnsweredMs`), and
 //!    only then revoke the old device in `ragon web` and delete the cookie. Without an answer within
 //!    `--wait` minutes the cookie stays (the bridge falls back to it if the key is refused) and a
@@ -243,6 +244,13 @@ fn roll_back(plan: &Plan, ops: &mut dyn Ops, before: &Credential, bound: bool) {
         }
     } else {
         let _ = step(plan, ops, "no binding, as before", plan.as_bridge(&["account-unbind", "--state", &state]), None);
+        // A bound start hands the folder's conversation over to the account's home and removes it
+        // (serve.rs open_conversation). A copy still in the folder is newer than the backup's.
+        let name = crate::state::CONVERSATION_FILE;
+        let (saved, current) = (format!("{backup}/{name}"), format!("{state}/{name}"));
+        if ops.run(&words(&["sudo", "test", "-f", &saved]), None).is_ok() && ops.run(&words(&["sudo", "test", "!", "-e", &current]), None).is_ok() {
+            let _ = step(plan, ops, "its conversation as it was", words(&["sudo", "cp", "-a", &saved, &current]), None);
+        }
     }
     if bound {
         let _ = step(plan, ops, "the new binding removed on the primary", words(&["ragon-admin", "node", "user", "unbind", &plan.username, "signal", &before.number]), None);
@@ -536,12 +544,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6707"]
     fn a_rolled_back_bridge_has_the_conversation_it_handed_over() {
         let mut node = OnDisk::new("handed-over", true);
         assert_eq!(migrate(&plan(None), &mut node), 1);
         assert!(node.fake.commands().last().unwrap().contains("systemctl start"), "{:#?}", node.fake.commands());
         let conversation = std::fs::read_to_string(node.conversation()).ok();
         assert_eq!(conversation.as_deref(), Some(OnDisk::BEFORE), "the bridge starts without its conversation: {:#?}", node.fake.said);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rolled_back_bridge_keeps_a_conversation_that_went_on_in_its_folder() {
+        let mut node = OnDisk::new("went-on", false);
+        assert_eq!(migrate(&plan(None), &mut node), 1);
+        assert_eq!(std::fs::read_to_string(node.conversation()).unwrap(), r#"{"current":"thread-2"}"#, "{:#?}", node.fake.said);
     }
 }
