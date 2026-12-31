@@ -391,6 +391,23 @@ describe("ProjectDialog", () => {
     expect(folders.remove).not.toHaveBeenCalled();
   });
 
+  it.fails("bug #6487: Cancel during folder creation prevents project creation", async () => {
+    let finishFolder!: (folder: string) => void;
+    folders.create.mockReturnValueOnce(new Promise((resolve) => { finishFolder = resolve; }));
+    const props = renderDialog();
+    type("Name", "Delta");
+    await act(async () => button("Create project").click());
+    expect(folders.create).toHaveBeenCalledOnce();
+    act(() => button("Cancel").click());
+    expect(props.onClose).toHaveBeenCalledOnce();
+
+    const folder = SAMPLE.roots[0].path;
+    await act(async () => finishFolder(folder));
+    expect(request).not.toHaveBeenCalled();
+    expect(folders.remove).toHaveBeenCalledWith(folder);
+    expect(props.onSaved).not.toHaveBeenCalled();
+  });
+
   it("takes the empty folder back when the project could not be made", async () => {
     request.mockRejectedValueOnce(new RpcError(-32600, "refused"));
     const props = renderDialog();
