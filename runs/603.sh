@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux,spark,mac scope=shared
+# est_minutes=1 needs=none platform=linux,spark,mac scope=shared kit=none tools=python3,pytest
 # Offline replay of six native HTTP stage records. The booked two-node run is separate.
 set -eu
 
@@ -25,4 +25,5 @@ if [ -z "${RUN_PLATFORM:-}" ]; then
 fi
 
 cd "$repo"
-"${RUN_PYTHON:-python3}" -m pytest -q -p no:cacheprovider --runxfail tests/test_advisor_pair_reference.py
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repo" \
+    "${RUN_PYTHON:-python3}" -m pytest -q -p no:cacheprovider --runxfail tests/test_advisor_pair_reference.py
