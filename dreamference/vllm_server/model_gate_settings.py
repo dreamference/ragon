@@ -180,7 +180,7 @@ class GateSettings:
 
     def set_maintenance(self, payload: Mapping[str, Any]) -> None:
         """Saves the maintenance drain the gate refuses new sessions for."""
-        with self._locked():
+        with self.locked():
             self._write(self.gate_dir / MAINTENANCE_FILE, payload)
 
     def clear_maintenance(self) -> bool:
@@ -189,7 +189,7 @@ class GateSettings:
         Returns:
             Whether there was one.
         """
-        with self._locked():
+        with self.locked():
             path = self.gate_dir / MAINTENANCE_FILE
             existed = path.is_file()
             path.unlink(missing_ok=True)
@@ -210,7 +210,7 @@ class GateSettings:
         if not any((old_dir / name).is_file() for name in (MAINTENANCE_FILE, PLACEMENT_FILE)):
             return
         try:
-            with self._locked():
+            with self.locked():
                 self._set_aside(old_dir / MAINTENANCE_FILE)
                 self._set_aside(old_dir / PLACEMENT_FILE)
         except (OSError, ValueError) as err:
@@ -291,10 +291,10 @@ class GateSettings:
     # -- files -------------------------------------------------------------------------------
 
     @contextlib.contextmanager
-    def _locked(self) -> Iterator[None]:
+    def locked(self) -> Iterator[None]:
+        """Keeps every other change of these files waiting while the block runs."""
         self.gate_dir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
-        with (self.gate_dir / LOCK_FILE).open("a+b") as handle:
-            FileLock.lock(handle)
+        with FileLock.holding(self.gate_dir / LOCK_FILE):
             yield
 
     @staticmethod
@@ -330,7 +330,7 @@ class GateSettings:
         restriction and loses it with its last. That file sets no session limit. An existing
         file is otherwise left as it is.
         """
-        with self._locked():
+        with self.locked():
             doc = self.read()
             change(doc)
             if GatePlacement.settings_of(doc) is None or doc["version"] != SETTINGS_VERSION:
