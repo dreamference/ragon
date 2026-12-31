@@ -871,4 +871,49 @@ describe("a turn that runs while it cannot be read who is signed in (#6600)", ()
     await settle();
     expect(requests("turn/interrupt").map((sentOne) => sentOne.message!.params)[1]).toEqual({ threadId: "thread-1", turnId: "turn-2" });
   });
+
+  describe.each(["unreachable primary", "replacement prompt", "replacement sign-in form"] as const)("%s", (blocking) => {
+    it.each(["button", "Escape"])("stops through the blocking account dialog by %s (bug #6600)", async (control) => {
+      account = ANN;
+      await open();
+      await openChat();
+      await settle();
+      await write(composer(), "go on");
+      await press("Enter", {}, composer());
+      await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(1));
+      await news("work://message", {
+        method: "turn/started",
+        params: { threadId: "thread-1", turn: { id: "turn-1", items: [], status: "inProgress", error: null } },
+      });
+
+      const replacement = { name: "box", id: "node-1", certificate: "ab".repeat(32) };
+      answers["account/lookPrimary"] = () => ({
+        ...replacement, accounts: true, passwordLogin: true, setup: false, error: null,
+        current: { name: ANN.node, id: ANN.primaryId },
+      });
+      account = blocking === "unreachable primary" ? AWAY : { ...OUT, replaced: replacement };
+      await accountChanged();
+      await settle();
+      expect(gate()?.getAttribute("aria-modal")).toBe("true");
+      if (blocking === "replacement sign-in form") {
+        await click(labelled("Sign in again"));
+        expect(gate()?.querySelector('input[type="password"]')).not.toBeNull();
+      }
+
+      if (control === "button") {
+        const stop = [...gate()!.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Stop");
+        expect(stop, "Stop is inside the blocking dialog").toBeDefined();
+        await click(stop!);
+      } else {
+        expect(gate()!.contains(document.activeElement)).toBe(true);
+        await press("Escape");
+      }
+      await settle();
+      expect(requests("turn/interrupt").map((sentOne) => sentOne.message!.params)).toEqual([
+        { threadId: "thread-1", turnId: "turn-1" },
+      ]);
+      expect(gate()?.getAttribute("aria-modal")).toBe("true");
+    });
+  });
+
 });
