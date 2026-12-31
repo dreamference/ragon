@@ -2436,7 +2436,7 @@ done
                             (_, _) if id.is_u64() => out.push(event(json!({ "id": id, "result": {} }))),
                             _ => {}
                         }
-                        if method == "turn/start" {
+                        if matches!(method, "turn/start" | "thread/resume") {
                             let _ = turns.send(frame["message"].clone());
                         }
                         for value in out {
@@ -2475,6 +2475,25 @@ done
         let message = json!({ "envelope": { "sourceUuid": "owner", "sourceDevice": 1, "timestamp": now_ms() + n, "dataMessage": { "message": "Sentinel words" } } });
         daemon.on_signal(message).await;
         next_turn(daemon, turns).await
+    }
+
+    #[tokio::test]
+    #[ignore = "bug #6434: Signal resumes with the full saved history"]
+    async fn signal_resumes_a_saved_thread_without_requesting_its_history() {
+        let dir = exclusive_dir();
+        let (port, mut requests) = turn_envelopes().await;
+        let mut daemon = fake_daemon(&dir, port);
+        daemon.connect().await;
+        daemon.carry_out_one(Action::ResumeThread("saved-thread".into())).await;
+        let request = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+            .await
+            .expect("resume request reached the web socket")
+            .expect("web socket recorded the resume request");
+        drop(daemon);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(request["message"]["method"], "thread/resume");
+        assert_eq!(request["message"]["params"], json!({ "threadId": "saved-thread", "excludeTurns": true }));
     }
 
     #[tokio::test]
