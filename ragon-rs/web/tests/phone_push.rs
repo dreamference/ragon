@@ -184,8 +184,23 @@ async fn attach(State(world): State<Arc<World>>, headers: HeaderMap, upgrade: We
     })
 }
 
-async fn stand_in(router: Router) -> String {
+/// A listener on this machine whose connections carry packets as small as a network's. In a loopback
+/// packet, up to 64 KiB, Linux at times waits 200 ms for room in the reader's window: 2 MiB then take 13 s.
+async fn loopback() -> tokio::net::TcpListener {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let size: libc::c_int = 1460;
+        // SAFETY: the descriptor is the listener's own, and `size` outlives the call that reads it.
+        let set = unsafe { libc::setsockopt(listener.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_MAXSEG, (&raw const size).cast(), size_of::<libc::c_int>() as libc::socklen_t) };
+        assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    }
+    listener
+}
+
+async fn stand_in(router: Router) -> String {
+    let listener = loopback().await;
     let address = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     address
@@ -193,7 +208,7 @@ async fn stand_in(router: Router) -> String {
 
 /// [`stand_in`] with the certificate of the machine at `dir`, as the gate has it.
 async fn stand_in_gate(dir: &std::path::Path, router: Router) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = loopback().await;
     let address = listener.local_addr().unwrap().to_string();
     let config = tls::load(&dir.join(tls::TLS_DIR)).unwrap().unwrap();
     let listener = tls::SniffingListener::new(listener, config).unwrap();
