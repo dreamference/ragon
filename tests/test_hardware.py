@@ -701,11 +701,14 @@ def test_a_serialization_that_fails_midway_leaves_no_tensors_file(tmp_path, monk
         ModelDownloader, "get_model_snapshot_dir", classmethod(lambda cls, *a, **k: snapshot)
     )
     monkeypatch.setattr("shutil.which", lambda name: None)
-    monkeypatch.setattr(
-        "subprocess.run", lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="")
-    )
-
+    partials_at_fallback = []
     written = []
+
+    def fallback(*args, **kwargs):
+        partials_at_fallback.extend(ModelDownloader.get_tensorized_dir(model_key).glob("*.partial"))
+        return types.SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fallback)
 
     class Serializer:
         def __init__(self, path):
@@ -740,6 +743,8 @@ def test_a_serialization_that_fails_midway_leaves_no_tensors_file(tmp_path, monk
     # A kill midway skips every except, so the file being written must not have the final name.
     assert written and "model.tensors" not in written
     assert not list(ModelDownloader.get_tensorized_dir(model_key).iterdir())
+
+    assert partials_at_fallback == []
 
 
 def test_a_tensorization_whose_every_attempt_fails_reports_failure(tmp_path, monkeypatch, capsys):
@@ -970,7 +975,7 @@ def test_a_recipe_s_nested_values_are_isolated_per_call():
 
 
 def _tensorize_in_docker(
-    tmp_path, monkeypatch, image_ready=True, returncode=0, during=None, removal=None
+    tmp_path, monkeypatch, image_ready=True, returncode=0, during=None, removal=None, fallback=None
 ):
     # Runs tensorize_model with docker present and every outside call faked; the fake `docker run`
     # writes what the container would, at the host path of the file it was told to write.
@@ -1043,6 +1048,8 @@ def _tensorize_in_docker(
                     host.write_bytes(b"tensors")
             if during:
                 during(docker_runs)
+        elif fallback is not None:
+            fallback(written)
         return types.SimpleNamespace(returncode=returncode, stdout="", stderr="")
 
     monkeypatch.setattr("subprocess.run", run)
@@ -1060,9 +1067,18 @@ def test_tensorize_runs_the_container_with_the_dreamference_cache_mounted(tmp_pa
 
 
 def test_a_failed_container_leaves_no_tensors_file(tmp_path, monkeypatch):
-    tdir, docker_runs, _, _ = _tensorize_in_docker(tmp_path, monkeypatch, returncode=1)
+    partials_at_fallback = []
+    tdir, docker_runs, _, _ = _tensorize_in_docker(
+        tmp_path,
+        monkeypatch,
+        returncode=1,
+        fallback=lambda paths: partials_at_fallback.append(
+            [path for path in paths if path.exists()]
+        ),
+    )
     assert docker_runs
-    assert not (tdir / "model.tensors").exists() and not (tdir / "model.tensors.partial").exists()
+    assert not (tdir / "model.tensors").exists()
+    assert partials_at_fallback == [[]]
 
 
 def test_the_container_writes_the_tensors_under_another_name_and_the_host_renames_it(
@@ -1132,10 +1148,21 @@ def test_a_dead_serialization_leaves_no_staging_file_behind(tmp_path, monkeypatc
         f"model.tensors.{os.getpid()}-bbbbbbbb.partial",
     )
     tdir = _tensorize_in_docker(tmp_path, monkeypatch)[0]
-    for name in (dead, alive, "model.tensors.partial"):
+    for name in (dead, alive):
         (tdir / name).write_bytes(b"half")
     _tensorize_in_docker(tmp_path, monkeypatch)
     assert sorted(path.name for path in tdir.glob("*.partial")) == [alive]
+
+
+def test_a_new_serializer_leaves_an_open_legacy_staging_file_alone(tmp_path, monkeypatch):
+    tdir = _tensorize_in_docker(tmp_path, monkeypatch)[0]
+    legacy = tdir / "model.tensors.partial"
+    with legacy.open("wb") as writer:
+        writer.write(b"first ")
+        writer.flush()
+        _tensorize_in_docker(tmp_path, monkeypatch)
+        writer.write(b"second")
+    assert legacy.read_bytes() == b"first second"
 
 
 @pytest.mark.parametrize(
