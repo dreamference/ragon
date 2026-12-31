@@ -626,7 +626,11 @@ impl PdfSearch {
 
 /// Whether an entry's text is in its database.
 fn index_ready(name: &str) -> bool {
-    store::open_ro(&config::db_path(name))
+    text_in(&config::db_path(name))
+}
+
+fn text_in(db: &Path) -> bool {
+    store::open_ro(db)
         .ok()
         .flatten()
         .is_some_and(|conn| {
@@ -946,5 +950,18 @@ mod tests {
         assert!(resolve_local("subdir", &work, &[], &home)
             .unwrap_err()
             .contains("not a file"));
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn an_interrupted_entry_is_not_taken_for_one_without_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("docs/c.db");
+        store::tests::interrupted_index(&db);
+        assert!(text_in(&db), "index_file has to see it to recover it");
     }
 }
