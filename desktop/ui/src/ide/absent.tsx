@@ -33,6 +33,7 @@ export const inputRisk = (): never => { throw refuse("Admin"); };
 export class AskAdvisorError extends Error {}
 export class AskModeUnknownError extends Error {}
 export class AdminAnswerError extends Error {}
+export class AdminRunOutcomeUnknown extends Error {}
 export class InsecureOriginError extends Error {}
 export const AdminShell = (): ReactNode => null;
 export const AdminConnecting = (): ReactNode => null;
