@@ -240,7 +240,8 @@ fn publish_new(staged: &Path, place: &Path) -> io::Result<()> {
 /// taken for a new one, and it goes again when the copy fails.
 #[cfg(not(windows))]
 fn copy_into_new(staged: &Path, place: &Path) -> io::Result<()> {
-    OpenOptions::new()
+    use std::os::unix::fs::MetadataExt;
+    let reserved = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(place)?;
@@ -250,7 +251,13 @@ fn copy_into_new(staged: &Path, place: &Path) -> io::Result<()> {
     }
     let copied = std::fs::copy(staged, place);
     if copied.is_err() {
-        let _ = std::fs::remove_file(place);
+        // Only the file made here goes: another writer may have renamed one of their own over it.
+        let identity = |file: std::fs::Metadata| (file.dev(), file.ino());
+        let made = reserved.metadata().map(identity);
+        let there = std::fs::symlink_metadata(place).map(identity);
+        if matches!((made, there), (Ok(made), Ok(there)) if made == there) {
+            let _ = std::fs::remove_file(place);
+        }
     }
     copied.map(|_| ())
 }
