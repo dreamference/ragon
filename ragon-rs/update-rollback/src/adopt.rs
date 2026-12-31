@@ -461,6 +461,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             self.host.close_firewall(&gone, None)?;
             gone.iter()
                 .try_for_each(|folder| files::remove_tree(folder))?;
+            // What a cut-off update left there is no version and is not in the record.
+            files::remove_tree(&self.layout.generations.join(crate::engine::STAGE))?;
             self.host.guard_starts(false)?;
             self.host.fence(self.layout, false)?;
             #[cfg(unix)]

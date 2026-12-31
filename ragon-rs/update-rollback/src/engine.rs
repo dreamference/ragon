@@ -19,7 +19,7 @@ const NOT_STARTED: &str = "not started: ";
 pub const WATCHDOG_WINDOW_S: u64 = 1800;
 
 /// No generation has this name: see `check_id`.
-const STAGE: &str = ".update";
+pub(crate) const STAGE: &str = ".update";
 
 /// Runs updates and rollbacks of one installation.
 pub struct Engine<'a, H: Host + ?Sized> {

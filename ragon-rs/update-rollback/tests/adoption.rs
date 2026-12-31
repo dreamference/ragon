@@ -1303,7 +1303,6 @@ fn the_undo_takes_everything_back_and_can_be_repeated() {
 /// An update that was cut off leaves its copy of the installed version behind: hard links that would
 /// keep every program of it on the disk.
 #[test]
-#[ignore = "bug #6797"]
 fn the_undo_removes_what_a_cut_off_update_left_behind() {
     for (kind, prepare) in KINDS {
         let root = tempfile::tempdir().unwrap();
