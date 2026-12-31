@@ -336,9 +336,6 @@ function Test-NodeUninstall {
     Assert ($done.Code -eq 1 -and $done.Said.Contains("runs another program")) "the uninstall says so: $done"
     # Its service is still there, so the uninstall can be run again (tracker #269).
     Assert (Test-Path "$Installed\$Own.exe") "the watchdog's program stays for the next try"
-    Remove-Item -Recurse $Installed
-    New-Item -ItemType Directory $Installed | Out-Null
-    Copy-Item $Watchdog "$Installed\$Own.exe"
     Assert (Remove-NodeWatchdog $paths $tools $hooks $true) "a watchdog without a service that was removed"
     Assert ((Get-Number $Own) -eq $other -and -not (Test-Path $Installed)) "another program's service is not touched by the node's uninstall"
     # A program whose path begins with the whole path of the watchdog's.
