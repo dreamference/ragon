@@ -15,7 +15,12 @@ from typing import Any
 
 import pytest
 
-from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_FILE
+from dreamference.accounts.accounts_enterprise_secret_box import (
+    SECRET_KEY_BYTES,
+    SECRET_KEY_FILE,
+    EnterpriseError,
+)
+from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.admin.accounts import AdminAccounts
@@ -824,3 +829,73 @@ def test_a_failed_accounts_copy_keeps_a_database_another_writer_made(
     )
     assert _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})["ok"] is False
     assert store.read_bytes() == b"made by the accounts service"
+
+
+def _company_fleet_file() -> tuple[dict[str, Any], str]:
+    """A real company client secret in the accounts, and the fleet file exported with them."""
+    path = AccountsStore.default_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    node = Node(path)
+    secret = node.secret
+    node.store.db.close()
+    exported = _run("fleet.export", {"passphrase": PASSPHRASE, "accounts": True})
+    assert exported["ok"] is True, exported
+    return exported["fields"]["file"], secret
+
+
+def _opened_client_secret() -> str:
+    state = AccountsEnterpriseStore(AccountsStore(AccountsStore.default_path(), "primary"))
+    config = state.staged_or_active()
+    assert config is not None
+    return state.client_secret(config)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=EnterpriseError,
+    reason="bug #6706: the fleet file drops the company sign-in key",
+)
+@pytest.mark.parametrize(
+    "new_primary_key", [None, os.urandom(SECRET_KEY_BYTES)], ids=["none", "other"]
+)
+def test_fleet_import_carries_the_company_sign_in_key(
+    cluster_home: Path, new_primary_key: bytes | None
+) -> None:
+    del cluster_home
+    upload, secret = _company_fleet_file()
+    path = AccountsStore.default_path()
+    for left in path.parent.glob(f"{path.name}*"):
+        left.unlink()
+    key = path.with_name(SECRET_KEY_FILE)
+    key.unlink()
+    if new_primary_key is not None:
+        key.write_bytes(new_primary_key)
+
+    imported = _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})
+
+    assert imported["ok"] is True, imported
+    assert _opened_client_secret() == secret
+    assert "Company sign-in setup was carried over." in imported["summary"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6706: a file without the key is restored without saying so",
+)
+def test_fleet_import_of_a_file_without_the_key_says_to_set_company_sign_in_up_again(
+    cluster_home: Path,
+) -> None:
+    del cluster_home
+    upload, _secret = _company_fleet_file()
+    sections = FleetFile.open(base64.b64decode(upload["data"]), PASSPHRASE)
+    section = sections["accounts"]
+    # The shape of a file made before the key travelled: the database alone.
+    sections["accounts"] = section if isinstance(section, str) else section["accounts"]
+    blob = FleetFile.seal(sections, PASSPHRASE)
+    old = {**upload, "size": len(blob), "data": base64.b64encode(blob).decode("ascii")}
+
+    imported = _run("fleet.import", {"file": old, "passphrase": PASSPHRASE})
+
+    assert imported["ok"] is True, imported
+    assert "Set up company sign-in again." in imported["summary"]
