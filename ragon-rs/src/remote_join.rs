@@ -3953,14 +3953,14 @@ esac
     #[test]
     fn a_join_waits_for_another_join_on_this_computer() {
         let root = tempfile::tempdir().unwrap();
-        let state = root.path().to_path_buf();
-        std::fs::create_dir_all(state.join("ca")).unwrap();
-        std::fs::write(state.join("ca/ca.crt"), "another CA").unwrap();
+        // A home that cannot be made ends the join right after the wait, before this computer's NetBird,
+        // which may be connected, is asked or changed.
+        std::fs::write(root.path().join("a-file"), "").unwrap();
+        let state = root.path().join("a-file/home");
         let other_join = std::fs::File::open("/tmp").unwrap();
         other_join.lock().unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
         let joining = std::thread::spawn(move || {
-            // Stops at its first check, before anything on this computer is asked or changed.
             let bundle = parse_bundle(&bundle_text(), NODE_ID, false).unwrap();
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let _ = sender.send(runtime.block_on(join_network_as(&state, &bundle, &reqwest::Client::new(), Some("node"))));
@@ -3968,7 +3968,8 @@ esac
         assert!(receiver.recv_timeout(Duration::from_secs(1)).is_err(), "it went on beside the other join");
         other_join.unlock().unwrap();
         let outcome = receiver.recv_timeout(Duration::from_secs(30)).expect("it goes on once the other join is over");
-        assert!(outcome.unwrap_err().contains("The remote CA changed"));
+        let why = outcome.unwrap_err();
+        assert!(why.contains("os error"), "{why}");
         joining.join().unwrap();
     }
 
