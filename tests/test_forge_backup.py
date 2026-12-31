@@ -234,6 +234,7 @@ def test_a_node_that_does_not_answer_in_time_is_reported(tmp_path, monkeypatch, 
 @pytest.mark.parametrize(
     ("role", "primary", "message"),
     [
+        (None, None, "Only the forge of record can take a backup"),
         (ROLE_MIRROR, None, "Only the forge of record can take a backup"),
         (ROLE_RECORD, "paired-primary", "only on the primary"),
     ],
