@@ -209,3 +209,23 @@ it("sees both files change in a home folder that appeared later", async () => {
     expect(asked, file).toBeGreaterThan(before);
   }
 });
+
+it("follows a home folder that was removed and made again (#6634)", async () => {
+  const real = path.join(home, "replaced");
+  fs.mkdirSync(real);
+  let asked = 0;
+  const follower = new SignInFollower({ server: { request: async () => ({}) }, home: () => real, load: async () => { asked += 1; return OUT; } });
+  follower.arm();
+  fs.rmSync(real, { recursive: true });
+  fs.mkdirSync(real);
+  // Nobody calls arm again: the follower notices by itself, and reads what it may have missed.
+  for (let i = 0; i < 100 && asked === 0; i++) await new Promise((resolve) => setTimeout(resolve, 40));
+  expect(asked, "read after the folder came back").toBeGreaterThan(0);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const before = asked;
+  for (let i = 0; i < 100 && asked === before; i++) {
+    fs.writeFileSync(path.join(real, "auth.json"), String(i));
+    await new Promise((resolve) => setTimeout(resolve, 40 + (i % 10 === 9 ? 400 : 0)));
+  }
+  expect(asked, "the new folder is watched").toBeGreaterThan(before);
+});

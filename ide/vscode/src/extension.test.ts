@@ -952,40 +952,59 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
     }
   });
 
-  test("a CODEX_HOME replaced under an unchanged directory identity is watched again", async () => {
-    let status: unknown = SIGNED_IN_ADA;
-    // The folder stays what it is to stat, as ext4 has it for a folder made again within a tick.
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-tick-"));
+  /** A panel over a real CODEX_HOME whose own watch says nothing unless the test names a change. */
+  async function quietPanel(prefix: string) {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
     onTestFinished(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
     const home = path.join(tmpRoot, "codex-home");
     fs.mkdirSync(home);
-    const harness = createHarness({
-      codexHome: home,
-      status: () => status,
-      onChildWrite: (child, frame) => {
-        if (frame.method === "account/logout") child.emit({ id: frame.id, result: {} });
-      },
-    });
+    const harness = createHarness({ codexHome: home, status: () => SIGNED_IN_ADA });
+    harness.options.dirExists = undefined;
     const watching = countedWatch();
     harness.options.watch = watching.watch;
 
     activate(context, harness.options);
     const view = openSidebarView();
-    const { bridge, events } = connectPreload(view.webview);
+    const { bridge } = connectPreload(view.webview);
     await bridge.sendMessageFromView({ type: "work/start" });
     await bridge.sendMessageFromView({ type: "account/state" });
     expect(watching.created()).toBe(1);
+    return { home, watching, bridge };
+  }
 
-    // The watch reports its own folder, by name: it was removed and may be there again already.
-    status = SIGNED_OUT;
-    watching.fire("codex-home");
+  // Windows holds nothing open: its file ids are not given out again.
+  test.skipIf(process.platform !== "linux")("a CODEX_HOME made again is watched again when stat tells no difference (#6634)", async () => {
+    const { home, watching, bridge } = await quietPanel("ragon-ide-tick-");
+    // As ext4 can have it for a folder made again within a tick: the same device, inode and time of birth.
+    const before = fs.statSync(home, { bigint: true });
+    const real = fs.statSync.bind(fs) as (...args: unknown[]) => unknown;
+    const spy = vi.spyOn(fs, "statSync").mockImplementation(((file: unknown, ...rest: unknown[]) => (file === home ? before : real(file, ...rest))) as typeof fs.statSync);
+    onTestFinished(() => spy.mockRestore());
+
+    fs.rmSync(home, { recursive: true });
+    fs.mkdirSync(home);
+    await bridge.sendMessageFromView({ type: "account/state" });
     expect(watching.created()).toBe(2);
     expect(watching.open()).toBe(1);
-    // What was written while the old watch was dead is read.
-    await vi.waitFor(() => expect(events).toEqual([ACCOUNT_UPDATED_FRAME]));
-
     for (const sub of subscriptions) sub.dispose();
     expect(watching.open()).toBe(0);
+  });
+
+  test("a CODEX_HOME made again while nobody touches the panel is watched again (#6634)", async () => {
+    const { home, watching } = await quietPanel("ragon-ide-idle-");
+    fs.rmSync(home, { recursive: true });
+    fs.mkdirSync(home);
+    await vi.waitFor(() => expect(watching.created()).toBeGreaterThan(1), { timeout: 4000 });
+    expect(watching.open()).toBe(1);
+    for (const sub of subscriptions) sub.dispose();
+    expect(watching.open()).toBe(0);
+  });
+
+  test("an entry named like CODEX_HOME inside it does not replace the watch (#6634)", async () => {
+    const { watching } = await quietPanel("ragon-ide-child-");
+    watching.fire("codex-home");
+    expect(watching.created()).toBe(1);
+    for (const sub of subscriptions) sub.dispose();
   });
 
   test("speaks JSONL over a real ChildProcess end-to-end and stops it on dispose", async () => {
