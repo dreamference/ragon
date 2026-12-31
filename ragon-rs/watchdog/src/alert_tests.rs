@@ -490,3 +490,22 @@ fn a_setup_may_come_from_windows_powershell() {
     let given = Provision::read(given.as_bytes(), 100).unwrap();
     assert!(given.is_whole());
 }
+
+#[test]
+#[ignore = "bug #6042"]
+fn attempts_that_could_not_be_recorded_are_not_spent() {
+    let mut fixture = Fixture::new(&[200]);
+    fixture.sender.queue(Kind::Attention, Some(1), NOW).unwrap();
+    // A directory where the new record is written: nothing can be saved.
+    let blocked = fixture.paths.journal.with_extension("next");
+    std::fs::create_dir(&blocked).unwrap();
+    let mut now = NOW;
+    for wait in RETRY_WAITS_S.into_iter().chain([RETRY_WAITS_S[0]]) {
+        assert_eq!(fixture.pump(now), Pumped::Held(Held::JournalUnavailable));
+        now += wait;
+    }
+    assert_eq!(fixture.asked(), 0);
+    std::fs::remove_dir(&blocked).unwrap();
+    assert_eq!(fixture.pump(now), Pumped::Delivered);
+    assert_eq!(fixture.asked(), 1);
+}
