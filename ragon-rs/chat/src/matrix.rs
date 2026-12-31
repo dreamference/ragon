@@ -1056,4 +1056,14 @@ mod tests {
         assert_eq!(reaction_choice("❌", 3), Some(2));
         assert_eq!(reaction_choice("🎉", 2), None);
     }
+
+    #[test]
+    #[ignore = "bug #6571"]
+    fn an_image_event_with_a_generic_mime_is_a_picture() {
+        for (body, expected) in [("photo.png", "image/png"), ("Photo.WEBP", "image/webp"), ("photo", "image/jpeg")] {
+            let content = serde_json::json!({ "msgtype": "m.image", "body": body, "url": "mxc://s/a", "info": { "mimetype": "application/octet-stream" } });
+            let (media, ..) = media_of(&content);
+            assert_eq!(media.map(|(_, _, mime)| mime).as_deref(), Some(expected), "{body}");
+        }
+    }
 }
