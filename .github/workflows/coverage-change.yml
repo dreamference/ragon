@@ -1,0 +1,59 @@
+# Tracker issue #230: both coverage numbers (covered lines and branches, killed mutants) for the
+# Python code a change touches, on its base and on its head. A dropped number is a warning on the
+# run's page. It blocks (tracker #63) from the day in tests/coverage/floors.toml on, once the
+# floors there are approved; the way past it is an entry in tests/coverage/exceptions.toml.
+# Until then nothing here is a red check, not even the check's own failure.
+# Rust and TypeScript changes are named as not measured. By pull request, or from a push to a
+# coverage-change/** branch, whose last commit is then the change.
+name: Coverage of the changed code
+# The landing check counts a run by this title (`landing_title` in scripts/required_ci_jobs.py).
+run-name: ${{ github.event_name }} ${{ github.event.pull_request.number || 'none' }} ${{ github.sha }}
+
+on:
+  # Every pull request, as `Landing required CI` waits for this job on each head.
+  pull_request:
+  merge_group:
+    branches: ["next/0.9.12"]
+    types: [checks_requested]
+  push:
+    branches: ["coverage-change/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-change-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coverage-change:
+    name: Coverage of the changed code
+    runs-on: ubuntu-latest
+    # The two steps that can take long are held to five minutes together, below.
+    timeout-minutes: 7
+    steps:
+      # A pull request is checked out as its merge with the base branch, so the first parent is the
+      # base on both triggers.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      # uv: pip alone took 100 seconds of the five minutes.
+      - name: Install the tools
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          pip install uv==0.9.18
+          uv pip install --system -e ".[dev]" pytest coverage==7.17.0 mutmut==3.10.0
+      - name: Compare the change with its base
+        id: compare
+        continue-on-error: true
+        timeout-minutes: 3
+        run: python scripts/coverage_change.py --base HEAD^1 --head HEAD --budget 150 --gate
+      # A comparison that broke or ran out of time proves nothing, so it blocks as well.
+      - name: Block the change once blocking has started
+        if: steps.compare.outcome != 'success'
+        run: python scripts/coverage_gate.py verdict

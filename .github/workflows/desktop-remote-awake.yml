@@ -1,0 +1,80 @@
+name: Desktop native keep-awake
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Keep-awake (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, windows-2025]
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop/electron
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Install Electron and compile the keep-awake modules
+        run: |
+          npm ci
+          node node_modules/electron/install.js
+          node node_modules/typescript/bin/tsc --ignoreConfig --module Node20 --target ES2022 \
+            --esModuleInterop --resolveJsonModule --skipLibCheck --rootDir ../.. --outDir .native-awake \
+            src/remote-awake.ts src/bridge.ts
+      - name: Run remote-awake-native.cjs
+        env:
+          RAGON_NATIVE_AWAKE_PROFILE: ${{ runner.temp }}/remote-awake-profile
+        run: |
+          build_dir=$(node -p "require('node:path').resolve('.native-awake/desktop/electron/src')")
+          node node_modules/electron/cli.js e2e/remote-awake-native.cjs \
+            "$build_dir/remote-awake.js" "$build_dir/bridge.js"
+      - name: Check that the native assertions reject regressions
+        if: github.workflow == 'Desktop native keep-awake'
+        env:
+          RAGON_NATIVE_AWAKE_PROFILE: ${{ runner.temp }}/remote-awake-profile
+        run: |
+          node <<'NODE'
+          const assert = require("node:assert/strict");
+          const { spawnSync } = require("node:child_process");
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const dir = path.resolve(".native-awake/desktop/electron/src");
+          const original = fs.readFileSync(path.join(dir, "remote-awake.js"), "utf8");
+          const mutant = path.join(dir, "remote-awake-mutant.js");
+          const controls = [
+            ["if (this.wanted && this.available)", "if (this.available)", "the off preference must acquire no blocker"],
+            ["if (external && this.blocker === null)", "if (false)", "blocker acquisition must follow the release gate"],
+            ["electron_1.powerSaveBlocker.stop(this.blocker);", "", "unplugging must release the blocker"],
+            ["&& this.enabled()", "", "the switch going off must release the blocker"],
+          ];
+          try {
+            for (const [from, to, expected] of controls) {
+              assert.equal(original.split(from).length, 2, "mutation must match once: " + from);
+              fs.writeFileSync(mutant, original.replace(from, to));
+              const run = spawnSync(process.execPath, [
+                "node_modules/electron/cli.js", "e2e/remote-awake-native.cjs", mutant, path.join(dir, "bridge.js"),
+              ], { encoding: "utf8", timeout: 30000 });
+              if (run.error) throw run.error;
+              // Electron can fail during Windows teardown after it prints the expected assertion.
+              assert.ok(Number.isInteger(run.status) && run.status !== 0, run.stdout + run.stderr);
+              assert.ok(run.stderr.includes("AssertionError [ERR_ASSERTION]: " + expected), run.stderr);
+              console.log("Expected assertion failure (exit " + run.status + "): " + expected);
+            }
+          } finally {
+            fs.rmSync(mutant, { force: true });
+          }
+          NODE

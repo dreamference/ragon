@@ -11,30 +11,39 @@
 name: Launcher on macOS
 
 on:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        required: true
   pull_request:
-    paths:
-      - "ragon-rs/**"
-      - "codex-patches/**"
-      - ".github/workflows/launcher-macos.yml"
+    # Admit every nonempty diff, including one whose first launcher input comes after file 300.
+    paths: &launcher_trigger ["ragon-rs/**", "codex-patches/**", "**"]
   push:
     branches: [main]
-    paths:
-      - "ragon-rs/**"
-      - "codex-patches/**"
+    paths: *launcher_trigger
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: launcher-macos-${{ github.ref }}
-  cancel-in-progress: true
+  group: launcher-macos-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    uses: ./.github/workflows/amd-linux-platform.yml
+    with:
+      full: ${{ inputs.full || false }}
+      selector_only: true
+
   launcher:
-    if: ${{ vars.LAUNCHER_MACOS_CI == 'true' || github.event_name == 'workflow_dispatch' }}
+    needs: select
+    if: ${{ needs.select.outputs.run == 'true' && (inputs.full || vars.LAUNCHER_MACOS_CI == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: macos-15
-    timeout-minutes: 120
+    # Without a cache the job took 111 minutes on 24 December; on 27 December the build alone took 118 (#5089).
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Only the pinned upstream fork; the ragon-engine submodule plays no part in the tests.
@@ -47,6 +56,8 @@ jobs:
         run: |
           pip install --no-deps -e .
           pip install rich requests toml pyyaml
+          # tests/pairing_live.rs starts the accounts service, which imports these two.
+          pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |

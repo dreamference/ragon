@@ -3,9 +3,20 @@
 # cargo inside codex/ (AGENTS.md). The three main crates pin 1.95.0 in their rust-toolchain.toml;
 # the same version is installed here so the eval crate (no toolchain file) is linted by it too.
 name: Rust lint
+# The landing check counts a run by this title (`landing_title` in scripts/required_ci_jobs.py).
+run-name: ${{ github.event_name }} ${{ github.event.pull_request.number || 'none' }} ${{ github.sha }}
 
 on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: true
   pull_request:
+  merge_group:
+    branches: ["next/0.9.12"]
+    types: [checks_requested]
   push:
     branches: [main]
 
@@ -13,11 +24,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: rust-lint-${{ github.ref }}
-  cancel-in-progress: true
+  group: rust-lint-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    uses: ./.github/workflows/amd-linux-platform.yml
+    with:
+      full: ${{ inputs.full || false }}
+      selector_only: true
+
   lint:
+    needs: select
+    if: needs.select.outputs.run == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -47,3 +66,24 @@ jobs:
       - name: Clippy
         working-directory: ${{ matrix.crate }}
         run: cargo clippy --locked --all-targets -- -D warnings
+
+  # The primary's watchdog names its neighbours by path (airgapped, node-monitor, update-rollback) and
+  # has no lockfile of its own, so it is linted in the checkout, with the launcher's manifest moved
+  # aside as windows.yml does for its tests (bug #2566). Same x86_64 runner and toolchain as `lint`.
+  lint-watchdog:
+    needs: select
+    if: needs.select.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+        with:
+          toolchain: "1.95.0"
+          components: clippy
+      - name: Clippy (ragon-rs/watchdog)
+        run: |
+          set -euo pipefail
+          mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
+          trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
+          # In a subshell, so the step is still in the checkout when it puts the manifest back.
+          (cd ragon-rs/watchdog && cargo clippy --all-targets -- -D warnings)

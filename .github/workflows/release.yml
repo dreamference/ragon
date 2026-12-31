@@ -18,6 +18,10 @@ on:
         description: "Version to release, without the leading v (e.g. 0.9.0)"
         required: true
         type: string
+      winget_refresh:
+        description: "Refresh the WinGet request for the latest stable release (set version to that release); skip the build and GitHub release"
+        type: boolean
+        default: false
       prerelease:
         description: "Mark as a pre-release (never Latest, never offered by ragon update); required for a suffixed version like 0.9.11-beta.1, refused for a full one"
         type: boolean
@@ -90,7 +94,7 @@ on:
       build_clients:
         description: "Also build the client for Intel/AMD Linux and macOS (build-clients.yml)"
         type: boolean
-        default: false
+        default: true
       macos_runner:
         # The Apple silicon client on the self-hosted Mac mini MACOS_RUNNER names (mac), or on
         # GitHub's macos-15 (github) when that runner is offline. Signing stays as it is.
@@ -116,8 +120,8 @@ on:
           - build
       build_ide_extension:
         # Off by default until the remaining IDE extension rows land on main, so a release cut
-        # before then does not ship or publish the stub extension on Open VSX.
-        description: "Also build the VS Code family editor extension (.vsix) and upload to Open VSX on a published release"
+        # before then does not ship or publish the stub extension.
+        description: "Also build the VS Code family editor extension (.vsix) and upload to the editor marketplaces on a published release"
         type: boolean
         default: false
 
@@ -137,7 +141,21 @@ env:
   TAG: v${{ inputs.version }}
 
 jobs:
+  promote:
+    if: inputs.version == '0.9.12' && !inputs.winget_refresh && !inputs.prerelease
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/release-promote.yml
+    secrets:
+      RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+    with:
+      rehearsal: ${{ inputs.draft }}
+
   validate:
+    if: ${{ !inputs.winget_refresh && inputs.version != '0.9.12' }}
     runs-on: ubuntu-latest
     outputs:
       skip_release_notes: ${{ steps.release-notes.outputs.skip_release_notes }}
@@ -178,6 +196,52 @@ jobs:
             echo "::error::'$VERSION' is a full version; a pre-release carries a suffix like -beta.1 or -rc.1"
             exit 1
           fi
+      # The job token cannot create a release on a commit whose .github/workflows differs from the
+      # default branch's (HTTP 403, bug #1661): said here, not by the last job after hours of builds.
+      # The repository variable RELEASE_WORKFLOW_CHECK is off, shadow (a warning; the default) or live.
+      # Only live may stop the run, so a check that itself breaks is a warning otherwise (bug #2905).
+      - name: Check that the workflow files equal the default branch's
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MODE: ${{ vars.RELEASE_WORKFLOW_CHECK || 'shadow' }}
+        run: |
+          status=0
+          python3 scripts/release_workflow_files.py --default-branch "$DEFAULT_BRANCH" --mode "$MODE" || status=$?
+          if [[ "$status" != 0 ]]; then
+            [[ "$MODE" != "live" ]] || exit "$status"
+            echo "::warning::The comparison of the workflow files broke (exit $status). Shadow: the run goes on; live would have stopped it here."
+          fi
+      - name: Require release CI jobs
+        env:
+          CANDIDATE: ${{ inputs.prerelease || inputs.draft }}
+          RUN_TESTS: ${{ inputs.run_tests }}
+          BUILD_RAGON: ${{ inputs.build_ragon }}
+          BUILD_DESKTOP: ${{ inputs.build_desktop }}
+          BUILD_CLIENTS: ${{ inputs.build_clients }}
+          BUILD_MAC_PREVIEW: ${{ inputs.build_mac_preview }}
+          BUILD_DESK: ${{ inputs.build_desk }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          RAGON_RUNNER: ${{ inputs.ragon_runner }}
+        run: |
+          if [[ "$PRERELEASE" != true && "$RAGON_RUNNER" != *-arm ]]; then
+            echo "::error::A full release needs the arm64 ragon_runner: the DGX Spark advisor's program goes with its client"
+            exit 1
+          fi
+          if [[ "$RUN_TESTS" != true || "$BUILD_RAGON" != true || "$BUILD_DESKTOP" != true ]]; then
+            echo "::error::Releases require the Python tests, Ragon build, desktop build and node suites"
+            exit 1
+          fi
+          if [[ "$CANDIDATE" == true || "$VERSION" == *-* ]]; then
+            if [[ "$BUILD_CLIENTS" != true || "$BUILD_MAC_PREVIEW" != true || "$BUILD_DESK" != true ]]; then
+              echo "::error::Candidates require clients, Mac previews and Desk bundles"
+              exit 1
+            fi
+            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ && "$BUILD_WINDOWS" != true ]]; then
+              echo "::error::Candidates require Windows builds, except weekly betas"
+              exit 1
+            fi
+          fi
       # The release's description is the text between the rules of specs/DREAMFERENCE_RELEASE_<version>.md,
       # published with no hand step after this run. Checked here, before any build, so a missing or
       # unfinished one stops a published release in a minute, not after the builds; a draft goes out
@@ -195,6 +259,25 @@ jobs:
           else
             echo "::error::$(cat notes-error.txt). A published release needs its notes; dispatch with draft to build one without them."
             exit 1
+          fi
+      # A required file that no job builds is found by the release job's asset check, after hours of
+      # builds (0.9.11: the Windows sidecar archive). The same check runs here over the names the
+      # build workflows would give their files.
+      # The repository variable RELEASE_ASSET_PLAN is off, shadow (a warning; the default) or live.
+      # Only live may stop the run, so a check that itself breaks is a warning otherwise (bug #2905).
+      - name: Check that the jobs build every file the release must carry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUTS: ${{ toJSON(inputs) }}
+          MODE: ${{ vars.RELEASE_ASSET_PLAN || 'shadow' }}
+          SKIP_RELEASE_NOTES: ${{ steps.release-notes.outputs.skip_release_notes }}
+        run: |
+          status=0
+          python3 scripts/release_asset_plan.py --version "$VERSION" \
+            --skip-release-notes "$SKIP_RELEASE_NOTES" --mode "$MODE" || status=$?
+          if [[ "$status" != 0 ]]; then
+            [[ "$MODE" != "live" ]] || exit "$status"
+            echo "::warning::The check of the files to be built broke (exit $status). Shadow: the run goes on; live would have stopped it here."
           fi
 
       # A release's published benchmark result is docs/releases/<version>.json, recorded by
@@ -279,10 +362,54 @@ jobs:
           path: staged/desktop-mac-x64/*
           if-no-files-found: ignore
 
+  # The DGX Spark advisor's program, built on our own DGX Spark (scripts/advisor_spark_stage.py):
+  # fetched from the draft release its pin names before any build starts, so a missing or wrong file
+  # stops the release in a minute. It reads the draft and nothing else, as mac-clients does.
+  advisor-program:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            .github/release-advisor-spark.json
+            scripts/advisor_spark_stage.py
+            scripts/mac_engine_stage.py
+          sparse-checkout-cone-mode: false
+      - name: Staged for this engine commit
+        id: decide
+        # It goes with the arm64 Linux client, whose list of sums names it.
+        if: ${{ inputs.build_ragon && endsWith(inputs.ragon_runner, '-arm') }}
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          engine="$(git ls-tree HEAD ragon-engine | awk '{print $3}')"
+          flags=()
+          [[ "$PRERELEASE" == "true" ]] && flags+=(--prerelease)
+          decision="$(python3 scripts/advisor_spark_stage.py decide --engine "$engine" "${flags[@]}")"
+          echo "$decision" >> "$GITHUB_OUTPUT"
+          if [[ "$decision" != "staged=true" ]]; then
+            echo "::warning::No DGX Spark advisor program is staged for ragon-engine $engine: this pre-release goes out without it."
+          fi
+      - name: Fetch and check the program
+        if: ${{ steps.decide.outputs.staged == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/advisor_spark_stage.py fetch --repo "$GITHUB_REPOSITORY" --out staged
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ steps.decide.outputs.staged == 'true' }}
+        with:
+          name: advisor-program-spark
+          path: staged/*
+          if-no-files-found: error
+
   # Every build and test, for every platform: release-build.yml, which release-dry-run.yml runs
   # nightly on main as well, so what a release builds has been built and tested the night before.
   build:
-    needs: [validate, mac-clients]
+    needs: [validate, mac-clients, advisor-program]
     # The called workflow declares actions: read (mac-preview.yml reads artifacts); a caller must
     # grant at least what it asks. Read-only, like every job here but `release`.
     permissions:
@@ -315,11 +442,9 @@ jobs:
 
   # The env-gated conformance suites, switched on, on the release node: a suite that skips or a node
   # that is not armed fails the release (scripts/release_check_suites.py).
-  # They test the ragon-binaries artifact, which only the ragon build uploads: with build_ragon off
-  # there is nothing to test, the job is skipped and the release does not wait on it.
+  # They test the ragon-binaries artifact from the required Ragon build.
   suites:
     needs: [validate, build]
-    if: ${{ inputs.build_ragon }}
     permissions:
       contents: read
       actions: read
@@ -328,15 +453,14 @@ jobs:
       version: ${{ inputs.version }}
 
   release:
-    needs: [validate, build, mac-clients, suites]
+    needs: [validate, build, mac-clients, advisor-program, suites]
     permissions:
       contents: write
       # Build provenance: the OIDC token Sigstore certifies, and the right to store the attestation.
       id-token: write
       attestations: write
-    # The builds whose inputs are off are skipped inside `build`, which still succeeds; the release
-    # goes out without them. Any build that ran and failed fails `build`, and nothing is published.
-    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && (needs.suites.result == 'success' || needs.suites.result == 'skipped') }}
+    # Publication requires successful builds and node suites.
+    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && needs.suites.result == 'success' }}
     # The signing key lives only in this environment, which only `main` and `release/*` can use: a
     # workflow pushed to any other branch cannot read it. No approval is asked.
     environment: release
@@ -349,19 +473,24 @@ jobs:
         with:
           sparse-checkout: |
             scripts/release_asset_check.py
+            scripts/promotion_checksums.py
+            scripts/publish_homebrew.sh
+            scripts/scoop_manifest.py
             ragon-rs/release-signing.pub
             ragon-rs/release-key-transition.pub
             ragon-rs/release-key-transition.pub.sig
             scripts/release_notes.py
             specs/DREAMFERENCE_RELEASE_${{ inputs.version }}.md
             .github/release-engine-macos.json
+            .github/release-advisor-spark.json
+            scripts/advisor_spark_stage.py
             scripts/mac_engine_stage.py
           sparse-checkout-cone-mode: false
           path: source
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
-          pattern: '!{release-note-row-*,plugins-mirror-egress}'
+          pattern: '!{release-note-row-*,plugins-mirror-egress,windows-sidecars-part-*}'
           merge-multiple: true
       - name: Require release plugin mirror
         if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
@@ -402,7 +531,7 @@ jobs:
           fi
           python3 source/scripts/mac_engine_stage.py --pin source/.github/release-engine-macos.json \
             fetch --version "$VERSION" --repo "$GITHUB_REPOSITORY" --out artifacts/ragon-engine-macos-arm64
-          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print("commit=" + p["engine_commit"][:8]); print("minos=" + p["minos"])' \
+          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print("commit=" + p["engine_commit"][:8]); print("minos=" + p["minos"]); print("built_on=" + p["built_on"])' \
             source/.github/release-engine-macos.json >> "$GITHUB_OUTPUT"
       # Every build's own checksum file (ragon-<target>.sha256sums and the like, written where the
       # build ran, the self-hosted Windows runner among them) checked against the files downloaded
@@ -447,6 +576,23 @@ jobs:
             fi
             rm -f -- "$fragment"
           done
+      # The DGX Spark advisor's program joins the list too: install.sh and `ragon update` take a program
+      # only when its target's list names it. Several jobs' files are merged here, so it is checked against
+      # its pin once more. No input lets a full release go out without it.
+      - name: Check the DGX Spark advisor's program and add it to its target's sums
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          program=ragon-glm53-pair-aarch64-unknown-linux-gnu.gz
+          sums=artifacts/ragon-aarch64-unknown-linux-gnu.sha256sums
+          if [[ ! -f "artifacts/$program" ]]; then
+            [[ "$PRERELEASE" != "true" ]] || exit 0
+            echo "::error::$program is not among the built files: without it no DGX Spark can set the advisor up"
+            exit 1
+          fi
+          python3 source/scripts/advisor_spark_stage.py check "artifacts/$program"
+          test -f "$sums"
+          (cd artifacts && sha256sum "$program") >> "$sums"
       - name: Write and sign SHA256SUMS
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -456,15 +602,12 @@ jobs:
           if [[ -f source/ragon-rs/release-key-transition.pub ]]; then
             cp source/ragon-rs/release-key-transition.pub source/ragon-rs/release-key-transition.pub.sig artifacts/
           fi
-          # merge-multiple keeps each artifact's own subdirectories (deb/, appimage/), so collect the
-          # files themselves; handing gh a directory fails the upload after the release is created.
-          mapfile -t files < <(find artifacts -type f | sort)
           # One checksum file for everything the release carries: the wheel, install.sh and the
           # per-target sums files, which in turn list the binaries. Its signature is what
-          # `ragon update` and install.sh trust, so it covers every file transitively.
-          for file in "${files[@]}"; do
-            (cd "$(dirname "$file")" && sha256sum "$(basename "$file")")
-          done > SHA256SUMS
+          # `ragon update` and install.sh trust, so it covers every file transitively. This stops
+          # when the file is too long for the ssh-keygen of Windows.
+          python3 source/scripts/promotion_checksums.py write artifacts SHA256SUMS
+          python3 source/scripts/promotion_checksums.py full artifacts SHA256SUMS > every-file.sha256
           if [[ -z "$RELEASE_SIGNING_KEY" ]]; then
             echo "::error::The RELEASE_SIGNING_KEY secret is not set; releases must be signed."
             exit 1
@@ -490,7 +633,7 @@ jobs:
             exit 1
           }
           # Everything attested: each file the release carries, SHA256SUMS and its signature.
-          { cat SHA256SUMS; sha256sum SHA256SUMS SHA256SUMS.sig; } > attested.sha256
+          { cat every-file.sha256; sha256sum SHA256SUMS SHA256SUMS.sig; } > attested.sha256
       # The release must carry every asset of the previous published one (version substituted in
       # the names): 0.9.2 shipped without the x86-64 Linux and Mac clients and only an after-the-
       # fact diff warned. Fails before anything is published unless allow_fewer_assets is set.
@@ -517,6 +660,12 @@ jobs:
           fi
           flags=()
           [[ "${{ inputs.allow_fewer_assets }}" == "true" ]] && flags+=(--allow-fewer)
+          # Only a pre-release may go out without the DGX Spark advisor's program (checked before the sums).
+          advisor=ragon-glm53-pair-aarch64-unknown-linux-gnu.gz
+          if [[ "$PRERELEASE" == "true" && ! -f "artifacts/$advisor" ]]; then
+            awk -v name="$advisor" '$0 != name' previous-assets.txt > expected-assets.txt
+            mv expected-assets.txt previous-assets.txt
+          fi
           # The node engines are new in 0.9.10, so the previous release does not name them.
           # A pre-release built without Windows (the weekly Linux and Mac one) expects none of the
           # previous release's Windows assets and no Windows engine; everything else is checked.
@@ -524,8 +673,23 @@ jobs:
             flags+=(--without-windows)
           else
             flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip")
-            # The node's sidecars (SearXNG, speech, image search): install.ps1 and `ragon update` fetch it.
+            # The node's sidecars (search, speech, image search, the forge), new in 0.9.12: without the
+            # archive install.ps1 and `ragon update` set a Windows node up with none of them.
             flags+=(--require "ragon-sidecars-${VERSION}-windows-x86_64.zip")
+            # The update rollback's program, new in 0.9.12.
+            flags+=(--require "ragon-rescue-x86_64-pc-windows-msvc.gz")
+            # The telemetry exporter the node's supervisor starts, new in 0.9.12 (bug #2528).
+            flags+=(--require "ragon-telemetry-export-x86_64-pc-windows-msvc.gz")
+            # What its set-up compares the Windows app with; without it a machine with the app is refused.
+            for arch in x64 arm64; do
+              if find artifacts -type f -name "Ragon-Setup-*-$arch.exe" | grep -q .; then
+                flags+=(--require "ragon-desktop-${VERSION}-windows-$arch.files")
+              fi
+            done
+          fi
+          if [[ "$BUILD_CLIENTS" == "true" ]]; then
+            flags+=(--require "ragon-rescue-aarch64-apple-darwin.gz" --require "ragon-rescue-x86_64-apple-darwin.gz")
+            flags+=(--require "ragon-telemetry-export-aarch64-apple-darwin.gz" --require "ragon-telemetry-export-x86_64-apple-darwin.gz")
           fi
           # install.sh and `ragon update` install the desktop app of the machine's architecture.
           # The desktop job runs only with build_desktop and build_ragon (the app bundles the ragon binaries),
@@ -546,6 +710,9 @@ jobs:
           for arch in arm64 amd64; do
             if [[ " ${debs[*]} " == *" $arch "* ]]; then
               flags+=(--require "ragon_${VERSION}_${arch}.deb")
+              # The app bundles the ragon binaries, so this release built the architecture's ragon-rescue.
+              machine=x86_64; [[ "$arch" == arm64 ]] && machine=aarch64
+              flags+=(--require "ragon-rescue-${machine}-unknown-linux-gnu.gz")
             else
               flags+=(--without-deb "$arch")
             fi
@@ -566,6 +733,7 @@ jobs:
           MAC_ENGINE_STAGED: ${{ steps.mac_stage.outputs.staged }}
           MAC_ENGINE_COMMIT: ${{ steps.mac_stage.outputs.commit }}
           MAC_ENGINE_MINOS: ${{ steps.mac_stage.outputs.minos }}
+          MAC_ENGINE_BUILT_ON: ${{ steps.mac_stage.outputs.built_on }}
           # true when some Mac clients or dmgs are the files staged from our own Mac (job mac-clients).
           MAC_CLIENTS_STAGED: ${{ needs.mac-clients.outputs.staged }}
           MAC_CLIENTS_MINOS: ${{ needs.mac-clients.outputs.minos }}
@@ -614,7 +782,7 @@ jobs:
             {
               echo "### Mac engine build record"
               echo
-              echo "The macOS engine was built on our own Mac (Apple M5) from ragon-engine ${MAC_ENGINE_COMMIT}, not on a GitHub runner. \`ragon-engine-macos-arm64-${VERSION}.tar.gz\` is the tarball staged from that build and checked against .github/release-engine-macos.json before it was listed in SHA256SUMS; it needs macOS ${MAC_ENGINE_MINOS} or later."
+              echo "The macOS engine was built from ragon-engine ${MAC_ENGINE_COMMIT} on ${MAC_ENGINE_BUILT_ON}. \`ragon-engine-macos-arm64-${VERSION}.tar.gz\` is the tarball staged from that build and checked against .github/release-engine-macos.json before it was listed in SHA256SUMS; it needs macOS ${MAC_ENGINE_MINOS} or later."
               echo
             } >> notes.md
           fi
@@ -624,6 +792,16 @@ jobs:
               echo "### Mac clients build record"
               echo
               echo "The macOS clients or desktop app files that .github/release-clients-macos.json lists were built on our own Mac (Apple M5), not on a GitHub runner, and checked against that file before they were listed in SHA256SUMS; minimum macOS: ${MAC_CLIENTS_MINOS}."
+              echo
+            } >> notes.md
+          fi
+          # The DGX Spark advisor program's build record: it is always the staged one.
+          if [[ -f artifacts/ragon-glm53-pair-aarch64-unknown-linux-gnu.gz ]]; then
+            engine="$(jq -er .engine_commit source/.github/release-advisor-spark.json)"
+            {
+              echo "### DGX Spark advisor program build record"
+              echo
+              echo "\`ragon-glm53-pair\` was built on our own DGX Spark from ragon-engine $engine, not on a GitHub runner, and checked against .github/release-advisor-spark.json before it was listed in SHA256SUMS."
               echo
             } >> notes.md
           fi
@@ -637,12 +815,53 @@ jobs:
           [[ -s notes.md ]] && flags+=(--notes-file notes.md)
           printf 'Uploading %s\n' "${files[@]}"
           gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+      # The release is out by now. A package channel that refuses a write leaves its step red in the
+      # log, never the release: the jobs below need this one to succeed.
+      - name: Publish Homebrew formula
+        continue-on-error: true
+        if: ${{ github.repository == 'dreamference/ragon' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          RELEASE_READ_TOKEN: ${{ github.token }}
+        # SHA256SUMS was signed and verified above; this is that list with the programs of the lists it names.
+        run: bash source/scripts/publish_homebrew.sh "$VERSION" every-file.sha256
+      - name: Publish Scoop manifest
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          RELEASE_READ_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "Scoop publish skipped: SCOOP_BUCKET_TOKEN is not set."
+            exit 0
+          fi
+          if [[ "$DRAFT" == true || "$PRERELEASE" == true || "$VERSION" == *-* || "$BUILD_WINDOWS" != true ]]; then
+            echo "Scoop publish skipped: requires a public stable release with Windows clients."
+            exit 0
+          fi
+          latest=$(GH_TOKEN="$RELEASE_READ_TOKEN" gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$latest" != "$TAG" ]]; then
+            echo "Scoop publish skipped: $TAG is not the latest release."
+            exit 0
+          fi
+          # SHA256SUMS already passed signature verification in this job; the programs are in the lists it names.
+          python3 source/scripts/scoop_manifest.py "$VERSION" every-file.sha256 > scoop-ragon.json
+          bucket=repos/dreamference/scoop-bucket
+          path=bucket/ragon.json
+          sha=$(gh api "$bucket/git/trees/main?recursive=1" --jq ".tree[] | select(.path == \"$path\") | .sha")
+          jq -n --arg content "$(base64 -w0 scoop-ragon.json)" --arg sha "$sha" --arg message "Update Ragon to $TAG" '
+            {message: $message, content: $content, branch: "main",
+             committer: {name: "github-actions[bot]", email: "41898282+github-actions[bot]@users.noreply.github.com"}}
+            + (if $sha == "" then {} else {sha: $sha} end)
+          ' | gh api --method PUT "$bucket/contents/$path" --input - --silent
 
-  # The editor extension on Open VSX (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11, Q4): the
-  # .vsix this release now carries, uploaded from this run's artifact once the release is published.
-  # Never for a draft or a pre-release: a version on the registry cannot be replaced. Without the
-  # OVSX_PAT secret it warns and uploads nothing; the .vsix is on the release either way.
+  # Upload the release's .vsix from this run's artifact to Open VSX and Visual Studio Marketplace.
+  # Only publish after a full release succeeds. Each marketplace skips its upload without its token.
   open-vsx:
+    name: Publish IDE extension
     needs: [release]
     if: ${{ inputs.build_ide_extension && !failure() && !cancelled() && needs.release.result == 'success' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
     permissions:
@@ -654,3 +873,218 @@ jobs:
       publish: true
     secrets:
       OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+
+  winget:
+    needs: release
+    if: ${{ !cancelled() && (inputs.winget_refresh || (needs.release.result == 'success' && !inputs.draft && !inputs.prerelease)) }}
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: Check WinGet publishing configuration
+        id: winget-config
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          # Use a token that can update the fork and submit requests to microsoft/winget-pkgs.
+          WINGET_FORK: ${{ vars.WINGET_FORK }}
+        run: |
+          fork_lower="$(printf '%s' "$WINGET_FORK" | tr '[:upper:]' '[:lower:]')"
+          if [[ -z "$WINGET_TOKEN" ]]; then
+            echo "::notice::Skipping WinGet publication: WINGET_TOKEN is not set."
+          elif [[ ! "$WINGET_FORK" =~ ^[A-Za-z0-9-]+/winget-pkgs$ || "$fork_lower" == microsoft/winget-pkgs ]]; then
+            echo "::notice::Skipping WinGet publication: set WINGET_FORK to the submission fork (owner/winget-pkgs)."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Generate WinGet manifests from the published release
+        id: winget-manifests
+        if: steps.winget-config.outputs.enabled == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINGET_REFRESH: ${{ inputs.winget_refresh }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::WinGet publication requires a stable release version."
+            exit 1
+          fi
+          endpoint="repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
+          if [[ "$WINGET_REFRESH" == true ]]; then
+            endpoint="repos/$GITHUB_REPOSITORY/releases/latest"
+          fi
+          gh api "$endpoint" > winget-release.json
+          jq -e --arg tag "$TAG" '.tag_name == $tag and (.draft or .prerelease | not)' winget-release.json >/dev/null
+          for arch in x64 arm64; do
+            if ! jq -e --arg name "Ragon-Setup-$VERSION-$arch.exe" 'any(.assets[]; .name == $name)' winget-release.json >/dev/null; then
+              echo "::notice::Skipping WinGet publication: release has no $arch desktop installer."
+              exit 0
+            fi
+          done
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          release = json.loads(Path("winget-release.json").read_text())
+          sums = Path("SHA256SUMS").read_text().splitlines()
+          package = "Dreamference.Ragon"
+          schema = "1.12.0"
+          path = Path("winget-manifests")
+          path.mkdir()
+          common = f'PackageIdentifier: {package}\nPackageVersion: "{version}"\n'
+          installers = """InstallerType: nullsoft
+          Scope: user
+          InstallModes:
+          - interactive
+          - silent
+          UpgradeBehavior: install
+          ProductCode: Ragon
+          AppsAndFeaturesEntries:
+          - DisplayName: Ragon
+            Publisher: Dreamference
+            ProductCode: Ragon
+          Installers:
+          """
+          for arch in ("x64", "arm64"):
+              name = f"Ragon-Setup-{version}-{arch}.exe"
+              matches = [line.split()[0] for line in sums if line.split()[1:] == [name]]
+              digest = next(asset["digest"] for asset in release["assets"] if asset["name"] == name)
+              if (len(matches) != 1 or not re.fullmatch(r"[a-fA-F0-9]{64}", matches[0])
+                      or digest != f"sha256:{matches[0].lower()}"):
+                  raise SystemExit(f"WinGet: {name} has no unique checksum matching the release asset.")
+              installers += (
+                  f"- Architecture: {arch}\n"
+                  f"  InstallerUrl: https://github.com/{repo}/releases/download/{tag}/{name}\n"
+                  f"  InstallerSha256: {matches[0].upper()}\n"
+              )
+          locale = f"""PackageLocale: en-US
+          Publisher: Dreamference
+          PublisherUrl: https://github.com/dreamference
+          PublisherSupportUrl: https://github.com/{repo}/issues
+          PackageName: Ragon
+          PackageUrl: https://github.com/{repo}
+          License: AGPL-3.0-or-later
+          LicenseUrl: https://github.com/{repo}/blob/{tag}/LICENSE
+          ShortDescription: The Ragon desktop app for connecting to a Ragon node.
+          ReleaseNotesUrl: https://github.com/{repo}/releases/tag/{tag}
+          """
+          for suffix, kind, body in (
+              ("", "version", "DefaultLocale: en-US\n"),
+              (".installer", "installer", installers),
+              (".locale.en-US", "defaultLocale", locale),
+          ):
+              header = f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}.{schema}.schema.json\n"
+              (path / f"{package}{suffix}.yaml").write_text(
+                  f"{header}\n{common}{body}ManifestType: {kind}\nManifestVersion: {schema}\n"
+              )
+          PY
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Submit WinGet manifests
+        if: steps.winget-manifests.outputs.ready == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          WINGET_FORK: ${{ vars.WINGET_FORK }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          upstream = "microsoft/winget-pkgs"
+          fork = os.environ["WINGET_FORK"]
+          version = os.environ["VERSION"]
+          root = "manifests/d/Dreamference/Ragon"
+          title = f"New version: Dreamference.Ragon version {version}"
+
+          def api(path, method="GET", data=None):
+              args = ["gh", "api", "--method", method, path]
+              if data is not None:
+                  args += ["--input", "-"]
+              result = subprocess.run(
+                  args, input=json.dumps(data) if data is not None else None,
+                  text=True, stdout=subprocess.PIPE, check=True,
+              )
+              return json.loads(result.stdout)
+
+          files = {f"{root}/{version}/{p.name}": p.read_text() for p in Path("winget-manifests").glob("*.yaml")}
+          tree = [{"path": name, "mode": "100644", "type": "blob", "content": body} for name, body in files.items()]
+
+          # Refresh the pending first submission in place, keeping its review history.
+          ref = None
+          request = api(f"repos/{upstream}/pulls/489142")
+          if request["state"] == "open":
+              if request["head"]["repo"]["full_name"].lower() != fork.lower():
+                  raise SystemExit("WinGet: WINGET_FORK must match the pending submission's fork.")
+              title = f"New package: Dreamference.Ragon version {version}"
+              branch = request["head"]["ref"]
+              parent = request["head"]["sha"]
+              for file in api(f"repos/{upstream}/pulls/489142/files?per_page=100"):
+                  name = file["filename"]
+                  if file["status"] == "added" and name.startswith(root + "/") and name not in files:
+                      tree.append({"path": name, "mode": "100644", "type": "blob", "sha": None})
+          else:
+              if not request["merged"]:
+                  title = f"New package: Dreamference.Ragon version {version}"
+              owner = fork.split("/")[0]
+              branch = f"Dreamference.Ragon-{version}"
+              requests = api(f"repos/{upstream}/pulls?state=all&head={owner}:{branch}&base=master")
+              request = next(iter(requests), None)
+              if request and request["state"] != "open":
+                  print(f"WinGet request already handled: {request['html_url']}")
+                  raise SystemExit(0)
+              if request:
+                  parent = request["head"]["sha"]
+              else:
+                  # Reuse a branch left by a retry after the PR creation failed.
+                  refs = api(f"repos/{fork}/git/matching-refs/heads/{branch}")
+                  ref = next((r for r in refs if r["ref"] == f"refs/heads/{branch}"), None)
+                  parent = ref["object"]["sha"] if ref else api(f"repos/{upstream}/git/ref/heads/master")["object"]["sha"]
+
+          parent_repo = fork if request or ref else upstream
+          base_tree = api(f"repos/{parent_repo}/git/commits/{parent}")["tree"]["sha"]
+          updated = api(f"repos/{fork}/git/trees", "POST", {"base_tree": base_tree, "tree": tree})["sha"]
+          if updated != base_tree:
+              commit = api(f"repos/{fork}/git/commits", "POST", {
+                  "message": title, "tree": updated, "parents": [parent],
+                  "author": {"name": "dgxcoder", "email": "dgxcoder@dreamference.ai"},
+                  "committer": {"name": "dgxcoder", "email": "dgxcoder@dreamference.ai"},
+              })["sha"]
+              if request or ref:
+                  api(f"repos/{fork}/git/refs/heads/{branch}", "PATCH", {"sha": commit, "force": False})
+              else:
+                  api(f"repos/{fork}/git/refs", "POST", {"ref": f"refs/heads/{branch}", "sha": commit})
+          if request:
+              if request["title"] != title:
+                  request = api(f"repos/{upstream}/pulls/{request['number']}", "PATCH", {"title": title})
+          elif updated == base_tree and not ref:
+              print(f"WinGet already contains Dreamference.Ragon {version}.")
+              raise SystemExit(0)
+          else:
+              request = api(f"repos/{upstream}/pulls", "POST", {
+                  "title": title, "head": f"{owner}:{branch}",
+                  "base": "master", "body": "Installer checksums are from the release SHA256SUMS.",
+              })
+          print(f"WinGet submission: {request['html_url']}")
+          PY
+
+  # Marketplace versions are permanent. Publish only after a stable GitHub release is live. Without
+  # the JETBRAINS_MARKETPLACE_TOKEN secret it says so and uploads nothing.
+  jetbrains-marketplace:
+    needs: [release]
+    if: ${{ !failure() && !cancelled() && needs.release.result == 'success' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
+    uses: ./.github/workflows/jetbrains-plugin.yml
+    with:
+      version: ${{ inputs.version }}
+      upload: true
+    secrets:
+      JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
+      JETBRAINS_CERTIFICATE_CHAIN: ${{ secrets.JETBRAINS_CERTIFICATE_CHAIN }}
+      JETBRAINS_PRIVATE_KEY: ${{ secrets.JETBRAINS_PRIVATE_KEY }}
+      JETBRAINS_PRIVATE_KEY_PASSWORD: ${{ secrets.JETBRAINS_PRIVATE_KEY_PASSWORD }}

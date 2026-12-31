@@ -24,7 +24,7 @@ on:
     outputs:
       signed:
         description: "true when the forge binary is signed with the Developer ID and notarised"
-        value: ${{ jobs.build.outputs.signed }}
+        value: ${{ jobs.sign.outputs.signed }}
 
 permissions:
   contents: read
@@ -33,11 +33,10 @@ jobs:
   build:
     name: Forge - macOS arm64
     runs-on: macos-15
-    # The upstream suite is the long step; notarisation waits on Apple.
+    # The upstream suite is the long step.
     timeout-minutes: 180
-    environment: ${{ inputs.sign && 'release' || '' }}
     outputs:
-      signed: ${{ steps.apple.outputs.sign }}
+      sha256: ${{ steps.sum.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Pin
@@ -71,6 +70,86 @@ jobs:
             --data /var/lib/ragon/forge --backups /var/lib/ragon/forge-backups \
             --log /var/log/ragon --root "$root" --dry-run
           for plist in "$root"/Library/LaunchDaemons/*.plist; do plutil -lint "$plist"; done
+      - name: Sum of the unsigned build
+        id: sum
+        run: echo "sha256=$(awk '{print $1}' "$RUNNER_TEMP/forge-a-out/forgejo.sha256")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: forge-unsigned-aarch64-apple-darwin
+          path: |
+            ${{ runner.temp }}/forge-a-out/forgejo
+            ${{ runner.temp }}/forge-a-out/forgejo.sha256
+          if-no-files-found: error
+
+  # A job of its own, with no signing environment and no secret: it installs test dependencies
+  # from the index, and nothing they write reaches the signing but a red or green result (#2851).
+  conformance:
+    name: Forge conformance - macOS arm64
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: forge-unsigned-aarch64-apple-darwin
+          path: ${{ runner.temp }}/forge-a-out
+      # The bytes the build job summed, or nothing: an artifact another job touched is refused.
+      - name: "The checked build, by its sum"
+        env:
+          BUILT_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no sum from the build"; exit 1; }
+          cd "$RUNNER_TEMP/forge-a-out"
+          printf '%s  forgejo\n' "$BUILT_SHA256" | shasum -a 256 -c -
+          printf '%s  forgejo\n' "$BUILT_SHA256" | cmp - forgejo.sha256
+          chmod +x forgejo
+      # The same binary under the node's forge manager, on the recorded ports, against every live
+      # forge case of the sidecar conformance suite (SC11); a skipped or missing case fails the step
+      # (tracker issue 1021, row 276).
+      - name: "Conformance: the built forge on ports 3200 and 2222"
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path forge/windows/ragon-forge/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/ragon-forge-target"
+          stage="$RUNNER_TEMP/forge-stage"
+          mkdir -p "$stage/forge"
+          cp "$RUNNER_TEMP/ragon-forge-target/release/ragon-forge" "$stage/ragon-forge"
+          cp "$RUNNER_TEMP/forge-a-out/forgejo" "$stage/forge/forgejo"
+          python3 -m venv "$RUNNER_TEMP/forge-venv"
+          "$RUNNER_TEMP/forge-venv/bin/pip" install -q -e ".[dev]" pytest "psutil>=6"
+          "$RUNNER_TEMP/forge-venv/bin/python" tests/forge_sidecar_live.py --stage "$stage" --platform macos --http 3200 --ssh 2222
+
+  # Signs exactly the build the two jobs above checked, and only after both are green.
+  sign:
+    name: Forge signing - macOS arm64
+    needs: [build, conformance]
+    runs-on: macos-15
+    # Notarisation waits on Apple.
+    timeout-minutes: 60
+    environment: ${{ inputs.sign && 'release' || '' }}
+    outputs:
+      signed: ${{ steps.apple.outputs.sign }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: forge-unsigned-aarch64-apple-darwin
+          path: ${{ runner.temp }}/forge-a-out
+      # The bytes the build job summed, or nothing: an artifact another job touched is refused.
+      - name: "The checked build, by its sum"
+        env:
+          BUILT_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no sum from the build"; exit 1; }
+          cd "$RUNNER_TEMP/forge-a-out"
+          printf '%s  forgejo\n' "$BUILT_SHA256" | shasum -a 256 -c -
+          printf '%s  forgejo\n' "$BUILT_SHA256" | cmp - forgejo.sha256
+          chmod +x forgejo
       # Signed or not (scripts/macos/signing_gate.sh), as mac-preview.yml decides.
       - name: Apple signing
         id: apple

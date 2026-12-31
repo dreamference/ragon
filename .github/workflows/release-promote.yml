@@ -1,0 +1,158 @@
+name: Promote the 0.9.12 candidate
+on:
+  workflow_call:
+    secrets:
+      RELEASE_SIGNING_KEY:
+        required: true
+    inputs:
+      rehearsal:
+        type: boolean
+        required: true
+  workflow_dispatch:
+    inputs:
+      rehearsal:
+        description: Verify the draft in a private rehearsal repository
+        type: boolean
+        default: true
+
+permissions: {}
+concurrency:
+  group: promote-0.9.12
+  cancel-in-progress: false
+
+env:
+  GH_REPO: ${{ github.repository }}
+  CANDIDATE_SHA: ${{ github.sha }}
+  PROVEN_SUMS: ${{ vars.RELEASE_0912_PROVEN_SUMS }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # draft assets require push access
+    steps:
+      - name: Check destination and proof receipt
+        env:
+          REHEARSAL: ${{ inputs.rehearsal }}
+          PRIVATE: ${{ github.event.repository.private }}
+          APPROVED_HEAD: ${{ vars.RELEASE_0912_PROVEN_HEAD }}
+        run: |
+          [[ "$APPROVED_HEAD" == "$CANDIDATE_SHA" ]]
+          if [[ "$REHEARSAL" == true ]]; then
+            [[ "$PRIVATE" == true ]]
+          else
+            [[ "$GH_REPO" == dreamference/ragon ]]
+            [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == refs/heads/release/* ]]
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require workflows from the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 scripts/release_workflow_files.py --default-branch "$DEFAULT_BRANCH" --mode live
+      - name: Download and compare the private draft
+        env:
+          REHEARSAL: ${{ inputs.rehearsal }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$REHEARSAL" == true ]]; then
+            bash scripts/verify_promotion.sh draft downloaded
+          else
+            bash scripts/verify_promotion.sh resume downloaded
+          fi
+
+  publish:
+    needs: verify
+    if: ${{ !inputs.rehearsal && github.repository == 'dreamference/ragon' }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify the approved files and locate the promotion
+        id: receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify_promotion.sh resume candidate
+      - name: Verify the image pins and hash tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/promote_engine_tags.sh verify
+      - name: Sign the proven manifest
+        if: steps.receipt.outputs.phase == 'draft'
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          : "${RELEASE_SIGNING_KEY:?The release environment has no signing key}"
+          umask 077
+          key="$(mktemp)"
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          ssh-keygen -q -Y sign -f "$key" -n ragon-release candidate/SHA256SUMS
+      - name: Verify the detached signature against the trusted release key
+        run: |
+          awk '!/^#/ && NF {print "ragon-release " $1 " " $2}' ragon-rs/release-signing.pub > trusted
+          if [[ -f candidate/assets/release-key-transition.pub ]]; then
+            ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release-key -s candidate/assets/release-key-transition.pub.sig < candidate/assets/release-key-transition.pub
+            awk '!/^#/ && NF {print "ragon-release " $1 " " $2}' candidate/assets/release-key-transition.pub >> trusted
+          fi
+          ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release -s candidate/SHA256SUMS.sig < candidate/SHA256SUMS
+          python3 scripts/promotion_checksums.py full candidate/assets candidate/SHA256SUMS > subjects
+          (cd candidate && sha256sum SHA256SUMS SHA256SUMS.sig) >> subjects
+      - name: Attach the detached signature
+        if: steps.receipt.outputs.phase == 'draft'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "candidate-0.9.12-${CANDIDATE_SHA:0:12}" candidate/SHA256SUMS.sig
+      - name: Confirm the attached signature
+        if: steps.receipt.outputs.phase != 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -r -- candidate/assets
+          bash scripts/verify_promotion.sh sealed sealed candidate/SHA256SUMS.sig
+          rm -r -- sealed/assets
+      - name: Reserve the single attestation or verify the prior one
+        id: provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHASE: ${{ steps.receipt.outputs.phase }}
+        run: |
+          tag="candidate-0.9.12-${CANDIDATE_SHA:0:12}"
+          if [[ "$PHASE" == published ]]; then tag=v0.9.12; fi
+          marker="<!-- promotion-attestation $CANDIDATE_SHA $PROVEN_SUMS -->"
+          gh release view "$tag" --json body --jq .body > notes.md
+          if grep -Fxq -- "$marker" notes.md || [[ "$PHASE" == published ]]; then
+            gh attestation verify candidate/SHA256SUMS -R "$GH_REPO" --source-digest "$CANDIDATE_SHA" --signer-workflow "$GH_REPO/.github/workflows/release-promote.yml"
+          else
+            printf '\n%s\n' "$marker" >> notes.md
+            gh release edit "$tag" --notes-file notes.md
+            echo "create=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Attest the final candidate
+        if: steps.provenance.outputs.create == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: subjects
+      - name: Publish the verified draft
+        if: steps.receipt.outputs.phase != 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "candidate-0.9.12-${CANDIDATE_SHA:0:12}" --tag v0.9.12 --target "$CANDIDATE_SHA" --title "Ragon v0.9.12" --draft=false --latest
+      - name: Verify the published downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify_promotion.sh published published candidate/SHA256SUMS.sig
+      - name: Add the version name to both proven manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/promote_engine_tags.sh publish

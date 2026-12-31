@@ -35,6 +35,10 @@ on:
         default: false
   workflow_call:
     inputs:
+      display_version:
+        description: Candidate build identity shown by the app and CLI
+        type: string
+        default: ""
       sign:
         description: "Sign and notarise with the Developer ID when the release environment has the Apple secrets"
         type: boolean
@@ -60,6 +64,15 @@ on:
 permissions:
   contents: read
   actions: read
+
+# One push run per branch at a time; the newest waits. A manual run and a call from the release
+# (which sees the caller's name and ref) have their own group, so no push can replace them.
+concurrency:
+  group: mac-preview-${{ github.workflow == 'Mac preview' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  RAGON_DISPLAY_VERSION: ${{ inputs.display_version }}
 
 jobs:
   build:
@@ -256,7 +269,7 @@ jobs:
           codesign --verify --deep --strict --verbose=2 Ragon.app
           echo "Gatekeeper (expected to reject an ad-hoc signed app):"
           spctl -a -t exec -vv Ragon.app 2>&1 || true
-          npx --prefix "$GITHUB_WORKSPACE/desktop/electron" @electron/fuses read --app "$APP" || true
+          npx --no-install --prefix "$GITHUB_WORKSPACE/desktop/electron" @electron/fuses read --app "$APP" || true
           du -sh Ragon.app Ragon.app/Contents/Resources/* Ragon.app/Contents/Frameworks
 
       # The app really starts: the audit's session (its one window hidden on Ask, the window's
@@ -264,45 +277,24 @@ jobs:
       # CODEX_HOME and the model server named so nothing browses the network. Chromium's mock
       # keychain: the runner's keychain may not answer the cookie-encryption key without a dialog.
       - name: Start the app
+        run: scripts/macos/audit_session.sh "$APP"
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: ${{ env.BUNDLED == 'true' }}
+        with:
+          python-version: "3.12"
+      # Tracker #862, the release check's Mac sign-in row: the packaged app signs in and out against a real
+      # gate and accounts service on this runner. scripts/required_ci_jobs.py looks the step up by name. An
+      # app packaged without ragon cannot sign in: a release never is, and a skip there fails its check.
+      - name: Packaged desktop sign-in
+        if: ${{ env.BUNDLED == 'true' }}
+        timeout-minutes: 10
         run: |
-          scratch="$(mktemp -d)"
-          # `ragon app-server` answers the app only once its model server does: a stand-in one.
-          python3 scripts/audit_model_server.py "$scratch/model-port" &
-          model=$!
-          trap 'kill "$model" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 600); do [[ -s "$scratch/model-port" ]] && break; sleep 0.1; done
-          port="$(cat "$scratch/model-port")"
-          set +e
-          CODEX_HOME="$scratch/codex-home" RAGON_APP_AUDIT=8 ELECTRON_ENABLE_LOGGING=1 \
-            DREAMFERENCE_VLLM_HOST="http://127.0.0.1:$port" \
-            "$APP/Contents/MacOS/Ragon" --use-mock-keychain > "$scratch/out.log" 2>&1 &
-          pid=$!
-          ragon_seen=false
-          for _ in $(seq 1 90); do
-            kill -0 "$pid" 2>/dev/null || break
-            if pgrep -f "Contents/Resources/ragon" >/dev/null; then
-              if [[ "$ragon_seen" == false ]]; then ps -o pid,ppid,command -p "$(pgrep -f "Contents/Resources/ragon" | tr '\n' ',' | sed 's/,$//')"; fi
-              ragon_seen=true
-            fi
-            sleep 1
-          done
-          if kill -0 "$pid" 2>/dev/null; then
-            echo "::error::the app did not quit after its audit session"
-            ps -ax -o pid,ppid,stat,command | grep -i ragon | grep -v grep
-            sample "$pid" 2 -mayDie 2>&1 | sed -n 1,120p
-            kill -9 "$pid"
-            sleep 1
-            cat "$scratch/out.log"
-            exit 1
-          fi
-          wait "$pid"
-          status=$?
-          cat "$scratch/out.log"
-          echo "exit status $status; the bundled ragon ran: $ragon_seen"
-          if [[ "$BUNDLED" == "true" && "$ragon_seen" != "true" ]]; then
-            echo "::warning::no bundled ragon process was seen during the session"
-          fi
-          exit "$status"
+          # The Developer ID is in this job's keychain: only the hashed files, and no build backend
+          # fetched for the checkout (tracker #3903).
+          python -m pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/build-clients.txt
+          python -m pip install --no-build-isolation --no-deps -e .
+          python scripts/desktop_signin_release_check.py --app "$APP/Contents/MacOS/Ragon" --version "$RAGON_VERSION"
 
       # Apple's notary, then the ticket stapled into the app, so Gatekeeper accepts it offline too (a
       # Ragon machine may have no internet); the dmg below is made from the stapled app.
@@ -319,7 +311,18 @@ jobs:
           rm -f "$zip"
           xcrun stapler staple "$APP"
           xcrun stapler validate "$APP"
-          spctl -a -t exec -vv "$APP"
+          scripts/macos/assess_app.sh "$APP"
+
+      # The assessment means something only if it refuses what a user could not open: the unsigned
+      # preview is that build. Its signature must still verify, so the refusal is Gatekeeper's.
+      - name: Gatekeeper refuses the unsigned preview
+        if: ${{ steps.apple.outputs.sign != 'true' }}
+        run: |
+          codesign --verify --deep --strict "$APP"
+          if scripts/macos/assess_app.sh "$APP"; then
+            echo "::error::the assessment accepted an ad-hoc signed app"
+            exit 1
+          fi
 
       # HFS+ rather than APFS, so the image can be listed and unpacked off a Mac (7z) as well.
       - name: Make the dmg
@@ -360,6 +363,14 @@ jobs:
           spctl -a -t exec -vv "$mount/Ragon.app"
           hdiutil detach "$mount"
           ls -l dist
+      # As a user gets it: the dmg with a browser's quarantine mark. macOS must open the notarised
+      # build and must refuse the ad-hoc signed one.
+      - name: The dmg as a browser download
+        if: ${{ env.BUNDLED == 'true' }}
+        timeout-minutes: 10
+        env:
+          EXPECTED: ${{ steps.apple.outputs.sign == 'true' && 'opens' || 'refused' }}
+        run: scripts/macos/open_quarantined.sh "dist/$DMG" "$EXPECTED"
       - name: Remove the Developer ID
         if: ${{ always() && steps.apple.outputs.sign == 'true' }}
         run: scripts/macos/remove_identity.sh
@@ -368,3 +379,27 @@ jobs:
           name: desktop-mac-${{ matrix.arch }}
           path: dist/*.dmg
           if-no-files-found: error
+
+      # The counterpart of "Start the app": a build whose page throws before its first render must
+      # fail the same session, and for that reason. Last, since it packages over the good app; not in
+      # a signed run, which is a release, and on one architecture, since the page is the same on both.
+      - name: A build that throws before its first render fails the session
+        if: ${{ env.BUNDLED == 'true' && steps.apple.outputs.sign != 'true' && matrix.arch == 'arm64' }}
+        timeout-minutes: 20
+        run: |
+          thrown="audit: thrown before the first render"
+          sed -i.orig "s/^  createRoot(root)/  throw new Error(\"$thrown\"); &/" desktop/ui/src/boot.tsx
+          grep -qF "$thrown" desktop/ui/src/boot.tsx
+          rm -rf "$APP"
+          (cd desktop/electron && npm run package)
+          mv desktop/ui/src/boot.tsx.orig desktop/ui/src/boot.tsx
+          log="$(mktemp)"
+          status=0
+          scripts/macos/audit_session.sh "$APP" > "$log" 2>&1 || status=$?
+          sed 's/^::/  ::/' "$log"
+          if [[ "$status" -eq 0 ]]; then
+            echo "::error::a build that throws before its first render passed its audit session"
+            exit 1
+          fi
+          grep -qF "$thrown" "$log" || { echo "::error::the broken build failed for another reason"; exit 1; }
+          grep -q "^exit status " "$log" || { echo "::error::the broken build did not quit by itself"; exit 1; }

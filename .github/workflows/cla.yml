@@ -1,7 +1,8 @@
 name: CLA
 
 # Every pull request author must sign CLA.md once; signatures are recorded on the `cla-signatures`
-# branch of this repository. Dreamference's own account is exempt.
+# branch of this repository. Dreamference's own account and its team bots are exempt, each by name
+# (a pattern would also exempt an App anyone registers under a fitting name).
 on:
   issue_comment:
     types: [created]
@@ -14,14 +15,19 @@ permissions:
   pull-requests: write
   statuses: write
 
+# Signing comments and close events write durable CLA state and must finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request_target' && github.event.action != 'closed' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' && github.event.action != 'closed' }}
+
 jobs:
   cla:
+    if: (github.event.comment.body == 'recheck' || github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA') || github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
     steps:
       # Pinned to a commit, with its tag in a comment: this job runs for every outside pull request
       # with a token that can write to the repository, so a moved tag must not change what runs.
       - name: Check the contributor agreement
-        if: (github.event.comment.body == 'recheck' || github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA') || github.event_name == 'pull_request_target'
         uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -29,4 +35,4 @@ jobs:
           path-to-signatures: signatures/version1/cla.json
           path-to-document: https://github.com/dreamference/ragon/blob/main/CLA.md
           branch: cla-signatures
-          allowlist: dgxcoder,dependabot[bot],github-actions[bot]
+          allowlist: dgxcoder,dependabot[bot],github-actions[bot],dreamference-engine[bot],dreamference-models[bot],dreamference-agent[bot],dreamference-desktop[bot],dreamference-web[bot],dreamference-code-index[bot],dreamference-local-index[bot],dreamference-messengers[bot],dreamference-night-shift[bot],dreamference-benchmarks[bot],dreamference-security[bot],dreamference-release[bot],dreamference-nodes[bot],dreamference-docs[bot],dreamference-quality[bot]
