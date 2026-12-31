@@ -10,6 +10,7 @@ set are never pruned.
 
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Final
 
@@ -23,6 +24,10 @@ from dreamference.forge.forge_settings import (
 GB: Final[int] = 1000**3
 # What may be pruned, in order, relative to the data folder (the container's /var/lib/gitea).
 PRUNABLE: Final[tuple] = ("data/actions_artifacts", "data/actions_log", "log", "dumps")
+# Where `forgejo dump` writes, relative to the data folder. A file there written within this long
+# may be a dump in progress (`ForgeBackup.take` gives one an hour) and is not pruned.
+DUMP_STAGING: Final[str] = "dumps"
+DUMP_ACTIVE_S: Final[int] = 3600
 
 
 class ForgeStorage:
@@ -119,11 +124,14 @@ class ForgeStorage:
             logs, dumps), then oldest first.
         """
         found: list[Path] = []
+        recent = time.time() - DUMP_ACTIVE_S
         for part in PRUNABLE:
             folder = ForgeSettings.data_dir() / part
             files = (
                 [item for item in folder.rglob("*") if item.is_file()] if folder.is_dir() else []
             )
+            if part == DUMP_STAGING:
+                files = [item for item in files if cls.modified(item) < recent]
             found += sorted(files, key=cls.modified)
         dumps = ForgeSettings.share_dir() / "dumps"
         if dumps.is_dir():

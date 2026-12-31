@@ -109,7 +109,6 @@ def test_forge_restore_requires_check_true_at_the_command_boundary(repositories)
     assert "--check" in str(restore) or "check=true" in str(restore), restore
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6386: pruning unlinks local backups and active dumps")
 def test_disk_pruning_preserves_latest_backup_and_active_dump(
     repositories,  # noqa: F811
     monkeypatch,
@@ -139,6 +138,18 @@ def test_disk_pruning_preserves_latest_backup_and_active_dump(
     assert check_exit == 0 and dump_survived, (
         f"Backup check exit={check_exit}, active dump present={dump_survived}: {check_log}"
     )
+
+
+def test_a_staged_dump_nobody_writes_any_more_is_still_pruned():
+    from dreamference.forge.forge_storage import ForgeStorage
+
+    staging = ForgeSettings.data_dir() / "dumps"
+    staging.mkdir(parents=True)
+    broken, active = staging / "broken.tar.gz", staging / "active.tar.gz"
+    broken.write_bytes(b"x")
+    active.write_bytes(b"x")
+    os.utime(broken, (1_000_000, 1_000_000))
+    assert broken in ForgeStorage.candidates() and active not in ForgeStorage.candidates()
 
 
 @pytest.mark.parametrize("manifest", ["[]", '{"set": "x"}', '{"refs": ["owner/demo"]}'])
