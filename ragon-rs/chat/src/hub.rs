@@ -4419,8 +4419,8 @@ impl Hub {
         let link = self.connected_link(params);
         let touched = |on: &LinkId| link.as_ref().is_none_or(|link| on.is(link));
         self.subscribed.retain(|_, on| !touched(on));
-        // A card asked over the connection that is gone cannot be answered over this one: what still
-        // waits is asked again, on a new card.
+        // `ragon web` takes no answer over this connection to what the old one asked, so those cards
+        // close; a question that arrives again gets a new card.
         if let Some(link) = &link {
             let stale: Vec<String> = self.approvals.iter().filter(|(_, pending)| pending.link.as_ref().is_some_and(|on| on.is(link))).map(|(id, _)| id.clone()).collect();
             for approval in stale {
