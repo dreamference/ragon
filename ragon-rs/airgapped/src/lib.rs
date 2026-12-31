@@ -580,16 +580,22 @@ const USER_LOCK_FILE: &str = ".config.lock";
 /// put back over this one. None for any other file. None too when the lock cannot be had in ten
 /// seconds: `/airgapped default on` has to be saved also then.
 pub fn hold_user_config(file: &Path) -> Option<std::fs::File> {
+    try_hold_user_config(file).ok().flatten()
+}
+
+/// [`hold_user_config`] for a change that must not be made without the lock: `Err` when it cannot be had.
+pub fn try_hold_user_config(file: &Path) -> Result<Option<std::fs::File>, String> {
     if !file.ends_with(".config/dreamference/config.toml") {
-        return None;
+        return Ok(None);
     }
-    let folder = file.parent()?;
-    std::fs::create_dir_all(folder).ok()?;
+    let Some(folder) = file.parent() else { return Ok(None) };
+    let failed = |err: std::io::Error| format!("could not lock {}: {err}; nothing was changed", file.display());
+    std::fs::create_dir_all(folder).map_err(failed)?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true).append(true).create(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let lock = options.open(folder.join(USER_LOCK_FILE)).ok()?;
+    let lock = options.open(folder.join(USER_LOCK_FILE)).map_err(failed)?;
     #[cfg(unix)]
     if let Ok(owner) = std::fs::metadata(folder) {
         // Made by root in another account's folder, it must not shut that account out.
@@ -598,12 +604,12 @@ pub fn hold_user_config(file: &Path) -> Option<std::fs::File> {
     }
     for _ in 0..200 {
         match lock.try_lock() {
-            Ok(()) => return Some(lock),
+            Ok(()) => return Ok(Some(lock)),
             Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Err(std::fs::TryLockError::Error(_)) => return None,
+            Err(std::fs::TryLockError::Error(err)) => return Err(failed(err)),
         }
     }
-    None
+    Err(format!("another program is changing {}; nothing was changed, try again", file.display()))
 }
 
 /// The user-level configuration file of the user whose home folder is `home`.
