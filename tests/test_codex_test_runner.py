@@ -1334,3 +1334,27 @@ def test_the_typed_command_exits_non_zero_when_one_codex_test_fails(
     # The toolchain first, or its linker is looked for before rustup has fetched it.
     assert calls[0] == "--version"
     assert calls[1].startswith("build ") and "--test-threads 4" in calls[2]
+
+
+def test_an_overlay_on_a_network_share_is_found_under_its_extended_name(
+    tmp_path, monkeypatch, capsys
+):
+    """Win32 spells the long form of `\\\\server\\share` as `\\\\?\\UNC\\server\\share`."""
+    monkeypatch.chdir(tmp_path)
+    # A name that only holds backslashes is a plain directory on Linux, so the share is stood in for.
+    snapshots = tmp_path / r"\\?\UNC\server\share\overlay" / "tui"
+    snapshots.mkdir(parents=True)
+    (snapshots / "expected.snap").write_text("new", encoding="utf-8")
+    monkeypatch.setattr(runner_module, "SNAPSHOT_OVERLAY_DIR", r"\\server\share\overlay")
+
+    with monkeypatch.context() as windows:
+        windows.setattr(builder_module, "os", SimpleNamespace(name="nt"))
+        windows.setattr(builder_module, "Path", lambda path: SimpleNamespace(resolve=lambda: path))
+        helper = builder_module.CodexBrandedBuilder._long_path
+        assert helper(r"\\server\share\overlay") == r"\\?\UNC\server\share\overlay"
+        assert helper(r"\\?\UNC\server\share") == r"\\?\UNC\server\share"
+        assert helper(r"C:\export") == r"\\?\C:\export"
+        # Found and read: it has no original here, which is said rather than passed over.
+        assert not CodexTestRunner._copy_snapshot_overlay(r"C:\export")
+
+    assert "replaces no upstream snapshot" in capsys.readouterr().out
