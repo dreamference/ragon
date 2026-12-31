@@ -1974,7 +1974,7 @@ async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
 
     let home = ragon_node_locator::codex_home().ok_or("could not resolve CODEX_HOME")?;
     let client = crate::proxy::direct_client(Duration::from_secs(20)).map_err(|error| error.to_string())?;
-    enrol(&home, advert.node, &bundle, join_network(&home, &bundle, &client)).await
+    enrol_alone(&home, advert.node, &bundle, join_network(&home, &bundle, &client)).await
 }
 
 fn join_file(path: &Path) -> Result<Vec<String>, String> {
@@ -2029,6 +2029,11 @@ fn pin_only_rejoin_with(home: &Path, bundle: &Bundle, install: &mut dyn FnMut(&B
     data.push(b'\n');
     crate::auth::pin::write_private(&path, &data).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// A client's join from its first look at NetBird to the record of it.
+async fn enrol_alone(home: &Path, node: Node, bundle: &Bundle, network: impl std::future::Future<Output = Result<(), String>>) -> Result<Vec<String>, String> {
+    enrol(home, node, bundle, network).await
 }
 
 async fn enrol(home: &Path, mut node: Node, bundle: &Bundle, network: impl std::future::Future<Output = Result<(), String>>) -> Result<Vec<String>, String> {
@@ -3758,7 +3763,7 @@ esac
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let bundle = Bundle { ca: String::new(), ..parse_bundle(&bundle_text(), NODE_ID, false).unwrap() };
-        let node = Node { node: NODE_ID.into(), name: "gx10-1a2b".into(), ..Node::default() };
+        let node = Node { node: NODE_ID.into(), name: "gpu-node".into(), ..Node::default() };
         let network = async { join_overlay(&netbird, &home, &bundle, None, Duration::ZERO) };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(enrol(&home, node, &bundle, network));
@@ -3851,6 +3856,47 @@ esac
         assert!(outcome.expect_err("another network's client").contains(other));
         assert_eq!(record, None);
         assert!(!calls(root.path()).contains("down"), "{}", calls(root.path()));
+    }
+
+    /// Tracker #6144: the same host on another port is another NetBird server, somebody else's.
+    #[cfg(unix)]
+    #[test]
+    fn a_client_connected_to_another_port_of_the_nodes_host_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let other = "https://relay.example.org:8443";
+        let (outcome, record) = join_with(root.path(), other);
+        assert!(outcome.expect_err("another server's client").contains(other));
+        assert_eq!(record, None);
+        assert!(!calls(root.path()).contains("down"), "{}", calls(root.path()));
+    }
+
+    /// A leave or another join could change NetBird between the check and the record of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_join_keeps_netbird_until_its_record_is_written() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // The record cannot be written while this is held.
+        let record = crate::node::node_file_lock(&home).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let written = home.clone();
+        let joining = std::thread::spawn(move || {
+            let bundle = Bundle { ca: String::new(), ..parse_bundle(&bundle_text(), NODE_ID, false).unwrap() };
+            let node = Node { node: NODE_ID.into(), name: "gpu-node".into(), ..Node::default() };
+            let network = async move {
+                sender.send(()).unwrap();
+                Ok(())
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(enrol_alone(&written, node, &bundle, network))
+        });
+        receiver.recv_timeout(Duration::from_secs(30)).expect("the network is joined");
+        let held = std::fs::File::open("/tmp").unwrap().try_lock().is_err();
+        drop(record);
+        joining.join().unwrap().unwrap();
+        assert!(held, "another command could change NetBird before the record was written");
+        assert!(home.join(ragon_node_locator::NODE_FILE).exists());
     }
 
     /// NetBird is one per computer: a second join (another process, home or user) waits for the first.
