@@ -6,8 +6,9 @@ import base64
 import contextlib
 import json
 import os
+import sqlite3
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
 from dreamference.admin.fleet_file import FleetFile
 from dreamference.admin.local_reads import AdminLocalReads
 from dreamference.admin.runner import AdminRunner
+from dreamference.config.admin_settings import AdminSettings
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.node.node_identity import NodeIdentity
@@ -553,7 +555,7 @@ def test_a_failed_accounts_copy_leaves_no_empty_database(
     real = MovePrimary.sqlite_copy
 
     def breaks_on_the_live_database(source, target, mode, **kwargs):
-        if target != store:
+        if target.parent != store.parent:
             return real(source, target, mode, **kwargs)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.touch()
@@ -562,7 +564,47 @@ def test_a_failed_accounts_copy_leaves_no_empty_database(
     monkeypatch.setattr(MovePrimary, "sqlite_copy", staticmethod(breaks_on_the_live_database))
     restored = _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})
     assert restored["ok"] is False
-    assert not store.exists()
+    assert list(store.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("fails", [True, False], ids=["refused", "imported"])
+def test_an_accounts_database_opened_during_the_import_is_never_removed(
+    fleet_accounts_backup: tuple[dict[str, Any], str],
+    fleet_restore_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fails: bool,
+) -> None:
+    # The accounts service has just opened its new database: the file is there and still empty.
+    from dreamference.node.move_primary import MovePrimary
+
+    upload, _ = fleet_accounts_backup
+    store = MovePrimary.paths()["accounts"]
+    store.unlink(missing_ok=True)
+    real = MovePrimary.sqlite_copy
+    opened: list[sqlite3.Connection] = []
+
+    def another_opens_it(source, target, mode, **kwargs):
+        live = target.parent == store.parent
+        if live and not opened:
+            store.parent.mkdir(parents=True, exist_ok=True)
+            opened.append(sqlite3.connect(store))
+            opened[0].execute("SELECT * FROM sqlite_master").fetchall()
+            store.touch()
+        if live and fails:
+            raise OSError(28, "No space left on device")
+        real(source, target, mode, **kwargs)
+
+    monkeypatch.setattr(MovePrimary, "sqlite_copy", staticmethod(another_opens_it))
+    restored = _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})
+    assert restored["ok"] is not fails
+    with contextlib.closing(opened[0]) as service:
+        # What the service writes through its open file is what the next reader finds.
+        service.execute("CREATE TABLE written_by_the_service (x)")
+        service.commit()
+        with contextlib.closing(sqlite3.connect(store)) as reader:
+            tables = {name for (name,) in reader.execute("SELECT name FROM sqlite_master")}
+    assert "written_by_the_service" in tables
+    assert ("users" in tables) is not fails
 
 
 def _sealed_upload(upload: dict[str, Any], sections: dict[str, Any]) -> dict[str, Any]:
@@ -626,25 +668,99 @@ def test_a_refused_import_keeps_a_setting_another_writer_saved_meanwhile(
     assert "# saved meanwhile" in config.read_text()
 
 
-def test_a_refused_import_keeps_a_drain_and_the_rules_it_rests_on(
+def _write_during_a_refused_import(
+    monkeypatch: pytest.MonkeyPatch,
+    upload: dict[str, Any],
+    section: str,
+    moment: str,
+    write: Callable[[], object],
+) -> None:
+    """Imports a file refused at its accounts while `write` runs on another thread.
+
+    `write` starts right after `section` was written, while a later section is applied, or when
+    the put-back has compared the file and is about to replace it. It gets a second to finish.
+    """
+    other = threading.Thread(target=write)
+
+    def start() -> None:
+        if other.ident is None:
+            other.start()
+            other.join(timeout=1)
+
+    real_apply = getattr(AdminClusterIndexActions, f"_apply_{section}").__func__
+    real_replace = AdminClusterIndexActions._replace_bytes
+
+    def applies(cls, payload, target=None):
+        real_apply(cls, payload, target)
+        if target is None and moment == "after-the-write":
+            start()
+
+    def refuses(cls, payload):
+        if moment == "while-applying":
+            start()
+        raise OSError("the disk went away")
+
+    def replaces(path, data):
+        if moment == "before-the-put-back":
+            start()
+        real_replace(path, data)
+
+    monkeypatch.setattr(AdminClusterIndexActions, f"_apply_{section}", classmethod(applies))
+    monkeypatch.setattr(AdminClusterIndexActions, "_apply_accounts", classmethod(refuses))
+    monkeypatch.setattr(AdminClusterIndexActions, "_replace_bytes", staticmethod(replaces))
+    assert _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})["ok"] is False
+    assert other.ident is not None
+    other.join(timeout=30)
+    assert not other.is_alive()
+
+
+MOMENTS = ("after-the-write", "while-applying", "before-the-put-back")
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
+def test_a_setting_saved_during_a_refused_import_stays_and_the_imported_one_goes(
     fleet_accounts_backup: tuple[dict[str, Any], str],
     fleet_restore_home: Path,
     monkeypatch: pytest.MonkeyPatch,
+    moment: str,
+) -> None:
+    upload, _ = fleet_accounts_backup
+    sections = FleetFile.open(base64.b64decode(upload["data"]), PASSPHRASE)
+    sections["settings"] = {"nightShift": {"bestOf": 5}}
+    config = ConfigPathResolver.user_path()
+    AdminSettings.set("nightShift", {"bestOf": 2}, config)
+    _write_during_a_refused_import(
+        monkeypatch,
+        _sealed_upload(upload, sections),
+        "settings",
+        moment,
+        lambda: AdminSettings.set("server", {"maxAgentRuns": 7}, config),
+    )
+    assert AdminSettings.value("server", "maxAgentRuns", config) == 7
+    assert AdminSettings.value("nightShift", "bestOf", config) == 2
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
+def test_a_drain_set_during_a_refused_import_stays_and_the_imported_rules_go(
+    fleet_accounts_backup: tuple[dict[str, Any], str],
+    fleet_restore_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    moment: str,
 ) -> None:
     upload, _ = fleet_accounts_backup
     sections = FleetFile.open(base64.b64decode(upload["data"]), PASSPHRASE)
     sections["placement"] = {"rules": {"a" * 32: {"accepts": False}}}
-    changed = _sealed_upload(upload, sections)
-
-    def drains_then_fails(cls, payload):
-        GateSettings().set_drain("d" * 32, True)
-        raise OSError("the disk went away")
-
-    monkeypatch.setattr(AdminClusterIndexActions, "_apply_accounts", classmethod(drains_then_fails))
-    assert _run("fleet.import", {"file": changed, "passphrase": PASSPHRASE})["ok"] is False
-    nodes = GateSettings().read()["nodes"]
-    assert "d" * 32 in nodes and "a" * 32 in nodes
-    assert (GateSettings().gate_dir / "placement.json").is_file()
+    gate = GateSettings()
+    gate.set_drain("b" * 32, True)
+    _write_during_a_refused_import(
+        monkeypatch,
+        _sealed_upload(upload, sections),
+        "placement",
+        moment,
+        lambda: gate.set_drain("d" * 32, True),
+    )
+    assert sorted(gate.read()["nodes"]) == ["b" * 32, "d" * 32]
+    assert not (gate.gate_dir / "placement.json").exists()
 
 
 def test_one_file_that_cannot_be_put_back_does_not_stop_the_rest_of_its_section(
