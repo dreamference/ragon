@@ -453,14 +453,6 @@ pub async fn run_link_traced(target: WebTarget, commands: mpsc::UnboundedReceive
     serve_link(target, "/ws", commands, events, channels).await;
 }
 
-/// Which link an event is about, as [`CONNECTED`] names it, with the request it is about.
-fn link_params(target: &WebTarget, id: Value) -> Value {
-    match &target.key {
-        Some(key) => json!({ "key": key, "id": id }),
-        None => json!({ "link": "own", "id": id }),
-    }
-}
-
 async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>, channels: Channels) {
     let answers = path == ANSWERS_PATH;
     let mut backoff = Duration::from_secs(1);

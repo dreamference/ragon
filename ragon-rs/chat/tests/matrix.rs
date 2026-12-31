@@ -1310,7 +1310,7 @@ async fn report_hub(tag: &str) -> (Stand, String, std::path::PathBuf, ragon_chat
     let mut config = ragon_chat::hub::HubConfig::new(dir.clone());
     config.settings.automation_report_to = vec!["matrix".to_string()];
     let mut hub = ragon_chat::hub::Hub::new(config, agent, Box::new(|| false));
-    let (to_matrix, mut outbound) = mpsc::unbounded_channel();
+    let (to_matrix, outbound) = mpsc::unbounded_channel();
     hub.add_adapter("matrix", to_matrix);
     hub.on_inbound(Inbound::Text { chat: "matrix:!dm:x".into(), text: "hello".into() }).await;
     (stand, root, dir, hub, outbound)
