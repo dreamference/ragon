@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux scope=shared kit=none tools=git,node,npm
+# est_minutes=6 needs=none platform=linux scope=shared kit=none tools=git,node,npm
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 export RUN_REPO=${RUN_REPO:-$root}
@@ -21,4 +21,12 @@ cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/PositionRail.test.tsx -t '#6566' --reporter=json --outputFile="$RUN_EVIDENCE/regression.json"
 expect_vitest_passes "$RUN_EVIDENCE/regression.json" 2 '#6566'
+cd ../electron
+install_js > "$RUN_EVIDENCE/npm-electron.log" 2>&1
+if [[ -z ${CHROMIUM_EXECUTABLE:-} ]]; then
+    npx --no-install playwright install chromium > "$RUN_EVIDENCE/chromium.log" 2>&1
+fi
+npx --no-install playwright test -c e2e/web-work.config.ts --grep '#6566' \
+    2>&1 | tee "$RUN_EVIDENCE/browser.log"
+expect_playwright_passes "$RUN_EVIDENCE/browser.log" 1
 finish_run
