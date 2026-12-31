@@ -570,6 +570,146 @@ describe("window-side git", () => {
     }
   });
 
+  it.fails("a Force push replaces the current branch and no other branch or tag (#5942)", async () => {
+    const { dir, root, origin, refs } = featureTrackingMain();
+    try {
+      run(root, "push", "-q", "origin", "feature");
+      run(root, "switch", "-q", "main");
+      run(root, "config", "push.default", "matching");
+      run(root, "config", "push.followTags", "true");
+      for (const branch of ["feature", "main"]) {
+        run(root, "switch", "-q", branch);
+        run(root, "commit", "-q", "--amend", "-m", `${branch} rewritten`, "--allow-empty");
+      }
+      run(root, "tag", "-a", "v1", "-m", "v1");
+      const feature = run(origin, "rev-parse", "refs/heads/feature").trim();
+      await git.push(root, true);
+      expect(refs(origin)).toBe(`refs/heads/feature ${feature}\nrefs/heads/main ${run(root, "rev-parse", "HEAD")}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a Force push keeps its lease on the current branch (#5942)", async () => {
+    const { dir, root, origin, refs } = featureTrackingMain();
+    try {
+      run(root, "switch", "-q", "main");
+      run(root, "commit", "-q", "--amend", "-m", "main rewritten", "--allow-empty");
+      // Somebody else's push, which this clone has not fetched.
+      run(root, "push", "-q", origin, "feature:main");
+      const before = refs(origin);
+      await expect(git.push(root, true)).rejects.toThrow("failed to push");
+      expect(refs(origin)).toBe(before);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  /** Push and Force both say `sentence` and leave every remote as it was; with the remotes out of reach they still say it. */
+  async function refusesUnasked({ root, origin, fork, refs }: ReturnType<typeof featureTrackingMain>, sentence: string): Promise<void> {
+    const before = [refs(origin), refs(fork)];
+    for (const reachable of [true, false]) {
+      if (!reachable) for (const name of ["origin", "fork"]) run(root, "remote", "set-url", name, path.join(root, "no-such-remote"));
+      for (const force of [false, true]) {
+        const said = await git.push(root, force).then(() => "pushed", (error: Error) => error.message);
+        expect([refs(origin), refs(fork)]).toEqual(before);
+        expect(said).toContain(sentence);
+      }
+    }
+  }
+
+  it.fails.each<[string, string, (root: string) => void]>([
+    ["push.default=matching and an upstream of another name", "push.default is matching", (root) => {
+      run(root, "push", "-q", "origin", "feature");
+      run(root, "commit", "-qm", "more", "--allow-empty");
+      run(root, "config", "push.default", "matching");
+    }],
+    ["push.default=matching and no upstream", "push.default is matching", (root) => {
+      run(root, "branch", "--unset-upstream");
+      run(root, "config", "push.default", "matching");
+    }],
+    ["two push rules", "remote.origin.push", (root) => {
+      run(root, "push", "-q", "-u", "origin", "feature");
+      run(root, "commit", "-qm", "more", "--allow-empty");
+      run(root, "config", "--add", "remote.origin.push", "refs/heads/feature:refs/heads/one");
+      run(root, "config", "--add", "remote.origin.push", "refs/heads/feature:refs/heads/two");
+    }],
+    ["one push rule to another place", "remote.origin.push", (root) => {
+      run(root, "switch", "-q", "main");
+      run(root, "commit", "-qm", "main change", "--allow-empty");
+      run(root, "config", "remote.origin.push", "refs/heads/*:refs/for/*");
+    }],
+    ["an upstream branch a fetch found deleted", "no longer exists on origin", (root) => {
+      run(root, "push", "-q", "-u", "origin", "feature");
+      run(root, "push", "-q", path.join(root, "..", "origin.git"), ":feature");
+      run(root, "fetch", "-q", "--prune");
+    }],
+  ])("refuses to push with %s, before it asks the remote (#5942)", async (_case, sentence, arrange) => {
+    const fixture = featureTrackingMain();
+    try {
+      arrange(fixture.root);
+      await refusesUnasked(fixture, sentence);
+    } finally {
+      fs.rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each<[string, string, Record<string, string>]>([
+    ["push.default=nothing", "push.default", { "push.default": "nothing" }],
+    ["push.default=upstream and another push remote", "fork", { "push.default": "upstream", "remote.pushDefault": "fork" }],
+  ])("still refuses to push with %s (#5942)", async (_case, sentence, settings) => {
+    const fixture = featureTrackingMain();
+    try {
+      for (const [key, value] of Object.entries(settings)) run(fixture.root, "config", key, value);
+      await refusesUnasked(fixture, sentence);
+    } finally {
+      fs.rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  it.fails("does not bring back an upstream branch deleted since the last fetch (#5942)", async () => {
+    const { dir, root, origin, refs } = featureTrackingMain();
+    try {
+      run(root, "push", "-q", "-u", "origin", "feature");
+      run(root, "push", "-q", origin, ":feature");
+      run(root, "commit", "-qm", "more", "--allow-empty");
+      const before = refs(origin);
+      for (const force of [false, true]) {
+        const said = await git.push(root, force).then(() => "pushed", (error: Error) => error.message);
+        expect(refs(origin)).toBe(before);
+        expect(said).toContain("no longer exists on origin");
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("makes the first push of a clone of an empty repository (#5942)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-push-"));
+    const [root, origin] = ["local", "origin.git"].map((name) => path.join(dir, name));
+    try {
+      run(dir, "init", "-q", "--bare", origin);
+      run(dir, "clone", "-q", origin, root);
+      run(root, "commit", "-qm", "base", "--allow-empty");
+      await git.push(root, false);
+      expect(run(origin, "rev-parse", "refs/heads/main")).toBe(run(root, "rev-parse", "HEAD"));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.fails("makes the first push to the one remote, whatever its name (#5942)", async () => {
+    const { dir, root, fork, refs } = featureTrackingMain();
+    try {
+      run(root, "remote", "remove", "origin");
+      await git.push(root, false);
+      expect(refs(fork)).toBe(`refs/heads/feature ${run(root, "rev-parse", "HEAD")}`);
+      expect(run(root, "rev-parse", "--abbrev-ref", "feature@{upstream}").trim()).toBe("fork/feature");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("refuses to push a detached HEAD, and builds the forge's pull-request page", async () => {
     const root = repo();
     run(root, "checkout", "-q", "--detach");
