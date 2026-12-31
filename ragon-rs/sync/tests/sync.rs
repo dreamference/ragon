@@ -1767,3 +1767,34 @@ async fn a_rebuilt_hub_gets_the_new_turns_of_a_synced_thread() {
     let held = again.server.sync_store().unwrap().record(THREAD).expect("the rebuilt hub holds the thread");
     assert_eq!((held.length as usize, held.hash), (on_disk.len(), sync_store::prefix_hash(&on_disk)));
 }
+
+#[tokio::test]
+async fn a_rebuilt_hub_takes_a_continued_thread_without_its_original() {
+    let scratch = scratch("rebuilt-fork");
+    let first = hub(&scratch.dir, true).await;
+    let (laptop, laptop_ragon) = device(&scratch.dir, &first, "laptop");
+    let (desktop, desktop_ragon) = device(&scratch.dir, &first, "desktop");
+    let opening = format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "Plan the release"));
+    write(&rollout_path(&laptop, THREAD), &opening);
+    let path = rollout_path(&desktop, THREAD);
+    write(&path, &opening);
+    agent(&laptop, &laptop_ragon, Settings::default()).cycle(&client(&first, &laptop)).await;
+    let mut second = agent(&desktop, &desktop_ragon, Settings::default());
+    append(&path, &said("UserMessage", "and on the desktop"));
+    second.cycle(&client(&first, &desktop)).await;
+    second.cycle(&client(&first, &desktop)).await;
+    drop(first);
+    // Both rows are lost, and the device that holds the original is not there to send it again.
+    sync_store::forget(&scratch.dir.join("node")).unwrap();
+    let again = hub(&scratch.dir, true).await;
+    let hub_client = client(&again, &desktop);
+    append(&path, &said("AgentMessage", "two"));
+    second.cycle(&hub_client).await;
+    let report = second.cycle(&hub_client).await;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let threads = again.server.sync_store().unwrap().threads();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].current.length as usize, std::fs::read(&path).unwrap().len());
+    assert_eq!(threads[0].current.fork_of.as_deref(), Some(THREAD));
+    assert_eq!(threads[0].title(), "Plan the release (continued on desktop)");
+}

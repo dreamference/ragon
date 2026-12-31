@@ -1274,6 +1274,18 @@ mod tests {
     }
 
     #[test]
+    fn a_continuation_of_a_deleted_thread_is_still_refused() {
+        let home = scratch("fork-deleted");
+        let store = Store::open(&home).unwrap();
+        let (laptop, desktop) = (agent("lap"), agent("desk"));
+        store.append(ID, &laptop, &Upload::first(FILE), b"{\"a\":1}\n").unwrap();
+        store.delete(ID, &laptop).unwrap();
+        let fork = fork_id(ID, "desk");
+        let upload = Upload { thread: Some(fork.clone()), fork_of: Some(ID.to_string()), ..Upload::first(FILE) };
+        assert!(matches!(store.append(&fork, &desktop, &upload, b"y\n"), Err(Refusal::BadRequest(_))));
+    }
+
+    #[test]
     fn tombstones_outlive_a_months_absence_and_go_after_ninety_days() {
         let home = scratch("tombstones");
         let store = Store::open(&home).unwrap();
