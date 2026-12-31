@@ -100,7 +100,7 @@ KNOWN: dict[tuple[str, str], tuple[int, str]] = {
     ("ragon-rs/src/mac_node_update.rs", "self.node.ragon()"): (1, INSTALLED),
     ("ragon-rs/src/night_run.rs", "&options.ragon"): (2, CALLER),
     ("ragon-rs/src/night_timer.rs", "ps"): (1, SYSTEM_ROOT),
-    ("ragon-rs/src/node_pairing.rs", "exe"): (1, CALLER),
+    ("ragon-rs/src/node_pairing.rs", "ragon"): (1, CALLER),
     ("ragon-rs/src/node_update.rs", "&exe"): (1, CALLER),
     ("ragon-rs/src/node_update.rs", "self.install.ragon()"): (1, INSTALLED),
     ("ragon-rs/src/refine.rs", "std::env::current_exe()?"): (1, CALLER),
