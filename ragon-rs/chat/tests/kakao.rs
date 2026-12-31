@@ -39,7 +39,7 @@ impl Drop for Scratch {
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// The stand-ins that are up at once. Each holds sockets, and macOS lets a process open 256 files by default (#3754).
-static WORLDS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+static WORLDS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 fn scratch() -> Scratch {
     let home = std::env::temp_dir().join(format!("ragon-chat-kakao-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
@@ -191,7 +191,6 @@ async fn tls_post(address: std::net::SocketAddr, path: &str, body: &[u8]) -> (u1
 }
 
 struct World {
-    _room: tokio::sync::SemaphorePermit<'static>,
     _dir: Scratch,
     dir: PathBuf,
     _hooks: hooks::Hooks,
@@ -203,6 +202,7 @@ struct World {
     /// What the hub says back.
     hub: mpsc::UnboundedSender<Outbound>,
     next: usize,
+    _room: tokio::sync::SemaphorePermit<'static>,
 }
 
 fn write_cert(dir: &Path) {
