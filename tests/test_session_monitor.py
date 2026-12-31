@@ -43,11 +43,18 @@ def test_the_crate_builds_inside_the_codex_workspace_without_a_second_copy_of_a_
         return
     declared = re.findall(r'^([\w-]+) = (?:"([^"]+)"|\{ version = "([^"]+)")', manifest, re.M)
     pinned = workspace.read_text(encoding="utf-8")
+    locked = workspace.with_name("Cargo.lock").read_text(encoding="utf-8")
     for name, plain, in_table in declared:
         if name in ("name", "version", "edition", "license", "path"):
             continue
         found = re.search(rf'^{name} = (?:"([^"]+)"|\{{ version = "([^"]+)")', pinned, re.M)
-        assert found, name
+        if not found:
+            # Not pinned by name (`windows-sys`): the workspace's lock file must already hold this
+            # version, or building the monitor there would add a second copy.
+            assert re.search(
+                rf'^name = "{name}"\nversion = "{re.escape(plain or in_table)}[."]', locked, re.M
+            ), name
+            continue
         assert (found.group(1) or found.group(2)).lstrip("=") == (plain or in_table).lstrip("="), (
             name
         )
