@@ -186,7 +186,7 @@ def test_node_list_runs_ragon_admin_and_reports_the_paired_node(terminal: Termin
 
 
 def test_node_use_is_refused_and_names_the_way_to_another_cluster(tmp_path):
-    missing = _unavailable()
+    missing = None if os.access(RAGON, os.X_OK) else f"no built ragon at {RAGON}"
     if missing:
         if REQUIRE:
             pytest.fail(missing)
