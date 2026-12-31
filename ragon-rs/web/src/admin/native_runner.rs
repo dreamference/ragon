@@ -1063,9 +1063,13 @@ fn mac_memory_bytes() -> Option<(u64, u64)> {
     };
     let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
     let mut count = libc::HOST_VM_INFO64_COUNT;
+    // Each `mach_host_self` hands out one more reference to the host port: asked once per process.
+    static HOST: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+    // SAFETY: no arguments; it returns this task's name for the host port.
+    let host = *HOST.get_or_init(|| unsafe { libc::mach_host_self() });
     // SAFETY: `stats` is a vm_statistics64 and `count` its size in integers.
     let asked = unsafe {
-        libc::host_statistics64(libc::mach_host_self(), libc::HOST_VM_INFO64, (&raw mut stats).cast(), &mut count)
+        libc::host_statistics64(host, libc::HOST_VM_INFO64, (&raw mut stats).cast(), &mut count)
     };
     // SAFETY: sysconf only reads a system constant.
     let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
