@@ -445,6 +445,11 @@ On the primary, `ragon-admin node user` manages accounts (the full list is in
 | `log [--admin]` | the audit lines; `--admin` filters them to [Admin mode](../apps/admin.md) actions |
 | `usage [--days N]` | requests and tokens per user per day |
 
+`move-threads --restore <manifest>` undoes a move. Keep both app servers stopped while it runs. It is
+refused once either home was used since the move, because it would write over the later work. An
+interrupted restore goes on only if both homes are as it left them. When it is refused, keep the backup
+and both homes, and take back by hand what you need.
+
 In [Admin mode](../apps/admin.md), the **Accounts** page makes an invite or a password reset link. The
 person opens the link, chooses a password (and, for an invite, a name) and signs in with it. A link works
 once: an invite lasts as long as the admin chose, a reset one hour, and a reset signs the person out everywhere.
