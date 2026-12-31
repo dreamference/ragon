@@ -204,3 +204,29 @@ describe("an answer's pictures (bug #6562)", () => {
     }
   });
 });
+
+describe("a long chat's export", () => {
+  const turn = (page: number) => ({ items: [{ type: "agentMessage", id: `m${page}`, text: `answer ${page}` }] });
+
+  it.fails("reads past fifty pages (bug #6573)", async () => {
+    let page = 0;
+    await mount(async () => {
+      page++;
+      return { data: [turn(page)], nextCursor: page < 51 ? `c${page}` : null };
+    });
+    await vi.waitFor(() => expect(button("Save…").disabled).toBe(false));
+    expect(request).toHaveBeenCalledTimes(51);
+    expect(preview()).toContain("answer 51");
+  });
+
+  it.fails("says the chat could not be read when a cursor comes again (bug #6573)", async () => {
+    let page = 0;
+    await mount(async () => {
+      page++;
+      return { data: [turn(page)], nextCursor: "again" };
+    });
+    await vi.waitFor(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(button("Save…").disabled).toBe(true);
+  });
+});
