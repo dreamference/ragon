@@ -127,7 +127,7 @@ import { deskFeatures, fileChangePaths, plainApproval } from "./desk-approvals";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
 import { OutputView } from "./OutputView";
 import { attachVisibilityResume } from "./resume";
-import { busyHere, busyInCheckouts, workingChats } from "./checkouts";
+import { busyHere, busyInCheckouts, checkoutKey, sameCheckout, workingChats } from "./checkouts";
 import { drawDiagrams } from "./diagrams";
 import { AgentMark } from "./agentmarks";
 import { ExportDialog } from "./ExportDialog";
@@ -1961,12 +1961,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const links = prefs.worktreeThreads;
   selectedRef.current = state.selected;
 
-  /** Records a thread's worktree (or changes it), saved in the window's preferences. */
-  const setLink = (threadId: string, link: WorktreeLink | null) => {
+  /** Records the checkout link. After Git moves the work, keep the correct location even if saving fails. */
+  const setLink = (threadId: string, link: WorktreeLink | null, moved = false) => {
     const next = { ...prefsRef.current.worktreeThreads };
     if (link) next[threadId] = link;
     else delete next[threadId];
-    return updatePrefs({ worktreeThreads: next });
+    return updatePrefs({ worktreeThreads: next }, moved);
   };
 
   /** The names in other cases a view is saved under that are this same folder on the disk (Windows). None when it cannot be asked. */
@@ -2403,7 +2403,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const listedUnsent = unsent.filter((message) => known && message.id !== openedMessage?.id && keeping.whose(message.tenure) === "here"
     && (drafts[unsentKeyOf(message.id, message.tenure)]?.trim() || attachedTo[unsentKeyOf(message.id, message.tenure)]?.length));
 
-  const sendWork = async (message: string, mode: "default" | "steer" | "queue") => {
+  const sendWork = async (message: string, mode: "default" | "steer" | "queue", targetKnown: (id: string) => void) => {
     if (IN_EDITOR && folderlessWork) return notice(NAME_THE_FOLDER);
     if (startingInCloud && newChoice.cloudEnvironment) {
       // The task takes text only: a long paste goes into it as in a local chat, an image is refused here.
@@ -2471,6 +2471,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const waits = sameSince(destination.watch());
     const target = selected?.thread ?? (await started);
     if (!target) return notSent(composed, waits);
+    targetKnown(target.id);
     const shown = selected?.thread.id === target.id ? selected : null;
     try {
       await stillTheirs(composed.tenure, target);
@@ -2560,7 +2561,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * Codex app runs it, its output shown in the thread. A thread is started first when none is open.
    * The policy refuses it at `/airgapped on`; the refusal is the notice.
    */
-  const runShell = async (command: string) => {
+  const runShell = async (command: string, targetKnown: (id: string) => void) => {
     const composed = asComposed("work", `!${command}`);
     sentFrom(draftKeyRef.current, draft);
     if (!selected) setOpened(null);
@@ -2568,6 +2569,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const waits = sameSince(destination.watch());
     const target = selected?.thread ?? (await started);
     if (!target) return notSent(composed, waits);
+    targetKnown(target.id);
     try {
       await stillTheirs(composed.tenure, target);
       await client.request("thread/shellCommand", { threadId: target.id, command });
@@ -2582,7 +2584,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * asking for a short AGENTS.md at the repository's root, or changes proposed to the one there. It
    * runs as any message does, under the thread's permissions, so the file is the turn's change.
    */
-  const initRepo = async (words: string) => {
+  const initRepo = async (words: string, targetKnown: (id: string) => void) => {
     const typed = words ? `/init ${words}` : "/init";
     const composed = asComposed("work", typed);
     if (!selected) setOpened(null);
@@ -2590,6 +2592,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const waits = sameSince(destination.watch());
     const target = selected?.thread ?? (await started);
     if (!target) return notSent(composed, waits);
+    targetKnown(target.id);
     const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
     const present = await client.request("fs/readFile", { path: agentsPath(cwd ?? target.cwd) }).then(() => true, () => false);
     try {
@@ -2627,13 +2630,39 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const stopping = useRef(new Set<string>());
   const movingWork = useRef(new Map<string, string[]>());
-  const submittingWork = useRef(new Set<string>());
+  const submittingWork = useRef(new Set<{ thread: string | null; folder: string | null }>());
   const movePending = "This chat is being handed off. Send again when the move finishes.";
+  const moveOwns = (thread: string | null, folder: string | null) =>
+    (thread !== null && movingWork.current.has(thread))
+    || (folder !== null && [...movingWork.current.values()].some((roots) =>
+      roots.some((root) => sameCheckout(checkoutKey(root), checkoutKey(folder)))));
+  const reserveUse = async (thread: string | null, folder: string | null) => {
+    const activity = { thread, folder };
+    submittingWork.current.add(activity);
+    let reservation: string | null = null;
+    const release = async () => {
+      submittingWork.current.delete(activity);
+      if (reservation) await bridge.worktrees.release(reservation).catch(notice);
+    };
+    try {
+      if (moveOwns(thread, folder)) throw new Error(movePending);
+      if (HOST === "electron") {
+        const root = folder && bridge.git.available() ? await enclosingRoot(folder) : null;
+        if (root) activity.folder = root;
+        if (moveOwns(thread, activity.folder)) throw new Error(movePending);
+        reservation = await bridge.worktrees.reserve("use", thread, root ? [root] : []);
+      }
+      return { release, targetKnown: (id: string) => { activity.thread = id; } };
+    } catch (error) {
+      await release();
+      throw error;
+    }
+  };
   const send = async (text: string, mode: "default" | "steer" | "queue") => {
     const message = text.trim();
     const threadId = selected?.thread.id ?? null;
     if (sending || (threadId && stopping.current.has(threadId))) return;
-    if (threadId && movingWork.current.has(threadId)) return notice(movePending);
+    if (view === "work" && moveOwns(threadId, workFolder)) return notice(movePending);
     // Before anything is run, written or cleared: the words and files stay in the composer.
     const refused = refusal.current();
     if (refused) return notice(refused);
@@ -2658,13 +2687,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (view === "ask") {
       if (message || pending.length) await sendAsk(message, mode);
     } else if (shell || message || pending.length) {
-      if (threadId && submittingWork.current.has(threadId)) return;
-      if (threadId) submittingWork.current.add(threadId);
+      if (threadId && [...submittingWork.current].some((activity) => activity.thread === threadId)) return;
+      const front = destination.watch();
+      const claim = await reserveUse(threadId, startingInCloud ? null : workFolder).catch((error) => { notice(error); return null; });
+      if (!claim) return;
       try {
-        if (shell) await runShell(shell);
-        else await sendWork(message, mode);
+        if (!front.holds()) return;
+        if (shell) await runShell(shell, claim.targetKnown);
+        else await sendWork(message, mode, claim.targetKnown);
       } finally {
-        if (threadId) submittingWork.current.delete(threadId);
+        await claim.release();
       }
     }
   };
@@ -2725,19 +2757,26 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** Archives a thread and starts removing its managed worktree, keeping a snapshot for Restore. */
   const archiveOne = async (threadId: string) => {
-    await client.request("thread/archive", { threadId });
-    const prefsNow = prefsRef.current;
-    const link = prefsNow.worktreeThreads[threadId];
-    const removed = link && bridge.git.available() && !prefsNow.permanentWorktrees.includes(link.checkout)
-      ? bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettingsRef.current.root, threadId).then((snapshot) => {
-          const saved = { ...link, snapshot };
-          setLink(threadId, saved);
-          return saved;
-        }).catch((error) => { notice(error); return null; })
-      : Promise.resolve(null);
-    dispatch({ type: "archived", threadId });
-    setFound((list) => list && { ...list, hits: list.hits.filter((result) => result.thread.id !== threadId) });
-    return { threadId, removed };
+    const before = prefsRef.current.worktreeThreads[threadId];
+    const claim = await reserveUse(threadId, before?.checkout ?? null);
+    try {
+      await client.request("thread/archive", { threadId });
+      const prefsNow = prefsRef.current;
+      const link = prefsNow.worktreeThreads[threadId];
+      const removed = link && bridge.git.available() && !prefsNow.permanentWorktrees.includes(link.checkout)
+        ? bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettingsRef.current.root, threadId).then((snapshot) => {
+            const saved = { ...link, snapshot };
+            setLink(threadId, saved);
+            return saved;
+          }).catch((error) => { notice(error); return null; })
+        : Promise.resolve(null);
+      dispatch({ type: "archived", threadId });
+      setFound((list) => list && { ...list, hits: list.hits.filter((result) => result.thread.id !== threadId) });
+      await removed;
+      return { threadId, removed };
+    } finally {
+      await claim.release();
+    }
   };
   type Archived = Awaited<ReturnType<typeof archiveOne>>;
 
@@ -2859,14 +2898,18 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const done: string[] = [];
     try {
       for (const thread of chosen) {
-        await client.request("thread/delete", { threadId: thread.id });
-        done.push(thread.id);
-        const link = links[thread.id];
-        if (link && bridge.git.available() && !permanentWorktrees.includes(link.checkout)) {
-          bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, thread.id).catch(notice);
+        const link = prefsRef.current.worktreeThreads[thread.id];
+        const claim = await reserveUse(thread.id, link?.checkout ?? null);
+        try {
+          await client.request("thread/delete", { threadId: thread.id });
+          done.push(thread.id);
+          if (link && bridge.git.available() && !permanentWorktrees.includes(link.checkout)) {
+            await bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, thread.id).catch(notice);
+          }
+          setLink(thread.id, null);
+        } finally {
+          await claim.release();
         }
-        dispatch({ type: "notification", notification: { method: "thread/deleted", params: { threadId: thread.id } } as ServerNotification });
-        setFound((list) => list && { ...list, hits: list.hits.filter((result) => result.thread.id !== thread.id) });
       }
     } catch (error) {
       notice(error);
@@ -3726,43 +3769,48 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!selected) return;
     const threadId = selected.thread.id;
     if (movingWork.current.has(threadId)) return notice(movePending);
-    if (submittingWork.current.has(threadId) || isWorking(stateRef.current, threadId)) {
-      return notice("Stop the turn before handing the chat off.");
-    }
+    const sendingIn = (roots: string[]) => [...submittingWork.current].some(({ thread, folder }) =>
+      thread === threadId || (folder !== null && roots.some((root) => sameCheckout(checkoutKey(root), checkoutKey(folder)))));
+    if (sendingIn([]) || isWorking(stateRef.current, threadId)) return notice("Stop the turn before handing the chat off.");
     movingWork.current.set(threadId, []);
+    let reservation: string | null = null;
     const read = () => ({ state: stateRef.current, links: prefsRef.current.worktreeThreads });
-    const checkoutBusy = async (source: string | null, link?: WorktreeLink) => {
-      const checkout = link ? await enclosingRoot(link.checkout) ?? link.checkout : null;
-      const roots = [source, checkout].filter((root): root is string => root !== null);
-      return (await busyInCheckouts(read, roots, threadId, enclosingRoot)).length > 0;
+    const claimRoots = async (roots: string[]) => {
+      const keys = new Set(roots.map(checkoutKey));
+      if ([...movingWork.current].some(([id, claimed]) => id !== threadId && claimed.some((root) => keys.has(checkoutKey(root))))) {
+        throw new Error("This checkout is already being handed off.");
+      }
+      if (sendingIn(roots)) throw new Error("Stop the turn before handing the chat off.");
+      movingWork.current.set(threadId, roots);
+      if (HOST === "electron") reservation = await bridge.worktrees.reserve("move", threadId, roots, reservation ?? undefined);
+      if (isWorking(stateRef.current, threadId) || (await busyInCheckouts(read, roots, threadId, enclosingRoot)).length) {
+        throw new Error(handOffBusy);
+      }
     };
     try {
       let link = prefsRef.current.worktreeThreads[threadId];
       if ((link?.location ?? "local") === (direction === "toLocal" ? "local" : "worktree")) return;
       const source = link?.source ?? await enclosingRoot(selected.thread.cwd);
-      const roots = [source, link?.checkout].filter((root): root is string => Boolean(root));
-      if ([...movingWork.current.values()].some((claimed) => claimed.some((root) => roots.includes(root)))) {
-        return notice("This checkout is already being handed off.");
-      }
-      movingWork.current.set(threadId, roots);
-      if (await checkoutBusy(source, link)) return notice(handOffBusy);
+      const checkout = link ? await enclosingRoot(link.checkout) ?? link.checkout : null;
+      await claimRoots([source, checkout].filter((root): root is string => root !== null));
       if (!link) {
         const created = await bridge.worktrees.create(selected.thread.cwd, null, false, wtSettings.root);
         link = { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: selected.thread.cwd, location: "local", snapshot: null };
-        if (await checkoutBusy(link.source, link)) return notice(handOffBusy);
-        await bridge.worktrees.bind(created.root, threadId).catch(() => {});
-        if (await checkoutBusy(link.source, link)) return notice(handOffBusy);
+        await claimRoots([created.sourceRoot, created.root]);
+        if (!await setLink(threadId, link)) return;
       }
-      const moved = await bridge.worktrees.handOff(direction, link.checkout, link.source, wtSettings.root, threadId);
+      if (direction === "toWorktree") await bridge.worktrees.bind(link.checkout, threadId);
+      const moved = await bridge.worktrees.handOff(direction, link.checkout, link.source, wtSettings.root, threadId, reservation ?? undefined);
       if (moved?.localDetachedAt) {
         notice(`The local checkout switched to detached HEAD at ${moved.localDetachedAt.slice(0, 8)}.`);
       }
-      await setLink(threadId, { ...link, location: direction === "toLocal" ? "local" : "worktree" });
+      await setLink(threadId, { ...link, location: direction === "toLocal" ? "local" : "worktree" }, true);
       setGitTick((tick) => tick + 1);
     } catch (error) {
       notice(error);
     } finally {
       movingWork.current.delete(threadId);
+      if (reservation) await bridge.worktrees.release(reservation).catch(notice);
     }
   };
 
@@ -4071,15 +4119,18 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * Shown at once, then saved; a refused write puts the stored values back. Reads the latest values
    * through prefsRef, so calls made after an await (a new worktree thread) do not undo each other.
    */
-  const updatePrefs = (values: Partial<Prefs>) => {
+  const updatePrefs = (values: Partial<Prefs>, keepOnFailure = false) => {
     const before = prefsRef.current;
     const next = { ...before, ...values };
     prefsRef.current = next;
     setPrefs(next);
-    return savePrefs(before, values).catch((error) => {
-      prefsRef.current = before;
-      setPrefs(before);
+    return savePrefs(before, values).then(() => true, (error) => {
+      if (!keepOnFailure && prefsRef.current === next) {
+        prefsRef.current = before;
+        setPrefs(before);
+      }
       notice(error);
+      return false;
     });
   };  updatePrefsRef.current = updatePrefs;
 
@@ -4094,20 +4145,22 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const nightFolder = workFolder ?? composeRoot;
     if (nightTask && !nightFolder) return notice("Open a chat in a project to queue a task for it.");
     if (command.name === "init" && view !== "work") return notice("/init is Work's: open a chat in a project.");
-    if (fromComposer) {
-      setDraft("");
-      if (!selected) setOpened(null);
-    }
-    // Words that are given back go to the composer they were sent from, whatever is on screen by then.
-    const from = draftKeyRef.current;
-    // A command picked in the completion menu does not pass `send`: what it would tell the folder waits too.
+    // A command picked in the completion menu does not pass Send; reserve the checkout here too.
     const tells = command.name === "init" || command.name === "review" || (args !== "" && (command.name === "goal" || command.name === "night"));
-    const held = tells ? (threadId && movingWork.current.has(threadId) ? movePending : heldBecause()) : null;
+    const held = tells ? heldBecause() : null;
     if (held) {
-      setDraft(`/${command.name}${args ? ` ${args}` : ""}`);
+      if (!fromComposer) setDraft(`/${command.name}${args ? ` ${args}` : ""}`);
       return notice(held);
     }
+    const front = destination.watch();
+    const from = draftKeyRef.current;
+    const claim = tells ? await reserveUse(threadId, workFolder).catch((error) => { notice(error); return null; }) : null;
     try {
+      if (tells && (!claim || !front.holds())) return;
+      if (fromComposer) {
+        setDraft("");
+        if (!selected) setOpened(null);
+      }
       switch (command.name) {
         case "new":
           return view === "ask" ? newQuestion(destination.asks()) : select(destination.asks(), null);
@@ -4181,7 +4234,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           if (selected && subagents(state, selected.thread.id).length === 0) setInfo({ title: "Subagents", body: <p className="empty small">This chat has started no subagents.</p> });
           return;
         case "review":
-          return startReview(reviewTarget(args));
+          return await startReview(reviewTarget(args));
         case "night": {
           if (nightTask && nightFolder) {
             // From a thread, the task carries what was said there (tonight.ts; the owner's decision 7).
@@ -4196,7 +4249,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "side":
           return commands.sideChat();
         case "init":
-          return initRepo(args);
+          if (claim) await initRepo(args, claim.targetKnown);
+          return;
         case "pin":
           return commands.pinChat();
         case "pet":
@@ -4257,6 +4311,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // /night add and /advisor were cleared from the composer when Send was pressed: the words come back unless something new was typed.
       if (args && (command.name === "night" || command.name === "advisor")) setDraftFor(from, (current) => current || `/${command.name} ${args}`);
       notice(error);
+    } finally {
+      await claim?.release();
     }
   };
 

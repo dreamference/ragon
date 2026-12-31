@@ -108,7 +108,9 @@ export type FromView =
   | { type: "worktree/remove"; sourceCwd: string; checkout: string; root: string | null; snapshot: string | null }
   | { type: "worktree/restore"; sourceCwd: string; snapshot: string; root: string | null }
   | { type: "worktree/branch"; checkout: string; name: string }
-  | { type: "worktree/handoff"; direction: "toLocal" | "toWorktree"; worktree: string; local: string; root: string | null; thread: string }
+  | { type: "worktree/reservation"; operation: "move" | "use"; thread: string | null; roots: string[]; reservation?: string }
+  | { type: "worktree/reservation"; operation: "release"; reservation: string }
+  | { type: "worktree/handoff"; direction: "toLocal" | "toWorktree"; worktree: string; local: string; root: string | null; thread: string; reservation?: string }
   | { type: "handoff/enabled" }
   | { type: "handoff/interrupted" }
   | { type: "handoff/dismiss"; id: string }

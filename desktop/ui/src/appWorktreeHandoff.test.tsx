@@ -239,8 +239,12 @@ async function openChat(id = "thread-0"): Promise<void> {
 }
 
 async function clickHandOffToWorktree(): Promise<void> {
-  const trigger = [...host.querySelectorAll(".worktree-header button")]
-    .find((button) => button.textContent?.trim() === "Hand off");
+  const trigger = await vi.waitFor(() => {
+    const button = [...host.querySelectorAll(".worktree-header button")]
+      .find((entry) => entry.textContent?.trim() === "Hand off");
+    expect(button).toBeDefined();
+    return button!;
+  }, { timeout: 5000 });
   await click(trigger, "Hand off button");
   const item = await vi.waitFor(() => {
     const found = [...host.querySelectorAll('[role="menu"][aria-label="Hand off"] button[role="menuitem"]')]
@@ -417,7 +421,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       if (action === "archive") {
         await click(row.querySelector('[aria-label="Archive"]'), "Archive");
       } else {
-        vi.spyOn(window, "confirm").mockReturnValueOnce(true);
+        vi.stubGlobal("confirm", () => true);
         await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
         await click(row.querySelector(".danger-item"), "Delete for good");
       }
@@ -425,7 +429,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(requests.some((request) => request.method === `thread/${action}`)).toBe(false);
     } finally {
       release();
-      vi.restoreAllMocks();
+      vi.stubGlobal("confirm", undefined);
     }
   });
 

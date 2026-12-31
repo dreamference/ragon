@@ -924,6 +924,11 @@ export function createMessageHandler({
 
   /** Settles when the handoff in progress has ended; null while there is none. */
   let handoffInProgress: Promise<void> | null = null;
+  const checkoutReservations = new Map<string, {
+    owner: BrowserWindow; operation: "move" | "use"; thread: string | null; roots: string[];
+    moving: boolean; release: () => void;
+  }>();
+  const rootKey = (root: string) => process.platform === "win32" ? path.normalize(root).toLowerCase() : root;
   return async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
     if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
@@ -1370,8 +1375,53 @@ export function createMessageHandler({
           ended();
         }
       }
-      case "worktree/handoff":
-        return worktree.handOff(message.direction === "toLocal" ? "toLocal" : "toWorktree", message.worktree, message.local, worktreeRoot(message.root), message.thread);
+      case "worktree/reservation": {
+        const previous = message.reservation ? checkoutReservations.get(message.reservation) : undefined;
+        if (message.operation === "release") {
+          if (previous?.owner === own) previous.release();
+          return null;
+        }
+        if (message.reservation && (previous?.owner !== own || previous.operation !== message.operation)) {
+          throw new Error("The checkout reservation has ended.");
+        }
+        const roots = message.roots.map(rootKey);
+        for (const [id, entry] of checkoutReservations) {
+          if (id === message.reservation || (message.operation === "use" && entry.operation === "use")) continue;
+          if (!(message.thread && message.thread === entry.thread) && !roots.some((root) => entry.roots.includes(root))) continue;
+          throw new Error(entry.operation === "move"
+            ? "This checkout is being handed off. Try again when the move finishes."
+            : "Stop the turn in this checkout before handing the chat off.");
+        }
+        if (previous) {
+          previous.roots = roots;
+          previous.thread = message.thread;
+          return message.reservation;
+        }
+        const id = crypto.randomUUID();
+        const release = () => {
+          if (checkoutReservations.get(id)?.moving) return;
+          checkoutReservations.delete(id);
+          own.removeListener("closed", release);
+        };
+        checkoutReservations.set(id, { owner: own, operation: message.operation, thread: message.thread, roots, moving: false, release });
+        own.once("closed", release);
+        return id;
+      }
+      case "worktree/handoff": {
+        const reservation = message.reservation ? checkoutReservations.get(message.reservation) : undefined;
+        if (message.reservation && (reservation?.owner !== own || reservation.operation !== "move" || reservation.thread !== message.thread)) {
+          throw new Error("The hand-off reservation has ended.");
+        }
+        if (reservation) reservation.moving = true;
+        try {
+          return await worktree.handOff(message.direction === "toLocal" ? "toLocal" : "toWorktree", message.worktree, message.local, worktreeRoot(message.root), message.thread);
+        } finally {
+          if (reservation) {
+            reservation.moving = false;
+            if (own.isDestroyed()) reservation.release();
+          }
+        }
+      }
       case "git/branches":
         return git.branches(await git.checkRoot(message.root));
       case "office/preview":

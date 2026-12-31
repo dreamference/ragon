@@ -487,8 +487,11 @@ export const worktrees = {
   remove: (sourceCwd: string, checkout: string, root: string | null, snapshot: string | null) => send<string | null>({ type: "worktree/remove", sourceCwd, checkout, root, snapshot }),
   restore: (sourceCwd: string, snapshot: string, root: string | null) => send<ManagedWorktree>({ type: "worktree/restore", sourceCwd, snapshot, root }),
   branch: (checkout: string, name: string) => send<string>({ type: "worktree/branch", checkout, name }),
-  handOff: (direction: "toLocal" | "toWorktree", worktree: string, local: string, root: string | null, thread: string) =>
-    send<{ snapshot: string | null; localDetachedAt?: string }>({ type: "worktree/handoff", direction, worktree, local, root, thread }),
+  reserve: (operation: "move" | "use", thread: string | null, roots: string[], reservation?: string) =>
+    send<string | null>({ type: "worktree/reservation", operation, thread, roots, ...(reservation ? { reservation } : {}) }),
+  release: (reservation: string) => send<void>({ type: "worktree/reservation", operation: "release", reservation }),
+  handOff: (direction: "toLocal" | "toWorktree", worktree: string, local: string, root: string | null, thread: string, reservation?: string) =>
+    send<{ snapshot: string | null; localDetachedAt?: string }>({ type: "worktree/handoff", direction, worktree, local, root, thread, ...(reservation ? { reservation } : {}) }),
   branches: (root: string) => send<{ current: string | null; branches: string[] }>({ type: "git/branches", root }),
 };
 

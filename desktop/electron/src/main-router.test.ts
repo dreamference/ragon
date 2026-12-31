@@ -189,7 +189,7 @@ function fixture() {
   const window = {
     webContents: { id: 1, getZoomFactor: () => 2 },
     contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
-    on: vi.fn(),
+    on: vi.fn(), once: vi.fn(), removeListener: vi.fn(),
     isDestroyed: () => false, isFocused: () => false, isMaximized: () => false,
     isFullScreen: () => false, isAlwaysOnTop: () => true,
     show: vi.fn(), minimize: vi.fn(), maximize: vi.fn(), close: vi.fn(),
@@ -1064,6 +1064,9 @@ const cases = {
       expect(commands).toHaveBeenLastCalledWith(["switch", "--quiet", "-c", "topic"], checkout);
     })];
   },
+  "worktree/reservation": ({ home }) => [
+    { operation: "use", thread, roots: [home] }, value(expect.any(String)),
+  ],
   "worktree/handoff": (f) => {
     const { checkout, root, commands } = worktreeFixture(f,
       [["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"], ""],
@@ -1572,20 +1575,20 @@ it("reserves a move against another window's hand-off and Send on the same check
   hub.open("2", "full");
   const other = { ...own, webContents: { id: 2 } } as BrowserWindow;
   const claim = (owner: BrowserWindow, operation: "move" | "use", id: string, roots: string[]) =>
-    handle({ type: "worktree/reservation", operation, thread: id, roots } as unknown as FromView, owner);
-  const release = (owner: BrowserWindow, reservation: unknown) =>
-    handle({ type: "worktree/reservation", operation: "release", reservation } as unknown as FromView, owner);
+    handle({ type: "worktree/reservation", operation, thread: id, roots }, owner);
+  const release = (owner: BrowserWindow, reservation: string) =>
+    handle({ type: "worktree/reservation", operation: "release", reservation }, owner);
 
-  const submission = await claim(other, "use", "second-thread", [home]);
+  const submission = await claim(other, "use", "second-thread", [home]) as string;
   await expect(claim(own, "move", thread, [home])).rejects.toThrow("checkout");
   await release(other, submission);
 
-  const move = await claim(own, "move", thread, [home]);
+  const move = await claim(own, "move", thread, [home]) as string;
   await expect(claim(other, "move", thread, [])).rejects.toThrow("handed off");
   await expect(claim(other, "use", "second-thread", [home])).rejects.toThrow("handed off");
   await release(other, move);
   await expect(claim(other, "use", "second-thread", [home])).rejects.toThrow("handed off");
-  const elsewhere = await claim(other, "use", "second-thread", [path.join(home, "another-checkout")]);
+  const elsewhere = await claim(other, "use", "second-thread", [path.join(home, "another-checkout")]) as string;
   await release(other, elsewhere);
   await release(own, move);
   await expect(claim(other, "use", "second-thread", [home])).resolves.toEqual(expect.any(String));

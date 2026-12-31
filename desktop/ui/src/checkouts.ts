@@ -34,7 +34,7 @@ export function busyHere(state: WorkState, links: Record<string, WorktreeLink>, 
 
 // Git resolves the roots on disk. Match their Windows spelling the same way worktree paths
 // are compared by the main process.
-const checkoutKey = (root: string) => /^[a-z]:[\\/]|^\\\\/i.test(root)
+export const checkoutKey = (root: string) => /^[a-z]:[\\/]|^\\\\/i.test(root)
   ? trimmed(root).replace(/\\/g, "/").toLowerCase()
   : root;
 
