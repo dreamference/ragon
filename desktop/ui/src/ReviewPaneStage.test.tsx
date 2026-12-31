@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GitScope } from "./bridge";
-import { ReviewPane } from "./ReviewPane";
+import { ReviewPane, type ReviewScope } from "./ReviewPane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -17,6 +17,7 @@ type Change = { path: string; index: string; hunks: string[] };
 type Message =
   | { type: "git/missing" }
   | { type: "git/repos"; cwd: string }
+  | { type: "git/log" | "git/changes"; root: string }
   | { type: "editors/list" }
   | { type: "git/status"; root: string }
   | { type: "git/diff"; root: string; scope: GitScope; commit: string | null }
@@ -47,9 +48,10 @@ const hunksOf = (patch: string) => {
 /**
  * The main process behind the pane's git, with a repository of its own: each file's hunks are in the work
  * tree, and the index holds those of the `staged` paths. It answers the reads from these, does to the index
- * and the work tree what stage, unstage and apply do, and keeps every message it is sent.
+ * and the work tree what stage, unstage and apply do, and keeps every message it is sent. The `unborn`
+ * repositories stand beside it, with the same files and no commit yet.
  */
-function fakeMain(changes: Change[], staged: string[] = [], head: string | null = "1a2b3c4") {
+function fakeMain(changes: Change[], staged: string[] = [], head: string | null = "1a2b3c4", unborn: string[] = []) {
   // Its own copy of `changes`: what apply does to a file stays in this repository, not in the caller's.
   const tree = changes.map((file): Change => ({ ...file, hunks: [...file.hunks] }));
   const index = new Map<string, Set<string>>(tree.filter((file) => staged.includes(file.path)).map((file): [string, Set<string>] => [file.path, new Set(file.hunks)]));
@@ -61,11 +63,13 @@ function fakeMain(changes: Change[], staged: string[] = [], head: string | null 
       sent.push(message);
       switch (message.type) {
         case "git/missing": return null;
-        case "git/repos": return ["/w"];
+        case "git/repos": return ["/w", ...unborn];
+        case "git/log": return [{ sha: "1a2b3c4", subject: "first" }];
+        case "git/changes": return { added: 0, removed: 0 };
         case "editors/list": return [];
         case "git/status":
           return {
-            root: "/w", branch: "main", head, upstream: "origin/main", ahead: 0, behind: 0,
+            root: message.root, branch: "main", head: unborn.includes(message.root) ? null : head, upstream: "origin/main", ahead: 0, behind: 0,
             files: tree.map((file) => ({ path: file.path, staged: stagedOf(file).size > 0 ? "M" : ".", unstaged: file.hunks.length > stagedOf(file).size ? "M" : ".", from: null })),
           };
         case "git/diff": {
@@ -101,6 +105,8 @@ function fakeMain(changes: Change[], staged: string[] = [], head: string | null 
   return {
     /** The messages that change the repository. */
     writes: () => sent.filter((message) => WRITES.includes(message.type)),
+    /** The scopes a repository's diff was asked for. */
+    asked: (root: string) => sent.flatMap((message) => (message.type === "git/diff" && message.root === root ? [message.scope] : [])),
     /** The index: each path with staged changes, and the `@@` line of each of its staged hunks. */
     staged: () => Object.fromEntries([...index].filter(([, hunks]) => hunks.size > 0).map(([path, hunks]): [string, string[]] => [path, [...hunks].map((hunk) => hunk.split("\n")[0])])),
   };
@@ -124,9 +130,9 @@ afterEach(() => {
   delete window.ragonWindowType;
 });
 
-async function mount() {
+async function mount(initialScope?: ReviewScope) {
   await act(async () => {
-    root.render(<ReviewPane cwd="/w" threadId="thread-1" turnDiff={null} airgapOn={false} layout="unified" setLayout={noop} editor={null} setEditor={noop} refreshKey={0} onComments={noop} onRevertTurn={null} generateMessage={async () => ""} forcePushDefault={false} notice={notice} onOpenFile={null} />);
+    root.render(<ReviewPane initialScope={initialScope} cwd="/w" threadId="thread-1" turnDiff={null} airgapOn={false} layout="unified" setLayout={noop} editor={null} setEditor={noop} refreshKey={0} onComments={noop} onRevertTurn={null} generateMessage={async () => ""} forcePushDefault={false} notice={notice} onOpenFile={null} />);
   });
 }
 
@@ -154,6 +160,34 @@ describe("Accept, Unstage and Unstage hunk in the desktop app", () => {
     expect(button(host, "Push")?.disabled).toBe(true);
     expect(button(host, "Pull request")?.disabled).toBe(true);
     expect(scope("Commit")?.disabled).toBe(true);
+  });
+
+  it("leaves Commit and Branch when the repository chosen has no commit yet (#5920)", async () => {
+    const main = fakeMain([A_TXT], [], "1a2b3c4", ["/new"]);
+    await mount();
+    for (const label of ["Commit", "Branch"]) {
+      await vi.waitFor(() => expect(scope(label)?.disabled).toBe(false));
+      await press(() => scope(label));
+      const chooser = host.querySelector<HTMLSelectElement>('select[aria-label="Repository"]')!;
+      const choose = (repo: string) => act(async () => {
+        chooser.value = repo;
+        chooser.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await choose("/new");
+      await vi.waitFor(() => expect(scope("Unstaged")?.getAttribute("aria-pressed")).toBe("true"));
+      expect(scope(label)?.disabled).toBe(true);
+      await shows([A_TXT.path]);
+      await choose("/w");
+    }
+    expect(new Set(main.asked("/new"))).toEqual(new Set(["unstaged"]));
+  });
+
+  it("offers Commit and Branch from Last turn once the repository has a commit (#5920)", async () => {
+    fakeMain([A_TXT]);
+    await mount("turn");
+    await vi.waitFor(() => expect(scope("Commit")?.disabled).toBe(false));
+    expect(scope("Branch")?.disabled).toBe(false);
+    expect(scope("Last turn")?.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("stages only the file whose Accept was pressed, of two changed files (test gap #3369)", async () => {

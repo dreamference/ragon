@@ -233,6 +233,9 @@ export function ReviewPane(props: ReviewPaneProps) {
     setError(null);
     if (scope === "turn") {
       setAgainst(null);
+      // Commit and Branch are offered by the repository's history, which this scope reads nowhere else.
+      const now = root && currentHost === "electron" ? await bridge.git.status(root).catch(() => null) : null;
+      if (now && loads.current === ask && rootRef.current === root) setStatus(now);
       return;
     }
     const cwd = cwdRef.current;
@@ -248,6 +251,16 @@ export function ReviewPane(props: ReviewPaneProps) {
       return;
     }
     try {
+      if (currentHost === "electron" && (scope === "commit" || scope === "branch")) {
+        const first = await bridge.git.status(root);
+        if (loads.current !== ask || rootRef.current !== root || cwdRef.current !== cwd) return;
+        if (!first.head) {
+          // This repository has no commit yet: it opens on the changes a first commit is made of.
+          setStatus(first);
+          setScope("unstaged");
+          return;
+        }
+      }
       const [answer, now, log] = await Promise.all([
         bridge.git.diff(root, scope, scope === "commit" ? commit : null),
         bridge.git.status(root),
@@ -269,7 +282,7 @@ export function ReviewPane(props: ReviewPaneProps) {
       setDiff("");
       setError(failure instanceof Error ? failure.message : String(failure));
     }
-  }, [scope, root, commit, props.turnDiff]);
+  }, [scope, root, commit, props.turnDiff, currentHost]);
 
   useEffect(() => {
     void load();

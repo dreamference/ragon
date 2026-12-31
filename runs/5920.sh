@@ -18,7 +18,7 @@ expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 1 '#5920'
 cd ../ui
 install_js
 npm test -- src/ReviewPaneStage.test.tsx -t '#5920' --reporter=json --outputFile="$RUN_EVIDENCE/review.json"
-expect_vitest_passes "$RUN_EVIDENCE/review.json" 1 '#5920'
+expect_vitest_passes "$RUN_EVIDENCE/review.json" 3 '#5920'
 cd "$fixture/source/ragon-rs/automations-runner"
 cargo test -j8 --lib unborn_repo_ | tee "$RUN_EVIDENCE/automation.log"
 grep -Eq '^test result: ok\. 2 passed; 0 failed; 0 ignored' "$RUN_EVIDENCE/automation.log"
