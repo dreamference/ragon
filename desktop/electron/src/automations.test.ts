@@ -434,6 +434,30 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  it.fails("refuses a Mac schedule after its Web listener stops despite a recent tick (bug #6620)", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      const daily = { id: "after-stop", kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
+      const save = () => automationsRequest(codexHome, home, "POST", "/api/automations", daily, undefined, "darwin");
+      const message = /The automation was not saved.*Nothing on this Mac runs/;
+      await expect(save()).rejects.toThrow(message);
+
+      const webDir = privateWebDir(codexHome);
+      const listener = net.createServer();
+      await listen(listener, webDir);
+      await new Promise<void>((resolve, reject) => listener.close((err) => err ? reject(err) : resolve()));
+      fs.writeFileSync(path.join(webDir, "token"), "fixture-token\n");
+      const sidecars = path.join(codexHome, "ragon-automations");
+      fs.mkdirSync(sidecars);
+      fs.writeFileSync(path.join(sidecars, "scheduler.json"), JSON.stringify({ last_tick_ms: Date.now() }));
+
+      await expect(save()).rejects.toThrow(message);
+      expect(fs.existsSync(path.join(codexHome, "automations", daily.id, "automation.toml"))).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
   // Bug #3879: as `ragon web` says it (automations-sched/src/api.rs).
   it("says that a requirements file cannot be read where `ragon web` does not answer", async () => {
     const { home, codexHome, cleanup } = tempHome();
