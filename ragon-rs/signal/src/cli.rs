@@ -1472,6 +1472,12 @@ fn removal_credential(instance: &Instance, number: &str) -> Option<crate::migrat
             command.pop();
             (run_command(&command, None).ok()?, true)
         }
+        // Releases up to 0.9.9 have no `credential` at all and print only the usage. They never
+        // bound a bridge to an account, so only a binding file would be a reason to keep the state.
+        Err(answer) if answer.lines().any(|line| line.starts_with("Usage: ragon signal ")) => {
+            let bound = state_files(instance)?.iter().any(|file| file == "binding.json");
+            return (!bound).then(|| crate::migrate::Credential { bound_to: None, cookie: true, number: number.to_string(), port: 0 });
+        }
         Err(_) => return None,
     };
     let credential = crate::migrate::Credential::parse(&output).filter(|credential| credential.number == number)?;
