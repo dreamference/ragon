@@ -249,10 +249,15 @@ struct StartNames {
 /// The names of a starting server, with `read` giving what `remote.json` holds.
 fn start_names(home: &Path, label: &str, mut read: impl FnMut() -> Result<Option<String>, String>) -> StartNames {
     let tls_dir = home.join(crate::tls::TLS_DIR);
-    let overlay = read().unwrap_or(None).or_else(|| read().err().and_then(|_| kept_overlay_name(&tls_dir)));
-    let lan = lan_names().into_iter().chain(overlay).collect();
-    let certificate = certificate_names(label, read(), &tls_dir);
-    StartNames { lan, certificate, peer: read().ok().flatten().is_some() }
+    let held = read();
+    if let Err(why) = &held {
+        eprintln!("This node's name on the overlay is not known: {why}.");
+    }
+    let peer = matches!(held, Ok(Some(_)));
+    let overlay = held.unwrap_or_else(|_| kept_overlay_name(&tls_dir));
+    let lan = lan_names().into_iter().chain(overlay.clone()).collect();
+    let certificate = certificate_names(label, Ok(overlay), &tls_dir);
+    StartNames { lan, certificate, peer }
 }
 
 /// Where this node's id is: `<node dir>\node-id` on Windows, `~/.config/dreamference/node-id` elsewhere.

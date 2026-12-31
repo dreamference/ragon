@@ -6,8 +6,9 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6304 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 export_codex || exit 1
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
-name=cli::tests::a_damaged_record_leaves_the_certificates_overlay_name_served
-(cd "$fixture/src/codex-rs" && cargo test --release -p ragon-web-server --lib -- --exact "$name") 2>&1 |
+names=(cli::tests::a_damaged_record_leaves_the_certificates_overlay_name_served
+    cli::tests::a_record_rewritten_during_the_start_gives_one_set_of_names)
+(cd "$fixture/src/codex-rs" && cargo test --release -p ragon-web-server --lib -- --exact "${names[@]}") 2>&1 |
     tee "$RUN_EVIDENCE/cargo.log"
-expect_cargo_pass "$RUN_EVIDENCE/cargo.log" "$name"
+for name in "${names[@]}"; do expect_cargo_pass "$RUN_EVIDENCE/cargo.log" "$name"; done
 finish_run
