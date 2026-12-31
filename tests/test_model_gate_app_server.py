@@ -3,19 +3,35 @@
 All mocked: systemctl is the gate's seam, the socket folders live in the test's tmp dir.
 """
 
+import asyncio
+import json
 import os
 import re
+import shutil
 import stat
 import sys
+import tempfile
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
+from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.config import ConfigPathResolver
 from dreamference.node.node_settings import ROLE_PRIMARY, ROLE_SECONDARY, NodeSettings
 from dreamference.runner.codex_installer import CodexInstaller
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
+from tests.test_cluster_certificates import pytestmark as needs_a_cluster
+from tests.test_front_door_gate import (  # noqa: F401 - fixtures
+    authority,
+    machines,
+    nodes,
+    primary,
+)
+from tests.test_model_gate_session_ws import CLOSE, TEXT, AppServer, frame, read_frame, upgrade
 
 APP_SERVER_RS = Path(__file__).resolve().parents[1] / "ragon-rs" / "web" / "src" / "app_server.rs"
 
@@ -215,3 +231,134 @@ def test_the_gate_and_ragon_web_pass_the_same_settings():
     block = re.search(r"pub const SHARED_SETTINGS[^=]*=\s*\[(.*?)\];", source, re.S)
     assert block is not None
     assert tuple(re.findall(r'"([^"]+)"', block.group(1))) == model_gate.APP_SERVER_SETTINGS
+
+
+CREDENTIAL = "c" * 64
+ACCOUNTS = ("t-alice", "t-bob")
+
+
+class TurnServer(AppServer):
+    """A stand-in app-server that accepts every turn, under the ids `T1`, `T2`, ... or a set one."""
+
+    def __init__(self, path):
+        super().__init__(path)
+        self.turns, self.running = 0, None
+
+    async def converse(self, reader, writer):
+        while True:
+            opcode, payload = await read_frame(reader)
+            if opcode == CLOSE:
+                return
+            asked = json.loads(payload)
+            self.turns += 1
+            turn = {"id": self.running or f"T{self.turns}", "status": "inProgress", "items": []}
+            answer = {"id": asked["id"], "result": {"turn": turn}}
+            writer.write(frame(TEXT, json.dumps(answer).encode(), masked=False))
+            await writer.drain()
+
+
+@pytest.fixture
+def primary_with_accounts(machines, tmp_path, monkeypatch):  # noqa: F811 - the fixture above
+    """A primary with nodes, a cap of one session for each user, two accounts and an app-server."""
+    front = machines[0]
+    front.stop()
+    short = Path(tempfile.mkdtemp(prefix="mg", dir="/tmp" if Path("/tmp").is_dir() else None))
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    app = TurnServer(short / "app.sock")
+    asyncio.run_coroutine_threadsafe(app.start(), loop).result(10)
+    monkeypatch.setenv("RAGON_APP_SERVER_SOCKET", app.path)
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
+    front.keys = {}
+    for name in ACCOUNTS:
+        store.create_user(name, "correct horse battery")
+        front.keys[name] = store.mint_key(name, "work")
+    accounts = AccountsService.server(AccountsService.build(store), port=0)
+    threading.Thread(target=accounts.serve_forever, daemon=True).start()
+    front.accounts = accounts.server_address[1]
+    (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 1, "nodes": {}}')
+    # What the start of the shared app-server leaves for it and for the gate.
+    secret = front.folder / "app-server.env"
+    secret.write_text(f"RAGON_APP_SERVER_TOKEN={CREDENTIAL}\n", encoding="utf-8")
+    secret.chmod(0o600)
+    front.start()
+    front.turn()  # the nodes are known
+    front.app = app
+    yield machines
+    for machine in machines:
+        machine.engine.free.set()
+    asyncio.run_coroutine_threadsafe(app.stop(), loop).result(10)
+    loop.call_soon_threadsafe(loop.stop)
+    accounts.shutdown()
+    accounts.server_close()
+    shutil.rmtree(short, ignore_errors=True)
+
+
+def begun(front, name):
+    """The id of a turn that an account begins over a session attach of its own."""
+
+    async def attached():
+        reader, writer = await asyncio.open_connection("127.0.0.1", front.port)
+        writer.write(upgrade(token=front.keys[name]))
+        head = await reader.readuntil(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.1 101 "), head
+        asked = {"id": 1, "method": "turn/start", "params": {"threadId": "t", "input": []}}
+        writer.write(frame(TEXT, json.dumps(asked).encode(), masked=True))
+        _, answer = await read_frame(reader)
+        writer.close()
+        return json.loads(answer)["result"]["turn"]["id"]
+
+    return asyncio.run(asyncio.wait_for(attached(), 20))
+
+
+def model_request(front, thread, turn, credential=CREDENTIAL):
+    """What the app-server sends for a turn: its own identity, and the turn in Codex's metadata."""
+    told = json.dumps({"thread_id": thread, "turn_id": turn, "root_turn_id": turn})
+    headers = [f"thread-id: {thread}", f"x-codex-turn-metadata: {told}"]
+    if credential:
+        headers.append(f"X-Ragon-App-Server: {credential}")
+    return front.send({"model": "m", "input": "hi", "stream": True}, *headers)
+
+
+def seats(machines, wanted):  # noqa: F811 - the fixture above
+    """The sessions that run, once they are as many as wanted or a while has passed."""
+    deadline = time.monotonic() + 4
+    while (now := sum(m.engine.running for m in machines)) != wanted:
+        if time.monotonic() > deadline:
+            break
+        time.sleep(0.05)
+    return now
+
+
+def held(machines):  # noqa: F811 - the fixture above
+    for machine in machines:
+        machine.engine.free.clear()
+
+
+def finished(machines, *links):  # noqa: F811 - the fixture above
+    """Lets every engine answer; each request must have a whole answer."""
+    for machine in machines:
+        machine.engine.free.set()
+    for link in links:
+        with link:
+            assert b"Hello" in b"".join(iter(lambda link=link: link.recv(65536), b""))
+
+
+@needs_a_cluster
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5912: the turns of all remote accounts count as one FrontDoor user",
+)
+def test_two_remote_accounts_use_separate_frontdoor_caps(primary_with_accounts):
+    cluster = primary_with_accounts
+    front = cluster[0]
+    held(cluster)
+    first = model_request(front, "t1", begun(front, "t-alice"))
+    assert seats(cluster, 1) == 1
+    second = model_request(front, "t2", begun(front, "t-bob"))
+    assert seats(cluster, 2) == 2, "the second account waits on the first account's cap"
+    third = model_request(front, "t3", begun(front, "t-alice"))
+    time.sleep(0.5)
+    assert seats(cluster, 2) == 2, "a second session of the first account is over its cap"
+    finished(cluster, first, second, third)
