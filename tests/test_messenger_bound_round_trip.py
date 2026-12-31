@@ -9,6 +9,8 @@ which `test_messenger_round_trip.py` does not use. In 0.9.11.1 both links had ev
 import json
 import os
 import re
+import socket
+import ssl
 import subprocess
 import urllib.error
 import urllib.request
@@ -21,6 +23,7 @@ import pytest
 import test_messenger_round_trip as round_trip
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 pytestmark = pytest.mark.installed_binary
 
@@ -29,13 +32,30 @@ QUESTION = "What is the capital of France?"
 
 
 class NodeEndpoint(round_trip.MessengerEndpoint):
-    """The Matrix and model stand-ins, in front of the real accounts service as a node's gate is."""
+    """The Matrix and model stand-ins, in front of the real accounts service as a node's gate is.
+
+    As that gate does, it answers HTTPS and plain HTTP on one port.
+    """
+
+    def setup(self):
+        if self.request.recv(1, socket.MSG_PEEK) == b"\x16":
+            self.request = self.server.tls.wrap_socket(self.request, server_side=True)
+        super().setup()
+
+    def finish(self):
+        super().finish()
+        self.request.close()
 
     def do_GET(self):  # noqa: N802
         if self.path == "/ragon/v1/info":
             box = {"node_id": "node-1", "name": "box", "primary_id": "node-1"}
             issuer = AccountsService.issuer("box")
             self.reply(200, {**box, "primary_name": "box", "issuer": issuer, "accounts": True})
+        elif self.path == "/ragon/v1/ca.pem":
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(self.server.authority)))
+            self.end_headers()
+            self.wfile.write(self.server.authority)
         elif self.path.startswith("/ragon/v1/"):
             self.forward("GET")
         else:
@@ -90,6 +110,11 @@ def test_a_paired_chat_gets_the_models_answer(claim, tmp_path, monkeypatch, acco
     codex_home = home / ".ragon"
     chat = codex_home / "chat"
     chat.mkdir(parents=True)
+    # The sign-in takes this machine's own node at its word by the id and authority installed here.
+    tls = ModelGateTls.ensure(home / ".local/share/dreamference/tls", ["localhost"])
+    node_id = home / ".config/dreamference/node-id"
+    node_id.parent.mkdir(parents=True)
+    node_id.write_text("node-1")
     config = home / "config.toml"
     config.write_text("[chat]\n")
     state = {"rooms": {round_trip.PHONE: round_trip.ROOM}, "next_batch": "initial"}
@@ -98,8 +123,11 @@ def test_a_paired_chat_gets_the_models_answer(claim, tmp_path, monkeypatch, acco
         runtime = stack.enter_context(TemporaryDirectory(prefix="ragon-msg-"))
         server, port = stack.enter_context(round_trip.endpoint(claim, slow=False))
         server.accounts = accounts_port
-        node = f"http://127.0.0.1:{server.server_port}"
-        setup = {"homeserver": node, "server_name": "example.test", "user_id": round_trip.BOT}
+        server.authority = (tls / "ca.pem").read_bytes()
+        server.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.tls.load_cert_chain(tls / "server.pem", tls / "server.key")
+        homeserver = f"http://127.0.0.1:{server.server_port}"
+        setup = {"homeserver": homeserver, "server_name": "example.test", "user_id": round_trip.BOT}
         setup |= {"access_token": "fixture", "allowed": [round_trip.PHONE]}
         (chat / "matrix.json").write_text(json.dumps(setup))
         env = {
@@ -107,7 +135,7 @@ def test_a_paired_chat_gets_the_models_answer(claim, tmp_path, monkeypatch, acco
             "HOME": str(home),
             "CODEX_HOME": str(codex_home),
             "XDG_RUNTIME_DIR": runtime,
-            "DREAMFERENCE_VLLM_HOST": node,
+            "DREAMFERENCE_VLLM_HOST": f"https://localhost:{server.server_port}",
             "DREAMFERENCE_CONFIG_PATH": str(config),
             "DREAMFERENCE_RAGON_GMAIL": "false",
         }
