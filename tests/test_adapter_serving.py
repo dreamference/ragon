@@ -28,7 +28,7 @@ import urllib.request
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar
+from typing import ClassVar, Final
 
 import pytest
 from test_model_gate import _quiet_start, stop_gate
@@ -3200,7 +3200,7 @@ OK: Final[bytes] = b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
 REFUSED: Final[bytes] = b'{"success": false, "message": "in use"}'
 
 
-def cut_off(body):
+def cut_answers(body):
     """A 200 whose sender closes before the end, once in each place where an answer can be cut."""
     length = OK + b"Content-Length: %d\r\n\r\n" % len(body)
     chunked = OK + b"Transfer-Encoding: chunked\r\n\r\n%x\r\n" % len(body)
@@ -3214,12 +3214,12 @@ def cut_off(body):
     }
 
 
-@pytest.mark.parametrize("where", cut_off(b""))
+@pytest.mark.parametrize("where", cut_answers(b""))
 def test_an_unload_answer_that_ends_early_is_a_503_and_no_load(gate, where):
     port = gate["port"]
     for name in ("rust", "cpp"):
         call(port, "/v1/responses", {"model": f"{BASE}+{name}"})
-    Engine.raw, Engine.seen = {"/unload_lora_adapter": cut_off(REFUSED)[where]}, []
+    Engine.raw, Engine.seen = {"/unload_lora_adapter": cut_answers(REFUSED)[where]}, []
     with pytest.raises(urllib.error.HTTPError) as refused:
         call(port, "/v1/responses", {"model": f"{BASE}+ts"})
     assert refused.value.code == 503
@@ -3233,9 +3233,9 @@ def test_an_unload_answer_that_ends_early_is_a_503_and_no_load(gate, where):
     assert Engine.loaded == ["rust", "ts"]
 
 
-@pytest.mark.parametrize("where", cut_off(b""))
+@pytest.mark.parametrize("where", cut_answers(b""))
 def test_a_load_answer_that_ends_early_is_a_503_and_nothing_is_generated(gate, where):
-    Engine.raw = {"/load_lora_adapter": cut_off(REFUSED)[where]}
+    Engine.raw = {"/load_lora_adapter": cut_answers(REFUSED)[where]}
     with pytest.raises(urllib.error.HTTPError) as refused:
         call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
     assert refused.value.code == 503
@@ -3247,10 +3247,10 @@ def test_a_load_answer_that_ends_early_is_a_503_and_nothing_is_generated(gate, w
     assert [entry[1] for entry in Engine.seen] == ["/v1/models", "/v1/responses"]
 
 
-@pytest.mark.parametrize("where", cut_off(b""))
+@pytest.mark.parametrize("where", cut_answers(b""))
 def test_a_list_of_models_that_ends_early_is_a_503_and_nothing_is_sent(gate, where):
     # Cut before its last byte or chunk, it still reads as an engine without adapters.
-    Engine.raw = {"/v1/models": cut_off(b'{"data":[]}\n')[where]}
+    Engine.raw = {"/v1/models": cut_answers(b'{"data":[]}\n')[where]}
     with pytest.raises(urllib.error.HTTPError) as refused:
         call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
     assert refused.value.code == 503
