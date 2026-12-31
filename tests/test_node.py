@@ -2524,6 +2524,13 @@ def _program(folder):
     return program
 
 
+# Tracker #6775: the lookup's answers are POSIX paths.
+posix_lookup = pytest.mark.xfail(
+    sys.platform == "win32", strict=True, reason="bug #6775: the tests expect POSIX paths"
+)
+
+
+@posix_lookup
 @pytest.mark.parametrize("ahead", ["rel", "", "."])
 def test_the_sandbox_program_comes_only_from_an_absolute_path_entry(tmp_path, monkeypatch, ahead):
     from dreamference.node import NodeJob
@@ -2539,6 +2546,7 @@ def test_the_sandbox_program_comes_only_from_an_absolute_path_entry(tmp_path, mo
     assert NodeJob.sandbox_command(tmp_path / "tree", ["true"], False, "j")[2] == "/usr/bin/bwrap"
 
 
+@posix_lookup
 def test_the_sandbox_writes_only_the_worktree_hides_the_home_folder_and_the_gpu(
     tmp_path, monkeypatch
 ):
