@@ -236,12 +236,23 @@ fn kept_overlay_name(tls_dir: &Path) -> Option<String> {
     crate::node_tls::certified_names(tls_dir).into_iter().find(kept)
 }
 
-/// The names a `--lan` server answers to: the machine's addresses and names, and its overlay name.
-/// While `remote.json` cannot be used, that is the name the certificate keeps.
-fn served_names(home: &Path) -> Vec<String> {
-    let overlay = overlay_name(home)
-        .or_else(|| held_overlay_name(home).err().and_then(|_| kept_overlay_name(&home.join(crate::tls::TLS_DIR))));
-    lan_names().into_iter().chain(overlay).collect()
+/// What a starting server says about its overlay name.
+struct StartNames {
+    /// The names a `--lan` server answers to.
+    lan: Vec<String>,
+    /// The names of its certificate.
+    certificate: Vec<String>,
+    /// Whether the record says the node is in the overlay.
+    peer: bool,
+}
+
+/// The names of a starting server, with `read` giving what `remote.json` holds.
+fn start_names(home: &Path, label: &str, mut read: impl FnMut() -> Result<Option<String>, String>) -> StartNames {
+    let tls_dir = home.join(crate::tls::TLS_DIR);
+    let overlay = read().unwrap_or(None).or_else(|| read().err().and_then(|_| kept_overlay_name(&tls_dir)));
+    let lan = lan_names().into_iter().chain(overlay).collect();
+    let certificate = certificate_names(label, read(), &tls_dir);
+    StartNames { lan, certificate, peer: read().ok().flatten().is_some() }
 }
 
 /// Where this node's id is: `<node dir>\node-id` on Windows, `~/.config/dreamference/node-id` elsewhere.
@@ -1597,11 +1608,13 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports and states come from its
     // state file, read by the server at each request (node_sidecars.rs).
     let node_dir = crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR));
+    let label = node_label();
+    let start = start_names(&environment.home, &label, || held_overlay_name(&environment.home));
     let config = Config {
         codex_home: environment.codex_home.clone(),
         state_dir: state.clone(),
         port,
-        lan_names: if lan { served_names(&environment.home) } else { Vec::new() },
+        lan_names: if lan { start.lan } else { Vec::new() },
         public_names: ragon_airgapped::user_config_file()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|text| crate::telegram_app::front_authorities(&text))
@@ -1621,7 +1634,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         accounts_addr,
         user_config: ragon_airgapped::user_config_file(),
         forge_url: None,
-        phone_admin: phone_admin_for(&environment.home, &environment.ragon, overlay_name(&environment.home).is_some()),
+        phone_admin: phone_admin_for(&environment.home, &environment.ragon, start.peer),
         monitor: Some(environment.home.join(".local/bin/ragon-node-monitor")),
         #[cfg(target_os = "linux")]
         monitor_store: Some(environment.home.join(ragon_node_monitor::store::DB_PATH)),
@@ -1647,8 +1660,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     }
     // The supervisor should only see an open LAN port after TLS is ready.
     let tls_dir = environment.home.join(crate::tls::TLS_DIR);
-    let label = node_label();
-    let names = certificate_names(&label, held_overlay_name(&environment.home), &tls_dir);
+    let names = start.certificate;
     let OpenListeners { listeners, tls, names } = match open_listeners(port, lan, makes_own_certificate(std::env::consts::OS, lan), &tls_dir, &label, &names).await {
         Ok(opened) => opened,
         Err(why) => {
@@ -3706,15 +3718,30 @@ for line in sys.stdin:
         let name = "ragon-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
         let tls = home.join(crate::tls::TLS_DIR);
         let asked = format!("{name}:3100");
-        let answers = || crate::auth::Addresses::new(3100, &served_names(&home)).host_ok(Some(&asked));
+        let served = || start_names(&home, "office", || held_overlay_name(&home)).lan;
+        let answers = || crate::auth::Addresses::new(3100, &served()).host_ok(Some(&asked));
         std::fs::write(&file, "").unwrap();
         assert!(!answers(), "no certificate holds the name");
         let names = certificate_names("office", Ok(Some(name.to_string())), &tls);
         crate::node_tls::ensure(&tls, "office", &names).unwrap();
-        assert!(answers(), "{:?}", served_names(&home));
+        assert!(answers(), "{:?}", served());
         // A record that says the node left the overlay is heeded, whatever the certificate holds.
         std::fs::write(&file, r#"{"node_peer": false}"#).unwrap();
         assert!(!answers());
+    }
+
+    #[test]
+    fn a_record_rewritten_during_the_start_gives_one_set_of_names() {
+        let home = scratch("start-names");
+        let name = |id: u8| format!("ragon-00000000-0000-4000-8000-00000000000{id}.netbird.selfhosted");
+        for later in [Ok(Some(name(2))), Ok(None), Err("damaged".to_string())] {
+            let mut readings = vec![later.clone(), later.clone(), later.clone(), Ok(Some(name(1)))];
+            let start = start_names(&home, "office", || readings.pop().unwrap());
+            assert!(start.lan.contains(&name(1)) && !start.lan.contains(&name(2)), "{later:?}: {:?}", start.lan);
+            assert!(start.certificate.contains(&name(1)), "{later:?}: {:?}", start.certificate);
+            assert!(!start.certificate.contains(&name(2)), "{later:?}: {:?}", start.certificate);
+            assert!(start.peer, "{later:?}");
+        }
     }
 
     #[test]
