@@ -1941,33 +1941,28 @@ def test_the_recovery_command_goes_to_the_address_the_update_logged_in_to(fleet,
     assert shlex.split(command)[1].split("@")[-1] == "spark-1-direct"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="FleetProbe uses a POSIX shell")
-def test_a_rerun_fetches_a_partly_copied_model(fleet, tmp_path, monkeypatch):
+@pytest.fixture
+def interrupted_copy(fleet, tmp_path, monkeypatch):
     from dreamference.node import fleet_probe
 
     host, folder = "member", "models--org--m"
     hub = tmp_path / "member-hub"
     remote = hub / folder
-    blobs = remote / "blobs"
-    blobs.mkdir(parents=True)
-    (blobs / "weight").write_bytes(b"short")
-    snapshot = remote / "snapshots" / "revision"
-    snapshot.mkdir(parents=True)
-    (snapshot / "weights.safetensors").symlink_to("../../blobs/weight")
-
     local = tmp_path / folder
-    (local / "blobs").mkdir(parents=True)
+    for cache in (local, remote):
+        (cache / "blobs").mkdir(parents=True)
+        snapshot = cache / "snapshots" / "revision"
+        snapshot.mkdir(parents=True)
+        (snapshot / "weights.safetensors").symlink_to("../../blobs/weight")
+        (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    (remote / "blobs" / "weight").write_bytes(b"short")
     (local / "blobs" / "weight").write_bytes(b"complete weights")
-    local_snapshot = local / "snapshots" / "revision"
-    local_snapshot.mkdir(parents=True)
-    (local_snapshot / "weights.safetensors").symlink_to("../../blobs/weight")
 
-    # Supply the fixed machine readings and run the real generated model scan on the temp cache.
     monkeypatch.setenv("HF_HUB_CACHE", str(hub))
     monkeypatch.setattr(
         fleet_probe,
         "BASE_SCRIPT",
-        """v() { printf '%s=%s\\n' "$1" "$2"; }
+        """v() { printf '%s=%s\n' "$1" "$2"; }
 hub="$HF_HUB_CACHE"
 v hub "$hub"
 v dgx 1
@@ -1978,19 +1973,62 @@ v searxng true
     machine = StandIn(ready=True)
     FakeSession.machines = {host: machine}
     session = FakeSession(host, "fixture", tmp_path)
-    monkeypatch.setattr(
-        session,
-        "run",
-        lambda script: subprocess.run(
-            ["sh", "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=5
-        ),
-    )
+
+    def shell(script, input_text=None, **options):
+        return subprocess.run(
+            ["sh", "-c", script],
+            cwd=tmp_path,
+            input=input_text,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+
+    monkeypatch.setattr(session, "run", shell)
+    monkeypatch.setattr(FleetModelPlan, "hub", classmethod(lambda cls: tmp_path))
     provisioner = NodeProvisioner([host], {"model_source": "copy"})
     provisioner.plan = {"folders": [folder], "copy_images": [], "pull_images": []}
     provisioner.results[host] = {"done": []}
-
     assert provisioner._step_probe(host, session)
-    assert provisioner._step_models(host, session)
-    assert f"rsync {local} {remote}" in machine.commands, (
-        "provisioning skipped rsync for a snapshot with a truncated blob"
-    )
+    return provisioner, session, local, remote
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the fleet's POSIX commands")
+@pytest.mark.parametrize(
+    "old", [b"short", b"!" * len(b"complete weights"), b"long damaged weights"]
+)
+def test_a_rerun_fetches_a_partly_copied_model(interrupted_copy, monkeypatch, old):
+    run, session, local, remote = interrupted_copy
+    blob = remote / "blobs" / "weight"
+    blob.write_bytes(old)
+    wire = FleetSession(session.host, "fixture", local.parent)
+
+    def copy_locally(argv, capture):
+        # Keep the actual rsync flags and delta algorithm. Only replace the SSH wire.
+        transport = argv.index("-e")
+        local_argv = [*argv[:transport], "--no-whole-file", argv[-2], f"{remote}/"]
+        return subprocess.run(local_argv, capture_output=True, text=True, timeout=10)
+
+    monkeypatch.setattr(wire, "_spawn", copy_locally)
+    monkeypatch.setattr(wire, "_log", lambda *args: None)
+    monkeypatch.setattr(session, "rsync", wire.rsync)
+    assert run._step_models(session.host, session)
+    assert blob.read_bytes() == (local / "blobs" / "weight").read_bytes()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the fleet's POSIX commands")
+def test_a_shown_snapshot_with_no_source_fails_copy_mode(interrupted_copy, monkeypatch):
+    run, session, _, _ = interrupted_copy
+    monkeypatch.setattr(FleetModelPlan, "local_folders", classmethod(lambda cls, folders: []))
+    assert not run._step_models(session.host, session)
+    assert "this machine does not have" in run.results[session.host]["reason"]
+    assert session.machine.commands == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the fleet's POSIX commands")
+def test_a_shown_snapshot_that_needs_repair_is_budgeted_before_copy(interrupted_copy):
+    run, session, _, _ = interrupted_copy
+    run.results[session.host]["probe"]["free_gb"] = "21"
+    assert not run._step_models(session.host, session)
+    assert "not enough disk" in run.results[session.host]["reason"]
+    assert session.machine.commands == []

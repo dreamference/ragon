@@ -163,6 +163,22 @@ def test_files_the_hub_gave_unchanged_cost_nothing_from_here(hub):
     assert "org/m" in download and REVISION in download and "/remote/hub" in download
 
 
+def test_a_verified_cache_needs_no_hub_or_copy(hub):
+    session = RemoteSession(
+        files={"model.safetensors": BIG_SHA, "config.json": CONFIG_SHA}, downloads=(1,)
+    )
+    outcome = fetcher(hub, session)[0].ensure(FOLDER)
+    assert outcome["ok"] and outcome["sent"] == 0
+    assert not any("snapshot_download" in command for command in session.commands)
+    assert session.rsyncs == []
+
+
+def test_a_directory_without_a_checkpoint_is_not_a_manifest(hub):
+    (hub / FOLDER / "snapshots" / REVISION / "model.safetensors").unlink()
+    fetch, _ = fetcher(hub, RemoteSession())
+    assert fetch.manifest(FOLDER) is None
+
+
 def test_a_file_that_differs_from_the_hub_is_sent_with_its_blob_and_checked_again(hub):
     session = RemoteSession(gives={"model.safetensors": BIG_SHA, "config.json": "0" * 64})
     outcome = fetcher(hub, session)[0].ensure(FOLDER)
@@ -522,20 +538,20 @@ def test_hf_source_compares_a_model_the_node_already_shows(monkeypatch, tmp_path
     assert not run._models_from_hub("house-1", run.sessions["house-1"], [])
 
 
-@pytest.mark.parametrize(
-    ("source", "downloaded"),
-    [(None, [("house-1", "org/m")]), ("release", [])],
-    ids=["hub", "release-only"],
-)
-def test_hf_source_downloads_again_a_shown_model_this_machine_lacks(
-    monkeypatch, tmp_path, source, downloaded
-):
-    """The node shows it and there is nothing here to compare with: only the Hub can finish it."""
+def test_hf_source_downloads_again_a_shown_model_this_machine_lacks(monkeypatch, tmp_path):
     run = provisioner(monkeypatch, tmp_path, {})
-    monkeypatch.setattr(ModelMatrixRegistry, "get_release_source", lambda repo: source)
     assert run._models_from_hub("house-1", run.sessions["house-1"], [])
-    assert FakeFetch.downloads == downloaded
+    assert FakeFetch.downloads == [("house-1", "org/m")]
     assert not run.results["house-1"]["models_verified"]
+
+
+def test_a_shown_release_snapshot_with_no_source_fails_hf_mode(monkeypatch, tmp_path):
+    run = provisioner(monkeypatch, tmp_path, {})
+    run.model = "model"
+    monkeypatch.setattr(ModelMatrixRegistry, "get_release_source", lambda repo: "release")
+    assert not run._models_from_hub("house-1", run.sessions["house-1"], [])
+    assert "not on Hugging Face" in run.results["house-1"]["reason"]
+    assert FakeFetch.downloads == []
 
 
 def test_a_failed_download_is_copied_from_the_neighbour_over_the_lan(monkeypatch, tmp_path):
