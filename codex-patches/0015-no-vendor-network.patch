@@ -30,22 +30,20 @@ diff --git a/codex-rs/otel/src/config.rs b/codex-rs/otel/src/config.rs
 diff --git a/codex-rs/tui/src/tooltips.rs b/codex-rs/tui/src/tooltips.rs
 --- a/codex-rs/tui/src/tooltips.rs
 +++ b/codex-rs/tui/src/tooltips.rs
-@@ -76,3 +76,5 @@
+@@ -76,3 +76,4 @@
      let mut rng = rand::rng();
 -    preferred_tooltip(&mut rng, plan, fast_mode_enabled).or_else(|| pick_tooltip(&mut rng, keymap))
-+    // Ragon: no Codex or ChatGPT promotions.
 +    let _ = (plan, fast_mode_enabled);
 +    pick_tooltip(&mut rng, keymap)
  }
-@@ -214,2 +216,7 @@
+@@ -214,2 +215,6 @@
  pub(crate) fn render_tooltip(mut template: &str, keymap: Option<&RuntimeKeymap>) -> Option<String> {
-+    // Ragon: no tips that name Codex, ChatGPT or OpenAI.
 +    let lower = template.to_lowercase();
-+    if ["codex", "chatgpt", "openai", "**/import**", "**/feedback**", "**/voice"].iter().any(|w| lower.contains(w)) {
++    if ["codex", "chatgpt", "openai"].iter().chain(&["**/import**", "**/feedback**", "**/voice"]).any(|w| lower.contains(w)) {
 +        return None;
 +    }
      let mut rendered = String::new();
-@@ -248,3 +255,5 @@
+@@ -248,3 +253,5 @@
      pub(crate) fn prewarm(http_client_factory: HttpClientFactory) {
 -        if ANNOUNCEMENT_TIP.get().is_some() {
 +        // Ragon: no announcement fetch from raw.githubusercontent.com (OpenAI's own promotions).
