@@ -5037,6 +5037,57 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #5926"]
+    async fn shared_group_turns_identify_distinct_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let group = "telegram:-100";
+        Groups::apply(dir.path(), &crate::groups::Change::Allow { chat: group, name: "Team" }).unwrap();
+        for user in ["11", "22"] {
+            Groups::apply(dir.path(), &crate::groups::Change::AddMember { chat: group, user }).unwrap();
+        }
+        let (link, mut commands) = AgentHandle::channel();
+        let (record, mut forwarded) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(command) = commands.recv().await {
+                match command {
+                    crate::agent::AgentCommand::Request { method, params, reply, .. } => {
+                        let outcome = match method.as_str() {
+                            "thread/start" => json!({ "thread": { "id": "shared" } }),
+                            "turn/start" => {
+                                record.send(params).unwrap();
+                                json!({})
+                            }
+                            _ => json!({}),
+                        };
+                        let _ = reply.send(Ok(outcome));
+                    }
+                    crate::agent::AgentCommand::Web { reply, .. } => {
+                        let _ = reply.send(Ok(json!({ "thread": "shared", "level": "off" })));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let mut config = HubConfig::new(dir.path().into());
+        config.messenger_groups = true;
+        let mut hub = Hub::new(config, link, Box::new(|| false));
+        for (sender, text) in [("11", "first question"), ("22", "second question")] {
+            hub.on_inbound(Inbound::Group {
+                chat: group.into(), sender: sender.into(), tagged: true, text: text.into(),
+            }).await;
+        }
+        let first = forwarded.try_recv().unwrap();
+        assert!(forwarded.try_recv().is_err(), "the second question waits");
+        hub.on_event(json!({ "method": "turn/completed", "params": {
+            "threadId": "shared", "turn": { "id": "first", "status": "completed", "items": [] }
+        } })).await;
+        let second = forwarded.try_recv().unwrap();
+        assert_eq!(first["threadId"], second["threadId"]);
+        assert_eq!(first["input"][0]["text"], "Member 1: first question");
+        assert_eq!(second["input"][0]["text"], "Member 2: second question");
+    }
+
+    #[tokio::test]
     async fn group_stop_does_not_enqueue_a_prompt() {
         let dir = tempfile::tempdir().unwrap();
         let group = "telegram:-100";

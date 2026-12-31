@@ -321,6 +321,25 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5926"]
+    fn accepted_group_wait_announces_queue_and_keeps_reply_reference() {
+        let mut turns = GroupTurns::default();
+        let thread = open(&mut turns, "g1");
+        let waiting = turns.message("g1", "other", "second question");
+        assert!(
+            matches!(waiting.as_slice(), [Do::Send { group, sender, parts, .. }]
+                if group == "g1" && sender == "other" && parts[0].text.contains("Queued")),
+            "the accepted waiting question gets one notice: {waiting:?}"
+        );
+        let finished = || AgentEvent::TurnCompleted { thread: thread.clone(), error: None };
+        let next = turns.event(&finished());
+        assert!(matches!(next.as_slice(), [
+            Do::Send { sender: first, .. }, Do::StartTurn { sender: second, text, .. }
+        ] if first == "member" && second == "other" && text == "second question"));
+        assert!(matches!(turns.event(&finished()).as_slice(), [Do::Send { sender, .. }] if sender == "other"));
+    }
+
+    #[test]
     fn messages_wait_in_order_and_past_the_cap_are_refused_with_one_line() {
         let mut turns = GroupTurns::default();
         let thread = open(&mut turns, "g1");
