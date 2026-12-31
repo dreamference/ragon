@@ -98,4 +98,6 @@ def test_macos_counts_the_twelve_link_tests_without_the_linux_venv_cases(tmp_pat
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert "ok   #2615 install.sh writes through no link: 12 tests" in ran.stdout
     assert "n/a  #2703 and #2617 the locks of install.sh: not on macOS" in ran.stdout
-    assert f"RUN-RESULT issue=4926 result=PASS platform=mac head={'b' * 40} needs=none" in ran.stdout
+    assert (
+        f"RUN-RESULT issue=4926 result=PASS platform=mac head={'b' * 40} needs=none" in ran.stdout
+    )
