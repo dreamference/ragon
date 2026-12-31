@@ -2265,3 +2265,31 @@ fn a_project_held_behind_the_one_before_it_is_not_overdue_after_a_sleep() {
     rig.tick(T0 + HOUR + 45 * MIN);
     assert_eq!(rig.machine.started.len(), 2, "{:?}", rig.records());
 }
+
+#[test]
+#[ignore = "bug #6548"]
+fn accepted_run_now_survives_restart_before_first_tick() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + MIN);
+    let api = |control: std::sync::Arc<Control>, store: AutomationStore| {
+        ragon_automations_sched::Api::new(store, "box-a", control, std::sync::Arc::new(|| {}), std::sync::Arc::new(|| false))
+    };
+    let answer = api(std::sync::Arc::new(Control::default()), rig.store.clone())
+        .handle("POST", "/api/automations/watch/run", &Default::default(), b"", T0 + 2 * MIN)
+        .unwrap();
+    assert_eq!(answer.status, 202);
+    let run_id = answer.body["run_id"].as_str().unwrap().to_string();
+
+    // The process ends before a tick took the request: everything in memory is gone.
+    rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    rig.control = Control::default();
+    rig.tick(T0 + 3 * MIN);
+    assert_eq!(rig.machine.started, vec![run_id.clone()]);
+    assert_eq!(rig.store.find_run(&run_id).unwrap().automation_id, "watch");
+
+    // Taken once: another restart does not run it again.
+    rig.machine.running = 0;
+    rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    rig.tick(T0 + 4 * MIN);
+    assert_eq!(rig.machine.started.len(), 1);
+}
