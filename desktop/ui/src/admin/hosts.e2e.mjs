@@ -3059,7 +3059,7 @@ test("Usage export downloads the report the page shows (tracker 714)", async () 
     const [download] = await Promise.all([page.waitForEvent("download"), exportButton.click()]);
     assert.equal(download.suggestedFilename(), "usage-2026-12-01-2026-12-03-user.csv");
     assert.equal(await readFile(await download.path(), "utf8"),
-      "User,Signed-in devices,Running sessions,Tokens,API keys\r\n"
+      "User,Signed-in devices,Web sessions,Tokens,API keys\r\n"
       + "ana,2,1,1500,1\r\n"
       + "'=cmd|calc,0,0,7,0\r\n");
   } finally {

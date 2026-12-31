@@ -1018,12 +1018,12 @@
   "admin.usage.usageText.export": "Export CSV",
   "admin.usage.usageText.by_user": "User",
   "admin.usage.usageText.by_group": "Group",
-  "admin.usage.usageText.countsOnly": "Counts only. No message text is stored or shown.",
+  "admin.usage.usageText.countsOnly": "Counts only. No message text is stored or shown. Web sessions are shown as the highest count observed each day.",
   "admin.usage.usageText.none": "No usage in this period.",
   "admin.usage.usageText.badPeriod": "Pick a start date that is not after the end date.",
   "admin.usage.usageText.failed": "The usage report could not be loaded.",
   "admin.usage.usageText.devices": "Signed-in devices",
-  "admin.usage.usageText.sessions": "Running sessions",
+  "admin.usage.usageText.sessions": "Web sessions",
   "admin.usage.usageText.tokens": "Tokens",
   "admin.usage.usageText.key": "Name",
   "admin.usage.usageText.total": "Total",
@@ -2132,5 +2132,6 @@
   "admin.forge.forgeText.backupDestinationWarnings.unavailable": "The selected backup destination is unavailable.",
   "admin.forge.forgeText.backupIncompleteCopies": "Backup did not reach its destination.",
   "admin.backups.backupsText.jobUnread": "The progress of this job cannot be read. See Jobs for how it ended.",
-  "admin.usage.usageText.ungrouped": "Ungrouped"
+  "admin.usage.usageText.ungrouped": "Ungrouped",
+  "admin.traces.tracesText.charts.ragon.engine.sessions": "Running sessions"
 }

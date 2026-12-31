@@ -12,6 +12,14 @@ Check your node's health, manage accounts and run maintenance from the Admin vie
 
 The available actions depend on your account and the selected node. Some actions ask you to enter your password again. For certain destructive actions, you also type the node's name. Open **Jobs** to follow a long operation or cancel it where available.
 
+## Usage
+
+Open **Usage**, choose a UTC date range, and group the report by user, group, or day.
+The report shows token totals and observed daily peaks for distinct signed-in devices,
+web sessions, and active API keys. The **Web sessions** column covers browser sign-ins,
+including sessions observed by the node's public web listener. The counts stay on the
+node. You can export the report as CSV.
+
 ## Actions to type on the node {#node-commands}
 
 Some changes need root on the node, and the web server cannot make them. The page then shows the command to type in a terminal on that node, with a **Copy** button:

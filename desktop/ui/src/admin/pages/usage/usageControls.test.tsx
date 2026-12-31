@@ -77,6 +77,8 @@ describe("the Usage page", () => {
     expect(asked).toEqual([{ from: "2026-12-21", to: "2026-12-21", by: "user" }]);
     expect(drawn("tbody")).toEqual(["ann 2 1 1,200 0", "bob 1 3 34 2"]);
     expect(drawn("tfoot")).toEqual(["Total 3 4 1,234 2"]);
+    expect(host.querySelector("thead")!.textContent).toContain("Web sessions");
+    expect(host.textContent).toContain("Web sessions are shown as the highest count observed each day.");
     expect(host.querySelector("h2")!.textContent).toBe("2026-12-21 through 2026-12-21 (UTC) · User");
 
     await group("Group");
@@ -116,7 +118,7 @@ describe("the Usage page", () => {
     await change("from", "2026-12-01");
     await press("export");
     expect(saved).toEqual([["usage-2026-12-21-2026-12-21-group.csv",
-      "Group,Signed-in devices,Running sessions,Tokens,API keys\r\nlab,3,4,1234,2\r\n"]]);
+      "Group,Signed-in devices,Web sessions,Tokens,API keys\r\nlab,3,4,1234,2\r\n"]]);
   });
 
   it("labels ungrouped usage in the report and the CSV", async () => {
@@ -129,7 +131,7 @@ describe("the Usage page", () => {
     expect.soft(drawn("tbody")).toEqual(["Ungrouped 0 0 14 0", "lab 3 4 1,234 2"]);
     expect(drawn("tfoot")).toEqual(["Total 3 4 1,248 2"]);
     expect.soft(saved).toEqual([["usage-2026-12-21-2026-12-21-group.csv",
-      "Group,Signed-in devices,Running sessions,Tokens,API keys\r\nUngrouped,0,0,14,0\r\nlab,3,4,1234,2\r\n"]]);
+      "Group,Signed-in devices,Web sessions,Tokens,API keys\r\nUngrouped,0,0,14,0\r\nlab,3,4,1234,2\r\n"]]);
   });
 
   it("labels the Python node's ungrouped key the same way", async () => {
@@ -140,7 +142,7 @@ describe("the Usage page", () => {
 
     expect.soft(drawn("tbody")).toEqual(["Ungrouped 0 0 14 0"]);
     expect(saved).toEqual([["usage-2026-12-21-2026-12-21-group.csv",
-      "Group,Signed-in devices,Running sessions,Tokens,API keys\r\nUngrouped,0,0,14,0\r\n"]]);
+      "Group,Signed-in devices,Web sessions,Tokens,API keys\r\nUngrouped,0,0,14,0\r\n"]]);
   });
 
   it("hands the report to the browser as a file, on the page as the app draws it", async () => {
@@ -157,7 +159,7 @@ describe("the Usage page", () => {
     await press("show");
     await press("export");
     expect(files.map(([name]) => name)).toEqual(["usage-2026-12-20-2026-12-21-user.csv"]);
-    expect(await files[0][1]?.text()).toBe("User,Signed-in devices,Running sessions,Tokens,API keys\r\nann,2,1,1200,0\r\nbob,1,3,34,2\r\n");
+    expect(await files[0][1]?.text()).toBe("User,Signed-in devices,Web sessions,Tokens,API keys\r\nann,2,1,1200,0\r\nbob,1,3,34,2\r\n");
   });
 
   it("takes the old report away when the next one fails", async () => {
