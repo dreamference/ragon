@@ -728,6 +728,27 @@ fn a_queued_run_survives_a_restart_without_a_second_copy() {
 }
 
 #[test]
+fn restart_does_not_dispatch_occurrence_already_started_from_saved_queue() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.running = 1;
+    rig.tick(T0 + HOUR + 10_000);
+    let queue = rig.store.sidecars_root().join("queue.json");
+    let before = std::fs::read(&queue).unwrap();
+    rig.machine.running = 0;
+    rig.tick(T0 + HOUR + 20_000);
+    assert_eq!(rig.machine.started.len(), 1);
+    // Crash after the run was recorded and launched, before the shorter queue was saved.
+    std::fs::write(&queue, before).unwrap();
+    let mut again = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    let mut machine = Fake::new();
+    machine.alive = true;
+    again.tick(&mut machine, &rig.control, T0 + HOUR + 30_000).unwrap();
+    assert!(machine.started.is_empty(), "{:?}", machine.started);
+    assert_eq!(rig.records().len(), 1);
+}
+
+#[test]
 fn a_skipped_manual_run_keeps_the_run_id_the_caller_was_given() {
     let mut rig = rig(HOURLY);
     rig.machine.project_missing = true;
