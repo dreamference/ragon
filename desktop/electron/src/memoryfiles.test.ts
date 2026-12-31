@@ -129,6 +129,25 @@ describe("the memory files", () => {
     }
   });
 
+  it.skipIf(process.platform !== "win32").fails("#5944 retries a temporarily refused Memory replacement", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-memory-retry-"));
+    const root = path.join(home, "memories");
+    const file = path.join(root, "MEMORY.md");
+    fs.mkdirSync(root);
+    fs.writeFileSync(file, "previous");
+    const transient = Object.assign(new Error("rename temporarily refused"), { code: "EPERM" });
+    const replace = vi.spyOn(fs.promises, "rename").mockRejectedValueOnce(transient);
+    try {
+      await writeMemoryFile(home, "MEMORY.md", "updated");
+      expect(replace).toHaveBeenCalledTimes(2);
+      expect(fs.readFileSync(file, "utf8")).toBe("updated");
+      expect(fs.readdirSync(root)).toEqual(["MEMORY.md"]);
+    } finally {
+      replace.mockRestore();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("writes nothing else: not another name, not a path, not a file that is gone", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-memories-refuse-"));
     fs.mkdirSync(path.join(home, "memories"));
