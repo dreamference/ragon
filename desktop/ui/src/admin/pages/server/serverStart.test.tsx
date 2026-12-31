@@ -118,7 +118,7 @@ describe("while the web server refuses a start", () => {
     await until(() => expect(commands(host)[0]).toBe("ragon-admin server start --port 8124"));
   });
 
-  it.fails("configured_stop_survives_unavailable_health: a status with the port alone keeps Stop and Restart (#6557)", async () => {
+  it("configured_stop_survives_unavailable_health: a status with the port alone keeps Stop and Restart (#6557)", async () => {
     status = { port: 8123 };
     await show();
     expect(button(host, "Stop server").disabled).toBe(false);
