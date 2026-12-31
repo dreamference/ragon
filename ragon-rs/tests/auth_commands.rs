@@ -752,7 +752,6 @@ async fn logout_all_deletes_the_sessions_then_the_stored_sign_in() {
 }
 
 #[test]
-#[ignore = "bug #6519: a node gets the client instructions after logout"]
 async fn logout_says_how_to_pair_sync_again() {
     let stub = stub(&[]);
     let cases = [
