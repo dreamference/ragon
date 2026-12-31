@@ -507,9 +507,7 @@ pub fn save_download(home: &Path, filename: &str, bytes: &[u8]) -> io::Result<Pa
 
 /// The user's home directory, where `Downloads/Ragon` lives.
 pub fn user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
+    ragon_airgapped::home_dir()
 }
 
 /// Origin of a download's address, or `None` when it is not a web address.

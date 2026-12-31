@@ -314,6 +314,10 @@ def test_an_idle_daemon_is_restarted_from_the_installed_ragon(node, selection):
     answer = reply(node.daemon("update"))
 
     assert node.called.read_text(encoding="utf-8").strip() == "update"
+    # The script is given the installed one's name without the prefix of a resolved Windows path (#1357).
+    target = node.target.read_text(encoding="utf-8-sig").strip()
+    assert not target.startswith("\\\\?\\"), target
+    assert Path(target).samefile(node.ragon), target
     running = reply(node.daemon("version"))
     assert running["status"] == "running" and running["backend"] == "pid"
     assert Path(running["managedCodexPath"]) == node.ragon

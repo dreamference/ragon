@@ -659,16 +659,7 @@ impl Host for RealHost {
     }
 
     fn home(&self) -> Option<String> {
-        #[cfg(unix)]
-        {
-            std::env::var("HOME").ok()
-        }
-        #[cfg(not(unix))]
-        {
-            std::env::var("HOME")
-                .or_else(|_| std::env::var("USERPROFILE"))
-                .ok()
-        }
+        ragon_node_locator::home_dir()?.into_os_string().into_string().ok()
     }
 
     fn env(&self, name: &str) -> Option<String> {

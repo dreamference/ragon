@@ -831,10 +831,18 @@ fn app_is_running() -> bool {
     } else {
         ragon_safegit::programs::start("pgrep").args(["-x", "Ragon"]).output()
     };
-    match probe {
-        Ok(output) if cfg!(windows) => String::from_utf8_lossy(&output.stdout).contains("Ragon.exe"),
-        Ok(output) => output.status.success(),
-        Err(_) => false,
+    let answer = probe.ok().map(|output| (output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned()));
+    said_running(cfg!(windows), answer)
+}
+
+/// What the probe of [`app_is_running`] said: whether it succeeded, and its output; `None` when it
+/// did not start. Windows refuses `tasklist` to an ordinary account over ssh: the app may be running then.
+fn said_running(windows: bool, answer: Option<(bool, String)>) -> bool {
+    match answer {
+        Some((true, text)) if windows => text.contains("Ragon.exe"),
+        _ if windows => true,
+        Some((found, _)) => found,
+        None => false,
     }
 }
 
@@ -1797,7 +1805,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         match asset {
             None => println!("ℹ️  release {tag} carries no desktop app for this machine; keeping the installed one"),
             Some(_) if (source.app_running)() => println!(
-                "⚠️  The desktop app is running, so it was not updated: quit Ragon, then run `ragon update` again"
+                "⚠️  The desktop app is running or could not be looked for, so it was not updated: quit Ragon, then run `ragon update` again"
             ),
             Some(asset) => {
                 let expected = parse_sums(&String::from_utf8_lossy(&all_sums))
@@ -3633,6 +3641,21 @@ pub(crate) mod tests {
         place_plugin_mirror(staged);
         assert!(!stage.exists());
         assert!(dest.join("keep").is_dir());
+    }
+
+    /// #3696: Windows refuses an ordinary account's `tasklist` over ssh. The app may be running then.
+    #[test]
+    fn an_app_that_could_not_be_looked_for_counts_as_running() {
+        let said = |ok: bool, text: &str| Some((ok, text.to_string()));
+        assert!(said_running(true, said(true, "Ragon.exe   4242 Console   1   90,000 K")));
+        // A filter that matches nothing is a success.
+        assert!(!said_running(true, said(true, "INFO: No tasks are running which match the specified criteria.")));
+        assert!(said_running(true, said(false, "")));
+        assert!(said_running(true, None));
+        // `pgrep` fails when it finds nothing, and need not be there.
+        assert!(said_running(false, said(true, "4242")));
+        assert!(!said_running(false, said(false, "")));
+        assert!(!said_running(false, None));
     }
 
     #[test]

@@ -739,11 +739,7 @@ fn repair_reset() -> i32 {
 
 /// `~/.local/share/dreamference/monitor/node/monitor.sqlite` (section 5.2).
 fn default_db() -> Option<PathBuf> {
-    #[cfg(unix)]
-    let home = std::env::var_os("HOME")?;
-    #[cfg(not(unix))]
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(ragon_node_monitor::store::DB_PATH))
+    Some(ragon_node_locator::home_dir()?.join(ragon_node_monitor::store::DB_PATH))
 }
 
 #[cfg(test)]

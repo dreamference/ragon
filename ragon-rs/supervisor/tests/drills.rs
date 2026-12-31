@@ -169,12 +169,26 @@ fn server(dir: &Path, port: u16, words: &[&str], engine: bool) -> Output {
     command.output().unwrap()
 }
 
+/// Windows refuses `taskkill` to an ordinary account over ssh; its own processes it may still end.
+#[cfg(windows)]
 fn kill_pid(pid: u32) {
-    let status = if cfg!(windows) {
-        Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output().unwrap().status
-    } else {
-        Command::new("kill").args(["-9", &pid.to_string()]).output().unwrap().status
-    };
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+
+    // SAFETY: plain Win32 calls on a pid we own; the handle is checked before use and closed once.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        assert_ne!(handle, 0, "could not open {pid}: error {}", GetLastError());
+        let ended = TerminateProcess(handle, 1);
+        let error = GetLastError();
+        CloseHandle(handle);
+        assert_ne!(ended, 0, "could not kill {pid}: error {error}");
+    }
+}
+
+#[cfg(not(windows))]
+fn kill_pid(pid: u32) {
+    let status = Command::new("kill").args(["-9", &pid.to_string()]).output().unwrap().status;
     assert!(status.success(), "could not kill {pid}");
 }
 
@@ -1703,6 +1717,7 @@ fn server_job_submits_runs_reads_and_cancels_on_a_mac() {
             .arg("--jobs-dir")
             .arg(&jobs)
             .env("HOME", &dir)
+            .env("USERPROFILE", &dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

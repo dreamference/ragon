@@ -59,7 +59,7 @@ pub fn parse_source(text: &str, cwd: &Path) -> Result<Source, String> {
         return Err(format!("{text}: only github.com URLs can be installed from"));
     }
     let local = if let Some(rest) = text.strip_prefix("~/") {
-        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(rest))
+        ragon_node_locator::home_dir().map(|home| home.join(rest))
     } else if text.starts_with('/') || text.starts_with("./") || text.starts_with("../") || text == "." {
         Some(cwd.join(text))
     } else {

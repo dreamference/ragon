@@ -99,3 +99,37 @@ fn tempdir(name: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+/// #2973: Codex's sign-in finds the primary in the `config.toml` of the one home folder that every part of Ragon takes:
+/// the profile on Windows (Git Bash sets a `HOME` of its own), `HOME` elsewhere. Without it, or with it empty, the other.
+#[test]
+fn the_sign_in_asks_the_primary_of_the_one_home_folder() {
+    use codex_http_client::{HttpClientFactory, OutboundProxyPolicy};
+    use codex_login::{AuthCredentialsStoreMode, AuthKeyringBackendKind, AuthRouteConfig, ServerOptions};
+    let root = tempfile::tempdir().unwrap();
+    for home in ["first", "second"] {
+        std::fs::create_dir_all(root.path().join(home).join(".codex")).unwrap();
+        let config = format!("chatgpt_base_url = \"https://{home}.example/backend-api\"\n");
+        std::fs::write(root.path().join(home).join(".codex/config.toml"), config).unwrap();
+    }
+    let issuer = || {
+        let route = AuthRouteConfig::from_http_client_factory(HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault));
+        let (store, keyring) = (AuthCredentialsStoreMode::File, AuthKeyringBackendKind::default());
+        ServerOptions::new(root.path().to_path_buf(), "client".into(), None, store, keyring, route).issuer
+    };
+    let (first, second) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    // SAFETY: each case of this file runs alone in a process of its own (test_home.rs).
+    unsafe {
+        std::env::remove_var("RAGON_ISSUER");
+        std::env::remove_var("CODEX_HOME");
+        std::env::set_var(first, root.path().join("first"));
+        std::env::set_var(second, root.path().join("second"));
+    }
+    assert_eq!(issuer(), "https://first.example");
+    // SAFETY: as above.
+    unsafe { std::env::set_var(first, "") };
+    assert_eq!(issuer(), "https://second.example", "{first} is empty");
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(first) };
+    assert_eq!(issuer(), "https://second.example", "no {first}");
+}

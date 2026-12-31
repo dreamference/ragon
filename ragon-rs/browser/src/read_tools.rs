@@ -7818,6 +7818,59 @@ mod tests {
         assert_eq!(recorded_methods(&recorded, "IO.close").len(), 1);
     }
 
+    /// #2973: with no folder set for the test, a download is under the one home folder of every
+    /// part of Ragon: `HOME`, and without it, or with it empty, the profile folder.
+    #[test]
+    fn a_download_is_saved_under_the_one_home_folder() {
+        const EXPECTED: &str = "RAGON_TEST_DOWNLOAD_HOME";
+        if let Some(home) = std::env::var_os(EXPECTED).map(PathBuf::from) {
+            let (_dir, dispatcher, _recorded, _injector, _channel, _turn) = bu18_dispatcher(false);
+            let mut session = dispatcher.session().lock().unwrap();
+            session.approved_downloads.push(ApprovedDownload {
+                session_id: "agent-session-1".to_owned(),
+                request_id: "dl-9".to_owned(),
+                filename: "report.zip".to_owned(),
+                size: None,
+            });
+            session.service_downloads();
+            let saved = home.join("Downloads/Ragon/report.zip");
+            assert_eq!(
+                session.take_notes(),
+                vec![format!("download saved: {}", saved.display())]
+            );
+            return;
+        }
+        for value in [Some("first"), Some(""), None] {
+            let root = tempfile::tempdir().unwrap();
+            let (first, second) = (root.path().join("first"), root.path().join("second"));
+            for home in [&first, &second] {
+                std::fs::create_dir_all(home).unwrap();
+            }
+            let expected = if value == Some("first") { &first } else { &second };
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "read_tools::tests::a_download_is_saved_under_the_one_home_folder",
+                ])
+                .env(EXPECTED, expected)
+                .env("USERPROFILE", &second)
+                .env_remove("HOME");
+            match value {
+                Some("") => _ = child.env("HOME", ""),
+                Some(_) => _ = child.env("HOME", &first),
+                None => {}
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success(),
+                "HOME={value:?}: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            assert!(expected.join("Downloads/Ragon/report.zip").is_file());
+        }
+    }
+
     #[test]
     fn a_download_in_the_users_own_browser_is_refused_even_when_the_origin_allows_it() {
         let (dir, dispatcher, recorded, _injector, channel, _turn) = bu18_dispatcher(true);

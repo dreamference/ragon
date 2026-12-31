@@ -59,3 +59,29 @@ fn bad_arguments_exit_2_and_store_nothing() {
     let out = run(&["--text", "t"]);
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// #2973: where `HOME` and the profile folder differ, the store is in the one that every part of Ragon takes: the
+/// profile on Windows (Git Bash sets a `HOME` of its own), `HOME` elsewhere. Without it, or with it empty, in the other.
+#[test]
+fn the_store_is_in_the_one_home_folder() {
+    let (first, second) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    for case in [Some("first"), Some(""), None] {
+        let root = tempfile::tempdir().unwrap();
+        // The monitor makes the store's folder, not this command.
+        for home in ["first", "second"] {
+            let store = root.path().join(home).join(ragon_node_monitor::store::DB_PATH);
+            std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        }
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ragon-node-monitor"));
+        command.args(["notice-add", "--text", "t"]).env_remove(first).env(second, root.path().join("second"));
+        match case {
+            Some("") => _ = command.env(first, ""),
+            Some(folder) => _ = command.env(first, root.path().join(folder)),
+            None => {}
+        }
+        let out = command.output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{first}={case:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let stored = |folder: &str| root.path().join(folder).join(ragon_node_monitor::store::DB_PATH).exists();
+        assert_eq!((stored("first"), stored("second")), if case == Some("first") { (true, false) } else { (false, true) }, "{first}={case:?}");
+    }
+}

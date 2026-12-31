@@ -14,8 +14,8 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
-const VARS: [&str; 11] = [
-    "RAGON_ADVISOR_HOME", "CODEX_HOME", "HOME", "RAGON_ADVISOR_URL", "RAGON_ADVISOR_TOKEN", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIR",
+const VARS: [&str; 12] = [
+    "RAGON_ADVISOR_HOME", "CODEX_HOME", "HOME", "USERPROFILE", "RAGON_ADVISOR_URL", "RAGON_ADVISOR_TOKEN", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIR",
     "RAGON_ADVISOR_LEVEL", "RAGON_ADVISOR_BACKGROUND", "RAGON_ADVISOR_WAIT_MS", "RAGON_ADVISOR_QUEUE_WAIT_MS",
 ];
 
@@ -93,6 +93,24 @@ fn from_process_reads_each_variable_and_ignores_empty_or_unparsable_ones() {
     // No HOME and no CODEX_HOME: the relative default.
     clear();
     assert_eq!(Env::from_process().home, PathBuf::from(".codex/advisor"));
+    // #2973: where HOME and the profile folder differ, both folders are in the one that every part of Ragon takes:
+    // the profile on Windows (Git Bash sets a HOME of its own), HOME elsewhere. Without it, or with it empty, the other.
+    let (first, second) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    let kept = std::env::var_os("RAGON_ADVISOR_STATE_DIR");
+    unsafe { std::env::remove_var("RAGON_ADVISOR_STATE_DIR") };
+    set(second, "/second");
+    for (value, home) in [(Some("/first"), "/first"), (Some(""), "/second"), (None, "/second")] {
+        match value {
+            Some(value) => set(first, value),
+            None => unsafe { std::env::remove_var(first) },
+        }
+        assert_eq!(Env::from_process().home, PathBuf::from(home).join(".codex").join("advisor"), "{first}={value:?}");
+        let state = PathBuf::from(home).join(".local/share/dreamference/advisor");
+        assert_eq!(ragon_advise::setup::state_dir(), Some(state), "{first}={value:?}");
+    }
+    if let Some(kept) = kept {
+        unsafe { std::env::set_var("RAGON_ADVISOR_STATE_DIR", kept) };
+    }
     clear();
 }
 

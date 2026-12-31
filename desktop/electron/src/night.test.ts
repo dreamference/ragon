@@ -9,7 +9,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { nightTimerChip } from "../../ui/src/nighttimer";
-import { addRepeating, addTask, dropTask, listRepeating, nightStatus, nodeName, readReport, readReports, readTasks, runNow } from "./night";
+import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightStatus, nodeName, readReport, readReports, readTasks, runNow } from "./night";
 import { taskDetails, transcriptOf } from "./night";
 import { applyTask, reportBlock, taskNote } from "./night";
 
@@ -274,6 +274,31 @@ if (process.argv[4] === "list") {
     expect(tasks[0]).toMatchObject({ cadence: "days", days: ["mon", "wed"], every: null, day: null });
     expect(tasks[1]).toMatchObject({ cadence: "every", every: 3, test: "pytest", lastQueued: "2015-10-27" });
     expect(tasks[2]).toMatchObject({ cadence: "monthly", day: 31, days: null });
+  });
+
+  it("lists and drops from the home folder `ragon` takes, not from another one a shell named (#2973)", async () => {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-home-")));
+    const [first, second] = ["first", "second"].map((name) => path.join(root, name));
+    for (const folder of [first, second]) fs.mkdirSync(folder);
+    const log = path.join(root, "calls.txt");
+    const admin = nodeScript(root, "ragon-admin", `require("fs").appendFileSync(${JSON.stringify(log)}, process.cwd() + "|" + process.argv[4] + "\\n");`);
+    // Windows goes by the profile folder, the others by HOME; without it, or with it empty, by the other of the two.
+    const [name, other] = process.platform === "win32" ? ["USERPROFILE", "HOME"] : ["HOME", "USERPROFILE"];
+    const saved = { [name]: process.env[name], [other]: process.env[other] };
+    try {
+      process.env[other] = second;
+      for (const value of [first, ""]) {
+        process.env[name] = value;
+        await listRepeating(admin);
+        await dropRepeating(admin, "r000000000001");
+      }
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    expect(fs.readFileSync(log, "utf8").trim().split("\n")).toEqual([`${first}|list`, `${first}|drop`, `${second}|list`, `${second}|drop`]);
   });
 
   it("reads the night-shift automation `ragon-admin night enable` writes now, not only the old timer", async () => {

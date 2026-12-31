@@ -25,6 +25,7 @@ path = "src/main.rs"
 [dependencies]
 ragon-log = { path = "../log" }
 ragon-monitor = { path = "../monitor" }
+ragon-node-locator = { path = "../node-locator" }
 ragon-safegit = { path = "../safegit" }
 # The hidden subcommand `telemetry-store`: the telemetry store as a process of its own.
 ragon-telemetry-store = { path = "../telemetry-store" }

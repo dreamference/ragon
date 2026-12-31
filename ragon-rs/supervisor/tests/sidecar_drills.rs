@@ -162,12 +162,26 @@ fn stop(mut child: Supervisor, state: &Path) {
     }
 }
 
+/// Windows refuses `taskkill` to an ordinary account over ssh; its own processes it may still end.
+#[cfg(windows)]
 fn kill_pid(pid: u32) {
-    let status = if cfg!(windows) {
-        Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output().unwrap().status
-    } else {
-        Command::new("kill").args(["-9", &pid.to_string()]).output().unwrap().status
-    };
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+
+    // SAFETY: plain Win32 calls on a pid we own; the handle is checked before use and closed once.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        assert_ne!(handle, 0, "could not open {pid}: error {}", GetLastError());
+        let ended = TerminateProcess(handle, 1);
+        let error = GetLastError();
+        CloseHandle(handle);
+        assert_ne!(ended, 0, "could not kill {pid}: error {error}");
+    }
+}
+
+#[cfg(not(windows))]
+fn kill_pid(pid: u32) {
+    let status = Command::new("kill").args(["-9", &pid.to_string()]).output().unwrap().status;
     assert!(status.success(), "could not kill {pid}");
 }
 
@@ -448,10 +462,7 @@ fn process_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .output()
-            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+        ragon_supervisor::process::is_running(pid)
     }
 }
 

@@ -18,7 +18,7 @@ fn main() {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let mut state = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/dreamference/name"));
+    let mut state = ragon_node_locator::home_dir().map(|home| home.join(".config/dreamference/name"));
     let (mut level_seen, mut level_off) = (false, true);
     let mut words: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -38,7 +38,7 @@ fn main() {
             }
         }
     }
-    let Some(dir) = state else { fail("HOME is not set; pass --state DIR", 1) };
+    let Some(dir) = state else { fail("there is no home folder; pass --state DIR", 1) };
     let airgapped_on = !(level_seen && level_off);
     // The air-gap refusal comes before the missing-address one, and both before any connection.
     if !airgapped_on && service.is_none() {

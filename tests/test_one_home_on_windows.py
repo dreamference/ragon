@@ -20,20 +20,11 @@ MAY_READ_HOME = {
     "web/src/admin/runtime.rs": "the rule for a given system",
     "src/auth/pin.rs": "not compiled for Windows",
     "src/supervisor_macos.rs": "macOS",
-    "supervisor/src/cli.rs": "the service's own command",
-    "supervisor/src/job_cli.rs": "the service's own command",
     "supervisor/src/job_exec.rs": "Linux and macOS jobs",
     "remote-node/src/paths.rs": "Windows ignores HOME there",
-    "names/src/name_main.rs": "the node's name service",
-    "node-monitor/src/main.rs": "the node's monitor",
-    "node-monitor/src/host.rs": "the node's monitor",
     "log/src/writer.rs": "diagnostics, in LOCALAPPDATA on Windows",
     "log/src/telemetry/mod.rs": "diagnostics, in LOCALAPPDATA on Windows",
     "log/src/redact.rs": "what is taken out of a log line",
-    "browser/src/downloads.rs": "the browser's folder",
-    "skills/src/install.rs": "a `~` in a path that was typed",
-    "advise/src/hook.rs": "Codex's own folder",
-    "advise/src/setup.rs": "Codex's own folder",
 }
 
 
@@ -56,6 +47,21 @@ def test_no_part_reads_home_by_a_rule_of_its_own() -> None:
     assert len(found) > 5, "the search no longer finds the rule itself"
     assert sorted(found - MAY_READ_HOME.keys()) == []
     assert sorted(MAY_READ_HOME.keys() - found) == [], "no longer needed here"
+
+
+def test_no_patch_adds_a_home_rule_of_its_own() -> None:
+    """A patched crate asks `ragon_airgapped::home_dir`: `std::env::home_dir` takes no `HOME` on Windows,
+    and nowhere the second folder when the first is not set."""
+    patches = sorted((CRATES.parent / "codex-patches").glob("*.patch"))
+    assert patches, "the search no longer finds the patches"
+    reads = [
+        f"{patch.name}: {line[1:].strip()}"
+        for patch in patches
+        for line in patch.read_text(encoding="utf-8").splitlines()
+        if line.startswith("+")
+        and (READS_HOME.search(line.split("//")[0]) or "env::home_dir(" in line.split("//")[0])
+    ]
+    assert reads == []
 
 
 #: A child process given a home of the test's own through `HOME`.

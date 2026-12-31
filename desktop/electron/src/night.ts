@@ -5,6 +5,7 @@
 // launcher's own command, so the window never writes a task file itself; Run now starts
 // `ragon-admin night run`, the runner, which gives way to a busy machine on its own. No Electron here.
 
+import { userHome } from "./bridge";
 import { command } from "./platform";
 import { driverOverrides, gitEnv, gitProgram, hardenedArgs } from "./git";
 import fs from "node:fs";
@@ -469,7 +470,7 @@ export async function addRepeating(admin: string, repo: unknown, task: unknown, 
 
 /** The repeating tasks (`ragon-admin night every list`, one JSON object a line); a cadence this window does not know is left out. */
 export async function listRepeating(admin: string): Promise<RepeatingTask[]> {
-  const output = await run(admin, ["night", "every", "list"], process.env.HOME ?? "/");
+  const output = await run(admin, ["night", "every", "list"], userHome() ?? "/");
   const found: RepeatingTask[] = [];
   for (const line of output.split("\n")) {
     try {
@@ -495,5 +496,5 @@ export async function listRepeating(admin: string): Promise<RepeatingTask[]> {
 /** Stops repeating a task (`ragon-admin night every drop <id>`). */
 export function dropRepeating(admin: string, id: unknown): Promise<string> {
   if (typeof id !== "string" || !TEMPLATE.test(id)) return Promise.reject(new Error("not a repeating task"));
-  return run(admin, ["night", "every", "drop", id], process.env.HOME ?? "/");
+  return run(admin, ["night", "every", "drop", id], userHome() ?? "/");
 }

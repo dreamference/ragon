@@ -361,6 +361,7 @@ fn the_binary_takes_its_flags_in_the_order_ragon_admin_sends_them() {
     let out = Command::new(env!("CARGO_BIN_EXE_ragon-name"))
         .args(["--airgapped", "off", "claim", "alice", "--address", "198.51.100.7", "--service", &base])
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env_remove("RAGON_NAME_SERVICE")
         .output()
         .unwrap();
@@ -371,6 +372,7 @@ fn the_binary_takes_its_flags_in_the_order_ragon_admin_sends_them() {
     let out = Command::new(env!("CARGO_BIN_EXE_ragon-name"))
         .args(["--airgapped", "off", "release", "--airgapped", "on", "--service", &base])
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -386,5 +388,34 @@ fn a_name_flag_without_its_value_is_an_error() {
         let (code, err) = run_name(args);
         assert_eq!(code, 2, "{err}");
         assert!(err.contains("needs a value"), "{err}");
+    }
+}
+
+/// #2973: where `HOME` and the profile folder differ, the state is in the one that every part of Ragon takes: the
+/// profile on Windows (Git Bash sets a `HOME` of its own), `HOME` elsewhere. Without it, or with it empty, in the other.
+#[test]
+fn the_state_is_in_the_one_home_folder() {
+    let (svc, _zone) = service();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || http::serve(l, svc));
+    let (first, second) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    for (case, name) in [(Some("first"), "alice"), (Some(""), "bob-one"), (None, "carol-one")] {
+        let root = tmp(&format!("one-home-{name}"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ragon-name"));
+        command
+            .args(["--airgapped", "off", "claim", name, "--address", "198.51.100.7", "--service", &base])
+            .env_remove(first)
+            .env(second, root.join("second"))
+            .env_remove("RAGON_NAME_SERVICE");
+        match case {
+            Some("") => _ = command.env(first, ""),
+            Some(folder) => _ = command.env(first, root.join(folder)),
+            None => {}
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{first}={case:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let key = |folder: &str| root.join(folder).join(".config/dreamference/name/name-key").exists();
+        assert_eq!((key("first"), key("second")), if case == Some("first") { (true, false) } else { (false, true) }, "{first}={case:?}");
     }
 }

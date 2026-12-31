@@ -102,7 +102,8 @@ pub struct Env {
 
 pub fn advisor_home(var: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     var("RAGON_ADVISOR_HOME").map(PathBuf::from).unwrap_or_else(|| {
-        let codex = var("CODEX_HOME").map(PathBuf::from).or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".codex")));
+        let home = || ragon_airgapped::home_of(&|name| var(name).map(Into::into));
+        let codex = var("CODEX_HOME").map(PathBuf::from).or_else(|| home().map(|home| home.join(".codex")));
         codex.unwrap_or_else(|| PathBuf::from(".codex")).join("advisor")
     })
 }

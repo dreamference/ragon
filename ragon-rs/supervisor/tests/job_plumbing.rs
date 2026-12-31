@@ -68,6 +68,24 @@ fn jobs_dir_env_overrides_and_empty_is_ignored() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// #2973: the jobs folder is in the one home folder of every part of Ragon: `HOME`, and without it, or with it empty, the
+/// profile folder. A Mac node's jobs folder is fixed, and a Windows node's is under ProgramData (one_home.rs).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_jobs_folder_is_in_the_one_home_folder() {
+    let root = temp("one-home");
+    let (home, profile, empty) = (root.join("home"), root.join("profile"), std::path::Path::new(""));
+    let clear = ["RAGON_JOBS_DIR", "CODEX_HOME", "HOME"];
+    let found = |env: &[(&str, &std::path::Path)]| job(&["status", JOB], env, &clear).0;
+    jobs_with_record(&profile.join(".ragon/jobs"));
+    assert_eq!(found(&[("USERPROFILE", &profile)]), 0, "no HOME");
+    assert_eq!(found(&[("HOME", empty), ("USERPROFILE", &profile)]), 0, "HOME is empty");
+    assert_eq!(found(&[("HOME", &home), ("USERPROFILE", &profile)]), 1, "HOME goes before the profile");
+    jobs_with_record(&home.join(".ragon/jobs"));
+    assert_eq!(found(&[("HOME", &home), ("USERPROFILE", &root.join("none"))]), 0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn list_entry_projects_the_listed_keys_and_prune_after() {
     let record = json::parse(

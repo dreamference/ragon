@@ -101,7 +101,7 @@ pub fn default_state_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir).join("ragon").join("node");
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = ragon_airgapped::home_dir().unwrap_or_else(|| PathBuf::from("."));
     home.join(".local").join("state").join("ragon").join("node")
 }
 
@@ -1347,10 +1347,10 @@ fn advisor_half() -> Result<bool, String> {
     if mac_advisor_half(Path::new("/Library/Application Support/Ragon/advisor-half")).map_err(|error| error.to_string())? {
         return Ok(true);
     }
-    let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) else {
+    let Some(home) = ragon_airgapped::home_dir() else {
         return Ok(false);
     };
-    let path = PathBuf::from(home).join(".local/share/dreamference/advisor/state.json");
+    let path = home.join(".local/share/dreamference/advisor/state.json");
     match std::fs::read_to_string(path) {
         Ok(text) => {
             let state = crate::json::parse(&text)?;

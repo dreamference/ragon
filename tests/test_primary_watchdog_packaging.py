@@ -130,3 +130,16 @@ def test_the_reclaimer_compares_the_link_count_without_a_conversion():
     code = (ROOT / "ragon-rs" / "watchdog" / "src" / "reclaim.rs").read_text(encoding="utf-8")
     assert "stat.st_nlink == 1" in code
     assert "from(stat.st_nlink)" not in code
+
+
+def test_the_windows_drill_expects_the_program_kept_beside_another_programs_service():
+    """The uninstall leaves the program while another program holds the service's name (#4353)."""
+    script = (ROOT / "scripts/ci/primary_watchdog_windows.ps1").read_text(encoding="utf-8")
+    refusal = script.index('.Said.Contains("runs another program")')
+    then = script[refusal : script.index("Remove-NodeWatchdog", refusal)]
+    assert 'Assert (Test-Path "$Installed\\$Own.exe")' in then
+    # A program put back by the drill would hide one that the uninstall took away.
+    assert "Copy-Item" not in then
+    # Without another program there, the uninstall takes the program too.
+    plain = script[: script.index("function Reset-Watchdog")]
+    assert '-not (Test-Path "$Installed\\*.exe")) "no service and no program"' in plain

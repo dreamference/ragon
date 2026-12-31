@@ -328,6 +328,37 @@ fn kill_group(leader: u32) -> io::Result<()> {
     if unsafe { killpg(leader as i32, SIGKILL) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+/// Whether process `pid` runs. One that this account may not open belongs to another account or a service: it runs.
+#[cfg(windows)]
+pub fn is_running(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: the handle is checked before use and closed once; the wait returns at once.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle == 0 {
+            return still_runs(Err(GetLastError()));
+        }
+        let waited = WaitForSingleObject(handle, 0);
+        CloseHandle(handle);
+        still_runs(Ok(waited))
+    }
+}
+
+/// What Windows' answer about a process says: that of a wait of no length for its end, or the error with which it was
+/// not opened. Its exit code says less: a process can end with the code that stands for one that has not ended.
+#[cfg(any(windows, test))]
+fn still_runs(answer: Result<u32, u32>) -> bool {
+    /// `WAIT_OBJECT_0`: it has ended.
+    const ENDED: u32 = 0;
+    /// `ERROR_ACCESS_DENIED`: it is there, and belongs to another account or a service.
+    const ACCESS_DENIED: u32 = 5;
+    match answer {
+        Ok(waited) => waited != ENDED,
+        Err(error) => error == ACCESS_DENIED,
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -488,5 +519,44 @@ mod tests {
         assert!(!gone(sleeper), "a plain engine kill leaves the grandchild");
         end(sleeper);
         child.kill().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod liveness_tests {
+    use super::*;
+
+    /// #3696: an ordinary account may not open a service's or another account's process.
+    #[test]
+    fn a_process_that_may_not_be_opened_is_alive() {
+        const ACCESS_DENIED: u32 = 5;
+        const NO_SUCH_PROCESS: u32 = 87;
+        assert!(still_runs(Err(ACCESS_DENIED)));
+        assert!(!still_runs(Err(NO_SUCH_PROCESS)));
+        const WAIT_TIMEOUT: u32 = 258;
+        const WAIT_FAILED: u32 = u32::MAX;
+        assert!(still_runs(Ok(WAIT_TIMEOUT)));
+        // Not known to have ended.
+        assert!(still_runs(Ok(WAIT_FAILED)));
+        // An ended process can be opened for as long as somebody holds it.
+        assert!(!still_runs(Ok(0)));
+    }
+
+    /// Any number can be an exit code, also the one that Windows gives for a process that has not ended. As long as
+    /// somebody holds the ended process, as its parent does here, it can still be opened.
+    #[cfg(windows)]
+    #[test]
+    fn an_ended_process_that_its_parent_still_holds_is_not_running() {
+        let start = |words: &[&str]| Command::new("cmd.exe").arg("/c").args(words).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let mut waits = start(&["set", "/p", "line="]);
+        assert!(is_running(waits.id()));
+        for code in ["0", "1", "259"] {
+            let mut ended = start(&["exit", code]);
+            assert_eq!(ended.wait().unwrap().code().unwrap().to_string(), code);
+            assert!(!is_running(ended.id()), "exit code {code}");
+        }
+        waits.kill().unwrap();
+        waits.wait().unwrap();
+        assert!(!is_running(waits.id()));
     }
 }

@@ -498,7 +498,12 @@ pub fn resolve_read(
 /// The user's home folder: `HOME`; on Windows `USERPROFILE`, else `HOME`.
 /// The same rule as the node locator's, so the copies cannot disagree.
 pub fn home_dir() -> Option<PathBuf> {
-    let (home, profile) = (std::env::var_os("HOME"), std::env::var_os("USERPROFILE"));
+    home_of(&|name| std::env::var_os(name))
+}
+
+/// [`home_dir`] in the environment that `var` reads.
+pub fn home_of(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let (home, profile) = (var("HOME"), var("USERPROFILE"));
     if cfg!(windows) {
         home_from(profile, home)
     } else {
@@ -3713,6 +3718,8 @@ mod tests {
         );
         assert_eq!(home_from(None, Some(OsString::new())), None);
         assert_eq!(home_from(None, None), None);
+        let both = |name: &str| Some(OsString::from(if name == "HOME" { "/h" } else { "/p" }));
+        assert_eq!(home_of(&both), Some(PathBuf::from(if cfg!(windows) { "/p" } else { "/h" })));
     }
 
     #[test]

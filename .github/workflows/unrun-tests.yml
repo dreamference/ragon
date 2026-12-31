@@ -147,7 +147,7 @@ jobs:
         continue-on-error: true
         # Copied out: above it, Cargo reads the launcher's manifest, which needs the Codex workspace.
         run: |
-          cp -R ragon-rs/names "$RUNNER_TEMP/names"
+          cp -R ragon-rs/names ragon-rs/node-locator "$RUNNER_TEMP/"
           ~/.cargo/bin/cargo test --release --manifest-path "$RUNNER_TEMP/names/Cargo.toml"
       # b-file-01, tracker #23: the desktop test that adds, finds, reindexes and removes against the real
       # ragon docs, and the index crate's own tests.

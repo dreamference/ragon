@@ -252,26 +252,10 @@ pub fn prune_session_files() {
     }
 }
 
-/// Whether process `pid` is running, from the Windows process table (also worktree.rs's check).
+/// Whether process `pid` is running (also worktree.rs's check).
 #[cfg(windows)]
 pub(crate) fn process_alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Foundation::STILL_ACTIVE;
-    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
-    use windows_sys::Win32::System::Threading::OpenProcess;
-    use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
-    // SAFETY: the handle is checked before use and closed once; the exit code is written into a
-    // local the call owns for its duration.
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle == 0 {
-            return false;
-        }
-        let mut code = 0u32;
-        let ok = GetExitCodeProcess(handle, &mut code) != 0;
-        CloseHandle(handle);
-        ok && code == STILL_ACTIVE as u32
-    }
+    ragon_supervisor::process::is_running(pid)
 }
 
 #[cfg(not(windows))]

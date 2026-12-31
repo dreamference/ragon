@@ -1,3 +1,10 @@
+diff --git a/codex-rs/login/Cargo.toml b/codex-rs/login/Cargo.toml
+--- a/codex-rs/login/Cargo.toml
++++ b/codex-rs/login/Cargo.toml
+@@ -26,2 +26,3 @@
+ os_info = { workspace = true }
++ragon-airgapped = { path = "../ragon/airgapped" }
+ rand = { workspace = true }
 diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manager.rs
 --- a/codex-rs/login/src/auth/manager.rs
 +++ b/codex-rs/login/src/auth/manager.rs
@@ -42,7 +49,7 @@ diff --git a/codex-rs/login/src/auth/revoke.rs b/codex-rs/login/src/auth/revoke.
 diff --git a/codex-rs/login/src/server.rs b/codex-rs/login/src/server.rs
 --- a/codex-rs/login/src/server.rs
 +++ b/codex-rs/login/src/server.rs
-@@ -74,6 +74,32 @@
+@@ -74,6 +74,31 @@
  use tracing::warn;
  
  pub(super) const DEFAULT_ISSUER: &str = "https://auth.openai.com";
@@ -56,10 +63,9 @@ diff --git a/codex-rs/login/src/server.rs b/codex-rs/login/src/server.rs
 +        .and_then(set)
 +        .or_else(|| {
 +            let home = std::env::var_os("CODEX_HOME")
++                .filter(|h| !h.is_empty())
 +                .map(std::path::PathBuf::from)
-+                .or_else(|| {
-+                    std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".codex"))
-+                })?;
++                .or_else(|| ragon_airgapped::home_dir().map(|h| h.join(".codex")))?;
 +            let text = std::fs::read_to_string(home.join("config.toml")).ok()?;
 +            text.lines()
 +                .take_while(|l| !l.trim_start().starts_with('['))
@@ -75,7 +81,7 @@ diff --git a/codex-rs/login/src/server.rs b/codex-rs/login/src/server.rs
  const DEFAULT_PORT: u16 = 1455;
  // Keep in sync with the Codex CLI Hydra redirect URI allow-list.
  const FALLBACK_PORT: u16 = 1457;
-@@ -112,7 +138,7 @@
+@@ -112,7 +137,7 @@
          Self {
              codex_home,
              client_id,

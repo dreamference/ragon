@@ -22,6 +22,8 @@ path = "src/bin/probe.rs"
 
 [dependencies]
 if-addrs = "0.15"
+# The home folder's one rule.
+ragon-airgapped = { path = "../airgapped" }
 # The hooks' git runs outside the sandbox in the agent's checkout: hardened commands only.
 ragon-safegit = { path = "../safegit" }
 ragon-log = { path = "../log" }
