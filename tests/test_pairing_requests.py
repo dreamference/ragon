@@ -1975,6 +1975,21 @@ def test_primary_cli_uses_the_renewal_published_under_the_lock(
     assert calls == [("GET", PAIRING_REQUESTS_PATH, None)] * 2
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5260: the CLI list does not say the queue is full")
+def test_primary_cli_says_when_a_full_queue_turned_a_node_away(service, pairing_cli, capsys):
+    use_session, run, _ = pairing_cli
+    access, refresh = _signin_tokens(service, "cli-admin", admin=True)
+    use_session("Bearer " + access, refresh)
+    public_key = _key()
+    for index in range(1, 6):
+        assert _request(service, PAIRING_REQUESTS_PATH, _fields(index, public_key))[0] == 201
+    assert run() == 0
+    assert "turned away" not in capsys.readouterr().out
+    assert _request(service, PAIRING_REQUESTS_PATH, _fields(6, public_key))[0] == 429
+    assert run() == 0
+    assert "queue is full" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("admin", [True, False], ids=["revoked-admin", "live-non-admin"])
 def test_primary_cli_refuses_expired_access_without_admin_session(
     service, pairing_cli, capsys, audit, *, admin
