@@ -132,6 +132,7 @@ def test_overtaken_fallback_does_not_publish_loading(monkeypatch):
     from dreamference.node import NodeAdvertiser
     from dreamference.node.node_service_file import NodeServiceFile
 
+    NodeServiceFile.service_path.write_text(NodeServiceFile.render(8000, "a" * 32, "1"))
     harness = _Harness(monkeypatch, "pull")
     prepare = DreamferenceCLIController._prepare_model_load
     states = []
