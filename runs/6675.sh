@@ -25,6 +25,7 @@ cd "$fixture/source"
 cargo test --manifest-path ragon-rs/web/Cargo.toml -j "${CARGO_BUILD_JOBS:-4}" --lib -- --exact "${tests[@]}" 2>&1 |
     tee "$RUN_EVIDENCE/web.log"
 for test_name in "${tests[@]}"; do
-    expect_cargo_pass "$RUN_EVIDENCE/web.log" "$test_name" || exit 1
+    grep -Fxq "test $test_name ... ok" "$RUN_EVIDENCE/web.log" || exit 1
 done
+grep -Eq "^test result: ok\. ${#tests[@]} passed; 0 failed; 0 ignored;" "$RUN_EVIDENCE/web.log" || exit 1
 finish_run
