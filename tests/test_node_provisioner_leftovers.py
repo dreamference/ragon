@@ -397,6 +397,7 @@ def test_fetch_models_rsync_failure_and_hub_route(prov, monkeypatch):
     monkeypatch.setattr(
         node_provisioner.FleetModelPlan, "local_folders", classmethod(lambda c, f: [Path("/x/f1")])
     )
+    monkeypatch.setattr(node_provisioner.FleetHubFetch, "manifest", lambda *args: ("revision", {}))
     assert prov._fetch_models(NODE, _Session(code=1), ["f1"]) is False
     assert prov.results[NODE]["failed"] == "copy the model"
     prov.options["model_source"] = node_provisioner.HUB_SOURCE
@@ -407,6 +408,9 @@ def test_fetch_models_rsync_failure_and_hub_route(prov, monkeypatch):
 class _Fetch:
     def __init__(self, outcome, lan=True, verified=True):
         self.outcome, self.lan, self.verified = outcome, lan, verified
+
+    def manifest(self, folder):
+        return "revision", {"weights": "digest"}
 
     def ensure(self, folder, attempts=1):
         return dict(self.outcome)
@@ -683,6 +687,7 @@ def test_dry_run_describes_a_machine_needing_everything(prov, monkeypatch, capsy
         node_provisioner.FleetProbe, "missing_images", classmethod(lambda c, s, i: ["i1"])
     )
     monkeypatch.setattr(FleetBundle, "expected_version", classmethod(lambda c, s: "v2"))
+    prov.sessions[NODE] = _Session()
     prov._describe_dry_run(NODE)
     out = capsys.readouterr().out
     for piece in (
@@ -724,7 +729,7 @@ def test_dry_run_models_from_the_hub(prov, monkeypatch):
         node_provisioner.FleetProbe, "missing_images", classmethod(lambda c, s, i: [])
     )
     changes = prov._dry_run_models(
-        {"searxng": node_provisioner.CONTAINER_RUNNING, "model": prov.model}
+        {"searxng": node_provisioner.CONTAINER_RUNNING, "model": prov.model}, ["f1"]
     )
     assert changes == ["download from Hugging Face f1"]
 

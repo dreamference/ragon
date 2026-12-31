@@ -590,6 +590,17 @@ class FakeSession:
             )
         return subprocess.CompletedProcess(script, 0, "", "")
 
+    def _run_with_model_hashes(self, run, script, input_text=None, **options):
+        if "sha256sum" not in script:
+            return run(self, script, input_text=input_text, **options)
+        checksums = {
+            "weights.safetensors": hashlib.sha256(b"weights").hexdigest(),
+            "config.json": hashlib.sha256(b"{}").hexdigest(),
+            "../../refs/main": hashlib.sha256(b"revision").hexdigest(),
+        }
+        out = "".join(f"{checksums[name]}  {name}\n" for name in input_text.split())
+        return subprocess.CompletedProcess(script, 0 if self.machine.copied else 1, out, "")
+
     def run_admin(self, arguments, timeout=None, docker=False):
         ran = self.run("ragon-admin " + " ".join(arguments))
         if arguments == ["server", "stop"] and self.machine.stop_fails:
@@ -625,6 +636,12 @@ def fleet(tmp_path, monkeypatch):
     from dreamference.node import node_provisioner
 
     FakeSession.machines, FakeSession.order = {}, []
+    run = FakeSession.run
+    monkeypatch.setattr(
+        FakeSession,
+        "run",
+        lambda self, script, **options: self._run_with_model_hashes(run, script, **options),
+    )
     monkeypatch.setattr(node_provisioner, "FleetSession", FakeSession)
     monkeypatch.setattr(
         FakeSession, "new_run_dir", classmethod(lambda cls: tmp_path / "run"), raising=False
@@ -663,6 +680,14 @@ def fleet(tmp_path, monkeypatch):
         "bytes_needed",
         classmethod(lambda cls, folders: 10 * 1024**3 * len(folders)),
     )
+    monkeypatch.setattr(FleetModelPlan, "hub", classmethod(lambda cls: tmp_path))
+    root = tmp_path / "models--org--m"
+    (root / "refs").mkdir(parents=True)
+    (root / "refs" / "main").write_text("revision", encoding="utf-8")
+    snapshot = root / "snapshots" / "revision"
+    snapshot.mkdir(parents=True)
+    (snapshot / "weights.safetensors").write_bytes(b"weights")
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
     paired = {}
     monkeypatch.setattr(
         NodePairing, "find", classmethod(lambda cls, name, browse=True: paired.get(name))
@@ -787,8 +812,7 @@ def test_a_second_run_on_a_finished_node_changes_nothing(fleet):
     FakeSession.machines["spark-1"].commands.clear()
     assert provision(["spark-1"]) == 0
     changing = [c for c in FakeSession.machines["spark-1"].commands if "host check" not in c]
-    # Only the model folder is compared again (#6274): rsync sends nothing to a whole copy.
-    assert changing == copies
+    assert changing == []
 
 
 def test_a_new_model_without_restart_is_reported_pending(fleet):
@@ -1152,7 +1176,7 @@ def test_a_model_copy_that_loses_its_connection_resumes_and_a_real_failure_does_
     done = session.rsync(tmp_path, "~/.cache/huggingface/hub/models--x", attempts=5, wait_s=7)
     assert done.returncode == 0 and len(calls) == 3
     command = calls[0]
-    assert "--partial" in command and "--append-verify" in command and "--timeout=120" in command
+    assert "--partial" in command and "--checksum" in command and "--timeout=120" in command
     assert "ServerAliveInterval=15" in command[command.index("-e") + 1]
     session, calls = _session_with(tmp_path, [23, 0], sleeps)  # partial transfer: not a drop
     assert session.rsync(tmp_path, "~/x", attempts=5).returncode == 23 and len(calls) == 1
@@ -1877,11 +1901,11 @@ def test_a_file_only_one_of_the_two_lists_names_is_downloaded_or_the_bundle_is_r
 
 
 def test_a_model_this_machine_lacks_is_not_reported_complete(fleet, monkeypatch, capsys):
-    monkeypatch.setattr(FleetModelPlan, "local_folders", classmethod(lambda cls, folders: []))
+    monkeypatch.setattr(FleetModelPlan, "hub", classmethod(lambda cls: Path("empty-fixture-hub")))
     FakeSession.machines = {"spark-1": StandIn()}
     provisioner = NodeProvisioner(["spark-1"], {"no_start": True})
     assert provisioner.run() == 1
-    assert "this machine does not have org/m" in capsys.readouterr().out
+    assert "this machine does not have a complete snapshot for org/m" in capsys.readouterr().out
     left = provisioner.results["spark-1"]["left"]
     assert left == "ragon-admin model download qwen3.8-27b-nvfp4-dflash2"
 
@@ -1889,7 +1913,7 @@ def test_a_model_this_machine_lacks_is_not_reported_complete(fleet, monkeypatch,
 def test_hf_mode_downloads_a_model_this_machine_lacks_and_says_it_was_not_compared(
     fleet, monkeypatch, capsys
 ):
-    monkeypatch.setattr(FleetModelPlan, "local_folders", classmethod(lambda cls, folders: []))
+    monkeypatch.setattr(FleetModelPlan, "hub", classmethod(lambda cls: Path("empty-fixture-hub")))
     scripts = []
     run = FakeSession.run
 
@@ -1951,8 +1975,11 @@ def interrupted_copy(fleet, tmp_path, monkeypatch):
     local = tmp_path / folder
     for cache in (local, remote):
         (cache / "blobs").mkdir(parents=True)
+        (cache / "refs").mkdir(exist_ok=True)
+        (cache / "refs" / "main").write_text("revision", encoding="utf-8")
         snapshot = cache / "snapshots" / "revision"
-        snapshot.mkdir(parents=True)
+        snapshot.mkdir(parents=True, exist_ok=True)
+        (snapshot / "weights.safetensors").unlink(missing_ok=True)
         (snapshot / "weights.safetensors").symlink_to("../../blobs/weight")
         (snapshot / "config.json").write_text("{}", encoding="utf-8")
     (remote / "blobs" / "weight").write_bytes(b"short")
@@ -2020,7 +2047,7 @@ def test_a_rerun_fetches_a_partly_copied_model(interrupted_copy, monkeypatch, ol
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the fleet's POSIX commands")
 def test_a_shown_snapshot_with_no_source_fails_copy_mode(interrupted_copy, monkeypatch):
     run, session, _, _ = interrupted_copy
-    monkeypatch.setattr(FleetModelPlan, "local_folders", classmethod(lambda cls, folders: []))
+    monkeypatch.setattr(FleetModelPlan, "hub", classmethod(lambda cls: Path("empty-fixture-hub")))
     assert not run._step_models(session.host, session)
     assert "this machine does not have" in run.results[session.host]["reason"]
     assert session.machine.commands == []

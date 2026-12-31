@@ -9,13 +9,14 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
 
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 from dreamference.node import node_provisioner
-from dreamference.node.fleet_hub_fetch import HF_ATTEMPTS, FleetHubFetch
+from dreamference.node.fleet_hub_fetch import DOWNLOAD_SCRIPT, HF_ATTEMPTS, FleetHubFetch
 from dreamference.node.fleet_model_plan import FleetModelPlan
 from dreamference.node.node_provisioner import NodeProvisioner
 from dreamference.node.node_serve import NodeServe
@@ -144,15 +145,12 @@ def test_fleet_hub_fetch_manifest_skips_directories_inside_the_snapshot(hub):
     assert files["nested/inner.bin"] == hashlib.sha256(b"data").hexdigest()
 
 
-def test_fleet_hub_fetch_manifest_skips_broken_symlinks(hub):
-    """A symlink whose target does not exist is skipped, not hashed."""
+def test_fleet_hub_fetch_manifest_rejects_broken_symlinks(hub):
+    """A symlink whose target does not exist invalidates the source."""
     broken = hub / FOLDER / "snapshots" / REVISION / "ghost.safetensors"
     broken.symlink_to("../../blobs/does-not-exist")
     fetch, _ = fetcher(hub, RemoteSession())
-    revision, files = fetch.manifest(FOLDER)
-    assert revision == REVISION
-    assert "ghost.safetensors" not in files
-    assert files == {"model.safetensors": BIG_SHA, "config.json": CONFIG_SHA}
+    assert fetch.manifest(FOLDER) is None
 
 
 def test_files_the_hub_gave_unchanged_cost_nothing_from_here(hub):
@@ -177,6 +175,25 @@ def test_a_directory_without_a_checkpoint_is_not_a_manifest(hub):
     (hub / FOLDER / "snapshots" / REVISION / "model.safetensors").unlink()
     fetch, _ = fetcher(hub, RemoteSession())
     assert fetch.manifest(FOLDER) is None
+
+
+def test_hub_inventory_rejects_an_incomplete_download_without_a_sender(monkeypatch, hub, capsys):
+    import huggingface_hub
+
+    snapshot = hub / FOLDER / "snapshots" / REVISION
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda **kwargs: str(snapshot))
+    inventory = SimpleNamespace(
+        sha=REVISION,
+        siblings=[SimpleNamespace(rfilename="missing.json", size=2, lfs=None)],
+    )
+    monkeypatch.setattr(
+        huggingface_hub, "HfApi", lambda: SimpleNamespace(model_info=lambda *args, **kw: inventory)
+    )
+    monkeypatch.setattr(sys, "argv", ["download", "org/m", REVISION, str(hub), "1"])
+    with pytest.raises(SystemExit) as exc:
+        exec(compile(DOWNLOAD_SCRIPT, "<fleet download>", "exec"), {})
+    assert exc.value.code == 1
+    assert "missing.json: missing or wrong size" in capsys.readouterr().err
 
 
 def test_a_file_that_differs_from_the_hub_is_sent_with_its_blob_and_checked_again(hub):
@@ -480,6 +497,12 @@ class FakeFetch:
 
     def __init__(self, session, remote_hub, hub):
         self.session = session
+        self.hub = hub
+
+    def manifest(self, folder):
+        if (self.hub / folder / "snapshots").is_dir():
+            return REVISION, {"model.safetensors": BIG_SHA}
+        return None
 
     def ensure(self, folder, attempts=30):
         return dict(self.outcomes[self.session.host])
@@ -488,10 +511,14 @@ class FakeFetch:
         FakeFetch.copies.append((self.session.host, donor.host, donor_name, donor_user, donor_hub))
         return True
 
-    def verify(self, folder):
-        return True
+    def verify(self, folder, *, check_ref=False):
+        return self.manifest(folder) is not None and (
+            self.session.host not in self.outcomes
+            or any(copy[0] == self.session.host for copy in self.copies)
+        )
 
-    def download(self, repo, revision):
+    def download(self, repo, revision, *, verify_inventory=False):
+        assert verify_inventory
         FakeFetch.downloads.append((self.session.host, repo))
         return 0
 
@@ -509,14 +536,16 @@ def provisioner(monkeypatch, tmp_path, outcomes):
     run.options = {"model_source": "hf"}
     run.user, run.users, run.sessions, run.connect = "owner", {}, {}, {}
     run.results = {}
-    run.plan = {"folders": [FOLDER]}
+    run.plan = {"folders": [FOLDER], "copy_images": [], "pull_images": []}
+    run.model = "model"
+    monkeypatch.setattr(run, "_images", lambda *args: True)
     for name in ("house-1", "house-2"):
         session = type("S", (), {"host": name})()
         run.sessions[name] = session
         run.results[name] = {
             "host": name,
             "done": [],
-            "probe": {"hub": f"/h/{name}", "hostname": f"spark-{name}"},
+            "probe": {"hub": f"/h/{name}", "hostname": f"spark-{name}", "searxng": "true"},
         }
     return run
 
@@ -525,6 +554,7 @@ def test_hf_source_never_rsyncs_the_weights_and_marks_the_machine_as_a_donor(mon
     run = provisioner(
         monkeypatch, tmp_path, {"house-1": {"ok": True, "hub_failed": False, "sent": 2, "why": ""}}
     )
+    (tmp_path / FOLDER / "snapshots").mkdir(parents=True)
     assert run._models_from_hub("house-1", run.sessions["house-1"], [FOLDER])
     assert run.results["house-1"]["models_verified"]
     assert any("not on the Hub" in line for line in run.results["house-1"]["done"])
@@ -535,12 +565,14 @@ def test_hf_source_compares_a_model_the_node_already_shows(monkeypatch, tmp_path
     failed = {"ok": False, "hub_failed": False, "sent": 0, "why": "1 file(s) differ"}
     run = provisioner(monkeypatch, tmp_path, {"house-1": failed})
     (tmp_path / FOLDER / "snapshots").mkdir(parents=True)
-    assert not run._models_from_hub("house-1", run.sessions["house-1"], [])
+    run.results["house-1"]["probe"][f"model:{FOLDER}"] = "1"
+    assert not run._step_models("house-1", run.sessions["house-1"])
 
 
 def test_hf_source_downloads_again_a_shown_model_this_machine_lacks(monkeypatch, tmp_path):
     run = provisioner(monkeypatch, tmp_path, {})
-    assert run._models_from_hub("house-1", run.sessions["house-1"], [])
+    run.results["house-1"]["probe"][f"model:{FOLDER}"] = "1"
+    assert run._step_models("house-1", run.sessions["house-1"])
     assert FakeFetch.downloads == [("house-1", "org/m")]
     assert not run.results["house-1"]["models_verified"]
 
@@ -549,12 +581,14 @@ def test_a_shown_release_snapshot_with_no_source_fails_hf_mode(monkeypatch, tmp_
     run = provisioner(monkeypatch, tmp_path, {})
     run.model = "model"
     monkeypatch.setattr(ModelMatrixRegistry, "get_release_source", lambda repo: "release")
-    assert not run._models_from_hub("house-1", run.sessions["house-1"], [])
+    run.results["house-1"]["probe"][f"model:{FOLDER}"] = "1"
+    assert not run._step_models("house-1", run.sessions["house-1"])
     assert "not on Hugging Face" in run.results["house-1"]["reason"]
     assert FakeFetch.downloads == []
 
 
 def test_a_failed_download_is_copied_from_the_neighbour_over_the_lan(monkeypatch, tmp_path):
+    (tmp_path / FOLDER / "snapshots").mkdir(parents=True)
     failed = {"ok": False, "hub_failed": True, "sent": 0, "why": "the download failed"}
     run = provisioner(monkeypatch, tmp_path, {"house-2": failed})
     run.results["house-1"]["models_verified"] = True
@@ -567,6 +601,7 @@ def test_a_failed_download_is_copied_from_the_neighbour_over_the_lan(monkeypatch
 def test_without_a_donor_a_failed_download_fails_the_step_naming_the_command(
     monkeypatch, tmp_path, capsys
 ):
+    (tmp_path / FOLDER / "snapshots").mkdir(parents=True)
     failed = {"ok": False, "hub_failed": True, "sent": 0, "why": "the download failed"}
     run = provisioner(monkeypatch, tmp_path, {"house-1": failed})
     run._fail = lambda host, step, why, left: (capsys.readouterr(), left)[1] and False
