@@ -11434,6 +11434,38 @@ mod tests {
         assert_eq!(worktree_head(&server, &own).await.unwrap(), commit);
     }
 
+    /// #5404: git finds a missing folder by its real path only, and resolves a link on the way to it only
+    /// while the parent is there (a home under a linked folder, as `/var` is on macOS).
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "bug #5404"]
+    async fn a_checkout_under_a_linked_folder_is_made_again_without_its_parent() {
+        let s = scratch("linked-checkout");
+        let bare = make_bare_repo(&s.dir, "org/widget");
+        let (server, _probe) = test_server(&s.dir, None, true);
+        let forge_repo = ForgeRepo {
+            repo: "org/widget".to_string(),
+            default_branch: "main".to_string(),
+            pushed_at: String::new(),
+            private: false,
+            archived: false,
+            mirror: false,
+            read_only: false,
+            clone_url: format!("file://{}", bare.display()),
+            public_url: None,
+        };
+        let base = s.dir.join("base.git");
+        sync_base_clone(&server, &base, &forge_repo).await.unwrap();
+        std::fs::create_dir(s.dir.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", s.dir.join("link")).unwrap();
+
+        let checkout = s.dir.join("link/worktrees/c1");
+        ensure_worktree(&server, &base, &checkout, "c1", &forge_repo, Some("phone/c1")).await.unwrap();
+        std::fs::remove_dir_all(s.dir.join("link/worktrees")).unwrap();
+        ensure_worktree(&server, &base, &checkout, "c1", &forge_repo, Some("phone/c1")).await.unwrap();
+        assert!(checkout.join("README.md").exists());
+    }
+
     #[tokio::test]
     async fn ensure_worktree_refuses_existing_non_worktree_folder_without_deleting_it() {
         let s = scratch("worktree-preserve");
