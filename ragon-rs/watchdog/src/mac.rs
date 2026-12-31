@@ -208,6 +208,11 @@ impl Machine for Mac {
         local::finish(sample, is_locked(&local::update_locks(&self.home)));
     }
 
+    /// What starts with this computer cannot be listed here yet.
+    fn boot_starts_no_model(&mut self) -> bool {
+        false
+    }
+
     fn escalate(&mut self, _action: Action) -> RequestResult {
         RequestResult::Refused
     }

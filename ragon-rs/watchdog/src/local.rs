@@ -388,10 +388,41 @@ pub fn finish_with(
         Some(true) => sample.window = RecoveryWindow::ManualUpdate,
         None => sample.window = RecoveryWindow::Unknown,
     }
-    // Whether a failed service was ever ready since the update is not recorded yet (#198), and
-    // nothing proves that a boot loads no model.
+    // Whether a failed service was ever ready since the update is not recorded yet (#198). The
+    // restart of the computer is decided by the repairs.
     sample.rollback_allowed = false;
     sample.reboot_allowed = false;
+}
+
+/// Tell systemd that the watchdog still runs: without it for `WatchdogSec`, the program is ended and
+/// started again. Said by the loop and between the waits of a long repair, never by a thread of its
+/// own, which would go on while the loop hangs.
+#[cfg(target_os = "linux")]
+pub fn alive() {
+    if let Some(socket) = std::env::var_os("NOTIFY_SOCKET") {
+        notify(&socket);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn alive() {}
+
+/// A name that begins with `@` is in the abstract namespace.
+#[cfg(target_os = "linux")]
+fn notify(socket: &std::ffi::OsStr) {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram};
+    let address = match socket.as_bytes() {
+        [b'@', name @ ..] => SocketAddr::from_abstract_name(name),
+        _ => SocketAddr::from_pathname(socket),
+    };
+    // Nothing is waited for: a full queue at systemd loses one word, and the next one follows.
+    if let (Ok(address), Ok(sender)) = (address, UnixDatagram::unbound())
+        && sender.set_nonblocking(true).is_ok()
+    {
+        let _ = sender.send_to_addr(b"WATCHDOG=1", &address);
+    }
 }
 
 #[cfg(test)]

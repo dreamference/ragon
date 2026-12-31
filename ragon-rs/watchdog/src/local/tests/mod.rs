@@ -189,3 +189,30 @@ fn a_file_of_root_that_an_access_list_opens_is_not_protected() {
     std::os::unix::fs::symlink("/private/tmp", &link).unwrap();
     assert!(!is_roots(&link));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn systemd_hears_that_the_watchdog_runs_on_both_kinds_of_socket() {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram};
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("notify");
+    let name = format!("ragon-watchdog-test-{}", std::process::id());
+    let abstract_name = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
+    for (listener, socket) in [
+        (
+            UnixDatagram::bind(&path).unwrap(),
+            path.clone().into_os_string(),
+        ),
+        (
+            UnixDatagram::bind_addr(&abstract_name).unwrap(),
+            format!("@{name}").into(),
+        ),
+    ] {
+        listener.set_nonblocking(true).unwrap();
+        notify(&socket);
+        let mut word = [0; 32];
+        let length = listener.recv(&mut word).unwrap();
+        assert_eq!(&word[..length], b"WATCHDOG=1");
+    }
+}

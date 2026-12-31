@@ -134,7 +134,6 @@ fn nothing_is_installed_while_the_switch_is_off_or_away_from_the_primary() {
 }
 
 #[test]
-#[ignore = "bug #164: systemd does not time out an unresponsive watchdog"]
 fn linux_restarts_an_unresponsive_watchdog() {
     let machine = installed(Platform::Linux);
     let unit = machine.text(SYSTEMD_UNIT);

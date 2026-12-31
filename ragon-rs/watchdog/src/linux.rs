@@ -29,6 +29,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
+const DOCKER: &str = "/usr/bin/docker";
+const DOCKER_SOCKET: &str = "/run/docker.sock";
 
 const SIGNAL_FILE: &str = "/etc/systemd/system/ragon-signal.service";
 const SIGNAL_PROGRAM: &str = "/usr/local/lib/ragon/ragon-signal";
@@ -202,6 +204,7 @@ impl Machine for Linux {
         let Some(mut account) = account else {
             return RequestResult::Refused;
         };
+        local::alive();
         // What comes up now is judged afresh.
         self.failing[service as usize] = Failing::default();
         if service == Service::Signal {
@@ -217,7 +220,10 @@ impl Machine for Linux {
     }
 
     fn settled(&mut self, service: Service) -> bool {
-        local::settled(|| self.unit(service) == Unit::Passing)
+        local::settled(|| {
+            local::alive();
+            self.unit(service) == Unit::Passing
+        })
     }
 
     fn has(&mut self, control: Control) -> bool {
@@ -278,9 +284,70 @@ impl Machine for Linux {
         local::finish(sample, self.updating());
     }
 
-    fn escalate(&mut self, _action: Action) -> RequestResult {
-        RequestResult::Refused
+    fn boot_starts_no_model(&mut self) -> bool {
+        let [Ok(program), Ok(socket)] =
+            [DOCKER, DOCKER_SOCKET].map(|path| Path::new(path).try_exists())
+        else {
+            return false;
+        };
+        let found = [program, socket];
+        self.account().is_some()
+            && no_container_starts_itself(found, &mut |line| child::run(line, LOOK))
     }
+
+    fn escalate(&mut self, action: Action) -> RequestResult {
+        // Asked again here: an update or the switch may have come since the sample.
+        if action != Action::SoftwareReboot
+            || self.role() != Role::Primary
+            || self.updating() != Some(false)
+        {
+            return RequestResult::Refused;
+        }
+        let line = [SYSTEMCTL, "reboot"].map(str::to_owned);
+        match child::run(&line, RESTART) {
+            Some((0, _)) => RequestResult::Submitted,
+            _ => RequestResult::Failed,
+        }
+    }
+}
+
+/// How [`no_container_starts_itself`] runs a command.
+type Ask<'a> = dyn FnMut(&[String]) -> Option<(i32, String)> + 'a;
+
+/// Whether no container would start when the computer does. The model server and its sidecars are
+/// containers that Docker, or after an update Ragon's containers service, starts again at boot with
+/// none of the checks of a manual start. `found` says whether Docker's program and its socket are
+/// there. Any doubt is a "no".
+fn no_container_starts_itself(found: [bool; 2], run: &mut Ask<'_>) -> bool {
+    let [program, socket] = found;
+    if !program {
+        // Without the program nothing can be asked about a daemon that is there.
+        return !socket;
+    }
+    let mut ask = |words: Vec<String>| {
+        let line: Vec<String> = std::iter::once(DOCKER.to_owned()).chain(words).collect();
+        // A full buffer may have cut the answer.
+        run(&line)
+            .filter(|(code, text)| *code == 0 && text.len() < child::OUTPUT_LIMIT)
+            .map(|(_, text)| text)
+    };
+    let Some(list) = ask(["ps", "-aq", "--no-trunc"].map(str::to_owned).to_vec()) else {
+        return false;
+    };
+    let containers: Vec<String> = list.split_whitespace().map(str::to_owned).collect();
+    if containers.is_empty() {
+        return true;
+    }
+    const FORMAT: &str =
+        r#"{{.HostConfig.RestartPolicy.Name}} {{index .Config.Labels "ragon.restart"}}"#;
+    let mut words = ["inspect", "--format", FORMAT].map(str::to_owned).to_vec();
+    words.extend(containers.iter().cloned());
+    ask(words).is_some_and(|text| {
+        text.lines().count() == containers.len()
+            && text
+                .lines()
+                .all(|line| matches!(line.split_whitespace().collect::<Vec<_>>()[..], [] | ["no"]))
+    })
 }
 
 fn system_show(name: &str) -> Option<BTreeMap<String, String>> {

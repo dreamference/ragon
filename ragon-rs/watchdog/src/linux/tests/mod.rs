@@ -168,3 +168,31 @@ fn a_lock_on_another_device_is_not_the_updates_and_a_missed_read_is_repeated() {
     assert_eq!(lock_seen(&files, || reads.next()), Some(true));
     assert_eq!(lock_seen(&files, || None), None);
 }
+
+#[test]
+fn a_boot_loads_no_model_only_when_no_container_starts_by_itself() {
+    let quiet = |list: Option<(i32, &str)>, inspect: Option<(i32, &str)>| {
+        no_container_starts_itself([true, true], &mut |line| {
+            let answer = if line[1] == "ps" { list } else { inspect };
+            answer.map(|(code, text)| (code, text.to_owned()))
+        })
+    };
+    let two = Some((0, "aaa\nbbb\n"));
+    assert!(quiet(Some((0, "")), None));
+    assert!(quiet(two, Some((0, "no \n \n"))));
+    for started in [
+        "no \nunless-stopped \n",
+        "no \nalways \n",
+        "no unless-stopped\nno \n",
+    ] {
+        assert!(!quiet(two, Some((0, started))), "{started}");
+    }
+    // No answer, a failed one and a short one prove nothing.
+    assert!(!quiet(None, None));
+    assert!(!quiet(Some((1, "")), None));
+    assert!(!quiet(two, None));
+    assert!(!quiet(two, Some((0, "no \n"))));
+    let mut unasked = |_: &[String]| -> Option<(i32, String)> { panic!("nothing to ask") };
+    assert!(no_container_starts_itself([false, false], &mut unasked));
+    assert!(!no_container_starts_itself([false, true], &mut unasked));
+}

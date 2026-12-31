@@ -108,6 +108,7 @@ pub enum Step {
     Restart(Service),
     Reclaim,
     StartModel,
+    Reboot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +122,11 @@ pub enum Skip {
     StalePressure,
     HighPressure,
     CheckRefused,
+    /// A softer step that applies to this fault was not tried.
+    SofterStepUntried,
+    DiskNotFree,
+    /// A model would start with the computer, or that cannot be told.
+    ModelAtBoot,
 }
 
 /// Fixed words only: the status page shows them.
@@ -152,6 +158,7 @@ impl Report {
                     Step::Restart(service) => format!("restart of {}", service_name(*service)),
                     Step::Reclaim => "removal of caches".to_owned(),
                     Step::StartModel => "start of the model".to_owned(),
+                    Step::Reboot => "restart of the computer".to_owned(),
                 };
                 format!("{step}: {}", skip_text(*skip))
             })
@@ -180,6 +187,11 @@ fn skip_text(skip: Skip) -> String {
         Skip::DeleteUnsafe => "this system cannot delete safely".to_owned(),
         Skip::StalePressure => "the memory pressure reading is too old".to_owned(),
         Skip::HighPressure => "memory pressure is high".to_owned(),
+        Skip::SofterStepUntried => "a softer repair was not tried".to_owned(),
+        Skip::DiskNotFree => "the disk is full or cannot be read".to_owned(),
+        Skip::ModelAtBoot => {
+            "a model would start with the computer, or that cannot be told".to_owned()
+        }
         Skip::CheckRefused => "the safety check refused".to_owned(),
     }
 }
@@ -214,11 +226,9 @@ pub trait Machine {
     fn start_model(&mut self) -> RequestResult;
     /// Whether an update is running, and what the last two steps need (see [`crate::rollback`]).
     fn finish(&mut self, sample: &mut Observation);
-    /// Positive evidence that boot does not start a model automatically.
-    fn boot_starts_no_model(&mut self) -> bool {
-        false
-    }
-    /// [`Action::Rollback`] and [`Action::SoftwareReboot`], which other modules own.
+    /// Positive evidence that boot does not start a model automatically (W3).
+    fn boot_starts_no_model(&mut self) -> bool;
+    /// [`Action::Rollback`] and [`Action::SoftwareReboot`], after the checks made here.
     fn escalate(&mut self, action: Action) -> RequestResult;
 }
 
@@ -317,6 +327,40 @@ fn reclaimable(machine: &mut impl Machine) -> Result<(PathBuf, u32), Skip> {
     Ok((home, account))
 }
 
+/// Why the computer is not restarted now for a failed service. The policy puts the restart behind
+/// every softer step that is allowed; this covers the ones that were skipped rather than tried.
+fn rebootable(
+    machine: &mut impl Machine,
+    services: &[Readiness; SERVICES.len()],
+    disk: Readiness,
+    skipped: &[(Step, Skip)],
+) -> Result<(), Skip> {
+    let web_failed = SERVICES
+        .into_iter()
+        .zip(services)
+        .any(|(service, status)| service == Service::Web && *status == Readiness::Failed);
+    let untried = skipped.iter().any(|(step, skip)| {
+        matches!(step, Step::Restart(_))
+            && match skip {
+                Skip::TriesSpent => false,
+                // The web server's own restart was the softer step for what needs it.
+                Skip::WebDown => !web_failed,
+                _ => true,
+            }
+    });
+    if untried {
+        return Err(Skip::SofterStepUntried);
+    }
+    // A restart frees no disk.
+    if disk != Readiness::Passing {
+        return Err(Skip::DiskNotFree);
+    }
+    machine
+        .boot_starts_no_model()
+        .then_some(())
+        .ok_or(Skip::ModelAtBoot)
+}
+
 fn model_startable(machine: &mut impl Machine) -> Result<(), Skip> {
     if let Some(missing) = MODEL_CONTROLS
         .into_iter()
@@ -407,6 +451,12 @@ impl<M: Machine> Probes for &Repairs<M> {
                 Err(skip) => report.skipped.push((Step::StartModel, skip)),
             }
         }
+        if sample.services.contains(&Readiness::Failed) && sample.window == RecoveryWindow::Ready {
+            match rebootable(machine, &sample.services, sample.disk, &report.skipped) {
+                Ok(()) => sample.reboot_allowed = true,
+                Err(skip) => report.skipped.push((Step::Reboot, skip)),
+            }
+        }
         *self.report.borrow_mut() = report;
         sample
     }
@@ -441,7 +491,18 @@ impl<M: Machine> ServiceManager for &Repairs<M> {
                 }
                 machine.start_model()
             }
-            Action::Rollback { .. } | Action::SoftwareReboot => self.machine().escalate(action),
+            Action::Rollback { .. } => self.machine().escalate(action),
+            Action::SoftwareReboot => {
+                let machine = &mut *self.machine();
+                let failed = SERVICES.map(|service| machine.unit(service).failed());
+                if !failed.contains(&true)
+                    || machine.disk() != Readiness::Passing
+                    || !machine.boot_starts_no_model()
+                {
+                    return RequestResult::Refused;
+                }
+                machine.escalate(action)
+            }
         }
     }
 }

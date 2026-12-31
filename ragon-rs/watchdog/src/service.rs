@@ -12,6 +12,9 @@ use std::io;
 /// Spec W1: the fixed ceiling, and the amount kept resident.
 pub const MEMORY_BYTES: u64 = 16 * 1024 * 1024;
 pub const RESTART_DELAY_S: u32 = 5;
+/// systemd ends and restarts a watchdog that says nothing for this long. Longer than the slowest
+/// single restart and the wait after it.
+pub const HANG_LIMIT_S: u32 = 300;
 
 /// Root's own copy of the program on Linux and on a Mac: the node's account can write the release's.
 pub const PROGRAM: &str = "/usr/local/lib/ragon/ragon-primary-watchdog";
@@ -243,6 +246,7 @@ fn systemd_unit(executable: &str) -> String {
          LimitCORE=0\n\
          Type=exec\nExecStart=\"{executable}\" run\n\
          Restart=always\nRestartSec={RESTART_DELAY_S}\n\
+         WatchdogSec={HANG_LIMIT_S}\nNotifyAccess=main\n\
          Slice={SYSTEMD_SLICE}\n\
          MemoryMin={MEMORY_BYTES}\nMemoryMax={MEMORY_BYTES}\nMemorySwapMax=0\n\
          LimitMEMLOCK={MEMORY_BYTES}\n\

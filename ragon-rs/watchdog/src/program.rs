@@ -277,6 +277,7 @@ fn run(ready: &mut dyn FnMut()) -> io::Result<()> {
     ready();
     let mut said = "";
     loop {
+        crate::local::alive();
         let settings = settings(&home);
         let now = now()?;
         if settings.primary_watchdog

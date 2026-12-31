@@ -248,6 +248,11 @@ impl Machine for Windows {
         local::finish_with(sample, is_locked(&self.locks), &mut self.rescue);
     }
 
+    /// What starts with this computer cannot be listed here yet.
+    fn boot_starts_no_model(&mut self) -> bool {
+        false
+    }
+
     fn escalate(&mut self, _action: Action) -> RequestResult {
         RequestResult::Refused
     }
