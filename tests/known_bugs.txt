@@ -29,15 +29,3 @@
 5892 ide/vscode/src/extension.test.ts::open/url opens the address in the browser and answers it (bug #5892)
 5892 ide/vscode/src/extension.test.ts::editor/open opens a project file in this window (bug #5892)
 5892 ide/vscode/src/extension.test.ts::open/editor shows a project folder in this window's Explorer (bug #5892)
-5004 tests/test_install_node_ps1.py::test_an_install_settles_kept_models_and_leaves_the_environment_alone
-5258 tests/test_install_mac_node.py::test_a_node_without_its_service_is_not_called_advertised
-5255 ragon-rs/src/node_job_macos.rs::a_primarys_status_start_and_stop_are_requests_a_mac_knows
-5251 tests/test_pairing_requests.py::test_a_machine_the_primary_does_not_find_is_not_told_of_a_failed_login
-5251 ragon-rs/remote-node/src/pairing_request_tests.rs::a_machine_the_primary_does_not_find_is_not_told_of_a_failed_login
-5491 ragon-rs/src/worktree.rs::prune_keeps_commits_when_the_session_tree_matches_its_base
-5491 ragon-rs/src/worktree.rs::discard_keeps_the_single_commits_of_a_session_whose_folder_is_there
-5491 ragon-rs/src/worktree.rs::discard_from_inside_leaves_another_branch_where_it_is
-5491 ragon-rs/src/worktree.rs::a_second_discard_leaves_the_first_snapshot
-5491 ragon-rs/src/worktree.rs::an_apply_whose_second_read_fails_does_not_count_the_commits_as_applied
-5491 ragon-rs/src/night_run_tests.rs::an_attempt_that_committed_itself_keeps_its_commit_under_a_ref
-5491 tests/test_night_shift.py::test_a_commit_the_agent_made_itself_is_kept_under_a_named_ref
