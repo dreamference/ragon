@@ -55,6 +55,8 @@ struct Stand {
     who: Arc<Mutex<Who>>,
     /// Set: the next message is refused with a rate limit, and this flag is raised with it.
     limit: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// How many of the next messages the homeserver refuses with a 503.
+    unavailable: Arc<Mutex<u32>>,
 }
 
 impl Stand {
@@ -131,6 +133,13 @@ async fn handle(State(stand): State<Stand>, method: Method, uri: Uri, body: Byte
     {
         raised.store(true, Ordering::SeqCst);
         return (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "Too Many Requests", "retry_after_ms": 300 })));
+    }
+    if path.contains("/send/") {
+        let mut unavailable = stand.unavailable.lock().unwrap();
+        if *unavailable > 0 {
+            *unavailable -= 1;
+            return (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null));
+        }
     }
     let answer = if path.ends_with("/sync") {
         let next = stand.syncs.lock().unwrap().pop_front();
@@ -1261,4 +1270,60 @@ async fn a_retried_start_still_reads_what_was_sent_since_the_bridge_started() {
     let received = tokio::time::timeout(Duration::from_secs(5), inbound.recv()).await;
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(received.unwrap().unwrap(), Inbound::Text { chat: "matrix:!dm:x".into(), text: "sent between the two tries".into() });
+}
+
+/// #6388: a report the homeserver refused once is sent on the next poll, and not again after that.
+#[tokio::test]
+#[ignore = "bug #6388"]
+async fn matrix_automation_report_retries_after_homeserver_send_error() {
+    let (stand, root) = stand_in().await;
+    let (dir, _) = setup("report-retry", &root);
+    let (agent, mut commands) = ragon_chat::agent::AgentHandle::channel();
+    tokio::spawn(async move {
+        use ragon_chat::agent::AgentCommand;
+        while let Some(command) = commands.recv().await {
+            match command {
+                AgentCommand::Request { method, reply, .. } => {
+                    let _ = reply.send(Ok(match method.as_str() {
+                        "thread/start" => json!({ "thread": { "id": "th1" } }),
+                        _ => json!({ "turn": { "id": "tu1" } }),
+                    }));
+                }
+                AgentCommand::Web { path, reply, .. } => {
+                    let _ = reply.send(Ok(match path.as_str() {
+                        "/api/automations/reports?after=0" => json!({ "reports": [], "latest": 5 }),
+                        "/api/automations/reports?after=5" => json!({ "reports": [{ "cursor": 10, "text": "The nightly check found one failure." }], "latest": 10 }),
+                        _ => json!({ "reports": [], "latest": 10 }),
+                    }));
+                }
+                _ => {}
+            }
+        }
+    });
+    let mut config = ragon_chat::hub::HubConfig::new(dir.clone());
+    config.settings.automation_report_to = vec!["matrix".to_string()];
+    let mut hub = ragon_chat::hub::Hub::new(config, agent, Box::new(|| false));
+    let (to_matrix, mut outbound) = mpsc::unbounded_channel();
+    hub.add_adapter("matrix", to_matrix);
+    let (to_hub, mut from_matrix) = mpsc::unbounded_channel();
+    let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, to_hub);
+    hub.on_inbound(Inbound::Text { chat: "matrix:!dm:x".into(), text: "hello".into() }).await;
+    let sent = || stand.calls("PUT", "/send/").iter().filter(|(_, body)| body["body"] == "The nightly check found one failure.").count();
+
+    let mut polls = Vec::new();
+    for poll in 0..4 {
+        hub.push_automation_reports().await;
+        // The homeserver is away for exactly the first try of the report.
+        if poll == 1 {
+            *stand.unavailable.lock().unwrap() = 1;
+        }
+        while let Ok(out) = outbound.try_recv() {
+            renderer.render(out).await;
+        }
+        while let Ok(message) = from_matrix.try_recv() {
+            hub.on_inbound(message).await;
+        }
+        polls.push(sent());
+    }
+    assert_eq!(polls, [0, 1, 2, 2], "attempts after each poll: the first look, the refused send, the retry, nothing more");
 }
