@@ -1,7 +1,7 @@
 # Advisor
 
-SKELETON. Structure and limits only. Every number on this page is a `TODO(report)` marker that names the
-report that will supply it; nothing here is measured yet, and the page makes no comparison with any public figure.
+This page has the Advisor's structure, what it needs and its limits, and the speeds measured on two DGX Spark. Each speed
+names the form of the pair it was measured on: 16-bit or 8-bit weights, drafts on or off.
 
 ## What it is
 
@@ -22,8 +22,14 @@ service: advice after a failure, from the summary, the patch and the test output
   covered here.
 - The two boxes are paired through the existing node pairing and keys. The link between them is always encrypted.
 - Disk: about 204 GB free on each box. Weight files are downloaded whole, and every weight file of the pinned release holds tensors of both halves, so each box downloads and keeps all of them. Setup prints the exact size, counts only the files that are still missing, and refuses before the download when the disk has no room for them. A Windows box needs about 100 GB instead, see [the packed halves](#the-packed-halves-of-a-windows-pair).
-- Memory: the Advisor may use nearly all of each box's memory while it is loaded. TODO(P-load report): memory per box.
-- A link that setup measures. Wi-Fi is allowed, and setup refuses a link that is too slow. TODO(P-speed report): minimum link figures.
+- Memory: the Advisor may use nearly all of each box's memory while it is loaded. What must be free on a box before its half
+  loads is listed for each form in the paragraph on memory under 8-bit weights (`advisor_8bit_weights`). A running stage
+  leaves 8,192 MiB free, and the step of Ragon that gives memory back before a start reads no further below 16,384 MiB
+  available (`AVAILABLE_FLOOR` in `dreamference/advisor/start_memory.py`).
+- A link that setup measures. Wi-Fi is allowed, and setup refuses a link that is too slow: one whose round trip to the other
+  box's ssh port is above 30 ms, or whose throughput is below 300 Mbit/s (`MAX_RTT_MS` and `MIN_MBIT_S` in
+  `dreamference/advisor/link.py`). The round trip is the fastest of three connections to that port, and the throughput is
+  64 MiB sent over the pair's ssh (`SshLinkProbe`).
 - The model comes from Hugging Face (a public 4-bit checkpoint), is verified by hash, and is converted on the box.
 
 ## Setup
@@ -111,7 +117,8 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 
 1. Pair the two boxes, if they are not paired.
 2. Start setup from either interface. It measures the link, checks the free disk, downloads the model's weight files whole,
-   verifies their hashes and converts this box's half. TODO(P-load report): conversion time (once); TODO(P-load report): load time.
+   verifies their hashes and converts this box's half. Setup then waits up to 15 minutes for the half to listen
+   (`START_WAIT_S` in `dreamference/advisor/process_engine.py`).
 3. Setup switches each box to text-only (no desktop) to free memory. At a terminal it asks once before that, and a no changes nothing. The
    change is reversible.
 4. Half 1 stays loaded. Half 0 loads its layers for each question and frees them after the answer. While the Advisor is set up the two
@@ -311,15 +318,25 @@ To pin another pack, run `python -m dreamference.cli.advisor_windows_weights pac
 ## Limits
 
 - Text only. Images are a later release.
-- One conversation at a time first. Context: TODO(P-speed report): context length supported at launch.
+- One conversation at a time first. Context: the memory of a stage is planned for 65,536 tokens of context (the paragraph on
+  memory under 8-bit weights); setup gives the stage program no other limit. A session's packet is cut to 192,000 characters,
+  about 48,000 tokens at four characters each, with at most 40,000 characters of diff in it, and the answer to 700 tokens
+  (`DEFAULT_CAP_CHARS`, `DIFF_CAP_CHARS` and `SYSTEM_PROMPT` in `ragon-rs/advise/src/packet.rs`).
 - Interactive wait: Ragon waits for a limited time, then continues alone. While a session in the terminal waits, its status line begins with “Alt+S to skip”, and Alt+S ends the wait at once: Ragon goes on without the advice. The skip is for that session, or for the agent on the screen, and no other: the key writes `skip-<thread>` in the advisor's folder. A terminal that stayed open while Ragon was updated still writes the old shared file, so its key does nothing until it is started again. When other hooks run at the same time the line reads “Running hooks”, and Alt+S works there too. With `advisor_stream` on, the advice takes the place of the line as it arrives, and Alt+S still ends the wait. On a Mac the terminal must send Option as Alt, as for Alt+, and Alt+. (the reasoning effort). A session on another machine (`--remote`) does not show the key, because the wait is there. The desktop and web windows have no skip key.
-  TODO(P-speed report): the wait limit as shipped (planned: a few minutes).
-- Night Shift: a capped amount of advisor time per failed task. TODO(P-load report): the cap as shipped.
+  The wait limit is 3 minutes for an interactive completion and 20 minutes for a background completion, which is what a
+  Night Shift task and an automation get. With `[features] advisor_time_limit` on it is 90 seconds for either (`Env::new`,
+  `from_vars` and `TIME_LIMIT` in `ragon-rs/advise/src/hook.rs`).
+- Night Shift: a task asks as a background completion, so each consult waits up to 20 minutes, inside the task's own time limit
+  (90 minutes unless `[night] task_timeout` says otherwise). A command gets no more than the two rounds of the next point.
+  Night Shift sets no cap of its own.
 - Advice that is followed and still fails gets one more round; then Ragon stops and tells the user. After a pass the count starts again. A run that was started before the last answer about its command never counts for a later round, whatever happened in between: a pass, an answer about another command, a resumed session or an update of Ragon.
 - When the pair is busy, the next asker asks again for up to 60 seconds and then goes on without the advice. There is no list of waiting questions, no position is shown, and interactive asks do not go before background ones: whoever asks first after the pair is free is answered. With `[features] advisor_time_limit` on, a busy pair is not waited for.
 - If the link drops, the answer fails cleanly, Ragon is never blocked, and the pair reconnects by itself.
-- Speed: TODO(P-speed report): tokens per second as measured on our own pair. No figure is claimed before that
-  report, and none is compared with a public result unless we ran the same test ourselves (D-claims).
+- Speed, measured on our own two DGX Spark. With 8-bit weights and drafts, the default, the pair writes 22.5 tokens a second
+  (the median on five code prompts). With 16-bit weights and drafts it wrote 17.57 on the same prompts, on an earlier build.
+  In a separate run, with 16-bit weights and no drafts, it wrote 9.45. Prompts are read more slowly with 8-bit weights: see
+  the table under [8-bit weights](#8-bit-weights-advisor_8bit_weights). None of these is compared with a public result, as
+  we have not run the same test ourselves (D-claims).
 - Sessions use the advisor by default after setup. To remove it, run `ragon-admin advisor remove`.
 - The DGX Spark pair is a product feature and carries no Preview label. Three Macs and Windows keep theirs. `[features] advisor_out_of_preview = false` brings the label back: `ragon-admin advisor` reads it from the Dreamference config, and the product site reads it at build time from `DREAMFERENCE_CONFIG_PATH` or the checkout’s `dreamference.toml`.
 

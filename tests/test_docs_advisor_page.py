@@ -10,6 +10,9 @@ from typing import Final
 
 import pytest
 
+from dreamference.advisor.link import MAX_RTT_MS, MIN_MBIT_S
+from dreamference.advisor.process_engine import START_WAIT_S
+from dreamference.advisor.start_memory import AVAILABLE_FLOOR
 from dreamference.advisor.windows_pair_pins import WindowsPairPins
 
 REPO: Final[Path] = Path(__file__).resolve().parents[1]
@@ -204,3 +207,23 @@ def test_published_advisor_label(tmp_path, monkeypatch, setting, title):
     assert (tmp_path / "terminal/advisor/index.md").read_text() == rendered
     if setting != "false":
         assert "preview" not in rendered.replace("| Three Macs | Preview: see", "").lower()
+
+
+def test_the_developer_page_states_the_limits_and_speeds_the_code_has() -> None:
+    """#85: no placeholder is left, and the quoted limits and speeds are those of the code."""
+    dev = (REPO / "docs" / "dev" / "advisor.md").read_text(encoding="utf-8")
+    flat = " ".join(dev.split())
+
+    assert "SKELETON" not in dev and "TODO(" not in dev
+    assert f"above {MAX_RTT_MS:.0f} ms" in flat and f"below {MIN_MBIT_S:.0f} Mbit/s" in flat
+    assert f"up to {START_WAIT_S / 60:.0f} minutes for the half to listen" in flat
+    assert f"no further below {AVAILABLE_FLOOR // 1024**2:,} MiB" in flat
+    assert "the pair writes 22.5 tokens a second" in flat and "it wrote 17.57" in flat
+    packet = (REPO / "ragon-rs" / "advise" / "src" / "packet.rs").read_text(encoding="utf-8")
+    assert "DEFAULT_CAP_CHARS: usize = 192_000;" in packet and "cut to 192,000 characters" in flat
+    assert "DIFF_CAP_CHARS: usize = 40_000;" in packet
+    assert "at most 40,000 characters of diff" in flat
+    hook = (REPO / "ragon-rs" / "advise" / "src" / "hook.rs").read_text(encoding="utf-8")
+    assert "wait: Duration::from_secs(180)," in hook and "is 3 minutes for an interactive" in flat
+    assert "from_secs(20 * 60)" in hook and "20 minutes for a background completion" in flat
+    assert "TIME_LIMIT: Duration = Duration::from_secs(90);" in hook and "it is 90 seconds" in flat
