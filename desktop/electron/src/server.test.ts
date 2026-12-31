@@ -10,6 +10,7 @@ import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
 import { ChildProcess } from "../../shared/server";
 import type { ForView } from "./api";
 import { composePrompt } from "./ask";
+import { inspectCleanup } from "./real-ragon";
 import { AppServer } from "./server";
 import { nodeScript, runningHolder, shellStandIn } from "./test-ragon";
 
@@ -544,6 +545,6 @@ describe("the time limit of composing a prompt", () => {
     await expect(composePrompt(ragon, "work", path.join(dir, "cwd"), process.env, 5000)).rejects.toThrow("took too long");
     const pid = Number(fs.readFileSync(pidFile, "utf8"));
     expect(() => process.kill(pid, 0)).toThrow();
-    fs.rmSync(dir, { recursive: true, force: true });
+    await inspectCleanup(dir, () => fs.rmSync(dir, { recursive: true, force: true }));
   });
 });

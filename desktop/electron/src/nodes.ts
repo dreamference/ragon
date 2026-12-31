@@ -210,8 +210,12 @@ async function isPaired({ platform, home, env, root = "/", jobProfile = windowsJ
 function powershell(script: string): Promise<string | null> {
   const program = systemProgram("WindowsPowerShell\\v1.0\\powershell.exe");
   return new Promise((resolve) => {
+    const at = Date.now();
     runProgram(program, ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 10_000, maxBuffer: 1 << 20 },
-      (error, stdout) => resolve(error ? null : stdout.trim() || null));
+      (error, stdout) => {
+        if (script.includes("Winmgmt")) console.error("Winmgmt", Date.now() - at, error?.message, "output", stdout.trim());
+        resolve(error ? null : stdout.trim() || null);
+      });
   });
 }
 

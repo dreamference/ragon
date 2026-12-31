@@ -1092,9 +1092,11 @@ describe.runIf(process.platform === "win32")("the holder built ahead (#4181)", (
       $own::GenerateConsoleCtrlEvent(0, 0)
       Start-Sleep -Milliseconds 500
       'still held'`;
+    const at = Date.now();
     const said = await new Promise<unknown[]>((resolve) => execTimed(`${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
       ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
       { timeout: 60_000, shell: false }, (error, stdout) => resolve([error, stdout.trim().split(/\r?\n/)])));
+    console.error("console call ms", Date.now() - at, said);
     expect(said).toEqual([null, ["2", "True", "still held"]]);
   }, 120_000);
 

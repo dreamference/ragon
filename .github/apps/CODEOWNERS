@@ -2119,3 +2119,4 @@
 /runs/6096.sh                                      @dreamference/nodes
 /codex-tests/patches/0071-tests-network-proxy-dns-fixtures.patch @dreamference/agent
 /runs/6589.sh @dreamference/agent
+/desktop/electron/src/test-folder-holders.ps1 @dreamference/desktop
