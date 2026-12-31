@@ -1435,3 +1435,21 @@ fn monthly_ordinal_weekday_intersects_negative_month_days() {
     let yearly = "FREQ=YEARLY;BYMONTHDAY=-1,-8;BYDAY=-1FR;BYHOUR=9;BYMINUTE=0";
     assert_eq!(next(yearly, anchor), Some(ms(2027, 12, 31, 9)));
 }
+
+#[test]
+#[ignore = "bug #6553"]
+fn next_due_for_counted_minutely_rule_beyond_initial_scan() {
+    let ms = |h, m, s| Utc.with_ymd_and_hms(2025, 1, 1, h, m, s).unwrap().timestamp_millis();
+    let rule = "FREQ=MINUTELY;INTERVAL=5;COUNT=100";
+    let next = |after| next_due_time(rule, "UTC", ms(0, 0, 0), after, None).unwrap();
+    assert_eq!(next(ms(3, 0, 0)), Some(ms(3, 5, 0)));
+    // The hundredth time is 08:15.
+    assert_eq!(next(ms(8, 10, 0)), Some(ms(8, 15, 0)));
+    assert_eq!(next(ms(8, 15, 0)), None);
+
+    // Rounded to the minute, the first grid point lies before the anchor and is not counted.
+    let rounded = "FREQ=MINUTELY;INTERVAL=5;COUNT=100;BYSECOND=0";
+    let next = |after| next_due_time(rounded, "UTC", ms(0, 0, 30), after, None).unwrap();
+    assert_eq!(next(ms(8, 15, 0)), Some(ms(8, 20, 0)));
+    assert_eq!(next(ms(8, 20, 0)), None);
+}
