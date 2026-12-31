@@ -969,7 +969,11 @@ impl Renderer {
                     let _ = self.deliver(&room, json!({ "msgtype": "m.notice", "body": crate::hub::INCOMPLETE_ANSWER })).await;
                 }
             }
-            Outbound::Report { id, markdown, .. } => {
+            Outbound::Report { chat, id, markdown } => {
+                // Paired again, or dropped, since the hub handed it over: the hub's next look decides.
+                if !crate::hub::report_still_due(&self.dir, id, &chat) {
+                    return self.unshown.report_done(id, Some(markdown));
+                }
                 let (unsent, lost) = self.answer_parts(&room, &markdown).await;
                 if lost {
                     let _ = self.deliver(&room, json!({ "msgtype": "m.notice", "body": crate::hub::INCOMPLETE_REPORT })).await;

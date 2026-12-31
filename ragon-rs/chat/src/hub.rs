@@ -311,6 +311,39 @@ struct WaitingReport {
     id: u64,
     chat: String,
     text: String,
+    /// The [`pairing_mark`] of its chat when it was made; one without it goes nowhere.
+    #[serde(default)]
+    under: String,
+}
+
+/// Which node, account and binding `chat` is paired under now, as a digest: the binding's key is a
+/// credential, so it is not written down a second time.
+fn pairing_mark(dir: &std::path::Path, chat: &str) -> String {
+    use sha2::Digest;
+    const UNREADABLE: &[u8] = b"unreadable";
+    let primary = match dir.parent().map(ragon_primary_store::primary) {
+        Some(Ok(primary)) => primary.map(|primary| serde_json::to_vec(&primary).unwrap_or_else(|_| UNREADABLE.to_vec())),
+        Some(Err(_)) => Some(UNREADABLE.to_vec()),
+        None => None,
+    };
+    let bridge = match std::fs::read(dir.join("primary.json")) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(UNREADABLE.to_vec()),
+    };
+    let key = crate::bindings::Bindings::load(dir).for_chat(base_of(chat)).map(|binding| binding.key.clone().into_bytes());
+    let mut digest = sha2::Sha256::new();
+    for part in [primary, bridge, key] {
+        // Its length first, so no two setups read the same.
+        digest.update(part.as_ref().map_or(u64::MAX, |part| part.len() as u64).to_le_bytes());
+        digest.update(part.unwrap_or_default());
+    }
+    format!("{:x}", digest.finalize())
+}
+
+/// Whether the report `id` to `chat` still waits, and its chat is still paired as when it was made.
+pub(crate) fn report_still_due(dir: &std::path::Path, id: u64, chat: &str) -> bool {
+    waiting_reports(dir).iter().any(|one| one.id == id && one.chat == chat && one.under == pairing_mark(dir, chat))
 }
 
 fn waiting_reports(dir: &std::path::Path) -> Vec<WaitingReport> {
@@ -3756,12 +3789,15 @@ impl Hub {
         };
         let mut waiting = waiting_reports(&self.config.dir);
         let none = reports.is_empty() && waiting.is_empty();
-        let Some(targets) = self.owner_chats(if none { Vec::new() } else { targets }).await else { return };
-        if !self.report_setup_matches(&setup) { return; }
-        // Only to the chats that still get reports.
+        let targets = if none { Vec::new() } else { targets };
+        let marks: HashMap<String, String> = targets.iter().map(|chat| (chat.clone(), pairing_mark(&self.config.dir, chat))).collect();
+        let Some(targets) = self.owner_chats(targets).await else { return };
+        // A chat paired again meanwhile was not the one asked about: the next look asks anew.
+        if !self.report_setup_matches(&setup) || targets.iter().any(|chat| marks[chat] != pairing_mark(&self.config.dir, chat)) { return; }
+        // Only to the chats that still get reports, paired as they were when the report was made.
         let kept = waiting.len();
         if !none {
-            waiting.retain(|one| targets.iter().any(|target| target == base_of(&one.chat)));
+            waiting.retain(|one| targets.iter().any(|target| target == base_of(&one.chat) && marks[target] == one.under));
         }
         let mut changed = waiting.len() != kept;
         let mut next_id = waiting.iter().map(|one| one.id).chain(self.reports_out.iter().copied()).max().unwrap_or(0);
@@ -3775,7 +3811,7 @@ impl Hub {
                 }
                 if acknowledges(adapter_of(chat)) {
                     next_id += 1;
-                    waiting.push(WaitingReport { id: next_id, chat: chat.clone(), text: markdown.clone() });
+                    waiting.push(WaitingReport { id: next_id, chat: chat.clone(), text: markdown.clone(), under: marks[chat].clone() });
                     changed = true;
                 } else {
                     at_once.push(Outbound::Message { chat: chat.clone(), markdown: markdown.clone() });
