@@ -31,12 +31,12 @@ const chat = (id: string, updatedAt: number, more: Record<string, unknown> = {})
   status: { type: "idle" }, modelProvider: "ragon", source: "vscode", ...more,
 });
 /** The chat with one finished turn: its question and the answer, as `thread/read` gives it. */
-const asked = (thread: ReturnType<typeof chat>, question: string) => ({
+const asked = (thread: ReturnType<typeof chat>, question: string, extra: { type: "localImage"; path: string }[] = []) => ({
   ...thread,
   turns: [{
     id: `${thread.id}-turn`, status: "completed", error: null, durationMs: 1,
     items: [
-      { type: "userMessage", id: "q", content: [{ type: "text", text: question, text_elements: [] }] },
+      { type: "userMessage", id: "q", content: [{ type: "text", text: question, text_elements: [] }, ...extra] },
       { type: "agentMessage", id: "a", text: `Answered in ${thread.id}.` },
     ],
   }],
@@ -340,6 +340,31 @@ describe("chat commands typed into the composer", () => {
     expect(questions()).toEqual([]);
     expect(sent(requests, "turn/start")).toEqual([]);
     expect(sent(requests, "thread/revert")).toEqual([]);
+  });
+
+  it.fails("names the image to reattach when editing in a new chat (#6547)", async () => {
+    window.location.hash = "#work";
+    const original = chat("thread-1", 1);
+    const history = asked(original, "describe this", [{ type: "localImage", path: `${FOLDER}/diagram.png` }]);
+    const requests = fakeBridge({
+      target: { cwd: FOLDER, thread: original.id }, list: [original], stored: STORED,
+      answers: {
+        "thread/resume": { thread: history },
+        "thread/fork": { thread: chat("thread-2", 2) },
+      },
+    });
+    await openWindow(requests);
+    const edit = await vi.waitFor(() => {
+      const button = host.querySelector<HTMLButtonElement>(".edit-in-new");
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    await act(async () => edit.click());
+
+    expect(sent(requests, "thread/fork")).toMatchObject([{ threadId: original.id, beforeTurnId: "thread-1-turn" }]);
+    await vi.waitFor(() => expect(selectedChat()).toBe("thread-2"));
+    expect(composer().value).toBe("describe this");
+    expect(host.querySelector(".toast.notice")?.textContent).toBe("Reattach images to this draft: diagram.png");
   });
 
   it("goes to the Nth most recent chat for Ctrl+Alt+N, past a temporary chat and a subagent's (#3137)", async () => {
