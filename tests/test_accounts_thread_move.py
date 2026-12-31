@@ -546,3 +546,26 @@ def test_windows_open_database_guard_refuses_holder_and_allows_closed(tmp_path):
     ):
         AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
     assert AccountsThreadMove.manifest(home) == before
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6295: restore overwrites before it checks")
+@pytest.mark.parametrize("used", ["home", "root"])
+def test_restore_refuses_without_writing_when_home_or_root_changed_since_move(tmp_path, used):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    if used == "home":
+        with contextlib.closing(sqlite3.connect(home / "state_5.sqlite")) as db, db:
+            db.execute("INSERT INTO threads VALUES ('new', '', '', 'since the move')")
+        with (home / "history.jsonl").open("a", encoding="utf-8") as history:
+            history.write(json.dumps({"session_id": "new", "ts": 9, "text": "x"}) + "\n")
+    else:
+        rollout = next(root.glob(f"sessions/**/*{THEIR_SIGNAL}.jsonl"))
+        with rollout.open("a", encoding="utf-8") as turns:
+            turns.write('{"type": "event_msg", "payload": {"text": "since the move"}}\n')
+    used_since = (AccountsThreadMove.manifest(home), AccountsThreadMove.manifest(root))
+    with contextlib.suppress(AccountsError):
+        AccountsThreadMove.restore(record)
+    assert (AccountsThreadMove.manifest(home), AccountsThreadMove.manifest(root)) == used_since
+    with pytest.raises(AccountsError, match="used since the move"):
+        AccountsThreadMove.restore(record)
