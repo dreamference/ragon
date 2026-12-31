@@ -1582,6 +1582,39 @@ it("tells of a cut-off handoff in every window that is opened, until it is dismi
   expect(await told()).toEqual({});
 });
 
+it.each(["Archive", "Delete"])("%s removes only the leaving chat's worktree and saves its snapshot (#6466)", async (action) => {
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const originalPath = process.env.PATH;
+  const f = fixture();
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(f.home, "gitconfig"));
+  const run = (...args: string[]) => actual.execFileSync("git", args, {
+    cwd: f.home, env: { ...process.env, PATH: originalPath }, encoding: "utf8",
+  }).trim();
+  desktop.execFile.mockImplementation((_file, args, options, reply) =>
+    actual.execFile("git", args, { ...options, env: { ...options.env, PATH: originalPath } }, reply));
+  run("init", "-q");
+  run("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
+  const root = path.join(f.agent, "worktrees");
+  const checkout = path.join(root, "1a2b", "fixture");
+  fs.mkdirSync(path.dirname(checkout), { recursive: true });
+  run("worktree", "add", "--detach", checkout, "HEAD");
+  fs.writeFileSync(path.join(checkout, "draft"), action);
+  const links = { [thread]: { checkout, location: "worktree" } };
+  const message = { type: "worktree/remove", checkout, sourceCwd: f.home, root, snapshot: thread } as const;
+  const leaving = { ...message, leaving: thread };
+  f.prefs.write({ worktreeThreads: links });
+  await expect(f.handle(message, f.own)).rejects.toThrow("A chat is using this worktree");
+  f.prefs.write({ worktreeThreads: { ...links, other: links[thread] } });
+  await expect(f.handle(leaving, f.own)).rejects.toThrow("A chat is using this worktree");
+  expect(fs.readFileSync(path.join(checkout, "draft"), "utf8")).toBe(action);
+  f.prefs.write({ worktreeThreads: links });
+  const snapshot = await f.handle(leaving, f.own);
+  expect(fs.existsSync(checkout)).toBe(false);
+  expect(run("rev-parse", `refs/ragon/snapshots/${thread}`)).toBe(snapshot);
+  expect(run("show", `${snapshot}:draft`)).toBe(action);
+});
+
 it("publishes the new link in main after copying and before the renderer receives it (#6463)", async () => {
   const f = fixture();
   const project = path.join(f.home, "local");

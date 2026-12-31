@@ -105,6 +105,74 @@ describe("managed worktrees", () => {
       }
     });
 
+    it.each(["toLocal", "toWorktree"] as const)("copies edits, deletions and renames %s with core.autocrlf (#6466)", async (direction) => {
+      const { source, root } = repo();
+      const tracked = "src/main.py";
+      for (const name of [tracked, "deleted", "old"]) fs.writeFileSync(path.join(source, name), "first\nsecond\n");
+      run(source, "add", "-A");
+      run(source, "commit", "-qm", "text files");
+      run(source, "config", "core.autocrlf", "true");
+      run(source, "checkout-index", "--all", "--force");
+      const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      const [from, to] = direction === "toLocal" ? [checkout, source] : [source, checkout];
+      makeRoomForIncludes(to);
+      const clean = "first\r\nsecond\r\n";
+      for (const name of [tracked, "deleted", "old"]) expect(fs.readFileSync(path.join(to, name), "utf8")).toBe(clean);
+      const edited = "edited\r\nsecond\r\n";
+      fs.writeFileSync(path.join(from, tracked), edited);
+      fs.unlinkSync(path.join(from, "deleted"));
+      run(from, "mv", "old", "new");
+      const original = bytes(from);
+
+      const mixed = "first\r\nsecond\n";
+      fs.writeFileSync(path.join(to, tracked), mixed);
+      await expect(worktree.handOff(direction, checkout, source, root, "t1")).rejects.toThrow(tracked);
+      expect(fs.readFileSync(path.join(to, tracked), "utf8")).toBe(mixed);
+      expect(bytes(from)).toEqual(original);
+      fs.writeFileSync(path.join(to, tracked), clean);
+
+      const { link } = await worktree.handOff(direction, checkout, source, root, "t1");
+      expect(bytes(from)).toEqual(original);
+      expect(fs.readFileSync(path.join(to, tracked), "utf8")).toBe(edited);
+      expect(fs.readFileSync(path.join(to, "new"), "utf8")).toBe(clean);
+      for (const name of ["deleted", "old"]) {
+        expect(fs.existsSync(path.join(to, name))).toBe(false);
+        expect(fs.readFileSync(path.join(link.keptFolder!, name), "utf8")).toBe(clean);
+      }
+      const copied = bytes(to);
+      await worktree.handOff(direction === "toLocal" ? "toWorktree" : "toLocal", checkout, source, root, "t1");
+      expect(bytes(to)).toEqual(copied);
+      expect(bytes(from)).toEqual(original);
+    });
+
+    it("refuses a filter attribute without starting its program (#6466)", async () => {
+      const { source, root } = repo();
+      const tracked = "src/main.py";
+      fs.writeFileSync(path.join(source, ".gitattributes"), `${tracked} text eol=crlf filter=fixture\n`);
+      run(source, "add", ".gitattributes");
+      run(source, "commit", "-qm", "filtered text");
+      run(source, "checkout-index", "--all", "--force");
+      const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      fs.writeFileSync(path.join(checkout, tracked), "edited\r\n");
+      const started = path.join(path.dirname(source), "filter-started");
+      const program = path.join(path.dirname(source), "filter.cjs");
+      fs.writeFileSync(program, `require("fs").writeFileSync(${JSON.stringify(started)}, "started"); process.stdin.pipe(process.stdout);`);
+      const config = process.env.GIT_CONFIG_GLOBAL!;
+      const command = `"${process.execPath.replaceAll("\\", "/")}" "${program.replaceAll("\\", "/")}"`;
+      const originalConfig = fs.readFileSync(config);
+      const localBytes = fs.readFileSync(path.join(source, tracked));
+      try {
+        for (const kind of ["clean", "smudge"]) run(source, "config", "--global", `filter.fixture.${kind}`, command);
+        const result = await worktree.handOff("toLocal", checkout, source, root, "t1").catch((error: unknown) => error);
+        expect(fs.existsSync(started)).toBe(false);
+        expect(result).toBeInstanceOf(Error);
+        expect((result as Error).message).toMatch(/filter.*src\/main\.py/i);
+        expect(fs.readFileSync(path.join(source, tracked))).toEqual(localBytes);
+      } finally {
+        fs.writeFileSync(config, originalConfig);
+      }
+    });
+
     it("returns unchanged staged and working files to Local (#6466)", async () => {
       const { source, root } = repo();
       const tracked = "src/main.py";

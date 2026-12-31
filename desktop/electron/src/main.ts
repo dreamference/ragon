@@ -1317,28 +1317,7 @@ export function createMessageHandler({
           return reply.error ? null : reply.result;
         }, worktreeRoot, (threadId) => server.request("thread/read", { threadId, includeTurns: false }), (threadId) => server.isWorking(threadId));
       case "worktree/remove":
-        return worktreeCleanup.serialize(async () => {
-          const source = await folder(message.sourceCwd);
-          const root = worktreeRoot(message.root);
-          const protection = prefs.readWorktreeProtection();
-          if (!protection) throw Error("Cannot read the chat’s worktree links.");
-          let previous = false;
-          for (const link of Object.values(protection.worktreeThreads)) {
-            if (await userFs.samePath(link.checkout, message.checkout)) {
-              if (link.location !== "local") throw Error("A chat is using this worktree.");
-              previous ||= link.handedOff === true;
-            }
-            if (link.location === "local" && typeof link.source === "string" &&
-                await userFs.samePath(link.source, message.checkout)) throw Error("A chat is using this checkout.");
-          }
-          if (message.preview || previous || message.confirmedIgnored !== undefined) {
-            await worktree.checkManaged(source, message.checkout, root);
-            const count = await worktree.ignoredCount(message.checkout);
-            if (message.preview) return count;
-            if (count > 0 && count !== message.confirmedIgnored) throw Error("Ignored files changed. Check them before removing this worktree.");
-          }
-          return worktree.remove(source, message.checkout, root, message.snapshot);
-        });
+        return worktreeCleanup.remove(message, prefs, folder, worktreeRoot);
       case "worktree/restore":
         return worktree.restore(await folder(message.sourceCwd), message.snapshot, worktreeRoot(message.root));
       case "worktree/branch":

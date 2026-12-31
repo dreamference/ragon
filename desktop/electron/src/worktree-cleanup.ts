@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { FromView } from "./api";
 import type { Prefs } from "./prefs";
 import * as userFs from "./userfs";
 import * as worktree from "./worktree";
@@ -60,6 +61,36 @@ export class WorktreeCleanup {
     const result = this.pending.then(operation);
     this.pending = result.then(() => {}, () => {});
     return result;
+  }
+
+  remove(
+    message: Extract<FromView, { type: "worktree/remove" }>,
+    prefs: Pick<Prefs, "readWorktreeProtection">,
+    resolveFolder: (source: string) => Promise<string>,
+    resolveRoot: (root: string | null) => string,
+  ) {
+    return this.serialize(async () => {
+      const source = await resolveFolder(message.sourceCwd);
+      const root = resolveRoot(message.root);
+      const protection = prefs.readWorktreeProtection();
+      if (!protection) throw Error("Cannot read the chat’s worktree links.");
+      let previous = false;
+      for (const link of Object.values(protection.worktreeThreads)) {
+        if (await userFs.samePath(link.checkout, message.checkout)) {
+          if (link.location !== "local") throw Error("A chat is using this worktree.");
+          previous ||= link.handedOff === true;
+        }
+        if (link.location === "local" && typeof link.source === "string" &&
+            await userFs.samePath(link.source, message.checkout)) throw Error("A chat is using this checkout.");
+      }
+      if (message.preview || previous || message.confirmedIgnored !== undefined) {
+        await worktree.checkManaged(source, message.checkout, root);
+        const count = await worktree.ignoredCount(message.checkout);
+        if (message.preview) return count;
+        if (count > 0 && count !== message.confirmedIgnored) throw Error("Ignored files changed. Check them before removing this worktree.");
+      }
+      return worktree.remove(source, message.checkout, root, message.snapshot);
+    });
   }
 
   run(

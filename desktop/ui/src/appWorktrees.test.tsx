@@ -4897,6 +4897,31 @@ describe("worktrees", { timeout: 120_000 }, () => {
     for (const kept of [shown, last]) expect(fs.existsSync(path.join(kept, "a.txt"))).toBe(true);
   });
 
+  it.each(["Archive", "Delete"])("%s sends the departing chat to the main removal check (#6466)", async (action) => {
+    await open(5);
+    const checkout = await chat("Worktree", "one", repo);
+    const id = started[0].id;
+    const draft = path.join(checkout, "draft");
+    fs.writeFileSync(draft, action);
+    const prefs = new Prefs(path.join(dir, "removal-prefs"));
+    prefs.write({ worktreeThreads: storedPrefs.worktreeThreads });
+    expect(prefs.readWorktreeProtection()?.worktreeThreads[id]).toMatchObject({ checkout, location: "worktree" });
+    const main = new WorktreeCleanup();
+    const remove = vi.fn((message: Record<string, unknown>) => main.remove(
+      message as unknown as Parameters<WorktreeCleanup["remove"]>[0], prefs,
+      async (cwd) => fs.realpathSync(cwd), (root) => root ?? checkouts,
+    ));
+    mainAnswers["worktree/remove"] = remove;
+
+    if (action === "Archive") await archived(id);
+    else await deleted(id);
+    await until(() => remove.mock.calls.length === 1, "the page asks main to remove the worktree");
+    const snapshot = await remove.mock.results[0].value;
+    expect(remove).toHaveBeenCalledWith(expect.objectContaining({ snapshot: id, leaving: id }));
+    expect(fs.existsSync(checkout)).toBe(false);
+    expect(run(repo, "show", `${snapshot}:draft`)).toBe(action);
+  });
+
   it.each(["Archive", "Delete"])("%s leaves the chat's checkout when it holds a repository of its own (#4773)", async (action) => {
     await open(5);
     const own = await chat("Worktree", "one", repo);
