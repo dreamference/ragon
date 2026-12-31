@@ -172,14 +172,14 @@ impl Ledger {
             tail.push_str(&format!("\nLast test result, from `{command}`: {}", first_line(summary)));
         }
         let mut text = lines.join("\n");
+        const CUT: &str = "\n…";
         let limit = MAX_CHARS.saturating_sub(tail.len());
         if text.len() > limit {
-            let mut end = limit;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
+            // Whole rows only, with room for the mark that says some are missing.
+            let room = limit.saturating_sub(CUT.len());
+            let end = text.as_bytes()[..=room].iter().rposition(|&byte| byte == b'\n').unwrap_or(0);
             text.truncate(end);
-            text.push_str("\n…");
+            text.push_str(CUT);
         }
         text.push_str(&tail);
         text
