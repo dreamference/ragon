@@ -133,6 +133,35 @@ def test_a_pasted_grant_without_the_apps_scope_is_refused_and_not_stored(
     assert saved == []
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6349: grant write failure ignored")
+@pytest.mark.parametrize("completion", ["pasted", "redirect"])
+def test_failed_grant_storage_refuses_oauth_completion(
+    service_port, monkeypatch, tmp_path, completion
+):
+    monkeypatch.setattr(svc_mod, "CONFIG_DIR", str(tmp_path))
+    grant = {"access_token": "fixture", "scope": svc_mod.GMAIL_SCOPE}
+    _google(monkeypatch, grant, {"email": "account@example.com"})
+    original_replace = svc_mod.pathlib.Path.replace
+
+    def replace(path, target):
+        if target == tmp_path / CREDENTIALS_NAME:
+            raise OSError("fixture: credentials cannot be written")
+        return original_replace(path, target)
+
+    monkeypatch.setattr(svc_mod.pathlib.Path, "replace", replace)
+    callback = _state(f"st-storage-{completion}", "gmail")
+    if completion == "pasted":
+        status, body = _call(
+            service_port, "/api/google/oauth/complete", {"url": "http://localhost:8767" + callback}
+        )
+        assert status == 400
+        assert "could not be saved" in json.loads(body)["error"]
+    else:
+        _, body = _call(service_port, callback)
+        assert "could not be saved" in html.unescape(body)
+    assert not (tmp_path / CREDENTIALS_NAME).exists()
+
+
 def test_a_pasted_grant_with_no_account_address_is_refused_and_not_stored(
     service_port, saved, monkeypatch
 ):
