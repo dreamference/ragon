@@ -2480,6 +2480,7 @@ class Dialer:
         socket_path: str | None,
         targets: dict[str, Any],
         ticket_for: Callable[[str], str | None],
+        heard: Callable[[Any, Any], tuple[Any, Any]] | None = None,
     ) -> None:
         """Keeps the node set.
 
@@ -2488,7 +2489,9 @@ class Dialer:
             socket_path: The app-server's socket, or None when there is none.
             targets: Node id to target (`server_name`, `open()`).
             ticket_for: A fresh single-use ticket for a node id, None when it cannot be issued.
+            heard: Reads the two streams of this node's app-server along (`ModelGateTurns.heard`).
         """
+        self.heard = heard
         self.local = local
         self.socket_path = socket_path
         self.targets = targets
@@ -2527,6 +2530,8 @@ class Dialer:
             writer.close()
             msg = "node refused the upgrade"
             raise ConnectionError(msg)
+        if self.heard is not None and node_id == self.local:
+            reader, writer = self.heard(reader, writer)
         return WsLink(reader, writer, server_side=False)
 
     async def connect_local(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:

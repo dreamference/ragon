@@ -647,6 +647,8 @@ def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(cla
         "model_gate_control.py",
         "model_gate_pause.py",
         "model_gate_managed.py",
+        "model_gate_turns.py",
+        "model_gate_heard.py",
         "model_gate_cloud.py",
     ):
         (copy / name).write_text(

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import sys
 import tempfile
@@ -21,9 +22,16 @@ from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.config import ConfigPathResolver
 from dreamference.node.node_settings import ROLE_PRIMARY, ROLE_SECONDARY, NodeSettings
 from dreamference.runner.codex_installer import CodexInstaller
-from dreamference.vllm_server import model_gate
+from dreamference.vllm_server import model_gate, model_gate_turns
 from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.model_gate_heard import ModelGateHeard
 from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
+from dreamference.vllm_server.model_gate_turns import (
+    CREDENTIAL_FILE,
+    CREDENTIAL_KEY,
+    CREDENTIAL_LINE,
+    ModelGateTurns,
+)
 from tests.test_cluster_certificates import pytestmark as needs_a_cluster
 from tests.test_front_door_gate import (  # noqa: F401 - fixtures
     authority,
@@ -345,11 +353,6 @@ def finished(machines, *links):  # noqa: F811 - the fixture above
 
 
 @needs_a_cluster
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5912: the turns of all remote accounts count as one FrontDoor user",
-)
 def test_two_remote_accounts_use_separate_frontdoor_caps(primary_with_accounts):
     cluster = primary_with_accounts
     front = cluster[0]
@@ -362,3 +365,194 @@ def test_two_remote_accounts_use_separate_frontdoor_caps(primary_with_accounts):
     time.sleep(0.5)
     assert seats(cluster, 2) == 2, "a second session of the first account is over its cap"
     finished(cluster, first, second, third)
+
+
+@needs_a_cluster
+@pytest.mark.parametrize("credential", [None, "d" * 64])
+def test_a_turn_named_without_the_app_servers_credential_is_its_senders(
+    primary_with_accounts, credential
+):
+    cluster = primary_with_accounts
+    front = cluster[0]
+    held(cluster)
+    first = model_request(front, "t1", begun(front, "t-alice"), credential)
+    assert seats(cluster, 1) == 1
+    second = model_request(front, "t2", begun(front, "t-bob"), credential)
+    time.sleep(0.5)
+    assert seats(cluster, 1) == 1, "both are requests of this machine without an account"
+    finished(cluster, first, second)
+    assert not any("app-server" in head.lower() for m in cluster for head in m.engine.heads)
+
+
+@needs_a_cluster
+def test_a_call_into_a_running_turn_leaves_it_with_who_began_it(primary_with_accounts):
+    cluster = primary_with_accounts
+    front = cluster[0]
+    held(cluster)
+    front.app.running = begun(front, "t-alice")
+    assert begun(front, "t-bob") == front.app.running
+    first = model_request(front, "t1", front.app.running)
+    assert seats(cluster, 1) == 1
+    front.app.running = None
+    second = model_request(front, "t2", begun(front, "t-bob"))
+    assert seats(cluster, 2) == 2, "the running turn took the seat of the account that joined it"
+    finished(cluster, first, second)
+
+
+@needs_a_cluster
+def test_the_app_server_learns_the_place_of_a_turn_that_waits(primary_with_accounts):
+    cluster = primary_with_accounts
+    front = cluster[0]
+    (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 9, "nodes": {}}')
+    held(cluster)
+    busy = [
+        front.send({"model": "m", "input": "hi", "stream": True}, f"thread-id: b{n}")
+        for n in range(6)
+    ]
+    assert seats(cluster, 6) == 6
+    waits = model_request(front, "t1", begun(front, "t-alice"))
+
+    def place(*headers):
+        lines = ["GET /ragon/v1/queue HTTP/1.1", "Host: gate", "thread-id: t1", *headers, "", ""]
+        with socket.create_connection(("127.0.0.1", front.port), timeout=20) as link:
+            link.sendall("\r\n".join(lines).encode())
+            whole = b"".join(iter(lambda: link.recv(65536), b""))
+        return json.loads(whole.partition(b"\r\n\r\n")[2])["position"]
+
+    front.until(lambda: place(f"X-Ragon-App-Server: {CREDENTIAL}") == 1)
+    assert place() is None, "without the credential it is another user's question"
+    finished(cluster, *busy, waits)
+
+
+ALICE, BOB = ("alice", "u1"), ("bob", "u2")
+
+
+def told(**names):
+    return [(b"x-codex-turn-metadata", json.dumps(names).encode()), (b"thread-id", b"t")]
+
+
+def answer(turn):
+    return json.dumps({"id": 1, "result": {"turn": {"id": turn}}}).encode()
+
+
+def start(call, thread):
+    asked = {"id": call, "method": "turn/start", "params": {"threadId": thread, "input": []}}
+    return json.dumps(asked).encode()
+
+
+def test_a_request_ahead_of_the_answer_to_its_start_waits_for_it(tmp_path):
+    async def played():
+        turns, attach = ModelGateTurns(str(tmp_path)), object()
+        turns.asked(attach, start(1, "t"))
+        early = asyncio.ensure_future(turns.account(told(turn_id="T1")))
+        await asyncio.sleep(0.05)
+        assert not early.done()
+        turns.answered(attach, answer("T1"), ALICE)
+        assert await asyncio.wait_for(early, 1) == ALICE
+        assert turns.waiting(told()) == ALICE
+
+    asyncio.run(played())
+
+
+def test_a_start_that_is_refused_or_on_another_thread_delays_no_request(tmp_path):
+    async def played():
+        turns, attach = ModelGateTurns(str(tmp_path)), object()
+        turns.asked(attach, start(1, "other"))
+        assert await asyncio.wait_for(turns.account(told(turn_id="local-1")), 0.5) is None
+        turns.asked(attach, start(2, "t"))
+        turns.answered(attach, b'{"id":2,"error":{"code":-32600,"message":"no"}}', ALICE)
+        assert await asyncio.wait_for(turns.account(told(turn_id="local-2")), 0.5) is None
+
+    asyncio.run(played())
+
+
+def test_starts_without_end_hold_a_request_for_one_wait_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(model_gate_turns, "START_WAIT_S", 0.3)
+
+    async def played():
+        turns, attach = ModelGateTurns(str(tmp_path)), object()
+
+        async def again():
+            for call in range(100):
+                turns.asked(attach, start(call, "t"))
+                await asyncio.sleep(0.05)
+
+        turns.asked(attach, start("first", "t"))
+        flood = asyncio.ensure_future(again())
+        assert await asyncio.wait_for(turns.account(told(turn_id="T1")), 2) is None
+        flood.cancel()
+        turns.answered(attach, answer("T1"), ALICE)  # late, and still right for the next request
+        assert await turns.account(told(turn_id="T1")) == ALICE
+
+    asyncio.run(played())
+
+
+def test_a_turn_the_gate_did_not_see_begin_waits_for_nothing_and_stays_nobodys(tmp_path):
+    async def played():
+        turns = ModelGateTurns(str(tmp_path))
+        assert await asyncio.wait_for(turns.account(told(turn_id="local")), 0.5) is None
+        turns.answered(object(), answer("local"), BOB)  # a remote call into that turn
+        assert await turns.account(told(turn_id="local")) is None
+
+    asyncio.run(played())
+
+
+def test_a_sub_agents_request_is_of_the_turn_that_began_its_work(tmp_path):
+    async def played():
+        turns = ModelGateTurns(str(tmp_path))
+        turns.answered(object(), answer("root"), ALICE)
+        assert await turns.account(told(turn_id="own", root_turn_id="root")) == ALICE
+
+    asyncio.run(played())
+
+
+@pytest.mark.parametrize("masked", [True, False])
+def test_messages_are_read_however_the_bytes_are_cut(masked):
+    def part(flags, payload):
+        whole = bytearray(frame(TEXT, payload, masked))
+        whole[0] = flags
+        return bytes(whole)
+
+    long = os.urandom(40_000).hex().encode() * 2
+    stream = (
+        part(0x81, b"one")
+        + part(0x01, b"tw")
+        + part(0x89, b"ping")
+        + part(0x80, b"o")
+        + part(0x82, b"binary")
+        + part(0x81, long)
+        + part(0x81, b"")
+        + part(0x81, b"last")
+    )
+    for size in (1, 7, 4096, len(stream)):
+        heard = []
+        reader = ModelGateHeard(None, heard.append)
+        for start in range(0, len(stream), size):
+            reader.feed(stream[start : start + size])
+        assert heard == [b"one", b"two", long[: 1 << 16], b"", b"last"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="ModelGate shared app-server systemd user unit lifecycle is Linux-only",
+)
+def test_the_app_server_and_the_gate_share_one_private_credential(systemd, tmp_path, monkeypatch):
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate")
+    ModelGate.start_app_server(8000)
+    path = tmp_path / "gate" / CREDENTIAL_FILE
+    line = path.read_text(encoding="ascii")
+    secret = CREDENTIAL_LINE.fullmatch(line)[1]
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    unit = unit_file().read_text(encoding="utf-8")
+    assert f"EnvironmentFile=-{path}\n" in unit
+    assert secret not in unit
+    header = "model_providers.ragon.env_http_headers.X-Ragon-App-Server=RAGON_APP_SERVER_TOKEN"
+    assert f"-c {header} app-server" in unit
+    turns = ModelGateTurns(str(tmp_path / "gate"))
+    assert turns.is_app_server([(CREDENTIAL_KEY, secret.encode())])
+    assert not turns.is_app_server([(CREDENTIAL_KEY, b"0" * 64)])
+    assert not turns.is_app_server([])
+    ModelGate.start_app_server(8000)  # the next start keeps it, and so the running app-server
+    assert path.read_text(encoding="ascii") == line
+    assert systemd[-1] != ("restart", model_gate.APP_SERVER_UNIT)
+    assert ("start", model_gate.APP_SERVER_UNIT) in systemd

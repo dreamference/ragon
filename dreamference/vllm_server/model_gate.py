@@ -47,6 +47,12 @@ from dreamference.vllm_server.model_gate_service import (
 from dreamference.vllm_server.model_gate_settings import GateSettings
 from dreamference.vllm_server.model_gate_tls import STAGED_DIR as TLS_STAGED_DIR
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
+from dreamference.vllm_server.model_gate_turns import (
+    CREDENTIAL_FILE,
+    CREDENTIAL_HEADER,
+    CREDENTIAL_LINE,
+    CREDENTIAL_VARIABLE,
+)
 
 # Where the gate's state lives on the host; mounted read-only into its container.
 GATE_DIR: Final[Path] = Path("~/.local/state/dreamference/model-gate").expanduser()
@@ -98,6 +104,10 @@ CONTROL_SOURCES: Final[tuple[Path, ...]] = tuple(
 PAUSE_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_pause.py")
 # The managed settings of an account's remote sessions, copied too.
 MANAGED_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_managed.py")
+# Which account began each turn of the shared app-server, copied too.
+TURNS_SOURCES: Final[tuple[Path, ...]] = tuple(
+    Path(__file__).with_name(name) for name in ("model_gate_turns.py", "model_gate_heard.py")
+)
 # Exec-server registration and rendezvous (V23), copied too.
 EXEC_REGISTRY_SOURCES: Final[tuple[Path, ...]] = tuple(
     Path(__file__).with_name(f"model_gate_exec_{part}.py")
@@ -202,6 +212,10 @@ APP_SERVER_SETTINGS: Final[tuple[str, ...]] = (
     "features.code_mode_host=true",
     "feedback.enabled=false",
     "features.realtime_conversation=false",
+)
+# Its model requests name it to the gate by a credential, which Codex reads from the environment.
+APP_SERVER_CREDENTIAL: Final[str] = (
+    f"model_providers.ragon.env_http_headers.{CREDENTIAL_HEADER}={CREDENTIAL_VARIABLE}"
 )
 # Owner-only, as Codex requires of its socket folders.
 PRIVATE_DIR_MODE: Final[int] = 0o700
@@ -583,6 +597,7 @@ class ModelGate:
             *CONTROL_SOURCES,
             PAUSE_SOURCE,
             MANAGED_SOURCE,
+            *TURNS_SOURCES,
             CLOUD_SOURCE,
             *EXEC_REGISTRY_SOURCES,
             *CLAUDE_SOURCES,
@@ -748,7 +763,8 @@ class ModelGate:
         Returns:
             List[str]: The command.
         """
-        settings = [part for setting in APP_SERVER_SETTINGS for part in ("-c", setting)]
+        named = (*APP_SERVER_SETTINGS, APP_SERVER_CREDENTIAL)
+        settings = [part for setting in named for part in ("-c", setting)]
         return [
             ragon,
             *settings,
@@ -806,6 +822,29 @@ class ModelGate:
         return word
 
     @classmethod
+    def keep_app_server_credential(cls) -> None:
+        """Makes the app-server's own credential, once: it and the gate read the same private file.
+
+        The gate charges a model request with it to the account that began the turn. Without it the
+        app-server works as before, and all its turns count as one user's.
+        """
+        path = GATE_DIR / CREDENTIAL_FILE
+        try:
+            if path.is_file() and CREDENTIAL_LINE.fullmatch(path.read_text(encoding="ascii")):
+                return
+        except (OSError, ValueError):
+            pass  # made anew
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            line = f"{CREDENTIAL_VARIABLE}={secrets.token_hex(32)}\n"
+            ModelGateTls.write_private(path, line.encode("ascii"))
+        except OSError as error:
+            print(  # noqa: T201 - console output of server start
+                f"⚠️  The turns of remote accounts count as one user's: {path} could not be "
+                f"written ({error.strerror})."
+            )
+
+    @classmethod
     def app_server_unit_text(cls, ragon: str, port: int) -> str:
         """The shared app-server's user unit.
 
@@ -830,6 +869,7 @@ class ModelGate:
             "[Service]\n" + UnitLogDirectives.block("app-server") + "Environment="
             f"DREAMFERENCE_VLLM_HOST=http://localhost:{port}\n"
             f"Environment=RAGON_SHARED_REALTIME_PORT={cls.shared_realtime_port()}\n"
+            f"EnvironmentFile=-{str(GATE_DIR / CREDENTIAL_FILE).replace('%', '%%')}\n"
             f"ExecStart={command}\n"
             "Restart=on-failure\n"
             "RestartSec=30\n\n"
@@ -865,6 +905,7 @@ class ModelGate:
                 "`ragon web` starts its own app-server."
             )
             return False
+        cls.keep_app_server_credential()
         started = cls.keep_unit(APP_SERVER_UNIT, cls.app_server_unit_text(ragon, port))
         if not started:
             print(  # noqa: T201 - console output of server start

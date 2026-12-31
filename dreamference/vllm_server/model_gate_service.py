@@ -118,6 +118,12 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     gate_managed = importlib.import_module("model_gate_managed")
 ManagedConfig = gate_managed.ManagedConfig
+# Which account began each turn of the shared app-server, copied the same way.
+try:
+    gate_turns = importlib.import_module("dreamference.vllm_server.model_gate_turns")
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    gate_turns = importlib.import_module("model_gate_turns")
 # Remote control through the primary (§7.4, S23): relayed hosts, controllers and watchers.
 try:
     gate_control = importlib.import_module("dreamference.vllm_server.model_gate_control")
@@ -322,6 +328,7 @@ DROPPED_HEADERS: Final[tuple[bytes, ...]] = (
     b"keep-alive",
     b"proxy-connection",
     NODE_ID_HEADER.lower().encode("ascii"),
+    gate_turns.CREDENTIAL_KEY,
 )
 # The prefix-cache scope the launcher asserts; the gate re-derives it from the caller (§10).
 SHARE_SCOPE_HEADER: Final[str] = "X-Ragon-Share-Scope"
@@ -497,6 +504,7 @@ class ModelGateService:
         self.plain_counts: dict[str, int] = {}
         self.plain_peers: set[str] = set()
         self.auth = GateAuth(state_dir, accounts)
+        self.turns = gate_turns.ModelGateTurns(state_dir)
         # A node admits sessions unless a benchmark run holds its gate closed (a paused run lets
         # users in) or its engine lists no model (down or still loading); maintenance is the
         # placement's own check.
@@ -2121,14 +2129,14 @@ class ModelGateService:
             self.log(f"session placed user={user} node={decision.node} reason={decision.reason}")
         if config is not None and config.router:
             await self.carry_routed(
-                reader, writer, headers, (user, context[0]), (config, decision, managed)
+                reader, writer, headers, (user, context[0], subject), (config, decision, managed)
             )
             return
         await self.carry_session(
             reader,
             writer,
             headers,
-            (user, context[0]),
+            (user, context[0], subject),
             (decision.target, decision.ticket),
             (config, decision.receipt, managed, decision.held_only),
         )
@@ -2549,7 +2557,7 @@ class ModelGateService:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         headers: list[tuple[bytes, bytes]],
-        who: tuple[str, str],
+        who: tuple[str, str, str | None],
         placed: tuple["Config", "Decision", dict[str, Any]],
     ) -> None:
         """Serves an admitted attach through the router (§7.3).
@@ -2563,11 +2571,11 @@ class ModelGateService:
             reader: The client's stream.
             writer: The client's writer.
             headers: The client's upgrade headers.
-            who: The user's name and the client's address.
+            who: The user's name, the client's address and the account's subject.
             placed: The primary's config, the decision (the home node is where it placed it) and the
                 account's managed settings.
         """
-        user, peer_address = who
+        user, peer_address, subject = who
         config, decision, managed = placed
         try:
             module = self.load_router()
@@ -2597,7 +2605,13 @@ class ModelGateService:
             or self.placement.node_allows_user(config, node, user, self.placement.groups_of(user))
         )
         tickets = self.routed_tickets(config, user, (first, allowed))
-        dialer = module.Dialer(config.node_id, self.app_server_socket, targets, tickets)
+        dialer = module.Dialer(
+            config.node_id,
+            self.app_server_socket,
+            targets,
+            tickets,
+            self.hearing(user, subject),
+        )
         try:
             spare = [await dialer.open(home)]
         except ConnectionError:
@@ -2626,7 +2640,7 @@ class ModelGateService:
         client = module.WsLink(reader, writer, server_side=True)
         counted = False
         # The user authenticated just now: input their gone connections left can go out.
-        self.start_couriers(module, config, user)
+        self.start_couriers(module, config, user, dialer.heard)
         try:
             writer.write(accepted)
             await writer.drain()
@@ -2638,7 +2652,7 @@ class ModelGateService:
             await router.run()
             self.log(f"session closed user={user} from {peer_address}")
             if router.left_input:
-                self.start_couriers(module, config, user)
+                self.start_couriers(module, config, user, dialer.heard)
         finally:
             if counted:
                 self.count_session(decision.target, -1)
@@ -2646,7 +2660,19 @@ class ModelGateService:
                 await left.close()
             await client.close()
 
-    def start_couriers(self, module: Any, config: "Config", user: str) -> None:  # noqa: ANN401
+    def hearing(self, user: str, subject: str | None) -> Callable[[Any, Any], tuple[Any, Any]]:
+        """What reads an account's attach to the own app-server along, for the turns it begins."""
+        if not subject:
+            return lambda reader, writer: (reader, writer)
+        return functools.partial(self.turns.heard, account=(user, subject))
+
+    def start_couriers(
+        self,
+        module: Any,  # noqa: ANN401
+        config: "Config",
+        user: str,
+        heard: Callable[[Any, Any], tuple[Any, Any]],
+    ) -> None:
         """Delivers, per gone connection and node, the input a user left for a paused node.
 
         Only for a user who authenticated in this process (an attach starts it), on that user's
@@ -2668,6 +2694,7 @@ class ModelGateService:
                 self.app_server_socket,
                 {peer_id: peer.target for peer_id, peer in config.peers.items()},
                 self.routed_tickets(config, user, ({}, allowed)),
+                heard,
             )
             settings = module.Settings(
                 home=node_id,
@@ -2790,7 +2817,7 @@ class ModelGateService:
                 )
                 return
         await self.carry_session(
-            reader, writer, headers, (user, peer_address), route, (config, None, {}, "")
+            reader, writer, headers, (user, peer_address, None), route, (config, None, {}, "")
         )
 
     async def attach_relay_ticket(
@@ -3210,7 +3237,7 @@ class ModelGateService:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         headers: list[tuple[bytes, bytes]],
-        who: tuple[str, str],
+        who: tuple[str, str, str | None],
         route: tuple["Target | None", str | None] = (None, None),
         placement: tuple["Config | None", str | None, dict[str, Any], str] = (None, None, {}, ""),
     ) -> None:
@@ -3224,14 +3251,15 @@ class ModelGateService:
             reader: The client's stream.
             writer: The client's writer.
             headers: The client's upgrade headers.
-            who: The user's name and the client's address.
+            who: The user's name, the client's address and the account's subject (None for a ticket,
+                which names no subject).
             route: The other node and its ticket when the attach is forwarded; else both None.
             placement: Configuration and primary receipt for recording a successful attach, the
                 account's managed settings, and why this client may start no session here
                 (`Decision.held_only`). With any settings, the client's messages are read, and the ones
                 that load a thread get them; the answers are copied as ever.
         """
-        user, peer_address = who
+        user, peer_address, subject = who
         config, receipt, managed, held_only = placement
         if managed or held_only:  # its messages are read here, so they come without a compression
             headers = [pair for pair in headers if pair[0] != EXTENSIONS_HEADER]
@@ -3261,6 +3289,11 @@ class ModelGateService:
                         self.auth.credential(headers),
                     )
             self.log(f"session attached user={user} from {peer_address}")
+            # A compressed answer, which Codex's app-server never gives, could not be read.
+            if route[0] is None and EXTENSIONS_HEADER not in dict(self.head_headers(answer)):
+                heard = self.hearing(user, subject)
+                opened = (*heard(upstream_reader, upstream_writer), answer)
+                upstream_reader, upstream_writer, _ = opened
             if held_only:
                 tasks = self.pipe_held((reader, writer), opened[:2], managed, held_only)
             else:

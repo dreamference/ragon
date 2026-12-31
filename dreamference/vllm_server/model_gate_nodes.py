@@ -61,6 +61,8 @@ BODY_LIMIT: Final[int] = 64 << 20
 # How often a gate without nodes looks whether there are some now.
 FOLLOW_S: Final[float] = 5.0
 SCOPE_HEADER: Final[bytes] = b"x-ragon-share-scope"
+# `RELAY_HEADER` of `model_gate_service.py`: a relay on this machine names whom it speaks for.
+RELAY_HEADER: Final[bytes] = b"x-ragon-peer"
 # The id of a primary whose own is not known; it is written nowhere.
 PRIMARY: Final[str] = "primary"
 NODE_FILE: Final[str] = "node.json"
@@ -393,11 +395,14 @@ class ModelGateNodes:
         head, body, adapter = forward
         if adapter is not None:
             return None
+        began = None
+        if self.of_app_server(writer, headers, address):
+            began = await self.gate.turns.account(headers)
         if body is None or not self.takes(method, path, ("", len(body))):
-            self.goes_direct(request, subject, address)
+            self.goes_direct(request, began[1] if began else subject, address)
             return None
         try:
-            asked = self.asked(path, head, body, (subject, address))
+            asked = self.asked(path, head, body, (subject, address), began and began[1])
         except self.module("forward_request").FilteredToolChoiceError as error:
             code = "invalid_request_error"
             await self.gate.respond(
@@ -409,8 +414,8 @@ class ModelGateNodes:
             return None
         tap = self.gate.answer_tap(method, path, headers)
         tagged = tap is not None
-        if tap is not None and subject is not None:
-            tap["user"] = user
+        if tap is not None and (began or subject is not None):
+            tap["user"] = began[0] if began else user
         tap = tap or {"carry": b"", "usage": None}  # the routing log counts every request's tokens
         tap["routed"] = True  # that line is the account's count: `end_tap` writes none
         client = self.tapped(writer, self.gate.answer_headers(method, path, headers), tap)
@@ -519,14 +524,38 @@ class ModelGateNodes:
             await self.gate.respond(writer, NOT_FOUND, "Not Found", {"error": error})
         else:
             user = checked.get("sub") or self.module("door_request").anonymous(address)
+            if self.of_app_server(writer, headers, address):
+                began = self.gate.turns.waiting(headers)
+                user = began[1] if began else user
             named = {name.decode("latin-1"): value.decode("latin-1") for name, value in headers}
             session = self.module("session_key").named_session_key(named, {}, user)
             place = self.front.position(user, session)
             await self.gate.respond(writer, OK, "OK", {"position": place})
         return True
 
-    def asked(self, path: str, head: bytes, body: bytes, caller: tuple[str | None, str]) -> Any:  # noqa: ANN401
-        """The request in the FrontDoor's terms; None when no node could answer it."""
+    def of_app_server(
+        self, writer: asyncio.StreamWriter, headers: list[tuple[bytes, bytes]], address: str
+    ) -> bool:
+        """Whether a request comes from this node's own app-server, whose turns the gate knows."""
+        return (
+            RELAY_HEADER not in dict(headers)
+            and self.gate.on_this_machine(writer, address)
+            and self.gate.turns.is_app_server(headers)
+        )
+
+    def asked(
+        self,
+        path: str,
+        head: bytes,
+        body: bytes,
+        caller: tuple[str | None, str],
+        began: str | None = None,
+    ) -> Any:  # noqa: ANN401
+        """The request in the FrontDoor's terms; None when no node could answer it.
+
+        `began` is the subject of the account that began the request's turn. The request counts as
+        its, and keeps the share scope of who sent it.
+        """
         subject, address = caller
         module = self.module("door_request")
         parsed = self.gate.parse_head(head)
@@ -539,7 +568,7 @@ class ModelGateNodes:
                 )
         try:
             return module.DoorRequest.build(
-                path, parsed[2], body, subject, scoped.decode("ascii") if scoped else None
+                path, parsed[2], body, began or subject, scoped.decode("ascii") if scoped else None
             )
         except self.module("forward_request").FilteredToolChoiceError:
             raise  # the client's own fault: `answer` says so

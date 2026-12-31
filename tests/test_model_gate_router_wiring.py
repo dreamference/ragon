@@ -62,6 +62,8 @@ class RpcAppServer(AppServer):
                 "nextCursor": None,
                 "backwardsCursor": None,
             }
+        if method == "turn/start":
+            return {"turn": {"id": f"{self.name}-turn", "status": "inProgress", "items": []}}
         if method == "fs/readFile":
             return {"node": self.name}
         return {}
@@ -364,6 +366,22 @@ def test_the_routed_ticket_source_refuses_a_node_the_account_may_not_use(tmp_pat
 
     refused, minted = run(go())
     assert refused is None and isinstance(minted, str) and minted
+
+
+def test_a_turn_begun_over_a_router_attach_is_known_as_its_accounts(tmp_path):
+    async def body():
+        async with cluster(tmp_path) as c:
+            set_router(c)
+            reader, writer, _ = await routed(c)
+            made = await call(reader, writer, 2, "thread/start", {})
+            thread = made["result"]["thread"]["id"]
+            await call(reader, writer, 3, "turn/start", {"threadId": thread, "input": []})
+            writer.close()
+            told = json.dumps({"turn_id": "P-turn"}).encode()
+            return await c.nodes["P"]["gate"].turns.account([(b"x-codex-turn-metadata", told)])
+
+    account = run(body())
+    assert account is not None and account[0] == "alice", account
 
 
 def test_a_router_attach_is_remembered_as_the_accounts_last_node(tmp_path):
