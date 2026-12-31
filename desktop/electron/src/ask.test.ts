@@ -285,7 +285,7 @@ describe("Ask folders", () => {
     expect(cleanFileName("a\u0000b\nc.txt")).toBe("abc.txt");
   });
 
-  it.fails("#6572 a failed write leaves the name free", () => {
+  it("#6572 a failed write leaves the name free", () => {
     const root = path.join(scratch("full-disk"), "ask");
     const folder = newFolder(root);
     linkThread(root, "t1", folder);
