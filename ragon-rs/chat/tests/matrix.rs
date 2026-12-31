@@ -745,7 +745,10 @@ async fn a_named_member_gives_the_room_a_task_and_approves_it_with_a_reaction() 
                     let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default().to_string();
                     let _ = reply.send(Ok(json!({ "thread": thread, "level": "off" })));
                 }
-                AgentCommand::Respond { id, result } => answered.send((id, result)).unwrap(),
+                AgentCommand::Respond { id, result, sent } => {
+                    answered.send((id, result)).unwrap();
+                    if let Some(sent) = sent { let _ = sent.send(true); }
+                }
                 _ => {}
             }
         }

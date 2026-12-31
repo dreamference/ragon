@@ -147,6 +147,20 @@ impl Unshown {
     }
 }
 
+/// What a retired card says at last: where it is shown, its id and the outcome.
+type Settled = (String, String, String);
+
+const NOT_TAKEN: &str = "Not sent: Ragon did not take the answer. Ask once more.";
+
+/// `outcome` once `ragon web` took the answer, else why the card cannot say it.
+async fn confirmed(sent: tokio::sync::oneshot::Receiver<bool>, outcome: String) -> String {
+    match tokio::time::timeout(Duration::from_secs(30), sent).await {
+        Ok(Ok(true)) => outcome,
+        Ok(_) => NOT_TAKEN.to_string(),
+        Err(_) => "Not confirmed: Ragon has not acknowledged the answer.".to_string(),
+    }
+}
+
 /// What the hub asks an adapter to show.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outbound {
@@ -1163,16 +1177,15 @@ pub struct Hub {
     turns: HashMap<String, Turn>,
     /// Messages that arrived while a turn ran and could not steer it, as turn inputs.
     queued: HashMap<String, Vec<Value>>,
-    /// The links whose connection closed and has not come back.
-    down: Vec<LinkId>,
     /// The answers a bridge before this one left under way, each told once its adapter is here.
     unsaid: Vec<Unfinished>,
     /// What [`Self::note_unfinished`] last wrote.
     noted: Vec<Unfinished>,
     /// The latest automation reports sent, so one a messenger refused is sent again.
     reports_sent: std::collections::VecDeque<String>,
-    /// The latest decisions handed to a link: the request, the link and the chat.
-    claimed: std::collections::VecDeque<(Value, LinkId, String)>,
+    /// Cards whose answer was delivered or refused, for [`Self::run`] to close.
+    settled_tx: mpsc::UnboundedSender<Settled>,
+    settled: Option<mpsc::UnboundedReceiver<Settled>>,
     /// A group thread's messages that arrived during a turn, as (chat, where it was asked, sender, input): they never
     /// steer the running turn nor merge with each other, and each takes its sender's role when it
     /// starts, not when it arrived (GR-10).
@@ -1453,6 +1466,7 @@ impl Hub {
         let airgapped = airgap();
         let cards = saved_cards(&config.dir);
         let message_log = Arc::new(crate::msglog::Log::open(&config.dir));
+        let settled = mpsc::unbounded_channel();
         let mut hub = Hub {
             config,
             agent,
@@ -1470,8 +1484,8 @@ impl Hub {
             adapters: HashMap::new(),
             turns: HashMap::new(),
             queued: HashMap::new(),
-            down: Vec::new(),
-            claimed: Default::default(),
+            settled_tx: settled.0,
+            settled: Some(settled.1),
             reports_sent: Default::default(),
             unsaid: Vec::new(),
             noted: Vec::new(),
@@ -1812,15 +1826,20 @@ impl Hub {
 
     /// An approval is over: the adapter shows the outcome, and its nonce is remembered as closed.
     fn close(&mut self, chat: String, to: String, id: String, outcome: &str) {
-        self.refusal_told.retain(|(approval, _)| *approval != id);
-        self.closed.push_back(id.clone());
+        self.retire(chat, &id);
+        self.send(Outbound::ApprovalClosed { chat: to, id, outcome: outcome.to_string() });
+    }
+
+    /// Takes a question off the books; what its card says may follow ([`Self::close_when_sent`]).
+    fn retire(&mut self, chat: String, id: &str) {
+        self.refusal_told.retain(|(approval, _)| approval != id);
+        self.closed.push_back(id.to_string());
         while self.closed.len() > 200 {
             self.closed.pop_front();
         }
-        self.by_name.remove(&id);
-        self.cards.remove(&id);
+        self.by_name.remove(id);
+        self.cards.remove(id);
         self.late.insert(chat);
-        self.send(Outbound::ApprovalClosed { chat: to, id, outcome: outcome.to_string() });
     }
 
     fn notice(&self, chat: &str, text: impl Into<String>) {
@@ -1847,6 +1866,7 @@ impl Hub {
     pub(crate) async fn run_with_kakao(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>, mut kakao: Option<mpsc::Receiver<Inbound>>, mut started: Option<mpsc::UnboundedReceiver<StartedAdapter>>) {
         self.remove_old_marks();
         let mut legacy_open = true;
+        let mut settled = self.settled.take();
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut reports = tokio::time::interval_at(tokio::time::Instant::now() + self.config.report_interval, self.config.report_interval);
@@ -1862,6 +1882,7 @@ impl Hub {
         repo_notices.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
+                Some((to, id, outcome)) = async { settled.as_mut()?.recv().await }, if settled.is_some() => self.send(Outbound::ApprovalClosed { chat: to, id, outcome }),
                 adapter = async { started.as_mut()?.recv().await }, if started.is_some() => match adapter {
                     Some((name, sender, ready)) => {
                         self.add_adapter(name, sender);
@@ -3131,16 +3152,6 @@ impl Hub {
             self.answers_lost();
             return;
         }
-        if method == crate::agent::LINK_DOWN {
-            if let Some(link) = self.connected_link(&params) {
-                self.down.push(link.id());
-            }
-            return;
-        }
-        if method == crate::agent::RESPOND_LOST {
-            self.decision_lost(&params);
-            return;
-        }
         if method == crate::agent::FORBIDDEN_EVENT {
             // A binding's link was refused (403): its chats are told once a day, and no turn waits on it.
             let Some(key) = params.get("key").and_then(Value::as_str) else { return };
@@ -4361,7 +4372,16 @@ impl Hub {
         let link = self.connected_link(params);
         let touched = |on: &LinkId| link.as_ref().is_none_or(|link| on.is(link));
         self.subscribed.retain(|_, on| !touched(on));
-        self.down.retain(|on| !touched(on));
+        // A card asked over the connection that is gone cannot be answered over this one: what still
+        // waits is asked again, on a new card.
+        if let Some(link) = &link {
+            let stale: Vec<String> = self.approvals.iter().filter(|(_, pending)| pending.link.as_ref().is_some_and(|on| on.is(link))).map(|(id, _)| id.clone()).collect();
+            for approval in stale {
+                let Some(pending) = self.approvals.remove(&approval) else { continue };
+                self.close(pending.chat, pending.to, approval, "Not sent: the link to Ragon was lost. Ask once more.");
+            }
+            self.save_cards();
+        }
         // Answers-only turns run on their own link, which says itself when it is lost.
         let running: Vec<(String, LinkId)> = self.turns.iter().filter(|(thread, _)| !self.answers_threads.contains(*thread)).map(|(thread, turn)| (thread.clone(), turn.link.clone())).collect();
         for (thread, on) in running {
@@ -4902,23 +4922,13 @@ impl Hub {
         }
     }
 
-    /// A decision the chat was told of as taken did not leave this bridge.
-    fn decision_lost(&mut self, params: &Value) {
-        let link = self.connected_link(params);
-        let lost = self.claimed.iter().position(|(id, on, _)| *id == params["id"] && link.as_ref().is_none_or(|link| on.is(link)));
-        if let Some((_, _, to)) = lost.and_then(|at| self.claimed.remove(at)) {
-            self.notice(&to, "Your decision did not reach Ragon: the link was lost. Ask once more.");
-        }
-    }
-
-    /// Remembers the latest decisions sent, for [`Self::decision_lost`].
-    fn claim(&mut self, pending: &Pending) {
-        if let Some(link) = pending.link.clone() {
-            self.claimed.push_back((pending.request.clone(), link, pending.to.clone()));
-            if self.claimed.len() > 32 {
-                self.claimed.pop_front();
-            }
-        }
+    /// Closes a retired card with `outcome` only once `ragon web` took the answer (`sent`).
+    fn close_when_sent(&self, to: String, id: String, sent: tokio::sync::oneshot::Receiver<bool>, outcome: String) {
+        let settled = self.settled_tx.clone();
+        tokio::spawn(async move {
+            let outcome = confirmed(sent, outcome).await;
+            let _ = settled.send((to, id, outcome));
+        });
     }
 
     fn resolve(&mut self, approval: &str, reply: Reply) {
@@ -5001,11 +5011,6 @@ impl Hub {
             self.close(pending.chat, pending.to, approval.to_string(), "Not sent: the air gap is on.");
             return;
         }
-        // Nothing sent over a link that is down arrives: the card does not say it did.
-        if pending.link.as_ref().is_some_and(|link| self.down.iter().filter_map(LinkId::handle).any(|down| link.is(&down))) {
-            self.close(pending.chat, pending.to, approval.to_string(), "Not sent: the link to Ragon is down. Ask once more.");
-            return;
-        }
         if pending.method == "item/tool/call" {
             if matches!(reply, Reply::Approve)
                 && let Ok(op) = ragon_web_server::automation_tool::parse_call(pending.params.get("arguments").unwrap_or(&Value::Null), Some(&pending.thread), None, None)
@@ -5013,18 +5018,27 @@ impl Hub {
             {
                 let Some(agent) = pending.link.as_ref().and_then(LinkId::handle) else { return };
                 let req_id = pending.request.clone();
+                self.retire(pending.chat.clone(), approval);
+                let settled = self.settled_tx.clone();
+                let (to, card) = (pending.to, approval.to_string());
                 tokio::spawn(async move {
-                    let result = match agent.web_request(http_method, &path, body).await {
-                        Ok(res) => ragon_web_server::automation_tool::tool_reply(
+                    let (result, made) = match agent.web_request(http_method, &path, body).await {
+                        Ok(res) => (ragon_web_server::automation_tool::tool_reply(
                             true,
                             serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string()),
-                        ),
-                        Err(err) => ragon_web_server::automation_tool::tool_reply(false, err),
+                        ), true),
+                        Err(err) => (ragon_web_server::automation_tool::tool_reply(false, err), false),
                     };
-                    agent.respond(req_id, result);
+                    let sent = agent.respond_confirmed(req_id, result);
+                    let outcome = match made {
+                        true => match confirmed(sent, "Approved.".to_string()).await {
+                            outcome if outcome == "Approved." => outcome,
+                            _ => "Done, but Ragon did not get the answer.".to_string(),
+                        },
+                        false => "Not done: Ragon could not make the change.".to_string(),
+                    };
+                    let _ = settled.send((to, card, outcome));
                 });
-                self.claim(&pending);
-                self.close(pending.chat, pending.to, approval.to_string(), "Approved.");
                 return;
             }
             Self::respond(&pending, Self::payload(&pending, &Reply::Decline));
@@ -5032,16 +5046,19 @@ impl Hub {
             return;
         }
         let payload = Self::payload(&pending, &reply);
-        Self::respond(&pending, payload);
         let outcome = match &reply {
             Reply::Approve | Reply::Choice(_) => "Approved.".to_string(),
             Reply::Decline => "Declined.".to_string(),
             Reply::Answer(answer) => format!("Answered: {}", cut(&field(answer), 100)),
         };
-        if !matches!(reply, Reply::Decline) {
-            self.claim(&pending);
-        }
-        self.close(pending.chat, pending.to, approval.to_string(), &outcome);
+        // The link that asked is gone altogether.
+        let Some(agent) = pending.link.as_ref().and_then(LinkId::handle) else {
+            self.close(pending.chat, pending.to, approval.to_string(), NOT_TAKEN);
+            return;
+        };
+        let sent = agent.respond_confirmed(pending.request.clone(), payload);
+        self.retire(pending.chat.clone(), approval);
+        self.close_when_sent(pending.to, approval.to_string(), sent, outcome);
     }
 
     fn answer(&mut self, chat: &str, approval: &str, choice: usize) {

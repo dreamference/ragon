@@ -128,7 +128,10 @@ fn serve_link(link: &Link, reply: Reply) -> AgentHandle {
                     };
                     let _ = to.send(Ok(answer));
                 }
-                AgentCommand::Respond { id, result } => link.responses.lock().unwrap().push((id, result)),
+                AgentCommand::Respond { id, result, sent } => {
+                    link.responses.lock().unwrap().push((id, result));
+                    if let Some(sent) = sent { let _ = sent.send(true); }
+                }
                 AgentCommand::WebRequest { method, path, reply: to, .. } => {
                     link.requests.lock().unwrap().push(format!("{method} {path}"));
                     let _ = to.send(Ok(json!({})));

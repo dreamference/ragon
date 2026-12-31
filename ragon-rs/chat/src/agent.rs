@@ -34,10 +34,6 @@ use tokio_tungstenite::tungstenite::http::header;
 use ragon_web_server::ask_client::MadeFile;
 use ragon_web_server::ask_client::Saved;
 
-/// The event a link sends when its connection closed: nothing reaches `ragon web` until [`CONNECTED`].
-pub const LINK_DOWN: &str = "ragon/linkDown";
-/// The event for an answer to a server request ([`AgentCommand::Respond`]) that could not be sent.
-pub const RESPOND_LOST: &str = "ragon/respondLost";
 
 /// The event the link sends after every successful (re)connection. Its `params` name the link:
 /// `{"link": "own"}` or `{"key": <binding key>}`.
@@ -79,7 +75,8 @@ static CHANNELS: LazyLock<Channels> = LazyLock::new(|| channels(telemetry::defau
 pub enum AgentCommand {
     /// `accepted`: for a turn, the message it answers.
     Request { method: String, params: Value, accepted: Option<Accepted>, reply: oneshot::Sender<Result<Value, String>> },
-    Respond { id: Value, result: Value },
+    /// `sent`, where given, is told whether `ragon web` took the answer.
+    Respond { id: Value, result: Value, sent: Option<oneshot::Sender<bool>> },
     /// An attachment into a thread's Ask folder (`/api/upload`, with the link's cookie).
     Upload { thread: String, name: String, image: bool, bytes: Vec<u8>, reply: oneshot::Sender<Result<Saved, String>> },
     /// A voice message to text (`/api/transcribe`).
@@ -147,7 +144,15 @@ impl AgentHandle {
 
     /// Answers one of the server's requests (an approval).
     pub fn respond(&self, id: Value, result: Value) {
-        let _ = self.tx.send(AgentCommand::Respond { id, result });
+        let _ = self.tx.send(AgentCommand::Respond { id, result, sent: None });
+    }
+
+    /// [`Self::respond`], saying whether `ragon web` took the answer over the connection it has now.
+    /// A receiver that ends without a word means it did not.
+    pub fn respond_confirmed(&self, id: Value, result: Value) -> oneshot::Receiver<bool> {
+        let (sent, confirmed) = oneshot::channel();
+        let _ = self.tx.send(AgentCommand::Respond { id, result, sent: Some(sent) });
+        confirmed
     }
 
     /// The files `thread`'s agent changed since `since_ms`.
@@ -481,7 +486,7 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
                         command = commands.recv() => match command {
                             None => return,
                             Some(AgentCommand::Request { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
-                            Some(AgentCommand::Respond { id, .. }) => { let _ = events.send(json!({ "method": RESPOND_LOST, "params": link_params(&target, id) })); }
+                            Some(AgentCommand::Respond { sent, .. }) => { if let Some(sent) = sent { let _ = sent.send(false); } }
                             Some(AgentCommand::Upload { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
                             Some(AgentCommand::Transcribe { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
                             Some(AgentCommand::MadeFiles { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
@@ -513,11 +518,20 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
                         return;
                     }
                     Some(AgentCommand::Request { method, params, accepted, reply }) => session.request(&method, params, accepted, reply).await,
-                    Some(AgentCommand::Respond { id, result }) => {
-                        let message = json!({ "id": id.clone(), "result": result });
-                        if let Err(err) = session.send_call(json!({ "type": "work/send", "message": message })).await {
+                    Some(AgentCommand::Respond { id, result, sent }) => {
+                        let message = json!({ "type": "work/send", "message": { "id": id, "result": result } });
+                        let outcome = match sent {
+                            None => session.send_call(message).await.map(|_| ()),
+                            // `ragon web` answers each `work/send`: an error when this connection never
+                            // asked the question.
+                            Some(sent) => session.call(message).await.map(|answer| {
+                                tokio::spawn(async move {
+                                    let _ = sent.send(matches!(answer.await, Ok(Ok(_))));
+                                });
+                            }),
+                        };
+                        if let Err(err) = outcome {
                             eprintln!("ragon chat: could not answer the agent: {err}");
-                            let _ = events.send(json!({ "method": RESPOND_LOST, "params": link_params(&target, id) }));
                         }
                     }
                     Some(AgentCommand::MadeFiles { thread, since_ms, reply }) => {
@@ -571,9 +585,6 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
             }
         }
         session.fail_all("the connection to ragon web was lost");
-        if !answers {
-            let _ = events.send(json!({ "method": LINK_DOWN, "params": link_params(&target, Value::Null) }));
-        }
         if answers {
             let _ = events.send(json!({ "method": ANSWERS_LOST }));
         }

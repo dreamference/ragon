@@ -2580,7 +2580,7 @@ async fn real_app_server_command_approval_declined_stays_unrun_and_approved_runs
     let seen_responds_tap = seen_responds.clone();
     tokio::spawn(async move {
         while let Some(cmd) = from_hub.recv().await {
-            if let AgentCommand::Respond { id, result } = &cmd {
+            if let AgentCommand::Respond { id, result, .. } = &cmd {
                 seen_responds_tap.lock().unwrap().push((id.clone(), result.clone()));
             }
             if to_link_tx.send(cmd).is_err() {

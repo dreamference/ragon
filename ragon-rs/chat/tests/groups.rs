@@ -208,7 +208,10 @@ fn rig_full(
                     let answer = level_for_agent.lock().unwrap().clone();
                     let _ = if answer == "none" { reply.send(Err("no answer".to_string())) } else { reply.send(Ok(json!({ "level": answer, "thread": thread }))) };
                 }
-                AgentCommand::Respond { id, result } => replies.lock().unwrap().push((id, result)),
+                AgentCommand::Respond { id, result, sent } => {
+                    replies.lock().unwrap().push((id, result));
+                    if let Some(sent) = sent { let _ = sent.send(true); }
+                }
                 AgentCommand::WebRequest { path, body, reply, .. } => {
                     web_log.lock().unwrap().push((path, body));
                     let _ = reply.send(Ok(json!({})));
@@ -253,7 +256,10 @@ fn rig_full(
                         log.lock().unwrap().push(("made_files".to_string(), json!({ "threadId": thread })));
                         let _ = reply.send(Ok(Vec::new()));
                     }
-                    AgentCommand::Respond { id, result } => replies.lock().unwrap().push((id, result)),
+                    AgentCommand::Respond { id, result, sent } => {
+                    replies.lock().unwrap().push((id, result));
+                    if let Some(sent) = sent { let _ = sent.send(true); }
+                }
                     _ => {}
                 }
             }

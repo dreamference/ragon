@@ -85,7 +85,10 @@ fn rig_built(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, tw
                     agent_log.requests.lock().unwrap().push((method.clone(), params.clone()));
                     let _ = reply.send(script(&method, &params));
                 }
-                AgentCommand::Respond { id, result } => agent_log.responses.lock().unwrap().push((id, result)),
+                AgentCommand::Respond { id, result, sent } => {
+                    agent_log.responses.lock().unwrap().push((id, result));
+                    if let Some(sent) = sent { let _ = sent.send(true); }
+                }
                 // `ragon web`'s upload: a name with "text" in it has text on it; one with "vision"
                 // goes to a model that takes images; "lost" never arrives.
                 // `ragon web`'s Night Shift routes: one repository, a queue of one, one report after "".
@@ -3324,20 +3327,6 @@ async fn a_reply_to_a_card_from_before_the_restart_is_not_a_prompt() {
     after.inbound.send(text(room, "2")).unwrap();
     settle().await;
     assert!(after.log.responses.lock().unwrap().is_empty(), "a bare number after a restart names no card");
-}
-
-/// #6370: an answer the link could not send after the card was closed is said to the chat.
-#[tokio::test]
-async fn a_decision_that_did_not_leave_the_bridge_is_said_to_the_chat() {
-    let mut rig = rig("lost-decision", default_script(), false, |_| {});
-    let (id, _, _) = open_approval(&mut rig, "item/commandExecution/requestApproval", json!({ "command": "ls" })).await;
-    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
-    assert!(matches!(next_settled(&mut rig.telegram).await, Outbound::ApprovalClosed { .. }));
-    rig.events.send(event(ragon_chat::agent::RESPOND_LOST, json!({ "link": "own", "id": 55 }))).unwrap();
-    assert_eq!(
-        next_settled(&mut rig.telegram).await,
-        Outbound::Notice { chat: CHAT.into(), text: "Your decision did not reach Ragon: the link was lost. Ask once more.".into() }
-    );
 }
 
 /// #6370: a change to an automation that `ragon web` could not make does not close as approved.

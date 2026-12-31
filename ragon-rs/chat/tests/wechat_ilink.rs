@@ -392,7 +392,10 @@ async fn rig(tag: &str, airgapped: bool, accounts: bool) -> Rig {
                     log.lock().unwrap().push((method.clone(), params.clone()));
                     let _ = reply.send(script(&method, &params));
                 }
-                AgentCommand::Respond { id, result } => resp.lock().unwrap().push((id, result)),
+                AgentCommand::Respond { id, result, sent } => {
+                    resp.lock().unwrap().push((id, result));
+                    if let Some(sent) = sent { let _ = sent.send(true); }
+                }
                 // A thread already open is asked whether it is air-gapped before a message goes in.
                 AgentCommand::Web { path, reply, .. } => {
                     let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default().to_string();
