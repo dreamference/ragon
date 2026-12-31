@@ -1274,6 +1274,7 @@ def test_a_container_that_succeeds_gives_the_tensors_and_only_the_metadata(tmp_p
     model_key, docker_runs, _, _ = _fake_docker_tensorize(tmp_path, monkeypatch)
     snapshot = ModelDownloader.get_model_snapshot_dir(model_key)
     (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    (snapshot / "tokenizer.json").write_text('{"version":"1.0"}', encoding="utf-8")
     (snapshot / "model.safetensors").write_bytes(b"w")
     host_loads = _record_host_loads(monkeypatch)
 
@@ -1282,8 +1283,44 @@ def test_a_container_that_succeeds_gives_the_tensors_and_only_the_metadata(tmp_p
     assert {path.name: path.read_bytes() for path in tdir.iterdir()} == {
         "config.json": b"{}",
         "model.tensors": b"tensors",
+        "tokenizer.json": b'{"version":"1.0"}',
     }
     assert len(docker_runs) == 1 and host_loads == []
+
+
+@pytest.mark.parametrize(
+    ("name", "snapshot_bytes", "symlink"),
+    [
+        pytest.param("model.tensors", b"", False, id="empty"),
+        pytest.param("model.tensors", b"snapshot tensors", False, id="nonempty"),
+        pytest.param("model.tensors", b"linked tensors", True, id="symlink"),
+        pytest.param("MODEL.TENSORS", b"uppercase tensors", False, id="case-variant"),
+    ],
+)
+def test_snapshot_metadata_preserves_serializer_output(
+    tmp_path, monkeypatch, name, snapshot_bytes, symlink
+):
+    from dreamference.hardware import ModelDownloader
+
+    model_key, _, _, _ = _fake_docker_tensorize(tmp_path, monkeypatch)
+    snapshot = ModelDownloader.get_model_snapshot_dir(model_key)
+    source = snapshot / name
+    if symlink:
+        target = tmp_path / "snapshot-blob"
+        target.write_bytes(snapshot_bytes)
+        try:
+            source.symlink_to(target)
+        except OSError:
+            if sys.platform != "win32":
+                raise
+            pytest.skip("this account cannot make links")
+    else:
+        source.write_bytes(snapshot_bytes)
+
+    assert ModelDownloader.tensorize_model(model_key, force=True) is True
+    tensors_file = ModelDownloader.get_tensorized_dir(model_key) / "model.tensors"
+    assert tensors_file.read_bytes() == b"tensors"
+    assert source.read_bytes() == snapshot_bytes
 
 
 def test_tensorize_runs_the_container_with_the_dreamference_cache_mounted(tmp_path, monkeypatch):
