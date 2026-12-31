@@ -1745,12 +1745,12 @@ impl Hub {
                 _ = pairs.tick() => if !self.stops() { self.push_pending_pairs().await },
                 _ = node_pairs.tick() => if !self.stops() { self.push_node_pairs().await },
                 // A stopped bridge reaches nobody, so nothing is taken or marked as seen.
-                _ = repo_notices.tick() => if !self.stops() {
+                _ = repo_notices.tick() => {
                     self.push_repo_notices().await;
                     self.push_sync_notices().await;
                 },
                 // A stopped bridge reaches nobody, so nothing is marked as seen.
-                _ = reports.tick() => if !self.stops() {
+                _ = reports.tick() => {
                     self.push_reports().await;
                     self.push_automation_reports().await;
                 }
@@ -3389,6 +3389,12 @@ async fn last_exchange(agent: AgentHandle, thread: Option<String>) -> Option<(St
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+struct ReportSetup {
+    primary: Option<ragon_primary_store::Primary>,
+    bridge: Option<Vec<u8>>,
+}
+
 impl Hub {
     /// Does what a group confirmed, unless the automation works elsewhere by now.
     fn group_auto_confirmed(&self, chat: &str, to: &str, folder: &str, op: AutoOp) {
@@ -3421,14 +3427,37 @@ impl Hub {
         });
     }
 
+    /// Keep a poll tied to the setup it started under, even if a re-pair finishes during an await.
+    fn report_setup(&mut self) -> Option<ReportSetup> {
+        if self.factory.is_none() {
+            return Some(ReportSetup::default());
+        }
+        if self.stops() {
+            return None;
+        }
+        let primary = ragon_primary_store::primary(self.config.dir.parent()?).ok()?;
+        let bridge = match std::fs::read(self.config.dir.join("primary.json")) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        Some(ReportSetup { primary, bridge })
+    }
+
+    fn report_setup_matches(&mut self, setup: &ReportSetup) -> bool {
+        self.report_setup().as_ref() == Some(setup)
+    }
+
     /// The morning reports since the last one pushed, to every chat of each messenger the user
     /// named (`[chat] night_report_to`; Signal and Matrix by default, MOONSHOT §3.5). The first
     /// look only notes the newest report, so a bridge started fresh repeats no old one.
     pub async fn push_reports(&mut self) {
+        let Some(setup) = self.report_setup() else { return };
         let seen_file = self.config.dir.join("night-report-seen");
         let seen = std::fs::read_to_string(&seen_file).ok().map(|s| s.trim().to_string());
         let after = seen.clone().unwrap_or_default();
         let Ok(value) = self.agent.web(&format!("/api/night/reports?after={after}"), None).await else { return };
+        if !self.report_setup_matches(&setup) { return; }
         let latest = value.get("latest").and_then(Value::as_str).map(str::to_string);
         if seen.is_none() {
             // No report yet is noted too ("" is before any), or the first one would only be noted.
@@ -3450,6 +3479,7 @@ impl Hub {
             keys
         };
         let Some(targets) = self.owner_chats(if reports.is_empty() { Vec::new() } else { targets }).await else { return };
+        if !self.report_setup_matches(&setup) { return; }
         for report in &reports {
             let (Some(name), Some(text)) = (report.get("name").and_then(Value::as_str), report.get("text").and_then(Value::as_str)) else { continue };
             for chat in &targets {
@@ -3467,6 +3497,7 @@ impl Hub {
     /// names (defaults to `night_report_to`: Signal and Matrix; Telegram only when named). Nothing
     /// at `/airgapped on`, and the first look after a fresh start only notes `latest`.
     pub async fn push_automation_reports(&mut self) {
+        let Some(setup) = self.report_setup() else { return };
         if self.airgapped {
             return;
         }
@@ -3474,6 +3505,7 @@ impl Hub {
         let seen = std::fs::read_to_string(&seen_file).ok().and_then(|s| s.trim().parse::<i64>().ok());
         let after = seen.unwrap_or(0);
         let Ok(value) = self.agent.web(&format!("/api/automations/reports?after={after}"), None).await else { return };
+        if !self.report_setup_matches(&setup) { return; }
         if value.get("airgapped") == Some(&Value::Bool(true)) {
             return;
         }
@@ -3499,6 +3531,7 @@ impl Hub {
             keys
         };
         let Some(targets) = self.owner_chats(if reports.is_empty() { Vec::new() } else { targets }).await else { return };
+        if !self.report_setup_matches(&setup) { return; }
         let mut next_seen = after;
         for report in &reports {
             let Some(markdown) = auto_report_text(report) else { continue };
@@ -3523,6 +3556,7 @@ impl Hub {
     /// messenger `[chat] sync_notices_to` names. Nothing while the hub is off (its route answers
     /// 404), never to Telegram at `/airgapped on`, and the first look only notes the newest.
     pub async fn push_sync_notices(&mut self) {
+        let Some(setup) = self.report_setup() else { return };
         let seen_file = self.config.dir.join("sync-notice-seen");
         let saved = std::fs::read_to_string(&seen_file).unwrap_or_default();
         let saved = saved.trim();
@@ -3534,6 +3568,7 @@ impl Hub {
             path.push_str(generation);
         }
         let Ok(value) = self.agent.web(&path, None).await else { return };
+        if !self.report_setup_matches(&setup) { return; }
         let latest = value.get("seq").and_then(Value::as_u64).or_else(|| value.get("latest").and_then(Value::as_u64));
         let Some(latest) = latest else { return };
         let generation = value.get("generation").and_then(Value::as_str).filter(|id| !id.is_empty());
@@ -3560,6 +3595,7 @@ impl Hub {
         };
         let notices = value.get("notices").and_then(Value::as_array).cloned().unwrap_or_default();
         let Some(targets) = self.owner_chats(if notices.is_empty() { Vec::new() } else { targets }).await else { return };
+        if !self.report_setup_matches(&setup) { return; }
         for notice in notices {
             let Some(text) = notice.get("text").and_then(Value::as_str) else { continue };
             for chat in &targets {
@@ -3577,12 +3613,14 @@ impl Hub {
     /// `Outbound::RepoNotice` (never `Outbound::Notice`). Refreshes the 2 s current-repo cache on
     /// `Switched` and `RepoOff`.
     pub async fn push_repo_notices(&mut self) {
+        let Some(setup) = self.report_setup() else { return };
         let seen_file = self.config.dir.join("repo-notice-seen");
         let seen = std::fs::read_to_string(&seen_file)
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(0);
         let Ok(value) = self.agent.web(&format!("/api/repos/notices?after={seen}"), None).await else { return };
+        if !self.report_setup_matches(&setup) { return; }
         let server_seq = value.get("seq").and_then(Value::as_u64);
         let (list, mut highest) = if let Some(s) = server_seq
             && seen > 0
@@ -3590,6 +3628,7 @@ impl Hub {
         {
             // `ragon web` restarted and its in-memory sequence reset: drain from 0.
             let Ok(reset_val) = self.agent.web("/api/repos/notices?after=0", None).await else { return };
+            if !self.report_setup_matches(&setup) { return; }
             let s2 = reset_val.get("seq").and_then(Value::as_u64).unwrap_or(0);
             let items = reset_val.get("notices").and_then(Value::as_array).cloned().unwrap_or_default();
             (items, s2)
@@ -3602,6 +3641,7 @@ impl Hub {
         chats.sort();
         chats.dedup();
         let Some(owners) = self.owner_chats(chats).await else { return };
+        if !self.report_setup_matches(&setup) { return; }
         for raw in &list {
             if let Some(item_seq) = raw.get("seq").and_then(Value::as_u64) {
                 highest = highest.max(item_seq);
