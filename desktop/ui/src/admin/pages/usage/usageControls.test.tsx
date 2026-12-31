@@ -132,6 +132,17 @@ describe("the Usage page", () => {
       "Group,Signed-in devices,Running sessions,Tokens,API keys\r\nUngrouped,0,0,14,0\r\nlab,3,4,1234,2\r\n"]]);
   });
 
+  it("labels the Python node's ungrouped key the same way", async () => {
+    groupRows = [row("(ungrouped)", 0, 0, 14, 0)];
+    await group("Group");
+    await press("show");
+    await press("export");
+
+    expect.soft(drawn("tbody")).toEqual(["Ungrouped 0 0 14 0"]);
+    expect(saved).toEqual([["usage-2026-12-21-2026-12-21-group.csv",
+      "Group,Signed-in devices,Running sessions,Tokens,API keys\r\nUngrouped,0,0,14,0\r\n"]]);
+  });
+
   it("hands the report to the browser as a file, on the page as the app draws it", async () => {
     // The browser's end of a download: a link to a blob that is still held when the link is pressed.
     const blobs = new Map<string, Blob>(), files: [string, Blob | undefined][] = [];
