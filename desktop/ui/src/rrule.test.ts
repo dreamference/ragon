@@ -71,7 +71,7 @@ describe("numbered weekday beside BYMONTHDAY (#6550)", () => {
       limit,
     }).occurrencesUtc;
 
-  it.fails("keeps only the month days that are that weekday", () => {
+  it("keeps only the month days that are that weekday", () => {
     expect(preview("FREQ=MONTHLY;BYMONTHDAY=-1,-8;BYDAY=-1FR;BYHOUR=9;BYMINUTE=0", 2)).toEqual([
       "2025-01-31T09:00:00Z",
       "2025-02-28T09:00:00Z",

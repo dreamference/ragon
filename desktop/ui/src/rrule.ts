@@ -411,6 +411,20 @@ function expandTimesOnDay(
 
 function matchingMonthDays(year: number, month: number, parsed: ParsedRrule, anchorDay: number): number[] {
   const dim = daysInMonth(year, month);
+  // The BYDAY days of this month, a numbered one counted within it.
+  const picked = new Set<number>();
+  for (const spec of parsed.byDay ?? []) {
+    const matchingForWeekday: number[] = [];
+    for (let d = 1; d <= dim; d++) {
+      if (weekdayCodeOf(year, month, d) === spec.day) matchingForWeekday.push(d);
+    }
+    if (spec.ordinal === null) {
+      for (const d of matchingForWeekday) picked.add(d);
+    } else {
+      const idx = spec.ordinal > 0 ? spec.ordinal - 1 : matchingForWeekday.length + spec.ordinal;
+      if (idx >= 0 && idx < matchingForWeekday.length) picked.add(matchingForWeekday[idx]);
+    }
+  }
   let days: number[];
   if (parsed.byMonthDay && parsed.byMonthDay.length > 0) {
     const set = new Set<number>();
@@ -419,28 +433,21 @@ function matchingMonthDays(year: number, month: number, parsed: ParsedRrule, anc
       if (resolved >= 1 && resolved <= dim) set.add(resolved);
     }
     // BYDAY beside BYMONTHDAY narrows it (Friday the 13th): only days that match both.
-    days = [...set]
-      .filter((d) => !parsed.byDay?.length || parsed.byDay.some((spec) => spec.day === weekdayCodeOf(year, month, d)))
-      .sort((a, b) => a - b);
+    days = [...set].filter((d) => !parsed.byDay?.length || picked.has(d)).sort((a, b) => a - b);
   } else if (parsed.byDay && parsed.byDay.length > 0) {
-    const set = new Set<number>();
-    for (const spec of parsed.byDay) {
-      const matchingForWeekday: number[] = [];
-      for (let d = 1; d <= dim; d++) {
-        if (weekdayCodeOf(year, month, d) === spec.day) matchingForWeekday.push(d);
-      }
-      if (spec.ordinal === null) {
-        for (const d of matchingForWeekday) set.add(d);
-      } else {
-        const idx = spec.ordinal > 0 ? spec.ordinal - 1 : matchingForWeekday.length + spec.ordinal;
-        if (idx >= 0 && idx < matchingForWeekday.length) set.add(matchingForWeekday[idx]);
-      }
-    }
-    days = [...set].sort((a, b) => a - b);
+    days = [...picked].sort((a, b) => a - b);
   } else {
     days = anchorDay <= dim ? [anchorDay] : [];
   }
   return days;
+}
+
+/** The BYMONTHDAY days of the months, as `month * 100 + day`. */
+function inMonthsWithoutByDay(year: number, months: number[], parsed: ParsedRrule, anchorDay: number): Set<number> {
+  const monthDays = { ...parsed, byDay: null };
+  return new Set(
+    months.flatMap((month) => matchingMonthDays(year, month, monthDays, anchorDay).map((day) => month * 100 + day)),
+  );
 }
 
 /** The local dates of one year of a YEARLY rule, as the runner's `yearly_dates` expands them. */
@@ -449,9 +456,8 @@ function matchingYearDates(year: number, parsed: ParsedRrule, anchor: LocalDateT
     months.flatMap((month) => matchingMonthDays(year, month, parsed, anchor.day).map((day) => ({ month, day })));
   if (parsed.byMonth) return inMonths(parsed.byMonth);
   const allMonths = Array.from({ length: 12 }, (_, idx) => idx + 1);
-  if (parsed.byMonthDay?.length) return inMonths(allMonths);
-  if (!parsed.byDay?.length) return inMonths([anchor.month]);
-  // BYDAY alone counts its weekdays, and the ordinals, over the whole year.
+  if (!parsed.byDay?.length) return inMonths(parsed.byMonthDay?.length ? allMonths : [anchor.month]);
+  // BYDAY without BYMONTH counts its weekdays, and the ordinals, over the whole year.
   const jan1 = dayEpochDays(year, 1, 1);
   const total = isLeapYear(year) ? 366 : 365;
   const picked = new Set<number>();
@@ -466,7 +472,10 @@ function matchingYearDates(year: number, parsed: ParsedRrule, anchor: LocalDateT
       if (idx >= 0 && idx < matching.length) picked.add(matching[idx]);
     }
   }
-  return [...picked].sort((a, b) => a - b).map((offset) => fromEpochDays(jan1 + offset));
+  const dates = [...picked].sort((a, b) => a - b).map((offset) => fromEpochDays(jan1 + offset));
+  if (!parsed.byMonthDay?.length) return dates;
+  const monthDays = inMonthsWithoutByDay(year, allMonths, parsed, anchor.day);
+  return dates.filter((date) => monthDays.has(date.month * 100 + date.day));
 }
 
 /**
