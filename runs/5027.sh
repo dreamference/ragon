@@ -4,10 +4,10 @@
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 5027 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
-prepare_run_python
+prepare_run_python 'tokenizers==0.23.3' pytest-xdist
 cd "$RUN_REPO"
 spark=tests/test_advisor_quality_spark.py
-run_pytest 22 \
+run_pytest 22 -n 6 \
     "$spark::test_an_exited_process_is_no_process_of_the_rig" \
     "$spark::test_one_hold_gives_every_answer_and_the_night_reads_them" \
     "$spark::test_every_answer_is_here_before_the_next_one_ends" \
