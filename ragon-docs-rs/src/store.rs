@@ -153,11 +153,19 @@ pub fn open_ro(path: &Path) -> Result<Option<Connection>> {
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     // `open_rw` sets the version once every table is there: before that, a first run is still
     // making the database, and there is no index to read yet.
-    if matches!(
-        conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)),
-        Ok(0)
-    ) {
-        return Ok(None);
+    match conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)) {
+        Ok(0) => return Ok(None),
+        // A writer that died in mid-write left a journal that only a writer can roll back: every
+        // query would fail, and a caller that ignores the failure would find an empty index.
+        Err(rusqlite::Error::SqliteFailure(e, _))
+            if e.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK =>
+        {
+            anyhow::bail!(
+                "{}: an index run was interrupted in mid-write; it cannot be read until the next `ragon-docs index` run recovers it",
+                path.display()
+            );
+        }
+        _ => {}
     }
     Ok(Some(conn))
 }
@@ -612,7 +620,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6732"]
     fn a_hot_journal_is_reported_not_read_as_an_empty_index() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("docs/c.db");
