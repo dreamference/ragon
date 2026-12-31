@@ -283,6 +283,26 @@ fn a_second_run_has_nothing_to_do_and_purge_takes_the_model_too() {
 }
 
 #[test]
+#[ignore = "bug #5957: uninstall does not take the installer lock"]
+fn an_uninstall_refuses_while_an_installer_holds_the_lock() {
+    let node = node();
+    let path = node.mac.prefix.join("install.flock");
+    let installer = std::fs::File::create(&path).unwrap();
+    installer.try_lock().unwrap();
+    let record_path = node.mac.record_path();
+    let mut record = std::fs::read_to_string(&record_path).unwrap();
+    record.push_str(&format!("data\t-\t{}\n", path.display()));
+    std::fs::write(&record_path, &record).unwrap();
+    let before = node.tree();
+
+    let options = Options { node: true, yes: true, purge: false };
+    let code = run(&node.mac, &options, Path::new("/x"), None);
+    assert_eq!(code, Some(1), "uninstall ran while the installer held the lock");
+    assert_eq!(node.tree(), before);
+    assert_eq!(std::fs::read_to_string(record_path).unwrap(), record);
+}
+
+#[test]
 fn nothing_is_removed_when_sudo_refuses() {
     let node = node();
     let before = node.tree();
