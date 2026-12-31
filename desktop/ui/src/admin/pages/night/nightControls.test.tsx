@@ -216,4 +216,22 @@ describe("a read at a pause's end that fails (#6567)", () => {
     // Once read, nothing more is asked.
     expect(fake.events.filter(event => event === "read:night.status")).toHaveLength(3);
   });
+
+  it("asks no more once the page is closed between two tries (#6567)", async () => {
+    vi.useFakeTimers();
+    let fail = false;
+    schedule.enabled = true;
+    schedule.pausedUntil = new Date(Date.now() + 1000).toISOString();
+    await show();
+    const queue: object[] = [];
+    Object.defineProperty(schedule, "queue", { enumerable: true, configurable: true,
+      get: () => { if (fail) throw new Error("no answer"); return queue; } });
+    fail = true;
+    fake.events.length = 0;
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(fake.events).toEqual(["read:night.status"]);
+    await act(async () => root.unmount());
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+    expect(fake.events).toEqual(["read:night.status"]);
+  });
 });
