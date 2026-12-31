@@ -282,13 +282,11 @@ def _checked(envelope, now):
     return refusal["refused"] if refusal else None
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6258: a member 5 s behind the primary refuses all")
 @pytest.mark.parametrize("behind", [30, 60])
 def test_a_member_behind_the_primary_accepts_a_fresh_envelope(member, behind):
     assert _checked(_envelope(now=ISSUED), ISSUED - behind) is None
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6258: a member 5 s behind the primary refuses all")
 def test_an_envelope_taken_early_is_used_for_as_long_as_it_stays_valid(member):
     envelope = _envelope(now=ISSUED, ttl=120)
     assert _checked(envelope, ISSUED - 60) is None

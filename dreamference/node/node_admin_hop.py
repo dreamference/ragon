@@ -38,7 +38,8 @@ LOG: Final[str] = "log"
 ADMIN_JOB_VERBS: Final[tuple[str, ...]] = (START, STATUS, LOG, "cancel")
 ALGORITHM: Final[str] = "RS256"
 NONCE_MAX: Final[int] = 128
-SKEW_S: Final[int] = 5
+# How far ahead of this node's clock an envelope's issue time may lie.
+SKEW_S: Final[int] = 60
 NO_ANSWER: Final[dict[str, Any]] = {"ok": False, "summary": "The runner gave no answer."}
 ENVELOPE_MAX_BYTES: Final[int] = 1_048_576
 TOKEN_MAX_CHARS: Final[int] = 16_384
