@@ -165,9 +165,13 @@ fn is_windows_node_web_home(home: &Path, node_dir: &Path) -> bool {
     home == node_dir.join("web")
 }
 
+fn admin_node_id_file_in(home: &Path, windows: bool, node_dir: Option<&Path>) -> PathBuf {
+    let service = node_dir.filter(|dir| windows && is_windows_node_web_home(home, dir));
+    node_id_file(home, service.is_some(), service)
+}
+
 pub(crate) fn admin_node_id_file(home: &Path) -> PathBuf {
-    let service = admin_windows_node_dir(home);
-    node_id_file(home, service.is_some(), service.as_deref())
+    admin_node_id_file_in(home, cfg!(windows), windows_node_dir().as_deref())
 }
 
 /// [`overlay_name`] for a caller that has nothing to keep: None too when `remote.json` is there and
@@ -2508,6 +2512,11 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         let node = Path::new("ProgramData/Ragon");
         assert!(is_windows_node_web_home(&node.join("web"), node));
         assert!(!is_windows_node_web_home(Path::new("home"), node));
+        assert_eq!(admin_node_id_file_in(&node.join("web"), true, Some(node)), node.join("node-id"));
+        assert_eq!(
+            admin_node_id_file_in(Path::new("home"), true, Some(node)),
+            Path::new("home/.config/dreamference/node-id")
+        );
     }
 
     #[test]
