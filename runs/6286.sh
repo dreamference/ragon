@@ -9,7 +9,7 @@ prepare_run_python || exit 1
 # The runner's checkout is read only.
 copy_source . || exit 1
 cd "$fixture/source"
-run_pytest 10 "tests/test_node_power.py::test_an_interrupted_wait_still_switches_the_plug_on" \
+run_pytest 13 "tests/test_node_power.py::test_an_interrupted_wait_still_switches_the_plug_on" \
     "tests/test_node_power.py::test_a_dropped_session_during_the_wait_still_switches_the_plug_on" \
     "tests/test_node_power.py::test_a_node_cannot_be_the_way_to_its_own_plug" \
     "tests/test_node_power.py::test_a_saved_way_through_the_node_itself_cuts_nothing" \
