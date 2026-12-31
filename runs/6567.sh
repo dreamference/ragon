@@ -13,5 +13,5 @@ copy_source desktop ragon-rs/web
 cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/admin/pages/night/nightControls.test.tsx src/admin/pages/night/controller.test.ts -t '#6567' --reporter=json --outputFile="$RUN_EVIDENCE/6567.json"
-expect_vitest_passes "$RUN_EVIDENCE/6567.json" 5 '#6567'
+expect_vitest_passes "$RUN_EVIDENCE/6567.json" 12 '#6567'
 finish_run
