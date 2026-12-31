@@ -1889,7 +1889,6 @@ fn the_list_names_the_requirements_file_the_desktop_names() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #6299"]
 fn run_completion_and_mark_preserve_latest_result_and_pin() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::UnixListener;

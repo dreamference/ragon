@@ -2190,7 +2190,12 @@ pub(crate) fn store_save_run(store: &AutomationStore, record: &RunRecord) -> Res
     validate_automation_id(&record.automation_id)?;
     validate_automation_id(&record.run_id)?;
     let _lock = store.acquire_lock()?;
-    write_run(store, record, stored_run(store, record).as_ref())
+    let stored = stored_run(store, record);
+    let mut record = record.clone();
+    if let Some(stored) = &stored {
+        record.pinned = stored.pinned;
+    }
+    write_run(store, &record, stored.as_ref())
 }
 
 /// The record as it is on disk now; call it with the store's lock held.
@@ -2236,6 +2241,9 @@ pub(crate) fn store_claim_turn(
         return Ok(false);
     }
     let mut claimed = record.clone();
+    if let Some(stored) = &stored {
+        claimed.pinned = stored.pinned;
+    }
     claimed.turn_id = Some(turn_id.to_owned());
     write_run(store, &claimed, stored.as_ref())?;
     *record = claimed;

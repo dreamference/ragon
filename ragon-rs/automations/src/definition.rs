@@ -891,8 +891,18 @@ impl AutomationStore {
         crate::engine::store_import_from_upstream(self, upstream_codex_home, now_ms)
     }
 
+    /// Saves run progress while keeping the user's pin from the current record.
     pub fn save_run(&self, record: &RunRecord) -> Result<()> {
         crate::engine::store_save_run(self, record)
+    }
+
+    /// Reads and edits a run under the store lock. The editor must not call a store writer.
+    /// An editor error rejects the edit without writing.
+    pub fn edit_run<E>(
+        &self,
+        edit: impl FnOnce() -> std::result::Result<RunRecord, E>,
+    ) -> Result<std::result::Result<RunRecord, E>> {
+        crate::engine::store_edit_run(self, edit)
     }
 
     /// Claims `turn_id` for the run and saves the record; `false`, with nothing written, when a

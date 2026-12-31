@@ -676,20 +676,22 @@ impl Api {
             return error(404, "no such run action");
         }
         let value = serde_json::from_slice::<Value>(body).ok().and_then(|parsed| parsed.get("value").and_then(Value::as_bool)).unwrap_or(true);
-        let mut record = match self.find_run_with_night(run_id) {
-            Ok(record) => record,
-            Err(err) => return from_store(&err),
-        };
-        if let Some(refused) = self.run_owned_elsewhere(&record) {
-            return refused;
-        }
-        match action {
-            "read" => record.read = value,
-            "archive" => record.archived = value,
-            _ => record.pinned = value,
-        }
-        match self.save_run_with_night(&record) {
-            Ok(()) => reply(200, json!({ "run": self.enrich_run_json(&record) })),
+        let edited = self.store.edit_run(|| {
+            let mut record = self.find_run_with_night(run_id).map_err(|err| from_store(&err))?;
+            if let Some(refused) = self.run_owned_elsewhere(&record) {
+                return Err(refused);
+            }
+            match action {
+                "read" => record.read = value,
+                "archive" => record.archived = value,
+                _ => record.pinned = value,
+            }
+            self.prepare_run_with_night(&record).map_err(|err| from_store(&err))?;
+            Ok(record)
+        });
+        match edited {
+            Ok(Ok(record)) => reply(200, json!({ "run": self.enrich_run_json(&record) })),
+            Ok(Err(refused)) => refused,
             Err(err) => from_store(&err),
         }
     }
@@ -740,6 +742,11 @@ impl Api {
     }
 
     fn save_run_with_night(&self, record: &RunRecord) -> Result<(), AutomationError> {
+        self.prepare_run_with_night(record)?;
+        self.store.save_run(record)
+    }
+
+    fn prepare_run_with_night(&self, record: &RunRecord) -> Result<(), AutomationError> {
         if record.automation_id == "night-shift" {
             let sidecar_dir = self.store.codex_home().join("ragon-automations/night-shift");
             if !sidecar_dir.exists() {
@@ -751,7 +758,7 @@ impl Api {
                 }
             }
         }
-        self.store.save_run(record)
+        Ok(())
     }
 
     fn read_night_task_json(&self, task_id: &str, include_archive: bool) -> Option<(Value, Option<i64>)> {
