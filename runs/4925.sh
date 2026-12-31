@@ -6,7 +6,8 @@
 # say PASS. On Windows (Git Bash) the list is `crates` alone: run it once as an administrator (#2028, #1956 and
 # #2695 want that) and once with an ordinary account (#2695: the tests that cannot run there say so).
 # Needs: Rust; for the launcher PYTHON with the repository's dev extras and CODEX, a checkout of the pinned
-# Codex commit (default: the codex submodule). WORK keeps the build between runs; JOBS bounds it.
+# Codex commit (default: the codex submodule). WORK keeps the build between runs; JOBS bounds it. The temporary
+# folder is one under folders that nobody else can write (as /tmp is): the opened-file test asks for that.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 head=$(git rev-parse HEAD) || exit 1
@@ -138,7 +139,7 @@ for part in $parts; do
         # The record's lines are counted also where the temporary folder's own name holds the word.
         mkdir -p "$temporary/folders"
         TMPDIR=$temporary/folders run launcher workspace -p ragon-launcher --lib -- \
-            update::app_record_tests:: update_rollback::tests:: uninstall_venv \
+            update::app_record_tests:: update_rollback::tests:: uninstall::venv:: \
             a_ragon_that_cannot_be_looked_at_is_refused_with_the_reason \
             an_update_of_a_node_without_an_install_record_begins_one
         green launcher "#4388 a record that cannot be looked at" \
