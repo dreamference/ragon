@@ -538,6 +538,37 @@ def test_status_with_the_switch_on_and_nothing_set_up_names_the_chain_program(
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(OFF, id="switch-off"),
+        pytest.param(ON, id="switch-on", marks=pytest.mark.xfail(strict=True, reason="bug #772")),
+    ],
+)
+@not_windows
+def test_a_dgx_spark_with_no_advisor_knows_nothing_of_three_macs(
+    tmp_path, monkeypatch, capsys, text: str
+) -> None:
+    """Bug #772: the chain is for Macs, so on Linux its switch changes neither status nor usage."""
+    monkeypatch.setattr(advisor_command, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    program = tmp_path / ".local/share/dreamference/ragon/bin" / PAIR.program
+    program.parent.mkdir(parents=True)
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o755)
+    config = tmp_path / "ragon.toml"
+    config.write_text(text)
+    env = AdvisorCommand.default_env(str(config))
+    assert AdvisorCommand.run(["status"], env=env) == 3
+    said = capsys.readouterr().out
+    assert said.startswith("Advisor: not set up.") and "Macs" not in said
+    assert AdvisorCommand.run(["setup"], env=env) == 2
+    assert capsys.readouterr().out.strip() == USAGE
+    with pytest.raises(SystemExit):
+        DreamferenceCLIController.run_cli(["--config", str(config), "advisor", "setup", "--help"])
+    assert "--machines" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
     "words",
     [
         ["--machines", "mini-a", "mini-b"],
