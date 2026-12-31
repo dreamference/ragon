@@ -453,4 +453,95 @@ mod tests {
         assert!(!again.ran("ragon-admin") && !again.ran("systemctl"), "nothing is bound again: {:?}", again.commands());
         assert!(again.ran("ragon web revoke signal-work") && again.ran("forget-cookie"));
     }
+
+    /// A node whose root's `sudo cp`, `test`, `diff` and `install` really run, on the folders under
+    /// `root`; everything else is [`Fake`]'s.
+    #[cfg(unix)]
+    struct OnDisk {
+        fake: Fake,
+        root: std::path::PathBuf,
+        /// The bound bridge's first start hands `conversation.json` over to the account's home.
+        hands_over: bool,
+    }
+
+    #[cfg(unix)]
+    impl OnDisk {
+        const BEFORE: &str = r#"{"current":"thread-1","recent":[{"id":"thread-1","title":"Trip"}],"lastActivityMs":900}"#;
+
+        fn new(name: &str, hands_over: bool) -> OnDisk {
+            let root = std::env::temp_dir().join(format!("ragon-signal-migrate-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let mut fake = Fake::new(on_cookie());
+            fake.fail = vec![" probe --state "];
+            let node = OnDisk { fake, root, hands_over };
+            std::fs::create_dir_all(node.state()).unwrap();
+            std::fs::create_dir_all(node.root.join("var/backups")).unwrap();
+            std::fs::write(node.state().join("bridge.json"), "{}").unwrap();
+            std::fs::write(node.conversation(), OnDisk::BEFORE).unwrap();
+            node
+        }
+        fn state(&self) -> std::path::PathBuf {
+            self.root.join("var/lib/ragon-signal-work")
+        }
+        fn conversation(&self) -> std::path::PathBuf {
+            self.state().join(crate::state::CONVERSATION_FILE)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for OnDisk {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[cfg(unix)]
+    impl Ops for OnDisk {
+        fn run(&mut self, command: &[String], stdin: Option<&str>) -> Result<String, String> {
+            let output = self.fake.run(command, stdin)?;
+            let parts: Vec<&str> = command.iter().map(String::as_str).collect();
+            match parts.as_slice() {
+                ["sudo", program @ ("cp" | "test" | "diff" | "install"), rest @ ..] => {
+                    let here = |arg: &&str| if arg.starts_with("/var/") { format!("{}{arg}", self.root.display()) } else { (*arg).to_string() };
+                    let done = std::process::Command::new(program).args(rest.iter().map(here)).output().unwrap();
+                    if !done.status.success() {
+                        return Err(String::from_utf8_lossy(&done.stderr).into_owned());
+                    }
+                }
+                ["sudo", "systemctl", "start", _] if self.fake.credential.contains("fixture-generation") && !self.fake.ran(" probe ") => {
+                    if self.hands_over {
+                        std::fs::remove_file(self.conversation()).unwrap();
+                    } else {
+                        // The key was refused: the bridge goes on in its folder, on the cookie.
+                        std::fs::write(self.conversation(), r#"{"current":"thread-2"}"#).unwrap();
+                    }
+                }
+                _ => {}
+            }
+            Ok(output)
+        }
+        fn status(&mut self) -> Option<Value> {
+            self.fake.status()
+        }
+        fn now_ms(&self) -> u64 {
+            self.fake.now_ms()
+        }
+        fn sleep(&mut self, duration: Duration) {
+            self.fake.sleep(duration);
+        }
+        fn say(&mut self, line: &str) {
+            self.fake.say(line);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6707"]
+    fn a_rolled_back_bridge_has_the_conversation_it_handed_over() {
+        let mut node = OnDisk::new("handed-over", true);
+        assert_eq!(migrate(&plan(None), &mut node), 1);
+        assert!(node.fake.commands().last().unwrap().contains("systemctl start"), "{:#?}", node.fake.commands());
+        let conversation = std::fs::read_to_string(node.conversation()).ok();
+        assert_eq!(conversation.as_deref(), Some(OnDisk::BEFORE), "the bridge starts without its conversation: {:#?}", node.fake.said);
+    }
 }
