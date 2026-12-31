@@ -128,12 +128,12 @@ describe("PositionRail", () => {
 describe("a rail longer than its cap", () => {
   const rule = (selector: string) => readFileSync(join(__dirname, "styles/p21-pages.css"), "utf8").split("\n").find((line) => line.startsWith(`${selector} {`)) ?? "";
 
-  it.fails("can be scrolled to its later ticks (bug #6566)", () => {
+  it("can be scrolled to its later ticks (bug #6566)", () => {
     expect(rule(".position-rail")).toContain("overflow-y: auto");
     expect(rule(".position-tick")).toContain("flex: none");
   });
 
-  it.fails("scrolls itself, not the chat, so that the current tick is in view (bug #6566)", () => {
+  it("scrolls itself, not the chat, so that the current tick is in view (bug #6566)", () => {
     const offsets = Array.from({ length: 100 }, (_, index) => index * 100);
     const scroller = makeScroller(offsets);
     // Ticks of 8 px, 2 px apart, in a rail 200 px high.

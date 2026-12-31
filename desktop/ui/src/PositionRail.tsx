@@ -1,6 +1,6 @@
 // A thin rail of ticks at the left of the message column, one per user message (spec R36): the tick
 // of the part on screen is bright and follows the scrolling; a click scrolls to its message.
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 import { activeMessage } from "./position";
 
@@ -20,9 +20,20 @@ export function PositionRail(props: { container: RefObject<HTMLElement | null>; 
     return () => element.removeEventListener("scroll", update);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.container, props.count, props.chat]);
+  const rail = useRef<HTMLElement>(null);
+  // A rail longer than its cap scrolls; the current tick is kept in view. Only the rail moves
+  // (`scrollIntoView` could move the chat too).
+  useEffect(() => {
+    const element = rail.current;
+    const tick = at === null ? undefined : (element?.children[at] as HTMLElement | undefined);
+    if (!element || !tick) return;
+    const bottom = tick.offsetTop + tick.offsetHeight;
+    if (tick.offsetTop < element.scrollTop) element.scrollTop = tick.offsetTop;
+    else if (bottom > element.scrollTop + element.clientHeight) element.scrollTop = bottom - element.clientHeight;
+  }, [at, props.count]);
   if (props.count < 2) return null;
   return (
-    <nav className="position-rail" aria-label="Chat position">
+    <nav ref={rail} className="position-rail" aria-label="Chat position">
       {Array.from({ length: props.count }, (_, index) => (
         <button key={index} type="button" className="position-tick" aria-label={`Jump to user message ${index + 1}`} aria-current={at === index ? "true" : undefined}
           onClick={() => messages()[index]?.scrollIntoView({ block: "start", behavior: "smooth" })} />
