@@ -1472,6 +1472,51 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6610: a settled rollback leaves a journal when the old service cannot start"]
+    fn retry_clears_swap_journal_when_restored_old_version_cannot_start() {
+        for (name, renames, starts) in [
+            ("old-version-unhealthy", &[][..], &[1, 2][..]),
+            ("first-rename-failed", &[1][..], &[1][..]),
+            ("second-rename-failed", &[2][..], &[1][..]),
+        ] {
+            let install = node(name);
+            let mut updating = host(&install, 0, starts);
+            updating.failing_renames = renames.to_vec();
+            let outcome = swap(&install, &updating, "v0.9.10");
+            if renames.is_empty() {
+                assert!(matches!(outcome.unwrap(), Outcome::RolledBack { restarted: false, .. }));
+            } else {
+                assert!(outcome.unwrap_err().to_string().contains("the old version did not start"));
+            }
+            assert_eq!(std::fs::read(install.ragon()).unwrap(), b"old");
+            assert!(!install.root.join("failed").exists());
+            assert!(!install.root.join(SWAP_RECORD).exists(), "{name}: swap journal still present");
+            let retry = host(&install, 0, &[1]);
+            preflight_node(&install, &retry).unwrap();
+            assert_eq!(*retry.calls.borrow(), ["jobs"]);
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #6610: interrupted recovery leaves the journal after restoring the old tree"]
+    fn interrupted_recovery_clears_swap_journal_even_when_the_old_service_stays_down() {
+        let install = node("interrupted-unhealthy-old-version");
+        let mut updating = host(&install, 0, &[]);
+        updating.interrupt_after_rename = Some(2);
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| swap(&install, &updating, "v0.9.10")));
+        assert_eq!(interrupted.unwrap_err().downcast_ref::<&str>(), Some(&"fixture interrupted the swap"));
+
+        let retry = host(&install, 0, &[1]);
+        let error = preflight_node(&install, &retry).unwrap_err();
+        assert!(format!("{error:#}").contains("not healthy"));
+        assert_eq!(std::fs::read(install.ragon()).unwrap(), b"old");
+        assert!(!install.root.join("failed").exists());
+        assert!(!install.root.join(SWAP_RECORD).exists(), "swap journal still present");
+        preflight_node(&install, &retry).unwrap();
+        assert_eq!(retry.calls.borrow().iter().filter(|call| *call == "start old").count(), 1);
+    }
+
+    #[test]
     fn retry_recovers_interrupted_swap_before_refuse_busy() {
         let cases = [("interrupted-first-rename", 1), ("interrupted-publication", 2)];
         let receipts: Vec<_> = cases.into_iter().map(|(name, cut)| {
