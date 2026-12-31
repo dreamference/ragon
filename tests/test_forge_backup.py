@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import subprocess
 import tarfile
+import time
 import uuid
 import zlib
 from pathlib import Path
@@ -666,6 +667,60 @@ def test_forge_backup_take_reports_a_failed_dump_and_returns_none(monkeypatch, c
     )
     assert ForgeBackup.take() is None
     assert "forgejo dump failed: no space left" in capsys.readouterr().out
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6853: nothing removes a killed run's scratch folders")
+@pytest.mark.parametrize("run", ["take", "check", "receive", "copy"])
+def test_the_scratch_folders_of_a_killed_run_go_after_a_day(tmp_path, monkeypatch, run):
+    monkeypatch.setattr(
+        ForgeContainer,
+        "forgejo",
+        classmethod(lambda cls, argv, timeout=0: subprocess.CompletedProcess(argv, 1, "", "")),
+    )
+    share, received, chosen = (
+        ForgeSettings.share_dir(),
+        ForgeBackup.received_dir(),
+        tmp_path / "usb",
+    )
+    source = tmp_path / NAME
+    source.mkdir()
+    chosen.mkdir()
+    ForgeBackup._mark_folder(chosen)
+    local = [share / "forge-restore-a1", share / "forge-check-b2"]
+    stale = {
+        "take": local,
+        "check": local,
+        "receive": [*local, received / ".receiving-c3"],
+        "copy": [chosen / ".forge-backup-d4"],
+    }[run]
+    # A swap may still need these two; the last is not a scratch folder at all.
+    kept = [
+        share / "data.before-20151027-063000",
+        share / "data.restoring-1445927400",
+        received / NAME,
+    ]
+    for folder in (*stale, *kept):
+        folder.mkdir(parents=True)
+        (folder / "part").write_text("x", encoding="utf-8")
+
+    def go(name):
+        if run == "take":
+            ForgeBackup.take()
+        elif run == "check":
+            ForgeBackup.check(tmp_path / "no-set")
+        elif run == "receive":
+            ForgeBackup.receive(name, io.BytesIO(b"no tar"))
+        else:
+            ForgeBackup.copy_to_folder(source, chosen)
+            (chosen / NAME).rmdir()
+
+    go(NAME)
+    assert all(folder.is_dir() for folder in (*stale, *kept)), "a run of today may still use them"
+    later = time.time() + 2 * 86400
+    monkeypatch.setattr(time, "time", lambda: later)
+    go(NAME)
+    assert [folder.name for folder in stale if folder.exists()] == []
+    assert all((folder / "part").is_file() for folder in kept)
 
 
 def test_failed_forge_dump_removes_its_partial_archive(monkeypatch, tmp_path):

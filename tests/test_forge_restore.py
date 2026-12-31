@@ -206,6 +206,57 @@ def test_a_restore_that_cannot_write_its_settings_puts_the_node_back(
     assert machine["advertised"] == []
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6853: Ctrl-C leaves scratch and a stopped forge")
+@pytest.mark.parametrize("during", ["stop", "unpack", "swap", "state"])
+def test_a_restore_that_is_interrupted_puts_the_node_back(
+    machine,
+    repositories,  # noqa: F811
+    monkeypatch,
+    during,
+):
+    hold_a_set(repositories)
+    ForgeSettings.update_state(role="mirror", record_node=OLD)
+    ForgeSettings.write_secret("owner-password", "of-this-node")
+    data = ForgeSettings.data_dir()
+    data.mkdir(parents=True)
+    (data / "old").write_text("before", encoding="utf-8")
+    state = ForgeSettings.state()
+
+    def interrupted(*_, **__):
+        raise KeyboardInterrupt
+
+    owner, step = {
+        "stop": (ForgeContainer, "stopped"),
+        "unpack": (ForgeBackup, "compare"),  # the unpacked set is whole and not in place yet
+        "swap": (ForgeBackup, "restore_secrets"),
+        "state": (ForgeSettings, "update_state"),
+    }[during]
+    monkeypatch.setattr(owner, step, classmethod(interrupted))
+    with pytest.raises(KeyboardInterrupt):
+        ForgeMove.promote(None, yes=True)
+    assert [item.name for item in data.iterdir()] == ["old"], "the data of before is in place"
+    assert [item.name for item in data.parent.glob("data.*")] == []
+    assert ForgeSettings.state() == state
+    assert ForgeSettings.read_secret("owner-password") == "of-this-node"
+    assert machine["systemctl"][-1] == ("start", UNIT), "the forge of before runs again"
+
+
+def test_a_restore_that_is_interrupted_while_it_waits_starts_nothing(
+    machine,
+    repositories,  # noqa: F811
+    monkeypatch,
+):
+    hold_a_set(repositories)
+
+    def interrupted(cls):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ForgeSettings, "state_lock", classmethod(interrupted))
+    with pytest.raises(KeyboardInterrupt):
+        ForgeMove.promote(None, yes=True)
+    assert machine["systemctl"] == [], "whoever holds the lock may be moving the data"
+
+
 def test_turning_the_forge_on_by_hand_starts_a_former_mirror(finished_setup, monkeypatch, capsys):  # noqa: F811
     monkeypatch.setattr(ForgeContainer, "fetch_refusal", classmethod(lambda cls: None))
     ForgeSettings.update_state(role="mirror", record_node=OLD, record_name="first")
