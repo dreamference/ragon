@@ -35,3 +35,7 @@ tests/known_bugs.txt merge=union
 website/.well-known/security.txt text eol=lf
 # The protocol types are compared with what the binary writes, which is LF on every system.
 desktop/ui/src/protocol/**/*.ts text eol=lf
+# Draft-answer fixtures are checked against pinned hashes.
+scripts/draft_answers/reference.jsonl text eol=lf
+scripts/draft_answers/kinds.json text eol=lf
+scripts/draft_answers/question.txt text eol=lf

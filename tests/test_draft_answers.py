@@ -414,7 +414,6 @@ def test_fixed_data_is_the_pinned_one():
     ) == 4
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6585: Git converts the pinned data to CRLF")
 def test_windows_checkout_preserves_pinned_data(tmp_path):
     root = DATA.parents[1]
     if not (root / ".git").exists():
