@@ -288,7 +288,6 @@ def test_a_failure_that_cannot_be_written_leaves_no_old_success(monkeypatch):
 
 
 @pytest.mark.parametrize("case", ["unmounted", "replaced"])
-@pytest.mark.xfail(strict=True, reason="bug #6673: an unmounted backup folder is written to")
 def test_an_unmounted_or_replaced_backup_folder_is_refused(fleet, case):
     disk, away = fleet.homes / "usb-disk", fleet.homes / "unplugged"
     disk.mkdir()

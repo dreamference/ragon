@@ -25,6 +25,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -61,6 +62,13 @@ SECRET_FILES: Final[tuple] = (
 FOLDER_DESTINATION: Final[str] = "folder"
 NODE_DESTINATION: Final[str] = "node"
 BACKUP_DESTINATION: Final[str] = "backup-destination"
+# The chosen folder's marker, and the setting that holds the same id.
+FOLDER_MARKER: Final[str] = ".ragon-forge-backup-id"
+BACKUP_FOLDER_ID: Final[str] = "backup-folder-id"
+FOLDER_UNAVAILABLE: Final[str] = (
+    "The forge backup folder is unavailable (unmounted or replaced). Mount it again, or set a "
+    "folder with `ragon-admin forge on --backup-dir PATH`."
+)
 NO_DESTINATION: Final[str] = (
     "No backup destination is configured: the backup stays on the forge's own disk and does not "
     "protect against a disk failure. Pair a node, or set a folder on another disk with "
@@ -366,6 +374,7 @@ class ForgeBackup:
             folder = folder.expanduser().resolve(strict=True)
             cls.check_folder(folder)
             with cls._backup_lock():
+                cls._mark_folder(folder)
                 ForgeSettings.write_secret(BACKUP_DESTINATION, f"{FOLDER_DESTINATION}:{folder}")
         elif node is not None:
             record = NodePairing.find(node, browse=False)
@@ -385,6 +394,42 @@ class ForgeBackup:
             or folder.resolve().is_relative_to(ForgeSettings.share_dir().resolve())
         ):
             raise ValueError("Choose an existing backup folder outside the forge store.")
+
+    @classmethod
+    def _mark_folder(cls, folder: Path) -> None:
+        """Give the chosen folder a new id, and keep the id with the setting.
+
+        Args:
+            folder: The folder the operator chose.
+        """
+        marker = str(uuid.uuid4())
+        # A new file, so that a link in the folder is never written through.
+        (folder / FOLDER_MARKER).unlink(missing_ok=True)
+        descriptor = os.open(folder / FOLDER_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(f"{marker}\n")
+        ForgeSettings.write_secret(BACKUP_FOLDER_ID, marker)
+
+    @classmethod
+    def check_chosen_folder(cls, folder: Path) -> None:
+        """Refuse a folder that is not the one the operator chose.
+
+        An unmounted disk or share leaves its empty mount point, and another disk may be there.
+
+        Args:
+            folder: The configured destination.
+
+        Raises:
+            ValueError: The folder is missing, or does not hold the chosen folder's id.
+        """
+        cls.check_folder(folder)
+        chosen = ForgeSettings.read_secret(BACKUP_FOLDER_ID)
+        try:
+            found = (folder / FOLDER_MARKER).read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            found = ""
+        if not chosen or found != chosen:
+            raise ValueError(FOLDER_UNAVAILABLE)
 
     @staticmethod
     def configured_destination() -> tuple[str, str]:
@@ -416,17 +461,17 @@ class ForgeBackup:
                 return "unavailable", NODE_UNPAIRED
             return "missing", NO_DESTINATION
         try:
-            cls.check_folder(folder)
+            cls.check_chosen_folder(folder)
             if not ForgeDisk.apart(folder, ForgeSettings.data_dir()):
                 return "same_disk", SAME_DISK
         except (OSError, RuntimeError, ValueError):
-            return "unavailable", "The forge backup folder is unavailable."
+            return "unavailable", FOLDER_UNAVAILABLE
         return None, ""
 
     @classmethod
     def copy_to_folder(cls, source: Path, folder: Path) -> None:
         """Publish a complete private backup in the chosen folder and apply the retention."""
-        cls.check_folder(folder)
+        cls.check_chosen_folder(folder)
         cls.make_room(folder, source.name)
         with tempfile.TemporaryDirectory(prefix=".forge-backup-", dir=folder) as temporary:
             staged = Path(temporary) / source.name
