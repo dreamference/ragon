@@ -311,6 +311,9 @@ struct Pending {
     /// Why the queue could not be asked, for the record of a run that waited too long.
     #[serde(default)]
     unanswered: Option<String>,
+    /// A later project held behind the one before it: its slot or model wait has not started.
+    #[serde(default)]
+    behind: bool,
 }
 
 enum Decision {
@@ -543,6 +546,7 @@ impl Scheduler {
                 pool_noted: false,
                 in_line: false,
                 unanswered: None,
+                behind: false,
             });
         }
 
@@ -1010,8 +1014,12 @@ impl Scheduler {
                 // A project's slot/model timeout starts when it can run, not while its
                 // predecessor is running or still waiting for admission.
                 pending.first_ms = now_ms;
+                pending.behind = true;
                 keep.push(pending);
                 continue;
+            }
+            if std::mem::take(&mut pending.behind) {
+                pending.first_ms = now_ms;
             }
             if pending.wait == Wait::Gate && machine.benchmark().is_none() {
                 // The gate opened: the slot wait starts now, not when the run was first queued.
@@ -1019,6 +1027,13 @@ impl Scheduler {
                 pending.wait = Wait::Slot;
             }
             let mut decision = self.decide(machine, automation, file, &pending, now_ms);
+            // The resource being free again does not revive a wait that has run out: no tick may
+            // have seen it expire (the machine slept).
+            if matches!(decision, Decision::Start)
+                && let Some(reason) = overdue(machine, &pending, now_ms)
+            {
+                decision = Decision::Skip(reason);
+            }
             if matches!(decision, Decision::Start) {
                 decision = self.ask_for_place(machine, automation, file, &mut pending, now_ms);
                 in_line.extend(pending.run_id.clone().filter(|_| pending.in_line));
@@ -1094,11 +1109,23 @@ impl Scheduler {
     }
 }
 
+/// Why a run that waited past the limit of what it waited for is skipped, or `None` within it.
+fn overdue(machine: &dyn Machine, pending: &Pending, now_ms: i64) -> Option<String> {
+    let waited = now_ms - pending.first_ms;
+    match pending.wait {
+        Wait::Model => (waited >= MODEL_WINDOW_MS).then(|| machine.model_down_reason()),
+        Wait::Slot | Wait::Automation => {
+            (waited >= SLOT_WAIT_MS).then(|| pending.unanswered.clone().unwrap_or_else(|| REASON_BUSY.to_string()))
+        }
+        Wait::Gate => None,
+    }
+}
+
 /// Whether the reason of a skipped record is a note, not a run that was due and skipped.
 fn not_a_skip(reason: &str) -> bool {
     reason.starts_with(REASON_ALREADY_QUEUED_PREFIX) || [NOTE_GATE_WAIT, NOTE_POOL_UNANSWERED, NOTE_POOL_SMALL].contains(&reason)
 }
 
 fn new_pending(id: &str, scheduled_ms: i64, now_ms: i64) -> Pending {
-    Pending { automation_id: id.to_string(), project_index: None, scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: None, manual: false, gate_noted: false, pool_noted: false, in_line: false, unanswered: None }
+    Pending { automation_id: id.to_string(), project_index: None, scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: None, manual: false, gate_noted: false, pool_noted: false, in_line: false, unanswered: None, behind: false }
 }

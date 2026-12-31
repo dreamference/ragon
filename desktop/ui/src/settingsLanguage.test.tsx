@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as bridge from "./bridge";
 import type { AdminLocale } from "./i18n";
-import { adminLanguageNames, loadAdminLocale } from "./i18n";
+import { adminLanguageNames, formatNumber, loadAdminLocale } from "./i18n";
 import { DesktopLanguage } from "./i18n/desktop";
 import { desktopMessages } from "./i18n/desktopMessages";
 import { settingsEnglish } from "./i18n/settingsMessages";
@@ -330,6 +330,57 @@ it("opens Settings from a translated chat palette query (bug #5785)", async () =
   expect(result?.textContent).toBe("Einstellungen");
   await act(async () => result!.click());
   expect(open).toHaveBeenCalledOnce();
+});
+
+it("formats Profile counts in the chosen language (bug #5786)", async () => {
+  const tokens = 48210;
+  const locale = tokens.toLocaleString() === tokens.toLocaleString("de") ? "en" : "de";
+  await show(locale, dialog("profile"));
+  const values = [...host.querySelectorAll(".stat-strip dd")].map((node) => node.textContent);
+  expect(values).toContain(tokens.toLocaleString(locale));
+});
+
+/** A language that writes thousands in another way than this machine does. */
+const otherway = (n: number): AdminLocale => (n.toLocaleString() === n.toLocaleString("de") ? "en" : "de");
+
+it("formats a node's context and the dictionary's words in the chosen language (bug #5786)", async () => {
+  const locale = otherway(262144);
+  await loadAdminLocale(locale);
+  await show(locale, dialog("connections"));
+  expect(host.querySelector(".node.in-use")?.textContent).toContain((262144).toLocaleString(locale));
+  await show(locale, dialog("voice", { prefs: { ...DEFAULT_PREFS, dictationWords: Array.from({ length: 1234 }, (_, n) => `w${n}`) } }));
+  expect(host.textContent).toContain((1234).toLocaleString(locale));
+});
+
+it("formats the context window of the chat's status in the chosen language (bug #5786)", async () => {
+  const locale = otherway(262144);
+  await loadAdminLocale(locale);
+  const { StatusInfo } = await import("./App");
+  await show(locale, <StatusInfo model="m" effort={null} profile="p" cwd={null} airgap={null} advisor={{ state: "off", text: "" }} usage={{ percent: 5, used: 12345, window: 262144 } as never} threadId={null} followUp="queue" />);
+  expect(host.textContent).toContain((12345).toLocaleString(locale));
+  expect(host.textContent).toContain((262144).toLocaleString(locale));
+});
+
+it("writes Arabic numbers with the website's digits (bug #5786)", async () => {
+  await loadAdminLocale("ar");
+  const { StatusInfo } = await import("./App");
+  // A system whose Arabic has its own digits.
+  const own = Number.prototype.toLocaleString;
+  const system = vi.spyOn(Number.prototype, "toLocaleString").mockImplementation(function (this: number, ...args: Parameters<typeof own>) {
+    return args[0] === "ar" ? own.call(this, "ar-u-nu-arab") : own.apply(this, args);
+  });
+  try {
+    const shows = async (element: ReactNode, ...numbers: number[]) => {
+      await show("ar", element);
+      for (const n of numbers) expect(host.textContent).toContain(formatNumber("ar", n));
+    };
+    await shows(<div key="profile">{dialog("profile")}</div>, 48210);
+    await shows(<div key="connections">{dialog("connections")}</div>, 262144);
+    await shows(<div key="voice">{dialog("voice", { prefs: { ...DEFAULT_PREFS, dictationWords: Array.from({ length: 1234 }, (_, n) => `w${n}`) } })}</div>, 1234);
+    await shows(<StatusInfo model="m" effort={null} profile="p" cwd={null} airgap={null} advisor={{ state: "off", text: "" }} usage={{ percent: 5, used: 12345, window: 262144 } as never} threadId={null} followUp="queue" />, 12345, 262144);
+  } finally {
+    system.mockRestore();
+  }
 });
 
 it("the avatar menu speaks the chosen language, and keeps its own English", async () => {

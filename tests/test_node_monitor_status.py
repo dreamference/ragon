@@ -14,6 +14,7 @@ import pytest
 from dreamference.cli.fleet_config import FleetConfig
 from dreamference.node import NodeIdentity, NodeMonitorStatus, NodeServe
 from dreamference.node import node_monitor_status as status_module
+from dreamference.node.node_refusal import ADMIN_REFUSES, LAUNCHER_REFUSES
 
 SAMPLE_STATUS = {
     "node": {"state": "ok"},
@@ -77,7 +78,7 @@ def test_monitor_status_fails_closed_without_descriptor_traversal(
     command = f"monitor-status {encoded}" if with_additions else "monitor-status"
     monkeypatch.setattr(status_module, "SUPPORTS_DIR_FD", False)
 
-    assert NodeServe.serve(command) == 1
+    result = NodeServe.serve(command)
     out = capsys.readouterr()
     assert out.out == ""
     assert "requires descriptor-anchored directory traversal" in out.err
@@ -87,6 +88,7 @@ def test_monitor_status_fails_closed_without_descriptor_traversal(
         NodeMonitorStatus.write_watched_by()
     assert _files_under(Path.home()) == files_before
     assert json.loads(status_file.read_text(encoding="utf-8")) == SAMPLE_STATUS
+    assert result == 2
 
 
 @REQUIRES_POSIX
@@ -727,3 +729,15 @@ def test_real_cli_serve_job_over_temporary_home_runs_end_to_end(tmp_path):
     assert json.loads(done.stdout) == SAMPLE_STATUS
     watched = NodeMonitorStatus.watched_by_path(peer_home)
     assert int(watched.read_text(encoding="utf-8").strip()) > 0
+
+
+def test_the_health_pull_knows_both_refusals_by_the_words_the_nodes_print():
+    """#5983: the primary is Rust and the nodes are Python and Rust, so the words are written twice."""
+    crates = WORKTREE_ROOT / "ragon-rs"
+    pull = (crates / "node-monitor/src/health_pull.rs").read_text(encoding="utf-8")
+    launcher = (crates / "src/node_pairing.rs").read_text(encoding="utf-8")
+    mac = (crates / "src/node_job_macos.rs").read_text(encoding="utf-8")
+
+    for words, node in ((ADMIN_REFUSES, mac), (LAUNCHER_REFUSES, launcher)):
+        assert f'"{words}"' in pull
+        assert f'pub const REFUSAL: &str = "{words}' in node

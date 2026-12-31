@@ -50,6 +50,7 @@ pub const ALLOWED_CDP_METHODS: &[&str] = &[
     "Page.getFrameTree",
     "Page.getLayoutMetrics",
     "Page.getNavigationHistory",
+    "Page.handleJavaScriptDialog",
     "Page.navigate",
     "Page.navigateToHistoryEntry",
     "Page.setInterceptFileChooserDialog",
@@ -67,6 +68,7 @@ pub const CLEAN_ONLY_CDP_METHODS: &[&str] = &[
     "Browser.close",
     "Browser.setDownloadBehavior",
     "Browser.setPermission",
+    "Page.handleJavaScriptDialog",
 ];
 
 /// Every method the server sends to the user's own browser: the list above without the

@@ -297,13 +297,12 @@ class NodeMonitorStatus:
             now: Optional clock override in Unix seconds; defaults to `time.time()`.
 
         Returns:
-            int: 0 when `status.json` was printed, 1 when descriptor traversal is unavailable
-            or state could not be read/written,
-            2 when the request or its per-node argument was refused.
+            int: 0 when `status.json` was printed, 1 when state could not be read or written,
+            2 when the request was refused or this platform does not support it.
         """
         if not SUPPORTS_DIR_FD:
             sys.stderr.write(f"ragon-admin node serve-job: {DIR_FD_UNAVAILABLE}.\n")
-            return ERROR_EXIT
+            return REFUSED_EXIT
         if len(arguments) > 1:
             sys.stderr.write(
                 "ragon-admin node serve-job: monitor-status takes at most one argument.\n"

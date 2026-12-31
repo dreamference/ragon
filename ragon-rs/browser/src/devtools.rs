@@ -4,6 +4,7 @@ use crate::scope::{TargetScope, Verdict};
 use crate::snapshot::SnapshotQuery;
 use crate::websocket::WebSocket;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io;
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Write};
@@ -33,6 +34,15 @@ pub struct DevToolsPipe {
     failed: bool,
     /// What may be sent, and about which targets (`BU13`).
     scope: TargetScope,
+    /// Dismissals the browser has not answered yet: command id to the tab's session, the
+    /// dialog's kind and whether the dialog has been reported closed since.
+    dialogs: HashMap<u64, (String, Value, bool)>,
+}
+
+/// The event [`DevToolsPipe::receive`] makes of the browser's answer to a dismissal.
+fn dialog_answered(session: &str, kind: Value, dismissed: bool) -> Value {
+    json!({"method": "Ragon.dialogAnswered", "sessionId": session,
+        "params": {"type": kind, "dismissed": dismissed}})
 }
 
 /// What the commands travel over.
@@ -92,6 +102,7 @@ impl DevToolsPipe {
                 next_id: 1,
                 failed: false,
                 scope: TargetScope::new(false),
+                dialogs: HashMap::new(),
             },
         ))
     }
@@ -106,6 +117,7 @@ impl DevToolsPipe {
             next_id: 1,
             failed: false,
             scope: TargetScope::new(false),
+            dialogs: HashMap::new(),
         })
     }
 
@@ -131,6 +143,7 @@ impl DevToolsPipe {
             next_id: 1,
             failed: false,
             scope: TargetScope::new(true),
+            dialogs: HashMap::new(),
         }
     }
 
@@ -270,7 +283,19 @@ impl DevToolsPipe {
         loop {
             let message = self.receive_frame(deadline)?;
             match self.scope.admit(&message) {
-                Verdict::Keep => return Ok(message),
+                Verdict::Keep => {
+                    let answered = message["id"].as_u64().and_then(|id| self.dialogs.remove(&id));
+                    if let Some((session, kind, _)) = answered {
+                        return Ok(dialog_answered(&session, kind, message.get("error").is_none()));
+                    }
+                    if message["method"] == "Page.javascriptDialogClosed" {
+                        // The answer may still follow, so the entry stays.
+                        for (session, _, closed) in self.dialogs.values_mut() {
+                            *closed |= message["sessionId"] == session.as_str();
+                        }
+                    }
+                    return Ok(self.dismiss_dialog(&message, deadline).unwrap_or(message));
+                }
                 Verdict::Drop => {}
                 Verdict::RefusePopup(target) => {
                     // The pop-up is the agent's own, opened by one of its tabs, and over the
@@ -283,6 +308,37 @@ impl DevToolsPipe {
                     );
                 }
             }
+        }
+    }
+
+    /// The session and kind of each dialog whose dismissal the browser has not answered and
+    /// that has not closed.
+    pub(crate) fn unanswered_dialogs(&self) -> impl Iterator<Item = (&str, &Value)> {
+        let open = self.dialogs.values().filter(|(_, _, closed)| !closed);
+        open.map(|(session, kind, _)| (session.as_str(), kind))
+    }
+
+    /// A page's dialog holds its tab until it is answered. In a browser the server owns it is
+    /// dismissed at once, never accepted; in the person's browser it is theirs to answer. What
+    /// came of it is passed on when the browser answers; a command that cannot be written is
+    /// reported in place of the opening.
+    fn dismiss_dialog(&mut self, message: &Value, deadline: Instant) -> Option<Value> {
+        if self.scope.is_attached() || message["method"] != "Page.javascriptDialogOpening" {
+            return None;
+        }
+        let session = message["sessionId"].as_str()?;
+        let kind = message["params"]["type"].clone();
+        match self.write_command(
+            "Page.handleJavaScriptDialog",
+            json!({"accept": false}),
+            Some(session),
+            deadline,
+        ) {
+            Ok(id) => {
+                self.dialogs.insert(id, (session.to_owned(), kind, false));
+                None
+            }
+            Err(_) => Some(dialog_answered(session, kind, false)),
         }
     }
 
@@ -520,6 +576,7 @@ mod tests {
                 next_id: 1,
                 failed: false,
                 scope: TargetScope::open_for_framing_tests(),
+                dialogs: HashMap::new(),
             },
             browser_read,
             browser_write,
@@ -1171,5 +1228,73 @@ mod tests {
         assert_eq!(event["method"], "Page.loadEventFired");
         assert_eq!(pipe.owned_target_count(), 3);
         assert_eq!(written_methods(pipe, browser_read), ["Target.closeTarget"]);
+    }
+
+    #[test]
+    fn a_dialog_in_the_agents_own_browser_is_dismissed_and_never_confirmed() {
+        use std::io::Read;
+        for attached in [false, true] {
+            let (mut pipe, mut browser_read, mut browser_write) = scoped(attached);
+            pipe.scope_session_for_test("S1", "T1");
+            reply(
+                &mut browser_write,
+                json!({"method": "Page.javascriptDialogOpening", "sessionId": "S1",
+                    "params": {"type": "confirm", "message": "Delete everything?"}}),
+            );
+            assert_eq!(pipe.receive(deadline()).unwrap()["method"], "Page.javascriptDialogOpening");
+            drop(pipe);
+            let mut bytes = Vec::new();
+            browser_read.read_to_end(&mut bytes).unwrap();
+            let written: Vec<Value> = bytes
+                .split(|byte| *byte == 0)
+                .filter(|frame| !frame.is_empty())
+                .map(|frame| serde_json::from_slice(frame).unwrap())
+                .collect();
+            if attached {
+                // The person's browser: the dialog is theirs to answer.
+                assert!(written.is_empty(), "{written:?}");
+            } else {
+                assert_eq!(written.len(), 1, "the dialog was left open: {written:?}");
+                assert_eq!(written[0]["method"], "Page.handleJavaScriptDialog");
+                assert_eq!(written[0]["params"], json!({"accept": false}));
+                assert_eq!(written[0]["sessionId"], "S1");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dismissal_counts_only_when_the_browser_accepts_it() {
+        use std::io::{BufRead, BufReader};
+        let opening = json!({"method": "Page.javascriptDialogOpening", "sessionId": "S1",
+            "params": {"type": "alert", "message": "Fixture alert"}});
+        for (answer, dismissed) in [
+            (json!({"result": {}}), true),
+            (json!({"error": {"code": -32000, "message": "refused"}}), false),
+        ] {
+            let (mut pipe, browser_read, mut browser_write) = scoped(false);
+            pipe.scope_session_for_test("S1", "T1");
+            reply(&mut browser_write, opening.clone());
+            assert_eq!(pipe.receive(deadline()).unwrap()["method"], "Page.javascriptDialogOpening");
+            let mut frame = Vec::new();
+            BufReader::new(browser_read).read_until(0, &mut frame).unwrap();
+            frame.pop();
+            let sent: Value = serde_json::from_slice(&frame).unwrap();
+            let mut message = answer;
+            message["id"] = sent["id"].clone();
+            message["sessionId"] = json!("S1");
+            reply(&mut browser_write, message);
+            let outcome = pipe.receive(deadline()).unwrap();
+            assert_eq!(outcome["method"], "Ragon.dialogAnswered", "{outcome}");
+            assert_eq!(outcome["sessionId"], "S1");
+            assert_eq!(outcome["params"], json!({"type": "alert", "dismissed": dismissed}));
+        }
+        // The command cannot be written at all.
+        let (mut pipe, browser_read, mut browser_write) = scoped(false);
+        pipe.scope_session_for_test("S1", "T1");
+        drop(browser_read);
+        reply(&mut browser_write, opening);
+        let outcome = pipe.receive(deadline()).unwrap();
+        assert_eq!(outcome["method"], "Ragon.dialogAnswered", "{outcome}");
+        assert_eq!(outcome["params"]["dismissed"], false);
     }
 }

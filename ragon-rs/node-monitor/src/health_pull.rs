@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// The whole request. The node's forced command refuses any other spelling.
@@ -47,6 +47,14 @@ const STORE_WAIT: Duration = Duration::from_secs(1);
 const EXIT_NO_REPORT: i32 = 1;
 const EXIT_REFUSED: i32 = 2;
 const EXIT_SSH: i32 = 255;
+/// How a node's refusal begins, as in dreamference/node/node_refusal.py. A Windows node whose sshd
+/// starts PowerShell answers with 1 for every program that failed: only the words tell then.
+const REFUSALS: [&str; 2] = [
+    "ragon-admin node serve-job: this key may only ask for Ragon node operations ",
+    "ragon node serve-job: this key may only ask for Ragon node operations ",
+];
+/// How much of a child's standard error is kept.
+const MAX_ERROR_BYTES: usize = 16 * 1024;
 
 const ROUTES_PROGRAM: &str = "import json,sys; from dreamference.node.node_pairing import NodePairing; print(json.dumps(NodePairing.monitor_ssh_routes(sys.argv[2:], lookup=sys.argv[1] == 'lookup')))";
 
@@ -54,6 +62,19 @@ pub struct JobOutput {
     /// None when a signal ended the child.
     pub code: Option<i32>,
     pub stdout: String,
+    /// The beginning of its standard error.
+    pub stderr: String,
+}
+
+impl JobOutput {
+    fn refused(&self) -> bool {
+        self.code == Some(EXIT_REFUSED)
+            || self.code == Some(EXIT_NO_REPORT)
+                && self
+                    .stderr
+                    .lines()
+                    .any(|line| REFUSALS.iter().any(|words| line.starts_with(words)))
+    }
 }
 
 /// A started child process. No method may block.
@@ -139,8 +160,8 @@ impl Node {
         };
         match output.code {
             Some(0) => {}
+            _ if output.refused() => return self.missed(Miss::Unsupported),
             Some(EXIT_NO_REPORT) => return self.missed(Miss::NoReport),
-            Some(EXIT_REFUSED) => return self.missed(Miss::Unsupported),
             Some(EXIT_SSH) if output.stdout.is_empty() => return self.missed(Miss::Connection),
             _ => return self.missed(Miss::Interrupted),
         }
@@ -737,6 +758,7 @@ impl PullHost for RealPullHost {
 struct ChildJob {
     child: Child,
     output: Output,
+    errors: Errors,
 }
 
 impl ChildJob {
@@ -744,16 +766,18 @@ impl ChildJob {
         let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
-        let output = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("the child has no output pipe"))
-            .and_then(Output::new);
-        match output {
-            Ok(output) => Ok(Self { child, output }),
-            Err(error) => {
+        let no_pipe = || io::Error::other("the child has no output pipe");
+        let output = child.stdout.take().ok_or_else(no_pipe);
+        let errors = child.stderr.take().ok_or_else(no_pipe);
+        match (output.and_then(Output::new), errors.and_then(Errors::new)) {
+            (Ok(output), Ok(errors)) => Ok(Self {
+                child,
+                output,
+                errors,
+            }),
+            (Err(error), _) | (_, Err(error)) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 Err(error)
@@ -764,16 +788,22 @@ impl ChildJob {
 
 impl Job for ChildJob {
     fn poll(&mut self) -> io::Result<Option<JobOutput>> {
+        // Read at every poll: a child that waits for room in this pipe never ends.
+        self.errors.read();
         if !self.output.finished()? {
             return Ok(None);
         }
         let Some(status) = self.child.try_wait()? else {
             return Ok(None);
         };
+        if !self.errors.drained() {
+            return Ok(None);
+        }
         let stdout = String::from_utf8(self.output.take()).map_err(io::Error::other)?;
         Ok(Some(JobOutput {
             code: status.code(),
             stdout,
+            stderr: String::from_utf8_lossy(&self.errors.take()).into_owned(),
         }))
     }
 
@@ -787,6 +817,15 @@ impl Job for ChildJob {
 }
 
 #[cfg(unix)]
+fn never_block(pipe: &impl std::os::fd::AsRawFd) -> io::Result<()> {
+    // SAFETY: the descriptor belongs to `pipe`, which outlives the call.
+    if unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 struct Output {
     pipe: ChildStdout,
     bytes: Vec<u8>,
@@ -795,11 +834,7 @@ struct Output {
 #[cfg(unix)]
 impl Output {
     fn new(pipe: ChildStdout) -> io::Result<Self> {
-        use std::os::fd::AsRawFd;
-        // SAFETY: the descriptor belongs to `pipe`, which outlives the call.
-        if unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
-            return Err(io::Error::last_os_error());
-        }
+        never_block(&pipe)?;
         Ok(Self {
             pipe,
             bytes: Vec::new(),
@@ -869,6 +904,116 @@ impl Output {
 
     fn take(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.bytes)
+    }
+}
+
+/// The beginning of a child's standard error. The rest is read too and dropped.
+#[cfg(unix)]
+struct Errors {
+    pipe: ChildStderr,
+    bytes: Vec<u8>,
+}
+
+#[cfg(unix)]
+impl Errors {
+    fn new(pipe: ChildStderr) -> io::Result<Self> {
+        never_block(&pipe)?;
+        Ok(Self {
+            pipe,
+            bytes: Vec::new(),
+        })
+    }
+
+    /// Asked once the child has ended.
+    fn drained(&mut self) -> bool {
+        self.read()
+    }
+
+    /// Reads what is there. Whether all that an ended child wrote is read: always, since a pipe
+    /// holds less than one call reads. The pipe's end is not awaited, for a process that the child
+    /// left behind may keep it open.
+    fn read(&mut self) -> bool {
+        let mut buffer = [0; 8192];
+        for _ in 0..16 {
+            match self.pipe.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let room = MAX_ERROR_BYTES - self.bytes.len();
+                    self.bytes.extend_from_slice(&buffer[..n.min(room)]);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        true
+    }
+
+    fn take(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.bytes)
+    }
+}
+
+#[cfg(not(unix))]
+type Errors = ThreadedErrors;
+
+/// The reader of standard error where a pipe cannot be read without blocking. Built for tests
+/// everywhere, so that it is run where the tests run.
+#[cfg(any(not(unix), test))]
+struct ThreadedErrors {
+    bytes: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    reader: std::thread::JoinHandle<()>,
+    ended: Option<Instant>,
+}
+
+/// How long after its end a child's standard error is still read, for a process that it left
+/// behind may keep the pipe open.
+#[cfg(any(not(unix), test))]
+const ERRORS_AFTER_EXIT: Duration = Duration::from_millis(500);
+
+#[cfg(any(not(unix), test))]
+impl ThreadedErrors {
+    fn new(mut pipe: ChildStderr) -> io::Result<Self> {
+        let bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = std::sync::Arc::downgrade(&bytes);
+        let reader = std::thread::Builder::new().spawn(move || {
+            let mut buffer = [0; 8192];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        // Nobody waits for the words any more: the pipe is closed.
+                        let Some(bytes) = kept.upgrade() else { break };
+                        let Ok(mut bytes) = bytes.lock() else { break };
+                        let room = MAX_ERROR_BYTES - bytes.len();
+                        bytes.extend_from_slice(&buffer[..n.min(room)]);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    // What cannot be read is a refusal that is not recognised, never a failed pull.
+                    Err(_) => break,
+                }
+            }
+        })?;
+        Ok(Self {
+            bytes,
+            reader,
+            ended: None,
+        })
+    }
+
+    /// Nothing to do: the thread reads all the time.
+    fn read(&mut self) {}
+
+    /// Asked once the child has ended: whether what it wrote is read.
+    fn drained(&mut self) -> bool {
+        self.reader.is_finished()
+            || self.ended.get_or_insert_with(Instant::now).elapsed() >= ERRORS_AFTER_EXIT
+    }
+
+    fn take(&mut self) -> Vec<u8> {
+        self.bytes
+            .lock()
+            .map(|mut bytes| std::mem::take(&mut *bytes))
+            .unwrap_or_default()
     }
 }
 

@@ -193,6 +193,17 @@ function coversSeveralCounts(locale: string, category: string): boolean {
   return several;
 }
 
+/**
+ * The plural cases a counted noun needs in a language: those the counts 0 to 100 select. A missing "zero" reads
+ * as "other". Empty for a language with one form.
+ */
+export function inflectedCases(locale: string): string[] {
+  const cases = new Set<string>();
+  for (let value = 0; value <= 100; value += 1) cases.add(pluralCategory(locale, value));
+  cases.delete("zero");
+  return cases.size > 1 ? [...cases] : [];
+}
+
 /** Plural case labels a message uses, per plural argument. */
 export function pluralCases(source: string): Map<string, string[]> {
   const found = new Map<string, string[]>();

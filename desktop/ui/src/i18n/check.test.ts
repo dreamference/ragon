@@ -101,6 +101,68 @@ describe("Admin translation rows (T18)", () => {
     expect(checkTranslationRow("en", row)).toEqual([{ key, issue: "hidden-value" }]);
   });
 
+  it("rejects a plain Arabic active-session count (bug #5786)", () => {
+    const key = "admin.accounts.accountsText.sessionsSummary";
+    const arabic = rows["../../i18n/ar.json"];
+    const keep = shared.ar as AdminMessage[];
+    const plain = { ...arabic, [key]: "{count} جلسات نشطة" };
+    expect(checkShippedRow("ar", plain, keep)).toContainEqual({ key, issue: "placeholders" });
+    const plural = { ...arabic, [key]: "{count, plural, one {جلسة نشطة واحدة} two {جلستان نشطتان} few {# جلسات نشطة} many {# جلسة نشطة} other {# جلسة نشطة}}" };
+    expect(checkShippedRow("ar", plural, keep).filter((issue) => issue.key === key)).toEqual([]);
+    const japanese = rows["../../i18n/ja.json"];
+    expect(checkShippedRow("ja", japanese, shared.ja as AdminMessage[]).filter((issue) => issue.key === key)).toEqual([]);
+  });
+
+  it("rejects a plain count, or a missing form, for every inflected noun of every language (bug #5786)", () => {
+    const counted = Object.entries(english as Record<string, string>).filter(([, text]) => /^[^{]*(?:\{\w+\}[^{]*)*\{\w+, plural, one \{[^{}]*\} other \{[^{}]*\}\}/.test(text));
+    expect(counted.length).toBeGreaterThan(30);
+    const labels: string[] = [];
+    for (const [path, row] of Object.entries(rows)) {
+      const locale = adminLocales.find((code) => path === `../../i18n/${code}.json`)!;
+      const forms = new Set(Array.from({ length: 101 }, (_, n) => new Intl.PluralRules(locale).select(n)));
+      const keep = (shared as Record<string, AdminMessage[]>)[locale] ?? [];
+      const plain = Object.fromEntries(counted.map(([key, text]) => [key, text.replace(/\{(\w+), plural, one \{[^{}]*\} other \{[^{}]*\}\}/g, "{$1} x")]));
+      const refused = new Set(checkShippedRow(locale, { ...row, ...plain }, keep).filter(({ issue }) => issue === "placeholders").map(({ key }) => key));
+      if (forms.size === 1) expect([...refused], locale).toEqual([]);
+      else labels.push(...counted.filter(([key]) => !refused.has(key)).map(([key]) => `${locale} ${key}`));
+    }
+    expect(labels).toEqual([]);
+    // Russian counts may stand apart from their noun ("Строк: 5"), and only as they are written apart.
+    const ru = rows["../../i18n/ru.json"];
+    const apart = {
+      "admin.accounts.accountsText.sessionsSummary": "{count} активных сессий",
+      "admin.audit.auditText.showingCount.2": "{total} строк",
+      "admin.dashboard.dashboardText.selectVisibleNodes": "Выбрать {count} видимые узлы",
+      "admin.dashboard.dashboardText.runOnSelectedScoped": "Выполнить на {count} выбранных подходящих узлах",
+      "admin.dashboard.dashboardText.runOnSelectedScoped.2": "Выполнить на выбранных узлах: {count} узлов",
+      "admin.energy.energyText.showingReadings.2": "Показано {total} показаний",
+      "admin.energy.energyText.showingDays.2": "Показано дней ({total}) и ещё {total} дней",
+    };
+    for (const [each, beside] of Object.entries(apart)) {
+      const refusals = (text: string) => checkShippedRow("ru", { ...ru, [each]: text }, shared.ru as AdminMessage[]).filter((issue) => issue.key === each);
+      expect(refusals(ru[each] as string), each).toEqual([]);
+      expect(refusals(beside), each).toContainEqual({ key: each, issue: "placeholders" });
+    }
+    const key = "admin.keys.keysText.showingKeys.2";
+    const twoForms = "Показано {matching} из {total, plural, one {# API-ключа} other {# API-ключей}}";
+    expect(checkShippedRow("ru", { ...rows["../../i18n/ru.json"], [key]: twoForms }, shared.ru as AdminMessage[])).toContainEqual({ key, issue: "placeholders" });
+  });
+
+  it("inflects the counts that were plain in Russian and Arabic (bug #5786)", () => {
+    const key = "admin.keys.keysText.showingKeys.2";
+    const read = (locale: AdminLocale, total: number) => createAdminI18n(locale).t(key, { matching: 1, total }).replace(/[\u2066-\u2069]/g, "");
+    expect([1, 3, 11, 21].map((total) => read("ru", total))).toEqual(["1 API-ключа", "3 API-ключей", "11 API-ключей", "21 API-ключа"].map((text) => `Показано 1 из ${text}`));
+    expect([1, 2, 3, 11].map((total) => read("ar", total))).toEqual(["مفتاح API واحد", "مفتاحي API", "3 مفاتيح API", "11 مفتاح API"].map((text) => `عرض 1 من أصل ${text}`));
+  });
+
+  it("inflects the shipped Arabic active-session count (bug #5786)", () => {
+    const { t } = createAdminI18n("ar");
+    const key = "admin.accounts.accountsText.sessionsSummary";
+    expect(t(key, { count: 1 })).toBe("جلسة نشطة واحدة");
+    expect(t(key, { count: 2 })).toBe("جلستان نشطتان");
+    expect(t(key, { count: 3 })).toContain("جلسات نشطة");
+  });
+
   it("fails a planted plural case that covers several counts but prints none", () => {
     const key = "admin.dashboard.dashboardText.showingNodes";
     const arabic = rows["../../i18n/ar.json"] as Record<string, string>;

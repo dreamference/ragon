@@ -131,6 +131,11 @@ pub fn parse_name(name: &str) -> Option<(String, String)> {
     (valid_id(thread) && valid_id(rollout)).then(|| (thread.to_string(), rollout.to_string()))
 }
 
+/// The title of a thread that continues another on a second device (§8).
+fn continued_title(title: Option<String>, caller: &Caller) -> String {
+    format!("{} (continued on {})", title.unwrap_or_else(|| "A thread".to_string()), caller.name)
+}
+
 /// The id a device publishes under when another device owns the one it has (§8): the same for
 /// the same id and device, so a retry lands in the same place.
 pub fn fork_id(id: &str, device: &str) -> String {
@@ -659,6 +664,12 @@ impl Store {
                 return Err(Refusal::Owned { fork: fork_id(rollout, &caller.device), thread: fork_id(&record.thread, &caller.device) });
             }
             Some(record) => record,
+            // A device that goes on from an offset knows a rollout this store has never held: the
+            // store was rebuilt. "I hold none of it" has the device send it from the start. A
+            // tombstoned rollout is not answered so: that would publish a withdrawn thread again.
+            None if upload.offset > 0 && !inner.tombstones.contains_key(rollout) => {
+                return Err(Refusal::Mismatch { length: 0, hash: Chain::new().digest() });
+            }
             None => self.new_record(&inner, rollout, caller, upload)?,
         };
         if upload.offset != record.length || upload.prefix != record.hash {
@@ -697,6 +708,11 @@ impl Store {
             record.cwd = record.cwd.take().or(facts.cwd);
             record.source = record.source.take().or(facts.source);
             record.base = record.base.take().or(facts.base);
+        }
+        // A continuation whose original was not there to name it is named from its own start.
+        if record.length == 0 && record.fork_of.is_some() && record.name.is_none() && record.preview.is_some() {
+            record.name = Some(continued_title(record.preview.clone(), caller));
+            record.name_hlc = self.clock.tick(&caller.device).to_string();
         }
         record.length = chain.len();
         record.hash = chain.digest();
@@ -753,13 +769,17 @@ impl Store {
             (record.name, record.name_hlc) = (sibling.name.clone(), sibling.name_hlc.clone());
         }
         if let Some(original) = upload.fork_of.as_deref() {
-            let Some(source) = inner.rollouts.get(original).filter(|_| fork_id(original, &caller.device) == rollout) else {
+            let source = inner.rollouts.get(original);
+            // An original this store does not hold and has not deleted is one a rebuilt store has
+            // lost: the continuation is still taken, or its new turns could never leave the device.
+            if !valid_id(original) || fork_id(original, &caller.device) != rollout || (source.is_none() && inner.tombstones.contains_key(original)) {
                 return Err(Refusal::BadRequest("not this device's continuation of that thread"));
-            };
-            let title = inner.of_thread(&source.thread).iter().find_map(|r| r.name.clone().or_else(|| r.preview.clone())).unwrap_or_else(|| "A thread".to_string());
-            record.fork_of = Some(source.thread.clone());
-            record.name = Some(format!("{title} (continued on {})", caller.name));
-            record.name_hlc = self.clock.tick(&caller.device).to_string();
+            }
+            record.fork_of = Some(source.map_or_else(|| original.to_string(), |source| source.thread.clone()));
+            if let Some(source) = source {
+                record.name = Some(continued_title(inner.of_thread(&source.thread).iter().find_map(|r| r.name.clone().or_else(|| r.preview.clone())), caller));
+                record.name_hlc = self.clock.tick(&caller.device).to_string();
+            }
         }
         Ok(record)
     }
@@ -1268,6 +1288,23 @@ mod tests {
     }
 
     #[test]
+    fn a_continuation_of_a_deleted_thread_is_still_refused() {
+        let home = scratch("fork-deleted");
+        let store = Store::open(&home).unwrap();
+        let (laptop, desktop) = (agent("lap"), agent("desk"));
+        store.append(ID, &laptop, &Upload::first(FILE), b"{\"a\":1}\n").unwrap();
+        store.delete(ID, &laptop).unwrap();
+        let fork = fork_id(ID, "desk");
+        let upload = Upload { thread: Some(fork.clone()), fork_of: Some(ID.to_string()), ..Upload::first(FILE) };
+        assert!(matches!(store.append(&fork, &desktop, &upload, b"y\n"), Err(Refusal::BadRequest(_))));
+        // What is kept as the original is an id.
+        let odd = "not an id/..";
+        let fork = fork_id(odd, "desk");
+        let upload = Upload { thread: Some(fork.clone()), fork_of: Some(odd.to_string()), ..Upload::first(FILE) };
+        assert!(matches!(store.append(&fork, &desktop, &upload, b"y\n"), Err(Refusal::BadRequest(_))));
+    }
+
+    #[test]
     fn tombstones_outlive_a_months_absence_and_go_after_ninety_days() {
         let home = scratch("tombstones");
         let store = Store::open(&home).unwrap();
@@ -1347,6 +1384,18 @@ mod tests {
         assert_eq!(old.iter().map(|item| item["text"].as_str().unwrap()).collect::<Vec<_>>(), ["q", "a"]);
         let long = "x".repeat(SHOWN_TEXT_CAP + 10);
         assert!(capped(&long).as_str().unwrap().ends_with("(10 more bytes on the device)"));
+    }
+
+    #[test]
+    fn a_withdrawn_thread_is_not_asked_for_again_from_the_start() {
+        let home = scratch("withdrawn-offset");
+        let store = Store::open(&home).unwrap();
+        let laptop = agent("lap1");
+        store.append(ID, &laptop, &Upload::first(FILE), b"{}\n").unwrap();
+        store.withdraw(ID, &laptop).unwrap();
+        // A mismatch would have the agent send it all again, which ends the withdrawal.
+        let later = Upload { offset: 3, ..Upload::default() };
+        assert!(matches!(store.append(ID, &laptop, &later, b"{}\n"), Err(Refusal::BadRequest(_))));
     }
 
     #[test]

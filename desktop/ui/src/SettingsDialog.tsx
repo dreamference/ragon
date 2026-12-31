@@ -8,7 +8,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { commandText, noteText } from "./i18n/commandText";
-import { DesktopLanguageSetting, desktopLabel, desktopLine, useDesktopText } from "./i18n/desktop";
+import { DesktopLanguageSetting, desktopLabel, desktopLine, desktopNumber, useDesktopText } from "./i18n/desktop";
 import type { DesktopMessage } from "./i18n/desktopMessages";
 import { createAdminI18n, type AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
@@ -629,7 +629,7 @@ function WorktreeList({ folders, root }: { folders: string[]; root: string | nul
 }
 
 function Profile({ who }: { who: { name: string; line: string | null } | null }) {
-  const { text: t, line } = useDesktopText();
+  const { locale, text: t, line } = useDesktopText();
   const [data, setData] = useState<bridge.Insights | null | "loading">("loading");
   useEffect(() => {
     if (bridge.host() !== "web") bridge.insights().then(setData).catch(() => setData(null));
@@ -647,13 +647,14 @@ function Profile({ who }: { who: { name: string; line: string | null } | null })
   if (!data?.sessions) {
     return <>{head}<div className="profile-empty"><RagonMark size={72} /><p>{t("noSessions")}</p><p>{t("noSessionsNote")}</p></div></>;
   }
-  const days = (n: number) => (n === 1 ? t("oneDay") : line("dayCount", { n: n.toLocaleString() }));
+  const number = (n: number) => desktopNumber(n, locale);
+  const days = (n: number) => (n === 1 ? t("oneDay") : line("dayCount", { n: number(n) }));
   const rows: [string, string][] = [
-    [data.sessions.toLocaleString(), line("statSessions", { days: days(data.days) })],
-    [data.lifetimeTokens.toLocaleString(), t("statTokens")],
-    data.peakDay ? [data.peakDay.day, line("statBusiestTokens", { n: data.peakDay.tokens.toLocaleString() })] : ["–", t("statBusiest")],
+    [number(data.sessions), line("statSessions", { days: days(data.days) })],
+    [number(data.lifetimeTokens), t("statTokens")],
+    data.peakDay ? [data.peakDay.day, line("statBusiestTokens", { n: number(data.peakDay.tokens) })] : ["–", t("statBusiest")],
     [data.currentStreak ? days(data.currentStreak) : "–", line("statStreak", { days: days(data.longestStreak) })],
-    [data.longestSession ? line("minuteCount", { n: data.longestSession.minutes.toLocaleString() }) : "–", t("statLongest")],
+    [data.longestSession ? line("minuteCount", { n: number(data.longestSession.minutes) }) : "–", t("statLongest")],
   ];
   return (
     <>
@@ -1176,7 +1177,7 @@ export function NodePage({ notice, account, onPrimary }: Pick<SettingsProps, "no
               <tr key={node.id || node.name} className={node.inUse ? "node in-use" : node.otherCluster ? "node other-cluster" : "node"}>
                 <td>{nodeLabel(node, locale)}{node.inUse ? <span className="node-current"> · {t("inUse")}</span> : node.otherCluster ? <span className="node-current"> · {t("anotherCluster")}</span> : null}</td>
                 <td className="planned-note">
-                  {node.model ? `${node.model}${node.contextTokens ? ` (${line("tokenCount", { n: node.contextTokens.toLocaleString() })})` : ""}` : nodeState(node.state, locale) || t("notAnswering")}
+                  {node.model ? `${node.model}${node.contextTokens ? ` (${line("tokenCount", { n: desktopNumber(node.contextTokens, locale) })})` : ""}` : nodeState(node.state, locale) || t("notAnswering")}
                   {node.coding ? "" : ` · ${t("notCodingModel")}`}
                   {node.version ? ` · Ragon ${node.version}` : ""}
                 </td>
@@ -1490,7 +1491,7 @@ export function wordsFromText(text: string): string[] {
 }
 
 function Voice({ prefs, onChange }: SettingsProps) {
-  const { text: t, line } = useDesktopText();
+  const { locale, text: t, line } = useDesktopText();
   const [editing, setEditing] = useState(false);
   const words = prefs.dictationWords.length;
   return (
@@ -1503,7 +1504,7 @@ function Voice({ prefs, onChange }: SettingsProps) {
         <SetUp commands={["ragon-admin voice start"]} />
       </SettingCard>
       <SettingCard title={t("dictionary")}>
-        <SettingRow title={t("wordsToSpell")} note={words === 1 ? t("oneWordGiven") : words ? line("wordsGiven", { n: words.toLocaleString() }) : t("noWordsGiven")}>
+        <SettingRow title={t("wordsToSpell")} note={words === 1 ? t("oneWordGiven") : words ? line("wordsGiven", { n: desktopNumber(words, locale) }) : t("noWordsGiven")}>
           <button aria-label={t("manageWords")} onClick={() => setEditing(true)}>{t("manage")}</button>
         </SettingRow>
       </SettingCard>

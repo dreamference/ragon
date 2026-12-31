@@ -22,6 +22,7 @@ use serde_json::Value;
 
 const THREAD: &str = "01501d9e-35a4-7942-99ae-c3151dc137cc";
 const EXEC: &str = "01501d9e-35a4-7942-99ae-c3151dc1eeee";
+const REVERTED: &str = "01501d9e-35a4-7942-99ae-c3151dc14e4e";
 const SECRET_PROJECT: &str = "01501d9e-35a4-7942-99ae-c3151dc15ec7";
 
 struct Scratch {
@@ -41,6 +42,12 @@ fn scratch(tag: &str) -> Scratch {
     Scratch { dir }
 }
 
+const DAY: u64 = 24 * 60 * 60;
+
+fn archived_path(home: &Path) -> PathBuf {
+    home.join("archived_sessions").join(rollout_path(home, THREAD).file_name().unwrap())
+}
+
 /// A stand-in for `ragon`: records every command line in `calls`, and does what Codex's `delete` and
 /// `archive` do to the files (remove the thread's rollouts, move them), so the agent sees the result.
 fn fake_ragon(dir: &Path, codex_home: &Path) -> PathBuf {
@@ -50,7 +57,11 @@ fn fake_ragon(dir: &Path, codex_home: &Path) -> PathBuf {
         format!(
             "#!/bin/sh\necho \"$*\" >> '{calls}'\n\
              if [ \"$1\" = delete ]; then find '{home}' -name \"rollout-*$3*\" -delete; fi\n\
-             if [ \"$1\" = archive ]; then mkdir -p '{home}/archived_sessions'; find '{home}/sessions' -name \"rollout-*$2*\" -exec mv {{}} '{home}/archived_sessions/' \\;; fi\n\
+             if [ \"$1\" = archive ]; then\n\
+               mkdir -p '{home}/archived_sessions'\n\
+               moved=$(find '{home}/sessions' -type f \\( -name \"rollout-*-$2.jsonl\" -o -name \"rollout-*-$2.jsonl.zst\" -o -name \"rollout-*-${{2}}_*.jsonl*\" \\) -exec mv {{}} '{home}/archived_sessions/' \\; -print)\n\
+               [ -n \"$moved\" ] || exit 1\n\
+             fi\n\
              exit 0\n",
             calls = dir.join("calls").display(),
             home = codex_home.display()
@@ -311,13 +322,17 @@ async fn a_deletion_anywhere_is_a_deletion_everywhere() {
     agent.cycle(&hub_client).await;
     let store = hub.server.sync_store().unwrap();
     assert_eq!(store.threads().len(), 2);
-    // From the phone: the hub's copy goes now, the laptop's on the agent's next cycle, by Codex's
-    // own `delete`.
+    // From the phone: the hub's copy goes now, the laptop archives its copy on the next cycle.
     let browser = phone(&hub, auth::Scope::Control);
     assert_eq!(post(&hub, &format!("/api/sync/threads/{THREAD}/delete"), &browser).await, 200);
     assert!(store.record(THREAD).is_none());
-    let report = agent.cycle(&hub_client).await;
-    assert_eq!(calls(&scratch.dir.join("laptop-bin")), [format!("delete --force {THREAD}")]);
+    let report = agent.cycle_with_clock(&hub_client, || DAY).await;
+    assert!(archived_path(&laptop).is_file(), "acknowledged copy was not archived");
+    agent.cycle_with_clock(&hub_client, || 8 * DAY - 1).await;
+    assert!(archived_path(&laptop).is_file(), "copy disappeared before seven days");
+    agent.cycle_with_clock(&hub_client, || 8 * DAY).await;
+    assert!(!archived_path(&laptop).exists(), "unchanged archive survived the deadline");
+    assert_eq!(calls(&scratch.dir.join("laptop-bin")), [format!("archive {THREAD}"), format!("delete --force {THREAD}")]);
     assert!(report.applied.iter().any(|line| line.contains(THREAD)));
     assert!(!rollout_path(&laptop, THREAD).exists());
     // On the laptop (`ragon delete` there): gone from the hub after two scans without it.
@@ -811,7 +826,9 @@ async fn a_held_conversation_is_archived_and_deleted_from_another_device() {
     assert_eq!(shown_conflicts(&mut agent, &laptop), 1, "archived, and still in conflict");
     assert_eq!(post(&hub, &format!("/api/sync/threads/{THREAD}/delete"), &browser).await, 200);
     agent.cycle(&hub_client).await;
-    assert_eq!(calls(&scratch.dir.join("laptop-bin")).last(), Some(&format!("delete --force {THREAD}")));
+    // Its file holds turns the hub never had, so it is kept and said to be (#5615); the conflict ends.
+    assert_eq!(calls(&scratch.dir.join("laptop-bin")), [format!("archive {THREAD}")]);
+    assert!(agent.state.kept.contains_key(THREAD), "{:?}", agent.state.kept);
     assert_eq!(shown_conflicts(&mut agent, &laptop), 0);
 }
 
@@ -938,11 +955,227 @@ async fn a_deletion_codex_could_not_carry_out_is_reported_and_still_holds() {
     assert_eq!(post(&hub, &format!("/api/sync/threads/{THREAD}/delete"), &browser).await, 200);
     let report = agent.cycle(&hub_client).await;
     assert!(report.applied.is_empty(), "{:?}", report.applied);
-    assert!(report.errors.iter().any(|err| err.contains("could not delete")), "{:?}", report.errors);
+    assert!(report.errors.iter().any(|err| err.contains("could not archive")), "{:?}", report.errors);
     // The rollout is still here, and still never sent again.
     append(&path, &said("AgentMessage", "two"));
     let report = agent.cycle(&away(&laptop)).await;
     assert!(!tried_to_send(&report, THREAD), "{:?}", report.errors);
+}
+
+/// The other device deletes `thread` from its synced copy.
+#[cfg(unix)]
+async fn deleted_elsewhere(hub: &Hub, thread: &str) {
+    let browser = phone(hub, auth::Scope::Control);
+    assert_eq!(post(hub, &format!("/api/sync/threads/{thread}/delete"), &browser).await, 200);
+}
+
+/// Bug #5615: the laptop was offline for its last turn when the phone deleted the stale copy.
+#[cfg(unix)]
+#[tokio::test]
+async fn tombstone_preserves_unsynced_offline_turns() {
+    let scratch = scratch("offline-turns");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    agent.cycle(&hub_client).await;
+    let store = hub.server.sync_store().unwrap();
+    assert!(store.record(THREAD).is_some());
+
+    append(&path, &said("AgentMessage", "only on the laptop"));
+    let whole = std::fs::read_to_string(&path).unwrap();
+    deleted_elsewhere(&hub, THREAD).await;
+    agent.cycle(&hub_client).await;
+    assert_eq!(std::fs::read_to_string(&path).ok(), Some(whole), "the turn the hub never had is lost");
+
+    // It stays here, whatever is added to it, and never goes back to the hub.
+    append(&path, &said("UserMessage", "later"));
+    for _ in 0..3 {
+        agent.cycle(&hub_client).await;
+    }
+    assert!(path.exists());
+    assert!(store.record(THREAD).is_none());
+    assert!(store.threads().is_empty());
+}
+
+/// Bug #5615: a revert made offline starts a second rollout of the thread, which the hub never saw.
+#[cfg(unix)]
+#[tokio::test]
+async fn tombstone_preserves_a_rollout_the_hub_never_had() {
+    let scratch = scratch("offline-revert");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    agent.cycle(&hub_client).await;
+
+    let reverted = rollout_path(&laptop, &format!("{THREAD}_{REVERTED}"));
+    write(&reverted, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "another way")));
+    deleted_elsewhere(&hub, THREAD).await;
+    agent.cycle(&hub_client).await;
+    agent.cycle(&hub_client).await;
+    assert!(path.exists() && reverted.exists(), "the reverted turns the hub never had are lost");
+    assert!(hub.server.sync_store().unwrap().threads().is_empty());
+}
+
+/// Bug #5615: Codex's `delete` takes a thread's sub-agents with it, so their unsent turns count too.
+/// The sub-agents still leave the hub, as they do when the thread is deleted here.
+#[cfg(unix)]
+#[tokio::test]
+async fn tombstone_preserves_unsynced_turns_of_a_subagent() {
+    let scratch = scratch("offline-subagent");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let (child, grandchild) = ("01501d9e-35a4-7942-99ae-c3151dc1c41d", "01501d9e-35a4-7942-99ae-c3151dc19c41");
+    let spawned = |id: &str, parent: &str| {
+        format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"parent_thread_id\":\"{parent}\",\"cwd\":\"/w\",\
+             \"source\":{{\"subagent\":{{\"thread_spawn\":{{\"parent_thread_id\":\"{parent}\",\"depth\":1}}}}}}}}}}\n"
+        )
+    };
+    write(&rollout_path(&laptop, THREAD), &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    write(&rollout_path(&laptop, child), &format!("{}{}", spawned(child, THREAD), said("AgentMessage", "two")));
+    write(&rollout_path(&laptop, grandchild), &format!("{}{}", spawned(grandchild, child), said("AgentMessage", "three")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    agent.cycle(&hub_client).await;
+    let store = hub.server.sync_store().unwrap();
+    assert_eq!(store.threads().len(), 3);
+
+    // The last line is still being written, so the hub does not have it.
+    append(&rollout_path(&laptop, grandchild), "{\"type\":\"event_msg\"");
+    deleted_elsewhere(&hub, THREAD).await;
+    for _ in 0..4 {
+        agent.cycle(&hub_client).await;
+    }
+    assert_eq!(calls(&scratch.dir.join("laptop-bin")), [] as [&str; 0], "a delete takes the sub-agent's unsent turn");
+    assert!(store.threads().is_empty(), "the deleted thread's sub-agents are still on the hub");
+}
+
+/// The lines of `ragon sync status` about a thread that was kept.
+#[cfg(unix)]
+fn told(agent: &mut Agent, codex_home: &Path, report: &ragon_sync::agent::Report) -> usize {
+    agent.write_status("http://hub", None, report, 0);
+    let status: Value = serde_json::from_str(&std::fs::read_to_string(ragon_sync::agent::status_path(codex_home)).unwrap()).unwrap();
+    status["errors"].as_array().unwrap().iter().filter(|line| line.as_str().unwrap().contains("it is kept here")).count()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_kept_conversation_is_told_once_and_named_in_the_status_while_it_is_here() {
+    let scratch = scratch("kept-told");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    write(&laptop.join("session_index.jsonl"), &format!("{{\"id\":\"{THREAD}\",\"thread_name\":\"Tax letter\"}}\n"));
+    let mut first = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    first.cycle(&hub_client).await;
+    append(&path, &said("AgentMessage", "two"));
+    deleted_elsewhere(&hub, THREAD).await;
+    let report = first.cycle(&hub_client).await;
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    assert!(report.errors[0].contains("Tax letter") && report.errors[0].contains(&format!("ragon resume {THREAD}")), "{:?}", report.errors);
+    assert_eq!(told(&mut first, &laptop, &report), 1);
+
+    // No later cycle says it again, nor does an agent started anew; the status still names it.
+    let mut next = agent(&laptop, &ragon, Settings::default());
+    for agent in [&mut first, &mut next] {
+        let report = agent.cycle(&hub_client).await;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(told(agent, &laptop, &report), 1);
+    }
+
+    // Deleted here in the end: nothing is left to say, and nothing is asked of the hub.
+    std::fs::remove_file(&path).unwrap();
+    for _ in 0..3 {
+        let report = next.cycle(&hub_client).await;
+        assert!(report.errors.is_empty() && report.deleted_on_hub.is_empty(), "{report:?}");
+        assert_eq!(told(&mut next, &laptop, &report), 0);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_subagent_started_by_a_kept_conversation_stays_on_the_device() {
+    let scratch = scratch("kept-spawns");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    agent.cycle(&hub_client).await;
+    append(&path, &said("AgentMessage", "two"));
+    deleted_elsewhere(&hub, THREAD).await;
+    agent.cycle(&hub_client).await;
+
+    let meta = meta_line(REVERTED, "cli", "/w").replace("\"cwd\"", &format!("\"parent_thread_id\":\"{THREAD}\",\"cwd\""));
+    write(&rollout_path(&laptop, REVERTED), &format!("{meta}{}", said("AgentMessage", "three")));
+    let report = agent.cycle(&hub_client).await;
+    assert!(report.published.is_empty(), "{:?}", report.published);
+    assert!(hub.server.sync_store().unwrap().threads().is_empty());
+}
+
+/// What the hub holds whole is still deleted: compressed since, in two rollouts, with a sub-agent.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fully_synced_conversation_is_still_deleted_whatever_its_files() {
+    let scratch = scratch("delete-synced");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    let text = format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one"));
+    write(&path, &text);
+    write(&rollout_path(&laptop, &format!("{THREAD}_{REVERTED}")), &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "two")));
+    let child = meta_line(EXEC, "cli", "/w").replace("\"cwd\"", &format!("\"parent_thread_id\":\"{THREAD}\",\"cwd\""));
+    write(&rollout_path(&laptop, EXEC), &format!("{child}{}", said("AgentMessage", "three")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    agent.cycle(&hub_client).await;
+    std::fs::write(path.with_extension("jsonl.zst"), zstd::encode_all(text.as_bytes(), 3).unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    deleted_elsewhere(&hub, THREAD).await;
+    // The pinned archive command includes spawned descendants.
+    let script = std::fs::read_to_string(&ragon).unwrap().replace("exit 0", &format!(
+        "if [ \"$1\" = archive ]; then mv '{}' '{}/archived_sessions/'; fi\nif [ \"$1\" = delete ]; then rm '{}/archived_sessions/{}'; fi\nexit 0",
+        rollout_path(&laptop, EXEC).display(), laptop.display(), laptop.display(), rollout_path(&laptop, EXEC).file_name().unwrap().to_str().unwrap()));
+    std::fs::write(&ragon, script).unwrap();
+    let report = agent.cycle_with_clock(&hub_client, || DAY).await;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(files_under(&laptop.join("archived_sessions")).len(), 3, "whole family must be archived");
+    agent.cycle_with_clock(&hub_client, || 8 * DAY).await;
+    assert!(files_under(&laptop.join("archived_sessions")).is_empty());
+    assert_eq!(calls(&scratch.dir.join("laptop-bin")), [format!("archive {THREAD}"), format!("delete --force {THREAD}")]);
+    assert!(agent.state.kept.is_empty());
+}
+
+/// A thread withdrawn from the hub is private: its later turns are no conflict and are not sent.
+#[tokio::test]
+async fn a_withdrawn_conversation_with_later_turns_stays_private_and_unremarked() {
+    let scratch = scratch("withdrawn-later");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/secret/w"), said("UserMessage", "one")));
+    let hub_client = client(&hub, &laptop);
+    agent(&laptop, &ragon, Settings::default()).cycle(&hub_client).await;
+    let mut agent = agent(&laptop, &ragon, Settings { exclude: vec![PathBuf::from("/secret")], ..Settings::default() });
+    agent.cycle(&hub_client).await;
+    append(&path, &said("AgentMessage", "two"));
+    for _ in 0..3 {
+        let report = agent.cycle(&hub_client).await;
+        assert!(report.errors.is_empty() && report.published.is_empty(), "{report:?}");
+    }
+    assert!(path.exists() && agent.state.kept.is_empty());
+    assert!(calls(&scratch.dir.join("laptop-bin")).is_empty());
+    assert!(hub.server.sync_store().unwrap().threads().is_empty());
 }
 
 /// Measure one upload in its own process so concurrent tests cannot inflate its RSS.
@@ -1123,3 +1356,447 @@ async fn sync_rechecks_at_another_primary() { check_pairing_after_sign_out(Some(
 #[cfg(unix)]
 #[tokio::test]
 async fn sync_rechecks_with_a_read_only_directory() { check_pairing_after_sign_out(None, true).await; }
+
+#[cfg(unix)]
+fn child_meta(child: &str, parent: &str) -> String {
+    meta_line(child, "cli", "/w").replace("\"cwd\"", &format!("\"parent_thread_id\":\"{parent}\",\"cwd\""))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn review_5615_incomplete_family_retries_without_deleting() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = scratch("family-unreadable");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let root = rollout_path(&home, THREAD);
+    let child = rollout_path(&home, EXEC);
+    write(&root, &meta_line(THREAD, "cli", "/w"));
+    write(&child, &child_meta(EXEC, THREAD));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle(&client).await;
+    deleted_elsewhere(&hub, THREAD).await;
+    append(&child, "offline");
+    let perms = child.metadata().unwrap().permissions();
+    std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0)).unwrap();
+    assert!(std::fs::File::open(&child).is_err(), "fixture requires an unprivileged user");
+    writer.cycle(&client).await;
+    std::fs::set_permissions(&child, perms).unwrap();
+    assert!(root.exists(), "incomplete scan deleted the readable parent");
+    let hidden = home.join("sessions/hidden");
+    std::fs::create_dir(&hidden).unwrap();
+    std::fs::rename(&child, hidden.join(child.file_name().unwrap())).unwrap();
+    std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0)).unwrap();
+    writer.cycle(&client).await;
+    std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(calls(ragon.parent().unwrap()).is_empty());
+    let moved = hidden.join(child.file_name().unwrap());
+    std::fs::copy(&moved, &child).unwrap();
+    writer.cycle(&client).await;
+    assert!(root.exists() && !writer.state.kept.contains_key(THREAD), "duplicate rollout must defer the decision");
+    std::fs::remove_file(&child).unwrap();
+    let bytes = std::fs::read(&moved).unwrap();
+    let long = child_meta(EXEC, THREAD).replace("/w", &"x".repeat(1 << 20));
+    write(&moved, &long);
+    writer.cycle(&client).await;
+    assert!(root.exists() && !writer.state.kept.contains_key(THREAD), "overlong metadata must defer the decision");
+    std::fs::write(&moved, bytes).unwrap();
+    writer.cycle(&client).await;
+    assert!(writer.state.kept.contains_key(THREAD), "retry must discover the offline child");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn review_5615_turn_started_inside_delete_survives_restart() {
+    let scratch = scratch("delete-barrier");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let root = rollout_path(&home, THREAD);
+    write(&root, &meta_line(THREAD, "cli", "/w"));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle(&client).await;
+    deleted_elsewhere(&hub, THREAD).await;
+    // Write after sync verifies, before the real command's rename or unlink.
+    let script = std::fs::read_to_string(&ragon).unwrap().replacen(
+        "#!/bin/sh", &format!("#!/bin/sh\nprintf '%s\\n' 'late user turn' >> '{}'", root.display()), 1);
+    std::fs::write(&ragon, script).unwrap();
+    writer.cycle_with_clock(&client, || DAY).await;
+    drop(writer);
+    let mut restarted = agent(&home, &ragon, Settings::default());
+    restarted.cycle_with_clock(&client, || 8 * DAY).await;
+    assert!(std::fs::read_to_string(archived_path(&home)).unwrap_or_default().contains("late user turn"), "turn written after final check was lost");
+    assert!(restarted.state.kept.contains_key(THREAD));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn review_5615_kept_grandchild_is_private_in_every_cycle() {
+    let scratch = scratch("private-grandchild");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let root = rollout_path(&home, THREAD);
+    write(&root, &meta_line(THREAD, "cli", "/w"));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle(&client).await;
+    append(&root, "offline");
+    deleted_elsewhere(&hub, THREAD).await;
+    writer.cycle(&client).await;
+    assert!(writer.state.kept.contains_key(THREAD));
+    assert!(REVERTED < EXEC);
+    let leaf = rollout_path(&home, REVERTED);
+    write(&leaf, &child_meta(REVERTED, EXEC));
+    writer.cycle(&client).await;
+    assert!(hub.server.sync_store().unwrap().threads().is_empty(), "ancestor not visible yet");
+    write(&rollout_path(&home, EXEC), &child_meta(EXEC, THREAD));
+    for n in 0..3 {
+        if n == 1 { writer = agent(&home, &ragon, Settings::default()); }
+        append(&leaf, &said("AgentMessage", "private"));
+        let report = writer.cycle(&client).await;
+        assert!(report.published.is_empty() && hub.server.sync_store().unwrap().threads().is_empty(), "private descendant published in cycle {n}");
+    }
+
+    let fork = meta_line(SECRET_PROJECT, "cli", "/w").replace("\"cwd\"", &format!("\"forked_from_id\":\"{THREAD}\",\"cwd\""));
+    write(&rollout_path(&home, SECRET_PROJECT), &fork);
+    writer.cycle(&client).await;
+    assert!(hub.server.sync_store().unwrap().record(SECRET_PROJECT).is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cached_rollout_is_withdrawn_when_its_missing_spawn_parent_appears() {
+    let scratch = scratch("cached-descendant");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let root = rollout_path(&home, THREAD);
+    write(&root, &meta_line(THREAD, "cli", "/w"));
+    let leaf = rollout_path(&home, REVERTED);
+    write(&leaf, &child_meta(REVERTED, EXEC));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle(&client).await;
+    let store = hub.server.sync_store().unwrap();
+    assert!(store.record(REVERTED).is_some());
+    append(&root, "offline");
+    deleted_elsewhere(&hub, THREAD).await;
+    writer.cycle(&client).await;
+    assert!(writer.state.kept.contains_key(THREAD));
+
+    write(&rollout_path(&home, EXEC), &child_meta(EXEC, THREAD));
+    for _ in 0..3 {
+        writer = agent(&home, &ragon, Settings::default());
+        append(&leaf, &said("AgentMessage", "private"));
+        assert!(writer.cycle(&client).await.published.is_empty());
+    }
+    assert!(store.threads().is_empty(), "the previously published descendant must leave the hub");
+}
+
+#[cfg(unix)]
+async fn archived_on_laptop(tag: &str) -> (Scratch, Hub, PathBuf, PathBuf, HubClient) {
+    let scratch = scratch(tag);
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    write(&rollout_path(&home, THREAD), &meta_line(THREAD, "cli", "/w"));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle_with_clock(&client, || DAY).await;
+    deleted_elsewhere(&hub, THREAD).await;
+    writer.cycle_with_clock(&client, || DAY).await;
+    assert!(archived_path(&home).is_file(), "remote deletion did not preserve an archive");
+    (scratch, hub, home, ragon, client)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn day_three_turn_keeps_the_archive() {
+    let (_scratch, _hub, home, ragon, client) = archived_on_laptop("day-three-turn").await;
+    append(&archived_path(&home), &said("UserMessage", "local turn"));
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle_with_clock(&client, || 4 * DAY).await;
+    assert!(writer.state.kept.contains_key(THREAD), "turn was not reported on day three");
+    writer.cycle_with_clock(&client, || 8 * DAY).await;
+    assert!(std::fs::read_to_string(archived_path(&home)).unwrap().contains("local turn"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn day_three_unarchive_keeps_the_conversation() {
+    let (_scratch, _hub, home, ragon, client) = archived_on_laptop("day-three-unarchive").await;
+    let live = rollout_path(&home, THREAD);
+    std::fs::rename(archived_path(&home), &live).unwrap();
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle_with_clock(&client, || 4 * DAY).await;
+    assert!(writer.state.kept.contains_key(THREAD), "unarchive was not reported on day three");
+    writer.cycle_with_clock(&client, || 8 * DAY).await;
+    assert!(live.is_file());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn archive_hold_suppresses_publication_after_restart() {
+    let (_scratch, hub, home, ragon, client) = archived_on_laptop("archive-restart").await;
+    for day in [2, 3] {
+        let mut writer = agent(&home, &ragon, Settings::default());
+        let report = writer.cycle_with_clock(&away(&home), || day * DAY).await;
+        assert_eq!(report.errors.len(), 1, "only the manifest request should fail: {report:?}");
+        assert_eq!(report.uploads, 0);
+        writer.cycle_with_clock(&client, || day * DAY).await;
+        assert!(hub.server.sync_store().unwrap().threads().is_empty());
+        assert!(archived_path(&home).is_file());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn active_writer_defers_archive_until_the_next_cycle() {
+    let scratch = scratch("archive-active");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let live = rollout_path(&home, THREAD);
+    write(&live, &meta_line(THREAD, "cli", "/w"));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle_with_clock(&client, || DAY).await;
+    deleted_elsewhere(&hub, THREAD).await;
+    let script = std::fs::read_to_string(&ragon).unwrap();
+    std::fs::write(&ragon, script.replace("if [", "if [ \"$1\" = archive ]; then exit 1; fi\nif [")).unwrap();
+    writer.cycle_with_clock(&client, || DAY).await;
+    assert!(live.is_file(), "active writer lost its rollout");
+    std::fs::write(&ragon, script).unwrap();
+    let mut restarted = agent(&home, &ragon, Settings::default());
+    restarted.cycle_with_clock(&client, || 2 * DAY).await;
+    assert!(archived_path(&home).is_file(), "refused archive was never retried");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn last_5615_archived_tombstone_allows_the_next_change() {
+    let scratch = scratch("already-archived");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let other = rollout_path(&home, EXEC);
+    write(&archived_path(&home), &meta_line(THREAD, "cli", "/w"));
+    write(&other, &meta_line(EXEC, "cli", "/w"));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle(&client).await;
+    let cursor = writer.state.cursor;
+    deleted_elsewhere(&hub, THREAD).await;
+    let controller = phone(&hub, auth::Scope::Control);
+    let response = reqwest::Client::new().post(format!("{}/api/sync/threads/{EXEC}/meta", hub.base))
+        .header("Cookie", controller).header("Origin", &hub.base)
+        .json(&serde_json::json!({"archived": true})).send().await.unwrap();
+    assert!(response.status().is_success());
+    let report = writer.cycle_with_clock(&client, || DAY).await;
+    assert!(writer.state.cursor > cursor, "archived tombstone blocked the cursor: {report:?}");
+    assert!(!other.exists());
+    assert_eq!(calls(ragon.parent().unwrap()), [format!("archive {EXEC}")]);
+    writer.cycle_with_clock(&client, || 8 * DAY - 1).await;
+    assert!(archived_path(&home).exists());
+    writer.cycle_with_clock(&client, || 8 * DAY).await;
+    assert!(!archived_path(&home).exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn last_5615_mixed_family_archives_only_live_members() {
+    let scratch = scratch("mixed-archive");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    write(&archived_path(&home), &meta_line(THREAD, "cli", "/w"));
+    let child = rollout_path(&home, EXEC);
+    write(&child, &child_meta(EXEC, THREAD));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle(&client).await;
+    deleted_elsewhere(&hub, THREAD).await;
+    let report = writer.cycle_with_clock(&client, || DAY).await;
+    assert_eq!(calls(ragon.parent().unwrap()), [format!("archive {EXEC}")], "{report:?}");
+    assert!(home.join("archived_sessions").join(child.file_name().unwrap()).exists());
+    assert!(!child.exists());
+}
+
+#[cfg(unix)]
+async fn incomplete_archive_scan(tag: &str, day: u64) {
+    let (_scratch, _hub, home, ragon, client) = archived_on_laptop(tag).await;
+    let other = rollout_path(&home, EXEC);
+    let line = meta_line(EXEC, "cli", "/w");
+    write(&other, line.trim_end());
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let report = writer.cycle_with_clock(&client, || day * DAY).await;
+    assert!(report.errors.iter().any(|e| e.contains("incomplete")), "{report:?}");
+    assert!(archived_path(&home).exists(), "an incomplete scan authorized deletion");
+    assert!(!writer.state.kept.contains_key(THREAD), "an unrelated partial line cancelled deletion");
+    append(&other, "\n");
+    let mut restarted = agent(&home, &ragon, Settings::default());
+    restarted.cycle_with_clock(&client, || day * DAY).await;
+    if day < 8 {
+        assert!(archived_path(&home).exists());
+        restarted.cycle_with_clock(&client, || 8 * DAY).await;
+    }
+    assert!(!archived_path(&home).exists(), "complete scan did not finish deletion");
+    assert!(other.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn last_5615_day_two_incomplete_scan_retries() {
+    incomplete_archive_scan("partial-day-two", 2).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn last_5615_day_eight_incomplete_scan_retries() {
+    incomplete_archive_scan("partial-day-eight", 8).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn last_5615_restart_after_archive_allows_the_next_change() {
+    let scratch = scratch("archive-handoff");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    for id in [THREAD, EXEC] {
+        write(&rollout_path(&home, id), &meta_line(id, "cli", "/w"));
+    }
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let client = client(&hub, &home);
+    writer.cycle(&client).await;
+    let cursor = writer.state.cursor;
+    deleted_elsewhere(&hub, THREAD).await;
+    let interrupted = tokio::spawn(async move {
+        writer.cycle_with_clock(&client, || panic!("stop before recording the archive time")).await
+    }).await;
+    assert!(interrupted.unwrap_err().is_panic());
+    assert!(archived_path(&home).exists(), "archive command must have finished before interruption");
+    deleted_elsewhere(&hub, EXEC).await;
+    let client = self::client(&hub, &home);
+    let mut restarted = agent(&home, &ragon, Settings::default());
+    let partial = rollout_path(&home, REVERTED);
+    write(&partial, meta_line(REVERTED, "cli", "/w").trim_end());
+    let report = restarted.cycle_with_clock(&client, || DAY).await;
+    assert!(report.errors.iter().any(|e| e.contains("incomplete")), "{report:?}");
+    assert!(!restarted.state.kept.contains_key(THREAD));
+    append(&partial, "\n");
+    restarted.cycle_with_clock(&client, || 2 * DAY).await;
+    assert!(restarted.state.cursor > cursor);
+    assert_eq!(calls(ragon.parent().unwrap()), [format!("archive {THREAD}"), format!("archive {EXEC}")]);
+    let mut reloaded = agent(&home, &ragon, Settings::default());
+    reloaded.cycle_with_clock(&client, || 9 * DAY - 1).await;
+    assert!(archived_path(&home).is_file(), "seven full days start at the successful recovery scan");
+    reloaded.cycle_with_clock(&client, || 9 * DAY).await;
+    assert!(!archived_path(&home).exists(), "unchanged recovered archive must be deleted on day seven");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reviewer_5615_crash_before_recorded_time_keeps_late_turn_and_holds_family() {
+    let scratch = scratch("reviewer-crash-late-turn");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let live_child = rollout_path(&home, REVERTED);
+    let archived_child = home.join("archived_sessions").join(live_child.file_name().unwrap());
+    let other_archived = home.join("archived_sessions").join(rollout_path(&home, SECRET_PROJECT).file_name().unwrap());
+    write(&archived_path(&home), &meta_line(THREAD, "cli", "/w"));
+    write(&live_child, &child_meta(REVERTED, THREAD));
+    write(&rollout_path(&home, SECRET_PROJECT), &meta_line(SECRET_PROJECT, "cli", "/w"));
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let client = client(&hub, &home);
+    writer.cycle(&client).await;
+    let cursor = writer.state.cursor;
+    deleted_elsewhere(&hub, THREAD).await;
+    let late = said("UserMessage", "late turn before crash");
+    let script = std::fs::read_to_string(&ragon).unwrap().replacen(
+        "#!/bin/sh\n",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = archive ] && [ \"$2\" = \"{REVERTED}\" ]; then printf '%s\\n' '{}' >> '{}'; fi\n",
+            late.trim_end(),
+            live_child.display()
+        ),
+        1,
+    );
+    std::fs::write(&ragon, script).unwrap();
+    let interrupted = tokio::spawn(async move {
+        writer.cycle_with_clock(&client, || panic!("stop before recording the archive time")).await
+    }).await;
+    assert!(interrupted.unwrap_err().is_panic());
+    assert!(archived_child.is_file(), "live child must be archived before the crash");
+    deleted_elsewhere(&hub, SECRET_PROJECT).await;
+
+    let client = self::client(&hub, &home);
+    let mut restarted = agent(&home, &ragon, Settings::default());
+    restarted.cycle_with_clock(&client, || 2 * DAY).await;
+    restarted.cycle_with_clock(&client, || 2 * DAY).await;
+    assert!(restarted.state.kept.contains_key(THREAD), "recovery must keep a family changed before the crash");
+    assert!(restarted.state.cursor > cursor && other_archived.is_file(), "cursor must advance past the kept recovery");
+
+    std::fs::rename(&archived_child, &live_child).unwrap();
+    append(&live_child, &said("UserMessage", "turn after unarchive"));
+    write(&rollout_path(&home, EXEC), &format!("{}{}", child_meta(EXEC, REVERTED), said("AgentMessage", "private grandchild")));
+    let mut reloaded = agent(&home, &ragon, Settings::default());
+    let offline = reloaded.cycle_with_clock(&away(&home), || 9 * DAY).await;
+    assert_eq!(offline.uploads, 0, "{offline:?}");
+    assert!(!tried_to_send(&offline, THREAD) && !tried_to_send(&offline, REVERTED) && !tried_to_send(&offline, EXEC), "{offline:?}");
+    reloaded.cycle_with_clock(&client, || 9 * DAY).await;
+    let survived = std::fs::read_to_string(&live_child).unwrap();
+    assert!(survived.contains("late turn before crash") && survived.contains("turn after unarchive"));
+    assert!(archived_path(&home).is_file() && rollout_path(&home, EXEC).is_file());
+    assert!(!other_archived.exists(), "untouched sibling archive must still expire after seven days");
+    assert!(hub.server.sync_store().unwrap().threads().is_empty(), "kept family and its descendants must leave and stay off the hub");
+}
+
+#[tokio::test]
+async fn a_rebuilt_hub_gets_the_new_turns_of_a_synced_thread() {
+    let scratch = scratch("rebuilt");
+    let first = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &first, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "vscode", "/w"), said("UserMessage", "one")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    agent.cycle(&client(&first, &laptop)).await;
+    drop(first);
+    // `ragon sync forget` on the node, then enabled again: the device stays paired.
+    sync_store::forget(&scratch.dir.join("node")).unwrap();
+    let again = hub(&scratch.dir, true).await;
+    let hub_client = client(&again, &laptop);
+    append(&path, &said("AgentMessage", "two"));
+    agent.cycle(&hub_client).await;
+    let report = agent.cycle(&hub_client).await;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let on_disk = std::fs::read(&path).unwrap();
+    let held = again.server.sync_store().unwrap().record(THREAD).expect("the rebuilt hub holds the thread");
+    assert_eq!((held.length as usize, held.hash), (on_disk.len(), sync_store::prefix_hash(&on_disk)));
+}
+
+#[tokio::test]
+async fn a_rebuilt_hub_takes_a_continued_thread_without_its_original() {
+    let scratch = scratch("rebuilt-fork");
+    let first = hub(&scratch.dir, true).await;
+    let (laptop, laptop_ragon) = device(&scratch.dir, &first, "laptop");
+    let (desktop, desktop_ragon) = device(&scratch.dir, &first, "desktop");
+    let opening = format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "Plan the release"));
+    write(&rollout_path(&laptop, THREAD), &opening);
+    let path = rollout_path(&desktop, THREAD);
+    write(&path, &opening);
+    agent(&laptop, &laptop_ragon, Settings::default()).cycle(&client(&first, &laptop)).await;
+    let mut second = agent(&desktop, &desktop_ragon, Settings::default());
+    append(&path, &said("UserMessage", "and on the desktop"));
+    second.cycle(&client(&first, &desktop)).await;
+    second.cycle(&client(&first, &desktop)).await;
+    drop(first);
+    // Both rows are lost, and the device that holds the original is not there to send it again.
+    sync_store::forget(&scratch.dir.join("node")).unwrap();
+    let again = hub(&scratch.dir, true).await;
+    let hub_client = client(&again, &desktop);
+    append(&path, &said("AgentMessage", "two"));
+    second.cycle(&hub_client).await;
+    let report = second.cycle(&hub_client).await;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let threads = again.server.sync_store().unwrap().threads();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].current.length as usize, std::fs::read(&path).unwrap().len());
+    assert_eq!(threads[0].current.fork_of.as_deref(), Some(THREAD));
+    assert_eq!(threads[0].title(), "Plan the release (continued on desktop)");
+}

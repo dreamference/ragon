@@ -76,7 +76,7 @@ fn missed(miss: Option<Miss>) -> &'static str {
         Some(Miss::Invalid) => "the node's report cannot be read",
         Some(Miss::NotAdvanced) => "the node answers, but its monitor stands still",
         Some(Miss::NoReport) => "the node does not report its health",
-        Some(Miss::Unsupported) => "the node's Ragon is too old to report its health",
+        Some(Miss::Unsupported) => "the node's Ragon does not support health reporting",
     }
 }
 

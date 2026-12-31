@@ -1418,3 +1418,37 @@ fn a_second_process_waits_for_the_lock_and_a_killed_holder_leaves_none() {
     assert_eq!(while_held, Err(RecvTimeoutError::Timeout), "the lock kept nobody out");
     assert_eq!(outcome.recv_timeout(Duration::from_secs(30)), Ok(true), "the lock outlived its holder");
 }
+
+#[test]
+fn monthly_ordinal_weekday_intersects_negative_month_days() {
+    let ms = |y, mo, d, h| Utc.with_ymd_and_hms(y, mo, d, h, 0, 0).unwrap().timestamp_millis();
+    let anchor = ms(2025, 1, 1, 0);
+    let next = |rule: &str, after| next_due_time(rule, "UTC", anchor, after, None).unwrap();
+
+    // -1 and -8 are 24 and 31 January 2025; only the 31st is the month's last Friday.
+    let monthly = "FREQ=MONTHLY;BYMONTHDAY=-1,-8;BYDAY=-1FR;BYHOUR=9;BYMINUTE=0";
+    assert_eq!(next(monthly, anchor), Some(ms(2025, 1, 31, 9)));
+    assert_eq!(next(monthly, ms(2025, 1, 31, 9)), Some(ms(2025, 2, 28, 9)));
+
+    // A yearly rule without BYMONTH counts the weekday in the year (RFC 5545): 2025 and 2026 end
+    // on a last Friday that is neither of these month days.
+    let yearly = "FREQ=YEARLY;BYMONTHDAY=-1,-8;BYDAY=-1FR;BYHOUR=9;BYMINUTE=0";
+    assert_eq!(next(yearly, anchor), Some(ms(2027, 12, 31, 9)));
+}
+
+#[test]
+fn next_due_for_counted_minutely_rule_beyond_initial_scan() {
+    let ms = |h, m, s| Utc.with_ymd_and_hms(2025, 1, 1, h, m, s).unwrap().timestamp_millis();
+    let rule = "FREQ=MINUTELY;INTERVAL=5;COUNT=100";
+    let next = |after| next_due_time(rule, "UTC", ms(0, 0, 0), after, None).unwrap();
+    assert_eq!(next(ms(3, 0, 0)), Some(ms(3, 5, 0)));
+    // The hundredth time is 08:15.
+    assert_eq!(next(ms(8, 10, 0)), Some(ms(8, 15, 0)));
+    assert_eq!(next(ms(8, 15, 0)), None);
+
+    // Rounded to the minute, the first grid point lies before the anchor and is not counted.
+    let rounded = "FREQ=MINUTELY;INTERVAL=5;COUNT=100;BYSECOND=0";
+    let next = |after| next_due_time(rounded, "UTC", ms(0, 0, 30), after, None).unwrap();
+    assert_eq!(next(ms(8, 15, 0)), Some(ms(8, 20, 0)));
+    assert_eq!(next(ms(8, 20, 0)), None);
+}

@@ -118,6 +118,7 @@ impl PullHost for Children {
             Some(JobOutput {
                 code,
                 stdout: stdout.into(),
+                stderr: String::new(),
             })
         };
         let output = match &self.replies.borrow()[node] {
@@ -150,6 +151,7 @@ impl PullHost for Children {
         Ok(self.job(Some(JobOutput {
             code: Some(0),
             stdout: serde_json::to_string(&routes)?,
+            stderr: String::new(),
         })))
     }
 }
@@ -414,27 +416,30 @@ fn an_address_that_could_be_an_option_or_a_command_is_dropped() {
     }
 }
 
+/// What a shell script answers as a real child of the pull; None when it did not end in 10 s.
+#[cfg(unix)]
+fn answer_of(script: &str) -> io::Result<Option<JobOutput>> {
+    let mut job = ChildJob::start(Command::new("sh").args(["-c", script])).unwrap();
+    let start = Instant::now();
+    loop {
+        match job.poll() {
+            Ok(None) if start.elapsed() < Duration::from_secs(10) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => {
+                job.kill();
+                return result;
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_real_child_is_read_capped_and_stopped_without_waiting() {
-    let wait = |script: &str| {
-        let mut job = ChildJob::start(Command::new("sh").args(["-c", script])).unwrap();
-        let start = Instant::now();
-        loop {
-            match job.poll() {
-                Ok(None) if start.elapsed() < Duration::from_secs(10) => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                result => {
-                    job.kill();
-                    return result;
-                }
-            }
-        }
-    };
-    let output = wait("printf hello; exit 3").unwrap().unwrap();
+    let output = answer_of("printf hello; exit 3").unwrap().unwrap();
     assert_eq!((output.code, output.stdout.as_str()), (Some(3), "hello"));
-    assert!(wait("head -c 200000 /dev/zero").is_err());
+    assert!(answer_of("head -c 200000 /dev/zero").is_err());
 
     let mut job = ChildJob::start(Command::new("sleep").arg("60")).unwrap();
     assert!(job.poll().unwrap().is_none());
@@ -444,4 +449,70 @@ fn a_real_child_is_read_capped_and_stopped_without_waiting() {
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// A node whose sshd starts PowerShell answers a refusal with 1, as a node without a report does.
+#[cfg(unix)]
+#[test]
+fn a_refusal_that_arrives_as_exit_one_is_told_by_its_words() {
+    let launcher = "ragon node serve-job: this key may only ask for Ragon node operations (info).";
+    let admin =
+        "ragon-admin node serve-job: this key may only ask for Ragon node operations (info).";
+    let failure = "ragon-admin node serve-job: the status cannot be read.";
+    for (words, code, miss) in [
+        (launcher.to_owned(), 1, Miss::Unsupported),
+        (admin.to_owned(), 1, Miss::Unsupported),
+        (
+            format!("Warning: a host key\r\n{launcher}\r"),
+            1,
+            Miss::Unsupported,
+        ),
+        (launcher.to_owned(), 2, Miss::Unsupported),
+        (failure.to_owned(), 1, Miss::NoReport),
+        (format!("quoted: {launcher}"), 1, Miss::NoReport),
+        (String::new(), 1, Miss::NoReport),
+    ] {
+        let mut node = Node::default();
+        let output = answer_of(&format!("printf '%s\\n' '{words}' >&2; exit {code}"));
+        node.answered(
+            Duration::ZERO,
+            output.map(|output| output.expect("it ended")),
+        );
+        assert_eq!(node.miss, Some(miss), "{code}: {words}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_childs_errors_neither_stall_it_nor_spoil_its_answer() {
+    let output = answer_of("head -c 300000 /dev/zero >&2; printf hello").unwrap();
+    let output = output.expect("errors that nobody reads must not hold the child");
+    assert_eq!((output.code, output.stdout.as_str()), (Some(0), "hello"));
+
+    // Something the child left behind still holds its standard error.
+    let start = Instant::now();
+    let output = answer_of("sleep 8 >/dev/null & exit 1").unwrap().unwrap();
+    assert_eq!(output.code, Some(1));
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+/// The reader that Windows uses, on a real child that leaves a process holding its standard error.
+#[cfg(unix)]
+#[test]
+fn the_threaded_reader_of_errors_ends_with_the_child() {
+    let mut child = Command::new("sh")
+        .args(["-c", "echo refused >&2; sleep 8 >/dev/null & exit 1"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut errors = ThreadedErrors::new(child.stderr.take().unwrap()).unwrap();
+    errors.read();
+    child.wait().unwrap();
+    let start = Instant::now();
+    while !errors.drained() {
+        assert!(start.elapsed() < Duration::from_secs(5), "waits for the end of the stream");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(errors.take(), b"refused\n");
 }

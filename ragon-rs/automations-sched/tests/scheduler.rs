@@ -2221,3 +2221,47 @@ fn a_run_that_waits_behind_another_run_leaves_no_note() {
     assert!(inbox_reasons(&rig).is_empty());
     assert_eq!(rig.tick(T0 + HOUR + 40 * MIN).skipped[0].1, "node busy");
 }
+
+#[test]
+fn expired_model_and_slot_waits_do_not_start_when_wake_frees_resources() {
+    // What the run waits for, and the reason its skip gives.
+    for (wait, reason) in [("model", "model down"), ("slot", "node busy"), ("place", "node busy")] {
+        let mut rig = rig(HOURLY);
+        rig.tick(T0 + 10 * MIN);
+        match wait {
+            "model" => rig.machine.model_up = false,
+            "slot" => rig.machine.running = 1,
+            _ => rig.machine.room = Ok(false),
+        }
+        let due = T0 + HOUR;
+        rig.tick(due + 10_000);
+        assert!(rig.machine.started.is_empty());
+        // No tick for 45 minutes (the machine slept); on wake the resource is there.
+        rig.machine.model_up = true;
+        rig.machine.running = 0;
+        rig.machine.room = Ok(true);
+        rig.tick(due + 45 * MIN);
+        assert!(rig.machine.started.is_empty(), "{wait}: started {:?}", rig.machine.started);
+        let skipped: Vec<_> = rig.records().into_iter().filter(|record| record.state == RunState::Skipped).collect();
+        assert_eq!(skipped.len(), 1, "{wait}");
+        assert_eq!(skipped[0].skip_reason.as_deref(), Some(reason), "{wait}");
+    }
+}
+
+#[test]
+fn a_project_held_behind_the_one_before_it_is_not_overdue_after_a_sleep() {
+    let projects = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let mut rig = rig(HOURLY);
+    let patch = AutomationPatch {
+        cwds: Some(projects.iter().map(|dir| dir.path().display().to_string()).collect()),
+        ..AutomationPatch::default()
+    };
+    rig.store.update("watch", &patch, None, T0).unwrap();
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert_eq!(rig.machine.started.len(), 1, "one project at a time");
+    // The first project ends and the machine sleeps before the next tick.
+    rig.machine.running = 0;
+    rig.tick(T0 + HOUR + 45 * MIN);
+    assert_eq!(rig.machine.started.len(), 2, "{:?}", rig.records());
+}

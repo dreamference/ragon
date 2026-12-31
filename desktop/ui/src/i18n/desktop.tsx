@@ -1,7 +1,7 @@
 import { createContext, Fragment, useContext, useEffect, useState, type ReactNode } from "react";
 import { desktopMessages, type DesktopMessage } from "./desktopMessages";
 import {
-  adminLanguageNames, adminLocale, adminLocaleAttributes, adminLocales, createAdminI18n, isAdminLocale,
+  adminLanguageNames, adminLocale, adminLocaleAttributes, adminLocales, createAdminI18n, formatNumber, isAdminLocale,
   LANGUAGE_KEY, loadAdminLocale, resolveAdminLocale, storeAdminLanguage, storedAdminLanguage,
   type AdminLocale, type AdminMessage,
 } from ".";
@@ -15,6 +15,11 @@ export function desktopLanguagesEnabled(config: Record<string, unknown> | null):
 
 export function desktopLabel(key: DesktopMessage, locale: AdminLocale | null): string {
   return desktopMessages[locale ?? "en"][key];
+}
+
+/** A number as the chosen language writes it, with the digits its website uses; none chosen: the system's way. */
+export function desktopNumber(value: number, locale: AdminLocale | null | undefined): string {
+  return locale ? formatNumber(locale, value) : value.toLocaleString();
 }
 
 /** A text with its `{name}` places filled in. */
