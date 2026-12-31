@@ -176,6 +176,7 @@ Only names and counts appear in a status line: the repository, the branch, files
 - **Pruning:** a worktree is removed (`git worktree remove`) when all of these hold:
   - its thread has been idle for `[chat_repos] idle_days` (default 14);
   - it has no uncommitted change;
+  - it holds no file git ignores (a local `.env`, build output): git would delete those without a word;
   - its branch is pushed or merged.
 
   The branch stays on the forge, and `/use` on that thread opens a fresh worktree on the same branch. Anything else is kept, and `/repo` shows how many are kept.
