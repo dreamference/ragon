@@ -908,8 +908,10 @@ def test_new_thread_waits_for_primary_during_app_server_restart(tmp_path):
         assert started["result"]["thread"]["id"] == "P-t1"
         assert "thread/start" in primary_methods
     else:
-        assert isinstance(started.get("error", {}).get("message"), str)
-        assert started["error"]["message"]
+        error = started["error"]
+        assert error["code"] == mgr.INTERNAL_ERROR
+        message = error["message"]
+        assert "unreachable" in message or "not reachable" in message
 
 
 class OwnedThreadsAppServer(RpcAppServer):
