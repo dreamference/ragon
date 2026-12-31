@@ -874,7 +874,7 @@ describe("managed worktrees", () => {
       return { ...made, count };
     }
 
-    it.fails("are created, with the included files copied (#6717)", async () => {
+    it("are created, with the included files copied (#6717)", async () => {
       const { source, root } = manyIgnored();
       const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
       expect(created.included).toEqual([".env", "AGENTS.override.md"]);
@@ -882,7 +882,7 @@ describe("managed worktrees", () => {
       expect(fs.existsSync(path.join(created.root, "build"))).toBe(false);
     }, 60_000);
 
-    it.fails("are created by a hand-off, which counts the files left behind (#6717)", async () => {
+    it("are created by a hand-off, which counts the files left behind (#6717)", async () => {
       const { source, root, count } = manyIgnored();
       const { link } = await worktree.handOff("toWorktree", null, source, root, "t1");
       expect(fs.readFileSync(path.join(link.checkout, ".env"), "utf8")).toBe("TOKEN=local\n");

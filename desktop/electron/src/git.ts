@@ -218,14 +218,14 @@ export const INTERNAL_IDENTITY = {
 };
 
 /** Runs `git args` in `cwd`; resolves with stdout, rejects with git's own message. */
-export function git(cwd: string, args: string[], input?: string | Buffer, timeoutMs = 60_000, extraEnv: Record<string, string> = {}, encoding: "utf8" | "latin1" = "utf8", beforeSpawn?: () => void, blockTrustedFilters = false): Promise<string> {
+export function git(cwd: string, args: string[], input?: string | Buffer, timeoutMs = 60_000, extraEnv: Record<string, string> = {}, encoding: "utf8" | "latin1" = "utf8", beforeSpawn?: () => void, blockTrustedFilters = false, maxBuffer = MAX_OUTPUT): Promise<string> {
   const missing = gitToolsMissing();
   if (missing) return Promise.reject(new GitError(missing));
   return driverOverrides(cwd, blockTrustedFilters).then((drivers) => new Promise<string>((resolve, reject) => {
     const program = gitProgram();
     if (!program) return reject(new GitError(NO_GIT));
     beforeSpawn?.();
-    runProgram(program, hardenedArgs(args, drivers), { cwd, env: { ...gitEnv(), ...extraEnv }, maxBuffer: MAX_OUTPUT, timeout: timeoutMs, input, encoding }, (error, stdout, stderr) => {
+    runProgram(program, hardenedArgs(args, drivers), { cwd, env: { ...gitEnv(), ...extraEnv }, maxBuffer, timeout: timeoutMs, input, encoding }, (error, stdout, stderr) => {
       if (error) {
         const tooBig = (error as { code?: string }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
         const code = (error as { code?: unknown }).code;

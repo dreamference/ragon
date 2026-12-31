@@ -87,15 +87,18 @@ const removeEmptyBucket = async (checkout: string) => {
 
 const top = async (cwd: string) => userFs.realPath(printedPath(await git(cwd, ["rev-parse", "--show-toplevel"])));
 
+/** Untracked files an exclude source matches, as latin1 names. Nothing here is shown, so a large build folder may exceed MAX_OUTPUT (#6717). */
+const ignoredNames = async (root: string, exclude: string) =>
+  (await git(root, ["ls-files", "-z", "--others", "--ignored", exclude], undefined, 60_000, {}, "latin1", undefined, false, Infinity)).split("\0").filter(Boolean);
+
 /** The ignored files `.worktreeinclude` names (and an ignored `AGENTS.override.md`), relative to the root. */
 export async function includedIgnoredFiles(sourceRoot: string, forHandoff = false): Promise<string[]> {
-  const names = async (args: string[]) => (await git(sourceRoot, args, undefined, 60_000, {}, "latin1")).split("\0").filter(Boolean);
-  const ignored = new Set(await names(["ls-files", "-z", "--others", "--ignored", "--exclude-standard"]));
+  const ignored = new Set(await ignoredNames(sourceRoot, "--exclude-standard"));
   const wanted = new Set<string>();
   const include = path.join(sourceRoot, ".worktreeinclude");
   if (forHandoff && (await userFs.lstatOrNull(include))?.isSymbolicLink()) throw new GitError("Unsupported handoff file: .worktreeinclude");
   if (await userFs.exists(include)) {
-    const listed = await names(["ls-files", "-z", "--others", "--ignored", `--exclude-from=${include}`]);
+    const listed = await ignoredNames(sourceRoot, `--exclude-from=${include}`);
     for (const file of listed) if (ignored.has(file)) wanted.add(file);
   }
   if (forHandoff && ignored.has(".worktreeinclude")) wanted.add(".worktreeinclude");
@@ -772,8 +775,7 @@ export async function createBranch(checkout: string, name: unknown): Promise<str
 }
 
 export async function ignoredCount(checkout: string) {
-  const paths = await gitPatch(checkout, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard"]);
-  return paths.reduce((count, byte) => count + Number(byte === 0), 0);
+  return (await ignoredNames(checkout, "--exclude-standard")).length;
 }
 
 // A hard link proves ownership even if Git has since replaced index.lock.
