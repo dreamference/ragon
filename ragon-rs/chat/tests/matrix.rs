@@ -1274,7 +1274,6 @@ async fn a_retried_start_still_reads_what_was_sent_since_the_bridge_started() {
 
 /// #6388: a report the homeserver refused once is sent on the next poll, and not again after that.
 #[tokio::test]
-#[ignore = "bug #6388"]
 async fn matrix_automation_report_retries_after_homeserver_send_error() {
     let (stand, root) = stand_in().await;
     let (dir, _) = setup("report-retry", &root);
