@@ -92,6 +92,16 @@ pub fn worker(
         sink.flush()?;
         Ok(())
     };
+    read_jobs(jobs, lib_dir, ocr_dir, threads, emit)
+}
+
+fn read_jobs(
+    jobs: Vec<OcrJob>,
+    lib_dir: &Path,
+    ocr_dir: &Path,
+    threads: usize,
+    mut emit: impl FnMut(&Event) -> Result<()>,
+) -> Result<()> {
     let fake = crate::controls::fake_ocr();
     let mut engine = None;
     let mut pdfium = None;
@@ -298,6 +308,45 @@ mod tests {
         assert!(result.is_err());
         assert!(matches!(events.last(), Some(Event::Ocr { id: 1, .. })), "{events:?}");
         assert!(!events.iter().any(|e| matches!(e, Event::Start { id: 2 } | Event::OcrFailed { .. })));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detector_removed_after_start_leaves_the_scan_waiting() {
+        let (Some(lib), Some(ocr)) = (
+            std::env::var_os("RAGON_DOCS_LIB_DIR").map(PathBuf::from),
+            std::env::var_os("RAGON_DOCS_OCR_DIR").map(PathBuf::from),
+        ) else {
+            eprintln!("skipped: set RAGON_DOCS_LIB_DIR and RAGON_DOCS_OCR_DIR");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let models = linked(&ocr, dir.path().join("ocr"), &super::super::MODEL_FILES);
+        let detector = models.join(super::super::DET_V6);
+        let path = dir.path().join("scan.png");
+        ::image::GrayImage::from_pixel(200, 60, ::image::Luma([255]))
+            .save(&path)
+            .unwrap();
+        let job = OcrJob { id: 1, path, kind: Kind::Image, pages: vec![1] };
+
+        let mut events = Vec::new();
+        // Remove only the fixture's link after preflight, before the page opens its detector.
+        let result = read_jobs(vec![job.clone()], &lib, &models, 1, |event| {
+            if matches!(event, Event::Start { id: 1 }) {
+                std::fs::remove_file(&detector)?;
+            }
+            events.push(serde_json::to_string(event)?);
+            Ok(())
+        });
+        let events: Vec<Event> = events.iter().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(matches!(events.first(), Some(Event::Start { id: 1 })), "{events:?}");
+        assert!(events.iter().all(|event| event.finished().is_none()), "{events:?}");
+        assert!(result.is_err(), "a missing detector must stop the worker");
+
+        std::os::unix::fs::symlink(ocr.join(super::super::DET_V6), detector).unwrap();
+        let (result, events) = run_jobs(dir.path(), &[job], &lib, &models);
+        result.unwrap();
+        assert!(matches!(events.last(), Some(Event::Ocr { id: 1, .. })), "{events:?}");
     }
 
     #[test]
