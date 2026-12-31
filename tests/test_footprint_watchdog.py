@@ -38,7 +38,9 @@ def test_the_speech_daemon_is_told_its_cap_and_watches_it(monkeypatch, tmp_path)
 def test_the_watchdog_ends_the_daemon_only_past_its_cap():
     # A failed reading, the cap itself, then one byte more.
     readings, left = iter([None, 100, 101]), []
-    footprint_watchdog.watch(100, read=lambda: next(readings), leave=left.append, pause=lambda _: None)
+    footprint_watchdog.watch(
+        100, read=lambda: next(readings), leave=left.append, pause=lambda _: None
+    )
     assert left == [1] and next(readings, "done") == "done"
 
 

@@ -1,5 +1,7 @@
-"""The memory cap of a Mac sidecar (C3, SG7): macOS does not enforce a resident-set limit, so the
-daemon reads its own physical footprint and ends when it is past its cap; launchd starts it again.
+"""The memory cap of a Mac sidecar (C3, SG7).
+
+macOS does not enforce a resident-set limit, so the daemon reads its own physical footprint and ends
+when it is past its cap; launchd starts it again.
 """
 
 import ctypes
@@ -63,5 +65,5 @@ def start(limit_bytes: int) -> None:
         limit_bytes (int): The cap; 0 for none. Nothing is watched off macOS, where the
             sidecars' own limits are enforced.
     """
-    if limit_bytes > 0 and sys.platform == "darwin":
+    if limit_bytes > 0 and sys.platform.startswith("darwin"):
         threading.Thread(target=watch, args=(limit_bytes,), daemon=True).start()
