@@ -14,6 +14,7 @@ import path from "node:path";
 import { startProgram } from "../../shared/leader";
 import { runProgram } from "../../shared/server";
 import { programOnPath } from "./platform";
+import { indexHoldsTurn } from "./turnChanges";
 import * as userFs from "./userfs";
 
 /** The most a diff or log may weigh: the pane is for reading, and this machine's memory is shared with a model. */
@@ -689,9 +690,10 @@ async function patchPaths(root: string, patch: string): Promise<string[]> {
 
 /**
  * Applies a Git patch or a patch the page built from one hunk: to the index (stage), reversed to the index
- * (unstage), reversed to the work tree (revert), or reversed to both (revert a staged hunk).
+ * (unstage), reversed to the work tree (revert), or reversed to both (revert a staged hunk). `checkIndex`
+ * refuses a revert whose changes would stay staged, or in a commit made after `since` (Unix seconds).
  */
-export async function apply(root: string, patch: unknown, options: { cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean; expectedDiff?: unknown; beforeWrite?: () => void }): Promise<void> {
+export async function apply(root: string, patch: unknown, options: { cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean; checkIndex?: boolean; since?: number | null; expectedDiff?: unknown; beforeWrite?: () => void }): Promise<void> {
   if (typeof patch !== "string" || patch.length > MAX_OUTPUT || !/^(?:diff --git |@@ )/m.test(patch)) throw new GitError("not a patch");
   // Git reads the stand-in of a file Review does not show (`notShown`) as a new empty file.
   if (/^new file mode \d+\nPreview omitted: /m.test(patch)) throw new GitError("not a patch");
@@ -707,7 +709,40 @@ export async function apply(root: string, patch: unknown, options: { cached?: bo
     if (options.index) checkReviewDiff(options.expectedDiff, (await diff(root, "staged")).diff);
     else await checkUnstaged(root, files, options.expectedDiff);
   }
-  await git(root, [...args, "-"], patchBytes(patch), 60_000, {}, "utf8", options.beforeWrite);
+  const run = () => git(root, [...args, "-"], patchBytes(patch), 60_000, {}, "utf8", options.beforeWrite);
+  if (!options.checkIndex || !options.reverse || options.cached || options.index) {
+    await run();
+    return;
+  }
+  // The index stays ours from the check to the revert: nothing is staged or committed between them.
+  await holdingIndex(root, async () => {
+    const held = await indexHoldsTurn(patch, options.since ?? null, {
+      git: async (list) => patchText(Buffer.from(await git(root, list, undefined, 60_000, LITERAL, "latin1"), "latin1")),
+      read: async (file) => {
+        const target = path.join(root, insidePath(root, file));
+        const stat = await userFs.statOrNull(target);
+        return stat?.isFile() && stat.size <= MAX_OUTPUT ? patchText(await userFs.readBytes(target)) : null;
+      },
+    });
+    if (held) throw new GitError("Some of the turn's changes are staged or committed. Unstage the related changes, or undo their commit, and try Revert again.");
+    await run();
+  });
+}
+
+/** Runs `act` under Git's own index lock, which every command that stages or commits has to take. */
+async function holdingIndex(root: string, act: () => Promise<void>): Promise<void> {
+  const lock = path.resolve(root, printedPath(await git(root, ["rev-parse", "--git-path", "index.lock"])));
+  try {
+    await userFs.createNew(lock);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    throw new GitError(`Another Git process is using this repository. Try Revert again once it has finished; if none is running, remove ${lock}.`);
+  }
+  try {
+    await act();
+  } finally {
+    await userFs.removeFile(lock);
+  }
 }
 
 /** Commits what is staged, or everything first when `all` is set; resolves with the new commit's sha. */

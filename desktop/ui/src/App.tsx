@@ -1843,12 +1843,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         if (!place) throw new Error("Undoing a turn's file changes needs its folder in a git repository: nothing was changed.");
         const { root, inside } = place;
         let patch = diff;
+        // `at` is the end of a turn that has a duration.
+        const since = turn.at && turn.durationMs != null ? turn.at - Math.ceil(turn.durationMs / 1000) - 1 : null;
         try {
-          await bridge.git.apply(root, patch, { reverse: true, thread: thread.id });
+          await bridge.git.apply(root, patch, { reverse: true, checkIndex: true, since, thread: thread.id });
         } catch (error) {
-          if (!inside) throw error;
+          if (!inside || /Unstage the related changes/.test(String(error))) throw error;
           patch = underDirectory(diff, inside);
-          await bridge.git.apply(root, patch, { reverse: true, thread: thread.id });
+          await bridge.git.apply(root, patch, { reverse: true, checkIndex: true, since, thread: thread.id });
         }
         undone = { turnId: turn.id, root, patch };
         pendingReverts.current.set(thread.id, undone);

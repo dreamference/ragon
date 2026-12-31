@@ -83,7 +83,7 @@ export function installMain(worktreeHome: string | null, other: Other = () => un
         case "git/stage": return git.stage(await checked(message.root), message.paths);
         case "git/unstage": return git.unstage(await checked(message.root), message.paths);
         case "git/discard": return git.discard(await checked(message.root), message.paths, message.expectedDiff);
-        case "git/apply": return git.apply(await checked(message.root), message.patch, { cached: message.cached as boolean | undefined, reverse: message.reverse as boolean | undefined, index: message.index as boolean | undefined, zeroContext: message.zeroContext === true, expectedDiff: message.expectedDiff });
+        case "git/apply": return git.apply(await checked(message.root), message.patch, { cached: message.cached as boolean | undefined, reverse: message.reverse as boolean | undefined, index: message.index as boolean | undefined, zeroContext: message.zeroContext === true, checkIndex: message.checkIndex === true, since: typeof message.since === "number" ? message.since : null, expectedDiff: message.expectedDiff });
         case "git/commit": return git.commit(await checked(message.root), message.message, Boolean(message.all));
         case "git/push": return git.push(await checked(message.root), Boolean(message.force));
         case "git/branches": return git.branches(await checked(message.root));

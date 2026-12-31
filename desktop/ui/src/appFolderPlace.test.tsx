@@ -205,7 +205,7 @@ describe("Revert the turn, in the repository the chat's folder is in (#2804)", {
     return run(folder, "diff");
   };
 
-  it.fails("#5881 keeps turn history when the reverted change is staged", async () => {
+  it("#5881 keeps turn history when the reverted change is staged", async () => {
     const repo = repository(path.join(dir, "repo"));
     const diff = edited(repo, "a.txt");
     run(repo, "add", "a.txt");
@@ -216,6 +216,16 @@ describe("Revert the turn, in the repository the chat's folder is in (#2804)", {
     expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha, edited\n");
     expect(run(repo, "show", ":a.txt")).toBe("alpha, edited\n");
     expect(host.textContent).toContain("Unstage the related changes");
+  });
+
+  it("#5881 names the staged change of a chat in a subfolder", async () => {
+    const repo = repository(path.join(dir, "repo"), "web/a.txt");
+    const diff = edited(repo, "web/a.txt");
+    run(repo, "add", ".");
+    await revert(path.join(repo, "web"), diff);
+    await until(() => host.textContent?.includes("try Revert again"), "the refusal");
+    expect(requests.map((request) => request.method)).not.toContain("thread/revert");
+    expect(fs.readFileSync(path.join(repo, "web", "a.txt"), "utf8")).toBe("alpha, edited\n");
   });
 
   it("changes nothing in a repository below a folder that is in none", async () => {

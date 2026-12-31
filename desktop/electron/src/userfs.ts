@@ -17,9 +17,11 @@ export interface UserFsCalls {
   readdir(place: string): Promise<Dirent[]>;
   realpath(place: string): Promise<string>;
   readFile(place: string): Promise<string>;
+  readBytes(place: string): Promise<Buffer>;
   copyFile(from: string, to: string): Promise<void>;
   mkdir(place: string): Promise<void>;
   mkdirNew(place: string): Promise<void>;
+  createNew(place: string): Promise<void>;
   writeFile(place: string, text: string): Promise<void>;
   link(from: string, to: string): Promise<void>;
   rename(from: string, to: string): Promise<void>;
@@ -34,12 +36,14 @@ const REAL: UserFsCalls = {
   readdir: (place) => fsp.readdir(place, { withFileTypes: true }),
   realpath: (place) => fsp.realpath(place),
   readFile: (place) => fsp.readFile(place, "utf8"),
+  readBytes: (place) => fsp.readFile(place),
   // Never over a file that is there.
   copyFile: (from, to) => fsp.copyFile(from, to, fsp.constants.COPYFILE_EXCL),
   mkdir: async (place) => {
     await fsp.mkdir(place, { recursive: true });
   },
   mkdirNew: (place) => fsp.mkdir(place),
+  createNew: (place) => fsp.writeFile(place, "", { flag: "wx" }),
   writeFile: (place, text) => fsp.writeFile(place, text),
   link: (from, to) => fsp.link(from, to),
   rename: (from, to) => fsp.rename(from, to),
@@ -143,6 +147,10 @@ export function readText(place: string): Promise<string> {
   return bounded("read", place, () => calls.readFile(place));
 }
 
+export function readBytes(place: string): Promise<Buffer> {
+  return bounded("read", place, () => calls.readBytes(place));
+}
+
 export function copyFile(from: string, to: string): Promise<void> {
   return bounded("copy", from, () => calls.copyFile(from, to));
 }
@@ -154,6 +162,11 @@ export function mkdir(place: string): Promise<void> {
 /** A folder that must be new: `EEXIST` when there is an entry of that name. */
 export function mkdirNew(place: string): Promise<void> {
   return bounded("mkdir", place, () => calls.mkdirNew(place));
+}
+
+/** Makes an empty file, and fails with `EEXIST` over one that is there. */
+export function createNew(place: string): Promise<void> {
+  return bounded("create", place, () => calls.createNew(place));
 }
 
 /** A second name for a file: `EEXIST` when the name is taken. */

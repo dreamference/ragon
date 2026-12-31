@@ -1288,7 +1288,7 @@ export function createMessageHandler({
           }
         } : undefined;
         beforeWrite?.();
-        return git.apply(await git.checkRoot(message.root), message.patch, { cached: message.cached, reverse: message.reverse, index: message.index, zeroContext: message.zeroContext === true, expectedDiff: message.expectedDiff, beforeWrite });
+        return git.apply(await git.checkRoot(message.root), message.patch, { cached: message.cached, reverse: message.reverse, index: message.index, zeroContext: message.zeroContext === true, checkIndex: message.checkIndex === true, since: typeof message.since === "number" ? message.since : null, expectedDiff: message.expectedDiff, beforeWrite });
       }
       case "git/commit":
         return git.commit(await git.checkRoot(message.root), message.message, Boolean(message.all));

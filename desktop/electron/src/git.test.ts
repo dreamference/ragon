@@ -16,6 +16,7 @@ import * as git from "./git";
 import { setUserFs } from "./userfs";
 import { programOnPath } from "./platform";
 import { nodeScript } from "./test-ragon";
+import * as userFs from "./userfs";
 
 const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-git-home-"));
 const saved = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
@@ -102,6 +103,189 @@ describe("window-side git", () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  /** A file with these lines in the last commit (null: no such file yet), and what each step then does to it. */
+  function turnRepo(lines: string[] | null): { root: string; write: (next: string[]) => void; diffOf: (act: () => void) => string; read: () => string } {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-turn-")));
+    const file = path.join(root, "t.txt");
+    const write = (next: string[]) => fs.writeFileSync(file, next.join("\n") + "\n");
+    run(root, "init", "-q");
+    fs.writeFileSync(path.join(root, "other.txt"), "other\n");
+    if (lines) write(lines);
+    run(root, "add", ".");
+    run(root, "commit", "-qm", "first");
+    // The turn's own delta, from the work tree before it to the one after it, as `turn/diff/updated` has it.
+    const diffOf = (act: () => void) => {
+      const old = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+      act();
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-delta-"));
+      run(scratch, "init", "-q");
+      if (old !== null) fs.writeFileSync(path.join(scratch, "t.txt"), old);
+      run(scratch, "add", "-A");
+      fs.writeFileSync(path.join(scratch, "t.txt"), fs.readFileSync(file));
+      run(scratch, "add", "-N", ".");
+      const diff = run(scratch, "diff");
+      fs.rmSync(scratch, { recursive: true, force: true });
+      return diff;
+    };
+    return { root, write, diffOf, read: () => fs.readFileSync(file, "utf8") };
+  }
+  const now = () => Math.floor(Date.now() / 1000);
+  const TEN = Array.from({ length: 10 }, (_, index) => `row ${index + 1}`);
+  const withRow = (rows: string[], n: number, text: string) => rows.map((row, index) => (index === n - 1 ? text : row));
+  const undo = (root: string, diff: string, since: number | null = now() - 5) => git.apply(root, diff, { reverse: true, checkIndex: true, since });
+  const REFUSED = /Unstage the related changes/;
+
+  it("#5881 reverts a later turn's edit of a file that an earlier turn made and nobody staged", async () => {
+    const { root, write, diffOf, read } = turnRepo(null);
+    write(["one", "two"]);
+    const diff = diffOf(() => write(["one", "two, turn 2"]));
+    await undo(root, diff);
+    expect(read()).toBe("one\ntwo\n");
+    expect(run(root, "diff", "--cached")).toBe("");
+  });
+
+  it.each([null, "since"])("#5881 reverts a later turn's edit of a hunk with an unstaged edit in it (%s)", async (known) => {
+    const { root, write, diffOf, read } = turnRepo(TEN);
+    const first = withRow(TEN, 5, "row 5, turn 1");
+    write(first);
+    const diff = diffOf(() => write(withRow(withRow(first, 5, "row 5, turn 2"), 6, "row 6, turn 2")));
+    await undo(root, diff, known ? now() - 5 : null);
+    expect(read()).toBe(first.join("\n") + "\n");
+  });
+
+  it("#5881 reverts a turn that restored what the last commit has", async () => {
+    const { root, write, diffOf, read } = turnRepo(TEN);
+    const first = withRow(TEN, 5, "row 5, turn 1");
+    write(first);
+    await undo(root, diffOf(() => write(TEN)), now() + 60);
+    expect(read()).toBe(first.join("\n") + "\n");
+  });
+
+  it("#5881 reverts a turn beside staged changes that are not its own", async () => {
+    const { root, write, diffOf, read } = turnRepo(TEN);
+    const staged = withRow(TEN, 3, "row 3, turn 1");
+    write(staged);
+    fs.writeFileSync(path.join(root, "other.txt"), "staged\n");
+    run(root, "add", ".");
+    await undo(root, diffOf(() => write(withRow(withRow(staged, 3, "row 3, turn 2"), 4, "row 4, turn 2"))));
+    expect(read()).toBe(staged.join("\n") + "\n");
+    expect(run(root, "show", ":t.txt")).toBe(staged.join("\n") + "\n");
+  });
+
+  it("#5881 refuses when one line of the turn is staged beside an unstaged edit", async () => {
+    const { root, write, diffOf, read } = turnRepo(TEN);
+    const first = withRow(TEN, 5, "row 5, turn 1");
+    write(first);
+    const last = withRow(withRow(first, 6, "row 6, turn 2"), 8, "row 8, turn 2");
+    const diff = diffOf(() => write(last));
+    write(withRow(TEN, 6, "row 6, turn 2"));
+    run(root, "add", "t.txt");
+    write(last);
+    await expect(undo(root, diff)).rejects.toThrow(REFUSED);
+    expect(read()).toBe(last.join("\n") + "\n");
+  });
+
+  it("#5881 refuses a staged new file, a staged duplicate line and a staged removal", async () => {
+    const made = turnRepo(null);
+    const creation = made.diffOf(() => made.write(["one"]));
+    run(made.root, "add", "t.txt");
+    await expect(undo(made.root, creation)).rejects.toThrow(REFUSED);
+    for (const [before, after] of [[["a", "a", "a", "b"], ["a", "a", "a", "a", "b"]], [["a", "a", "a", "b"], ["a", "a", "b"]]]) {
+      const { root, write, diffOf } = turnRepo(before);
+      const diff = diffOf(() => write(after));
+      run(root, "add", "t.txt");
+      await expect(undo(root, diff)).rejects.toThrow(REFUSED);
+      run(root, "reset", "-q");
+      await undo(root, diff);
+    }
+  });
+
+  it("#5881 refuses a turn whose change was committed after it began", async () => {
+    const { root, write, diffOf, read } = turnRepo(TEN);
+    const diff = diffOf(() => write(withRow(TEN, 5, "row 5, turn 1")));
+    run(root, "commit", "-qam", "the turn's change");
+    await expect(undo(root, diff)).rejects.toThrow(REFUSED);
+    await expect(undo(root, diff, null)).rejects.toThrow(REFUSED);
+    expect(read()).toContain("row 5, turn 1");
+  });
+
+  it.skipIf(process.platform === "win32")("#5881 refuses a staged or committed mode change, which has no hunk", async () => {
+    const { root } = turnRepo(TEN);
+    const file = path.join(root, "t.txt");
+    const executable = () => (fs.statSync(file).mode & 0o111) !== 0;
+    fs.chmodSync(file, 0o755);
+    const diff = run(root, "diff");
+    expect(diff).toContain("new mode 100755");
+    run(root, "add", "t.txt");
+    await expect(undo(root, diff)).rejects.toThrow(REFUSED);
+    expect(executable()).toBe(true);
+    run(root, "reset", "-q");
+    await undo(root, diff);
+    expect(executable()).toBe(false);
+    fs.chmodSync(file, 0o755);
+    run(root, "commit", "-qam", "the turn's mode");
+    await expect(undo(root, diff)).rejects.toThrow(REFUSED);
+    expect(executable()).toBe(true);
+  });
+
+  it("#5881 refuses a staged or committed binary change, which has no hunk", async () => {
+    const { root } = turnRepo(null);
+    const file = path.join(root, "b.bin");
+    const after = Buffer.from([0, 1, 2, 9]);
+    fs.writeFileSync(file, Buffer.from([0, 1, 2, 3]));
+    run(root, "add", "b.bin");
+    run(root, "commit", "-qm", "binary");
+    fs.writeFileSync(file, after);
+    const diff = run(root, "diff", "--binary");
+    run(root, "add", "b.bin");
+    await expect(undo(root, diff)).rejects.toThrow(REFUSED);
+    expect(fs.readFileSync(file)).toEqual(after);
+    run(root, "reset", "-q");
+    await undo(root, diff);
+    expect(fs.readFileSync(file)).toEqual(Buffer.from([0, 1, 2, 3]));
+    fs.writeFileSync(file, after);
+    run(root, "commit", "-qam", "the turn's bytes");
+    await expect(undo(root, diff)).rejects.toThrow(REFUSED);
+    expect(fs.readFileSync(file)).toEqual(after);
+  });
+
+  it("#5881 keeps another process from staging between its check and the revert", async () => {
+    const { root } = turnRepo(TEN);
+    fs.writeFileSync(path.join(root, "u.txt"), "u\n");
+    run(root, "add", "u.txt");
+    run(root, "commit", "-qm", "second file");
+    fs.writeFileSync(path.join(root, "t.txt"), "turn\n");
+    fs.writeFileSync(path.join(root, "u.txt"), "turn\n");
+    const diff = run(root, "diff");
+    let tried = false;
+    // t.txt has been checked by the time u.txt is read: a second git stages it then.
+    userFs.setUserFs({ readBytes: async (place) => {
+      if (place.endsWith("u.txt")) {
+        tried = true;
+        try { run(root, "add", "t.txt"); } catch { /* the repository is held */ }
+      }
+      return fs.promises.readFile(place);
+    } });
+    try {
+      await undo(root, diff);
+    } finally {
+      userFs.setUserFs(null);
+    }
+    expect(tried).toBe(true);
+    expect(run(root, "diff", "--cached")).toBe("");
+    run(root, "add", "t.txt"); // the repository is free again
+  });
+
+  it("#5881 leaves another process's index lock alone and reverts nothing under it", async () => {
+    const { root, write, diffOf, read } = turnRepo(TEN);
+    const diff = diffOf(() => write(withRow(TEN, 5, "row 5, turn 1")));
+    const lock = path.join(root, ".git", "index.lock");
+    fs.writeFileSync(lock, "theirs");
+    await expect(undo(root, diff)).rejects.toThrow(/Another Git process/);
+    expect(fs.readFileSync(lock, "utf8")).toBe("theirs");
+    expect(read()).toContain("row 5, turn 1");
   });
 
   it("#5882 reverses an empty-file patch without a text hunk", async () => {
