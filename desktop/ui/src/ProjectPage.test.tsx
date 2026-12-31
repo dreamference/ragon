@@ -132,6 +132,23 @@ describe("ProjectPage", () => {
     expect(host.querySelector(".knowledge-reach")?.textContent).toContain("searches these files");
   });
 
+  it.fails("says the files are searched once an index run longer than the first reading has ended (bug #6658)", async () => {
+    const collection = (indexed: number, pending: number) =>
+      ({ collections: [{ name: "project-p1", ...counts(indexed, pending) }], runtime_missing: null }) as unknown as Awaited<ReturnType<typeof bridge.docs.status>>;
+    let ends = Infinity;
+    vi.mocked(bridge.docs.status).mockImplementation(async () => (Date.now() < ends ? collection(0, 1) : collection(1, 0)));
+    vi.mocked(bridge.knowledge.add).mockResolvedValue([file("c.md", 5)]);
+    await render();
+    ends = Date.now() + 11_000;
+    await act(async () => button("Add files").click());
+    for (let second = 0; second < 15; second++) await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(host.querySelector(".knowledge-reach")?.textContent).toContain("searches these files");
+    // Once it is indexed nothing is left to wait for, and the page stops asking.
+    const asked = vi.mocked(bridge.docs.status).mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(vi.mocked(bridge.docs.status).mock.calls.length).toBe(asked);
+  });
+
   it("reports a failed add through notice", async () => {
     const failure = new Error("denied");
     vi.mocked(bridge.knowledge.add).mockRejectedValue(failure);
