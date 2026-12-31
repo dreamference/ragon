@@ -28,7 +28,6 @@
 4901 ragon-rs/sync/tests/sync.rs::remote_delete_and_archive_are_retried_after_a_local_failure
 4909 ragon-rs/sync/tests/cli_commands.rs::enable_moves_existing_pairing_to_new_port
 4912 ragon-rs/sync/tests/live.rs::executed_send_ack_survives_disconnect
-5108 tests/test_account_lifecycle.py::test_slow_erasure_allows_an_unrelated_account_write
 5400 ragon-rs/web/src/public_log.rs::restoring_counts_keeps_complete_rows_before_a_cut_last_line
 5461 ragon-web-rs/src/fetch.rs::a_short_page_about_human_checks_is_read
 4428 ragon-rs/web/src/admin/ask.rs::changing_the_model_includes_the_model_name_field_in_the_ask_reference
