@@ -362,10 +362,11 @@ pub type Which = (u64, u64);
 pub(crate) fn fill(
     old: &mut std::fs::File,
     new: &mut std::fs::File,
-    _flush: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+    flush: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     std::io::copy(old, new)?;
-    new.set_modified(old.metadata()?.modified()?)
+    new.set_modified(old.metadata()?.modified()?)?;
+    flush(new)
 }
 
 /// What [`close_private`] and [`renew_root`] ask of the computer, and have it do to one place.
@@ -2614,7 +2615,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6606: a copy is not flushed before its original is deleted"]
     fn a_copy_is_flushed_before_its_original_goes() {
         use std::fs::File;
         use std::time::{Duration, SystemTime};
