@@ -1178,7 +1178,13 @@ class MovePrimary:
             else:
                 cls.write(copy, path.read_bytes(), PRIVATE_MODE)
             if path.exists():
-                (folder / f"{name}.mode").write_text(f"{path.stat().st_mode & 0o777:o}")
+                mode = path.stat().st_mode & 0o777
+                (folder / f"{name}.mode").write_text(f"{mode:o}")
+                if name != ACCOUNTS:  # SQLite's backup writes it back, never a rename
+                    private = name in SECRET_FILES or mode & 0o077 == 0
+                    cls.write(
+                        cls.kept_beside(path, folder), path.read_bytes(), mode, private=private
+                    )
         return {"ok": True}
 
     @classmethod
@@ -1239,9 +1245,17 @@ class MovePrimary:
         ModelGateTls.write_private(path, ca)
         return ""
 
+    @staticmethod
+    def kept_beside(path: Path, folder: Path) -> Path:
+        """Where the move whose copies are in `folder` keeps `path`'s file beside its place."""
+        return path.with_name(f".{path.name}.{folder.name}.kept")
+
     @classmethod
     def restore_file(cls, name: str, path: Path, folder: Path) -> None:
-        """Puts one copied file back; a file that already equals its copy is not rewritten."""
+        """Puts one copied file back; a file that already equals its copy is not rewritten.
+
+        The snapshot's second copy beside the file goes back by rename, which a full disk allows.
+        """
         copy = folder / name
         mode = int((folder / f"{name}.mode").read_text() or "600", 8)
         private = name in SECRET_FILES or mode & 0o077 == 0
@@ -1252,7 +1266,15 @@ class MovePrimary:
             and cls.mode_holds(path, mode, private=private)
             and path.read_bytes() == copy.read_bytes()
         ):
-            cls.write(path, copy.read_bytes(), mode, private=private)
+            data, kept = copy.read_bytes(), cls.kept_beside(path, folder)
+            if (
+                kept.is_file()
+                and kept.read_bytes() == data
+                and cls.mode_holds(kept, mode, private=private)
+            ):
+                kept.replace(path)
+            else:
+                cls.write(path, data, mode, private=private)
 
     @staticmethod
     def mode_holds(path: Path, mode: int, *, private: bool) -> bool:
@@ -1281,7 +1303,11 @@ class MovePrimary:
     @classmethod
     def node_forget(cls, inputs: Mapping[str, Any]) -> Answer:
         """Deletes this move's copies."""
-        shutil.rmtree(cls.copy_dir(inputs), ignore_errors=True)
+        folder = cls.copy_dir(inputs)
+        for path in cls.paths().values():
+            with contextlib.suppress(OSError):
+                cls.kept_beside(path, folder).unlink(missing_ok=True)
+        shutil.rmtree(folder, ignore_errors=True)
         return {"ok": True}
 
     @classmethod

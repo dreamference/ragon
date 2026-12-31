@@ -32,7 +32,6 @@ def names(folder: Path) -> list[str]:
     return sorted(path.name for path in folder.iterdir())
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6831: the put-back writes new content")
 def test_a_fleet_import_that_fills_the_disk_puts_its_files_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -57,7 +56,6 @@ def test_a_fleet_import_that_fills_the_disk_puts_its_files_back(
 
 
 @pytest.mark.parametrize("units_on_disk", [True, False], ids=["kept", "from-state"])
-@pytest.mark.xfail(strict=True, reason="bug #6831: the put-back writes new content")
 def test_a_schedule_change_that_fills_the_disk_keeps_the_earlier_schedule(
     units_on_disk: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -88,7 +86,35 @@ def test_a_schedule_change_that_fills_the_disk_keeps_the_earlier_schedule(
     assert [names(backups.unit_dir), names(state)] == listed
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6831: the put-back writes new content")
+def test_a_fleet_import_that_succeeds_leaves_no_copy_behind(tmp_path: Path) -> None:
+    saved = tmp_path / "config.toml"
+    saved.write_bytes(b"before")
+    section = APPLY_ORDER[0]
+
+    applied = FleetFile._apply(
+        {section: None},
+        {section: lambda _payload: saved.write_bytes(b"imported")},
+        {section: lambda: AdminClusterIndexActions._save_files([saved])},
+    )
+    assert applied == [section]
+    assert names(tmp_path) == ["config.toml"]
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["succeeds", "fails"])
+def test_a_schedule_change_leaves_no_copy_behind(fails: bool, tmp_path: Path) -> None:
+    codes = [0]
+    backups = AdminBackups(tmp_path / "home", systemctl=lambda _arguments: codes[0])
+    backups.set_schedule("day", "02:30")
+    listed = [names(backups.unit_dir), names(backups.state_dir)]
+    codes[0] = int(fails)
+    if fails:
+        with pytest.raises(BackupError):
+            backups.set_schedule("day", "04:45")
+    else:
+        backups.set_schedule("day", "04:45")
+    assert [names(backups.unit_dir), names(backups.state_dir)] == listed
+
+
 def test_a_node_restore_on_a_full_disk_puts_the_files_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

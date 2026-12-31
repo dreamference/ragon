@@ -48,6 +48,7 @@ from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_BYTE
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.admin.backup_error import BackupError
 from dreamference.config.file_lock import FileLock
+from dreamference.config.kept_copy import KeptCopy
 from dreamference.config.unit_log_directives import UnitLogDirectives
 
 if TYPE_CHECKING:
@@ -1194,46 +1195,38 @@ class AdminBackups:
 
     def _rollback_schedule(
         self,
+        kept: Mapping[Path, KeptCopy],
         *,
-        prior_timer: str | None,
-        prior_service: str | None,
-        prior_state_bytes: bytes | None,
         had_prior_schedule: bool,
         reloaded: bool,
         enable_attempted: bool,
     ) -> None:
+        """Puts back the timer, service and state files kept before the change."""
         timer_path = self.unit_dir / TIMER_UNIT
         service_path = self.unit_dir / SERVICE_UNIT
+        state = kept[self._state_path]
         if had_prior_schedule:
-            self._restore_unit(timer_path, prior_timer)
-            self._restore_unit(service_path, prior_service)
-            self._restore_state_bytes(prior_state_bytes)
+            self._restore_kept(timer_path, kept[timer_path])
+            self._restore_kept(service_path, kept[service_path])
+            self._restore_kept(self._state_path, state)
             if reloaded or enable_attempted:
                 self._safe_systemctl(["daemon-reload"])
                 self._safe_systemctl(["enable", "--now", TIMER_UNIT])
             return
         if enable_attempted:
             self._safe_systemctl(["disable", "--now", TIMER_UNIT])
-        self._restore_unit(timer_path, None)
-        self._restore_unit(service_path, None)
-        self._restore_state_bytes(prior_state_bytes)
+        self._restore_kept(timer_path, None)
+        self._restore_kept(service_path, None)
+        self._restore_kept(self._state_path, state)
         if reloaded or enable_attempted:
             self._safe_systemctl(["daemon-reload"])
 
-    def _restore_state_bytes(self, prior_state_bytes: bytes | None) -> None:
-        with contextlib.suppress(OSError):
-            if prior_state_bytes is None:
-                self._state_path.unlink(missing_ok=True)
-            else:
-                self._write_private(self._state_path, prior_state_bytes)
-
     @staticmethod
-    def _restore_unit(path: Path, prior: str | None) -> None:
+    def _restore_kept(path: Path, kept: KeptCopy | None) -> None:
+        """Puts the kept copy back; without one the file was not there, so it is removed."""
         with contextlib.suppress(OSError):
-            if prior is None:
+            if kept is None or not kept.put_back():
                 path.unlink(missing_ok=True)
-            else:
-                path.write_text(prior, encoding="utf-8")
 
     @staticmethod
     def _compute_next_run(
@@ -1262,7 +1255,6 @@ class AdminBackups:
         now_utc = self.clock().astimezone(UTC)
         nxt = self._compute_next_run(now_utc, every, at)
         prior_state = self._state()
-        prior_state_bytes = self._state_path.read_bytes() if self._state_path.is_file() else None
         prior_timer, prior_service = self._prior_timer_units(prior_state)
         had_prior_schedule = prior_timer is not None or isinstance(
             prior_state.get("schedule"), dict
@@ -1273,6 +1265,10 @@ class AdminBackups:
         self.unit_dir.mkdir(parents=True, exist_ok=True)
         reloaded = False
         enable_attempted = False
+        earlier = {timer_path: prior_timer, service_path: prior_service, self._state_path: None}
+        kept = KeptCopy.of(
+            {p: None if text is None else text.encode() for p, text in earlier.items()}
+        )
         try:
             timer_path.write_text(timer, encoding="utf-8")
             service_path.write_text(service, encoding="utf-8")
@@ -1293,14 +1289,14 @@ class AdminBackups:
             self._save_state(state)
         except BaseException:
             self._rollback_schedule(
-                prior_timer=prior_timer,
-                prior_service=prior_service,
-                prior_state_bytes=prior_state_bytes,
+                kept,
                 had_prior_schedule=had_prior_schedule,
                 reloaded=reloaded,
                 enable_attempted=enable_attempted,
             )
             raise
+        finally:
+            KeptCopy.drop_all(kept.values())
         return {
             "summary": f"every {every} at {at} {TIMEZONE}",
             "fields": {

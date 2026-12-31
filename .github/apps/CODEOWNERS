@@ -823,6 +823,7 @@
 /desktop/electron/src/real-packaged.test.ts       @dreamference/desktop
 /desktop/ui/src/admin/accessDevices.test.ts       @dreamference/desktop
 /dreamference/config/labs_registry.py             @dreamference/agent
+/dreamference/config/kept_copy.py               @dreamference/agent
 /dreamference/config/labs_switch.py               @dreamference/agent
 /dreamference/config/port_claim.py                @dreamference/nodes
 /dreamference/config/port_taken_error.py          @dreamference/nodes
@@ -3433,6 +3434,7 @@
 /runs/6917.sh @dreamference/release
 /runs/5881.sh @dreamference/desktop
 /desktop/electron/src/turnChanges.ts @dreamference/desktop
+/runs/6831.sh @dreamference/release
 /runs/6849.sh @dreamference/release
 /runs/6579.sh                                    @dreamference/messengers
 /runs/6531.sh @dreamference/nodes

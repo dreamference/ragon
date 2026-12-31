@@ -44,6 +44,7 @@ from dreamference.config.admin_settings import SECTIONS, AdminSettings
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.file_lock import FileLock
+from dreamference.config.kept_copy import KeptCopy
 from dreamference.node.key_accounts import UNCONFIRMED
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
@@ -1099,25 +1100,34 @@ class AdminClusterIndexActions:
 
         before = read()
         left: dict[Path, bytes | None] = {}
+        kept = KeptCopy.of(dict.fromkeys(paths))
 
         def put_back() -> None:
             if left and read() != left:
                 LOG.warning("%s changed after the fleet import wrote; left as it is.", paths)
+                KeptCopy.drop_all(kept.values())
                 return
             failed: OSError | None = None
             for path, data in before.items():
                 try:
-                    if data is None:
-                        path.unlink(missing_ok=True)
-                    elif not path.is_file() or path.read_bytes() != data:
-                        cls._replace_bytes(path, data)
+                    cls._put_file_back(path, data, kept[path])
                 except OSError as error:
                     failed = failed or error
+            KeptCopy.drop_all(kept.values())
             if failed:
                 raise failed
 
         setattr(put_back, "wrote", lambda: left.update(read()))  # noqa: B010
+        setattr(put_back, "done", lambda: KeptCopy.drop_all(kept.values()))  # noqa: B010
         return put_back
+
+    @classmethod
+    def _put_file_back(cls, path: Path, data: bytes | None, kept: KeptCopy) -> None:
+        """The earlier file by rename; one that was not there is removed."""
+        if data is None:
+            path.unlink(missing_ok=True)
+        elif (not path.is_file() or path.read_bytes() != data) and not kept.put_back():
+            cls._replace_bytes(path, data)
 
     @staticmethod
     def _replace_bytes(path: Path, data: bytes) -> None:
