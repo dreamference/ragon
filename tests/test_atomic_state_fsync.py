@@ -1,6 +1,7 @@
 """A state file is on disk before it takes its name: a power cut must not leave it empty."""
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -34,7 +35,7 @@ def test_state_writers_fsync_before_replace_or_link(writer, tmp_path, monkeypatc
 
     def watched(real):
         def publish(source, target, *args, **kwargs):
-            status = os.stat(source)
+            status = Path(source).stat()
             # The size too: a sync before the text left Python's buffer would not keep it.
             published.append((str(target), (status.st_ino, status.st_size) in synced))
             return real(source, target, *args, **kwargs)
