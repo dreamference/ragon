@@ -566,11 +566,30 @@ fn copy_tree(
             // A pipe or a socket: copying one opens it, which waits for its writer.
             return Err(format!("refused: {} is not a regular file", source.strip_prefix(root).unwrap_or(&source).display()));
         } else {
-            *total += metadata.len();
-            if *total > MAX_BUNDLE_BYTES {
-                return Err(too_large());
+            #[cfg(unix)]
+            {
+                let file = open_regular(&source, false).map_err(|error| error.to_string())?;
+                let metadata = file.metadata().map_err(|error| error.to_string())?;
+                let remaining = MAX_BUNDLE_BYTES - *total;
+                if metadata.len() > remaining {
+                    return Err(too_large());
+                }
+                let mut output = std::fs::File::create(&target).map_err(|error| error.to_string())?;
+                *total += std::io::copy(&mut file.take(remaining + 1), &mut output)
+                    .map_err(|error| error.to_string())?;
+                if *total > MAX_BUNDLE_BYTES {
+                    return Err(too_large());
+                }
+                output.set_permissions(metadata.permissions()).map_err(|error| error.to_string())?;
             }
-            std::fs::copy(&source, &target).map_err(|error| error.to_string())?;
+            #[cfg(not(unix))]
+            {
+                *total += metadata.len();
+                if *total > MAX_BUNDLE_BYTES {
+                    return Err(too_large());
+                }
+                std::fs::copy(&source, &target).map_err(|error| error.to_string())?;
+            }
         }
     }
     Ok(())
@@ -643,19 +662,32 @@ impl Staged {
     }
 }
 
-/// Reads a file of a skill folder. Anything but a regular file (through a link too) is an error and
-/// is never opened: opening a pipe waits for its writer.
+/// Reads a file of a skill folder, following its final symlink.
 pub(crate) fn read_regular(path: &Path) -> std::io::Result<String> {
     let mut text = String::new();
-    open_regular(path)?.read_to_string(&mut text)?;
+    open_regular(path, true)?.read_to_string(&mut text)?;
     Ok(text)
 }
 
-fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
-    if !std::fs::metadata(path)?.is_file() {
+fn open_regular(path: &Path, follow_link: bool) -> std::io::Result<std::fs::File> {
+    let metadata = if follow_link { path.metadata()? } else { path.symlink_metadata()? };
+    if !metadata.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }
-    std::fs::File::open(path)
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A path may be replaced before open. A FIFO cannot block this open, and the
+        // regular-file check below inspects the opened handle before any bytes are read.
+        let flags = libc::O_NONBLOCK | if follow_link { 0 } else { libc::O_NOFOLLOW };
+        std::fs::OpenOptions::new().read(true).custom_flags(flags).open(path)?
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    Ok(file)
 }
 
 /// Checks a staged skill against the Agent Skills standard (spec §6.2 step 3).
@@ -799,7 +831,13 @@ pub fn file_hashes(dir: &Path) -> BTreeMap<String, String> {
                 Ok(metadata) if metadata.is_symlink() => std::fs::read_link(&path)
                     .map(|target| link_text(&target).into_bytes())
                     .unwrap_or_default(),
-                Ok(metadata) if metadata.is_file() => std::fs::read(&path).unwrap_or_default(),
+                Ok(metadata) if metadata.is_file() => {
+                    let mut bytes = Vec::new();
+                    if open_regular(&path, false).and_then(|mut file| file.read_to_end(&mut bytes)).is_err() {
+                        bytes.clear();
+                    }
+                    bytes
+                }
                 // A pipe or a socket is listed and never opened: opening a pipe waits for its writer.
                 _ => Vec::new(),
             };
@@ -1444,7 +1482,7 @@ mod tests {
         let dir = scratch("regular-handle");
         let path = dir.join("SKILL.md");
         std::fs::write(&path, "original").unwrap();
-        let mut file = open_regular(&path).unwrap();
+        let mut file = open_regular(&path, true).unwrap();
         // SAFETY: the File owns the open descriptor and F_GETFL takes no extra argument.
         let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
         assert_ne!(flags, -1);
