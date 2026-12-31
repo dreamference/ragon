@@ -483,7 +483,11 @@ fn a_purge_keeps_the_data_when_the_service_is_not_known() {
                 assert!(why.contains(&format!("{part} (its stop is not confirmed: {unsure})")), "{part}: {why}");
             }
             assert!(why.contains("kept for a rerun of remove --purge") && why.contains("RAGON_NODE_STATE_DIR"), "{why}");
-            assert_eq!(held(&dirs), before);
+            // The command's lock file is the one new file.
+            let mut wanted = before.clone();
+            wanted.push(("hooks.lock".to_string(), Vec::new()));
+            wanted.sort();
+            assert_eq!(held(&dirs), wanted);
             assert!(store.is_file(), "the control plane's data stays");
             assert_eq!(asked.len(), 1, "the box is still cleared: {asked:?}");
         }
