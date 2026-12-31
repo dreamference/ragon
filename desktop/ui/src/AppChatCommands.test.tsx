@@ -342,7 +342,7 @@ describe("chat commands typed into the composer", () => {
     expect(sent(requests, "thread/revert")).toEqual([]);
   });
 
-  it.fails("names the image to reattach when editing in a new chat (#6547)", async () => {
+  it("names the image to reattach when editing in a new chat (#6547)", async () => {
     window.location.hash = "#work";
     const original = chat("thread-1", 1);
     const history = asked(original, "describe this", [{ type: "localImage", path: `${FOLDER}/diagram.png` }]);

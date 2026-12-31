@@ -4084,14 +4084,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const front = destination.asks();
     const of = keeping.now;
     try {
-      const words = turn.items.flatMap((item) => (item.type === "userMessage" ? item.content.flatMap((input) => (input.type === "text" && !isContextText(input.text) ? [input.text] : [])) : [])).join("\n");
       const thread = await forkAt(client, selected.thread.id, turn.id, where, chosenModel ?? servedModel);
       // An edit keeps the message as it was sent: the fork is its next version (versions.ts, DESKTOP §16 B39).
       const index = selected.turns.findIndex((entry) => entry.id === turn.id);
       if (where === "before" && index >= 0) updatePrefs({ messageVersions: recordVersion(prefsRef.current.messageVersions, selected.thread.id, index, thread.id) });
       showOpened(thread, front);
       refreshQueue(thread.id);
-      if (where === "before" && words.trim()) setDraftFor(keyOf(view, thread.id, of), words);
+      if (where === "before") {
+        const inputs = turn.items.flatMap((item) => item.type === "userMessage" ? item.content : []);
+        const words = inputs.flatMap((input) => input.type === "text" && !isContextText(input.text) ? [input.text] : []).join("\n");
+        if (words.trim()) setDraftFor(keyOf(view, thread.id, of), words);
+
+        const images = inputs.flatMap((input) => input.type === "localImage" ? [input.path.split(/[\\/]/).pop()] : []);
+        if (images.length) notice(`Reattach images to this draft: ${images.join(", ")}`);
+      }
     } catch (error) {
       notice(error);
     }
