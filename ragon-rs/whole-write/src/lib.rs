@@ -346,7 +346,9 @@ fn replace(
         return Ok(());
     };
     let grown = new.len() as u64 > length;
-    Err(put_back(file, length, grown, readable, old, over, error))
+    Err(put_back(
+        file, length, grown, readable, old, over, MOST_KEPT, error,
+    ))
 }
 
 /// As [`replace`], with the new text read from `source` piece by piece.
@@ -405,7 +407,9 @@ fn replace_from(
         return Ok(());
     };
     let grown = end > length;
-    Err(put_back(file, length, grown, readable, old, over, error))
+    Err(put_back(
+        file, length, grown, readable, old, over, most_kept, error,
+    ))
 }
 
 /// Reads until `into` is full or the text ends.
@@ -424,6 +428,8 @@ fn fill(source: &mut impl Read, into: &mut [u8]) -> io::Result<usize> {
 
 /// After a write that failed: the file gets its `length` and the first `over` bytes of `old` again.
 /// `old` is the start of the old text, as far as it may be written over, when it is `readable`.
+/// The rest of a text longer than `most_kept` is not read to save a copy of it.
+#[allow(clippy::too_many_arguments)]
 fn put_back(
     file: &mut impl Content,
     length: u64,
@@ -431,6 +437,7 @@ fn put_back(
     readable: bool,
     mut old: Vec<u8>,
     over: usize,
+    most_kept: usize,
     error: io::Error,
 ) -> Failure {
     let shortened = if grown {
@@ -451,12 +458,16 @@ fn put_back(
     } else {
         // Behind the part that was written over, the file still holds its own text.
         let known = old.len() as u64;
-        let rest = file.seek(SeekFrom::Start(known)).and_then(|_| {
-            Read::by_ref(file)
-                .take(length - known)
-                .read_to_end(&mut old)
-        });
-        let all = rest.is_ok() && old.len() as u64 == length;
+        let all = (known == length || length <= most_kept as u64)
+            && file
+                .seek(SeekFrom::Start(known))
+                .and_then(|_| {
+                    Read::by_ref(file)
+                        .take(length - known)
+                        .read_to_end(&mut old)
+                })
+                .is_ok()
+            && old.len() as u64 == length;
         State::Damaged(all.then_some(old))
     };
     Failure { error, state }
@@ -762,7 +773,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6724"]
     fn a_put_back_failure_keeps_no_more_than_the_limit() {
         // Writing over the start fails, and putting it back fails too.
         let mut disk = Disk::new(OLD, 3, 2);
