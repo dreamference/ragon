@@ -146,6 +146,7 @@ def test_the_receipt_holds_verdicts_and_no_text(receipt):
 
 
 # The workflows' own part ----------------------------------------------------------------------------
+# Proposals until the workflows are wired: the step and the variable's name are the owner's to change.
 
 
 def _workflow(name: str) -> dict:

@@ -76,7 +76,7 @@ NOTICE_STARTS: Final = (
 GATE_REFUSALS: Final = (
     re.compile(
         r"The answer failed: (?:unexpected status 503 [\w ]+: )?The model is running a benchmark "
-        r"\(.+?\)\. Try later or run `ragon-admin night pause`\.(?:,? ?url: .*)?"
+        r"\(.+?\)\. Try later or run `?ragon-admin night pause`?\.(?:, url: .*)?"
     ),
     re.compile(
         r"The model on .+? is busy with a benchmark run \(.+\), so this question was not answered\. "

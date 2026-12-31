@@ -7,6 +7,7 @@ notifier and systemd are stand-ins. Every reply is made up.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import time
@@ -21,12 +22,14 @@ from dreamference.vllm_server.model_gate_service import ModelGateService
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "messenger_live"))
 from mlive import (
     bridge,
+    checks,
     gate,
     release,
     report,
     signal_device,
     signal_suite,
     telegram_account,
+    telegram_suite,
 )
 
 SECRET = "sk-made-up-key-0001"
@@ -120,6 +123,35 @@ def test_the_gates_own_refusal_is_a_skip_that_proves_nothing(
         getattr(suite, check)()
     assert [r.status for r in run.results] == ["skip"]
     assert run.exit_code() == 3 and messenger in run.blocked
+
+
+def test_the_refusals_are_the_ones_the_bridges_write():
+    """The sentences of the bridges' own Rust sources, so a new wording there fails here."""
+    rust = Path(__file__).resolve().parent.parent / "ragon-rs"
+    signal = (rust / "signal/src/bridge.rs").read_text(encoding="utf-8")
+    [wrapped] = re.findall(r'let gate = "(unexpected status 503[^"]*)"', signal)
+    [said] = re.findall(r'^ +"(The model on gx10 is busy[^"]*)"', signal, re.MULTILINE)
+    assert checks.gate_refused([said])
+    assert 'format!("The answer failed: {error}")' in (rust / "chat/src/hub.rs").read_text(
+        encoding="utf-8"
+    )
+    assert checks.gate_refused([f"\N{BIRD} The answer failed: {wrapped}"])
+    # Telegram shows the command without its backticks.
+    assert checks.gate_refused([f"The answer failed: {wrapped}".replace("`", "")])
+
+
+@pytest.mark.parametrize("rich", [False, True])
+@pytest.mark.parametrize(("said", "status"), [(HOSTILE_ANSWER, "pass"), (NOTICES[0], "fail")])
+def test_the_hostile_check_reads_telegrams_own_message_shapes(
+    tmp_path, monkeypatch, rich, said, status
+):
+    text = {"@type": "messageText", "text": {"@type": "formattedText", "text": said}}
+    block = {"@type": "pageBlockParagraph", "text": {"@type": "richTextPlain", "text": said}}
+    content = {"@type": "messageRichMessage", "message": {"blocks": [block]}} if rich else text
+    seen = telegram_suite.Seen(1, 1, True, time.monotonic() + 1, content, None)
+    suite, run = _asking_suite(tmp_path, monkeypatch, [seen])
+    suite.check_hostile(1)
+    assert [r.status for r in run.results] == [status]
 
 
 def test_a_search_whose_answer_was_an_error_is_not_a_pass(tmp_path, monkeypatch):
