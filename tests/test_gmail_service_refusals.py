@@ -236,9 +236,7 @@ def failed_primary(monkeypatch, tmp_path):
     monkeypatch.setattr(svc_mod, "CONFIG_DIR", str(tmp_path))
     primary = "primary@example.com"
     scopes = [svc_mod.GMAIL_SCOPE, DRIVE_SCOPE, svc_mod.CALENDAR_SCOPE]
-    assert GmailSearchService.save_token(
-        primary, "old", 0, refresh_token="refresh", scopes=scopes
-    )
+    assert GmailSearchService.save_token(primary, "old", 0, refresh_token="refresh", scopes=scopes)
 
     def refresh(cls, grant):
         raise urllib.error.URLError("timed out")
@@ -247,8 +245,9 @@ def failed_primary(monkeypatch, tmp_path):
     return primary
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6340: missing refresh refusal")
-@pytest.mark.parametrize("operation", [GmailSearchService.send_file, GmailSearchService.upload_file])
+@pytest.mark.parametrize(
+    "operation", [GmailSearchService.send_file, GmailSearchService.upload_file]
+)
 def test_writes_refuse_an_unavailable_first_account(monkeypatch, failed_primary, operation):
     assert GmailSearchService.save_token(
         "secondary@example.com", "current", 3600, scopes=[svc_mod.GMAIL_SCOPE, DRIVE_SCOPE]
@@ -287,7 +286,7 @@ class _EmptyMailbox:
     def logout(self):
         pass
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6340: omitted refresh errors")
+
 @pytest.mark.parametrize("app", ["gmail", "drive", "calendar"])
 @pytest.mark.parametrize("with_secondary", [True, False], ids=["partial", "none-available"])
 def test_search_reports_account_with_failed_refresh(

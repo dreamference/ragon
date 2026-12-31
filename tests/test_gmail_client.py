@@ -345,7 +345,7 @@ def test_xoauth2_and_open_mailboxes_handle_mixed_and_total_failures(monkeypatch)
     second = responder(b"challenge-2")
     assert b"user=a@x.com" in first and second == b""
 
-    monkeypatch.setattr(GmailSearchService, "credentials", classmethod(lambda cls: []))
+    monkeypatch.setattr(GmailSearchService, "credentials", classmethod(lambda cls, **kwargs: []))
     assert GmailSearchService._open_mailboxes() == ({}, NOT_CONNECTED_MESSAGE, [])
 
     class FakeIMAP:
@@ -367,9 +367,9 @@ def test_xoauth2_and_open_mailboxes_handle_mixed_and_total_failures(monkeypatch)
         GmailSearchService,
         "credentials",
         classmethod(
-            lambda cls: [
-                {"email": "ok@x.com", "access_token": "t1"},
-                {"email": "bad@x.com", "access_token": "t2"},
+            lambda cls, **kwargs: [
+                {"email": "ok@x.com", "access_token": "t1", "scopes": [GMAIL_SCOPE]},
+                {"email": "bad@x.com", "access_token": "t2", "scopes": [GMAIL_SCOPE]},
             ]
         ),
     )
@@ -379,7 +379,11 @@ def test_xoauth2_and_open_mailboxes_handle_mixed_and_total_failures(monkeypatch)
     monkeypatch.setattr(
         GmailSearchService,
         "credentials",
-        classmethod(lambda cls: [{"email": "bad@x.com", "access_token": "t2"}]),
+        classmethod(
+            lambda cls, **kwargs: [
+                {"email": "bad@x.com", "access_token": "t2", "scopes": [GMAIL_SCOPE]}
+            ]
+        ),
     )
     conns_none, err_all, failures_all = GmailSearchService._open_mailboxes()
     assert not conns_none and err_all and len(failures_all) == 1
@@ -562,13 +566,15 @@ def test_workspace_dispatch_covers_drive_and_calendar_routes(monkeypatch):
         GoogleWorkspaceReader,
     )
 
-    monkeypatch.setattr(GmailSearchService, "credentials", classmethod(lambda cls: []))
+    monkeypatch.setattr(GmailSearchService, "credentials", classmethod(lambda cls, **kwargs: []))
     assert GmailSearchService.workspace("/drive/search", {}) == {"error": NOT_CONNECTED_MESSAGE}
 
     monkeypatch.setattr(
         GmailSearchService,
         "credentials",
-        classmethod(lambda cls: [{"email": "a@x.com", "access_token": "t", "scopes": []}]),
+        classmethod(
+            lambda cls, **kwargs: [{"email": "a@x.com", "access_token": "t", "scopes": []}]
+        ),
     )
     monkeypatch.setattr(
         GoogleWorkspaceReader,
@@ -669,7 +675,9 @@ def test_gmail_opens_only_accounts_granted_gmail(monkeypatch):
         {"email": "files@example.com", "access_token": "t2", "scopes": [DRIVE_SCOPE]},
     ]
     monkeypatch.setattr(
-        GmailSearchService, "credentials", classmethod(lambda cls, directory=None: accounts)
+        GmailSearchService,
+        "credentials",
+        classmethod(lambda cls, directory=None, **kwargs: accounts),
     )
     monkeypatch.setattr(service_module.imaplib, "IMAP4_SSL", Conn)
     connections, error, failures = GmailSearchService._open_mailboxes()
@@ -677,7 +685,9 @@ def test_gmail_opens_only_accounts_granted_gmail(monkeypatch):
     assert opened == [b"user=mail@example.com"]
 
     monkeypatch.setattr(
-        GmailSearchService, "credentials", classmethod(lambda cls, directory=None: accounts[1:])
+        GmailSearchService,
+        "credentials",
+        classmethod(lambda cls, directory=None, **kwargs: accounts[1:]),
     )
     assert GmailSearchService._open_mailboxes() == ({}, service_module.NOT_CONNECTED_MESSAGE, [])
 
@@ -850,7 +860,9 @@ def test_an_account_that_fails_to_log_in_has_its_connection_closed(monkeypatch):
         GmailSearchService,
         "credentials",
         classmethod(
-            lambda cls: [{"email": "a@x.com", "access_token": "t", "scopes": [GMAIL_SCOPE]}]
+            lambda cls, **kwargs: [
+                {"email": "a@x.com", "access_token": "t", "scopes": [GMAIL_SCOPE]}
+            ]
         ),
     )
     connections, _error, failures = GmailSearchService._open_mailboxes()
