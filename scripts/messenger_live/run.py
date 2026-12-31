@@ -425,10 +425,13 @@ def report_dead_run() -> int:
     return 0
 
 
-def given_build(ragon: Path) -> dict[str, str]:
-    """Points the bridge at a build given on the command line (a local build in a scratch prefix)."""
+def given_build(ragon: Path, commit: str | None = None) -> dict[str, str]:
+    """Points the bridge at a build given on the command line, made from `commit` when that is named."""
     bridge.RAGON = ragon.resolve()
-    return installed_build(SOURCE_GIVEN)
+    build = installed_build(SOURCE_GIVEN)
+    if commit:
+        build["commit"] = commit
+    return build
 
 
 def run_suite(
@@ -438,11 +441,13 @@ def run_suite(
     send_notice: bool,
     debug: bool,
     ragon: Path | None = None,
+    commit: str | None = None,
 ) -> int:
     """Runs the chosen messengers' checks and writes the reports.
 
     With `ragon`, that binary is tested and the release marker is left as it is: a local build
-    says nothing about a release.
+    says nothing about a release. `commit` names what it was built from: the release gate accepts
+    the receipt for that commit only.
     """
     # The last run's kept replies go first: any set-up below may stop this run.
     (paths.telegram_dir() / telegram_suite.REPLIES_FILE).unlink(missing_ok=True)
@@ -452,7 +457,7 @@ def run_suite(
     guarded(
         run,
         HARNESS,
-        lambda: run.build.update(given_build(ragon) if ragon else tested_build(cache)),
+        lambda: run.build.update(given_build(ragon, commit) if ragon else tested_build(cache)),
     )
     if run.alerts():
         only = HARNESS  # no build to test: neither messenger is asked anything
@@ -521,6 +526,7 @@ def main() -> int:
         type=Path,
         help="test this ragon binary instead of the latest release; the release marker is left alone",
     )
+    go.add_argument("--commit", help="the full commit --ragon was built from (a release candidate)")
     sub.add_parser(
         INSTALL_TIMER, help="install the nightly user timer (18:00 UTC) and the after-merge one"
     )
@@ -542,8 +548,16 @@ def main() -> int:
         return link_telegram(args.qr, args.minutes, args.password_at_terminal)
     if args.command == LINK_SIGNAL:
         return link_signal(args.qr, args.minutes)
+    if args.commit and not args.ragon:
+        parser.error("--commit names the build given with --ragon")
     return run_suite(
-        args.only, args.take_over, args.signal_night_queue, args.notify, args.debug, args.ragon
+        args.only,
+        args.take_over,
+        args.signal_night_queue,
+        args.notify,
+        args.debug,
+        args.ragon,
+        args.commit,
     )
 
 

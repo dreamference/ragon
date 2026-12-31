@@ -188,6 +188,8 @@
 /runs/4947.sh @dreamference/quality
 /runs/6199.sh @dreamference/night-shift
 /runs/298.sh @dreamference/desktop
+/runs/6867.sh @dreamference/messengers
+/runs/6868.sh @dreamference/quality
 /tests/work_composer_driver.js @dreamference/quality
 /tests/test_phone_page_browser.py @dreamference/quality
 /tests/phone_page_driver.js @dreamference/quality
@@ -306,6 +308,7 @@
 /tests/test_messenger_node.py                    @dreamference/quality
 /tests/test_messenger_live_verdicts.py           @dreamference/quality
 /tests/test_release_build_telegram_gate.py       @dreamference/quality
+/scripts/messenger_release_gate.py               @dreamference/quality
 /scripts/desk_eval.py                           @dreamference/quality
 /scripts/browser_eval.py                        @dreamference/quality
 /tests/test_desk_eval.py                        @dreamference/quality

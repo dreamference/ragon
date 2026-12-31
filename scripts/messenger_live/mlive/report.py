@@ -149,6 +149,18 @@ def to_json(run: Run) -> str:
     )
 
 
+def to_receipt(run: Run) -> str:
+    """What the release gate reads (`scripts/messenger_release_gate.py`): verdicts and no text."""
+    return json.dumps(
+        {
+            "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.started)),
+            "exit_code": run.exit_code(),
+            "messengers": run.verdicts(),
+            "build": run.build,
+        }
+    )
+
+
 def _seconds(value: float | None) -> str:
     return "" if value is None else f"{value:.1f}"
 
@@ -197,7 +209,7 @@ def to_markdown(run: Run) -> str:
 
 
 def write(run: Run, folder: Path) -> tuple[Path, Path]:
-    """Writes both reports into `folder` (named by the run's start) and `latest.*` beside them."""
+    """Writes both reports into `folder` (named by the run's start), `latest.*` and the receipt."""
     folder.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(run.started))
     json_path, md_path = folder / f"{stamp}.json", folder / f"{stamp}.md"
@@ -207,4 +219,5 @@ def write(run: Run, folder: Path) -> tuple[Path, Path]:
         latest = folder / f"latest{path.suffix}"
         latest.unlink(missing_ok=True)
         latest.symlink_to(path.name)
+    (folder / "receipt.json").write_text(to_receipt(run))
     return json_path, md_path

@@ -75,7 +75,6 @@ def _refused(done: subprocess.CompletedProcess[str], why: str) -> None:
     assert why in done.stdout and "Traceback" not in done.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6868: no gate")
 def test_a_fresh_green_run_of_the_packaged_commit_is_accepted(receipt):
     path = receipt(*GREEN)
     done = _gate(path)
@@ -84,7 +83,6 @@ def test_a_fresh_green_run_of_the_packaged_commit_is_accepted(receipt):
     assert _gate(None, MESSENGER_LIVE_RECEIPT=path.read_text()).returncode == 0
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6868: no gate")
 @pytest.mark.parametrize(
     ("telegram", "signal", "options", "why"),
     [
@@ -106,7 +104,6 @@ def test_a_red_or_partial_run_is_refused(receipt, telegram, signal, options, why
     _refused(_gate(receipt(telegram, signal, *options)), why)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6868: no gate")
 def test_a_run_of_another_commit_or_release_is_refused(receipt):
     path = receipt(*GREEN)
     _refused(_gate(path, "--commit", "b" * 40), "another build")
@@ -118,7 +115,6 @@ def test_a_run_of_another_commit_or_release_is_refused(receipt):
     _refused(_gate(path), "another build")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6868: no gate")
 @pytest.mark.parametrize(("hours", "ok"), [(29, True), (31, False), (-2, False)])
 def test_a_result_older_than_a_day_and_a_margin_is_refused(receipt, hours, ok):
     path = receipt(*GREEN)
@@ -131,7 +127,6 @@ def test_a_result_older_than_a_day_and_a_margin_is_refused(receipt, hours, ok):
         _refused(_gate(path), "hours old")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6868: no gate")
 @pytest.mark.parametrize("text", ["", "not json", "[]", "{}", '{"messengers": 5, "started": 7}'])
 def test_no_result_is_a_refusal(tmp_path, text):
     path = tmp_path / "receipt.json"
@@ -141,7 +136,6 @@ def test_no_result_is_a_refusal(tmp_path, text):
     _refused(_gate(path), "no messenger result" if text != "{}" else "telegram: missing")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6868: no gate")
 def test_the_receipt_holds_verdicts_and_no_text(receipt):
     def half(run, *args):
         run.add(report.Result("telegram", "x", "bridge", "fail", detail="sk-made-up-key-0001"))

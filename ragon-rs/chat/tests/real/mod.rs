@@ -26,9 +26,11 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 pub fn enabled() -> bool {
-    if std::env::var("RAGON_E2E_MESSENGERS").is_ok_and(|v| v == "1") {
+    let on = |name: &str| std::env::var(name).is_ok_and(|v| v == "1");
+    if on("RAGON_E2E_MESSENGERS") {
         return true;
     }
+    assert!(!on("RAGON_RELEASE_GATE"), "RAGON_RELEASE_GATE=1 but RAGON_E2E_MESSENGERS=1 is not set: this test would report ok unrun");
     eprintln!("skipped: RAGON_E2E_MESSENGERS=1 is not set");
     false
 }

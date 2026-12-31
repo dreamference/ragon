@@ -33,7 +33,6 @@ use tokio::sync::mpsc;
 /// Without `RAGON_E2E_MESSENGERS=1` these tests are skipped and report ok. In a release-gate run
 /// (`RAGON_RELEASE_GATE=1`) that is a failure: a test that did not run proves nothing.
 #[test]
-#[ignore = "bug #6868"]
 fn a_release_gate_run_fails_instead_of_skipping() {
     let run = |gate: &str| {
         std::process::Command::new(std::env::current_exe().unwrap())
