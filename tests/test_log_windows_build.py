@@ -28,7 +28,6 @@ def _has_target() -> bool:
 
 
 @pytest.mark.skipif(not _has_target(), reason=f"needs cargo and the {TARGET} standard library")
-@pytest.mark.xfail(strict=True, reason="bug #6668: two windows-sys features are not named")
 def test_the_log_crate_compiles_for_windows_on_its_own(tmp_path: Path) -> None:
     """The library alone first, then with its tests, as `cargo test -p ragon-log` builds it."""
     crate = tmp_path / "log"
