@@ -89,7 +89,7 @@ class Placement:
         self._gives = 0
         self._arrivals = 0
 
-    def arrive(
+    def arrive(  # noqa: PLR0913 - each is one thing that the placement of a request goes by
         self,
         user: str,
         session: str | ForkedSession | ConversationStart | None,
