@@ -14,6 +14,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}"
 cargo test --release -p codex-network-proxy --lib --no-run --message-format=json > "$fixture/build.json"
 binary=$(jq -er 'select(.reason == "compiler-artifact" and .profile.test and .executable != null) | .executable' "$fixture/build.json")
 
+mkdir -p "$fixture/home"
 getent ahostsv4 localhost | awk 'NR == 1 {print $1, "localhost api.github.com"}' > "$fixture/hosts"
 test -s "$fixture/hosts"
 tests=(
@@ -25,7 +26,8 @@ tests=(
     socks5::tests::handle_socks5_tcp_blocks_hooked_non_https_host_in_full_mode
 )
 sandbox=(bwrap --unshare-net --ro-bind / / --dev /dev --proc /proc
-    --bind "$fixture" "$fixture" --ro-bind "$fixture/hosts" /etc/hosts)
+    --bind "$fixture" "$fixture" --ro-bind "$fixture/hosts" /etc/hosts
+    env HOME="$fixture/home")
 "${sandbox[@]}" "$binary" --list --exact "${tests[@]}" > "$fixture/tests"
 test "$(grep -c ': test$' "$fixture/tests")" -eq "${#tests[@]}"
 "${sandbox[@]}" "$binary" --exact "${tests[@]}"
