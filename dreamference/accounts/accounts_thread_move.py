@@ -279,8 +279,9 @@ class AccountsThreadMove:
                     rows[f"{path.name}/{table}"] = count
                 if path.name == THREADS_DB:
                     threads = sorted(r[0] for r in db.execute("SELECT id FROM threads"))
+        # Manifests predate the JSONL parser. Keep their persisted counts compatible.
         lines = {
-            name: len(cls._lines(cls._read(home / name)))
+            name: len(cls._read(home / name).splitlines())
             for name, _ in INDEX_FILES
             if (home / name).exists()
         }
