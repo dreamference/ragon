@@ -84,7 +84,7 @@ impl Exporter {
         }
         let mut child = command
             .spawn()
-            .map_err(|e| format!("{}: {e}", program.display()))?;
+            .map_err(|e| format!("the telemetry exporter cannot be run ({})", e.kind()))?;
         let (give, said) = channel();
         if let Some(out) = child.stdout.take() {
             std::thread::spawn(move || {
@@ -136,7 +136,6 @@ mod tests {
 
     /// #1405: the line for the log holds no path of this machine.
     #[test]
-    #[ignore = "bug #1405"]
     fn an_exporter_that_cannot_be_started_is_told_without_its_path() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-folder");
         let Err(said) = Exporter::start(&folder.join("ragon-telemetry-export")) else { panic!("it started") };
