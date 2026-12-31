@@ -2738,6 +2738,70 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         assert!(unexpected_argument(&words(&["ask", "--any", "free", "words"])).is_none(), "ask takes a free question");
     }
 
+    thread_local! {
+        /// The system a test says it runs on. Each test has a thread of its own.
+        pub(super) static SYSTEM: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The status line and the body of one request to the server on loopback `port`.
+    fn http(port: u16, method: &str, path: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/html\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        answer
+    }
+
+    /// Bug #5595: a Mac without a primary keeps no accounts, so its sign-in page lets nobody in. The
+    /// real server and the real commands, told that they run on macOS.
+    #[tokio::test]
+    #[ignore = "bug #5595: a Mac without a primary shows a sign-in page that nobody can pass"]
+    async fn a_mac_without_a_primary_offers_no_sign_in() {
+        SYSTEM.set(Some("macos"));
+        let home = scratch("mac-alone");
+        std::fs::create_dir_all(home.join(".ragon")).unwrap();
+        let environment = Environment {
+            codex_home: home.join(".ragon"),
+            home: home.clone(),
+            ragon: PathBuf::from("/nonexistent/ragon"),
+            child_env: Vec::new(),
+        };
+        let state = environment.state_dir();
+        let words = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let args = words(&["--port", "0"]);
+        let gate = RunnerGate::for_ragon_path(environment.ragon.clone());
+        let asked = async {
+            let mut port = 0;
+            for _ in 0..200 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                port = running_port(&state);
+                let asked = state.clone();
+                if tokio::task::spawn_blocking(move || probe(&asked, port).is_some()).await.unwrap() {
+                    break;
+                }
+            }
+            let answers = tokio::task::spawn_blocking(move || (http(port, "GET", "/"), http(port, "POST", "/api/auth/login")))
+                .await
+                .unwrap();
+            (answers, run_cli(&words(&["open", "--print-url"]), environment.clone()).await)
+        };
+        let ((page, login), open) = tokio::select! {
+            code = serve_command(&args, &environment, gate) => panic!("the server ended with {code}"),
+            asked = asked => asked,
+        };
+        let _ = std::fs::remove_dir_all(&home);
+        for answer in [page, login] {
+            assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+            assert!(answer.contains("this Mac keeps no accounts"), "{answer}");
+        }
+        assert_eq!(open, 1, "`ragon web open` names no page to sign in at");
+    }
+
     #[tokio::test]
     async fn serve_refuses_the_lan_on_a_machine_that_is_not_an_advertised_node() {
         let home = scratch("refuse");
