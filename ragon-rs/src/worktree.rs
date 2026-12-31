@@ -1945,6 +1945,38 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6676"]
+    fn a_session_of_a_moved_repository_can_be_applied_or_discarded() {
+        let fixture = Fixture::new("moved");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (mut session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        session.pid = 0;
+        session.write().unwrap();
+        std::fs::write(session.checkout.join("auth.py"), "changed\n").unwrap();
+        let moved = fixture.root.join("moved");
+        std::fs::rename(&repo, &moved).unwrap();
+
+        // Before git knows where the repository is now, both refusals say how to tell it.
+        for action in ["apply", "discard"] {
+            let (lines, code) = command(&home, &moved, &format!("{action} {}", session.id), false);
+            assert_eq!(code, 1, "{lines:?}");
+            assert!(lines.iter().any(|line| line.contains("git worktree repair")), "{action}: {lines:?}");
+        }
+        run_git(&moved, &["worktree", "repair"]);
+
+        let (lines, _) = command(&home, &moved, "list", false);
+        assert!(lines[0].starts_with(&session.id), "{lines:?}");
+        let (lines, code) = command(&home, &moved, &format!("apply {}", session.id), false);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(std::fs::read_to_string(moved.join("auth.py")).unwrap(), "changed\n");
+        let (lines, code) = command(&home, &moved, &format!("discard {}", session.id), false);
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!session.home.exists());
+        assert_eq!(run_git(&moved, &["branch", "--list", &session.branch]).trim(), "");
+        assert!(!run_git(&moved, &["worktree", "list", "--porcelain"]).contains(&session.id));
+    }
+
+    #[test]
     fn the_list_leaves_out_the_sessions_of_another_repository() {
         let fixture = Fixture::new("list-other");
         let (home, repo) = (fixture.home(), fixture.repo());
