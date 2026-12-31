@@ -141,6 +141,11 @@ def test_the_picker_shows_every_attempt_in_order_only_with_the_switch(tmp_path, 
             set_remote_sessions(c.nodes["P"]["state"], True)
             await two_finished_attempts(c)
             set_remote_sessions(c.nodes["P"]["state"], enabled)
+            # The client sends its sign-in only to a primary that says who it is and that it has accounts.
+            identity = dict.fromkeys(("node_id", "name", "primary_id", "primary_name"), "P")
+            (c.nodes["P"]["state"] / "node.json").write_text(
+                json.dumps({**identity, "accounts": True}), encoding="utf-8"
+            )
             home = tmp_path / "client"
             sign_in(home / ".ragon", ALICE, "P", Path(c.cas["P"]))
             env = {
