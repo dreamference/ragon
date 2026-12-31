@@ -248,6 +248,36 @@ describe("App", () => {
     expect(host.querySelector(".composer textarea")).not.toBeNull();
   });
 
+  it.fails.each(["exit", "restart"])("offers Send, not Stop, for the open chat whose turn ended with its server (%s, bug #6799)", async (how) => {
+    window.location.hash = "#work";
+    const thread = { ...THREAD, cwd: "/scratch/project", preview: "a long task" };
+    const requests = fakeBridge({
+      launchTarget: { cwd: null, thread: thread.id },
+      answers: {
+        "thread/list": { data: [thread], nextCursor: null },
+        "thread/resume": { thread },
+        // The next server reads the turn from its history, where it never ended.
+        "thread/read": { thread: { ...thread, turns: [{ id: "turn-1", items: [], status: "interrupted", error: null }] } },
+      },
+    });
+    const tell = (channel: string, payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel, payload } }));
+    const stop = () => host.querySelector('.composer button[aria-label="Stop"]');
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("thread/resume"));
+    await act(async () => tell("work://message", { method: "turn/started", params: { threadId: thread.id, turn: { id: "turn-1", items: [], status: "inProgress", error: null } } }));
+    expect(host.querySelector(".turn-inProgress")).not.toBeNull();
+    expect(stop()).not.toBeNull();
+
+    await act(async () => tell(`work://${how}`, null));
+    if (how === "exit") {
+      const retry = [...host.querySelectorAll<HTMLButtonElement>(".unreachable button")].find((button) => button.textContent === "Try again");
+      await act(async () => retry!.click());
+    }
+    await vi.waitFor(() => expect(requests.filter((request) => request.method === "initialize")).toHaveLength(2));
+    await vi.waitFor(() => expect(host.querySelector(".turn-interrupted")).not.toBeNull(), { timeout: 3_000 });
+    expect(stop()).toBeNull();
+  });
+
   it("starts a thread and a turn for a message sent from the composer", async () => {
     const requests = fakeBridge();
     await act(async () => root.render(<App />));

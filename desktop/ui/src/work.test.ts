@@ -286,6 +286,18 @@ describe("a scripted session", () => {
     expect(run([{ type: "server", status: "starting" }, { type: "server", status: "ready" }], exited).notices).toEqual(["the model server stopped"]);
   });
 
+  it.fails("a turn that ran when the server exited is not running after the window reconnects (bug #6799)", () => {
+    const running = run([note("turn/started", { threadId: "t1", turn: { id: "u1", status: "inProgress", items: [], error: null } })], opened);
+    expect(running.threads.t1.activeTurnId).toBe("u1");
+    const back = run([
+      { type: "server", status: "exited" },
+      { type: "server", status: "starting" },
+      { type: "server", status: "ready" },
+      { type: "threads", list: [thread("t1", "/home/u/project", 100)] },
+    ], running);
+    expect(back.threads.t1.activeTurnId).toBeNull();
+  });
+
   it("the server exiting drops the questions it can no longer take answers to", () => {
     const asked = run([{ type: "serverRequest", request: { id: 1, method: "item/fileChange/requestApproval", params: { threadId: "t1" } } as unknown as ServerRequest }], opened);
     expect(run([{ type: "server", status: "exited" }], asked).requests).toEqual([]);
