@@ -603,18 +603,19 @@ def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
         assert str(port) in capsys.readouterr().out
 
 
-def _run_with_late_gate_bind(port, late_holder, containers, enabled, active, command, **_):
+def _run_with_gate_start_failure(port, late_holder, containers, enabled, active, command, **_):
     status, stdout, stderr = 0, "", ""
     if command[:3] == ["docker", "rm", "-f"]:
         containers.discard(command[3])
-        if command[3] == f"dreamference-vllm-{port}":
+        if late_holder is not None and command[3] == f"dreamference-vllm-{port}":
             late_holder.bind((LOCAL, port))
             late_holder.listen()
     elif command[:2] == ["docker", "run"] and "--listen" in command:
-        assert late_holder.getsockname()[1] == port
-        status, stderr = 1, "address already in use"
+        status, stderr = 1, "gate start failed"
     elif command[:2] == ["docker", "run"]:
-        pytest.fail("the engine tried to take the port after the gate lost it")
+        if late_holder is not None:
+            pytest.fail("the engine tried to take the port after the gate lost it")
+        raise subprocess.CalledProcessError(1, command)
     elif command[:2] == ["docker", "inspect"]:
         status = 1
     elif command[:2] == ["docker", "ps"]:
@@ -627,8 +628,11 @@ def _run_with_late_gate_bind(port, late_holder, containers, enabled, active, com
     return subprocess.CompletedProcess(command, status, stdout, stderr)
 
 
-def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(tmp_path, monkeypatch, capsys):
-    """Losing a new port after preflight leaves the running gate's shared services alone."""
+@pytest.mark.parametrize("late_bind", [True, False], ids=["late-bind", "engine-fallback"])
+def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(
+    tmp_path, monkeypatch, capsys, late_bind
+):
+    """A refused bind or failed engine fallback leaves the running gate's shared units alone."""
     from dreamference.accounts import accounts_service
     from dreamference.node import gate_web_service
     from dreamference.vllm_server.model_gate import ModelGate
@@ -665,10 +669,18 @@ def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(tmp_path, m
         monkeypatch.setattr(
             subprocess,
             "run",
-            partial(_run_with_late_gate_bind, port, late_holder, containers, enabled, active),
+            partial(
+                _run_with_gate_start_failure,
+                port,
+                late_holder if late_bind else None,
+                containers,
+                enabled,
+                active,
+            ),
         )
         ModelGate.require_ports(port)
-        with pytest.raises(SystemExit) as error:
+        failure = SystemExit if late_bind else subprocess.CalledProcessError
+        with pytest.raises(failure) as error:
             manager._launch(
                 ["docker", "run", "image"],
                 {
@@ -681,7 +693,8 @@ def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(tmp_path, m
                 gate=True,
                 background=False,
             )
-        assert error.value.code == 1
+        if late_bind:
+            assert error.value.code == 1
         assert str(port) in capsys.readouterr().out
         assert containers == live
         if enabled != units or active != units:
