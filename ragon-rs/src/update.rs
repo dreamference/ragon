@@ -3874,7 +3874,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     async fn mac_client_update_reconciles_a_replaced_web_agent() {
         let restart = || vec![String::from("replaced fixture agent restarted")];
         let lines = web_update_messages("macos", restart).await;
