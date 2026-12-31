@@ -487,7 +487,7 @@ fn private_ca_primary_judges_without_preloaded_trust() {
 
     let logs = tempfile::tempdir().unwrap();
     assert!(
-        server_judge(&gate.gate, logs.path()).is_some(),
+        server_judge(&gate.gate, logs.path(), None).is_some(),
         "the stored primary binding should allow model discovery in a fresh process"
     );
 }
