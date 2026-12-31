@@ -83,6 +83,8 @@ INDEX_FILES: Final[tuple[tuple[str, str], ...]] = (
 )
 CHAT_MAP: Final[str] = "chat/threads.json"
 SERVED_ACCOUNT: Final[str] = "web/served-account.json"
+# The folders of a home a move changes or compares: no other home may lie inside them.
+MANAGED: Final[tuple[str, ...]] = ("ask", "sessions", "archived_sessions", "shell_snapshots")
 PROC_FDS: Final[Path] = Path("/proc/self/fd")
 LSOF: Final[str] = "/usr/sbin/lsof"
 LSOF_TIMEOUT_S: Final[int] = 30
@@ -122,6 +124,48 @@ class AccountsThreadMove:
         return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))
 
     @classmethod
+    def refuse_shared(cls, home: Path, root: Path) -> None:
+        """Refuses a root that is the owner's home, or lies in its threads' folders (or it in them).
+
+        Args:
+            home: The owner's Ragon home.
+            root: The person's root.
+
+        Raises:
+            AccountsError: A move between the two would write into, and could delete, its source.
+        """
+        if cls._same_folder(home, root):
+            raise AccountsError(f"{root} is the owner's home itself: give their own --root")
+        for outer, inner in ((home, root), (root, home)):
+            within = inner.resolve()
+            for name, folder in itertools.product(MANAGED, (within, *within.parents)):
+                if cls._same_folder(outer / name, folder):
+                    raise AccountsError(
+                        f"{root} and the owner's home {home} overlap: {inner} lies in"
+                        f" {outer / name}"
+                    )
+
+    @classmethod
+    def _same_folder(cls, one: Path, other: Path) -> bool:
+        """Whether two paths lead to one folder, whatever case or links they are written with."""
+        if one.resolve() == other.resolve():
+            return True
+        return one.exists() and other.exists() and one.samefile(other)
+
+    @classmethod
+    def _refuse_served(cls, root: Path, user_id: str) -> None:
+        """Refuses a root whose `ragon web` serves another account, or one that cannot be read."""
+        served = root / SERVED_ACCOUNT
+        if not served.exists():
+            return
+        try:
+            value = json.loads(served.read_text(encoding="utf-8"))
+        except ValueError:
+            value = None
+        if not isinstance(value, dict) or value.get("user_id") != user_id:
+            raise AccountsError(f"{root} belongs to another account (see {served})")
+
+    @classmethod
     def prepare_root(cls, home: Path, root: Path, user_id: str) -> list[str]:
         """Creates a person's root: 0700, the owner's model settings without the owner's projects.
 
@@ -132,7 +176,12 @@ class AccountsThreadMove:
 
         Returns:
             list[str]: What was created; empty when the root was ready.
+
+        Raises:
+            AccountsError: The root is the owner's home, or belongs to another account.
         """
+        cls.refuse_shared(home, root)
+        cls._refuse_served(root, user_id)
         sessions = cls._checked_rollout_path(root, "sessions")
         made: list[str] = []
         for folder in (root, root / "web", sessions, root / "ask"):
@@ -287,8 +336,10 @@ class AccountsThreadMove:
             dict[str, Any]: `before`/`after` manifests of both homes and the moved items.
 
         Raises:
-            AccountsError: The move did not verify; the owner's home was restored.
+            AccountsError: The root is the owner's home, or the move did not verify and the
+                owner's home was restored.
         """
+        cls.refuse_shared(home, root)
         if not dry_run:
             cls._refuse_open(home, root)
         before = {"home": cls.manifest(home), "root": cls.manifest(root)}

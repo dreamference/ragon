@@ -458,6 +458,7 @@ class AccountsAdmin:
         backup = args.backup or data / "backups" / f"move-threads-{stamp}"
         manifest = args.manifest or data / "backups" / f"move-threads-{stamp}.manifest.json"
         cls._need_access(args.home, root, write=not args.dry_run)
+        AccountsThreadMove.refuse_shared(args.home, root)
         take = AccountsThreadMove.conversation_threads(args.take)
         keep = [t for path in args.keep for t in AccountsThreadMove.conversation_threads(path)]
         # A dry run changes nothing, so it takes no lock.

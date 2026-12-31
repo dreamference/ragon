@@ -1083,7 +1083,6 @@ def test_restore_refuses_second_restore_while_first_is_writing(tmp_path):
         assert AccountsThreadMove.restore(record) == record["before"]["home"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6754: move-threads writes into the owner's own home")
 @pytest.mark.parametrize("where", [".", "../home", "ask/inner", "sessions/inner"])
 def test_a_root_inside_the_owners_home_is_refused_before_anything_is_written(
     tmp_path, capsys, where
@@ -1111,7 +1110,6 @@ def test_a_root_inside_the_owners_home_is_refused_before_anything_is_written(
     assert not backup.exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6754: a move takes over another account's root")
 @pytest.mark.parametrize("served", ['{"user_id": "user-1"}\n', "[]", "not json"])
 def test_a_root_that_serves_another_account_is_refused(tmp_path, served):
     home, root = _home(tmp_path), tmp_path / "root"
