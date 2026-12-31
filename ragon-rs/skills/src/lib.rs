@@ -24,6 +24,7 @@ pub mod config_entries;
 pub mod frontmatter;
 pub mod glossary;
 pub mod install;
+pub mod kept;
 pub mod links;
 pub mod preflight;
 pub mod report;
