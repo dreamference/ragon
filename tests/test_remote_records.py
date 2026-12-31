@@ -749,7 +749,6 @@ def test_a_path_secret_that_cannot_be_used_is_never_made_anew(setup_world, capsy
 # -- the relay's commands and the control plane's secrets (tracker #4929) ------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4929: the box's relay is changed before the secrets are read")
 @pytest.mark.parametrize("command", ["relay", "relay-off"])
 @pytest.mark.parametrize("name", ["store-key", "relay-secret"])
 def test_a_relay_command_judges_the_secrets_before_it_changes_the_box(

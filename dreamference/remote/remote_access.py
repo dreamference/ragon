@@ -383,6 +383,18 @@ class RemoteAccess:
         for secret in ("relay-secret", "store-key", "admin-token"):
             RemoteSettings.read_private(secret)
 
+    @staticmethod
+    def _judge_control_plane_secrets() -> None:
+        """Reads the secrets the control plane's configuration is written from, before the box changes.
+
+        A relay command deploys the box first and writes that configuration after it.
+
+        Raises:
+            RemoteRecordError: One of them is there and cannot be used.
+        """
+        for secret in ("relay-secret", "store-key"):
+            RemoteSettings.read_private(secret)
+
     @classmethod
     def _stage_box_facts(cls, run: dict[str, Any]) -> bool:
         """Asks the box what it is: reachable, root, its architecture, packages and host key.
@@ -1201,6 +1213,7 @@ class RemoteAccess:
         if record is None or record.get("box_only"):
             print("❌ Remote access is not set up on this node (ragon-admin remote setup).")
             return 3
+        cls._judge_control_plane_secrets()
         dns_name = record["dns_name"]
         relay_name = (
             (name or record.get("relay_name") or RemoteSettings.default_relay_name(dns_name))
@@ -1275,6 +1288,7 @@ class RemoteAccess:
         if record is None or not record.get("relay_name"):
             print("The relay has no certificate of its own.")
             return 0
+        cls._judge_control_plane_secrets()
         if not RemoteRelayCertificate.off(record):
             print("❌ Could not put the relay back (ragon-admin remote status).")
             return 1
