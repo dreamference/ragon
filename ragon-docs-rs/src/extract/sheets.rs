@@ -3,19 +3,22 @@
 //!
 //! Each worksheet is read like a CSV file (csv.rs, Phase 0's form): its first non-empty row is
 //! the header, every other row is written `column: value, column: value`, 20 rows a unit, the
-//! header row being line 1 of the sheet's first unit. Every row of the sheet's used range is a line,
-//! empty ones included, so the locator is the sheet's own row numbers as the spreadsheet shows
-//! them (`sheet Budget, rows 2-21`); `read` takes `sheet Budget` or `sheet Budget, rows 5-9`.
+//! header row being line 1 of the sheet's first unit. Gaps within a unit keep their empty lines;
+//! entirely blank units are skipped. Locators use the worksheet's own row numbers
+//! (`sheet Budget, rows 2-21`); `read` takes `sheet Budget` or `sheet Budget, rows 5-9`.
 //! Dates are written `2025-03-14` (with the time when it has one), whole numbers without a
 //! decimal point. Each sheet is chunked apart from the others. At most [`super::csv::MAX_ROWS`] rows are read in a file.
 
+use std::collections::BTreeMap;
 use std::io::Cursor;
 
 #[path = "sheets_ods.rs"]
 mod ods;
+#[path = "sheets_xls.rs"]
+mod xls;
 
 use anyhow::{anyhow, Result};
-use calamine::{Data, Reader, SheetType};
+use calamine::{Data, DataRef, Reader, SheetType, Sheets};
 
 use super::csv::{MAX_ROWS, ROWS_PER_UNIT};
 use super::Unit;
@@ -51,112 +54,227 @@ fn cell(data: &Data) -> String {
     }
 }
 
+const MAX_CELLS: usize = 1_000_000;
+const TOO_LARGE: &str = "is too large to index";
+const UNREADABLE: &str = "could not be read, so it is not indexed";
+
 /// A workbook's worksheets as located units.
 pub fn sheets(bytes: &[u8]) -> Result<Vec<Unit>> {
     let bounded_ods = ods::without_oversized_sheets(bytes)?;
+    let (bounded_xls, oversized_xls) = xls::without_oversized_sheets(bytes)?;
     let source = bounded_ods
         .as_ref()
-        .map_or(bytes, |(zip, _)| zip.as_slice());
+        .map_or(bounded_xls.as_deref().unwrap_or(bytes), |(zip, _)| {
+            zip.as_slice()
+        });
     let mut workbook = calamine::open_workbook_auto_from_rs(Cursor::new(source))
         .map_err(|e| anyhow!("not a readable spreadsheet: {e}"))?;
-    let names: Vec<String> = workbook
+    let names: Vec<_> = workbook
         .sheets_metadata()
         .iter()
-        .filter(|s| s.typ == SheetType::WorkSheet)
-        .map(|s| s.name.clone())
+        .enumerate()
+        .filter(|(_, s)| s.typ == SheetType::WorkSheet)
+        .map(|(index, s)| (index, s.name.clone()))
         .collect();
     let mut units = Vec::new();
     let mut line = 1u32;
     let mut read = 0usize;
-    for (number, name) in names.into_iter().enumerate() {
+    for (number, (index, name)) in names.into_iter().enumerate() {
         let group = number as u32 + 1;
-        if bounded_ods
+        if oversized_xls.contains(&index) {
+            units.push(sheet_notice(&name, group, &mut line, TOO_LARGE));
+            continue;
+        }
+        if let Some((_, notice)) = bounded_ods
             .as_ref()
-            .is_some_and(|(_, oversized)| oversized.contains(&name))
+            .and_then(|(_, skipped)| skipped.iter().find(|(sheet, _)| sheet == &name))
         {
-            units.push(sheet_notice(
-                &name,
-                group,
-                &mut line,
-                "is too large to index",
-            ));
+            units.push(sheet_notice(&name, group, &mut line, notice));
             continue;
         }
-        let Ok(range) = workbook.worksheet_range(&name) else {
-            // Said in the index, not left out unseen while the other sheets are read.
-            units.push(sheet_notice(
-                &name,
-                group,
-                &mut line,
-                "could not be read, so it is not indexed",
-            ));
-            continue;
+        let mut sheet = SheetUnits::new(&name, group, line, read);
+        let result = match &mut workbook {
+            Sheets::Xlsx(book) => book
+                .worksheet_cells_reader(&name)
+                .map_err(anyhow::Error::from)
+                .and_then(|mut cells| {
+                    sheet.read_cells(|| Ok(cells.next_cell()?.map(formatted_cell)))
+                }),
+            Sheets::Xlsb(book) => book
+                .worksheet_cells_reader(&name)
+                .map_err(anyhow::Error::from)
+                .and_then(|mut cells| {
+                    sheet.read_cells(|| Ok(cells.next_cell()?.map(formatted_cell)))
+                }),
+            _ => workbook
+                .worksheet_range(&name)
+                .map_err(anyhow::Error::from)
+                .and_then(|range| {
+                    let (first_row, first_col) = range.start().unwrap_or_default();
+                    let mut cells = range.used_cells();
+                    sheet.read_cells(|| {
+                        Ok(cells.next().map(|(row, col, value)| {
+                            (
+                                (first_row + row as u32, first_col + col as u32),
+                                cell(value),
+                            )
+                        }))
+                    })
+                }),
         };
-        let Some((first_row, _)) = range.start() else {
-            continue;
-        };
-        let rows: Vec<Vec<String>> = range.rows().map(|r| r.iter().map(cell).collect()).collect();
-        let Some(header_at) = rows.iter().position(|r| r.iter().any(|c| !c.is_empty())) else {
-            continue;
-        };
-        let header = &rows[header_at];
-        let columns = header
-            .iter()
-            .filter(|h| !h.is_empty())
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        let heading = if columns.is_empty() {
-            name.clone()
-        } else {
-            format!("{name} > {columns}")
-        };
-        // Sheet rows from the header on, as the spreadsheet numbers them.
-        let start = first_row + header_at as u32 + 1;
-        let mut lines = vec![columns.clone()];
-        let mut unit_start = start;
-        let mut cut = false;
-        for (i, row) in rows[header_at + 1..].iter().enumerate() {
-            if read >= MAX_ROWS {
-                cut = true;
-                break;
+        match result {
+            Ok(cut) => {
+                if cut {
+                    sheet.partial();
+                }
+                sheet.flush();
+                line = sheet.line;
+                read = sheet.read;
+                units.extend(sheet.units);
+                if cut {
+                    break;
+                }
             }
-            read += 1;
-            let fields: Vec<String> = row
-                .iter()
-                .enumerate()
-                .filter(|(_, value)| !value.is_empty())
-                .map(|(c, value)| match header.get(c).filter(|h| !h.is_empty()) {
-                    Some(column) => format!("{column}: {value}"),
-                    None => value.clone(),
-                })
-                .collect();
-            lines.push(fields.join(", "));
-            let sheet_row = start + 1 + i as u32;
-            if lines.len() - usize::from(unit_start == start) == ROWS_PER_UNIT {
-                units.push(unit(
-                    &name, group, unit_start, sheet_row, &heading, &lines, &mut line,
-                ));
-                lines.clear();
-                unit_start = sheet_row + 1;
-            }
-        }
-        if cut {
-            lines.push(format!(
-                "[the rows after the first {MAX_ROWS} of this file are not indexed]"
-            ));
-        }
-        if lines.iter().any(|l| !l.is_empty()) {
-            let last = unit_start + lines.len() as u32 - 1;
-            units.push(unit(
-                &name, group, unit_start, last, &heading, &lines, &mut line,
-            ));
-        }
-        if cut {
-            break;
+            Err(_) => units.push(sheet_notice(&name, group, &mut line, UNREADABLE)),
         }
     }
     Ok(units)
+}
+
+fn formatted_cell(entry: calamine::Cell<DataRef<'_>>) -> ((u32, u32), String) {
+    let value = match entry.get_value() {
+        DataRef::SharedString(value) => value.split_whitespace().collect::<Vec<_>>().join(" "),
+        value => cell(&Data::from(value.clone())),
+    };
+    (entry.get_position(), value)
+}
+
+type SheetCell = ((u32, u32), String);
+
+struct SheetUnits<'a> {
+    name: &'a str,
+    group: u32,
+    line: u32,
+    read: usize,
+    header: BTreeMap<u32, String>,
+    heading: String,
+    first_data_row: u32,
+    unit_start: u32,
+    lines: Vec<String>,
+    units: Vec<Unit>,
+}
+
+impl<'a> SheetUnits<'a> {
+    fn new(name: &'a str, group: u32, line: u32, read: usize) -> Self {
+        Self {
+            name,
+            group,
+            line,
+            read,
+            header: BTreeMap::new(),
+            heading: String::new(),
+            first_data_row: 0,
+            unit_start: 0,
+            lines: Vec::new(),
+            units: Vec::new(),
+        }
+    }
+
+    fn read_cells(&mut self, mut next: impl FnMut() -> Result<Option<SheetCell>>) -> Result<bool> {
+        let mut row = 0;
+        let mut values = BTreeMap::new();
+        while let Some(((r, column), value)) = next()? {
+            let r = r
+                .checked_add(1)
+                .filter(|r| *r <= 1_048_576)
+                .ok_or_else(|| anyhow!("worksheet row is out of range"))?;
+            if r < row {
+                anyhow::bail!("worksheet rows are out of order");
+            }
+            if r != row && !values.is_empty() {
+                self.write_row(row, std::mem::take(&mut values));
+            }
+            row = r;
+            if !value.is_empty() {
+                if self.first_data_row != 0 && self.read == MAX_ROWS {
+                    return Ok(true);
+                }
+                values.insert(column, value);
+            }
+        }
+        if !values.is_empty() {
+            self.write_row(row, values);
+        }
+        Ok(false)
+    }
+
+    fn write_row(&mut self, row: u32, values: BTreeMap<u32, String>) {
+        if self.first_data_row == 0 {
+            let columns = values
+                .values()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.heading = format!("{} > {columns}", self.name);
+            self.header = values;
+            self.first_data_row = row + 1;
+            self.unit_start = row;
+            self.lines.push(columns);
+            return;
+        }
+
+        self.read += 1;
+        let width = ROWS_PER_UNIT as u32;
+        let start = self.first_data_row + (row - self.first_data_row) / width * width;
+        if start > self.unit_start && start != self.first_data_row {
+            let end = if self.unit_start < self.first_data_row {
+                self.first_data_row + width
+            } else {
+                self.unit_start + width
+            };
+            self.lines
+                .resize((end - self.unit_start) as usize, String::new());
+            self.flush();
+            self.unit_start = start;
+        }
+        self.lines
+            .resize((row - self.unit_start) as usize, String::new());
+        let fields = values
+            .into_iter()
+            .map(|(column, value)| match self.header.get(&column) {
+                Some(label) => format!("{label}: {value}"),
+                None => value,
+            })
+            .collect::<Vec<_>>();
+        self.lines.push(fields.join(", "));
+    }
+
+    fn partial(&mut self) {
+        if self.lines.len() == ROWS_PER_UNIT + usize::from(self.unit_start < self.first_data_row) {
+            let next = self.unit_start + self.lines.len() as u32;
+            self.flush();
+            self.unit_start = next;
+        }
+        self.lines.push(format!(
+            "[the rows after the first {MAX_ROWS} of this file are not indexed]"
+        ));
+    }
+
+    fn flush(&mut self) {
+        if !self.lines.is_empty() {
+            let last = self.unit_start + self.lines.len() as u32 - 1;
+            self.units.push(unit(
+                self.name,
+                self.group,
+                self.unit_start,
+                last,
+                &self.heading,
+                &self.lines,
+                &mut self.line,
+            ));
+            self.lines.clear();
+        }
+    }
 }
 
 fn sheet_notice(sheet: &str, group: u32, line: &mut u32, notice: &str) -> Unit {

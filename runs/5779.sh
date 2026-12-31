@@ -18,7 +18,21 @@ trap receipt EXIT
 repo=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 head=${RUN_HEAD:-$(git -C "$repo" rev-parse HEAD)}
 log=$(mktemp "${RUN_WORK_DIR:-${TMPDIR:-/tmp}}/ragon-5779.XXXXXXXX")
-name=oversized_ods_sheet_is_reported_and_other_sheets_are_indexed
-cargo test --locked --manifest-path "$repo/ragon-docs-rs/Cargo.toml" -j "${CARGO_BUILD_JOBS:-4}" \
-    --test index "$name" -- --exact | tee "$log"
-grep -Fxq "test $name ... ok" "$log"
+cargo_args=(--locked --manifest-path "$repo/ragon-docs-rs/Cargo.toml" -j "${CARGO_BUILD_JOBS:-4}" --test index)
+original=oversized_ods_sheet_is_reported_and_other_sheets_are_indexed
+cargo test "${cargo_args[@]}" "$original" -- --exact | tee "$log"
+grep -Fxq "test $original ... ok" "$log"
+
+cargo test "${cargo_args[@]}" spreadsheet_budget_ | tee "$log"
+for case in \
+    ods_counts_retained_sheets_together \
+    ods_ignores_nested_table_counters \
+    ods_isolates_bad_repeat \
+    sparse_rows_keep_later_sheets_and_locations \
+    xml_stops_reading_after_the_retained_prefix \
+    xls_counts_retained_sheets_together \
+    xls_reports_oversized_sheet_and_preserves_summary \
+    xlsb_stops_reading_after_the_retained_prefix
+do
+    grep -Fxq "test spreadsheet_budget_$case ... ok" "$log"
+done
