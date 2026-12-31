@@ -655,6 +655,90 @@ function Test-SshConsent {
 }
 
 # The pairing offer after the install: only behind the switch, with consent for SSH and at a console.
+# Undo and uninstall must still take the block out where sshd cannot check the result: the server
+# was removed (ProgramData\ssh\sshd_config stays), or the file fails sshd -t without the block too.
+function Test-SshdRemoval {
+    $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-sshd-removal-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $Temp | Out-Null
+    try {
+        $Sshd = Join-Path $Temp "sshd.fixture"
+        Set-Content -LiteralPath $Sshd -Value "recorded executable"
+        $Config = Join-Path $Temp "sshd_config"
+        $Record = Join-Path $Temp "node-ssh-consent"
+        $Block = Get-NodeSshdBlockText "RagonJob" $true
+        $Own = "Port 22`r`n"
+        $Mode = @{ Rejects = ""; Consent = $false }
+        function Invoke-NodeNative($Tool, $Arguments) {
+            $script:NodeNativeOutput = @()
+            if ($Tool -ne $Sshd) { return 0 }
+            $Checked = [IO.File]::ReadAllText($Arguments[2])
+            if ($Mode.Rejects -eq "every file") { return 255 }
+            if ($Mode.Rejects -eq "without the block" -and -not $Checked.Contains($NodeSshdBegin)) { return 255 }
+            return 0
+        }
+        function Stop-NodeProcesses { }
+        function Remove-NodeRollback { }
+        function Remove-NodeNightTimer { }
+        function Save-NodeWayBack { }
+        function Remove-NodeChoice { }
+        function Start-Sleep { }
+        $Control = @{
+            Read = { $null }
+            Tell = { }
+            RequireConsole = { }
+        }
+        # Uninstall is followed to its first step after the block is gone, and ends there.
+        $Hooks = @{
+            SshControl = $Control
+            JobService = { $null }
+            RevokeCounters = { }
+            RemoveFirewall = { if ($Mode.Consent) { throw "past the undo" } }
+            RestartSshd = { throw "past the removal" }
+        }
+        $Paths = @{ Record = (Join-Path $Temp "record"); SshConsent = $Record; Bin = (Join-Path $Temp "bin"); Rescue = $Temp }
+        function Reset-Sshd([bool]$Consent) {
+            $Mode.Consent = $Consent
+            [IO.File]::WriteAllText($Config, $Own + $Block)
+            Remove-Item -LiteralPath $Record -ErrorAction SilentlyContinue
+            if ($Consent) {
+                New-NodeSshConsentRecord $Record @{ AddedBlock = $true; Config = $Config; Blocks = @($Block); AddedNewline = $false; CreatedUserSid = ""; Started = $false; Startup = "Disabled" }
+            }
+        }
+
+        foreach ($Case in @(@("sshd.exe is gone", $null, ""), @("the file fails sshd -t by itself", $Sshd, "every file"))) {
+            $Name = $Case[0]
+            $Tool = $Case[1]
+            $Mode.Rejects = $Case[2]
+            $Tools = @{ Sc = "sc"; Ragon = "ragon"; Sshd = $Tool }
+
+            Reset-Sshd $true
+            $Said = try { Remove-NodeSshConsent $Record $Control $Tool; "" } catch { $_.Exception.Message }
+            Check "undo where ${Name}: no error" $Said ""
+            Check "undo where ${Name}: the block and the receipt are gone" "$([IO.File]::ReadAllText($Config) -ceq $Own) $(Test-Path -LiteralPath $Record)" "True False"
+
+            Reset-Sshd $true
+            Throws "uninstall with a consent where ${Name}: goes past the undo" { Uninstall-RagonNode $Paths $Tools $Hooks $Config $false } "past the undo"
+            Check "uninstall with a consent where ${Name}: the block is gone" ([IO.File]::ReadAllText($Config)) $Own
+
+            Reset-Sshd $false
+            Throws "uninstall of a paired node where ${Name}: goes past the removal" { Uninstall-RagonNode $Paths $Tools $Hooks $Config $false } "past the removal"
+            Check "uninstall of a paired node where ${Name}: the block is gone" ([IO.File]::ReadAllText($Config)) $Own
+            Check "where ${Name}: no candidate file is left" (@(Get-ChildItem -LiteralPath $Temp -Filter "*.tmp").Count) 0
+        }
+
+        # What stays refused: a removal that would break a file sshd accepts, and any install edit unchecked.
+        $Mode.Rejects = "without the block"
+        Reset-Sshd $false
+        Throws "a removal that breaks a file sshd accepted is refused" { Remove-NodeSshdBlock $Config $Sshd } "was not changed: sshd -t rejected it \(255\)"
+        Check "and the file stays" ([IO.File]::ReadAllText($Config)) ($Own + $Block)
+        [IO.File]::WriteAllText($Config, $Own)
+        Throws "an install without sshd.exe still refuses" { Set-NodeSshdBlock $Config "RagonJob" $null } "not found"
+        Check "and leaves the file" ([IO.File]::ReadAllText($Config)) $Own
+    } finally {
+        Remove-Item -Recurse -Force -LiteralPath $Temp
+    }
+}
+
 function Test-PairingRequest {
     $Record = [IO.Path]::GetTempFileName()
     try {
@@ -1124,6 +1208,7 @@ if ($LateSshOnly) {
 
 if ($SshConsentOnly) {
     Test-SshConsent
+    Test-SshdRemoval
     Test-PairingRequest
     if ($Failures) { throw "$Failures of $Count SSH consent checks failed" }
     Write-Host "All $Count SSH consent checks passed."
@@ -1142,6 +1227,7 @@ if ($KindOnly) {
 Test-LateSshModelRollback
 
 Test-SshConsent
+Test-SshdRemoval
 Test-PairingRequest
 Test-FreshSidecarJournal
 
