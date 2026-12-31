@@ -571,6 +571,13 @@
   {
    "file": "App.tsx",
    "in": "App",
+   "text": "if (bridge.host() === \"web\") return notice(bridge.browserWorkAttachmentNotice);",
+   "decision": "keep",
+   "note": "web-only: a browser gives no path for a dropped file, so Work says where to attach it; ide takes the non-web branch"
+  },
+  {
+   "file": "App.tsx",
+   "in": "App",
    "text": "if (bridge.host() === \"electron\") {",
    "decision": "keep",
    "note": "The Electron renderer preflights attachment uploads before starting a chat; other hosts skip this check."
@@ -907,7 +914,7 @@
   {
    "file": "bridge.ts",
    "in": "workAttach",
-   "text": "if (host() === \"web\") throw new Error(\"Pasted images reach Work in the desktop app; in a browser, dr",
+   "text": "if (host() === \"web\") throw new Error(browserWorkAttachmentNotice);",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
   },
