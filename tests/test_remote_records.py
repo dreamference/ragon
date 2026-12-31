@@ -82,7 +82,7 @@ def _held(path: Path) -> bytes:
 def _files() -> dict[str, tuple[int, int]]:
     """Every file of remote access with its size and time of change; a lock file is no record."""
     folder = RemoteSettings.folder()
-    found = {str(path.relative_to(folder)): path.lstat() for path in folder.rglob("*")}
+    found = {path.relative_to(folder).as_posix(): path.lstat() for path in folder.rglob("*")}
     locks = ("hooks.lock", "public-route.lock")
     return {n: (s.st_size, s.st_mtime_ns) for n, s in found.items() if n not in locks}
 
@@ -504,12 +504,6 @@ def test_setup_never_makes_a_secret_anew_that_is_there(seams, monkeypatch, capsy
 
 
 @pytest.mark.parametrize("name", ["store-key", "relay-secret"])
-@pytest.mark.xfail(
-    os.name == "nt",
-    strict=True,
-    raises=KeyError,
-    reason="bug #5123: snapshot keys use the Windows separator",
-)
 def test_the_control_planes_configuration_is_not_written_without_a_usable_secret(name):
     for secret in ("store-key", "relay-secret"):
         RemoteSettings.write_private(secret, "kept\n")

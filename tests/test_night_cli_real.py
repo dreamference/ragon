@@ -391,12 +391,6 @@ def _init_scratch_git_repo_with_findings(tmp_path: Path) -> tuple[Path, Path]:
     return repo, log_path
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32",
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5123: the fixture expects the Unix interpreter spelling",
-)
 def test_night_autofill_cli_dry_run_and_fill_on_scratch_git_repo_with_todo_and_failing_test(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -445,9 +439,10 @@ def test_night_autofill_cli_dry_run_and_fill_on_scratch_git_repo_with_todo_and_f
     ]
     queued_tasks = NightShiftQueue.tasks(night_dir)
     assert len(queued_tasks) == 2
+    python = "python" if sys.platform == "win32" else "python3"
     assert {t["test"] for t in queued_tasks} == {
-        "python3 -m pytest tests/test_calc.py::test_total_with_tax -q",
-        "python3 -m pytest tests/ -q",
+        f"{python} -m pytest tests/test_calc.py::test_total_with_tax -q",
+        f"{python} -m pytest tests/ -q",
     }
     assert len(json.loads((night_dir / "autofill.json").read_text(encoding="utf-8"))) == 2
 

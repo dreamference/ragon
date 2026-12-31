@@ -12,6 +12,7 @@ import urllib.request
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from advisor_box import AdvisorBox
@@ -33,6 +34,7 @@ from dreamference.advisor.link_binding import LINK_FILES
 from dreamference.advisor.process_engine import GIVE_UP_S, NEXT_WAIT_S
 from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR
 from dreamference.advisor.stage_record import StageRecord
+from dreamference.cli import advisor_command
 from dreamference.cli.advisor_command import CHAIN_USAGE, USAGE, AdvisorCommand
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.node.node_pairing import NodePairing
@@ -521,16 +523,11 @@ def test_with_the_switch_on_the_shipped_command_takes_three_machines(
     assert "--machines" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32",
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5123: the Mac chain fixture uses the host platform",
-)
 def test_status_with_the_switch_on_and_nothing_set_up_names_the_chain_program(
     tmp_path, monkeypatch, capsys
 ) -> None:
     """Bug #3310: the missing program is the chain's, not the pair's."""
+    monkeypatch.setattr(advisor_command, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PATH", str(tmp_path))
     config = tmp_path / "ragon.toml"

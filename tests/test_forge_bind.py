@@ -3,7 +3,7 @@
 `ip` never runs: `subprocess.run` is a stand-in. The addresses are labels, not real addresses.
 """
 
-import os
+import shlex
 import subprocess
 from types import SimpleNamespace
 
@@ -74,12 +74,6 @@ def test_only_each_ipv4_address_is_kept_once(monkeypatch):
     assert ForgeBind.lan_addresses(interfaces, avahi_text="") == ["lan-a", "lan-b"]
 
 
-@pytest.mark.xfail(
-    os.name == "nt",
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5123: the service stand-in emits an unquoted Windows path",
-)
 def test_forge_leaves_out_interfaces_denied_by_the_running_avahi(monkeypatch, tmp_path):
     default = tmp_path / "avahi-daemon.conf"
     active = tmp_path / "avahi-daemon-active.conf"
@@ -87,15 +81,17 @@ def test_forge_leaves_out_interfaces_denied_by_the_running_avahi(monkeypatch, tm
     active.write_text("[server]\ndeny-interfaces=wlan0,enx*\n", encoding="utf-8")
     monkeypatch.setattr(forge_bind, "AVAHI_CONF", default)
 
+    active_arg = shlex.quote(active.as_posix())
+
     def run(command, **_kwargs):
         assert command[0] == "systemctl"
         if command[1] == "cat":
-            stdout = f"[Service]\nExecStart=/usr/sbin/avahi-daemon -s -f {active}\n"
+            stdout = f"[Service]\nExecStart=/usr/sbin/avahi-daemon -s -f {active_arg}\n"
         else:
             assert command[1] == "show"
             value = (
                 "{ path=/usr/sbin/avahi-daemon ; "
-                f"argv[]=/usr/sbin/avahi-daemon -s -f {active} ; "
+                f"argv[]=/usr/sbin/avahi-daemon -s -f {active_arg} ; "
                 "ignore_errors=no ; }"
             )
             stdout = value if "--value" in command else f"ExecStart={value}"
