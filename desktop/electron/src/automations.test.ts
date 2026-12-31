@@ -132,6 +132,27 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  it("names this computer's zone on the list it reads from the store itself (bug #6387)", () => {
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const list = () => localAutomationsRequest(codexHome, home, "GET", "/api/automations") as { timezone?: string; machine: string; automations: { id: string; timezone?: string }[] };
+      // A new automation has no row to read the zone from.
+      expect(list().timezone).toBe(zone);
+      for (const [id, node] of [["mine", list().machine], ["theirs", "node-elsewhere"]]) {
+        const folder = path.join(codexHome, "automations", id);
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(path.join(folder, "automation.toml"), `version = 1\nid = "${id}"\n`);
+        const state = path.join(codexHome, "ragon-automations", id);
+        fs.mkdirSync(state, { recursive: true });
+        fs.writeFileSync(path.join(state, "ragon.toml"), `node = "${node}"\n`);
+      }
+      expect(list().automations.map((view) => [view.id, view.timezone])).toEqual([["mine", zone], ["theirs", undefined]]);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("handles create, list, partial patch and trash delete on the local store (#36256, #24007, #23798, #36225)", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
