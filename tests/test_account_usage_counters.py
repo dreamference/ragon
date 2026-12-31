@@ -4,12 +4,19 @@ import calendar
 import csv
 import io
 import json
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.usage import TEXT, UsageCounters
+
+from dreamference.node.service_key import ServiceKey
+from test_accounts_oauth import call, sign_in
+from test_admin_accounts import PrimaryAccountsEnv
 
 PLANTED = "the secret plan for the launch party"
 
@@ -248,3 +255,49 @@ def test_ingests_the_web_crates_snapshot(counters):
     assert counters.ingest(json.loads(text)) == 2
     rows = {r["user"]: r["sessions"] for r in counters.report("2026-11-20", "2026-11-20")}
     assert rows == {"alice": 2, "bob": 1}
+
+
+def test_admin_usage_life_cycle_populates_daily_peaks():
+    primary = PrimaryAccountsEnv(Path.home())
+    with closing(primary.open_store().db) as db:
+        assert (
+            db.execute("SELECT name FROM sqlite_master WHERE name = 'usage_counters'").fetchone()
+            is None
+        )
+
+    store = primary.open_store()
+    with closing(store.db):
+        oauth = AccountsService.build(store)
+        desktop = sign_in(oauth, "ana", "member-pass", machine="desk")
+        browser = sign_in(oauth, "ana", "member-pass", client_id="ragon-web", machine="public-web")
+        user_token = desktop["access_token"]
+        assert (
+            call(oauth, "POST", "/ragon/v1/users/me/keys", user_token, {"name": "editor"})[0] == 200
+        )
+        service = store.ensure_service_account("0f8e1c52-aaaa-bbbb-cccc-123456789abc")
+        key = store.mint_key(service["username"], "node")
+        path = ServiceKey.path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(key, encoding="utf-8")
+        path.chmod(0o600)
+        headers = {
+            "authorization": f"Bearer {key}",
+            "content-type": "application/json",
+            "x-ragon-web-session": browser["refresh_token"],
+        }
+        route = "/ragon/v1/usage/web-sessions"
+        for count in (1, 2, 1, 2):
+            assert (
+                oauth.handle("POST", route, headers, json.dumps({"sessions": count}).encode())[0]
+                == 200
+            )
+        assert call(oauth, "DELETE", "/ragon/v1/users/me/keys/editor", user_token)[0] == 200
+        assert store.revoke_refresh_token(desktop["refresh_token"])
+        store.record_usage("ana", "web", 12, 3)
+        day = UsageCounters(store).today()
+
+    report = primary.run("node.user.usage", {"from": day, "to": day, "by": "user"})
+    assert report["ok"], report
+    assert [row for row in report["fields"]["rows"] if row["key"] == "ana"] == [
+        {"key": "ana", "devices": 2, "sessions": 2, "tokens": 15, "keys": 1}
+    ]
