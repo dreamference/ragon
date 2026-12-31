@@ -8,8 +8,10 @@ restore and the stored state are real.
 
 import errno
 import json
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -315,3 +317,145 @@ def test_an_update_tells_once_that_the_copy_stopped_and_stays(machine, monkeypat
     assert "stopped" in said and "Nothing was deleted" in said and data.is_dir()
     ForgeService.rebind()
     assert "Nothing was deleted" not in capsys.readouterr().out
+
+
+# -- a restore that a power cut or a kill breaks off ------------------------------------------------
+
+
+class PowerCut(BaseException):
+    """Ends the restore where it is raised: no `except OSError` of the restore sees it."""
+
+
+@pytest.fixture
+def broken_off(machine, repositories, monkeypatch):  # noqa: F811
+    """Break the restore off in this node's forge, then start its unit; see what the start finds."""
+    hold_a_set(repositories)
+    ForgeSettings.update_state(role="record")
+    ForgeSettings.write_secret("owner-password", "of-this-node")
+    data = ForgeSettings.data_dir()
+    (data / "git" / "repositories").mkdir(parents=True)
+    (data / "old").write_text("before", encoding="utf-8")
+    monkeypatch.setattr(ForgeContainer, "prepare_start", lambda: None)
+    monkeypatch.setattr(ForgeContainer, "ensure_network", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeContainer, "ensure_image", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeService, "run_arguments", classmethod(lambda cls: ["docker"]))
+
+    def found():
+        return {
+            "old": (data / "old").is_file(),
+            "restored": (data / "git" / "repositories" / "owner" / "demo.git").is_dir(),
+            "password": ForgeSettings.read_secret("owner-password"),
+        }
+
+    def cut(at):
+        replace, write_secret = Path.replace, ForgeSettings.write_secret
+
+        def rename(self, target):
+            moved = {"data": "before the renames", "data.restoring": "between the renames"}
+            if moved.get(self.name.split("-")[0]) == at:
+                raise PowerCut
+            return replace(self, target)
+
+        def write(cls, name, value):
+            if at == "after the renames" and name == "owner-password":
+                raise PowerCut
+            return write_secret(name, value)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "replace", rename)
+            patch.setattr(ForgeSettings, "write_secret", classmethod(write))
+            with pytest.raises(PowerCut):
+                ForgeMove.restore_here(ForgeBackup.received_dir() / NAME, None)
+
+    def start():
+        starts = []
+        monkeypatch.setattr("os.execvp", lambda *_: starts.append(found()))
+        ForgeService.run()
+        return starts
+
+    return SimpleNamespace(cut=cut, start=start, data=data)
+
+
+def beside(data, kind):
+    return [item for item in data.parent.iterdir() if item.name.startswith(f"data.{kind}-")]
+
+
+RESTORED = {"old": False, "restored": True, "password": "p" * 24}
+FORMER = {"old": True, "restored": False, "password": "of-this-node"}
+UNJOURNALED = pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6760: the data swap keeps no journal"
+)
+
+
+@UNJOURNALED
+@pytest.mark.parametrize("prepared", [False, True])
+@pytest.mark.parametrize("at", ["before the renames", "between the renames", "after the renames"])
+def test_interrupted_swap_finishes_move(broken_off, at, prepared):
+    broken_off.cut(at)
+    if prepared:
+        # `forge on` writes its units first, which makes the data folder.
+        (ForgeSettings.make_private_dirs() / "ragon").mkdir(exist_ok=True)
+    assert broken_off.start() == [RESTORED]
+    (aside,) = beside(broken_off.data, "before")
+    assert (aside / "old").read_text(encoding="utf-8") == "before"
+    assert beside(broken_off.data, "restoring") == []
+    ForgeSettings.write_secret("owner-password", "changed-since")
+    assert broken_off.start() == [{**RESTORED, "password": "changed-since"}], "it is done once"
+
+
+@UNJOURNALED
+@pytest.mark.parametrize("prepared", [False, True])
+def test_interrupted_swap_restores_former_directory(broken_off, prepared):
+    broken_off.cut("between the renames")
+    for building in beside(broken_off.data, "restoring"):
+        shutil.rmtree(building)
+    if prepared:
+        (ForgeSettings.make_private_dirs() / "ragon").mkdir(exist_ok=True)
+    assert broken_off.start() == [FORMER]
+    assert beside(broken_off.data, "before") == []
+    assert broken_off.start() == [FORMER]
+
+
+@UNJOURNALED
+def test_a_swap_that_cannot_be_settled_keeps_the_forge_stopped(broken_off, monkeypatch, capsys):
+    broken_off.cut("between the renames")
+
+    def refused(self, target):
+        raise OSError(errno.EIO, "Input/output error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", refused)
+        assert broken_off.start() == []
+    assert "Input/output error" in capsys.readouterr().err
+    assert broken_off.start() == [RESTORED], "the next start tries again"
+
+
+@UNJOURNALED
+def test_a_second_restore_first_settles_the_one_that_was_broken_off(broken_off, monkeypatch):
+    broken_off.cut("between the renames")
+    seen = []
+
+    def watched(cls, folder, target):
+        seen.append((broken_off.data / "git" / "repositories" / "owner" / "demo.git").is_dir())
+        raise RuntimeError("the second set is damaged")
+
+    monkeypatch.setattr(ForgeBackup, "unpack", classmethod(watched))
+    assert ForgeBackup.install_data(ForgeBackup.received_dir() / NAME) == (None, None)
+    assert seen == [True], "the forge's data folder was missing"
+    assert broken_off.start() == [RESTORED]
+
+
+def test_a_restore_that_was_put_back_is_not_finished_later(broken_off, monkeypatch):
+    replace = Path.replace
+
+    def refused(self, target):
+        if self.name.startswith("data.restoring-"):
+            raise OSError(errno.EIO, "Input/output error")
+        return replace(self, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", refused)
+        result = ForgeMove.restore_here(ForgeBackup.received_dir() / NAME, None)
+    assert not result["ok"] and "as it was" in result["error"]
+    assert broken_off.start() == [FORMER]
+    assert beside(broken_off.data, "restoring") == beside(broken_off.data, "before") == []
