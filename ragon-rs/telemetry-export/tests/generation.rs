@@ -317,7 +317,7 @@ fn recovered_collector_receives_pending_cumulative_snapshot() {
     let operation = Operation::registered("gate", "gate.route").unwrap();
     let span = TraceContext::root().unwrap();
     let record = Record::span(operation, &span, None, now_ns(), 5, Outcome::Ok).exportable(true);
-    b.generation.take(record.to_json().as_bytes());
+    b.generation.take(line(&[record]).as_bytes());
     assert_eq!(take_request().0, "POST /v1/traces HTTP/1.1");
     let (path, refused) = take_request();
     assert_eq!(path, "POST /v1/metrics HTTP/1.1");
