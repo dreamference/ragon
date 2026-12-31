@@ -566,7 +566,7 @@ fn an_enrolled_windows_purge_can_retry_after_the_box_answers() {
             Machine {
                 dirs: &dirs,
                 switches: &[],
-                supervisor: root.path().join("supervisor").join("node"),
+                supervisor: Ok(root.path().join("supervisor").join("node")),
                 program: PathBuf::from("ssh"),
                 ssh,
                 remove_renewal: &mut || Ok(()),
