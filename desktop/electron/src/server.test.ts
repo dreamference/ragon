@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { removeOrTell } from "./proof-holders";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
@@ -544,6 +545,6 @@ describe("the time limit of composing a prompt", () => {
     await expect(composePrompt(ragon, "work", path.join(dir, "cwd"), process.env, 5000)).rejects.toThrow("took too long");
     const pid = Number(fs.readFileSync(pidFile, "utf8"));
     expect(() => process.kill(pid, 0)).toThrow();
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeOrTell(dir, { recursive: true, force: true });
   });
 });

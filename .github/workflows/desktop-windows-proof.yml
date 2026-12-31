@@ -1,0 +1,399 @@
+# Temporary: the Windows desktop job of 0.9.12 on GitHub's machines, from a build that is already made.
+name: Windows desktop proof
+on:
+  push:
+    branches: ["r12/desktop-windows-proof"]
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  desktop:
+    name: Desktop app - ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: arm64
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch: x64
+    env:
+      INPUT_VERSION: "0.9.12"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-windows-${{ matrix.target }}
+          path: clients
+          run-id: "53000073218"
+          github-token: ${{ github.token }}
+      - name: Bundled binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Checked against the build's own sums file before anything is unpacked.
+          (cd clients && sha256sum -c "ragon-${{ matrix.target }}.sha256sums")
+          mkdir -p desktop/electron/resources
+          # Named exactly: `ragon-*` would also match ragon-search, ragon-fetch and ragon-code.
+          for name in ragon codex-code-mode-host codex-windows-sandbox-setup codex-command-runner; do
+            gunzip -c "clients/$name-${{ matrix.target }}.gz" > "desktop/electron/resources/$name.exe"
+          done
+          desktop/electron/resources/ragon.exe --version
+          version="$INPUT_VERSION"
+          [[ -n "$version" ]] || version="$(node -p 'require("./desktop/electron/package.json").version')"
+          echo "RAGON_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      # bash, so a failing command fails the step (pwsh would carry on past a native command's exit code).
+      - name: Work window frontend
+        working-directory: desktop/ui
+        shell: bash
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          set -euo pipefail
+          npm ci
+      - name: Build the app
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          # Electron 42's package has no install step: the binary is fetched the first time anything
+          # requires `electron`, and vitest's parallel workers raced each other to fetch it. Once,
+          # here, with one retry, before any test; a no-op when it is already there.
+          node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
+          npm run typecheck
+          npm run package
+          npm run test:bundles
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      # Tracker #862, the release check's Windows sign-in row: the packaged app signs in and out against a
+      # real gate and accounts service on this runner. scripts/required_ci_jobs.py looks the step up by name.
+      - name: Packaged desktop sign-in
+        timeout-minutes: 10
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          set -euo pipefail
+          # This job signs: only the hashed files, and no build backend fetched for the checkout
+          # (tracker #3903).
+          python -m pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/launcher-tests.txt
+          python -m pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/windows-builder.txt
+          python -m pip install --no-build-isolation --no-deps -e .
+          python scripts/desktop_signin_release_check.py \
+            --app "desktop/electron/out/Ragon-win32-${{ matrix.arch }}/Ragon.exe" --version "$RAGON_VERSION"
+      # Sign the app and its bundled programs before NSIS embeds them.
+      - name: Sign and verify packaged desktop programs
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX: ${{ '' }}
+          WINDOWS_SIGNING_PASSWORD: ${{ '' }}
+          WINDOWS_SIGNING_TIMESTAMP_URL: http://timestamp.digicert.com
+        run: ./release/sign-windows.ps1 -Directory "desktop/electron/out/Ragon-win32-${{ matrix.arch }}"
+      # The installer, built with makensis (where it comes from: below).
+      - name: Installer
+        id: installer
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX: ${{ '' }}
+          WINDOWS_SIGNING_PASSWORD: ${{ '' }}
+          WINDOWS_SIGNING_TIMESTAMP_URL: http://timestamp.digicert.com
+        run: |
+          # NSIS from the runner image if it has one, else NSIS 3.12 as electron-builder ships it, from its
+          # GitHub release and pinned by SHA-256 (Chocolatey's feed answered 503 in runs 39257291454 and
+          # 39269638527). makensis is an x86 program, which Windows on Arm emulates.
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
+          if ($makensis) { $makensis = $makensis.Source } else {
+            $makensis = @("${env:ProgramFiles(x86)}\NSIS\makensis.exe", "$env:ProgramFiles\NSIS\makensis.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $makensis) {
+            $bundle = Join-Path $env:RUNNER_TEMP "nsis-bundle-3.12.tar.gz"
+            Invoke-WebRequest -Uri "https://github.com/electron-userland/electron-builder-binaries/releases/download/nsis%402.0.1/nsis-bundle-3.12.tar.gz" -OutFile $bundle -MaximumRetryCount 3 -RetryIntervalSec 10
+            if ((Get-FileHash $bundle -Algorithm SHA256).Hash -ne "fe36a357f3a220db893498e830fd80e0769768a18a99f4e4d2447b982538feed") { throw "the NSIS bundle is not the one pinned" }
+            tar -xzf $bundle -C $env:RUNNER_TEMP
+            if ($LASTEXITCODE -ne 0) { throw "could not unpack the NSIS bundle" }
+            $env:NSISDIR = Join-Path $env:RUNNER_TEMP "nsis-bundle\windows"
+            $makensis = Join-Path $env:NSISDIR "makensis.exe"
+          }
+          $source = (Resolve-Path "desktop\electron\out\Ragon-win32-${{ matrix.arch }}").Path
+          New-Item -ItemType Directory -Force -Path dist-desktop | Out-Null
+          $out = Join-Path (Resolve-Path dist-desktop).Path "Ragon-Setup-$env:RAGON_VERSION-${{ matrix.arch }}.exe"
+          # A release candidate (0.9.1-rc.1) names the installer in full; Windows' file version takes four
+          # numbers: 0.9.1.0, and a patch release of a release (0.9.8.1) keeps its own four.
+          $numeric = ($env:RAGON_VERSION -split '[-+]')[0]
+          if (($numeric -split '\.').Count -lt 4) { $numeric = "$numeric.0" }
+          $finalize = @()
+          if ($env:WINDOWS_SIGNING_PFX) {
+            # NSIS generates the uninstaller during compilation. Sign and verify it before embedding it.
+            $signer = (Resolve-Path release/sign-windows.ps1).Path
+            $finalize = @('/X!uninstfinalize ''pwsh.exe -NoProfile -NonInteractive -File "{0}" -FilePath "%1"'' = 0' -f $signer)
+          }
+          & $makensis /V2 @finalize "/DVERSION=$env:RAGON_VERSION" "/DNUMERIC_VERSION=$numeric" "/DARCH=${{ matrix.arch }}" "/DSOURCE=$source" "/DOUTFILE=$out" desktop\electron\windows\installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
+          python scripts/check_windows_crt.py $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./release/sign-windows.ps1 -FilePath $out
+          # What the set-up of update rollback compares the installed app with (tracker #1979).
+          ./release/windows-app-files.ps1 -Folder $source -List "dist-desktop/ragon-desktop-$env:RAGON_VERSION-windows-${{ matrix.arch }}.files"
+          Get-Item $out | Format-List Name, Length
+      # Installed silently, as a user would get it; then the audit's session, hidden, from the installed
+      # app: the window opens on Ask, its own `ragon app-server` starts (the bundled ragon.exe), and the
+      # app quits by itself; a crash or a hang fails the job. Then uninstalled, and checked gone.
+      - name: Install, start and quit, uninstall
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist-desktop\Ragon-Setup-*.exe | Select-Object -First 1
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "the installer exited with $($process.ExitCode)" }
+          $installRoot = Join-Path $env:LOCALAPPDATA "Programs\Ragon"
+          python scripts/check_windows_crt.py $installRoot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = Join-Path $installRoot "App"
+          $app = Join-Path $installed "Ragon.exe"
+          if (-not (Test-Path $app)) { throw "no Ragon.exe in $installed" }
+          foreach ($name in "ragon", "codex-code-mode-host", "codex-windows-sandbox-setup", "codex-command-runner") {
+            if (-not (Test-Path (Join-Path $installed "resources\$name.exe"))) { throw "the installed app has no $name.exe" }
+          }
+          ./release/windows-app-files.ps1 -Verify -Folder $installed -List "dist-desktop/ragon-desktop-$env:RAGON_VERSION-windows-${{ matrix.arch }}.files"
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Ragon"
+          if ((Get-ItemProperty $key).DisplayVersion -ne $env:RAGON_VERSION) { throw "the uninstall entry does not say $env:RAGON_VERSION" }
+          $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Ragon.lnk"
+          if (-not (Test-Path $shortcut)) { throw "no Start menu entry at $shortcut" }
+          $scratch = Join-Path $env:RUNNER_TEMP "ragon-app-home"
+          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+          $ownProfile = $env:USERPROFILE
+          $ownLocal = $env:LOCALAPPDATA
+          $env:USERPROFILE = $scratch
+          # The app's data folder is %LOCALAPPDATA%\dev.dreamference.ragon (data-folder.ts, W4).
+          $env:LOCALAPPDATA = Join-Path $scratch "AppData\Local"
+          $env:CODEX_HOME = Join-Path $scratch ".ragon"
+          $env:RAGON_APP_AUDIT = "8"
+          $env:ELECTRON_ENABLE_LOGGING = "1"
+          # `ragon app-server` answers the app only once its model server does: a stand-in one.
+          $portFile = Join-Path $env:RUNNER_TEMP "audit-model-port"
+          Remove-Item $portFile -ErrorAction SilentlyContinue
+          $model = Start-Process -FilePath python -ArgumentList "scripts\audit_model_server.py", "`"$portFile`"" -PassThru -NoNewWindow
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            while (-not (Test-Path $portFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+            $env:DREAMFERENCE_VLLM_HOST = "http://127.0.0.1:$(Get-Content $portFile -ErrorAction Stop)"
+            $started = Start-Process -FilePath $app -PassThru
+            $null = $started.Handle  # kept, so ExitCode is there after the app has gone
+            if (-not $started.WaitForExit(90000)) { Stop-Process -Id $started.Id -Force; throw "the app did not quit by itself" }
+            if ($started.ExitCode -ne 0) { throw "the app exited with $($started.ExitCode)" }
+          } finally {
+            Stop-Process -Id $model.Id -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:DREAMFERENCE_VLLM_HOST -ErrorAction SilentlyContinue
+          }
+          $data = Join-Path $env:LOCALAPPDATA "dev.dreamference.ragon"
+          if (-not (Test-Path $data)) { throw "the app wrote no data folder at $data" }
+          if (Test-Path (Join-Path $scratch ".local\share\dev.dreamference.ragon")) { throw "the app wrote its data under .local\share" }
+          # The app wrote its Application User Model ID into the Start menu entry, without which
+          # Windows shows none of its notifications (app-identity.ts; installer.nsi cannot write it).
+          $entry = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $shortcut)).ParseName((Split-Path -Leaf $shortcut))
+          $id = $entry.ExtendedProperty("System.AppUserModel.ID")
+          if ($id -ne "dev.dreamference.ragon") { throw "the Start menu entry's AppUserModelID is '$id', not the app's" }
+          # The uninstaller with the runner's own profile: Windows finds the Start menu from USERPROFILE.
+          $env:USERPROFILE = $ownProfile
+          $env:LOCALAPPDATA = $ownLocal
+          # An NSIS uninstaller copies itself to the temporary folder and runs from there, so -Wait
+          # returns at once: wait for the folder to go.
+          Start-Process -FilePath (Join-Path $installed "Uninstall Ragon.exe") -ArgumentList "/S" -Wait
+          $deadline = (Get-Date).AddSeconds(120)
+          while ((Test-Path $installed) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if (Test-Path $app) { throw "the uninstaller left Ragon.exe" }
+          if (Test-Path $shortcut) { throw "the uninstaller left the Start menu entry" }
+          if (Test-Path $key) { throw "the uninstaller left its Apps entry" }
+      # The installer and the uninstaller while the app runs, as a user's update or removal meets it:
+      # the app and the ragon.exe serving it hold their files, and the installer must close them and
+      # replace the folder whole, or stop with exit code 2; never mix two versions (installer.nsi,
+      # FreeAppFolder). The app runs normally here (no audit), so it waits until it is closed.
+      - name: Install over the running app, uninstall it running
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist-desktop\Ragon-Setup-*.exe | Select-Object -First 1).FullName
+          $installed = Join-Path $env:LOCALAPPDATA "Programs\Ragon\App"
+          $app = Join-Path $installed "Ragon.exe"
+          $scratch = Join-Path $env:RUNNER_TEMP "ragon-app-running"
+          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+          $env:CODEX_HOME = Join-Path $scratch ".ragon"
+          $env:DREAMFERENCE_VLLM_HOST = "http://127.0.0.1:9"
+          function Start-App {
+            $started = Start-Process -FilePath $app -PassThru
+            $null = $started.Handle
+            $deadline = (Get-Date).AddSeconds(60)
+            do {
+              Start-Sleep -Seconds 2
+              $running = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$installed\", [StringComparison]::OrdinalIgnoreCase) })
+            } while (-not ($running | Where-Object { $_.Name -eq "ragon.exe" }) -and (Get-Date) -lt $deadline)
+            Write-Host "running from the app's folder: $(($running | ForEach-Object { $_.Name }) -join ', ')"
+            if ($started.HasExited) { throw "the app exited at once ($($started.ExitCode))" }
+            return $started
+          }
+          $process = Start-Process -FilePath $setup -ArgumentList "/S" -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "the installer exited with $($process.ExitCode)" }
+          $started = Start-App
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          $process = Start-Process -FilePath $setup -ArgumentList "/S" -PassThru -Wait
+          Write-Host "installed over the running app in $([int]$clock.Elapsed.TotalSeconds) s (over 10 s: it was ended, not closed)"
+          if ($process.ExitCode -ne 0) { throw "the installer over the running app exited with $($process.ExitCode)" }
+          if (-not $started.HasExited) { throw "the installer left the old app running" }
+          if (-not (Test-Path (Join-Path $installed "resources\ragon.exe"))) { throw "the new app has no ragon.exe" }
+          if (Test-Path "$installed.old") { throw "the old app's folder was left beside the new one" }
+          $started = Start-App
+          Start-Process -FilePath (Join-Path $installed "Uninstall Ragon.exe") -ArgumentList "/S" -Wait
+          $deadline = (Get-Date).AddSeconds(120)
+          while (((Test-Path $installed) -or (Test-Path "$installed.old")) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if (Test-Path $installed) { throw "the uninstaller left the running app's folder" }
+          if (Test-Path "$installed.old") { throw "the uninstaller left the folder it moved aside" }
+          if (-not $started.HasExited) { throw "the uninstaller left the app running" }
+
+  unit:
+    name: Unit test measurements - ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: arm64
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch: x64
+    env:
+      INPUT_VERSION: "0.9.12"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-windows-${{ matrix.target }}
+          path: clients
+          run-id: "53000073218"
+          github-token: ${{ github.token }}
+      - name: Bundled binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Checked against the build's own sums file before anything is unpacked.
+          (cd clients && sha256sum -c "ragon-${{ matrix.target }}.sha256sums")
+          mkdir -p desktop/electron/resources
+          # Named exactly: `ragon-*` would also match ragon-search, ragon-fetch and ragon-code.
+          for name in ragon codex-code-mode-host codex-windows-sandbox-setup codex-command-runner; do
+            gunzip -c "clients/$name-${{ matrix.target }}.gz" > "desktop/electron/resources/$name.exe"
+          done
+          desktop/electron/resources/ragon.exe --version
+          version="$INPUT_VERSION"
+          [[ -n "$version" ]] || version="$(node -p 'require("./desktop/electron/package.json").version')"
+          echo "RAGON_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      # bash, so a failing command fails the step (pwsh would carry on past a native command's exit code).
+      - name: Work window frontend
+        working-directory: desktop/ui
+        shell: bash
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          set -euo pipefail
+          npm ci
+      - name: Build the app
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          # Electron 42's package has no install step: the binary is fetched the first time anything
+          # requires `electron`, and vitest's parallel workers raced each other to fetch it. Once,
+          # here, with one retry, before any test; a no-op when it is already there.
+          node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
+          npm run typecheck
+      - name: Speed of starting programs
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        working-directory: desktop/electron
+        shell: pwsh
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          Get-MpComputerStatus -ErrorAction SilentlyContinue | Format-List RealTimeProtectionEnabled, BehaviorMonitorEnabled, OnAccessProtectionEnabled, AMRunningMode
+          (Get-MpPreference -ErrorAction SilentlyContinue).ExclusionPath
+          Get-CimInstance Win32_Processor | Format-List Name, NumberOfLogicalProcessors
+          (Get-Command git).Source
+          node ../../.github/windows-proof-speed.mjs
+      - name: Browser servers, alone
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 15
+        working-directory: desktop/electron
+        shell: bash
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          for n in 1 2 3; do npx vitest run src/browser-servers.real.test.ts || true; done
+      - name: Server clean-up, start and timed, alone
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 20
+        working-directory: desktop/electron
+        shell: bash
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          for n in 1 2 3; do npx vitest run src/server.test.ts src/start.test.ts src/timed.test.ts --no-file-parallelism || true; done
+      - name: One hand-off case with Git's own times
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 6
+        working-directory: desktop/electron
+        shell: bash
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          GIT_TRACE2_PERF="$(cygpath -w "$RUNNER_TEMP")\\git-perf.txt" npx vitest run src/handoff.test.ts --reporter=verbose -t 'round trips a running chat' || true
+          grep -E '\| exit ' "$RUNNER_TEMP/git-perf.txt" | awk -F'|' '{n++; t+=$6} END {print n" git programs, "t" s inside git"}' || true
+          grep -E '\| start ' "$RUNNER_TEMP/git-perf.txt" | awk -F'|' '{print $NF}' | awk '{print $1,$2,$3,$4}' | sort | uniq -c | sort -rn | head -30 || true
+      - name: The same without the virus scanner
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 8
+        working-directory: desktop/electron
+        shell: pwsh
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Continue
+          Add-MpPreference -ExclusionPath $env:TEMP, $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP -ErrorAction Continue
+          Get-MpComputerStatus -ErrorAction SilentlyContinue | Format-List RealTimeProtectionEnabled
+          node ../../.github/windows-proof-speed.mjs
+          npx vitest run src/handoff.test.ts --reporter=verbose -t 'round trips a running chat'
+      - name: The whole hand-off file
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 50
+        working-directory: desktop/electron
+        shell: bash
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          npx vitest run src/handoff.test.ts --reporter=verbose

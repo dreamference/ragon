@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { removeOrTell } from "./proof-holders";
 import { readProgram } from "../../shared/leader";
 
 const INITIAL_HOME = os.homedir();
@@ -204,7 +205,7 @@ export async function withCleanHome<T>(body: (home: string) => Promise<T>): Prom
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
-    fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    removeOrTell(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 }
 
