@@ -603,11 +603,6 @@ def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.skipif(sys.platform != "linux" or not socket.has_ipv6, reason="Linux IPv6 listeners")
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #5485: an IPv6-only listener blocks the IPv4 gate restart",
-    raises=AssertionError,
-)
 def test_gate_restart_allows_disjoint_v6only_listener():
     """Only the gate owns a listener that overlaps its IPv4 bind."""
     from dreamference.config.port_claim import PortClaim
@@ -640,6 +635,29 @@ def test_a_dual_stack_listener_still_takes_the_ipv4_port():
         owned = PortClaim.inodes(str(Path(f"/proc/self/fd/{other.fileno()}").readlink()))
         assert PortClaim.held_only_by(owned, LOCAL, port)
         assert not PortClaim.held_only_by({"0"}, LOCAL, port)
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not socket.has_ipv6, reason="Linux IPv6 listeners")
+@pytest.mark.parametrize("address", ["::", "::1"])
+def test_an_ipv6_listener_and_an_ipv4_wildcard(monkeypatch, address):
+    """`::1` never takes IPv4; an IPv6-only `::` without an answer from `ss` still counts."""
+    from dreamference.config.port_claim import PortClaim
+
+    with socket.socket() as gate, socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as other:
+        gate.bind(("0.0.0.0", 0))
+        gate.listen()
+        port = gate.getsockname()[1]
+        owned = PortClaim.inodes(str(Path(f"/proc/self/fd/{gate.fileno()}").readlink()))
+        other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        other.bind((address, port))
+        other.listen()
+        assert PortClaim.held_only_by(owned, "0.0.0.0", port)
+
+        def no_ss(command, **_):
+            raise FileNotFoundError(command[0])
+
+        monkeypatch.setattr(subprocess, "run", no_ss)
+        assert PortClaim.held_only_by(owned, "0.0.0.0", port) == (address == "::1")
 
 
 def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
