@@ -147,6 +147,20 @@ def test_the_two_account_step_is_green_for_exactly_its_four_tests():
     assert printed(good, 101)[1] == 101  # cargo's own error is never turned into a pass
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6604: captured Windows stdout keeps CRLF")
+def test_printed_normalizes_windows_stdout(tmp_path, monkeypatch):
+    script = tmp_path / "windows_stdout.py"
+    script.write_text(
+        "import runpy, sys\n"
+        "sys.stdout.reconfigure(newline='\\r\\n')\n"
+        f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(globals(), "SCRIPT", script)
+
+    assert printed(cargo_says({}), 0) == ("".join(f"{test}: passed\n" for test in TESTS), 0)
+
+
 def test_the_script_knows_the_sources_tests_and_texts():
     source = (SHARE / "two_accounts.rs").read_text(encoding="utf-8")
     assert sorted(re.findall(r'#\[test\]\n#\[ignore = "[^"]+"\]\nfn (\w+)\(', source)) == sorted(
