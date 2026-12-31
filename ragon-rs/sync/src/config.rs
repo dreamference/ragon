@@ -209,7 +209,7 @@ fn expand_for(path: &str, home: Option<&Path>, windows: bool) -> Option<PathBuf>
 /// `ragon sync exclude <folder>`: adds the folder to `[sync] exclude` in the user's configuration,
 /// keeping the rest of the file as it is. Returns false when it was already there.
 pub fn add_exclude(config: &Path, folder: &Path) -> Result<bool, String> {
-    let _held = ragon_airgapped::hold_user_config(config);
+    let _held = ragon_airgapped::try_hold_user_config(config)?;
     let text = match std::fs::read_to_string(config) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -319,7 +319,6 @@ mod tests {
     }
 
     /// #6843: whoever holds the lock may write back what they read before it.
-    #[ignore = "bug #6843"]
     #[test]
     fn exclude_writes_nothing_while_the_users_settings_stay_held() {
         let config = scratch("kept-held").join(".config/dreamference/config.toml");
