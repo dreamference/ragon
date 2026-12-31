@@ -168,6 +168,19 @@ def test_node_status_decodes_paired_api_reply(monkeypatch: pytest.MonkeyPatch) -
     assert paired_out["fields"]["items"][0]["online"] is True
     assert paired_out["fields"]["items"][0]["sessions"] == 2
 
+    for reply, expected in (((200, b"{"), "unreadable"), ((503, b"{}"), "HTTP 503")):
+        monkeypatch.setattr(
+            NodeApiRoute, "send", classmethod(lambda _cls, *_a, _r=reply, **_kw: _r)
+        )
+        failed_out = AdminRunner.run(
+            {"action": "node.status", "inputs": {"name": "member-a"}},
+            platform="linux",
+            airgapped=False,
+            lists={"node.list": ["member-a"]},
+        )
+        assert failed_out["ok"] is False
+        assert expected in failed_out["summary"]
+
 
 def test_node_id_reads_uuid_without_mutating_uninitialized_home(
     monkeypatch: pytest.MonkeyPatch,

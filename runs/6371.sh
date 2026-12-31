@@ -1,19 +1,12 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux,mac scope=shared
+# est_minutes=2 needs=none platform=linux,mac scope=shared kit=none tools=python3.11
 set -euo pipefail
-
-platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
-head=${RUN_HEAD:-unknown}
-result=FAIL
-receipt() {
-    printf 'RUN-RESULT issue=6371 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
-    [[ $result == PASS ]] || exit 1
-}
-trap receipt EXIT
-
-repo=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
-head=${RUN_HEAD:-$(git -C "$repo" rev-parse HEAD)}
-cd "$repo"
-"${RUN_PYTHON:-python3}" -m pytest -q \
-    tests/test_admin_x15_results_1.py::test_node_status_decodes_paired_api_reply
-result=PASS
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 6371 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, toml, rich, argon2, cryptography, numpy' >/dev/null 2>&1; then
+    prepare_run_python
+fi
+export PYTHONDONTWRITEBYTECODE=1
+cd "$RUN_REPO"
+run_pytest 1 tests/test_admin_x15_results_1.py::test_node_status_decodes_paired_api_reply
+finish_run
