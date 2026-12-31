@@ -42,6 +42,8 @@ fn setup_checks_accounts_before_linking_and_starts_a_bound_bridge() {
     let bin = scratch.0.join("bin");
     std::fs::create_dir(&bin).unwrap();
     std::fs::create_dir(scratch.0.join("proc")).unwrap();
+    // Setup locks the state folder's parent, which every node has.
+    std::fs::create_dir_all(scratch.0.join("var/lib")).unwrap();
     std::fs::write(
         scratch.0.join("proc/meminfo"),
         "MemAvailable: 40000000 kB\n",
