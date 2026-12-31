@@ -401,7 +401,7 @@ describe("ProjectDialog", () => {
     expect(props.onSaved).not.toHaveBeenCalled();
   });
 
-  it.fails("refuses to rename a project to another project's name (bug #6504)", async () => {
+  it("refuses to rename a project to another project's name (bug #6504)", async () => {
     const props = renderDialog({ project: SAMPLE, names: ["Alpha", "Beta"] });
     type("Name", " beta ");
     await act(async () => button("Save").click());

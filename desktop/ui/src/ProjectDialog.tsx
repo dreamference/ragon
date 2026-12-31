@@ -3,7 +3,7 @@
 // node that serves the page in a browser, this computer in the desktop app), and the user never types
 // or sees a path. "What do you want to work on?" is the project's standing instructions (editable in
 // full later); the Context box takes files and folders, by drop or with +, and copies them into the
-// project's folder with their layout kept. A second project of the same name is refused.
+// project's folder with their layout kept. A second project of the same name is refused, by a rename too.
 // Edit project also lists the project's knowledge files (added on its page, ProjectPage.tsx), each with
 // Remove; a project's folders are Ragon's and never edited here.
 // Saved through `project/create` (its one root is the folder Ragon made) or `project/update`.
@@ -82,7 +82,7 @@ export function ProjectDialog(props: {
   client: RpcClient;
   /** The project edited, or null for a new one. */
   project: Project | null;
-  /** The names of the projects the account has: a new one may not take one of them. */
+  /** The names of the projects the account has: a new or renamed one may not take another's. */
   names?: string[];
   /** Create was pressed: from here on the new project is on its way. What it answers is called with the project, instead of `onSaved`: it is this creation's alone. */
   onCreate?: () => (project: Project) => void;
@@ -186,7 +186,9 @@ export function ProjectDialog(props: {
   const save = async () => {
     const wanted = name.trim();
     if (!wanted) return setError(t.needsName);
-    if (!project && (props.names ?? []).some((each) => each.trim().toLowerCase() === wanted.toLowerCase())) return setError(t.taken(wanted));
+    // A project may keep its own name, in any case, whatever other projects are called.
+    const kept = project?.name.trim().toLowerCase() === wanted.toLowerCase();
+    if (!kept && (props.names ?? []).some((each) => each.trim().toLowerCase() === wanted.toLowerCase())) return setError(t.taken(wanted));
     setSaving(true);
     setError(null);
     const made = (project ? undefined : props.onCreate?.()) ?? props.onSaved;
