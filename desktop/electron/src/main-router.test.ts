@@ -1685,12 +1685,15 @@ it("stands in for a run with its input in one place, the same on every system", 
 });
 
 // Bug #6335: a mirrored window's turn Revert changed the files before `thread/revert` was refused.
-function reversePatch() {
+function reversePatch(afterPreflight: () => void = () => {}) {
   const f = fixture();
   const write = ["apply", "--whitespace=nowarn", "--recount", "--reverse", "-"];
   const stubbed = stubGit(f, [
     [["apply", "--whitespace=nowarn", "--recount", "--numstat", "-z", "-"], `1\t1\t${document}\0`],
-    [["apply", "--whitespace=nowarn", "--recount", "--numstat", "-z", "--reverse", "-"], `1\t1\t${document}\0`],
+    [["apply", "--whitespace=nowarn", "--recount", "--numstat", "-z", "--reverse", "-"], () => {
+      afterPreflight();
+      return `1\t1\t${document}\0`;
+    }],
     [write, ""],
   ]);
   return { f, write, ...stubbed, message: { type: "git/apply", root: f.home, patch, reverse: true, thread } as const };
@@ -1703,6 +1706,14 @@ it("refuses a turn's file undo from a window that mirrors the thread (bug #6335)
   await f.handle({ type: "window/showing", view: "work", thread }, other);
   await expect(f.handle(message, other)).rejects.toThrow("composer of this thread is in another window");
   expect(stdin.end).not.toHaveBeenCalled();
+});
+
+it("refuses a turn's file undo after the composer moves during patch preparation (bug #6335)", async () => {
+  const { f, message, write, commands } = reversePatch(() => f.hub.show("2", thread, true));
+  f.hub.open("2", "full");
+  f.hub.show("2", thread);
+  await expect(f.handle(message, f.own)).rejects.toThrow("composer of this thread is in another window");
+  expect(commands).not.toHaveBeenCalledWith(write, f.home);
 });
 
 it("applies a turn's file undo for the window that holds its composer", async () => {

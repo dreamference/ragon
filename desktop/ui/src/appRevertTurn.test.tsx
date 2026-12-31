@@ -60,7 +60,11 @@ afterEach(async () => {
 const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
 
 describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
-  async function showChangedTurn(inBrowser: boolean, chatRepo = false, locale: "ja" | null = null, how: { mirrored?: boolean; onRevert?: (request: Request) => unknown } = {}) {
+  async function showChangedTurn(inBrowser: boolean, chatRepo = false, locale: "ja" | null = null, how: {
+    mirrored?: boolean;
+    onRevert?: (request: Request, discardTurn: () => void) => unknown;
+    onRead?: () => void;
+  } = {}) {
     if (locale) localStorage.setItem(LANGUAGE_KEY, locale);
     fs.writeFileSync(path.join(repo, "a.txt"), "alpha\n");
     fs.writeFileSync(path.join(repo, "b.txt"), "bravo\n");
@@ -78,7 +82,7 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     const thread = { id: "thread-1", preview: "edit", cwd: repo, createdAt: 1, updatedAt: 1, name: "edit", turns: [done("turn-1"), done("turn-2")], status: { type: "idle" }, modelProvider: "ragon", source: "vscode" };
     const requests: Request[] = [];
     const answers: Record<string, unknown> = {
-      "thread/list": { data: [thread], nextCursor: null }, "thread/resume": { thread }, "thread/revert": {}, "permissionProfile/list": { data: [] },
+      "thread/list": { data: [thread], nextCursor: null }, "thread/resume": { thread }, "thread/read": { thread }, "thread/revert": {}, "permissionProfile/list": { data: [] },
       "model/list": { data: [] }, "config/read": { config: { features: { desktop_languages: locale !== null } } }, "configRequirements/read": { requirements: null }, "collaborationMode/list": { data: [] }, "fs/readDirectory": { entries: [] },
     };
     installMain(null, async (message) => {
@@ -91,7 +95,10 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
         const request = message.message as Request;
         if (request.id === undefined || !request.method) return undefined;
         requests.push(request);
-        const refusal = request.method === "thread/revert" ? how.onRevert?.(request) : undefined;
+        if (request.method === "thread/read") how.onRead?.();
+        const refusal = request.method === "thread/revert"
+          ? how.onRevert?.(request, () => { thread.turns = thread.turns.slice(0, 1); })
+          : undefined;
         queueMicrotask(() => say(refusal ? { id: request.id, error: refusal } : { id: request.id, result: answers[request.method] ?? {} }));
         return undefined;
       }
@@ -221,6 +228,58 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     await act(async () => host.querySelector<HTMLButtonElement>('button[title="Undo this turn and what it changed"]')!.click());
     await vi.waitFor(() => expect(host.textContent).toContain("could not be put back"), { timeout: 15_000 });
     expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("bravo, edited meanwhile\n");
+  });
+
+  it.each([false, true])("reconciles a lost Revert answer (turn removed: %s, bug #6335)", async (removed) => {
+    const requests = await showChangedTurn(false, false, null, { onRevert: (_request, discardTurn) => {
+      if (removed) discardTurn();
+      throw new Error("lost history answer");
+    } });
+    window.confirm = () => true;
+    await act(async () => host.querySelector<HTMLButtonElement>('button[title="Undo this turn and what it changed"]')!.click());
+    await vi.waitFor(() => {
+      const revert = requests.findIndex((request) => request.method === "thread/revert");
+      expect(revert).toBeGreaterThan(-1);
+      expect(requests.slice(revert + 1).map((request) => request.method)).toContain("thread/read");
+      expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe(
+        removed ? "bravo\n" : "bravo, edited in turn two\n",
+      );
+      if (removed) expect((host.textContent ?? "")).not.toContain("lost history answer");
+    });
+    expect(sent.filter((message) => message.type === "git/apply").map((message) => message.reverse)).toEqual(
+      removed ? [true] : [true, undefined],
+    );
+  });
+
+  it.each([false, true])("retries Revert without reversing the patch twice (read unavailable: %s, bug #6335)", async (unavailable) => {
+    let attempts = 0;
+    const requests = await showChangedTurn(false, false, null, {
+      onRead: () => {
+        if (unavailable && attempts === 1 && requests.filter((request) => request.method === "thread/read").length === 1) {
+          throw new Error("history unavailable");
+        }
+      },
+      onRevert: (_request, discardTurn) => {
+        if (++attempts === 1) {
+          if (unavailable) throw new Error("lost history answer");
+          fs.writeFileSync(path.join(repo, "b.txt"), "bravo, edited meanwhile\n");
+          return { code: -32000, message: "history cannot be changed now" };
+        }
+        discardTurn();
+      },
+    });
+    window.confirm = () => true;
+    const clickRevert = () => {
+      const buttons = host.querySelectorAll<HTMLButtonElement>('button[title="Undo this turn and what it changed"]');
+      expect(buttons.length).toBeGreaterThan(0);
+      buttons[buttons.length - 1].click();
+    };
+    await act(async () => clickRevert());
+    await vi.waitFor(() => expect(host.textContent).toContain(unavailable ? "lost history answer" : "could not be put back"));
+    await act(async () => clickRevert());
+    await vi.waitFor(() => expect(attempts).toBe(2));
+    expect(sent.filter((message) => message.type === "git/apply" && message.reverse)).toHaveLength(1);
+    expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe(unavailable ? "bravo\n" : "bravo, edited meanwhile\n");
   });
 
   it("shell_edit_does_not_reuse_prior_patch (#6446)", async () => {
