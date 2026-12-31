@@ -497,7 +497,7 @@ mod tests {
             .iter()
             .map(|(name, state)| {
                 let line = format!(
-                    r#"ragon server run --service --name {name} --state-dir "{}""#,
+                    r#"ragon server run --service --name {name} --state-dir "{}" -- engine""#,
                     state.display()
                 );
                 ((*name).to_owned(), Ok(line))
