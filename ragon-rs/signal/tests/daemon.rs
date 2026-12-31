@@ -1673,6 +1673,10 @@ async fn help_replies_with_the_command_list_and_names_desk_only_with_desk_work_o
             "/threads",
             "/use N",
             "/night add <task>",
+            "/night status",
+            "/auto list",
+            "/auto show|pause|resume|run <id>",
+            "/help",
         ] {
             assert!(
                 text.contains(command),
