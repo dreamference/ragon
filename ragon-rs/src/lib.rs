@@ -2630,8 +2630,11 @@ pub fn configure_codex_home(
     // A writable root of the sandbox (see `updated_config`) has to exist to be mounted.
     let _ = std::fs::create_dir_all(codex_home.join("skills"));
     let config_path = codex_home.join("config.toml");
+    // Found once, so that the file read is the file written.
+    let config = ragon_skills::kept::Kept::find(&config_path)
+        .with_context(|| format!("could not read {}", config_path.display()))?;
     let existing =
-        read_config_for_update(&config_path).with_context(|| format!("could not read {}", config_path.display()))?;
+        config.read_for_update().with_context(|| format!("could not read {}", config_path.display()))?;
     // 0.9.9 and 0.9.10 forced `features.remote_plugin = false` into `config.toml`; lift that
     // forced setting once when upgrading to 0.9.11 (V18 / S26) so the primary's plugin mirror is
     // enabled by default while a user's own later `remote_plugin = false` is kept.
@@ -2645,7 +2648,9 @@ pub fn configure_codex_home(
     };
     let updated = updated_config_for(&base_existing, &catalog_path, host, accounts)?;
     if updated != existing {
-        write_through(&config_path, updated.as_bytes())?;
+        config
+            .write(updated.as_bytes())
+            .with_context(|| format!("could not write {}", config_path.display()))?;
     }
     if lift_due {
         let _ = std::fs::write(&lifted_marker, b"1\n");
@@ -2713,37 +2718,13 @@ pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> anyhow::Result<(
     Ok(())
 }
 
-/// Writes a file the user keeps, such as Dreamference's configuration, whole as
-/// [`write_atomically`] does, but through a link (a dotfiles folder keeps its link) and with the
-/// file's mode kept: that file can hold a token, and a new file would take the umask's mode.
+/// Writes a file the user keeps, such as Dreamference's configuration, through a link (a dotfiles
+/// folder keeps its link) and with the file's mode kept: that file can hold a token, and a new file
+/// would take the umask's mode. A file of its own is replaced whole, a linked one written in place.
 pub(crate) fn write_through(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
-    let target = match std::fs::canonicalize(path) {
-        Ok(target) => target,
-        // Writing over a link that leads nowhere would replace the link with a file.
-        Err(err) if path.is_symlink() => {
-            return Err(err).with_context(|| format!("{} is a link that cannot be followed", path.display()));
-        }
-        Err(_) => path.to_path_buf(),
-    };
-    let permissions = std::fs::metadata(&target).ok().map(|meta| meta.permissions());
-    let name = target
-        .file_name()
-        .context("a config path has no file name")?
-        .to_string_lossy();
-    let staging = target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let written = std::fs::File::create(&staging)
-        .and_then(|mut file| {
-            // The mode first, so the contents are never readable by more than the file was.
-            if let Some(permissions) = permissions {
-                file.set_permissions(permissions)?;
-            }
-            file.write_all(contents)
-        })
-        .and_then(|()| std::fs::rename(&staging, &target));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&staging);
-    }
-    written.with_context(|| format!("could not write {}", target.display()))
+    let kept = ragon_skills::kept::Kept::find(path)
+        .with_context(|| format!("{} is a link that cannot be followed", path.display()))?;
+    kept.write(contents).with_context(|| format!("could not write {}", path.display()))
 }
 
 /// `gate` with an any-address host (`0.0.0.0`, `[::]`) written as the loopback address of the same

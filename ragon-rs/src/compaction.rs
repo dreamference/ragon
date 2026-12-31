@@ -396,12 +396,14 @@ pub fn register_session_hook(config_path: &Path, hook: &SessionHook, argument: &
         .parent()
         .is_some_and(|home| home.join("hooks.json").is_file());
     let Ok(exe) = std::env::current_exe() else { return Ok(()) };
-    let existing = crate::read_config_for_update(config_path)
+    let config = ragon_skills::kept::Kept::find(config_path)
         .with_context(|| format!("could not read {}", config_path.display()))?;
+    let existing =
+        config.read_for_update().with_context(|| format!("could not read {}", config_path.display()))?;
     let command = hook_command_for(&exe, hook, argument);
     let updated = with_session_hook(&existing, config_path, &command, hook, enabled && !has_hooks_json)?;
     if updated != existing {
-        crate::write_through(config_path, updated.as_bytes())?;
+        config.write(updated.as_bytes())?;
     }
     Ok(())
 }

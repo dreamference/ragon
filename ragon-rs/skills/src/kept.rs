@@ -1,32 +1,70 @@
 //! A file the user keeps, such as `config.toml`, which may be a link into a dotfiles folder.
 
 use std::io;
+use std::io::Seek;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
 /// A kept file, found once so that the file read is the file written.
 pub struct Kept {
-    path: PathBuf,
+    target: PathBuf,
+    linked: bool,
 }
 
 impl Kept {
     /// The file `path` names. A link that leads nowhere is an error: writing would replace it.
     pub fn find(path: &Path) -> io::Result<Kept> {
-        Ok(Kept { path: path.to_path_buf() })
+        let linked = path.is_symlink();
+        let target = match std::fs::canonicalize(path) {
+            Ok(target) => target,
+            Err(error) if linked => return Err(error),
+            Err(_) => path.to_path_buf(),
+        };
+        Ok(Kept { target, linked })
     }
 
     pub fn read(&self) -> io::Result<String> {
-        std::fs::read_to_string(&self.path)
+        std::fs::read_to_string(&self.target)
     }
 
-    pub fn write(&self, contents: &[u8]) -> io::Result<()> {
-        let target = match std::fs::canonicalize(&self.path) {
-            Ok(target) => target,
-            Err(error) if self.path.is_symlink() => return Err(error),
-            Err(_) => self.path.clone(),
-        };
-        crate::write_atomically(&target, contents)
+    /// The text to change, empty for a file that is not there yet. Any other failure is an error, so
+    /// a file that cannot be read is not replaced.
+    pub fn read_for_update(&self) -> io::Result<String> {
+        match self.read() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !self.linked => Ok(String::new()),
+            result => result,
+        }
     }
+
+    /// Replaces the file whole. A file reached through a link is written in place instead: a new
+    /// file would not carry its access list, owner or attributes.
+    pub fn write(&self, contents: &[u8]) -> io::Result<()> {
+        if self.linked {
+            write_in_place(&self.target, contents)
+        } else {
+            crate::write_atomically(&self.target, contents)
+        }
+    }
+}
+
+/// Never truncates first. The new text is padded with line ends to the old length and written in one
+/// call, so a session starting meanwhile does not read an empty file or the old one's tail; both
+/// states are valid TOML. A write that fails puts the old text back.
+fn write_in_place(target: &Path, contents: &[u8]) -> io::Result<()> {
+    let old = std::fs::read(target)?;
+    let mut padded = contents.to_vec();
+    padded.resize(old.len().max(contents.len()), b'\n');
+    let mut file = std::fs::OpenOptions::new().write(true).open(target)?;
+    let written = file.write_all(&padded).and_then(|()| file.set_len(contents.len() as u64));
+    if written.is_err() {
+        // The first error is the one to report.
+        let _ = file
+            .rewind()
+            .and_then(|()| file.write_all(&old))
+            .and_then(|()| file.set_len(old.len() as u64));
+    }
+    written
 }
 
 #[cfg(all(test, unix))]

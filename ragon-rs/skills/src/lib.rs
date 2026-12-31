@@ -198,10 +198,14 @@ fn things(count: usize, noun: &str) -> String {
 
 /// Rewrites the launcher's entries in `config.toml`, leaving the file alone when nothing changes.
 fn write_config_entries(config: &Path, plan: &Plan) -> Result<(), String> {
-    let existing = match std::fs::read_to_string(config) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("could not read {}: {error}", config.display())),
+    let failed = |error: io::Error| format!("could not write {}: {error}", config.display());
+    // Through a link (a dotfiles folder keeps its link); a link that leads nowhere is an error.
+    let kept = kept::Kept::find(config);
+    let existing = match &kept {
+        Ok(kept) => {
+            kept.read_for_update().map_err(|error| format!("could not read {}: {error}", config.display()))?
+        }
+        Err(_) => String::new(),
     };
     let updated = config_entries::with_managed(&existing, &plan.config_entries());
     let text = match &updated {
@@ -210,15 +214,7 @@ fn write_config_entries(config: &Path, plan: &Plan) -> Result<(), String> {
         Err(_) => config_entries::without_managed(&existing),
     };
     if text != existing {
-        // Through a link (a dotfiles folder keeps its link); a link that leads nowhere is an error.
-        let target = match std::fs::canonicalize(config) {
-            Ok(target) => Ok(target),
-            Err(error) if config.is_symlink() => Err(error),
-            Err(_) => Ok(config.to_path_buf()),
-        };
-        target
-            .and_then(|target| write_atomically(&target, text.as_bytes()))
-            .map_err(|error| format!("could not write {}: {error}", config.display()))?;
+        kept.map_err(failed)?.write(text.as_bytes()).map_err(failed)?;
     }
     updated.map(|_| ())
 }
