@@ -27,7 +27,8 @@
 //! | who may change the list or the owner | an account that is no administrator is refused: what is in the folder may be its work |
 //! | an update while the service is at work, is absent, or in a state that is not known or cannot be read | refused before any folder and any rule of the firewall (`sidecar_run::prepare_step`): what the service has open cannot be made anew beside it |
 //! | what is said | that a folder is closed, and what was taken over or shut for it, only once the last look was through |
-//! | `<folder>.new-<number>`, `<folder>.old-<number>` | left by a run that was cut off: refused until somebody looked at it, as what the node kept may be in there. One of an account that is no administrator is passed over and never used |
+//! | the folder is gone, and one `<folder>.old-<number>` that holds nothing but its `source` lies beside one `<folder>.new-<number>` of the same run | a run was cut off while it compared the two: `source` is put back, and the copy goes (`put_back`) |
+//! | any other `<folder>.new-<number>`, `<folder>.old-<number>` | left by a run that was cut off: refused until somebody looked at it, as what the node kept may be in there. One of an account that is no administrator is passed over and never used |
 //!
 //! The node's own folder is made anew too (`renew_root`), with what is in it moved over, and so are the
 //! settings (`renew_file`). What else lies in the node's own folder is moved and not copied, and a folder
@@ -500,36 +501,121 @@ fn beside(place: &Path, what: &str) -> Result<PathBuf, String> {
     Err(told(place, "no name beside it is free"))
 }
 
-/// Refuses while a run that was cut off left something of `place` beside it: what the node kept may be in
-/// there. What an account that `trust` does not know put there under such a name is none of it.
-fn none_was_cut_off(place: &Path, trust: &Trust, on: &impl Computer) -> Result<(), String> {
+/// The folder in which [`put_in_place`] keeps what it set aside.
+const SOURCE: &str = "source";
+
+/// What a run that was cut off left of `place` beside it, what it had set aside first: which of the two
+/// it is, the run's number, and where. What an account that `trust` does not know put there under such a
+/// name is none of it.
+fn left_beside(
+    place: &Path,
+    trust: &Trust,
+    on: &impl Computer,
+) -> Result<Vec<(&'static str, String, PathBuf)>, String> {
+    let mut found = Vec::new();
     let Some(above) = place.parent().filter(|above| above.is_dir()) else {
-        return Ok(());
+        return Ok(found);
     };
     let name = place.file_name().unwrap_or_default().to_string_lossy();
     let name = name.to_lowercase();
     for entry in std::fs::read_dir(above).map_err(|e| told(above, e))? {
         let entry = entry.map_err(|e| told(above, e))?;
         let other = entry.file_name().to_string_lossy().to_lowercase();
-        let number = [".new-", ".old-"]
-            .iter()
-            .find_map(|what| other.strip_prefix(&name)?.strip_prefix(what));
-        if !number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+        let number = [OLD, NEW]
+            .into_iter()
+            .find_map(|what| Some((what, other.strip_prefix(&name)?.strip_prefix(what)?)));
+        let Some((what, number)) = number else {
+            continue;
+        };
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
         let left = entry.path();
         let owner = on.listed(&left)?.0;
         if trust.sids.contains(&owner.as_str()) || (trust.administrator)(&owner)? {
-            return Err(told(
-                &left,
-                format!(
-                    "it was left by an install or an update that did not finish. If {} lacks something that is in there, copy it from there; then delete it, and install or update again",
-                    place.display()
-                ),
-            ));
+            found.push((what, number.to_string(), left));
         }
     }
-    Ok(())
+    found.sort_by_key(|(what, ..)| *what != OLD);
+    Ok(found)
+}
+
+const OLD: &str = ".old-";
+const NEW: &str = ".new-";
+
+/// Refuses while a run that was cut off left something of `place` beside it: what the node kept may be in
+/// there. Says where that is.
+fn none_was_cut_off(place: &Path, trust: &Trust, on: &impl Computer) -> Result<(), String> {
+    let left = left_beside(place, trust, on)?;
+    let Some((_, _, first)) = left.first() else {
+        return Ok(());
+    };
+    let shown = |places: Vec<PathBuf>, between: &str| {
+        let places: Vec<String> = places.iter().map(|p| p.display().to_string()).collect();
+        places.join(between)
+    };
+    let kept: Vec<PathBuf> = left.iter().map(|(.., at)| at.join(SOURCE)).collect();
+    let kept: Vec<PathBuf> = kept.into_iter().filter(|at| at.exists()).collect();
+    let all = shown(left.iter().map(|(.., at)| at.clone()).collect(), " and ");
+    let how = if !is_there(place)? && !kept.is_empty() {
+        format!(
+            "{} is not there. What it held is in {}: move the one that was in use last to {}, then delete {all}",
+            place.display(),
+            shown(kept, " or "),
+            place.display()
+        )
+    } else {
+        let kept = if kept.is_empty() {
+            all.clone()
+        } else {
+            shown(kept, " or ")
+        };
+        format!(
+            "If {} lacks something that is in {kept}, copy it from there; then delete {all}",
+            place.display()
+        )
+    };
+    Err(told(
+        first,
+        format!(
+            "it was left by an install or an update that did not finish. {how}, and install or update again"
+        ),
+    ))
+}
+
+/// Puts the folder `place` back that a run had set aside when it was cut off, and deletes the copy that it
+/// had made. Only where nothing else can have happened: the folder is gone, and beside it lie one folder
+/// that was set aside, closed and with nothing else in it, and one copy, both of the same run. Whatever
+/// else is there stays for [`none_was_cut_off`]. Returns what there is to say.
+fn put_back(place: &Path, trust: &Trust, on: &impl Computer) -> Result<Option<String>, String> {
+    if is_there(place)? {
+        return Ok(None);
+    }
+    let left = left_beside(place, trust, on)?;
+    let [(OLD, run, old), (NEW, copied, new)] = left.as_slice() else {
+        return Ok(None);
+    };
+    let source = old.join(SOURCE);
+    if run != copied || all_in(old)? != [source.clone()] || !is_there(&source)? || !source.is_dir()
+    {
+        return Ok(None);
+    }
+    let list = on.listed(old)?.1;
+    for entry in list.entries.iter().filter(|e| e.kind == 0 && e.mask != 0) {
+        if !trust.sids.contains(&entry.sid.as_str()) && !(trust.administrator)(&entry.sid)? {
+            return Ok(None);
+        }
+    }
+    if !list.protected {
+        return Ok(None);
+    }
+    on.rename(&source, place)?;
+    on.remove_empty(old)?;
+    on.remove(new)?;
+    Ok(Some(format!(
+        "{}: an install or an update that did not finish had set it aside; it was put back",
+        place.display()
+    )))
 }
 
 /// The advice for what Windows does not let go.
@@ -736,7 +822,7 @@ fn put_in_place(
         return on.rename(new, live);
     };
     on.make(backup)?;
-    let old = backup.join("source");
+    let old = backup.join(SOURCE);
     if let Err(why) = on.rename(live, &old) {
         let cleanup = on.remove_empty(backup);
         return Err(format!(
@@ -777,6 +863,7 @@ pub fn close_private(
         administrator: &|sid| on.administrator(sid),
         readers: &[SID_SYSTEM, SID_ADMINISTRATORS, service],
     };
+    let back = put_back(folder, &trust, on)?;
     none_was_cut_off(folder, &trust, on)?;
     let first = match reach {
         Reach::All => Look::Before,
@@ -857,6 +944,7 @@ pub fn close_private(
     dacl_is_private(protected, &aces, service)
         .map_err(|why| format!("{}: not private: {why}", folder.display()))?;
     old.map_or(Ok(()), |old| gone(&old, folder, on.remove(&old)))?;
+    say.splice(0..0, back);
     Ok(say)
 }
 
@@ -979,7 +1067,7 @@ fn renew_file(place: &Path, accounts: &Accounts, on: &impl Computer) -> Result<(
 mod on_windows {
     use super::{
         Accounts, Computer, List, Look, Reach, Trust, Which, close_private, close_root, close_tree,
-        look, none_was_cut_off, places, renew_file, renew_root, same, strangers, told,
+        look, none_was_cut_off, places, put_back, renew_file, renew_root, same, strangers, told,
     };
     use crate::kept_rights::{judged, passed_on};
     use crate::sidecar::SETTINGS_FILE;
@@ -1223,9 +1311,22 @@ mod on_windows {
         win::enable_backup();
         close_private(folder, accounts, reach, &Here)
     }
+
+    /// [`put_back`] on this computer, for the service that runs as `account`.
+    pub fn put_folder_back(folder: &Path, account: &str) -> Result<Option<String>, String> {
+        let accounts = Accounts::of(account)?;
+        win::enable_backup();
+        no_link_in(folder)?;
+        let trust = Trust {
+            sids: &accounts.trusted(),
+            administrator: &win::is_administrator,
+            readers: &[],
+        };
+        put_back(folder, &trust, &Here)
+    }
 }
 #[cfg(windows)]
-pub use on_windows::{close, close_folder};
+pub use on_windows::{close, close_folder, put_folder_back};
 
 #[cfg(test)]
 mod tests {
@@ -2304,7 +2405,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6611"]
     fn rule_the_one_folder_that_a_cut_off_run_had_set_aside_is_put_back() {
         for reach in BOTH {
             let whole = Drawn::new("rule-back");
@@ -2327,7 +2427,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6611"]
     fn rule_whatever_else_a_cut_off_run_left_is_for_a_person_who_is_told_where_the_data_is() {
         type Then = fn(&Drawn, &Path, &Path);
         let others: [Then; 5] = [

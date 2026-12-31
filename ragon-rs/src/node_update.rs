@@ -802,6 +802,15 @@ impl NodeHost for CommandHost<'_> {
     }
 
     fn sidecar_restore(&self) -> anyhow::Result<()> {
+        // Here and not by the restored tree's ragon, which may be from before this: the failed tree's
+        // `prepare` may have been cut off, and a sidecar that starts makes its folder again, empty.
+        let prepared = self.install.root.join("failed").join("bin").join("sidecars");
+        if prepared.join(ragon_node_package::manifest::POLICY).is_file() {
+            let back = ragon_supervisor::sidecar_run::put_folders_back(&self.install.service, &self.install.state_dir, &prepared);
+            for line in back.map_err(anyhow::Error::msg).context("a sidecar's folder that the update had set aside could not be put back")? {
+                self.tell(&line);
+            }
+        }
         let state = self.install.state_dir.display().to_string();
         if !described_sidecars(&self.install.current().join("bin"))?.0.is_empty() {
             let args = ["sidecar", "firewall", "--name", self.install.service.as_str(), "--state-dir", state.as_str()];

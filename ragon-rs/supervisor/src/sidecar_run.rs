@@ -1340,6 +1340,33 @@ fn private_dir(dir: &Path, _account: &str, _reach: Reach) -> Result<Vec<String>,
     std::fs::create_dir_all(dir).map(|()| Vec::new()).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
+/// Puts back what an update that was cut off had set aside of the folders of the sidecars that `dir`
+/// describes ([`crate::beside_state`], `put_back`), before the service `name` starts and they are made
+/// again without what was in them. Elsewhere than on Windows no update sets one aside. Returns what
+/// there is to say.
+///
+/// # Errors
+/// The descriptors, the service's account or a folder cannot be read, or one cannot be put back.
+#[cfg(windows)]
+pub fn put_folders_back(name: &str, state_dir: &Path, dir: &Path) -> Result<Vec<String>, String> {
+    let account = crate::windows_service::account(name).map_err(|e| e.to_string())?;
+    let account = service_account_name(&account.ok_or_else(|| format!("service {name} is not installed"))?);
+    let mut said = Vec::new();
+    for folder in own_folders(state_dir, &plans(state_dir, dir)?) {
+        said.extend(crate::beside_state::put_folder_back(&folder, &account)?);
+    }
+    Ok(said)
+}
+
+/// See the one for Windows.
+///
+/// # Errors
+/// None here.
+#[cfg(not(windows))]
+pub fn put_folders_back(_name: &str, _state_dir: &Path, _dir: &Path) -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+
 /// Has `close` make and close the folder of each of `plans` for the service's `account`.
 pub(crate) fn private_dirs(
     state_dir: &Path,
