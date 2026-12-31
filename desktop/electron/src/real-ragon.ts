@@ -5,7 +5,7 @@
 // for airgapped.real.test.ts alone (it guarantees a launcher: RAGON_REAL_BIN plus `test -x`);
 // elsewhere (windows, mac, windows-qa) these tests can still skip. Not a test itself.
 
-import { spawnSync } from "node:child_process";
+import { inspectCleanup, observeFolder } from "./test-folder-observer";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -173,34 +173,13 @@ export function packagedAppExecutable(outDir: string, env: NodeJS.ProcessEnv = p
   return null;
 }
 
-export async function inspectCleanup(folder: string, remove: () => void): Promise<void> {
-  try {
-    remove();
-  } catch (error) {
-    const failure = error as NodeJS.ErrnoException;
-    console.error("cleanup failed", failure.code, failure.path, Date.now());
-    const probe = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-File",
-      path.resolve("src/test-folder-holders.ps1"), folder, failure.path ?? folder],
-      { stdio: "inherit", timeout: 45_000 });
-    console.error("holder probe", probe.status, probe.error?.message);
-    const start = Date.now();
-    await new Promise((resolve) => setTimeout(resolve, 5000));
-    try {
-      fs.rmSync(folder, { recursive: true, force: true });
-      console.error("cleanup after event-loop yield succeeded", Date.now() - start);
-    } catch (retry) {
-      console.error("cleanup after event-loop yield failed", Date.now() - start, retry);
-    }
-    throw error;
-  }
-}
-
 /**
  * Runs `body` with the process's environment isolated from this machine's own Ragon settings (a
  * scratch HOME and CODEX_HOME, no level or config path set), as the launcher would see a fresh user.
  */
 export async function withCleanHome<T>(body: (home: string) => Promise<T>): Promise<T> {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-real-")));
+  const observation = await observeFolder(home);
   const names = [
     "HOME",
     "USERPROFILE",
@@ -227,7 +206,7 @@ export async function withCleanHome<T>(body: (home: string) => Promise<T>): Prom
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
-    await inspectCleanup(home, () => fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
+    await observation.finish(() => inspectCleanup(home, () => fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })));
   }
 }
 

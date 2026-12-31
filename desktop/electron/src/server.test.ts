@@ -10,7 +10,7 @@ import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
 import { ChildProcess } from "../../shared/server";
 import type { ForView } from "./api";
 import { composePrompt } from "./ask";
-import { inspectCleanup } from "./real-ragon";
+import { inspectCleanup, observeFolder } from "./test-folder-observer";
 import { AppServer } from "./server";
 import { nodeScript, runningHolder, shellStandIn } from "./test-ragon";
 
@@ -540,11 +540,13 @@ describe("the time limit of composing a prompt", () => {
 
   it.runIf(process.platform === "win32")("leaves no program behind a .cmd", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-compose-"));
+    const observation = await observeFolder(dir);
     const pidFile = path.join(dir, "pid");
     const ragon = nodeScript(dir, "ragon", `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);\n`);
     await expect(composePrompt(ragon, "work", path.join(dir, "cwd"), process.env, 5000)).rejects.toThrow("took too long");
     const pid = Number(fs.readFileSync(pidFile, "utf8"));
     expect(() => process.kill(pid, 0)).toThrow();
-    await inspectCleanup(dir, () => fs.rmSync(dir, { recursive: true, force: true }));
+    console.error("compose fixture pid confirmed gone", pid, Date.now());
+    await observation.finish(() => inspectCleanup(dir, () => fs.rmSync(dir, { recursive: true, force: true })));
   });
 });

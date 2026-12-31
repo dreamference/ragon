@@ -377,7 +377,13 @@ export class ChildProcess {
     }
     const child = this.child;
     if (!child) return Promise.resolve();
-    const closed = new Promise<void>((done) => void child.once("close", () => done()));
+    const pid = child.pid;
+    const folder = this.spec.env?.CODEX_HOME;
+    const closed = new Promise<void>((done) => void child.once("close", () => {
+      if (folder?.includes("ragon-real-")) console.error("APP CLOSED", folder, pid, Date.now());
+      done();
+    }));
+    if (folder?.includes("ragon-real-")) console.error("APP STOP", folder, pid, Date.now());
     try {
       // On Windows a `.cmd` ends with everything its shell started (`Hold`).
       child.kill("SIGKILL");

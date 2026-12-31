@@ -1,4 +1,37 @@
-param([string]$Folder, [string]$FailedPath)
+param([string]$Folder, [string]$FailedPath, [string]$Marker)
+if ($Marker) {
+    $handle = Join-Path $env:RUNNER_TEMP $(if ($env:RUNNER_ARCH -eq 'ARM64') {'handle64a.exe'} else {'handle64.exe'})
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $known = @{}
+    $leaf = Split-Path $Folder -Leaf
+    Set-Content -LiteralPath "$Marker.ready" -Value ready
+    while (!(Test-Path -LiteralPath "$Marker.done") -and $clock.Elapsed.TotalSeconds -lt 240) {
+        $at = [DateTime]::UtcNow.ToString("o")
+        $phase = if (Test-Path -LiteralPath "$Marker.remove") {'remove'} else {'body'}
+        $matches = @(& $handle -accepteula -nobanner $leaf)
+        $all = @(Get-CimInstance Win32_Process)
+        foreach ($p in $all) {
+            if ($p.ProcessId -eq $PID -or $p.Name -like 'handle*.exe') { continue }
+            if ($p.Name -eq 'ragon.exe' -or ($p.CommandLine -and $p.CommandLine.IndexOf($leaf, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+                $known[$p.ProcessId] = $p.CreationDate
+            }
+        }
+        do {
+            $count = $known.Count
+            foreach ($p in $all) {
+                if (!$known.ContainsKey($p.ProcessId) -and $known.ContainsKey($p.ParentProcessId) -and $p.CreationDate -ge $known[$p.ParentProcessId]) { $known[$p.ProcessId] = $p.CreationDate }
+            }
+        } while ($count -ne $known.Count)
+        $live = @(foreach ($p in $all) {
+            if ($known.ContainsKey($p.ProcessId) -and $known[$p.ProcessId] -eq $p.CreationDate) {
+                "$($p.Name)($($p.ProcessId),parent=$($p.ParentProcessId),start=$($p.CreationDate.ToUniversalTime().ToString('o')))"
+            }
+        })
+        Write-Output "WATCH $at phase=$phase root=$leaf live=$($live -join ' ') handles=$($matches -join ' | ')"
+        Start-Sleep -Milliseconds 250
+    }
+    exit 0
+}
 $all = @(Get-CimInstance Win32_Process)
 $selected = @{}
 foreach ($p in $all) {
