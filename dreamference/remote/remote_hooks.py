@@ -1460,15 +1460,16 @@ class RemoteHooks:
         return 0 if checked == 0 and private and second else 1
 
     @classmethod
-    def renew(cls, record: dict[str, Any]) -> bool:
+    def renew(cls, record: dict[str, Any]) -> bool | None:
         """The daily step: renews the hooks certificate when due and copies a new one for the listener.
 
         Args:
             record: `remote.json`, with `hooks_name` set.
 
         Returns:
-            bool: True when the node's files hold lego's current certificate. The listener reads them
-            again by itself; nothing restarts and nothing goes to the box.
+            bool | None: True when the node's files hold lego's current certificate. The listener reads
+            them again by itself; nothing restarts and nothing goes to the box. None when the record
+            says the name is closed: there is nothing to renew, and that is no failure.
         """
         with cls.lock():
             found, fault = cls._read()
@@ -1479,9 +1480,16 @@ class RemoteHooks:
             current_record = found or {}
             if current_record.get(RECORD_KEY) and not current_record.get(JOURNAL):
                 _say(f"❌ {current_record[RECORD_KEY]}: {cls.reopen_hint(current_record)}.")
-            if current_record.get(RECORD_KEY) != record.get(RECORD_KEY) or not (
-                current_record.get(JOURNAL) or {}
-            ).get("active"):
+            if current_record.get(RECORD_KEY) != record.get(RECORD_KEY):
+                return False
+            journal = current_record.get(JOURNAL)
+            if journal and not journal.get("active"):
+                _say(
+                    f"{current_record.get(RECORD_KEY)} is closed; no certificate to renew "
+                    "(ragon-admin remote hooks on opens it)."
+                )
+                return None
+            if not journal:
                 return False
             return cls._renew(current_record)
 

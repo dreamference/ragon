@@ -1144,9 +1144,10 @@ class RemoteAccess:
                     failed = True
         # Takes the lock itself; a name that the record now says was closed in between is no failure.
         if record.get("hooks_name"):
-            if RemoteHooks.renew(record):
+            renewed = RemoteHooks.renew(record)
+            if renewed:
                 print("✅ The hooks certificate is current on the node.")
-            else:
+            elif renewed is not None:
                 latest = RemoteSettings.read()
                 failed |= latest is None or bool(latest.get("hooks_name"))
         return 1 if failed else 0

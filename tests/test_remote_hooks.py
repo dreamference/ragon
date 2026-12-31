@@ -1560,7 +1560,6 @@ def test_off_does_not_confirm_a_switchs_name_while_the_route_record_is_unusable(
     assert "public-route.json" in said and _listener() is None
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4929: the daily renewal fails on a closed hooks name")
 def test_a_closed_hooks_name_does_not_fail_the_daily_renewal(world, capsys):
     assert RemoteHooks.on() == 0
     record = _record()
