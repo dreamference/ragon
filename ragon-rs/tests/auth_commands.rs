@@ -1587,8 +1587,7 @@ async fn refused_key_reports_refusal_and_fails() {
     let (stub, home) = (stub(&[]), tempdir("refused-key"));
     let primary = commands::status_json(&stub.gate, &home, Lang::En).await;
     let id = primary["primaryId"].as_str().unwrap();
-    let auth = json!({"version": 2, "active": id, "entries": { (id): {"OPENAI_API_KEY": "sk-ragon-dead"} }});
-    std::fs::write(home.join("auth.json"), auth.to_string()).unwrap();
+    test_sign_in::sign_in(&home, id, &stub.ca_pem, Some(&json!({"OPENAI_API_KEY": "sk-ragon-dead"})));
     let (status, line) = run("login", &["status"], &stub, &home, "").await;
     assert_eq!(status.code, 1);
     assert!(line.contains("API key") && line.contains("refused") && !line.contains("sk-ragon-dead"));

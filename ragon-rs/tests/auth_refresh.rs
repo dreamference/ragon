@@ -213,11 +213,11 @@ fn asked() -> usize {
 #[test]
 async fn a_slash_command_renews_an_expired_sign_in_and_asks_again() {
     let home = started("ann").await;
-    assert_eq!(slash::command("sessions", ""), ["id=s1  machine=laptop"]);
+    assert_eq!(slash::command("sessions", ""), ["session s1  laptop  -  last used never"]);
     assert_eq!((refreshes("ann"), asked()), (1, 2));
     assert_eq!(payload(stored(&home)["tokens"]["access_token"].as_str().unwrap())["generation"], 1, "the new token is kept");
     // The next command uses it.
-    assert_eq!(slash::command("sessions", ""), ["id=s1  machine=laptop"]);
+    assert_eq!(slash::command("sessions", ""), ["session s1  laptop  -  last used never"]);
     assert_eq!((refreshes("ann"), asked()), (1, 3));
 }
 
