@@ -17,7 +17,7 @@ finish() {
 trap finish EXIT
 
 # The launcher exporter takes its inputs from the checkout.
-git diff --quiet HEAD -- .
+git diff --quiet HEAD -- . ":(exclude)codex"
 pin=$(git ls-tree HEAD codex | awk '{print $3}')
 [[ -n $pin && $(git -C codex rev-parse HEAD) == "$pin" ]]
 
