@@ -5,7 +5,7 @@ set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 5778 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source dreamference tests specs contracts pyproject.toml ragon-rs/tests/fixtures
-prepare_run_python
+prepare_run_python 'tzlocal>=5.0'
 # These fixture nodes have no containers. Their certificate subprocesses inherit this PATH.
 mkdir "$fixture/bin"
 cat > "$fixture/bin/docker" <<'DOCKER'
