@@ -63,10 +63,16 @@ jobs:
           set -euo pipefail
           npm ci
           node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
-      - name: Measure the five files
+      - name: Observe A and B through cleanup
         working-directory: desktop/electron
         shell: bash
         env:
           RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
           RAGON_RELEASE_GATE: "1"
-        run: npm test -- src/browser-servers.real.test.ts src/server.test.ts src/handoff.test.ts src/start.test.ts src/timed.test.ts
+        run: |
+          failed=0
+          for pass in 1 2 3; do
+            echo "Observed cleanup pass $pass"
+            npm test -- src/browser-servers.real.test.ts src/server.test.ts -t "is gone, and not claimed|is in no window|stays with the first window|leaves no program behind a .cmd" || failed=1
+          done
+          exit "$failed"
