@@ -3,10 +3,13 @@
 Each stand-in node has its own home folder; the transport hands the stream to the real receiver.
 """
 
+import errno
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -279,6 +282,55 @@ def test_a_failure_that_cannot_be_written_leaves_no_old_success(monkeypatch):
     monkeypatch.setattr(ForgeSettings, "write_secret", classmethod(full_disk))
     assert ForgeBackup.run() == 1
     assert ForgeBackup.status() is None
+
+
+# -- a destination with no room for one more set --------------------------------------------------
+
+# What the retention keeps on the day before NAME: seven daily sets and four weekly ones.
+KEPT = [
+    f"forge-{day}-063000"
+    for day in (
+        *("20151026", "20151025", "20151024", "20151023", "20151022", "20151021", "20151020"),
+        *("20151018", "20151011", "20151004", "20150927"),
+    )
+]
+
+
+def full_destination(fleet, monkeypatch, kind: str, sets: list[str]) -> Path:
+    """A chosen destination that holds `sets` and has no room for one more."""
+    if kind == "folder":
+        root = fleet.homes / "usb-disk"
+        root.mkdir()
+        ForgeBackup.configure(folder=root)
+    else:
+        fleet.nodes = nodes("b-plain")
+        root = fleet.homes / "b-plain" / ".local/share/dreamference/forge/backups"
+        root.mkdir(parents=True)
+    for name in sets:
+        (root / name).mkdir()
+        (root / name / "manifest.json").write_text("{}", encoding="utf-8")
+
+    def short_of_space(actual):
+        def write(*args, **kwargs):
+            if len(list(root.glob("forge-*"))) >= len(sets):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return actual(*args, **kwargs)
+
+        return write
+
+    monkeypatch.setattr(shutil, "copytree", short_of_space(shutil.copytree))
+    monkeypatch.setattr(tarfile.TarFile, "extractall", short_of_space(tarfile.TarFile.extractall))
+    return root
+
+
+@pytest.mark.parametrize("kind", ["folder", "node"])
+@pytest.mark.xfail(strict=True, reason="bug #6688: a full backup destination never recovers")
+def test_a_full_destination_makes_room_for_the_new_set(fleet, monkeypatch, kind):
+    assert ForgeBackup.kept(KEPT) == KEPT, "no set here is one too many before the new one"
+    root = full_destination(fleet, monkeypatch, kind, KEPT)
+    assert ForgeBackup.run() == 0, ForgeBackup.status()
+    held = sorted(item.name for item in root.glob("forge-*"))
+    assert held == sorted([NAME, *KEPT[:-1]])
 
 
 # -- a node short of space -------------------------------------------------------------------------
