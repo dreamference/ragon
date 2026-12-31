@@ -491,6 +491,8 @@ impl Scheduler {
             report.errors.push(format!("the automations made before this machine had a node identity could not be taken over: {err}"));
         }
         let mut summaries: Vec<(String, i64)> = Vec::new();
+        // Times with a run that was started, finished or not.
+        let mut dispatched: HashSet<(String, i64)> = HashSet::new();
         for mut record in self.store.list_runs(None, None)? {
             let id = record.automation_id.clone();
             if record.state == RunState::Missed && record.error.as_deref().is_some_and(|text| text.contains(MISSED_SUMMARY)) {
@@ -506,6 +508,9 @@ impl Scheduler {
                 record.report_eligible = false;
                 self.store.save_run(&record)?;
                 report.interrupted += 1;
+            }
+            if !matches!(record.state, RunState::Skipped | RunState::Missed) {
+                dispatched.insert((id.clone(), record.scheduled_at_ms));
             }
             let deferred = record.state == RunState::Skipped && record.skip_reason.as_deref() == Some(REASON_BENCHMARK);
             if deferred {
@@ -528,12 +533,16 @@ impl Scheduler {
         if let Ok(text) = std::fs::read_to_string(self.queue_path())
             && let Ok(mut queue) = serde_json::from_str::<Vec<Pending>>(&text)
         {
-            // A manual run can leave a stale queue entry if the process exits after
-            // saving its record but before saving the updated queue.
+            // The process can end between a launch and the save that takes its entry out.
             queue.retain(|pending| {
-                !pending.manual || pending.run_id.as_deref().is_none_or(|run_id| {
-                    self.store.load_run(&pending.automation_id, run_id).is_err()
-                })
+                if pending.manual {
+                    pending.run_id.as_deref().is_none_or(|run_id| {
+                        self.store.load_run(&pending.automation_id, run_id).is_err()
+                    })
+                } else {
+                    pending.project_index.is_some()
+                        || !dispatched.contains(&(pending.automation_id.clone(), pending.scheduled_ms))
+                }
             });
             for pending in queue.iter().filter(|pending| !pending.manual) {
                 self.seen.insert((pending.automation_id.clone(), pending.scheduled_ms));
