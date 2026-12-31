@@ -324,13 +324,20 @@ def full_destination(fleet, monkeypatch, kind: str, sets: list[str]) -> Path:
 
 
 @pytest.mark.parametrize("kind", ["folder", "node"])
-@pytest.mark.xfail(strict=True, reason="bug #6688: a full backup destination never recovers")
 def test_a_full_destination_makes_room_for_the_new_set(fleet, monkeypatch, kind):
     assert ForgeBackup.kept(KEPT) == KEPT, "no set here is one too many before the new one"
     root = full_destination(fleet, monkeypatch, kind, KEPT)
     assert ForgeBackup.run() == 0, ForgeBackup.status()
     held = sorted(item.name for item in root.glob("forge-*"))
     assert held == sorted([NAME, *KEPT[:-1]])
+
+
+@pytest.mark.parametrize("kind", ["folder", "node"])
+def test_the_newest_set_stays_until_the_new_one_is_in_place(fleet, monkeypatch, kind):
+    today = "forge-20151027-010000"
+    root = full_destination(fleet, monkeypatch, kind, [today])
+    assert ForgeBackup.run() == 1, "the disk has no room, and nothing here may go for it"
+    assert [item.name for item in root.glob("forge-*")] == [today]
 
 
 # -- a node short of space -------------------------------------------------------------------------

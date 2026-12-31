@@ -425,8 +425,9 @@ class ForgeBackup:
 
     @classmethod
     def copy_to_folder(cls, source: Path, folder: Path) -> None:
-        """Publish a complete private backup in the chosen folder before applying retention."""
+        """Publish a complete private backup in the chosen folder and apply the retention."""
         cls.check_folder(folder)
+        cls.make_room(folder, source.name)
         with tempfile.TemporaryDirectory(prefix=".forge-backup-", dir=folder) as temporary:
             staged = Path(temporary) / source.name
             shutil.copytree(source, staged)
@@ -592,6 +593,7 @@ class ForgeBackup:
         root = cls.received_dir()
         root.mkdir(parents=True, exist_ok=True)
         Path(root).chmod(0o700)
+        cls.make_room(root, name)
         staging = Path(tempfile.mkdtemp(prefix=".receiving-", dir=root))
         try:
             with tarfile.open(fileobj=stream, mode="r|") as archive:
@@ -634,6 +636,38 @@ class ForgeBackup:
             weeks.setdefault(week, name)
         return keep + sorted(weeks.values(), reverse=True)[:WEEKLY_KEPT]
 
+    @staticmethod
+    def set_names(root: Path) -> list[str]:
+        """List the sets in a folder.
+
+        Args:
+            root: A destination's folder.
+
+        Returns:
+            list[str]: The sets' names, the oldest first.
+        """
+        return sorted(
+            item.name for item in root.iterdir() if item.is_dir() and SET_NAME.fullmatch(item.name)
+        )
+
+    @classmethod
+    def make_room(cls, root: Path, incoming: str) -> None:
+        """Remove the sets the retention drops once a new one is here, before it is copied.
+
+        Otherwise a destination without room for one set more than it keeps never takes one again.
+        The newest complete set stays until the new one is in place.
+
+        Args:
+            root: The destination's folder.
+            incoming: The new set's name.
+        """
+        names = cls.set_names(root)
+        stays = {*cls.kept([*names, incoming]), incoming}
+        stays.update([name for name in names if cls.is_complete(root / name)][-1:])
+        for name in names:
+            if name not in stays:
+                shutil.rmtree(root / name, ignore_errors=True)
+
     @classmethod
     def keep(cls, root: Path) -> None:
         """Apply the retention to the received sets, and keep bundles in the newest only.
@@ -641,9 +675,7 @@ class ForgeBackup:
         Args:
             root: The received sets' folder.
         """
-        names = sorted(
-            item.name for item in root.iterdir() if item.is_dir() and SET_NAME.fullmatch(item.name)
-        )
+        names = cls.set_names(root)
         keep = set(cls.kept(names))
         newest = max(names) if names else None
         for name in names:
