@@ -1262,4 +1262,57 @@ input()
             assert!(!directory.join(HISTORY).exists());
         }
     }
+
+    /// A replacement of the key sign-in `one` whose last step fails, while the folder of the Sync pairing
+    /// has turned into a file: on every system and for every user nothing can be put back into it.
+    fn failed_replacement(home: &Path, entry: Option<&Value>) -> (Primary, Value) {
+        let old = json!({"OPENAI_API_KEY":"fixture-one"});
+        let before = replace(home, None, authority("one"), &old, false).unwrap();
+        put(home, SYNC_PAIRING, &"device").unwrap();
+        put(home, DEVICE_COOKIE, &"cookie").unwrap();
+        let mut after = authority("two");
+        if let Some(entry) = entry {
+            after = after.with_entry(entry).unwrap();
+        }
+        let last = if entry.is_some() { "auth.json" } else { "primary.json" };
+        let error = publish(home, &after, entry, |src, dst| {
+            if dst.ends_with(last) {
+                fs::remove_dir(home.join("sync"))?;
+                fs::write(home.join("sync"), b"")?;
+                return Err(io::Error::other("the install failed"));
+            }
+            rename(src, dst)
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "the install failed");
+        (before, old)
+    }
+
+    #[test]
+    #[ignore = "bug #6722"]
+    fn a_rollback_with_a_failing_step_still_restores_the_credential() {
+        let next = json!({"OPENAI_API_KEY":"fixture-two"});
+        for entry in [Some(&next), None] {
+            let home = tempfile::tempdir().unwrap();
+            let old = failed_replacement(home.path(), entry);
+            assert_eq!(read(home.path()).unwrap(), Some(old));
+            assert!(home.path().join(DEVICE_COOKIE).exists());
+            assert!(!home.path().join(HISTORY).exists());
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #6722"]
+    fn a_pairing_that_could_not_be_put_back_returns_with_a_later_write() {
+        let home = tempfile::tempdir().unwrap();
+        let next = json!({"OPENAI_API_KEY":"fixture-two"});
+        let (bound, entry) = failed_replacement(home.path(), Some(&next));
+        renew_bound(home.path(), &bound, &entry).unwrap();
+        fs::remove_file(home.path().join("sync")).unwrap();
+        renew_bound(home.path(), &bound, &entry).unwrap();
+        assert_eq!(
+            read_file::<Value>(&home.path().join(SYNC_PAIRING)).unwrap(),
+            Some(json!("device"))
+        );
+    }
 }
