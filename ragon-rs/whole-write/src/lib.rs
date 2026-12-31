@@ -124,11 +124,15 @@ fn copy_with(source: &Path, target: &Path, marked: bool) -> io::Result<()> {
     let before = file.metadata()?;
     let permissions = from.metadata()?.permissions();
     // The mark goes first: when it cannot be written nothing else has changed, and text from the
-    // internet is never there without it. A read-only file would not take it any more.
+    // internet is never there without it, save on a file system that has no place for a mark, as
+    // with `std::fs::copy`. A read-only file would not take it any more.
     let mark = if marked { read_mark(source)? } else { None };
     let old_mark = mark.as_ref().map(|_| read_mark(target));
-    if let Some(mark) = &mark {
-        write(&mark_of(target), mark)?;
+    if let Some(mark) = &mark
+        && let Err(error) = write(&mark_of(target), mark)
+        && !no_streams(&error)
+    {
+        return Err(error);
     }
     // As `std::fs::copy`: the copy gets the source's permissions, and has them before its text.
     let copied = file
@@ -270,18 +274,20 @@ fn mark_of(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The mark of the file at `path`; none too on a file system without streams.
-fn read_mark(path: &Path) -> io::Result<Option<Vec<u8>>> {
+/// What a file system without streams answers when asked for a file's mark.
+fn no_streams(error: &io::Error) -> bool {
     use io::ErrorKind::InvalidFilename;
     use io::ErrorKind::InvalidInput;
-    use io::ErrorKind::NotFound;
     use io::ErrorKind::Unsupported;
+    matches!(error.kind(), InvalidFilename | InvalidInput | Unsupported)
+}
+
+/// The mark of the file at `path`; none too on a file system without streams.
+fn read_mark(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match std::fs::read(mark_of(path)) {
         Ok(mark) => Ok(Some(mark)),
-        Err(error) => match error.kind() {
-            NotFound | InvalidFilename | InvalidInput | Unsupported => Ok(None),
-            _ => Err(error),
-        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound || no_streams(&error) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -1002,7 +1008,6 @@ mod tests {
     /// as a volume without streams does (`InvalidFilename`).
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6723"]
     fn a_copy_to_a_volume_without_streams_succeeds() {
         let folder = tempfile::tempdir().unwrap();
         let [source, _, _, _] = from_the_internet(folder.path());
