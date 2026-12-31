@@ -18,7 +18,6 @@ turns the machine's mains on and nothing boots: tested once by hand before it is
 """
 
 import contextlib
-import hashlib
 import json
 import signal
 import subprocess
@@ -168,9 +167,12 @@ class NodePowerCycle:
             + (f", drawing {watts:.0f} W" if watts is not None else "")
         )
         print(f"⚡ Cutting the power for {off_seconds} s...", flush=True)
-        with cls._only_one(plug, via) as alone:
+        with cls._only_one() as alone:
             if not alone:
-                print(f"❌ {plug} is already being power-cycled from here; nothing was done.")
+                print(
+                    "❌ A plug is already being power-cycled from here; nothing was done. "
+                    "Try again once its power is back."
+                )
                 return False
             return cls._off_then_on(node, plug, via, off_seconds)
 
@@ -191,19 +193,14 @@ class NodePowerCycle:
 
     @classmethod
     @contextlib.contextmanager
-    def _only_one(cls, plug: str, via: str | None) -> Iterator[bool]:
-        """Holds this plug for one power cycle of this machine; yields False when another has it.
+    def _only_one(cls) -> Iterator[bool]:
+        """Holds this machine's one power cycle; yields False when another is cutting a plug.
 
         A second cycle could cut the plug after the first one restored it, or restore it early.
+        One for all plugs: a neighbour's table is not known here, so two names, or a plug reached
+        directly and through a neighbour, cannot be told from two plugs.
         """
-        # The relay itself, not the words for it: the neighbour's id, or the plug's address here.
-        if via is not None:
-            relay = [NodePowerSettings.identity(via), plug]
-        else:
-            entry = NodePowerSettings.load()["plugs"].get(plug)
-            relay = [str(entry["host"]).lower(), entry.get("channel")] if entry else [plug]
-        digest = hashlib.sha256(json.dumps([via is None, relay]).encode()).hexdigest()[:16]
-        path = NodePowerSettings.path().with_name(f".node-power.{digest}.lock")
+        path = NodePowerSettings.path().with_name(".node-power.lock")
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as handle:
             try:
