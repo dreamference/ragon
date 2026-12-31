@@ -1010,3 +1010,46 @@ def test_the_lifecycle_script_says_why_docker_did_not_start(tmp_path):
     assert done.returncode != 0
     for said in ("start-limit-hit", "repeated too quickly", "docker.service did not start again"):
         assert said in done.stderr
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #6329: remove deletes local Matrix state and reports accounts deleted when docker volume rm fails",
+)
+def test_remove_fails_and_keeps_admin_state_when_docker_volume_rm_fails(
+    machine, monkeypatch, capsys
+):
+    assert MatrixHomeserver.start() == 0
+    pathlib.Path(MatrixHomeserver._path("matrix-state.json")).write_text("{}", encoding="utf-8")
+    capsys.readouterr()
+
+    base_run = machine.run
+
+    def fail_volume_rm(
+        argv: list[str], timeout: int = 120, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess:
+        if argv[:3] == ["docker", "volume", "rm"]:
+            machine.runs.append(argv)
+            machine.environments.append(env)
+            return subprocess.CompletedProcess(
+                argv,
+                1,
+                "",
+                f"Error response from daemon: remove {mh.MATRIX_VOLUME}: volume is in use",
+            )
+        return base_run(argv, timeout, env)
+
+    monkeypatch.setattr(
+        MatrixHomeserver,
+        "_run",
+        classmethod(lambda cls, argv, timeout=120, env=None: fail_volume_rm(argv, timeout, env)),
+    )
+
+    rc = MatrixHomeserver.remove(True)
+    out = capsys.readouterr().out
+    admin_kept = pathlib.Path(MatrixHomeserver._path("matrix-admin.json")).is_file()
+    config_kept = pathlib.Path(MatrixHomeserver._path("matrix.json")).is_file()
+    state_kept = pathlib.Path(MatrixHomeserver._path("matrix-state.json")).is_file()
+    assert rc == 1, f"expected remove() to fail when docker volume rm failed (rc={rc}, out={out!r})"
+    assert "are deleted" not in out
+    assert admin_kept and config_kept and state_kept
