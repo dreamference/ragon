@@ -461,6 +461,16 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
             if let Some(path) = &record {
                 left.push(format!("{} (kept: it says which DNS records the hooks name displaced; delete it once they are right)", path.display()));
             }
+            let ca_dir = ca::ca_dir(dirs);
+            if (failed || (record.is_some() && undo.enrolled))
+                && std::fs::symlink_metadata(&ca_dir).is_ok_and(|entry| entry.is_dir())
+            {
+                // A retry can check the same trust anchor using its public CA certificate.
+                if let Err(why) = clear_contents(&ca_dir, &[ca::ca_certificate(dirs)]) {
+                    left.push(format!("the CA folder's contents ({why})"));
+                }
+                keep.push(ca_dir);
+            }
             for dir in [&dirs.server, &dirs.state] {
                 if let Err(why) = clear_contents(dir, &keep) {
                     left.push(format!("the remote folder's contents ({why})"));
