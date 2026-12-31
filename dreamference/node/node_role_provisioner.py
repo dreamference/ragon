@@ -86,6 +86,8 @@ MIN_FREE_GIB: Final[int] = 50
 PASS: Final[str] = "pass"
 # What `NodeProvisioner._verify` says of a model server that answered.
 VERIFIED: Final[str] = "ok"
+# The state of a machine that serves no model: an advisor half.
+ADVISOR_STATE: Final[str] = "advisor"
 
 
 class NodeRoleProvisioner:
@@ -167,7 +169,8 @@ class NodeRoleProvisioner:
         if self.dry_run or result.get("failed") or not result.get("paired_record"):
             return
         self.provisioner._start_and_verify(host)
-        if not result.get("failed"):  # the role's setup needs the model server (swe-bench smoke)
+        # The role's setup needs the model server (swe-bench smoke); an advisor machine has none.
+        if not result.get("failed") and result.get("state") != ADVISOR_STATE:
             self.role_setup(host, session)
         self.report(host, session)
 

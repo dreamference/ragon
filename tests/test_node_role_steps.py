@@ -246,6 +246,17 @@ def test_a_model_server_that_failed_to_start_skips_the_role_setup_but_still_repo
     assert seen == ["report"]
 
 
+def test_an_advisor_node_gets_no_role_setup_and_still_a_report(monkeypatch):
+    steps, run = role()
+    run.results[HOST]["paired_record"] = True
+    seen = []
+    run._start_and_verify = lambda host: run.results[host].update(state="advisor", complete=True)
+    monkeypatch.setattr(steps, "role_setup", lambda host, session: seen.append("setup"))
+    monkeypatch.setattr(steps, "report", lambda host, session: seen.append("report"))
+    steps.finish(HOST, Session())
+    assert seen == ["report"]
+
+
 @pytest.mark.parametrize(
     ("kind", "results", "failed"),
     [

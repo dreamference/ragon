@@ -53,7 +53,7 @@ from dreamference.node.group_endpoint.node_report import READY
 from dreamference.node.key_accounts import UNCONFIRMED
 from dreamference.node.node_pairing import NODE_ID, NodePairing
 from dreamference.node.node_reboot_record import NodeRebootRecord
-from dreamference.node.node_role_provisioner import NodeRoleProvisioner
+from dreamference.node.node_role_provisioner import ADVISOR_STATE, NodeRoleProvisioner
 from dreamference.node.node_self_test import NodeSelfTest
 from dreamference.release_signature import ReleaseSignature
 
@@ -869,7 +869,7 @@ class NodeProvisioner:
             return
         if FleetProbe.advisor(self._state(host)):
             # It runs neither a model server nor a search, and `server start` is refused there.
-            self.results[host].update(state="advisor", complete=True)
+            self.results[host].update(state=ADVISOR_STATE, complete=True)
             return
         address = self.connect.get(host, host)
         running = self._served_model(address, port)

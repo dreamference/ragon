@@ -8,6 +8,7 @@ cd "$RUN_REPO"
 if ! "$RUN_PYTHON" -c 'import pytest, dreamference.node.node_provisioner'; then
     prepare_run_python
 fi
-run_pytest 1 \
-    tests/test_node_provisioner_steps.py::test_an_advisor_node_skips_model_start_and_completes
+run_pytest 2 \
+    tests/test_node_provisioner_steps.py::test_an_advisor_node_skips_model_start_and_completes \
+    tests/test_node_role_steps.py::test_an_advisor_node_gets_no_role_setup_and_still_a_report
 finish_run
