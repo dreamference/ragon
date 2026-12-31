@@ -1,6 +1,7 @@
 """Promotion compares downloaded bytes and the complete asset inventory."""
 
 import hashlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -149,3 +150,79 @@ def test_a_release_that_lists_its_programs_twice_reads_the_same(tmp_path):
     assert run("full", payload, sums).stdout == sums.read_text()
     sums.write_text(sums.read_text().replace(line(payload / PROGRAM), f"{'0' * 64}  {PROGRAM}\n"))
     assert run("full", payload, sums).returncode != 0
+
+
+INTEL_APP = "Ragon-0.9.12-x64-preview.dmg"
+
+
+@pytest.mark.parametrize(
+    ("told", "absent", "stages"),
+    [
+        ("", None, True),
+        ("true", None, True),
+        ("", INTEL_APP, False),
+        ("false", INTEL_APP, False),
+        ("true", INTEL_APP, True),
+        ("true", "Ragon-0.9.12-arm64-preview.dmg", False),
+        ("true", "ragon-x86_64-apple-darwin.gz", False),
+    ],
+)
+def test_the_stage_step_misses_the_intel_mac_app_only_when_told(tmp_path, told, absent, stages):
+    """scripts/stage_candidate.sh itself, GitHub replaced by the file names of v0.9.11.1."""
+    fixture = ROOT / "tests/fixtures/SHA256SUMS-v0.9.11.1"
+    old = [row.split()[1] for row in fixture.read_text().splitlines()]
+    names = {name.replace("0.9.11.1", "0.9.12") for name in old}
+    names |= {f"ragon-rescue-{arch}-unknown-linux-gnu.gz" for arch in ("aarch64", "x86_64")}
+    for target in ("aarch64-apple-darwin", "x86_64-apple-darwin", TARGET):
+        names |= {f"ragon-rescue-{target}.gz", f"ragon-telemetry-export-{target}.gz"}
+    names |= {f"ragon-desktop-0.9.12-windows-{arch}.files" for arch in ("arm64", "x64")}
+    names |= {"ragon-sidecars-0.9.12-windows-x86_64.zip", "plugins-mirror.tar.zst"}
+    advisor = "ragon-glm53-pair-aarch64-unknown-linux-gnu.gz"
+    assert absent is None or absent in names
+    builds = tmp_path / "builds"
+    builds.mkdir()
+    for name in names | {advisor}:
+        (builds / name).write_text(name)
+    for sums in builds.glob("*.sha256sums"):
+        # A target's own list names its programs; the script adds the advisor's.
+        target = sums.name.removeprefix("ragon-").removesuffix(".sha256sums")
+        programs = [p for p in sorted(builds.glob(f"*-{target}.gz")) if p.name != advisor]
+        sums.write_text("".join(map(line, programs or [builds / "install.ps1"])))
+    if absent:
+        (builds / absent).unlink()
+        for sums in builds.glob("*.sha256sums"):
+            rows = sums.read_text().splitlines(keepends=True)
+            sums.write_text("".join(row for row in rows if row.split()[1] != absent))
+    for folder in ("scripts", "ragon-rs"):
+        (tmp_path / folder).symlink_to(ROOT / folder)
+    (tmp_path / "old-names").write_text("\n".join(old) + "\n")
+    gh = tmp_path / "bin/gh"
+    gh.parent.mkdir()
+    gh.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        "  *tagName*) echo v0.9.11.1 ;;\n"
+        '  *"--json assets"*) cat old-names ;;\n'
+        '  "release create "*) echo "$*" > created ;;\n'
+        "esac\n"
+    )
+    gh.chmod(0o755)
+    done = subprocess.run(
+        ["bash", "scripts/stage_candidate.sh"],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{gh.parent}:{Path(sys.executable).parent}:{os.environ['PATH']}",
+            "GITHUB_REPOSITORY": "example/project",
+            "GITHUB_SHA": "a" * 40,
+            "WITHOUT_INTEL_APP": told,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (done.returncode == 0) == stages, done.stdout + done.stderr
+    assert (tmp_path / "created").exists() == stages
+    if stages:
+        assert (INTEL_APP in (tmp_path / "created").read_text()) == (absent is None)
+    else:
+        assert f"Missing against v0.9.11.1: {absent}." in done.stdout
