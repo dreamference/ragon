@@ -831,6 +831,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    #[ignore = "bug #6018: Windows does not check the transcript file identity"]
+    fn a_same_length_replacement_is_read_from_the_start() {
+        let dir = scratch("same-length-replacement");
+        let mut source = source();
+        source.path = dir.join("session.jsonl");
+        let first = response("2015-10-26T10:00:00Z", "m1", 1, 1, 1, None);
+        let second = response("2015-10-26T10:00:01Z", "m2", 1, 1, 1, None);
+        assert_eq!(first.len(), second.len());
+        std::fs::write(&source.path, format!("{first}\n")).unwrap();
+
+        let mut table = Table::default();
+        let sources = [source];
+        let first_read = table.read_new(&sources, None);
+        assert_eq!(first_read.len(), 1);
+        assert!(table.read_new(&sources, None).is_empty());
+
+        // Create the replacement before moving the original so the file IDs cannot be reused.
+        let replacement = dir.join("replacement.jsonl");
+        std::fs::write(&replacement, format!("{second}\n")).unwrap();
+        std::fs::rename(&sources[0].path, dir.join("original.jsonl")).unwrap();
+        std::fs::rename(replacement, &sources[0].path).unwrap();
+
+        let reread = table.read_new(&sources, None);
+        assert_eq!(reread.len(), 1, "same-length replacement must be read from its start");
+        assert_ne!(reread[0].1.ts, first_read[0].1.ts);
+        assert!(table.read_new(&sources, None).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn bash(command: &str) -> ToolUse {
         ToolUse {
             id: "".into(),
