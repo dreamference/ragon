@@ -378,6 +378,15 @@ BROKEN = {
         ("front_door.py", 'found.get("user_cap") or DEFAULT_USER_SESSIONS', "1000"),
         "a request ran although its user was at the cap",
     ),
+    "a place in the queue for a request at the user cap": (
+        "user-cap",
+        (
+            "placement.py",
+            "if self._at_user_cap(request):\n                return False",
+            "if self._at_user_cap(request):\n                return True",
+        ),
+        "the door gives a request place 1 although its user was at the cap",
+    ),
 }
 
 
@@ -666,7 +675,7 @@ class Told(suite.Suite):
     def get(self, *_):
         return self.answers.pop(0)
 
-    def must_wait(self, *_):
+    def must_wait(self, *_, **__):
         pass
 
     def until(self, what, done):
@@ -793,7 +802,7 @@ class Ending(Told):
         self.made.append(Waiting(key))
         return self.made[-1]
 
-    def must_wait(self, *_):
+    def must_wait(self, *_, **__):
         self.comes("the watch")
         return True
 
@@ -852,7 +861,7 @@ class Early(Told):
         self.waiters.append(Waiting(key))
         return self.waiters[-1]
 
-    def must_wait(self, *_):
+    def must_wait(self, *_, **__):
         self.answer_lookup()
         return True
 

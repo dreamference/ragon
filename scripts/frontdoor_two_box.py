@@ -583,12 +583,15 @@ class Suite:
             raise
         self.still_held(held)
 
-    def must_wait(self, turn: Turn, held: Sequence[Turn], why: str) -> bool:
+    def must_wait(self, turn: Turn, held: Sequence[Turn], why: str, *, placed: bool = True) -> bool:
         """Watches a request that must not be answered yet.
 
         A slow answer is not a wait: the fastest request so far shows how long an answer takes to
         begin, and the door must give the request a place in the queue. Not the slowest: an engine
         may keep a request for half a minute, and the held answers would end during the watch.
+
+        `placed` is False for a request that its user's cap holds back: it competes for no seat,
+        so the door must give it no place (R28).
 
         Returns:
             True when the door says that the request waits; False when the door has no route for the
@@ -609,8 +612,10 @@ class Suite:
             place = self.position(turn)
         except MissingError:
             return False
-        if not place:
+        if placed and not place:
             raise NotAsAskedError(f"the door says that a request does not wait although {why}")
+        if not placed and place is not None:
+            raise NotAsAskedError(f"the door gives a request place {place} although {why}")
         return True
 
     @staticmethod
@@ -753,7 +758,7 @@ class Suite:
         with self.holding(held):
             held.extend(self.take_seats([first] * self.cluster.user_cap, "the user's answers"))
             more = self.hold(first)
-            waited = self.must_wait(more, held, "its user was at the cap")
+            waited = self.must_wait(more, held, "its user was at the cap", placed=False)
             other = self.send(second, SHORT, SHORT_TOKENS, self.name())
             self.until("the other user's answer", other.ended.is_set)
             if not other.completed:
