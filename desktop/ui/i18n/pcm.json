@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "Nodes wey wan pair",
   "admin.nodes.pairingText.check": "Before you approve, check say the code match the one wey dey the secondary.",
   "admin.nodes.pairingText.none": "No request dey wait.",
+  "admin.nodes.pairingText.full": "Di queue don full, so dem turn at least one node back. E fit ask again afta dem approve one request abi e expire.",
   "admin.nodes.pairingText.approve": "Gree am",
   "admin.nodes.pairingText.approveNode": "Approve {node} now",
   "admin.nodes.pairingText.refresh": "Refresh the requests",

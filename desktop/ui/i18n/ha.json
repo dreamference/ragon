@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "Buƙatun haɗa node",
   "admin.nodes.pairingText.check": "Kafin ka amince, duba ko lambar ta yi daidai da ta ƙaramin node.",
   "admin.nodes.pairingText.none": "Babu buƙatun da ke jira.",
+  "admin.nodes.pairingText.full": "Layin ya cika, don haka an ƙi aƙalla node ɗaya. Zai iya sake nema bayan an amince da wata buƙata ko wa'adinta ya ƙare.",
   "admin.nodes.pairingText.approve": "Amince",
   "admin.nodes.pairingText.approveNode": "Amince da {node}",
   "admin.nodes.pairingText.refresh": "Sabunta buƙatu",

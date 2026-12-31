@@ -1967,6 +1967,7 @@
   "admin.nodes.pairingText.title": "Node pairing requests",
   "admin.nodes.pairingText.check": "Check that the code matches the one on the secondary before approving.",
   "admin.nodes.pairingText.none": "No pending requests.",
+  "admin.nodes.pairingText.full": "The queue is full, so at least one node was turned away. It can ask again after a request is approved or expires.",
   "admin.nodes.pairingText.approve": "Approve",
   "admin.nodes.pairingText.approveNode": "Approve {node}",
   "admin.nodes.pairingText.refresh": "Refresh requests",

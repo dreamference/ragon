@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "Solicitudes de emparejamiento de nodos",
   "admin.nodes.pairingText.check": "Antes de aprobar, compruebe que el código coincide con el del nodo secundario.",
   "admin.nodes.pairingText.none": "No hay solicitudes pendientes.",
+  "admin.nodes.pairingText.full": "La cola está llena, por lo que se rechazó al menos un nodo. Puede volver a solicitarlo cuando se apruebe o caduque una solicitud.",
   "admin.nodes.pairingText.approve": "Aprobar",
   "admin.nodes.pairingText.approveNode": "Aprobar {node}",
   "admin.nodes.pairingText.refresh": "Actualizar solicitudes",

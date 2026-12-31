@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "নোড পেয়ার করার অনুরোধ",
   "admin.nodes.pairingText.check": "অনুমোদনের আগে দেখুন কোডটি সেকেন্ডারির কোডের সঙ্গে মেলে কি না।",
   "admin.nodes.pairingText.none": "কোনো অপেক্ষমাণ অনুরোধ নেই।",
+  "admin.nodes.pairingText.full": "সারি পূর্ণ, তাই অন্তত একটি নোডকে ফিরিয়ে দেওয়া হয়েছে। কোনো অনুরোধ অনুমোদিত হলে বা তার মেয়াদ শেষ হলে সেটি আবার অনুরোধ করতে পারবে।",
   "admin.nodes.pairingText.approve": "অনুমোদন করুন",
   "admin.nodes.pairingText.approveNode": "{node} অনুমোদন করুন",
   "admin.nodes.pairingText.refresh": "অনুরোধ রিফ্রেশ করুন",

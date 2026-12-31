@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "طلبات إقران العُقد",
   "admin.nodes.pairingText.check": "تحقّق من أن الرمز يطابق الرمز الظاهر على العُقدة الثانوية قبل الموافقة.",
   "admin.nodes.pairingText.none": "لا توجد طلبات معلّقة.",
+  "admin.nodes.pairingText.full": "قائمة الانتظار ممتلئة، لذلك رُفضت عقدة واحدة على الأقل. يمكنها إرسال الطلب مجددًا بعد الموافقة على أحد الطلبات أو انتهاء صلاحيته.",
   "admin.nodes.pairingText.approve": "موافقة",
   "admin.nodes.pairingText.approveNode": "الموافقة على {node}",
   "admin.nodes.pairingText.refresh": "تحديث الطلبات",

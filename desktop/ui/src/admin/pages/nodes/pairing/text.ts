@@ -4,6 +4,7 @@ export const pairingText = localized({
   title: "Node pairing requests",
   check: "Check that the code matches the one on the secondary before approving.",
   none: "No pending requests.",
+  full: "The queue is full, so at least one node was turned away. It can ask again after a request is approved or expires.",
   approve: "Approve",
   approveNode: (node: string) => msg("Approve {node}", { node }),
   refresh: "Refresh requests",

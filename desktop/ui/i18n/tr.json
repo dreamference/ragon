@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "Düğüm eşleştirme istekleri",
   "admin.nodes.pairingText.check": "Onaylamadan önce kodun ikincil düğümdeki kodla aynı olduğunu kontrol edin.",
   "admin.nodes.pairingText.none": "Bekleyen istek yok.",
+  "admin.nodes.pairingText.full": "Kuyruk dolu olduğu için en az bir düğüm geri çevrildi. Bir istek onaylandıktan veya süresi dolduktan sonra yeniden istekte bulunabilir.",
   "admin.nodes.pairingText.approve": "Onayla",
   "admin.nodes.pairingText.approveNode": "{node} düğümünü onayla",
   "admin.nodes.pairingText.refresh": "İstekleri yenile",

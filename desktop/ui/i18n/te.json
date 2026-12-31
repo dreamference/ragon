@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "నోడ్ జత చేసే అభ్యర్థనలు",
   "admin.nodes.pairingText.check": "ఆమోదించే ముందు కోడ్ సెకండరీలోని కోడ్‌తో సరిపోలుతుందో చూడండి.",
   "admin.nodes.pairingText.none": "పెండింగ్ అభ్యర్థనలు లేవు.",
+  "admin.nodes.pairingText.full": "క్యూ నిండింది, కాబట్టి కనీసం ఒక నోడ్ తిరస్కరించబడింది. ఒక అభ్యర్థన ఆమోదం పొందిన తర్వాత లేదా గడువు ముగిసిన తర్వాత అది మళ్లీ అభ్యర్థించవచ్చు.",
   "admin.nodes.pairingText.approve": "ఆమోదించండి",
   "admin.nodes.pairingText.approveNode": "{node} ను ఆమోదించండి",
   "admin.nodes.pairingText.refresh": "అభ్యర్థనలను రిఫ్రెష్ చేయండి",

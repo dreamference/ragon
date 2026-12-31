@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "Запросы на привязку узлов",
   "admin.nodes.pairingText.check": "Перед одобрением проверьте, что код совпадает с кодом на вторичном узле.",
   "admin.nodes.pairingText.none": "Нет ожидающих запросов.",
+  "admin.nodes.pairingText.full": "Очередь заполнена, поэтому как минимум один узел получил отказ. Он сможет повторить запрос после того, как какой-либо запрос будет одобрен или истечёт.",
   "admin.nodes.pairingText.approve": "Одобрить",
   "admin.nodes.pairingText.approveNode": "Одобрить {node}",
   "admin.nodes.pairingText.refresh": "Обновить запросы",

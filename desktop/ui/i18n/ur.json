@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "نوڈ جوڑنے کی درخواستیں",
   "admin.nodes.pairingText.check": "منظوری سے پہلے دیکھیں کہ کوڈ سیکنڈری پر دکھائے گئے کوڈ سے ملتا ہے۔",
   "admin.nodes.pairingText.none": "کوئی زیر التوا درخواست نہیں۔",
+  "admin.nodes.pairingText.full": "قطار بھری ہوئی ہے، اس لیے کم از کم ایک نوڈ کو واپس کر دیا گیا۔ کسی درخواست کے منظور ہونے یا اس کی میعاد ختم ہونے کے بعد وہ دوبارہ درخواست کر سکتا ہے۔",
   "admin.nodes.pairingText.approve": "منظور کریں",
   "admin.nodes.pairingText.approveNode": "{node} کو منظور کریں",
   "admin.nodes.pairingText.refresh": "درخواستیں تازہ کریں",

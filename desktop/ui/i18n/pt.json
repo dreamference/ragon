@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "Solicitações de pareamento de nós",
   "admin.nodes.pairingText.check": "Antes de aprovar, confira se o código é igual ao do nó secundário.",
   "admin.nodes.pairingText.none": "Nenhuma solicitação pendente.",
+  "admin.nodes.pairingText.full": "A fila está cheia, por isso pelo menos um nó foi recusado. Ele pode pedir novamente depois que uma solicitação for aprovada ou expirar.",
   "admin.nodes.pairingText.approve": "Aprovar",
   "admin.nodes.pairingText.approveNode": "Aprovar {node}",
   "admin.nodes.pairingText.refresh": "Atualizar solicitações",

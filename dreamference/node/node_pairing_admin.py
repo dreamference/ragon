@@ -203,6 +203,11 @@ class NodePairingAdmin:
         sys.stdout.write(
             "Compare the code on both nodes, then run `ragon-admin node approve REQUEST_ID`.\n"
         )
+        if answer.get("overflow") is True:
+            sys.stdout.write(
+                "The queue is full, so at least one node was turned away. "
+                "It can ask again after a request is approved or expires.\n"
+            )
         return 0
 
     @staticmethod

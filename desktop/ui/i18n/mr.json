@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "नोड जोडण्याच्या विनंत्या",
   "admin.nodes.pairingText.check": "मंजूर करण्यापूर्वी कोड दुय्यम नोडवरील कोडशी जुळतो का ते तपासा.",
   "admin.nodes.pairingText.none": "प्रलंबित विनंत्या नाहीत.",
+  "admin.nodes.pairingText.full": "रांग भरलेली आहे, त्यामुळे किमान एका नोडला परत पाठवले गेले. एखादी विनंती मंजूर झाल्यावर किंवा तिची मुदत संपल्यावर तो पुन्हा विनंती करू शकतो.",
   "admin.nodes.pairingText.approve": "मंजूर करा",
   "admin.nodes.pairingText.approveNode": "{node} मंजूर करा",
   "admin.nodes.pairingText.refresh": "विनंत्या ताज्या करा",

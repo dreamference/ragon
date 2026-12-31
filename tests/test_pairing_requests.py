@@ -1975,7 +1975,6 @@ def test_primary_cli_uses_the_renewal_published_under_the_lock(
     assert calls == [("GET", PAIRING_REQUESTS_PATH, None)] * 2
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5260: the CLI list does not say the queue is full")
 def test_primary_cli_says_when_a_full_queue_turned_a_node_away(service, pairing_cli, capsys):
     use_session, run, _ = pairing_cli
     access, refresh = _signin_tokens(service, "cli-admin", admin=True)

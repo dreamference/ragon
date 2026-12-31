@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "Demandes d’appairage de nœuds",
   "admin.nodes.pairingText.check": "Avant d’approuver, vérifiez que le code correspond à celui du nœud secondaire.",
   "admin.nodes.pairingText.none": "Aucune demande en attente.",
+  "admin.nodes.pairingText.full": "La file d'attente est pleine : au moins un nœud a été refusé. Il pourra refaire une demande après l'approbation ou l'expiration d'une demande.",
   "admin.nodes.pairingText.approve": "Approuver",
   "admin.nodes.pairingText.approveNode": "Approuver {node}",
   "admin.nodes.pairingText.refresh": "Actualiser les demandes",

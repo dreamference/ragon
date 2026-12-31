@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "नोड जोड़ने के अनुरोध",
   "admin.nodes.pairingText.check": "स्वीकृत करने से पहले जाँचें कि कोड द्वितीयक पर दिखे कोड से मेल खाता है।",
   "admin.nodes.pairingText.none": "कोई लंबित अनुरोध नहीं।",
+  "admin.nodes.pairingText.full": "कतार भरी हुई है, इसलिए कम से कम एक नोड को लौटा दिया गया। किसी अनुरोध के स्वीकृत होने या उसकी अवधि समाप्त होने के बाद वह फिर अनुरोध कर सकता है।",
   "admin.nodes.pairingText.approve": "स्वीकृत करें",
   "admin.nodes.pairingText.approveNode": "{node} स्वीकृत करें",
   "admin.nodes.pairingText.refresh": "अनुरोध रीफ़्रेश करें",

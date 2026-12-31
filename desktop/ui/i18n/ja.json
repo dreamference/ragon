@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "ノードのペアリング要求",
   "admin.nodes.pairingText.check": "承認する前に、コードがセカンダリに表示されたコードと一致することを確認してください。",
   "admin.nodes.pairingText.none": "保留中の要求はありません。",
+  "admin.nodes.pairingText.full": "待ち行列がいっぱいのため、少なくとも 1 台のノードが受け付けられませんでした。要求が承認されるか期限切れになれば、もう一度要求できます。",
   "admin.nodes.pairingText.approve": "承認",
   "admin.nodes.pairingText.approveNode": "{node} を承認",
   "admin.nodes.pairingText.refresh": "要求を更新",

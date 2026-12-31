@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "Kopplungsanfragen von Knoten",
   "admin.nodes.pairingText.check": "Prüfen Sie vor der Freigabe, ob der Code mit dem auf dem Sekundärknoten übereinstimmt.",
   "admin.nodes.pairingText.none": "Keine offenen Anfragen.",
+  "admin.nodes.pairingText.full": "Die Warteschlange ist voll, daher wurde mindestens ein Knoten abgewiesen. Er kann erneut anfragen, sobald eine Anfrage genehmigt wurde oder abgelaufen ist.",
   "admin.nodes.pairingText.approve": "Freigeben",
   "admin.nodes.pairingText.approveNode": "{node} freigeben",
   "admin.nodes.pairingText.refresh": "Anfragen aktualisieren",

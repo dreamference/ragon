@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import type { PairingApi, PendingPairing } from "./api";
 import { pairingText as text } from "./text";
 
-export function PairingQueue({ requests, busy, notice, refresh, approve }: {
+export function PairingQueue({ requests, full, busy, notice, refresh, approve }: {
   requests: PendingPairing[] | null;
+  full?: boolean;
   busy: boolean;
   notice: string;
   refresh(): void;
@@ -15,6 +16,7 @@ export function PairingQueue({ requests, busy, notice, refresh, approve }: {
     <p role="status">{notice}</p>
     {requests && (requests.length ? <>
         <p>{text.check}</p>
+        {full && <p>{text.full}</p>}
         <ul>{requests.map(({ id, nodeId, code }) => <li key={id}>
           {nodeId} · <code>{code}</code>{" "}
           <button type="button" disabled={busy} onClick={() => approve(id)} aria-label={text.approveNode(nodeId)}>
@@ -28,6 +30,7 @@ export function PairingQueue({ requests, busy, notice, refresh, approve }: {
 
 export function PairingPanel({ api, approved }: { api: PairingApi; approved?(): void }) {
   const [requests, setRequests] = useState<PendingPairing[] | null>(null);
+  const [full, setFull] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const operation = useRef(false);
@@ -36,7 +39,7 @@ export function PairingPanel({ api, approved }: { api: PairingApi; approved?(): 
     let current = true;
     // A primary with pairing off answers no queue (null) and the feature stays hidden.
     void api.pending().then(
-      queue => { if (current) setRequests(queue); },
+      queue => { if (current) { setRequests(queue); setFull(api.overflow?.() === true); } },
       () => { if (current) setNotice(text.unread); },
     );
     return () => { current = false; };
@@ -57,8 +60,11 @@ export function PairingPanel({ api, approved }: { api: PairingApi; approved?(): 
     }
   }
 
-  return <PairingQueue {...{ requests, busy, notice }}
-    refresh={() => void run(async () => setRequests(await api.pending()), text.unread)}
+  return <PairingQueue {...{ requests, full, busy, notice }}
+    refresh={() => void run(async () => {
+      setRequests(await api.pending());
+      setFull(api.overflow?.() === true);
+    }, text.unread)}
     approve={id => void run(async () => {
       const result = await api.approve(id);
       if (result.status === "unavailable" || result.status === "denied") {
@@ -67,6 +73,8 @@ export function PairingPanel({ api, approved }: { api: PairingApi; approved?(): 
         return;
       }
       setRequests(queue => queue?.filter(request => request.id !== id) ?? null);
+      // Approved, expired or decided elsewhere: the queue has room again.
+      setFull(false);
       setNotice(result.status === "approved"
         ? text.approved(result.id)
         : text.stale);

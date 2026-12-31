@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "节点配对请求",
   "admin.nodes.pairingText.check": "批准前，请确认代码与从节点上显示的代码一致。",
   "admin.nodes.pairingText.none": "没有待处理的请求。",
+  "admin.nodes.pairingText.full": "队列已满，至少有一个节点被拒绝。待某个请求获得批准或过期后，它可以再次请求。",
   "admin.nodes.pairingText.approve": "批准",
   "admin.nodes.pairingText.approveNode": "批准 {node}",
   "admin.nodes.pairingText.refresh": "刷新请求",

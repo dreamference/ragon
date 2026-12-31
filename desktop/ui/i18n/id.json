@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "Permintaan pemasangan node",
   "admin.nodes.pairingText.check": "Sebelum menyetujui, pastikan kode sama dengan yang ada di node sekunder.",
   "admin.nodes.pairingText.none": "Tidak ada permintaan tertunda.",
+  "admin.nodes.pairingText.full": "Antrean penuh, sehingga setidaknya satu node ditolak. Node tersebut dapat meminta lagi setelah sebuah permintaan disetujui atau kedaluwarsa.",
   "admin.nodes.pairingText.approve": "Setujui",
   "admin.nodes.pairingText.approveNode": "Setujui {node}",
   "admin.nodes.pairingText.refresh": "Segarkan permintaan",

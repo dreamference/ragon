@@ -15,6 +15,8 @@ export type PairingDecision =
 
 export interface PairingApi {
   pending(): Promise<PendingPairing[] | null>;
+  /** Whether the queue of the last read was full and had turned a node away. */
+  overflow?(): boolean;
   approve(id: string): Promise<PairingDecision>;
 }
 
@@ -31,15 +33,19 @@ const comparisonCode = /^(?:[A-HJKMNP-Z2-9]{4}-){3}[A-HJKMNP-Z2-9]{4}$/;
 export function pairingApi(send: Send, primary: () => string): PairingApi {
   const shownBy = new Map<string, string>();
   let lastRead: string | undefined;
+  let full = false;
   return {
+    overflow: () => full,
     async pending() {
       const node = primary();
       const { status, body } = await send({ type: "admin/v1/pairingRequests", node });
       if (primary() !== node) throw new Error(en.failed);
       lastRead = node;
+      full = false;
       if (status === 404 || status === 403) return null;
-      const { items } = fields(body);
+      const { items, overflow } = fields(body);
       if (status !== 200 || !Array.isArray(items)) throw new Error(en.failed);
+      full = overflow === true;
       return items.map(entry => {
         const { id, nodeId, code } = fields(entry);
         if (typeof id !== "string" || !requestId.test(id) || typeof nodeId !== "string" ||

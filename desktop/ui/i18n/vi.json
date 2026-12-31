@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "Yêu cầu ghép đôi nút",
   "admin.nodes.pairingText.check": "Trước khi phê duyệt, hãy kiểm tra mã có khớp với mã trên nút phụ không.",
   "admin.nodes.pairingText.none": "Không có yêu cầu nào đang chờ.",
+  "admin.nodes.pairingText.full": "Hàng đợi đã đầy nên ít nhất một nút đã bị từ chối. Nút đó có thể yêu cầu lại sau khi một yêu cầu được phê duyệt hoặc hết hạn.",
   "admin.nodes.pairingText.approve": "Phê duyệt",
   "admin.nodes.pairingText.approveNode": "Phê duyệt {node}",
   "admin.nodes.pairingText.refresh": "Làm mới yêu cầu",

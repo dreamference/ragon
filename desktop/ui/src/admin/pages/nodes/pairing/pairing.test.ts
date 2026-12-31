@@ -141,7 +141,7 @@ it.each([404, 403])("stays hidden when the first read answers %i", async status 
 });
 
 // Bug #5260: the answer says `overflow`, and the page dropped it.
-it.fails("says that the full queue turned a node away, and no longer after an approval", async () => {
+it("says that the full queue turned a node away, and no longer after an approval", async () => {
   const { host, reply, unmount } = await mounted({ status: 200, body: { items: [pending], overflow: false } });
   expect(host.textContent).not.toContain("turned away");
   Object.assign(reply, { body: { items: [pending], overflow: true } });

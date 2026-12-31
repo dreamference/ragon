@@ -1979,6 +1979,7 @@
   "admin.nodes.pairingText.title": "Maombi ya kuoanisha nodi",
   "admin.nodes.pairingText.check": "Kabla ya kuidhinisha, hakikisha msimbo unalingana na ulio kwenye nodi ya pili.",
   "admin.nodes.pairingText.none": "Hakuna maombi yanayosubiri.",
+  "admin.nodes.pairingText.full": "Foleni imejaa, kwa hivyo angalau nodi moja ilikataliwa. Inaweza kuomba tena baada ya ombi moja kuidhinishwa au muda wake kuisha.",
   "admin.nodes.pairingText.approve": "Idhinisha",
   "admin.nodes.pairingText.approveNode": "Idhinisha {node}",
   "admin.nodes.pairingText.refresh": "Sasisha maombi",
