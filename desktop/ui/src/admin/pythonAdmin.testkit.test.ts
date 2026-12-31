@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { findPython, pythonCandidates, runnerEnv, stopChild } from "./pythonAdmin.testkit";
+import { findPython, pythonCandidates, removeFolder, runnerEnv, stopChild } from "./pythonAdmin.testkit";
 
 let root = "";
 
@@ -145,4 +145,14 @@ describe("stopChild (#3779)", () => {
     await stopChild(child, () => { removed = true; });
     expect(removed).toBe(true);
   });
+});
+
+describe("removeFolder", () => {
+  it("waits for a program that still works in the folder", async () => {
+    const folder = fs.mkdtempSync(path.join(root, "held-"));
+    const child = spawn(process.execPath, ["-e", "console.log(1); setTimeout(() => {}, 3000)"], { cwd: folder, stdio: ["ignore", "pipe", "ignore"] });
+    await new Promise((resolve) => child.stdout!.once("data", resolve));
+    await removeFolder(folder);
+    expect(fs.existsSync(folder)).toBe(false);
+  }, 15_000);
 });
