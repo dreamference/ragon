@@ -558,7 +558,7 @@ mod tests {
         a.last = Last::Result;
         table.agents.insert("s".into(), a);
         table.events.push(Event { ts: hit, agent: "s".into(), kind: EventKind::Limit(limit) });
-        let config = Config::defaults(Path::new("/home/u"));
+        let config = Config::defaults(Path::new("/unused"));
         let now = hit + 26 * 3600;
         table.settle(now);
         assert!(table.agents.is_empty());
@@ -570,7 +570,7 @@ mod tests {
         let hit = ts("2015-10-25T05:00:00Z");
         let mut table = Table::default();
         let limit = Limit { kind: "weekly".into(), reset: Some(hit + 7 * 24 * 3600), reset_text: "Nov 1, 5am".into(), reset_of: None, seen_day: String::new() };
-        let config = Config::defaults(Path::new("/home/u"));
+        let config = Config::defaults(Path::new("/unused"));
         // The first works on and leaves the table while the second is still stopped.
         let mut first = agent("first", false, hit + 3600);
         first.last = Last::Result;
