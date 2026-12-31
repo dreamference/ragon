@@ -53,14 +53,23 @@ const COUNT_LABELS: Partial<Record<AdminLocale, readonly AdminMessage[]>> = {
   ],
 };
 
+/** Whether every place of this count is apart from any noun: "…: {name}" at the end, or "({name})". */
+function standsApart(message: string, name: string): boolean {
+  const place = `{${name}}`;
+  const rest = message.replaceAll(`(${place})`, "");
+  return !(rest.endsWith(`: ${place}`) ? rest.slice(0, -place.length) : rest).includes(place);
+}
+
 // A plural case the language never selects is harmless; a missing "other" is caught by the parser.
 // A count that inflects its noun in English does so in every language with several forms, in each form it has.
 function pluralsValid(source: string, message: string, locale: AdminLocale, key: AdminMessage): boolean {
   const plurals = pluralCases(message);
   for (const cases of plurals.values()) if (!cases.includes("other")) return false;
-  if (COUNT_LABELS[locale]?.includes(key)) return true;
   const needed = inflectedCases(locale);
-  return [...pluralCases(source).keys()].every((name) => needed.every((each) => plurals.get(name)?.includes(each)));
+  const label = COUNT_LABELS[locale]?.includes(key) ?? false;
+  return [...pluralCases(source).keys()].every((name) => (label && !plurals.has(name)
+    ? standsApart(message, name)
+    : needed.every((each) => plurals.get(name)?.includes(each))));
 }
 
 const BIDI_CONTROL = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;

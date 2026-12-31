@@ -8,7 +8,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { commandText, noteText } from "./i18n/commandText";
-import { DesktopLanguageSetting, desktopLabel, desktopLine, useDesktopText } from "./i18n/desktop";
+import { DesktopLanguageSetting, desktopLabel, desktopLine, desktopNumber, useDesktopText } from "./i18n/desktop";
 import type { DesktopMessage } from "./i18n/desktopMessages";
 import { createAdminI18n, type AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
@@ -647,7 +647,7 @@ function Profile({ who }: { who: { name: string; line: string | null } | null })
   if (!data?.sessions) {
     return <>{head}<div className="profile-empty"><RagonMark size={72} /><p>{t("noSessions")}</p><p>{t("noSessionsNote")}</p></div></>;
   }
-  const number = (n: number) => n.toLocaleString(locale ?? undefined);
+  const number = (n: number) => desktopNumber(n, locale);
   const days = (n: number) => (n === 1 ? t("oneDay") : line("dayCount", { n: number(n) }));
   const rows: [string, string][] = [
     [number(data.sessions), line("statSessions", { days: days(data.days) })],
@@ -1177,7 +1177,7 @@ export function NodePage({ notice, account, onPrimary }: Pick<SettingsProps, "no
               <tr key={node.id || node.name} className={node.inUse ? "node in-use" : node.otherCluster ? "node other-cluster" : "node"}>
                 <td>{nodeLabel(node, locale)}{node.inUse ? <span className="node-current"> · {t("inUse")}</span> : node.otherCluster ? <span className="node-current"> · {t("anotherCluster")}</span> : null}</td>
                 <td className="planned-note">
-                  {node.model ? `${node.model}${node.contextTokens ? ` (${line("tokenCount", { n: node.contextTokens.toLocaleString(locale ?? undefined) })})` : ""}` : nodeState(node.state, locale) || t("notAnswering")}
+                  {node.model ? `${node.model}${node.contextTokens ? ` (${line("tokenCount", { n: desktopNumber(node.contextTokens, locale) })})` : ""}` : nodeState(node.state, locale) || t("notAnswering")}
                   {node.coding ? "" : ` · ${t("notCodingModel")}`}
                   {node.version ? ` · Ragon ${node.version}` : ""}
                 </td>
@@ -1504,7 +1504,7 @@ function Voice({ prefs, onChange }: SettingsProps) {
         <SetUp commands={["ragon-admin voice start"]} />
       </SettingCard>
       <SettingCard title={t("dictionary")}>
-        <SettingRow title={t("wordsToSpell")} note={words === 1 ? t("oneWordGiven") : words ? line("wordsGiven", { n: words.toLocaleString(locale ?? undefined) }) : t("noWordsGiven")}>
+        <SettingRow title={t("wordsToSpell")} note={words === 1 ? t("oneWordGiven") : words ? line("wordsGiven", { n: desktopNumber(words, locale) }) : t("noWordsGiven")}>
           <button aria-label={t("manageWords")} onClick={() => setEditing(true)}>{t("manage")}</button>
         </SettingRow>
       </SettingCard>
