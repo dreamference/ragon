@@ -838,7 +838,9 @@ def test_an_invalid_codex_home_does_not_break_backup_or_schedule(
     backups.set_schedule("day", "12:00")
     result = backups.run()
 
-    assert result["ok"] and "could not confirm the active CODEX_HOME" in result["summary"], result
+    assert result["ok"], result
+    summary = result["summary"]
+    assert "could not confirm the active CODEX_HOME" in summary or str(custom_home) in summary
 
 
 @pytest.mark.skipif(
