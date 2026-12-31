@@ -1110,6 +1110,10 @@ pub struct Hub {
     turns: HashMap<String, Turn>,
     /// Messages that arrived while a turn ran and could not steer it, as turn inputs.
     queued: HashMap<String, Vec<Value>>,
+    /// The links whose connection closed and has not come back.
+    down: Vec<LinkId>,
+    /// The latest decisions handed to a link: the request, the link and the chat.
+    claimed: std::collections::VecDeque<(Value, LinkId, String)>,
     /// A group thread's messages that arrived during a turn, as (chat, where it was asked, sender, input): they never
     /// steer the running turn nor merge with each other, and each takes its sender's role when it
     /// starts, not when it arrived (GR-10).
@@ -1407,6 +1411,8 @@ impl Hub {
             adapters: HashMap::new(),
             turns: HashMap::new(),
             queued: HashMap::new(),
+            down: Vec::new(),
+            claimed: Default::default(),
             group_queue: HashMap::new(),
             limiter: crate::grouplog::Limiter::default(),
             retention: crate::grouplog::Retention::default(),
@@ -2971,6 +2977,16 @@ impl Hub {
             self.answers_lost();
             return;
         }
+        if method == crate::agent::LINK_DOWN {
+            if let Some(link) = self.connected_link(&params) {
+                self.down.push(link.id());
+            }
+            return;
+        }
+        if method == crate::agent::RESPOND_LOST {
+            self.decision_lost(&params);
+            return;
+        }
         if method == crate::agent::FORBIDDEN_EVENT {
             // A binding's link was refused (403): its chats are told once a day, and no turn waits on it.
             let Some(key) = params.get("key").and_then(Value::as_str) else { return };
@@ -4152,6 +4168,7 @@ impl Hub {
         let link = self.connected_link(params);
         let touched = |on: &LinkId| link.as_ref().is_none_or(|link| on.is(link));
         self.subscribed.retain(|_, on| !touched(on));
+        self.down.retain(|on| !touched(on));
         // Answers-only turns run on their own link, which says itself when it is lost.
         let running: Vec<(String, LinkId)> = self.turns.iter().filter(|(thread, _)| !self.answers_threads.contains(*thread)).map(|(thread, turn)| (thread.clone(), turn.link.clone())).collect();
         for (thread, on) in running {
@@ -4692,6 +4709,25 @@ impl Hub {
         }
     }
 
+    /// A decision the chat was told of as taken did not leave this bridge.
+    fn decision_lost(&mut self, params: &Value) {
+        let link = self.connected_link(params);
+        let lost = self.claimed.iter().position(|(id, on, _)| *id == params["id"] && link.as_ref().is_none_or(|link| on.is(link)));
+        if let Some((_, _, to)) = lost.and_then(|at| self.claimed.remove(at)) {
+            self.notice(&to, "Your decision did not reach Ragon: the link was lost. Ask once more.");
+        }
+    }
+
+    /// Remembers the latest decisions sent, for [`Self::decision_lost`].
+    fn claim(&mut self, pending: &Pending) {
+        if let Some(link) = pending.link.clone() {
+            self.claimed.push_back((pending.request.clone(), link, pending.to.clone()));
+            if self.claimed.len() > 32 {
+                self.claimed.pop_front();
+            }
+        }
+    }
+
     fn resolve(&mut self, approval: &str, reply: Reply) {
         let Some(pending) = self.approvals.remove(approval) else { return };
         if let Some(local) = pending.local.clone() {
@@ -4772,6 +4808,11 @@ impl Hub {
             self.close(pending.chat, pending.to, approval.to_string(), "Not sent: the air gap is on.");
             return;
         }
+        // Nothing sent over a link that is down arrives: the card does not say it did.
+        if pending.link.as_ref().is_some_and(|link| self.down.iter().filter_map(LinkId::handle).any(|down| link.is(&down))) {
+            self.close(pending.chat, pending.to, approval.to_string(), "Not sent: the link to Ragon is down. Ask once more.");
+            return;
+        }
         if pending.method == "item/tool/call" {
             if matches!(reply, Reply::Approve)
                 && let Ok(op) = ragon_web_server::automation_tool::parse_call(pending.params.get("arguments").unwrap_or(&Value::Null), Some(&pending.thread), None, None)
@@ -4789,6 +4830,7 @@ impl Hub {
                     };
                     agent.respond(req_id, result);
                 });
+                self.claim(&pending);
                 self.close(pending.chat, pending.to, approval.to_string(), "Approved.");
                 return;
             }
@@ -4803,6 +4845,9 @@ impl Hub {
             Reply::Decline => "Declined.".to_string(),
             Reply::Answer(answer) => format!("Answered: {}", cut(&field(answer), 100)),
         };
+        if !matches!(reply, Reply::Decline) {
+            self.claim(&pending);
+        }
         self.close(pending.chat, pending.to, approval.to_string(), &outcome);
     }
 

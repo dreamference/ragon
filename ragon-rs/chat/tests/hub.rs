@@ -3322,3 +3322,17 @@ async fn a_reply_to_a_card_from_before_the_restart_is_not_a_prompt() {
     settle().await;
     assert!(after.log.responses.lock().unwrap().is_empty(), "a bare number after a restart names no card");
 }
+
+/// #6370: an answer the link could not send after the card was closed is said to the chat.
+#[tokio::test]
+async fn a_decision_that_did_not_leave_the_bridge_is_said_to_the_chat() {
+    let mut rig = rig("lost-decision", default_script(), false, |_| {});
+    let (id, _, _) = open_approval(&mut rig, "item/commandExecution/requestApproval", json!({ "command": "ls" })).await;
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    assert!(matches!(next_settled(&mut rig.telegram).await, Outbound::ApprovalClosed { .. }));
+    rig.events.send(event(ragon_chat::agent::RESPOND_LOST, json!({ "link": "own", "id": 55 }))).unwrap();
+    assert_eq!(
+        next_settled(&mut rig.telegram).await,
+        Outbound::Notice { chat: CHAT.into(), text: "Your decision did not reach Ragon: the link was lost. Ask once more.".into() }
+    );
+}

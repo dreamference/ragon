@@ -387,7 +387,6 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
 /// #6370: an approval clicked while the link to `ragon web` is down is not delivered, so its card
 /// does not say it was approved.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "bug #6370"]
 async fn a_disconnected_approval_reply_cannot_close_as_approved() {
     let scratch = scratch("lost-approval");
     let codex_home = scratch.dir.join("home");

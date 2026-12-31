@@ -34,6 +34,11 @@ use tokio_tungstenite::tungstenite::http::header;
 use ragon_web_server::ask_client::MadeFile;
 use ragon_web_server::ask_client::Saved;
 
+/// The event a link sends when its connection closed: nothing reaches `ragon web` until [`CONNECTED`].
+pub const LINK_DOWN: &str = "ragon/linkDown";
+/// The event for an answer to a server request ([`AgentCommand::Respond`]) that could not be sent.
+pub const RESPOND_LOST: &str = "ragon/respondLost";
+
 /// The event the link sends after every successful (re)connection. Its `params` name the link:
 /// `{"link": "own"}` or `{"key": <binding key>}`.
 pub const CONNECTED: &str = "ragon/connected";
@@ -443,6 +448,14 @@ pub async fn run_link_traced(target: WebTarget, commands: mpsc::UnboundedReceive
     serve_link(target, "/ws", commands, events, channels).await;
 }
 
+/// Which link an event is about, as [`CONNECTED`] names it, with the request it is about.
+fn link_params(target: &WebTarget, id: Value) -> Value {
+    match &target.key {
+        Some(key) => json!({ "key": key, "id": id }),
+        None => json!({ "link": "own", "id": id }),
+    }
+}
+
 async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>, channels: Channels) {
     let answers = path == ANSWERS_PATH;
     let mut backoff = Duration::from_secs(1);
@@ -468,7 +481,7 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
                         command = commands.recv() => match command {
                             None => return,
                             Some(AgentCommand::Request { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
-                            Some(AgentCommand::Respond { .. }) => {}
+                            Some(AgentCommand::Respond { id, .. }) => { let _ = events.send(json!({ "method": RESPOND_LOST, "params": link_params(&target, id) })); }
                             Some(AgentCommand::Upload { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
                             Some(AgentCommand::Transcribe { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
                             Some(AgentCommand::MadeFiles { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
@@ -501,9 +514,10 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
                     }
                     Some(AgentCommand::Request { method, params, accepted, reply }) => session.request(&method, params, accepted, reply).await,
                     Some(AgentCommand::Respond { id, result }) => {
-                        let message = json!({ "id": id, "result": result });
+                        let message = json!({ "id": id.clone(), "result": result });
                         if let Err(err) = session.send_call(json!({ "type": "work/send", "message": message })).await {
                             eprintln!("ragon chat: could not answer the agent: {err}");
+                            let _ = events.send(json!({ "method": RESPOND_LOST, "params": link_params(&target, id) }));
                         }
                     }
                     Some(AgentCommand::MadeFiles { thread, since_ms, reply }) => {
@@ -557,6 +571,9 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
             }
         }
         session.fail_all("the connection to ragon web was lost");
+        if !answers {
+            let _ = events.send(json!({ "method": LINK_DOWN, "params": link_params(&target, Value::Null) }));
+        }
         if answers {
             let _ = events.send(json!({ "method": ANSWERS_LOST }));
         }
