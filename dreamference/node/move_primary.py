@@ -210,6 +210,7 @@ TEXT: Final[dict[str, str]] = {
     "rolled_back": "Every change was rolled back; {old} is still the primary.",
     "not_rolled_back": "Not rolled back on {nodes}. Run the steps below at each of them.",
     "manual_restore": "On {node}: ragon-admin node primary {old}",
+    "manual_self": "On {node}: ragon-admin node primary --self ({fault})",
     "manual_seal": "On {node}: rm ~/.config/dreamference/primary-jwt.pub.pem",
     "unknown_seal": (
         "{new} is the primary and every node follows it, but {new} did not confirm its last step:"
@@ -971,7 +972,10 @@ class MovePrimary:
             move["forgotten"].append(node)  # a lost answer may still have deleted them
             cls.ask(move, node, FORGET, {"move": move["id"]})
         try:
-            cls.ask(move, move["target"], SEAL, {"move": move["id"]})
+            left = cls.ask(move, move["target"], SEAL, {"move": move["id"]}).get("pending")
+            if left:
+                line = TEXT["manual_self"].format(node=move["target"], fault=left)
+                move["manual"].append(line)
         except MovePrimary.StepError:
             # A lost answer may hide a seal that took: then the old primary must not roll back
             # (it would become a second primary beside the sealed one).
@@ -1574,15 +1578,27 @@ class MovePrimary:
 
     @classmethod
     def node_seal(cls, inputs: Mapping[str, Any]) -> Answer:
-        """The new primary drops the old primary's key and its copies: no other node commands it now."""
-        from dreamference.accounts.accounts_migrate import AccountsMigrate
+        """The new primary drops the old primary's key and its copies: no other node commands it now.
+
+        `pending` in the answer says what of its services did not follow the role: the seal stands.
+        """
         from dreamference.node.node_leave import NodeLeave
 
         folder = cls.copy_dir(inputs)
         NodeLeave.end_for_primary(cls.paths()["primaryKey"])
-        AccountsMigrate.follow_role()
+        pending = cls.switch_role()
         shutil.rmtree(folder, ignore_errors=True)
-        return {"ok": True}
+        return {"ok": True, "pending": pending}
+
+    @staticmethod
+    def switch_role() -> str:
+        """Makes this node's services follow the role it has now; what is left to do, or empty."""
+        from dreamference.accounts.accounts_migrate import AccountsMigrate
+
+        try:
+            return AccountsMigrate.follow_role() or ""
+        except OSError as error:
+            return str(error) or type(error).__name__
 
     @classmethod
     def node_ticket(cls, inputs: Mapping[str, Any]) -> Answer:

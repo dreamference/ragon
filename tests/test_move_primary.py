@@ -417,11 +417,6 @@ def test_a_lost_seal_with_the_new_primary_gone_rolls_nothing_back(group):
     assert primaries(group) == [NEW]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6749: a role switch that fails while the move is sealed is reported as clean",
-)
 @pytest.mark.parametrize("service", ["accounts service", "port settings"])
 def test_a_role_switch_that_fails_at_the_seal_is_reported_and_leaves_no_copies(
     group, monkeypatch, service
