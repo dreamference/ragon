@@ -276,6 +276,7 @@ def test_refusals_in_flight_are_bounded(monkeypatch):
     # Long enough that only the client's close can end a drain within this test.
     monkeypatch.setattr(sidecar_http_server, "DRAIN_SECONDS", 30.0)
     monkeypatch.setattr(sidecar_http_server, "MAX_REFUSALS", 2)
+    monkeypatch.setattr(sidecar_http_server, "PLACE_SECONDS", 0.05)
     server, release, serving = _busy_server(monkeypatch)
     drain = server._drain_refusal
     close = server.shutdown_request
@@ -312,7 +313,7 @@ def test_refusals_in_flight_are_bounded(monkeypatch):
         # the accept thread handles one connection at a time: a seventh answer means the sixth is done
         ports.append(refused())
         assert draining == ports[:2]
-        assert closed[:4] == ports[2:6], "past the limit a refusal is closed at once"
+        assert closed[:4] == ports[2:6], "a refusal that found no place in time is closed at once"
         for conn in held:
             conn.close()
         assert drained.acquire(timeout=3)

@@ -17,8 +17,10 @@ READ_SECONDS: Final[float] = 15.0
 # How long and how much of a refused body is read and dropped after the refusal is sent.
 DRAIN_SECONDS: Final[float] = 1.0
 DRAIN_BYTES: Final[int] = 128 * 1024 * 1024
-# Refused connections being answered and drained at once; past it a refusal is sent and closed at once.
+# Refused connections being answered and drained at once.
 MAX_REFUSALS: Final[int] = 16
+# How long the next refusal waits for a place: each is free after one send and one drain at most.
+PLACE_SECONDS: Final[float] = 2 * DRAIN_SECONDS + 1.0
 BUSY_BODY: Final[bytes] = b'{"error":"sidecar busy"}'
 BUSY: Final[bytes] = (
     b"HTTP/1.0 503 Service Unavailable\r\nConnection: close\r\nContent-Type: application/json\r\n"
@@ -78,13 +80,15 @@ class SidecarHTTPServer(ThreadingHTTPServer):
         """Answer a refused connection, then read what it still sends before closing it.
 
         Closing with the request unread resets the connection, and a Windows client then loses the
-        503. The drain runs on a short thread, within `DRAIN_SECONDS` and `DRAIN_BYTES`, so the accept
-        thread never waits for a client; past `MAX_REFUSALS` the answer is sent and closed at once.
+        503. The drain runs on a short thread, within `DRAIN_SECONDS` and `DRAIN_BYTES`. Past
+        `MAX_REFUSALS` the accept thread waits for the first free place, and later callers wait in the
+        listen queue. Only when none is free within `PLACE_SECONDS` is the answer sent and closed
+        at once.
 
         Args:
             request: The refused client's socket.
         """
-        if not self._refusals.acquire(blocking=False):
+        if not self._refusals.acquire(timeout=PLACE_SECONDS):
             with suppress(OSError):
                 request.setblocking(False)
                 request.send(BUSY)

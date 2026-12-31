@@ -94,10 +94,11 @@ def test_process_request_busy_and_oserror(
 
 
 @pytest.mark.parametrize("failure", [None, BrokenPipeError("closed")])
-def test_process_request_past_the_refusal_limit_never_waits(
+def test_process_request_without_a_free_place_never_waits_for_the_client(
     monkeypatch: pytest.MonkeyPatch, failure: OSError | None
 ) -> None:
     monkeypatch.setattr(mod, "MAX_REFUSALS", 0)
+    monkeypatch.setattr(mod, "PLACE_SECONDS", 0.05)
     srv = _server(monkeypatch)
     lock, shutdown, super_proc, thread = MagicMock(), MagicMock(), MagicMock(), MagicMock()
     lock.acquire.return_value = False
