@@ -4650,6 +4650,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await until(() => sent.some((message) => JSON.stringify(message).includes(JSON.stringify(grown()[0])) && JSON.stringify(message).includes('"worktreeThreads"')), "it is the first chat's again");
     await settle();
     expect(button("Restore")).toBeTruthy();
+    expect(host.textContent).toContain("The original worktree revision is unavailable.");
     expect((await goesTo("in the other chat")).id).toBe("thread-9");
   });
 

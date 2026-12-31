@@ -3775,6 +3775,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     await bridge.worktrees.bind(created.root, threadId).catch(() => {});
     setLink(threadId, { ...link, checkout: created.root, cwd: carry(link.cwd, link.checkout, created.root), snapshot: null });
     setMissingWorktree((shown) => (shown === threadId ? null : shown));
+    if (!link.snapshot) notice("The original worktree revision is unavailable. Restore used the source checkout’s current revision.");
   };
 
   const restoreWorktree = async () => {

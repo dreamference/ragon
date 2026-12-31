@@ -156,26 +156,30 @@ export async function snapshot(checkout: string, name: string, preserveExisting 
     const headTree = (await git(checkout, ["rev-parse", "HEAD^{tree}"])).trim();
     if (tree === headTree) return null;
     const commit = (await gitWith(checkout, INTERNAL_IDENTITY, ["commit-tree", tree, "-p", head, "-m", `Ragon snapshot of ${checkout}`])).trim();
-    const ref = `${SNAPSHOTS}/${name.replace(/[^A-Za-z0-9._-]/g, "-")}`;
-    if (preserveExisting) {
-      // An empty old value makes creation atomic even across concurrent removals.
-      try {
-        await git(checkout, ["update-ref", "--no-deref", ref, commit, ""]);
-      } catch (error) {
-        // Only an occupied name permits a fresh snapshot under a different ref.
-        await git(checkout, ["show-ref", "--verify", ref]).catch(() => { throw error; });
-        await git(checkout, ["update-ref", "--no-deref", `${ref}-${crypto.randomUUID()}`, commit, ""]);
-      }
-    } else {
-      await git(checkout, ["update-ref", ref, commit]);
-    }
+    await keepSnapshot(checkout, name, commit, preserveExisting);
     return commit;
   } finally {
     await userFs.removeFile(index);
   }
 }
 
-/** `git` with a private index. */
+async function keepSnapshot(checkout: string, name: string, commit: string, preserveExisting: boolean): Promise<void> {
+  const ref = `${SNAPSHOTS}/${name.replace(/[^A-Za-z0-9._-]/g, "-")}`;
+  if (preserveExisting) {
+    // An empty old value makes creation atomic even across concurrent removals.
+    try {
+      await git(checkout, ["update-ref", "--no-deref", ref, commit, ""]);
+    } catch (error) {
+      // Only an occupied name permits a fresh snapshot under a different ref.
+      await git(checkout, ["show-ref", "--verify", ref]).catch(() => { throw error; });
+      await git(checkout, ["update-ref", "--no-deref", `${ref}-${crypto.randomUUID()}`, commit, ""]);
+    }
+  } else {
+    await git(checkout, ["update-ref", ref, commit]);
+  }
+}
+
+/** `git` with more in its environment: a private index, or who commits. */
 const gitWith = (cwd: string, env: Record<string, string>, args: string[]) => git(cwd, args, undefined, 60_000, env);
 
 /** Applies `snapshotSha`'s changes against its parent to `checkout`'s work tree (the index untouched). */
@@ -230,6 +234,7 @@ export async function create(options: CreateOptions): Promise<Created> {
     throw new GitError(`cannot create managed worktree: ${(error as Error).message}`);
   }
   let included: string[];
+  let branch: string | null = null;
   try {
     const config = printedPath(await git(root, ["rev-parse", "--path-format=absolute", "--git-path", "config.worktree"]));
     await git(root, ["config", "--file", config, "core.worktree", root]);
@@ -239,7 +244,7 @@ export async function create(options: CreateOptions): Promise<Created> {
       if (changes) await applySnapshot(root, changes);
     }
     included = await copyInto(sourceRoot, root, await includedIgnoredFiles(sourceRoot));
-    if (options.snapshot) await applySnapshot(root, options.snapshot);
+    if (options.snapshot) branch = await restoreSnapshot(root, options.snapshot, headSha);
     if (options.permanent) await userFs.writeText(await permanentFile(root), JSON.stringify({ version: 1 }));
   } catch (error) {
     await removeChecked(sourceRoot, root, null).catch(() => {});
@@ -251,7 +256,7 @@ export async function create(options: CreateOptions): Promise<Created> {
     throw new GitError(`the base does not contain the working directory ${relative}`);
   }
   await userFs.removeFile(pendingCreation(root));
-  return { root, cwd, sourceRoot, sourceCwd, headSha, branch: null, included };
+  return { root, cwd, sourceRoot, sourceCwd, headSha, branch, included };
 }
 
 const permanentFile = async (checkout: string) => path.resolve(checkout, (await git(checkout, ["rev-parse", "--git-path", PERMANENT_FILE])).replace(/\r?\n$/, ""));
@@ -362,7 +367,7 @@ export async function checkManaged(sourceCwd: string, checkout: unknown, worktre
 }
 
 /**
- * Removes a managed worktree of `sourceCwd` after a snapshot of its work (null when it had none);
+ * Removes a managed worktree of `sourceCwd` after a snapshot of its work or clean HEAD (null when unnamed);
  * `name` names the snapshot. Anything that is not one of the source's managed worktrees is refused, and so is a permanent one.
  */
 export async function remove(sourceCwd: string, checkout: string, worktreeRoot: string, name: string | null): Promise<string | null> {
@@ -603,6 +608,9 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
   const only = await git(root, ["rev-list", "--max-count=1", "--single-worktree", "--all", "HEAD", "--stdin"],
     [...roots, ...refs.map((oid) => `^${oid}`)].join("\n") + "\n", 60_000, historyEnv);
   if (only) throw new GitError(`${checkout} is not removed: a worktree commit has no surviving ref. Create a branch or tag first.`);
+  // Record clean HEAD only after the history check, so the new ref cannot make
+  // an otherwise unreferenced commit pass that check.
+  if (name) saved ??= await snapshotCleanHead(root, name);
   const record = head && `${head} ${saved ?? "-"}`;
   if (record && refresh && record !== pending) {
     // Publish a complete record before Git starts deleting. Keep the old record until its replacement is ready.
@@ -619,6 +627,37 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
   if (process.platform === "win32") await removeJunctionRemnants(root, removal.checkoutLinks);
   await removeEmptyBucket(checkout);
   return saved;
+}
+
+const CLEAN_SNAPSHOT = "Ragon clean worktree: ";
+
+async function snapshotCleanHead(checkout: string, name: string): Promise<string> {
+  const branch = await git(checkout, ["symbolic-ref", "--quiet", "HEAD"]).then((ref) => ref.trim()).catch((error) => {
+    if (error instanceof GitError && error.exitCode === 1) return "detached";
+    throw error;
+  });
+  const head = (await git(checkout, ["rev-parse", "HEAD"])).trim();
+  const commit = (await gitWith(checkout, INTERNAL_IDENTITY, ["commit-tree", `${head}^{tree}`, "-p", head, "-m", CLEAN_SNAPSHOT + branch])).trim();
+  await keepSnapshot(checkout, name, commit, true);
+  return commit;
+}
+
+/** Puts a snapshot's work into its new checkout at `headSha`, or a clean one's branch back; returns that branch. */
+async function restoreSnapshot(checkout: string, snapshotSha: string, headSha: string): Promise<string | null> {
+  const subject = (await git(checkout, ["show", "-s", "--format=%s", snapshotSha])).trim();
+  if (!subject.startsWith(CLEAN_SNAPSHOT + "refs/heads/")) {
+    await applySnapshot(checkout, snapshotSha);
+    return null;
+  }
+  const ref = subject.slice(CLEAN_SNAPSHOT.length);
+  const branch = ref.slice("refs/heads/".length);
+  const tip = (await git(checkout, ["rev-parse", "--verify", "--end-of-options", ref])).trim();
+  if (tip !== headSha) throw new GitError(`cannot restore ${branch}: its branch tip has moved`);
+  await git(checkout, ["switch", "--no-guess", "--", branch]);
+  if ((await git(checkout, ["rev-parse", "HEAD"])).trim() !== headSha) {
+    throw new GitError(`cannot restore ${branch}: its branch tip has moved`);
+  }
+  return branch;
 }
 
 /** A new managed worktree with a snapshot's work in it: what Restore does for a thread whose worktree was removed. */

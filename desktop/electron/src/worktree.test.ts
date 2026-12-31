@@ -868,7 +868,7 @@ describe("managed worktrees", () => {
     expect((await worktree.list(source, root)).map((entry) => entry.root)).toEqual([created.root]);
   }, 45_000);
 
-  it.fails("restores a clean checkout at the removed commit and branch (bug #5951)", async () => {
+  it("restores a clean checkout at the removed commit and branch (bug #5951)", async () => {
     const { source, root } = repo();
     run(source, "switch", "-c", "feature");
     run(source, "commit", "--allow-empty", "-m", "feature base");
@@ -896,7 +896,7 @@ describe("managed worktrees", () => {
   }, 45_000);
 
   for (const [state, changed] of [["clean", false], ["changed", true]] as const) {
-    (changed ? it : it.fails)(`removes and restores a ${state} checkout where git has no identity (bug #5951)`, async () => {
+    it(`removes and restores a ${state} checkout where git has no identity (bug #5951)`, async () => {
       const { source, root } = repo();
       const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
       const file = path.join(created.root, "src", "main.py");
@@ -922,7 +922,7 @@ describe("managed worktrees", () => {
     }, 45_000);
   }
 
-  it.fails("restores the branch of a clean checkout whose removal was interrupted (bug #5951)", async () => {
+  it("restores the branch of a clean checkout whose removal was interrupted (bug #5951)", async () => {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
     await worktree.createBranch(checkout, "work");
@@ -1077,7 +1077,7 @@ describe("managed worktrees", () => {
       ["only a tag names", "tagged", []],
     ] as const)("are removed when a submodule is as it was checked out, at a commit %s, and not once it has another", async (_which, pin, update) => {
       const { source, root, checkout } = await nested(pin, ...update);
-      expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+      expect(await worktree.remove(source, checkout, root, "thread-1")).toMatch(/^[0-9a-f]{40}$/);
       expect(fs.existsSync(checkout)).toBe(false);
       const worked = await nested(pin, ...update);
       commitIn(worked.lib);
@@ -1092,7 +1092,7 @@ describe("managed worktrees", () => {
       expect(await worktree.remove(source, checkout, root, "thread-1")).toMatch(/^[0-9a-f]{40}$/);
       expect(fs.existsSync(checkout)).toBe(false);
       const bare = (await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root })).root;
-      expect(await worktree.remove(source, bare, root, "thread-2")).toBeNull();
+      expect(await worktree.remove(source, bare, root, "thread-2")).toMatch(/^[0-9a-f]{40}$/);
       expect(fs.existsSync(bare)).toBe(false);
     }, 45_000);
 
@@ -1100,7 +1100,7 @@ describe("managed worktrees", () => {
       const { source, root } = await nested("tip");
       const empty = (await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root })).root;
       expect(fs.existsSync(path.join(empty, "lib", ".git"))).toBe(false);
-      expect(await worktree.remove(source, empty, root, "thread-1")).toBeNull();
+      expect(await worktree.remove(source, empty, root, "thread-1")).toMatch(/^[0-9a-f]{40}$/);
       expect(fs.existsSync(empty)).toBe(false);
 
       const filled = (await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root })).root;
@@ -1276,9 +1276,12 @@ describe("managed worktrees", () => {
       run(checkout, "tag", "retain-tag");
       run(checkout, "update-ref", "refs/custom/retain", "HEAD");
       const refs = run(source, "show-ref");
-      expect(await worktree.remove(source, checkout, root, "thread")).toBeNull();
+      const snapshot = await worktree.remove(source, checkout, root, "thread");
+      expect(snapshot).toMatch(/^[0-9a-f]{40}$/);
       expect(fs.existsSync(checkout)).toBe(false);
-      expect(run(source, "show-ref")).toBe(refs);
+      expect(run(source, "show-ref").split("\n").sort()).toEqual(
+        [...refs.split("\n"), `${snapshot} refs/ragon/snapshots/thread`].sort(),
+      );
     }, 45_000);
 
     it("keeps a deinitialised submodule's private tag in the worktree metadata", async () => {
@@ -1322,7 +1325,7 @@ describe("managed worktrees", () => {
           run(checkout, "clone", "-q", ...args[mode], ignored);
         }
         const oid = run(upstream, "rev-parse", "v0");
-        expect(await worktree.remove(source, checkout, root, "thread")).toBeNull();
+        expect(await worktree.remove(source, checkout, root, "thread")).toMatch(/^[0-9a-f]{40}$/);
         expect(fs.existsSync(ignored)).toBe(false);
         expect(run(upstream, "rev-parse", "v0")).toBe(oid);
       }, 45_000);
@@ -1354,7 +1357,7 @@ describe("managed worktrees", () => {
     ])("are removed when a clean clone in an ignored folder %s", async (_state, visit) => {
       const { source, root, checkout, ignored } = await ignoredClone();
       visit(ignored);
-      expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+      expect(await worktree.remove(source, checkout, root, "thread-1")).toMatch(/^[0-9a-f]{40}$/);
       expect(fs.existsSync(checkout)).toBe(false);
     }, 45_000);
 
@@ -1372,7 +1375,7 @@ describe("managed worktrees", () => {
     ])("are removed when upstream still has the tagged release and %s", async (_state, change) => {
       const { source, root, checkout, ignored } = await ignoredClone();
       change(ignored);
-      expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+      expect(await worktree.remove(source, checkout, root, "thread-1")).toMatch(/^[0-9a-f]{40}$/);
       expect(fs.existsSync(ignored)).toBe(false);
     }, 45_000);
 
@@ -1384,7 +1387,7 @@ describe("managed worktrees", () => {
       fs.writeFileSync(probe, `import { randomBytes } from "node:crypto";
 import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
       run(ignored, "config", "core.fsmonitor", `"${process.execPath}" "${probe}"`);
-      expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+      expect(await worktree.remove(source, checkout, root, "thread-1")).toMatch(/^[0-9a-f]{40}$/);
       expect(fs.existsSync(checkout)).toBe(false);
       expect(fs.existsSync(marker)).toBe(false);
     }, 45_000);
@@ -1397,7 +1400,7 @@ import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`
       commitIn(outside);
       fs.mkdirSync(path.join(checkout, "build"), { recursive: true });
       fs.symlinkSync(outside, path.join(checkout, "build", "linked"), "junction");
-      expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+      expect(await worktree.remove(source, checkout, root, "thread-1")).toMatch(/^[0-9a-f]{40}$/);
       expect(fs.existsSync(checkout)).toBe(false);
       expect(fs.readFileSync(path.join(outside, "work.py"), "utf8")).toBe("print(1)\n");
     }, 45_000);
@@ -1434,9 +1437,9 @@ import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`
     expect(run(checkout, "rev-parse", "HEAD")).toBe(commits[count - 1]);
     // What the refusal asks for, as the window's "Create branch here" does it.
     await worktree.createBranch(checkout, "kept");
-    expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+    expect(await worktree.remove(source, checkout, root, "thread-1")).toMatch(/^[0-9a-f]{40}$/);
     expect(fs.existsSync(checkout)).toBe(false);
-    for (const oid of commits) expect(run(source, "for-each-ref", "--contains", oid, "--format=%(refname)")).toBe("refs/heads/kept");
+    for (const oid of commits) expect(run(source, "for-each-ref", "--contains", oid, "--format=%(refname)")).toBe("refs/heads/kept\nrefs/ragon/snapshots/thread-1");
   }, 45_000);
 
   it("made to stay are marked on disk: listed as permanent, and refused by every removal (#4000)", async () => {

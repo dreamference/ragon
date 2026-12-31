@@ -1062,6 +1062,7 @@ const cases = {
   "worktree/restore": (f) => {
     let patchFile = "";
     const { result } = stubWorktreeCreate(f, `${sha}^`,
+      [["show", "-s", "--format=%s", sha], "Ragon snapshot"],
       [["diff", "--binary", "*", `${sha}^`, sha], (_cwd, args) => {
         const output = args.at(-3)!;
         expect(output).toMatch(/^--output=/);
