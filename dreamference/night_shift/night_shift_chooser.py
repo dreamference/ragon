@@ -328,6 +328,7 @@ class NightShiftChooser:
         seed: int | None = None,
         timeout: float = JUDGE_TIMEOUT_S,
         log: list[dict[str, Any]] | None = None,
+        remaining: Callable[[], float] | None = None,
     ) -> Compare:
         """A judge that asks the model server, as Night Shift runs it.
 
@@ -341,6 +342,7 @@ class NightShiftChooser:
             seed: Pins the sampling, when the server takes a seed.
             timeout: Seconds to wait for one answer.
             log: A list each call's record is appended to.
+            remaining: Asked before every request for the seconds to wait, in place of `timeout`.
 
         Returns:
             Compare: (A, B) -> (rating of A, rating of B), or None.
@@ -357,7 +359,8 @@ class NightShiftChooser:
             req = urllib.request.Request(base + path, data=data, headers=headers)
             if credential:
                 req.add_unredirected_header("Authorization", f"Bearer {credential}")
-            with opener.open(req, timeout=timeout) as response:
+            wait = timeout if remaining is None else remaining()
+            with opener.open(req, timeout=wait) as response:
                 raw = response.read(MAX_JUDGE_REPLY_BYTES + 1)
             if len(raw) > MAX_JUDGE_REPLY_BYTES:
                 raise ValueError("model reply exceeds the judge byte limit")

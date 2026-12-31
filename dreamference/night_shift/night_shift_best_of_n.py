@@ -464,11 +464,19 @@ class NightShiftBestOfN:
         """The judge: the tests' stand-in, or the model server, never waiting past the window."""
         if self.JUDGE is not None:
             return self.JUDGE(self.model_host or "", self.text, seed=seed, log=log)
-        timeout = JUDGE_TIMEOUT_S
-        if self.window_end is not None:
-            timeout = max(MIN_JUDGE_TIMEOUT_S, min(JUDGE_TIMEOUT_S, self.window_end - time.time()))
+
+        def remaining() -> float:
+            if self.window_end is None:
+                return JUDGE_TIMEOUT_S
+            return max(MIN_JUDGE_TIMEOUT_S, min(JUDGE_TIMEOUT_S, self.window_end - time.time()))
+
         return NightShiftChooser.server_judge(
-            self.model_host or "", self.text, seed=seed, timeout=timeout, log=log
+            self.model_host or "",
+            self.text,
+            seed=seed,
+            timeout=remaining(),
+            log=log,
+            remaining=remaining,
         )
 
     @staticmethod

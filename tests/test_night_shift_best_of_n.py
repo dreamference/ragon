@@ -499,7 +499,7 @@ def test_the_server_judge_never_waits_past_the_window_and_always_gets_a_minute(b
     monkeypatch.setattr(
         NightShiftChooser,
         "server_judge",
-        staticmethod(lambda server, issue, seed, timeout, log: timeouts.append(timeout)),
+        staticmethod(lambda server, issue, seed, timeout, log, **_: timeouts.append(timeout)),
     )
     record = queue(bon["night"], bon["repo"], test=TEST)
     run = NightShiftBestOfN(
@@ -1322,7 +1322,6 @@ def test_scheduled_run_from_home_reads_repo_best_of_and_user_autofill(bon, fake_
     assert (best["n"], best["ran"]) == (2, 2)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6767: every pair gets the first pair's HTTP timeout")
 def test_second_judge_pair_clamps_timeout_to_remaining_window(bon, monkeypatch, tmp_path):
     from dreamference.night_shift.night_shift_best_of_n import MIN_JUDGE_TIMEOUT_S
 
