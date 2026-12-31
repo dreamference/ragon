@@ -9,7 +9,7 @@ use crate::{Role, Settings};
 use ragon_airgapped::{FileRead, Level, read_file, resolve_read};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -321,6 +321,8 @@ pub struct Sender<T> {
     journal: Option<Journal>,
     /// The record in memory is not on disk: it is written before anything else is done.
     unsaved: bool,
+    /// The lock that makes this sender the one that keeps the record, held for as long as it lives.
+    owned: Option<File>,
 }
 
 impl<T: Transport> Sender<T> {
@@ -331,6 +333,7 @@ impl<T: Transport> Sender<T> {
             transport,
             journal: None,
             unsaved: false,
+            owned: None,
         }
     }
 
@@ -532,7 +535,29 @@ impl<T: Transport> Sender<T> {
         Ok(None)
     }
 
+    /// The status port does not keep two watchdogs apart: one that came up while it was not the
+    /// primary bound nothing. Two copies of the record would overwrite each other's answers.
+    fn own(&mut self) -> Result<(), Held> {
+        if self.owned.is_some() {
+            return Ok(());
+        }
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options
+            .open(self.paths.journal.with_extension("lock"))
+            .map_err(|_| Held::JournalUnavailable)?;
+        file.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => Held::OtherSender,
+            TryLockError::Error(_) => Held::JournalUnavailable,
+        })?;
+        self.owned = Some(file);
+        Ok(())
+    }
+
     fn journal(&mut self) -> Result<&mut Journal, Held> {
+        self.own()?;
         if self.journal.is_none() {
             self.journal = Some(match read_private(&self.paths.journal) {
                 Ok(journal) => journal,

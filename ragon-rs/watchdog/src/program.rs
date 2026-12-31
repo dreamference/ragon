@@ -331,6 +331,13 @@ fn role_found(found: Result<Option<FoundNode>, Unsure>, fact: Option<&Path>, hom
         match followed_primary::said(&service) {
             Said::Primary(primary) if !primary.is_empty() => return Role::NonPrimary,
             Said::Nobody => {}
+            // Installed or updated and not up yet: the pin it keeps in its state folder still says
+            // whether it was paired, also when it never comes up again.
+            Said::Nothing => match fs::metadata(followed_primary::pin_path(&service.state)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Ok(_) => return Role::NonPrimary,
+                Err(_) => known = false,
+            },
             _ => known = false,
         }
     }
@@ -542,7 +549,11 @@ mod tests {
         assert_eq!(role_found(found(), None, home.path()), Role::Primary);
         let settings = home.path().join(".config/dreamference");
         fs::create_dir_all(&settings).unwrap();
-        fs::write(settings.join("node-advertise.json"), r#"{"unpaired": true}"#).unwrap();
+        fs::write(
+            settings.join("node-advertise.json"),
+            r#"{"unpaired": true}"#,
+        )
+        .unwrap();
         assert_eq!(role_found(found(), None, home.path()), Role::NonPrimary);
     }
 

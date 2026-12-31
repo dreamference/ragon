@@ -556,6 +556,7 @@ fn a_refused_key_stays_refused_when_the_answer_cannot_be_written() {
     assert_eq!(sender.pump(enabled(), Role::Primary, NOW), refused);
     assert_eq!(*asked.borrow(), 1);
     // It is on disk by now: a new process knows it too.
+    drop(sender);
     let mut again = Sender::new(paths, Recorded::default());
     assert_eq!(again.pump(enabled(), Role::Primary, NOW), refused);
 }
@@ -568,6 +569,7 @@ fn a_wait_the_server_asked_for_stays_when_the_answer_cannot_be_written() {
     let later = NOW + RETRY_WAITS_S[0];
     assert_eq!(sender.pump(enabled(), Role::Primary, later), Pumped::Quiet);
     assert_eq!(*asked.borrow(), 1);
+    drop(sender);
     let mut again = Sender::new(paths, Recorded::default());
     assert_eq!(again.pump(enabled(), Role::Primary, later), Pumped::Quiet);
 }
