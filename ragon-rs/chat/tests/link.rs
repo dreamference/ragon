@@ -384,6 +384,84 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
     web.stop().await;
 }
 
+/// #6370: an approval clicked while the link to `ragon web` is down is not delivered, so its card
+/// does not say it was approved.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "bug #6370"]
+async fn a_disconnected_approval_reply_cannot_close_as_approved() {
+    let scratch = scratch("lost-approval");
+    let codex_home = scratch.dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    let socket = Config::for_test(&scratch.dir, codex_home.clone(), 0).socket;
+    let mut app_server = fake_app_server(&socket).await;
+    let web = RunningWeb::start(&scratch.dir, &codex_home).await;
+
+    let (agent, commands) = AgentHandle::channel();
+    let (events_tx, events) = mpsc::unbounded_channel();
+    let (link_tx, mut from_link) = mpsc::unbounded_channel::<Value>();
+    let (connected_tx, mut connected) = mpsc::unbounded_channel::<()>();
+    tokio::spawn(async move {
+        while let Some(event) = from_link.recv().await {
+            let is_connected = event["method"] == ragon_chat::agent::CONNECTED;
+            if events_tx.send(event).is_err() {
+                break;
+            }
+            if is_connected {
+                let _ = connected_tx.send(());
+            }
+        }
+    });
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir.clone(), ragon: None, key: None }, commands, link_tx));
+    let mut hub = Hub::new(HubConfig::new(scratch.dir.join("chat")), agent, Box::new(|| false));
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", out_tx);
+    let (inbound, inbound_rx) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound_rx, events));
+
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialize");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialized");
+    connected_settled(&mut connected).await;
+    inbound.send(Inbound::Text { chat: "telegram:7".into(), text: "Clean the build folder".into() }).unwrap();
+    let mut tab = None;
+    for method in ["thread/start", "thread/name/set", "turn/start"] {
+        let (frame, reply) = next_frame(&mut app_server).await;
+        assert_eq!(frame["method"], method);
+        let result = match method {
+            "thread/start" => json!({ "thread": { "id": "thr-1" } }),
+            "turn/start" => json!({ "turn": { "id": "turn-1" } }),
+            _ => json!({}),
+        };
+        reply.send(json!({ "id": frame["id"], "result": result })).unwrap();
+        if method == "turn/start" {
+            reply
+                .send(json!({ "id": 900, "method": "item/commandExecution/requestApproval", "params": { "threadId": "thr-1", "turnId": "turn-1", "itemId": "i", "startedAtMs": 0, "command": "rm -rf build" } }))
+                .unwrap();
+            tab = Some(reply);
+        }
+    }
+    let approval = loop {
+        if let Outbound::Approval { id, .. } = next_out(&mut out).await {
+            break id;
+        }
+    };
+
+    // `ragon web` goes away and the agent's side of its tab closes: the link is in backoff.
+    web.stop().await;
+    tab.unwrap().send(json!("close")).unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    inbound.send(Inbound::Answer { chat: "telegram:7".into(), approval, choice: 0 }).unwrap();
+    let outcome = loop {
+        if let Outbound::ApprovalClosed { outcome, .. } = next_out(&mut out).await {
+            break outcome;
+        }
+    };
+    assert!(outcome.starts_with("Not sent"), "the reply could not be delivered, but the card says {outcome:?}");
+}
+
 /// Tracker #1564: if another listener takes `ragon web`'s ephemeral port between stopping and
 /// restarting, the restart takes a free port, updates `server.json`, and the link signs in to the
 /// moved server and resumes the active thread.
