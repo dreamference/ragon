@@ -32,6 +32,10 @@ ROLLOUT: Final[re.Pattern[str]] = re.compile(
 OTHER_HOMES: Final[str] = "/var/lib/ragon-accounts"  # as accounts_home.HOMES
 PARENT: Final[str] = ".."
 RESERVE_BYTES: Final[int] = 2 * 1024**3
+LINKED: Final[str] = (
+    "{path} is a link to a place outside the Ragon folder, and a restore does not write through "
+    "it. Nothing was restored; make it a folder again and restore once more."
+)
 
 
 class BackupFolders:
@@ -125,6 +129,35 @@ class BackupFolders:
         for _entry, _source in self._entries(folder, name, key):
             pass
 
+    def check_restore(self, folder: Path, name: str, key: bytes) -> None:
+        """`check`, and refuses a restore that would have to write through a link.
+
+        Asked before anything of a backup is put back, so a refused restore changed nothing.
+        """
+        live_rollouts = self._live_rollouts()
+        root = self.root.resolve()
+        outside: Path | None = None
+        for entry, _source in self._entries(folder, name, key):
+            target = self.root / entry.name
+            if outside is not None or self._stays(target, entry.name, live_rollouts):
+                continue
+            if not target.parent.resolve().is_relative_to(root):
+                parents = [self.root / part for part in PurePosixPath(entry.name).parents]
+                links = [part for part in parents[-2::-1] if part.is_symlink()]
+                outside = links[0] if links else target.parent
+        # Raised after the last entry: a damaged file is reported as damaged first.
+        if outside is not None:
+            raise BackupError(LINKED.format(path=outside))
+
+    @staticmethod
+    def _stays(target: Path, name: str, live_rollouts: set[str]) -> bool:
+        """Whether a restore leaves this entry alone: the file, or its session, is there."""
+        inner = PurePosixPath(name)
+        rollout = ROLLOUT.fullmatch(inner.name) if inner.parts[0] in ROLLOUT_DIRS else None
+        return (
+            target.exists() or target.is_symlink() or bool(rollout and rollout[1] in live_rollouts)
+        )
+
     def _live_rollouts(self) -> set[str]:
         ids = set()
         for directory in ROLLOUT_DIRS:
@@ -182,9 +215,7 @@ class BackupFolders:
         live_rollouts = self._live_rollouts()
         for entry, source in self._entries(folder, name, key):
             target = self.root / entry.name
-            inner = PurePosixPath(entry.name)
-            rollout = ROLLOUT.fullmatch(inner.name) if inner.parts[0] in ROLLOUT_DIRS else None
-            if target.exists() or target.is_symlink() or (rollout and rollout[1] in live_rollouts):
+            if self._stays(target, entry.name, live_rollouts):
                 if entry.name == TITLE_INDEX:
                     self._restore_titles(target, source)
                 kept += 1

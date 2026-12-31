@@ -22,6 +22,7 @@ mid-load.
 """
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -60,6 +61,8 @@ START_WAIT_S: Final[float] = 20.0
 START_POLL_S: Final[float] = 0.2
 # What `docker inspect` says of a container that runs and never ended: its state and its restarts.
 STILL_RUNS: Final[list[str]] = ["running", "0"]
+# How `docker inspect` says that the container is gone, in any version's wording.
+GONE: Final[re.Pattern[str]] = re.compile("no such (object|container)", re.IGNORECASE)
 STATUS_ERROR: Final[str] = "error"
 
 
@@ -431,7 +434,14 @@ class DiffusionServerManager:
             logs = subprocess.run(["docker", "logs", container], capture_output=True, text=True)
             lines = f"{logs.stdout}\n{logs.stderr}".strip().splitlines()
             # Asked after the logs: it may end while Docker reads them.
-            state = subprocess.run(look, capture_output=True, text=True).stdout.split()
+            found = subprocess.run(look, capture_output=True, text=True)
+            # A daemon that does not answer says nothing about the container: ask again.
+            if found.returncode != 0 and not GONE.search(found.stderr):
+                if time.monotonic() > deadline:
+                    return False, ""
+                time.sleep(START_POLL_S)
+                continue
+            state = found.stdout.split()
             if state != STILL_RUNS:
                 return False, lines[-1] if lines else "its program ended"
             if any(f"] {SERVING} " in line for line in lines):

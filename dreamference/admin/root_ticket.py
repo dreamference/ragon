@@ -30,7 +30,10 @@ NAMESPACE: Final[str] = "ragon-admin-ticket"
 MAGIC: Final[str] = "ragon-admin-ticket v1"
 WINDOWS_OS: Final[str] = "nt"
 GIT_OPENSSH_KEYGEN: Final[str] = r"C:\Program Files\Git\usr\bin\ssh-keygen.exe"
+# The longest life the helper takes, by its own clock.
 LIFETIME_S: Final[int] = 600
+# What a ticket's default life leaves for a node whose clock is behind the signer's.
+CLOCK_SKEW_S: Final[int] = 60
 SIGN_TIMEOUT_S: Final[float] = 30.0
 CALL_TIMEOUT_S: Final[float] = 600.0
 JOB_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -126,7 +129,7 @@ class RootTicket:
         verb: str,
         args: Sequence[str],
         now: float | None = None,
-        lifetime_s: int = LIFETIME_S,
+        lifetime_s: int = LIFETIME_S - CLOCK_SKEW_S,
     ) -> str:
         """Sign a ticket with the primary's `admin-ticket` key (`ssh-keygen -Y sign`).
 

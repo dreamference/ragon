@@ -94,6 +94,11 @@ MESSAGES: Final[dict[str, str]] = {
         " become the primary here."
     ),
     "restore_failed": "The newest backup could not be restored: {reason}",
+    "unreadable_newer": (
+        "These newer backups do not open: {files} ({reason}). Nothing was restored, because an"
+        " older backup can hold older accounts. To restore an older one all the same, move these"
+        " files out of the backup folder and try again."
+    ),
     "half_promoted": (
         "The backup {file} was restored, but making this node the primary failed: {reason}"
         " Finish at the node with: ragon-admin node primary --self"
@@ -107,7 +112,8 @@ MESSAGES: Final[dict[str, str]] = {
         f" make a new one at the node with: {MINT_COMMAND}"
     ),
     "promoted": (
-        "This node is the primary now. On the returning node, run ragon-admin node primary "
+        "This node is the primary now. Restored from {file}. On the returning node, run "
+        "ragon-admin node primary "
         "<this node's ID> to rejoin as a secondary. Its local accounts stay closed until confirmed."
     ),
     "bad_input": "The request could not be read.",
@@ -257,14 +263,19 @@ def _restore_newest(passphrase: str, backups: "AdminBackups | None" = None) -> s
     candidate is opened read-only (authenticated and decrypted, `AdminBackups.open`); only the
     chosen one goes through `restore`, so a skipped one leaves no key or destination behind.
 
+    A newer candidate that does not open may hold newer accounts, so nothing older is restored
+    over it unsaid: the search goes on only to name every such file at once.
+
     Raises:
-        ValueError: No candidate opened with this passphrase (the first refusal's reason).
+        ValueError: No candidate opened with this passphrase (the first refusal's reason), or
+            newer ones than the found backup did not open (their names).
     """
     from dreamference.admin.backups import MAX_BYTES, NODE_SECTIONS, AdminBackups
 
     if backups is None:
         backups = AdminBackups()
     refusals: list[str] = []
+    unreadable: list[str] = []
     for place, name in backup_candidates(backups):
         try:
             folder = (
@@ -277,9 +288,13 @@ def _restore_newest(passphrase: str, backups: "AdminBackups | None" = None) -> s
             )
         except Exception as error:  # noqa: BLE001 - the backup layer's refusal, said on the page
             refusals.append(str(error) or type(error).__name__)
+            unreadable.append(name)
             continue
         if ACCOUNTS not in opened:
             continue
+        if unreadable:
+            files = ", ".join(unreadable)
+            raise ValueError(MESSAGES["unreadable_newer"].format(files=files, reason=refusals[0]))
         with contextlib.redirect_stdout(io.StringIO()):
             # Not the old primary's identity: this node takes over under its own.
             backups.restore(name, passphrase, destination=place, only=NODE_SECTIONS)
@@ -584,7 +599,8 @@ class Emergency:
                 "ok": False,
                 "error": MESSAGES["half_promoted"].format(file=restored, reason=reason),
             }
-        return {"ok": True, "summary": MESSAGES["promoted"], "restored": restored}
+        summary = MESSAGES["promoted"].format(file=restored)
+        return {"ok": True, "summary": summary, "restored": restored}
 
     def answer(self, verb: str, stdin_text: str) -> dict[str, Any]:
         """One page request: `verb` with the JSON body the web server passed on standard input."""

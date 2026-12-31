@@ -9,6 +9,7 @@ A log line names the method, the path without its query and the status, never a 
 
 import argparse
 import contextlib
+import functools
 import json
 import shutil
 import sqlite3
@@ -312,10 +313,12 @@ class AccountsService:
         from dreamference.node.node_settings import NodeSettings
 
         node_id = NodeSettings.pinned_primary()
+        rediscover = None
         if primary_url is None:
             if node_id is None:
                 raise SystemExit("No primary is pinned: run `ragon-admin node primary <node id>`.")
             primary_url = cls.await_primary(node_id)
+            rediscover = functools.partial(AccountsSecondary.find_primary, node_id)
         if ca_file is None and node_id:
             pinned = AccountsSecondary.ca_path(node_id)
             ca_file = pinned if pinned.is_file() else None
@@ -324,7 +327,10 @@ class AccountsService:
                 f"no CA pinned for the primary {node_id}: run `ragon-admin node primary {node_id}`"
                 " again while it is up"
             )
-        return AccountsSecondary(primary_url, ca_file, node_id=node_id)
+        # Without a pinned CA nothing would hold a new address to the node it claims to be.
+        return AccountsSecondary(
+            primary_url, ca_file, node_id=node_id, rediscover=rediscover if ca_file else None
+        )
 
     @classmethod
     def await_primary(cls, node_id: str) -> str:

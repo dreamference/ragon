@@ -74,6 +74,9 @@ BACKUP_SUFFIX_BYTES: Final[int] = 6
 MAX_PUBLISH_ATTEMPTS: Final[int] = 16
 DAYS_PER_WEEK: Final[int] = 7
 MAX_WEEKDAY: Final[int] = 6
+# How far ahead of the clock a schedule's anchor may be before the clock counts as set back. The
+# anchor is then put this far behind the clock, so a tick that fires at its own slot still runs.
+CLOCK_STEP: Final[timedelta] = timedelta(minutes=5)
 NONCE_HEX_BYTES: Final[int] = 16
 STDERR_TAIL_CHARS: Final[int] = 200
 FILE_PATTERN: Final[re.Pattern[str]] = re.compile(
@@ -1298,9 +1301,8 @@ class AdminBackups:
         at = schedule.get("at")
         if every not in EVERY or not isinstance(at, str) or not TIME_PATTERN.match(at):
             return None
-        try:
-            parsed = datetime.fromisoformat(str(state.get("since")))
-        except ValueError:
+        parsed = self._anchor(state)
+        if parsed is None:
             return None
         raw_day = state.get("schedule_weekday")
         weekday = (
@@ -1310,7 +1312,38 @@ class AdminBackups:
             and 0 <= raw_day <= MAX_WEEKDAY
             else None
         )
+        back = self._set_back_to(parsed)
+        if back is not None:
+            weekday = parsed.weekday() if weekday is None else weekday
+            parsed = back
         return self._compute_next_run(parsed, str(every), at, weekday)
+
+    @staticmethod
+    def _anchor(state: Mapping[str, Any]) -> datetime | None:
+        """The time the next run is counted from (UTC), or None when the state holds none."""
+        try:
+            parsed = datetime.fromisoformat(str(state.get("since")))
+        except ValueError:
+            return None
+        return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+    def _set_back_to(self, anchor: datetime) -> datetime | None:
+        """What replaces an anchor that the clock was set back behind; None while it holds."""
+        now = self.clock().astimezone(UTC)
+        return now - CLOCK_STEP if anchor > now + CLOCK_STEP else None
+
+    def _keep_anchor_behind_clock(self) -> None:
+        """Store the replaced anchor: recomputed on every tick it would never come due."""
+        state = self._state()
+        anchor = self._anchor(state)
+        back = None if anchor is None else self._set_back_to(anchor)
+        if anchor is None or back is None:
+            return
+        schedule = state.get("schedule")
+        if isinstance(schedule, dict) and schedule.get("every") == WEEK:
+            state.setdefault("schedule_weekday", anchor.weekday())
+        state["since"] = back.isoformat()
+        self._save_state(state)
 
     # ---- status and lists -------------------------------------------------------------------
 
@@ -1977,6 +2010,7 @@ class AdminBackups:
     def tick(self) -> dict[str, Any] | None:
         """Run a scheduled backup if one is due by ``clock()``; return None otherwise."""
         with self._run_lock():
+            self._keep_anchor_behind_clock()
             return self._run_locked(scheduled=True) if self.due() else None
 
     def _restore_accounts(self, data: bytes) -> None:
@@ -2149,7 +2183,7 @@ class AdminBackups:
 
         file, key = self._folders_entry(data)
         folders = BackupFolders(self.home)
-        folders.check(folder, file, key)
+        folders.check_restore(folder, file, key)
 
         def apply(_data: bytes) -> None:
             kept = folders.restore(folder, file, key)

@@ -737,6 +737,64 @@ def test_a_failed_start_stops_shared_units_only_as_the_last_gate(
     assert events == (["stop_accounts", "stop_web"] if stopped else [])
 
 
+@pytest.mark.skipif(sys.platform != "linux" or not socket.has_ipv6, reason="Linux IPv6 listeners")
+def test_gate_restart_allows_disjoint_v6only_listener():
+    """Only the gate owns a listener that overlaps its IPv4 bind."""
+    from dreamference.config.port_claim import PortClaim
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as gate:
+        gate.bind((LOCAL, 0))
+        gate.listen()
+        port = gate.getsockname()[1]
+        owned = PortClaim.inodes(str(Path(f"/proc/self/fd/{gate.fileno()}").readlink()))
+        assert owned
+        assert PortClaim.held_only_by(owned, LOCAL, port)
+
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as other:
+            other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            other.bind(("::", port))
+            other.listen()
+            assert PortClaim.held_only_by(owned, LOCAL, port)
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not socket.has_ipv6, reason="Linux IPv6 listeners")
+def test_a_dual_stack_listener_still_takes_the_ipv4_port():
+    """An IPv6 listener that answers IPv4 too is another program's hold on the port."""
+    from dreamference.config.port_claim import PortClaim
+
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as other:
+        other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        other.bind(("::", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        owned = PortClaim.inodes(str(Path(f"/proc/self/fd/{other.fileno()}").readlink()))
+        assert PortClaim.held_only_by(owned, LOCAL, port)
+        assert not PortClaim.held_only_by({"0"}, LOCAL, port)
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not socket.has_ipv6, reason="Linux IPv6 listeners")
+@pytest.mark.parametrize("address", ["::", "::1"])
+def test_an_ipv6_listener_and_an_ipv4_wildcard(monkeypatch, address):
+    """`::1` never takes IPv4; an IPv6-only `::` without an answer from `ss` still counts."""
+    from dreamference.config.port_claim import PortClaim
+
+    with socket.socket() as gate, socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as other:
+        gate.bind(("0.0.0.0", 0))
+        gate.listen()
+        port = gate.getsockname()[1]
+        owned = PortClaim.inodes(str(Path(f"/proc/self/fd/{gate.fileno()}").readlink()))
+        other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        other.bind((address, port))
+        other.listen()
+        assert PortClaim.held_only_by(owned, "0.0.0.0", port)
+
+        def no_ss(command, **_):
+            raise FileNotFoundError(command[0])
+
+        monkeypatch.setattr(subprocess, "run", no_ss)
+        assert PortClaim.held_only_by(owned, "0.0.0.0", port) == (address == "::1")
+
+
 def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
     """Detached container launch succeeds before its application tries to listen."""
     from dreamference.hardware.model_matrix_registry import (
@@ -791,6 +849,74 @@ def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
             assert log, "fixture did not exercise the real diffusion bind"
             raise StartupReportedError("manager reported startup or left the container behind")
         assert str(port) in capsys.readouterr().out
+
+
+def test_failed_inspect_does_not_remove_running_sidecar(monkeypatch, capsys):
+    """Docker reports a brief inspection error for a sidecar that has its port."""
+    from dreamference.hardware.model_matrix_registry import (
+        DEFAULT_DIFFUSION_MODEL_ALIAS,
+        DEFAULT_MODEL_ALIAS,
+    )
+    from dreamference.vllm_server import diffusion_server_manager
+    from dreamference.vllm_server.diffusion_openai_service import SERVING
+
+    container = "a" * 64
+    inspections = iter([(1, "", "daemon temporarily unavailable"), (0, "running 0", "")])
+    removed = []
+
+    def docker(command, **_):
+        assert command[0] == "docker"
+        if command[1] == "run":
+            return subprocess.CompletedProcess(command, 0, container + "\n", "")
+        if command[1] == "logs":
+            return subprocess.CompletedProcess(command, 0, f"[INFO] {SERVING} on port", "")
+        if command[1] == "inspect":
+            assert command[-1] == container
+            code, out, err = next(inspections)
+            return subprocess.CompletedProcess(command, code, out, err)
+        assert command[1:3] == ["rm", "-f"]
+        removed.append(command[-1])
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    with socket.socket() as vacant:
+        vacant.bind((LOCAL, 0))
+        port = vacant.getsockname()[1]
+    manager = diffusion_server_manager.DiffusionServerManager(host=f"http://localhost:{port}")
+    monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(diffusion_server_manager, "START_POLL_S", 0)
+    monkeypatch.setattr(manager, "require_everything_here", lambda *args: None)
+    monkeypatch.setattr(manager, "image_is_here", lambda *_: True)
+
+    started = manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=port)
+
+    assert container not in removed, capsys.readouterr().out
+    assert started
+
+
+@pytest.mark.parametrize(
+    ("error", "ended"),
+    [
+        ("Error: No such object: abc", True),
+        ("daemon temporarily unavailable", False),
+        ("dial unix /var/run/docker.sock: connect: no such file or directory", False),
+    ],
+)
+def test_a_sidecar_is_ended_only_when_docker_says_so(monkeypatch, error, ended):
+    """A container that is gone is reported; a daemon that never answers leaves it starting."""
+    from dreamference.vllm_server import diffusion_server_manager
+
+    def docker(command, **_):
+        if command[1] == "logs":
+            return subprocess.CompletedProcess(command, 0, "loading", "")
+        return subprocess.CompletedProcess(command, 1, "", error)
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(diffusion_server_manager, "START_POLL_S", 0)
+    monkeypatch.setattr(diffusion_server_manager, "START_WAIT_S", 0.05)
+
+    found = diffusion_server_manager.DiffusionServerManager._has_its_port("abc")
+
+    assert found == ((False, "loading") if ended else (False, ""))
 
 
 def test_gate_bridge_port(tmp_path):

@@ -602,6 +602,41 @@ def test_schedule_refuses_when_timer_cannot_start_and_keeps_prior_schedule(world
     assert mac_fresh.status()["fields"]["schedule"] is None
 
 
+def test_scheduled_backup_resumes_after_clock_is_set_back(world):
+    backups, _, _, _, _, now_box, _ = world
+    backups.set_destination("nas", PASS)
+    now_box[0] = datetime(2027, 2, 1, 2, tzinfo=UTC)
+    backups.set_schedule("day", "03:00")
+    now_box[0] += timedelta(hours=1)
+    first = backups.tick()
+    assert first is not None and first["ok"], first
+
+    now_box[0] = datetime(2027, 1, 2, 2, tzinfo=UTC)
+    assert backups.tick() is None, "the corrected clock is still before the daily slot"
+    now_box[0] += timedelta(hours=1, minutes=1)
+    result = backups.tick()
+
+    assert result is not None, f"Tick skipped the corrected daily slot; next: {backups.next_run()}"
+    assert result["ok"], result
+    assert result["fields"]["file"] != first["fields"]["file"]
+
+
+def test_a_tick_at_the_slot_runs_although_it_is_the_first_after_the_clock_was_set_back(world):
+    backups, _, _, _, _, now_box, _ = world
+    backups.set_destination("nas", PASS)
+    now_box[0] = datetime(2027, 2, 1, 2, tzinfo=UTC)
+    backups.set_schedule("week", "03:00")
+    weekday = now_box[0].weekday()
+
+    # Three weeks earlier, the same weekday, one second after the slot the timer fires at.
+    now_box[0] = datetime(2027, 1, 11, 3, 0, 1, tzinfo=UTC)
+    assert now_box[0].weekday() == weekday
+    result = backups.tick()
+
+    assert result is not None and result["ok"], result
+    assert backups.next_run() == datetime(2027, 1, 18, 3, tzinfo=UTC)
+
+
 def test_weekly_schedule_anchor_survives_intervening_manual_backup(world):
     backups, _roots, _mounted, _sources, _calls, now_box, _db = world
     backups.set_destination("nas", PASS)

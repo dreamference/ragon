@@ -704,6 +704,53 @@ def test_older_folder_restore_respects_archived_rollouts_and_merges_missing_titl
     assert index.read_text(encoding="utf-8") == new_other + old_name
 
 
+@pytest.fixture
+def standalone_backups(primary, tmp_path, monkeypatch):  # noqa: F811
+    """A primary with local backups and no paired nodes."""
+    monkeypatch.setattr(backup_folders, "OTHER_HOMES", str(tmp_path / "no-other-homes"))
+    backups = AdminBackups()
+    backups.set_destination("this-node", PASS)
+    return backups
+
+
+def test_linked_session_destination_is_reported_before_any_section_is_written(
+    standalone_backups, tmp_path
+):
+    backups = standalone_backups
+    sessions = backups.home / ".ragon" / "sessions"
+    sessions.mkdir(parents=True)
+    (sessions / "rollout.jsonl").write_text("backed-up session", encoding="utf-8")
+    backups.settings_path.parent.mkdir(parents=True, exist_ok=True)
+    backups.settings_path.write_text('setting = "backed up"\n', encoding="utf-8")
+    backup = backups.run()
+    assert backup["ok"], backup
+    name = backup["fields"]["file"]
+    sections = backups.open((backups.own_folder / name).read_bytes(), None)
+    archive, key = backups._folders_entry(sections["folders"])
+    BackupFolders(backups.home).check(backups.own_folder, archive, key)
+
+    (sessions / "rollout.jsonl").unlink()
+    sessions.rmdir()
+    linked = tmp_path / "linked-sessions"
+    linked.mkdir()
+    sessions.symlink_to(linked, target_is_directory=True)
+    current_settings = 'setting = "current"\n'
+    backups.settings_path.write_text(current_settings, encoding="utf-8")
+
+    try:
+        result = backups.restore(name, None, only=("settings", "folders"))
+    except BackupError as error:
+        actual_settings = backups.settings_path.read_text(encoding="utf-8")
+        assert "damaged" not in str(error).lower() and actual_settings == current_settings, (
+            f"Valid archive refused with {error!s}; settings after refusal: {actual_settings!r}"
+        )
+        assert any(word in str(error).lower() for word in ("link", "destination")), str(error)
+        assert not list(linked.iterdir())
+    else:
+        assert "folders" in result["fields"]["restored"], result
+        assert (linked / "rollout.jsonl").read_text(encoding="utf-8") == "backed-up session"
+
+
 def test_users_with_a_home_of_their_own_are_named_as_left_out(first, tmp_path, monkeypatch):
     for name in ("u1", "u2"):
         (tmp_path / "homes" / name).mkdir(parents=True)

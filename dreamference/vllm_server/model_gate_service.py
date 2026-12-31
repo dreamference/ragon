@@ -2613,6 +2613,9 @@ class ModelGateService:
             registry=self.pause_registry,
             account=user,
             managed=functools.partial(ManagedConfig.add, settings=managed) if managed else None,
+            # Agent work stays on the primary (FrontDoor R48), also while it restarts.
+            place=module.always(home),
+            search=True,  # a thread the connection has not listed is looked for on its nodes
         )
         client = module.WsLink(reader, writer, server_side=True)
         counted = False

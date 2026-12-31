@@ -869,3 +869,127 @@ def test_a_refusal_never_lands_inside_a_message_the_app_server_sends_in_parts():
 
     sent = run(go())
     assert sent.startswith(b"\x01\x02ab\x80\x02cd\x81") and b'"id":7' in sent
+
+
+async def read_reply(reader, ident, timeout=8.0):
+    while True:
+        _opcode, payload = await asyncio.wait_for(read_frame(reader), timeout)
+        message = json.loads(payload)
+        if message.get("id") == ident and "method" not in message:
+            return message
+
+
+def test_new_thread_waits_for_primary_during_app_server_restart(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            set_router(c)
+            reader, writer, _ = await routed(c)
+            old_primary = c.nodes["P"]["app"]
+            sock_path = old_primary.path
+            await old_primary.stop()
+            Path(sock_path).unlink(missing_ok=True)
+            registry = c.nodes["P"]["gate"].pause_registry
+            assert registry is not None
+            await until(lambda: "P" in registry.paused())
+            body = {"id": 2, "method": "thread/start", "params": {"model": None}}
+            writer.write(frame(TEXT, json.dumps(body).encode(), masked=True))
+            await writer.drain()
+            await asyncio.sleep(0.1)
+            restarted = RpcAppServer(sock_path)
+            c.nodes["P"]["app"] = restarted
+            await restarted.start()
+            started = await read_reply(reader, 2)
+            writer.close()
+            return started, restarted.methods(), c.nodes["S"]["app"].methods()
+
+    started, primary_methods, secondary_methods = run(go())
+    assert "thread/start" not in secondary_methods, (started, secondary_methods)
+    if "result" in started:
+        assert started["result"]["thread"]["id"] == "P-t1"
+        assert "thread/start" in primary_methods
+    else:
+        error = started["error"]
+        assert error["code"] == mgr.INTERNAL_ERROR
+        message = error["message"]
+        assert "unreachable" in message or "not reachable" in message
+
+
+class OwnedThreadsAppServer(RpcAppServer):
+    def __init__(self, path, status=b"101 Switching Protocols"):
+        super().__init__(path, status)
+        stamp = 100 if self.name == "P" else 200
+        old = f"{self.name}-old"
+        self.owned = {old: {"id": old, "createdAt": stamp, "updatedAt": stamp}}
+
+    def resumed_ids(self):
+        messages = [json.loads(p) for op, p in self.frames if op == TEXT]
+        return [
+            (m.get("params") or {}).get("threadId")
+            for m in messages
+            if m.get("method") == "thread/resume"
+        ]
+
+    def thread_reply(self, ident, params):
+        thread_id = params.get("threadId") or params.get("conversationId")
+        if thread_id in self.owned:
+            return {"id": ident, "result": {"thread": dict(self.owned[thread_id])}}
+        err = {"code": mgr.INVALID_REQUEST, "message": f"thread not found: {thread_id}"}
+        return {"id": ident, "error": err}
+
+    def list_result(self, method, params):
+        if method == "thread/loaded/list":
+            return {"data": list(self.owned), "nextCursor": None}
+        data = list(self.owned.values())
+        if method == "thread/search":
+            query = params.get("query") or ""
+            data = [{"thread": t, "snippet": t["id"]} for t in data if query in t["id"]]
+        return {"data": data, "nextCursor": None, "backwardsCursor": None}
+
+    def reply_for(self, message):
+        ident = message["id"]
+        method = message["method"]
+        params = message.get("params") or {}
+        if method in {"thread/resume", "thread/read"}:
+            return self.thread_reply(ident, params)
+        if method in mgr.LIST_METHODS:
+            return {"id": ident, "result": self.list_result(method, params)}
+        result = self.answer(method, params)
+        if method == "thread/start":
+            self.owned[result["thread"]["id"]] = result["thread"]
+        return {"id": ident, "result": result}
+
+    async def converse(self, reader, writer):
+        while True:
+            opcode, payload = await read_frame(reader)
+            self.frames.append((opcode, payload))
+            if opcode == CLOSE:
+                writer.write(frame(CLOSE, payload, masked=False))
+                await writer.drain()
+                return
+            message = json.loads(payload)
+            if "id" in message and "method" in message:
+                reply = self.reply_for(message)
+                writer.write(frame(TEXT, json.dumps(reply).encode(), masked=False))
+                await writer.drain()
+
+
+def test_fresh_connection_resumes_secondary_thread_without_listing(tmp_path, monkeypatch):
+    monkeypatch.setattr(tgp, "AppServer", OwnedThreadsAppServer)
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            set_router(c)
+            reader, writer, _ = await routed(c)
+            resumed = await call(reader, writer, 2, "thread/resume", {"threadId": "S-old"})
+            read = await call(reader, writer, 3, "thread/read", {"threadId": "S-old"})
+            primary_resumes = c.nodes["P"]["app"].resumed_ids()
+            secondary_resumes = c.nodes["S"]["app"].resumed_ids()
+            writer.close()
+            return resumed, read, primary_resumes, secondary_resumes
+
+    resumed, read, primary_resumes, secondary_resumes = run(go())
+    assert "error" not in resumed, resumed
+    assert resumed["result"]["thread"]["id"] == "S-old"
+    assert primary_resumes == []
+    assert secondary_resumes == ["S-old"]
+    assert "error" not in read and read["result"]["thread"]["id"] == "S-old"

@@ -27,6 +27,8 @@ except ImportError:  # in the model gate's container the files lie beside each o
 
 PortTakenError = port_taken_error.PortTakenError
 
+# What `ss -e` prints for an IPv6 socket that takes no IPv4.
+V6ONLY: Final[str] = "v6only:1"
 TCP_ESTABLISHED: Final[str] = "01"
 TCP_LISTEN: Final[str] = "0A"
 SERVING: Final[frozenset[str]] = frozenset({TCP_LISTEN, TCP_ESTABLISHED})
@@ -120,6 +122,22 @@ class PortClaim:
         return {state for _, state, inode in PortClaim._table(pid, port) if inode in held}
 
     @staticmethod
+    def _v6only(port: int) -> set[str]:
+        """Inodes of the IPv6 listeners on `port` that `ss` shows as taking no IPv4 (Linux).
+
+        /proc does not show this. Without `ss`, or without its answer, the set is empty.
+        """
+        look = ["ss", "-H", "-l", "-t", "-n", "-e", "-6", f"sport = :{port}"]
+        try:
+            ran = subprocess.run(look, capture_output=True, text=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return set()
+        if ran.returncode != 0:
+            return set()
+        lines = [line for line in ran.stdout.splitlines() if V6ONLY in line.split()]
+        return {number for line in lines for number in re.findall(r"\bino:(\d+)\b", line)}
+
+    @staticmethod
     def held_only_by(sockets: set[str], address: str, port: int) -> bool:
         """Whether `sockets` are proven to be all that keeps this program from `address` and `port`.
 
@@ -144,6 +162,13 @@ class PortClaim:
             here = ipaddress.ip_address(b"".join(word.to_bytes(4, sys.byteorder) for word in words))
             here = getattr(here, "ipv4_mapped", None) or here
             meets = here == wanted or here.is_unspecified or wanted.is_unspecified
+            if state == TCP_LISTEN and (
+                isinstance(wanted, ipaddress.IPv4Address)
+                and isinstance(here, ipaddress.IPv6Address)
+            ):
+                # An IPv6 address takes no IPv4 one, unless it is `::` and dual-stack.
+                v6only = PortClaim._v6only(port) if here.is_unspecified else set()
+                meets = here.is_unspecified and inode not in v6only
             if state == TCP_LISTEN and meets:
                 found.add(inode)
         return bool(found) and found <= sockets
