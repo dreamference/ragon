@@ -135,6 +135,8 @@ export class WorktreeCleanup {
         }),
       )));
       const kept = protectedOwners(running, shown, saved.pinnedThreads);
+      const localSources = Object.values(saved.worktreeThreads).flatMap((link) =>
+        link.location === "local" && typeof link.source === "string" ? [link.source] : []);
       const entries: worktree.Listed[] = [];
       for (const entry of listed) {
         if (!entry.owner) continue;
@@ -142,6 +144,8 @@ export class WorktreeCleanup {
         if (!checkout) continue;
         if (checkout !== entry.root && !(await userFs.sameFolders(checkout, [entry.root]).catch(() => [])).length) continue;
         if ((saved.worktreeThreads[entry.owner].handedOff && saved.worktreeThreads[entry.owner].location === "local") || checkout === spare || saved.permanentWorktrees.includes(checkout)) kept.add(entry.owner);
+        // Another chat may work in this checkout as its Local, as `remove` checks too.
+        for (const local of localSources) if (await userFs.samePath(local, entry.root)) kept.add(entry.owner);
         entries.push(entry);
       }
       const byRoot = new Map(entries.map((entry) => [entry.root, entry]));

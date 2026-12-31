@@ -2085,7 +2085,7 @@ describe("the clean-up and the chats' links", () => {
       async () => ({ result: { thread: { status: { type: "idle" } } } }), () => () => undefined, agentHome);
   }
 
-  it.fails("keeps a worktree that another chat uses as its local checkout, and removes the next oldest (bug #6812)", async () => {
+  it("keeps a worktree that another chat uses as its local checkout, and removes the next oldest (bug #6812)", async () => {
     const { source, root } = repo();
     const shared = await linked(source, root, "chat-a");
     // Chat B was started in chat A's worktree, moved to one of its own, and came back to Local.
