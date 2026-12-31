@@ -414,6 +414,31 @@ def test_fixed_data_is_the_pinned_one():
     ) == 4
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6585: Git converts the pinned data to CRLF")
+def test_windows_checkout_preserves_pinned_data(tmp_path):
+    root = DATA.parents[1]
+    if not (root / ".git").exists():
+        pytest.skip("needs a Git checkout")
+    paths = [f"scripts/draft_answers/{name}" for name in PINNED]
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.autocrlf=true",
+            "-c",
+            "core.eol=crlf",
+            "checkout-index",
+            f"--prefix={tmp_path.as_posix()}/",
+            "--",
+            *paths,
+        ],
+        cwd=root,
+        check=True,
+    )
+    for name, path in zip(PINNED, paths, strict=True):
+        assert hashlib.sha256((tmp_path / path).read_bytes()).hexdigest() == PINNED[name], name
+
+
 # 1
 @pytest.mark.parametrize("setup", ["D", "P"])
 def test_changed_meaning_never_passes(rig, setup):
