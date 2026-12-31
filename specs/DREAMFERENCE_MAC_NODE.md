@@ -193,8 +193,6 @@ At `/airgapped on`, a sandboxed command must reach neither mDNSResponder's socke
 | SearXNG | A Python application: a pinned SearXNG in its own managed Python environment, owned by the role account. "No Python" covers Ragon's node half (MN1), not a third-party sidecar | Feasible; upstream documents no macOS install, so ours is the supported one |
 | Forgejo | No darwin assets on the release page; Go builds the pinned tag for darwin-arm64 with SQLite directly | Feasible; build and own the result, check upstream's tests on macOS |
 
-**Image search** (#5612). On a Mac node, the account that installed the node may read the image-search secret through a role group. It is the only interactive account with that access.
-
 Each runs as a LaunchDaemon under the role account, memory-capped by the supervisor and reserved in the plan.
 
 ---
