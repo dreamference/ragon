@@ -1121,3 +1121,31 @@ def test_a_root_that_serves_another_account_is_refused(tmp_path, served):
         AccountsThreadMove.prepare_root(home, root, "user-2")
     assert marker.read_text(encoding="utf-8") == served
     assert not (root / "config.toml").exists()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6772: an undone move leaves its index lines")
+@pytest.mark.parametrize("undone", ["restore", "rollback"])
+@pytest.mark.parametrize("own", [False, True])
+def test_an_undone_move_takes_its_index_lines_out_of_the_root(tmp_path, undone, own):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    names = ("session_index.jsonl", "history.jsonl")
+    if own:  # lines of a thread they started themselves
+        for name in names:
+            line = json.dumps({"id": "own", "session_id": "own", "text": "theirs"})
+            (root / name).write_text(f"{line}\n", encoding="utf-8")
+    before = AccountsThreadMove.manifest(root)["lines"]
+    kept = {name: (root / name).read_bytes() for name in names if own}
+    threads = [THEIR_SIGNAL, THEIR_OLDER]
+    if undone == "restore":
+        record = AccountsThreadMove.move(home, root, threads, tmp_path / "bk")
+        assert record["after"]["root"]["lines"] != before
+        AccountsThreadMove.restore(record)
+    else:
+        with (
+            patch.object(AccountsThreadMove, "_verify_after", side_effect=AccountsError("boom")),
+            pytest.raises(AccountsError, match="the owner's home was restored"),
+        ):
+            AccountsThreadMove.move(home, root, threads, tmp_path / "bk")
+    assert AccountsThreadMove.manifest(root)["lines"] == before
+    assert {name: (root / name).read_bytes() for name in names if (root / name).exists()} == kept
