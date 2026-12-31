@@ -10,12 +10,9 @@ import { PositionRail } from "./PositionRail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type ScrollSpy = ReturnType<typeof vi.fn<(options?: boolean | ScrollIntoViewOptions) => void>>;
-
 interface MockScroller {
   ref: RefObject<HTMLElement | null>;
   element: HTMLDivElement;
-  spies: ScrollSpy[];
   setScrollTop: (value: number) => void;
 }
 
@@ -36,16 +33,13 @@ function makeScroller(offsets: number[], containerTop = 120): MockScroller {
   assistant.className = "item assistant";
   element.appendChild(assistant);
 
-  const spies = offsets.map((offset) => {
+  for (const offset of offsets) {
     const node = document.createElement("div");
     node.className = "item user";
     node.getBoundingClientRect = () => makeRect(containerTop + offset - currentScroll);
-    const spy: ScrollSpy = vi.fn();
-    node.scrollIntoView = spy;
     element.appendChild(node);
-    return spy;
-  });
-  return { ref: { current: element }, element, spies, setScrollTop: (v: number) => { currentScroll = v; } };
+  }
+  return { ref: { current: element }, element, setScrollTop: (v: number) => { currentScroll = v; } };
 }
 
 let host: HTMLDivElement;
@@ -118,10 +112,11 @@ describe("PositionRail", () => {
     act(() => root.render(<PositionRail container={scroller.ref} count={4} chat="chat-2" />));
     expect(activeIndex()).toBe(2);
 
+    const jump = vi.spyOn(scroller.element, "scrollTo").mockImplementation(() => {});
     act(() => ticks()[1]!.click());
-    expect(scroller.spies[1]).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
-    expect(scroller.spies[0]).not.toHaveBeenCalled();
-    expect(() => act(() => ticks()[3]!.click())).not.toThrow();
+    expect(jump).toHaveBeenCalledWith({ top: 500, behavior: "smooth" });
+    act(() => ticks()[3]!.click());
+    expect(jump).toHaveBeenCalledTimes(1);
   });
 });
 

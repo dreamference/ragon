@@ -174,4 +174,5 @@ test("the last chat tick stays visible after shrinking the window (#6566)", asyn
   await expect(lastTick).toBeInViewport({ ratio: 1 });
   await expect(lastTick).toHaveAttribute("aria-current", "true");
   expect(await chat.evaluate((element) => element.scrollTop)).toBe(chatTop);
+  expect(await page.locator(".work").evaluate((element) => element.scrollTop)).toBe(0);
 });

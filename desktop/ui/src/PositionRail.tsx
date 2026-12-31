@@ -38,11 +38,19 @@ export function PositionRail(props: { container: RefObject<HTMLElement | null>; 
     return () => observer.disconnect();
   }, [at, props.count]);
   if (props.count < 2) return null;
+  const jump = (index: number) => {
+    const element = props.container.current;
+    const message = messages()[index];
+    if (!element || !message) return;
+    // Scroll the chat directly so the Work pane cannot scroll with it.
+    const top = message.getBoundingClientRect().top - element.getBoundingClientRect().top - element.clientTop;
+    element.scrollTo({ top: element.scrollTop + top, behavior: "smooth" });
+  };
   return (
     <nav ref={rail} className="position-rail" aria-label="Chat position">
       {Array.from({ length: props.count }, (_, index) => (
         <button key={index} type="button" className="position-tick" aria-label={`Jump to user message ${index + 1}`} aria-current={at === index ? "true" : undefined}
-          onClick={() => messages()[index]?.scrollIntoView({ block: "start", behavior: "smooth" })} />
+          onClick={() => jump(index)} />
       ))}
     </nav>
   );
