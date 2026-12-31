@@ -303,4 +303,50 @@ mod tests {
         assert_eq!(entry.path_prefix, "pkg/");
         assert_eq!(entry.peak_rss_mb, 512);
     }
+
+    #[test]
+    #[should_panic(expected = "bug #6756")]
+    fn an_install_whose_manifest_is_too_large_keeps_the_previous_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repo {
+            root: dir.path().to_path_buf(),
+            main_root: dir.path().to_path_buf(),
+            is_git: false,
+        };
+        let scip = dir.path().join("input.scip");
+        std::fs::write(&scip, b"").unwrap();
+        let converted = |symbol: &str| {
+            let input = dir.path().join(format!("{symbol}.db"));
+            let db = rusqlite::Connection::open(&input).unwrap();
+            db.execute_batch("CREATE TABLE global_symbols (id INTEGER PRIMARY KEY, symbol TEXT);")
+                .unwrap();
+            db.execute("INSERT INTO global_symbols VALUES (1, ?1)", [symbol])
+                .unwrap();
+            input
+        };
+        let entry = RunEntry {
+            indexer: "scip-python".into(),
+            root: "pkg".into(),
+            ..Default::default()
+        };
+        let first = install(&repo, entry.clone(), &converted("first"), &scip).unwrap();
+
+        let huge = RunEntry {
+            version: "x".repeat(crate::paths::STATE_READ_CAP as usize),
+            ..entry
+        };
+        let refused = install(&repo, huge, &converted("second"), &scip).is_err();
+        let db = rusqlite::Connection::open(repo.scip_dir().join(&first.store)).unwrap();
+        let symbol: String = db
+            .query_row("SELECT symbol FROM global_symbols", [], |row| row.get(0))
+            .unwrap();
+        assert!(
+            refused && symbol == "first",
+            "bug #6756: refused {refused}, the store holds {symbol}"
+        );
+        assert_eq!(
+            Manifest::load(&repo.scip_dir()).runs["scip-python:pkg"].run_id,
+            first.run_id
+        );
+    }
 }

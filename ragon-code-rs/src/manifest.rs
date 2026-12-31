@@ -388,4 +388,21 @@ mod tests {
             "bug #6755: copy_fresh"
         );
     }
+
+    #[test]
+    #[should_panic(expected = "bug #6756")]
+    fn manifest_save_refuses_payload_above_state_read_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = Manifest::default();
+        manifest.runs.insert("a:".into(), RunEntry::default());
+        manifest.save(dir.path()).unwrap();
+        // One field as long as the cap stands for the stamps of a very large repository.
+        manifest.runs.get_mut("a:").unwrap().version =
+            "x".repeat(crate::paths::STATE_READ_CAP as usize);
+        assert!(
+            manifest.save(dir.path()).is_err(),
+            "bug #6756: a manifest that load cannot read was written"
+        );
+        assert_eq!(Manifest::load(dir.path()).runs.len(), 1);
+    }
 }
