@@ -65,6 +65,18 @@ pub const REMOVED_ENV: &[&str] =
 /// Prefixes of the numbered config variables (`GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0`…), also removed.
 pub const REMOVED_ENV_PREFIXES: &[&str] = &["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
 
+/// Variables with which git takes another repository, index or object store than the one `-C <dir>`
+/// names (tracker #6328). An inherited one is removed; one the caller set on the command stays.
+pub const REPOSITORY_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+];
+
 /// Environment variables the command sets. `GIT_PROXY_COMMAND` is set empty rather than removed:
 /// `core.gitProxy` is first-value-wins, so a `-c` pair cannot replace the checkout's own value,
 /// but git reads no `core.gitProxy` at all once the variable is set, and an empty one means none.
@@ -224,6 +236,11 @@ pub fn hardened_args(dir: Option<&Path>, args: &[&str]) -> Vec<OsString> {
 pub fn apply_env(cmd: &mut Command) {
     for name in REMOVED_ENV {
         cmd.env_remove(name);
+    }
+    for name in REPOSITORY_ENV {
+        if !cmd.get_envs().any(|(set, value)| value.is_some() && set.eq_ignore_ascii_case(name)) {
+            cmd.env_remove(name);
+        }
     }
     let numbered: Vec<OsString> = std::env::vars_os()
         .map(|(name, _)| name)
@@ -820,7 +837,6 @@ mod inherited_env_tests {
     }
 
     #[test]
-    #[ignore = "bug #6328"]
     fn command_uses_requested_repo_with_inherited_git_location() {
         const CHILD_ROOT: &str = "RAGON_SAFEGIT_INHERITED_LOCATION_ROOT";
         if let Some(root_os) = std::env::var_os(CHILD_ROOT) {
