@@ -207,11 +207,27 @@ impl Ctx<'_> {
         self.input.store.save_run(&self.rec)
     }
 
-    fn end(mut self, state: RunState, error: Option<String>) -> RunRecord {
+    fn end(self, state: RunState, error: Option<String>) -> RunRecord {
+        self.end_with_cleanup(state, error, None::<fn(&mut RunRecord)>)
+    }
+
+    fn end_with_cleanup(
+        mut self,
+        state: RunState,
+        error: Option<String>,
+        cleanup: Option<impl FnOnce(&mut RunRecord)>,
+    ) -> RunRecord {
         self.rec.state = state;
         self.rec.error = error;
         self.rec.ended_at_ms = Some(self.host.now_ms());
-        match self.save_result() {
+        let saved = if let Some(cleanup) = cleanup {
+            self.local_only |= self.airgapped();
+            self.rec.report_eligible = !self.local_only;
+            self.input.store.finish_quiet_run(&mut self.rec, cleanup)
+        } else {
+            self.save_result()
+        };
+        match saved {
             Ok(()) => {}
             // The automation was deleted meanwhile: a skipped run has nothing to tell.
             Err(AutomationError::NotFound(_)) if state == RunState::Skipped => {}
@@ -479,6 +495,7 @@ where
         cleanup(&mut ctx, project, managed.as_ref());
         return ctx.skip("automation was removed");
     }
+    let original_head = managed.as_ref().and_then(|(dest, _)| worktree::head(dest).ok().flatten());
     let before = git.then(|| worktree::snapshot(&thread_cwd));
 
     // DK-6: a scheduled desk task has the undo snapshot a live one has. A run that cannot be
@@ -631,6 +648,19 @@ where
     let parts: Vec<String> = notices.into_iter().chain([shown.trim_end().to_owned()]).filter(|part| !part.trim().is_empty()).collect();
     ctx.rec.final_message = (!parts.is_empty()).then(|| parts.join("\n\n"));
     ctx.rec.archived = !ctx.rec.findings;
+    if end.state == RunState::Done && !ctx.rec.findings
+        && let (Some((dest, branch)), Some(head)) = (managed.as_ref(), original_head.as_ref())
+    {
+        drop(client);
+        return ctx.end_with_cleanup(end.state, end.error, Some(|record: &mut RunRecord| {
+            if worktree::remove_quiet(project, dest, branch, head, &record.checkout_id()) {
+                record.worktree = None;
+                if worktree::delete_merged_branch(project, branch) {
+                    record.branch = None;
+                }
+            }
+        }));
+    }
     ctx.end(end.state, end.error)
 }
 

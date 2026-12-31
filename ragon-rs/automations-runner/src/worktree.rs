@@ -50,7 +50,7 @@ pub fn exists(project: &Path, dest: &Path, branch: &str) -> bool {
 }
 
 /// A commit at HEAD, or an unborn branch whose target ref has yet to be created.
-fn head(dir: &Path) -> Result<Option<String>, String> {
+pub(crate) fn head(dir: &Path) -> Result<Option<String>, String> {
     let head = git(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
     if head.status.success() {
         return Ok(Some(text(&head)));
@@ -119,6 +119,35 @@ pub fn remove(project: &Path, dest: &Path, branch: &str) {
     let dest_arg = dest.to_string_lossy();
     let _ = git(project, &["worktree", "remove", "--force", &dest_arg]);
     let _ = git(project, &["branch", "-D", branch]);
+}
+
+/// Remove a quiet checkout only while its original branch and clean tree are still there.
+pub(crate) fn remove_quiet(
+    project: &Path,
+    dest: &Path,
+    branch: &str,
+    original_head: &str,
+    checkout_id: &str,
+) -> bool {
+    let branch_ref = format!("refs/heads/{branch}");
+    let on_branch = git(dest, &["symbolic-ref", "--quiet", "HEAD"])
+        .is_ok_and(|out| out.status.success() && text(&out).trim() == branch_ref);
+    if !on_branch || !matches!(head(dest), Ok(Some(oid)) if oid.trim() == original_head.trim()) {
+        return false;
+    }
+
+    let clean = git_long(dest, &["status", "--porcelain", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"])
+        .is_ok_and(|out| out.status.success() && out.stdout.is_empty());
+    let snapshot = format!("refs/ragon/snapshots/{checkout_id}");
+    clean
+        && git(project, &["update-ref", &snapshot, original_head.trim(), ""])
+            .is_ok_and(|out| out.status.success())
+        && git_long(project, &["-c", "core.hooksPath=/dev/null", "worktree", "remove", "--", &dest.to_string_lossy()])
+            .is_ok_and(|out| out.status.success())
+}
+
+pub(crate) fn delete_merged_branch(project: &Path, branch: &str) -> bool {
+    git(project, &["branch", "-d", "--", branch]).is_ok_and(|out| out.status.success())
 }
 
 /// The folder of `dir` inside its repository (`git rev-parse --show-prefix`), empty at the root.

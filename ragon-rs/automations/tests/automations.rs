@@ -20,7 +20,6 @@ use ragon_automations::{
 use tempfile::TempDir;
 
 #[test]
-#[ignore = "bug #5752: pruning forgets runs with retained worktrees"]
 fn old_run_record_outlives_its_worktree() {
     let home = TempDir::new().unwrap();
     let store = AutomationStore::new(home.path());

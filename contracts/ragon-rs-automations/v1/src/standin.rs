@@ -2198,6 +2198,23 @@ pub(crate) fn store_save_run(store: &AutomationStore, record: &RunRecord) -> Res
     write_run(store, &record, stored.as_ref())
 }
 
+pub(crate) fn store_finish_quiet_run(
+    store: &AutomationStore,
+    record: &mut RunRecord,
+    cleanup: impl FnOnce(&mut RunRecord),
+) -> Result<()> {
+    validate_automation_id(&record.automation_id)?;
+    validate_automation_id(&record.run_id)?;
+    let _lock = store.acquire_lock()?;
+    let stored = store_load_run(store, &record.automation_id, &record.run_id)?;
+    record.pinned = stored.pinned;
+    record.read = stored.read;
+    if !record.pinned {
+        cleanup(record);
+    }
+    write_run(store, record, Some(&stored))
+}
+
 /// The record as it is on disk now; call it with the store's lock held.
 fn stored_run(store: &AutomationStore, record: &RunRecord) -> Option<RunRecord> {
     let path = store.run_record_path(&record.automation_id, &record.run_id);
@@ -2427,7 +2444,12 @@ pub(crate) fn store_prune_runs(store: &AutomationStore, now_ms: i64) -> Result<u
             let Ok(rec) = serde_json::from_slice::<RunRecord>(&bytes) else {
                 continue;
             };
-            if rec.pinned {
+            let worktrees = rec.worktree.iter().chain(
+                rec.earlier_attempts.iter().filter_map(|attempt| attempt.worktree.as_ref()),
+            );
+            if rec.pinned || worktrees.into_iter().any(|path| {
+                !matches!(fs::symlink_metadata(path), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+            }) {
                 continue;
             }
             let stamp = rec

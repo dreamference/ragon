@@ -779,7 +779,6 @@ fn worktree_mode_runs_in_a_managed_worktree_and_finds_changes() {
 }
 
 #[test]
-#[ignore = "bug #5752: quiet worktrees and branches accumulate"]
 fn quiet_worktree_run_releases_clean_checkout_and_branch() {
     let fx = fixture();
     git_project(&fx.project);
@@ -2982,7 +2981,7 @@ fn a_finished_turn_whose_result_cannot_be_saved_is_not_run_again() {
 }
 
 #[test]
-fn a_failed_worktree_attempt_keeps_its_checkout_and_the_retry_gets_its_own() {
+fn a_failed_attempt_keeps_its_checkout_and_a_quiet_retry_releases_its_own() {
     let fx = fixture();
     git_project(&fx.project);
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
@@ -2995,13 +2994,13 @@ fn a_failed_worktree_attempt_keeps_its_checkout_and_the_retry_gets_its_own() {
     let first = fx.codex_home.join("session-worktrees").join("run-1");
     let second = fx.codex_home.join("session-worktrees").join("run-1-a2");
     assert!(first.exists(), "the failed attempt's worktree is kept");
-    assert!(second.exists(), "the retry has its own worktree");
+    assert!(!second.exists(), "the quiet retry releases its own worktree");
+    git(&fx.project, &["show-ref", "--verify", "--quiet", "refs/ragon/snapshots/run-1-a2"]);
     assert_eq!(rec.earlier_attempts.len(), 1);
     assert_eq!(rec.earlier_attempts[0].attempt, 1);
     assert_eq!(rec.earlier_attempts[0].worktree.as_deref(), Some(first.to_string_lossy().as_ref()));
     assert_eq!(rec.earlier_attempts[0].branch.as_deref(), Some(format!("automation/{}/run-1", auto.id).as_str()));
-    assert_eq!(rec.worktree.as_deref(), Some(second.to_string_lossy().as_ref()));
-    assert_eq!(rec.branch.as_deref(), Some(format!("automation/{}/run-1-a2", auto.id).as_str()));
+    assert!(rec.worktree.is_none() && rec.branch.is_none());
     let saved = fx.store.load_run(&auto.id, "run-1").unwrap();
     assert_eq!(saved.earlier_attempts, rec.earlier_attempts);
 }

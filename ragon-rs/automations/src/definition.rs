@@ -905,6 +905,11 @@ impl AutomationStore {
         crate::engine::store_edit_run(self, edit)
     }
 
+    /// Finish a quiet run. Cleanup and the final record are serialized with pinning.
+    pub fn finish_quiet_run(&self, record: &mut RunRecord, cleanup: impl FnOnce(&mut RunRecord)) -> Result<()> {
+        crate::engine::store_finish_quiet_run(self, record, cleanup)
+    }
+
     /// Claims `turn_id` for the run and saves the record; `false`, with nothing written, when a
     /// person's client has the turn. Exactly one of this and [`Self::claim_turn_for_person`] wins.
     pub fn claim_turn(&self, record: &mut RunRecord, turn_id: &str) -> Result<bool> {
