@@ -125,17 +125,24 @@ fn secure_server_named(dir: &Path, node_id: &str, san: &str) -> Option<(Server, 
     let root = dir.join("www");
     std::fs::create_dir_all(root.join("v1")).ok()?;
     std::fs::create_dir_all(root.join("ragon").join("v1")).ok()?;
-    std::fs::write(root.join("v1").join("models"), MODELS).ok()?;
-    std::fs::write(root.join("ragon").join("v1").join("info"), format!(r#"{{"node_id":"{node_id}","primary_id":"{node_id}","accounts":true,"follows":null}}"#)).ok()?;
-    std::fs::copy(dir.join("ca.pem"), root.join("ragon").join("v1").join("ca.pem")).ok()?;
+    page(&root.join("v1").join("models"), MODELS).ok()?;
+    page(&root.join("ragon").join("v1").join("info"), &format!(r#"{{"node_id":"{node_id}","primary_id":"{node_id}","accounts":true,"follows":null}}"#)).ok()?;
+    page(&root.join("ragon").join("v1").join("ca.pem"), &std::fs::read_to_string(dir.join("ca.pem")).ok()?).ok()?;
     let port = free_port();
     Some((serve(dir, port)?, format!("https://localhost:{port}"), dir.join("ca.pem")))
+}
+
+/// Write `body` as the whole answer to a request for `file`. The length is in it, so a client has all of the
+/// answer before the server closes: the `s_server` of LibreSSL (a Mac's own) and of OpenSSL 1.1.1 (GitHub's
+/// macOS 15) closes without TLS's own end, which the client refuses where only the close ends the answer.
+fn page(file: &Path, body: &str) -> std::io::Result<()> {
+    std::fs::write(file, format!("HTTP/1.0 200 ok\r\nContent-Length: {}\r\n\r\n{body}", body.len()))
 }
 
 /// The server of [`secure_server_named`] at `port`, from the files it made.
 fn serve(dir: &Path, port: u16) -> Option<Server> {
     let child = Command::new("openssl")
-        .args(["s_server", "-WWW", "-quiet", "-accept"])
+        .args(["s_server", "-HTTP", "-quiet", "-accept"])
         .arg(port.to_string())
         .arg("-cert")
         .arg(dir.join("cert.pem"))
@@ -173,7 +180,7 @@ async fn a_machine_without_accounts_that_is_its_own_primary_says_local() {
         return;
     };
     let info = dir.join("www").join("ragon").join("v1").join("info");
-    std::fs::write(&info, r#"{"node_id":"t-node","accounts":false}"#).unwrap();
+    page(&info, r#"{"node_id":"t-node","accounts":false}"#).unwrap();
     let marker = ragon_node_locator::node_id_file().unwrap();
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     // A client has no id of its own.
@@ -187,7 +194,7 @@ async fn a_machine_without_accounts_that_is_its_own_primary_says_local() {
     let doc = status_json(&host, &codex_home, Lang::En).await;
     assert!(doc["accounts"] == false && doc["local"] == true, "{doc}");
     // Its own gate, but it follows another primary: the model is not said to run here.
-    std::fs::write(&info, r#"{"node_id":"t-node","accounts":false,"follows":"t-primary"}"#).unwrap();
+    page(&info, r#"{"node_id":"t-node","accounts":false,"follows":"t-primary"}"#).unwrap();
     assert_eq!(status_json(&host, &codex_home, Lang::En).await["local"], false);
 }
 
@@ -1011,7 +1018,7 @@ async fn a_replaced_primary_stops_every_client_until_the_user_agrees_and_a_renew
     }
     let set = |host: &str| unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", host) };
     let without_accounts = |dir: &Path, id: &str| {
-        std::fs::write(dir.join("www/ragon/v1/info"), format!(r#"{{"node_id":"{id}","accounts":false}}"#)).unwrap();
+        page(&dir.join("www/ragon/v1/info"), &format!(r#"{{"node_id":"{id}","accounts":false}}"#)).unwrap();
     };
     let Some((server, host, ca)) = secure_server(&first, "t-first") else {
         eprintln!("no openssl on this machine: not run");
@@ -1142,7 +1149,7 @@ async fn a_new_address_of_the_same_primary_is_remembered() {
     };
     let (_other_server, other, other_ca) = secure_server(&second, "t-second").unwrap();
     for (dir, id) in [(&first, "t-first"), (&second, "t-second")] {
-        std::fs::write(dir.join("www/ragon/v1/info"), format!(r#"{{"node_id":"{id}","accounts":true}}"#)).unwrap();
+        page(&dir.join("www/ragon/v1/info"), &format!(r#"{{"node_id":"{id}","accounts":true}}"#)).unwrap();
     }
     let fingerprint = |ca: &Path| pin::fingerprint(&std::fs::read_to_string(ca).unwrap());
     let (known, foreign) = (fingerprint(&ca), fingerprint(&other_ca));
