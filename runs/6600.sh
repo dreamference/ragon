@@ -7,7 +7,7 @@ start_run 6600 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source desktop/ui desktop/shared desktop/electron ragon-rs/web
 cd "$fixture/source/desktop/ui"
 install_js
-selection='is still stopped by the button and by Escape'
+selection='a turn that runs while it cannot be read who is signed in'
 npm test -- src/appSignedOut.test.tsx -t "$selection" --reporter=json --outputFile="$RUN_EVIDENCE/6600.json"
-expect_vitest_passes "$RUN_EVIDENCE/6600.json" 1 "$selection"
+expect_vitest_passes "$RUN_EVIDENCE/6600.json" 7 "$selection"
 finish_run
