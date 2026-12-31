@@ -1537,6 +1537,32 @@ describe("slash commands typed into the composer", () => {
 });
 
 describe("Shortcuts of the whole window", () => {
+  it.fails("Copy last code block ignores later command output (bug #6554)", async () => {
+    const writeText = fakeClipboard();
+    const command = {
+      type: "commandExecution", id: "later", source: "userShell", command: "ls", cwd: "/project", processId: null, status: "completed",
+      commandActions: [], exitCode: 0, durationMs: 1, aggregatedOutput: "output of a later command",
+    };
+    const turns = [REPLY, { ...REPLY, id: "turn-2", items: [command] }];
+    const thread = { ...THREAD, turns };
+    fakeBridge({ answers: { "thread/list": { data: [thread], nextCursor: null }, "thread/read": { thread }, "thread/resume": { thread } } });
+    const bridge = window.electronBridge!;
+    const answer = bridge.sendMessageFromView;
+    bridge.sendMessageFromView = async (sent) => {
+      const message = sent as { type: string };
+      if (message.type === "work/target") return { cwd: null, thread: THREAD.id };
+      return answer(sent);
+    };
+    window.location.hash = "#work";
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(document.querySelectorAll(".thread-pane .turns pre")).toHaveLength(3));
+
+    await press(";", { ctrlKey: true, shiftKey: true });
+
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(String(writeText.mock.calls[0][0]).replace(/\s+$/, "")).toBe("echo last");
+  });
+
   it("puts the cursor back in the message box for Alt+L (#3067)", async () => {
     fakeBridge();
     await act(async () => root.render(<App />));
