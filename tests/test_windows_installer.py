@@ -333,3 +333,16 @@ def test_the_desktop_app_is_given_the_sandbox_helpers_and_stops_without_one(tmp_
     for missing in names[2:]:
         done, _ = run([name for name in names if name != missing])
         assert done.returncode != 0, f"the step passed without {missing}"
+
+
+def test_only_the_unit_tests_of_0_9_12_report_without_gating_the_desktop_job():
+    """The owner's exception for 0.9.12: our own Windows machine runs them at the same commit instead."""
+    job = yaml.safe_load(WINDOWS_YML.read_text(encoding="utf-8"))["jobs"]["desktop"]
+    lenient = {s["name"]: s["continue-on-error"] for s in job["steps"] if "continue-on-error" in s}
+    assert lenient == {"Main process unit tests": "${{ inputs.version == '0.9.12' }}"}
+    unit, result = job["steps"][-2:]
+    assert unit["name"] == "Main process unit tests" and unit["if"] == "${{ !cancelled() }}"
+    assert unit["run"].splitlines()[-1].startswith("npm test 2>&1 | tee ")
+    assert result["if"] == "${{ !cancelled() }}" and "GITHUB_STEP_SUMMARY" in result["run"]
+    # Time for the whole job beside the longest run of these tests that was seen (42 minutes).
+    assert unit["timeout-minutes"] + 30 <= job["timeout-minutes"]

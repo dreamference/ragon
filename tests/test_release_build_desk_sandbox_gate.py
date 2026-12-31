@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import yaml
+
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "release-build.yml"
 
 
@@ -27,18 +29,18 @@ def test_sandbox_shell_fails_instead_of_skipping_under_the_gate() -> None:
 
 
 def test_the_release_installs_bubblewrap_before_the_crate_and_desk_tests() -> None:
-    text = WORKFLOW.read_text()
-    start = text.index("- name: Enable bubblewrap for sandbox tests")
-    step = text[start : text.index("\n      #", start)]
-    assert (
-        start
-        < text.index("- name: Test every ragon-rs crate")
-        < text.index("- name: Desk sandbox PATH against the built ragon")
-    )
-    assert "apt-get install -y --no-install-recommends bubblewrap" in step
-    # A profile for each program, the rule left on (tests/test_ci_bubblewrap_permission.py).
-    assert "bash scripts/ci/userns_profiles.sh bwrap unshare" in step
-    assert "sysctl -w" not in step
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    for job, later in (
+        ("ragon", "Desk sandbox PATH against the built ragon"),
+        ("ragon-crates", "Test every ragon-rs crate"),
+    ):
+        steps = {step.get("name"): (i, step) for i, step in enumerate(jobs[job]["steps"])}
+        at, step = steps["Enable bubblewrap for sandbox tests"]
+        assert at < steps[later][0], job
+        assert "apt-get install -y --no-install-recommends bubblewrap" in step["run"]
+        # A profile for each program, the rule left on (tests/test_ci_bubblewrap_permission.py).
+        assert "bash scripts/ci/userns_profiles.sh bwrap unshare" in step["run"]
+        assert "sysctl -w" not in step["run"]
 
 
 ROOT = WORKFLOW.parent.parent.parent

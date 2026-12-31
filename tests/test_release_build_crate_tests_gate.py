@@ -12,7 +12,7 @@ STEP = "Test every ragon-rs crate"
 
 def _run_step(tmp_path: Path, built: bool) -> subprocess.CompletedProcess:
     """The step's own script, with `cargo` recording its environment instead of testing."""
-    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["ragon"]["steps"]
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["ragon-crates"]["steps"]
     names = [step.get("name") for step in steps]
     assert names.index("Build ragon") < names.index(STEP)
     step = steps[names.index(STEP)]

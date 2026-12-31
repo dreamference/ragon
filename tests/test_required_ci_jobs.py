@@ -92,7 +92,9 @@ def release_defaults() -> dict:
     }
 
 
-def replay_release(records: list[dict], inputs: dict) -> tuple[int, str, str]:
+def replay_release(
+    records: list[dict], inputs: dict, more_env: dict[str, str] | None = None
+) -> tuple[int, str, str]:
     """Run the release-build check on the given jobs and return its exit code and output."""
     env = {
         "BUILD_INPUTS": json.dumps(inputs),
@@ -102,7 +104,7 @@ def replay_release(records: list[dict], inputs: dict) -> tuple[int, str, str]:
         "GITHUB_SHA": HEAD,
         "GITHUB_RUN_ID": "42",
         "GITHUB_RUN_ATTEMPT": "2",
-    }
+    } | (more_env or {})
     output, errors = StringIO(), StringIO()
     with (
         patch.object(sys, "argv", ["required_ci_jobs.py", "release-build"]),
@@ -503,6 +505,53 @@ class TestRequiredCIJobs(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(result.returncode, int(status != "success"))
+
+    def test_only_a_run_told_so_goes_on_without_the_intel_mac_app_and_nothing_else(self) -> None:
+        """The owner's exception for 0.9.12: its Intel Mac app may be left out if its job stays red."""
+        inputs = release_defaults()
+        inputs.update({"skip_release_notes": True, "build_clients": True, "build_windows": True})
+        planned = required_ci.release_build_jobs(
+            inputs, mac_engine_staged="", windows_runner_configured=False
+        )
+        intel = "build / desktop-mac / Mac preview - x64"
+        self.assertIn(intel, planned)
+        for red, told, code in (
+            (intel, "", 1),
+            (intel, "false", 1),
+            (intel, "true", 0),
+            ("build / desktop-mac / Mac preview - arm64", "true", 1),
+            ("build / ragon-clients / x86_64-apple-darwin", "true", 1),
+        ):
+            with self.subTest(red=red, told=told):
+                records = [
+                    {**job(name), "conclusion": "failure"} if name == red else job(name)
+                    for name in planned
+                ]
+                result, out, errors = replay_release(records, inputs, {"WITHOUT_INTEL_APP": told})
+                self.assertEqual(result, code, errors)
+                self.assertEqual(f"Not required in this run: {intel}\n" in out, told == "true")
+        switch = "vars.RELEASE_0912_WITHOUT_INTEL_APP == 'true'"
+        preview = workflow("mac-preview.yml")["jobs"]["build"]
+        self.assertEqual(
+            preview["continue-on-error"],
+            f"${{{{ matrix.arch == 'x64' && inputs.version == '0.9.12' && {switch} }}}}",
+        )
+        uploads = [
+            i for i, s in enumerate(preview["steps"]) if "upload-artifact" in s.get("uses", "")
+        ]
+        self.assertEqual(len(uploads), 1)
+        for step in preview["steps"][uploads[0] + 1 :]:
+            self.assertIn("matrix.arch == 'arm64'", step["if"])
+        gate = workflow("release-build.yml")["jobs"]["required-jobs"]["steps"][-1]
+        self.assertEqual(
+            gate["env"]["WITHOUT_INTEL_APP"], f"${{{{ inputs.version == '0.9.12' && {switch} }}}}"
+        )
+        seal = [
+            s
+            for s in workflow("release-candidate.yml")["jobs"]["stage"]["steps"]
+            if s.get("run") == "bash scripts/stage_candidate.sh"
+        ]
+        self.assertEqual([s["env"]["WITHOUT_INTEL_APP"] for s in seal], [f"${{{{ {switch} }}}}"])
 
     def test_release_build_plans_the_packaged_stop_and_revert_jobs(self) -> None:
         """Tracker #1321: the job inventory lists both jobs under the names the workflow gives them."""

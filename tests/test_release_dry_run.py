@@ -35,6 +35,7 @@ BUILD_JOBS: Final = {
     "desktop",
     "desk-bundles",
     "ragon",
+    "ragon-crates",
     "web-account-e2e",
     "windows",
     "ragon-clients",
@@ -615,9 +616,10 @@ def test_the_release_build_tests_every_ragon_rs_package(tmp_path: Path) -> None:
 
     steps = {
         step["name"]: step["run"]
+        for job in ("ragon", "ragon-crates")
         for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text(encoding="utf-8"))[
             "jobs"
-        ]["ragon"]["steps"]
+        ][job]["steps"]
         if "name" in step and "run" in step
     }
     selected = set(re.findall(r"-p (\S+)", steps["Test every ragon-rs crate"]))
