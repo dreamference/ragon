@@ -286,7 +286,7 @@ describe("a scripted session", () => {
     expect(run([{ type: "server", status: "starting" }, { type: "server", status: "ready" }], exited).notices).toEqual(["the model server stopped"]);
   });
 
-  it.fails("a turn that ran when the server exited is not running after the window reconnects (bug #6799)", () => {
+  it("a turn that ran when the server exited is not running after the window reconnects (bug #6799)", () => {
     const running = run([note("turn/started", { threadId: "t1", turn: { id: "u1", status: "inProgress", items: [], error: null } })], opened);
     expect(running.threads.t1.activeTurnId).toBe("u1");
     const back = run([
@@ -296,6 +296,13 @@ describe("a scripted session", () => {
       { type: "threads", list: [thread("t1", "/home/u/project", 100)] },
     ], running);
     expect(back.threads.t1.activeTurnId).toBeNull();
+    // A browser lost only its connection: the server still runs the turn, and the read says so.
+    const turn = { id: "u1", status: "inProgress", items: [], error: null };
+    const live = run([{ type: "reread", thread: thread("t1", "/home/u/project", 100, { turns: [turn] } as unknown as Partial<Thread>) }], back);
+    expect(live.threads.t1.activeTurnId).toBe("u1");
+    // A turn the next server does not know ended with the last one.
+    const gone = run([{ type: "reread", thread: thread("t1", "/home/u/project", 100) }], back);
+    expect(gone.threads.t1.turns.map((entry) => entry.status)).toEqual(["interrupted"]);
   });
 
   it("the server exiting drops the questions it can no longer take answers to", () => {

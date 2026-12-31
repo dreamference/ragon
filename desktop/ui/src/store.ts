@@ -85,9 +85,9 @@ export interface ThreadView {
   usage: ThreadTokenUsage | null;
   /** The thread's own line while it stands on an error (`pauseLine`): kept from `error` when no turn holds it. */
   pause?: ThreadPause | null;
-  /** The thread came back from systemError: what ran meanwhile never reached this window, so it is read again. */
+  /** The thread came back from systemError, or its server exited during a turn: what ran meanwhile never reached this window, so it is read again. */
   stale?: boolean;
-  /** The turn that was running here when the thread came back: the read settles it, and only it. */
+  /** The turn that was running here when the thread came back or its server exited: the read settles it, and only it. */
   lostTurnId?: string | null;
 }
 
@@ -267,6 +267,11 @@ export function threadMetadata(threads: WorkState["threads"]): Thread[] {
   return metadata;
 }
 
+/** A thread whose running turn went out of this window's sight, with its node or its server: no longer running here, and read again, which settles the turn. */
+function lostView(view: ThreadView): ThreadView {
+  return { ...view, activeTurnId: null, stale: true, lostTurnId: view.activeTurnId ?? view.lostTurnId ?? null };
+}
+
 /** Applies `change` to the thread `threadId`, if this window knows it. */
 function withThread(state: WorkState, threadId: string, change: (view: ThreadView) => ThreadView): WorkState {
   const view = state.threads[threadId];
@@ -338,7 +343,7 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
       return withThread(state, threadId, (view) => {
         const back = view.thread.status.type === "systemError" && status.type !== "systemError" && status.type !== "active";
         const changed = { ...view, thread: { ...view.thread, status }, pause: null };
-        return back ? { ...changed, activeTurnId: null, stale: true, lostTurnId: view.activeTurnId ?? view.lostTurnId ?? null } : changed;
+        return back ? lostView(changed) : changed;
       });
     }
     case "thread/name/updated": {
@@ -657,6 +662,10 @@ export function reduce(state: WorkState, action: Action): WorkState {
         // A new server speaks for itself: what the last one waited for is over.
         stderr: action.status === "starting" ? [] : state.stderr,
         requests: action.status === "exited" ? [] : state.requests,
+        // No turn outlives its server here: each one is read again from the next server.
+        threads: action.status === "exited"
+          ? Object.fromEntries(Object.entries(state.threads).map(([id, view]) => [id, view.activeTurnId ? lostView(view) : view]))
+          : state.threads,
         // Start again worked: the notices of the exit are no longer true (they stayed until a restart).
         notices: action.status === "ready" && state.notices.some((message) => message.startsWith(SERVER_EXITED))
           ? state.notices.filter((message) => !message.startsWith(SERVER_EXITED))

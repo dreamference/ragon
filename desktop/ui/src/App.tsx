@@ -1305,6 +1305,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         asked.clear();
         client.fail(SERVER_EXITED);
         loader.reset();
+        dispatch({ type: "server", status: "exited" });
         void accountChangedRef.current();
         void connect();
       },

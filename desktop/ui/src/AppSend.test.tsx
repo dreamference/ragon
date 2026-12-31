@@ -248,7 +248,7 @@ describe("App", () => {
     expect(host.querySelector(".composer textarea")).not.toBeNull();
   });
 
-  it.fails.each(["exit", "restart"])("offers Send, not Stop, for the open chat whose turn ended with its server (%s, bug #6799)", async (how) => {
+  it.each(["exit", "restart"])("offers Send, not Stop, for the open chat whose turn ended with its server (%s, bug #6799)", async (how) => {
     window.location.hash = "#work";
     const thread = { ...THREAD, cwd: "/scratch/project", preview: "a long task" };
     const requests = fakeBridge({
