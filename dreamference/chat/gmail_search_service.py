@@ -958,17 +958,18 @@ class GmailSearchService:
             address (str): The account it is for.
 
         Returns:
-            str | None: None when stored; otherwise the message naming the box to tick.
+            str | None: None when stored; otherwise the reason the connection failed.
         """
         if not cls.grants_scope(token_response, APP_SCOPES.get(app, GMAIL_SCOPE)):
             return cls.missing_scope_message(app, address)
-        cls.save_token(
+        if not cls.save_token(
             address,
             token_response["access_token"],
             token_response.get("expires_in", TOKEN_LIFETIME_SECONDS),
             refresh_token=token_response.get("refresh_token"),
             scopes=cls.granted_scopes(token_response),
-        )
+        ):
+            return "The connection could not be saved. Check disk space and folder permissions."
         return None
 
     @classmethod

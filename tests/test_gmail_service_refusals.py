@@ -133,7 +133,6 @@ def test_a_pasted_grant_without_the_apps_scope_is_refused_and_not_stored(
     assert saved == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6349: grant write failure ignored")
 @pytest.mark.parametrize("completion", ["pasted", "redirect"])
 def test_failed_grant_storage_refuses_oauth_completion(
     service_port, monkeypatch, tmp_path, completion
