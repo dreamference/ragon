@@ -112,7 +112,7 @@ class PacedEngine(Engine):
             for _ in range(int(tokens)):
                 self.say(call, {"type": "response.output_text.delta", "delta": "1 "})
                 time.sleep(1 / self.WRITES)
-            self.say(call, {"type": "response.completed", "response": {"usage": USAGE}})
+            self.say(call, {"type": "response.completed", "response": {"status": "completed", "usage": USAGE}})
         except OSError:
             self.left += 1
 

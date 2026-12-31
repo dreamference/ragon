@@ -260,12 +260,14 @@ class Turn(threading.Thread):
     @staticmethod
     def ended_well(kind: str, response: object) -> bool:
         """Whether an answer's last event is a whole answer's, or that of one at its token limit."""
-        said = response if isinstance(response, dict) else {}
-        details = said.get("incomplete_details")
-        reason = details.get("reason") if isinstance(details, dict) else said.get("stop_reason")
-        if said.get("status") == "incomplete":
-            return reason == "max_output_tokens"
-        return kind == "response.completed" and reason is None
+        if not isinstance(response, dict) or response.get("stop_reason") == "repetition":
+            return False
+        details = response.get("incomplete_details")
+        status = response.get("status")
+        if status == "incomplete":
+            return isinstance(details, dict) and details.get("reason") == "max_output_tokens"
+        reason = details.get("reason") if isinstance(details, dict) else response.get("stop_reason")
+        return kind == "response.completed" and status == "completed" and reason is None
 
     @staticmethod
     def code(data: bytes) -> str:
