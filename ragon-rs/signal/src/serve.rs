@@ -1999,6 +1999,19 @@ mod tests {
         std::fs::create_dir(dir).unwrap();
     }
 
+    #[tokio::test]
+    #[ignore = "bug #6375"]
+    async fn a_refused_part_of_a_final_answer_is_reported_to_the_chat() {
+        let dir = std::env::temp_dir().join(format!("signal-refused-part-{:032x}", rand::random::<u128>()));
+        let mut daemon = fake_daemon(&dir, 9);
+        let parts = ["one", "REFUSE-ME two", "three"].map(crate::format::Styled::plain).to_vec();
+        daemon.carry_out(vec![Action::Reply(crate::format::Reply { parts, attachment: None })]).await;
+        let sent = std::fs::read_to_string(dir.join("sent.log")).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let last: Value = serde_json::from_str(sent.lines().last().unwrap()).unwrap();
+        assert_eq!(last["params"]["message"], "Part of the answer above could not be delivered. Ask for it again.", "{sent}");
+    }
+
     /// A daemon over a stand-in signal-cli that logs every request it gets (`sent.log` in `dir`), talking to a web stand-in on `port`.
     fn fake_daemon(dir: &std::path::Path, port: u16) -> Daemon {
         let state = dir.join("state");

@@ -1326,3 +1326,27 @@ async fn matrix_automation_report_retries_after_homeserver_send_error() {
     }
     assert_eq!(polls, [0, 1, 2, 2], "attempts after each poll: the first look, the refused send, the retry, nothing more");
 }
+
+/// #6375: an answer the homeserver refused is said to the chat.
+#[tokio::test]
+#[ignore = "bug #6375"]
+async fn a_refused_part_of_a_final_answer_is_reported_to_the_chat() {
+    let (stand, root) = stand_in().await;
+    let (dir, _) = setup("answer-refused", &root);
+    let (agent, _commands) = ragon_chat::agent::AgentHandle::channel();
+    let mut hub = ragon_chat::hub::Hub::new(ragon_chat::hub::HubConfig::new(dir.clone()), agent, Box::new(|| false));
+    let (to_matrix, mut outbound) = mpsc::unbounded_channel();
+    hub.add_adapter("matrix", to_matrix);
+    let (to_hub, mut from_matrix) = mpsc::unbounded_channel();
+    let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, to_hub);
+    *stand.unavailable.lock().unwrap() = 1;
+    renderer.render(Outbound::Message { chat: "matrix:!dm:x".into(), markdown: "The answer.".into() }).await;
+    while let Ok(message) = from_matrix.try_recv() {
+        hub.on_inbound(message).await;
+    }
+    while let Ok(out) = outbound.try_recv() {
+        renderer.render(out).await;
+    }
+    let sent = stand.calls("PUT", "/send/");
+    assert_eq!(sent.last().unwrap().1["body"], "Part of the answer above could not be delivered. Ask for it again.", "{sent:?}");
+}

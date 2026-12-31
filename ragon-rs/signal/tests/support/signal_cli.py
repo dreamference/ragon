@@ -40,6 +40,8 @@ for line in sys.stdin:
     reply = {"jsonrpc": "2.0", "id": call["id"]}
     if not can_edit and call.get("params", {}).get("editTimestamp") is not None:
         reply["error"] = {"code": -1, "message": "no edits"}
+    elif "REFUSE-ME" in call.get("params", {}).get("message", ""):
+        reply["error"] = {"code": -1, "message": "send failed"}
     elif call["method"] == LIST_IDENTITIES:
         reply["result"] = [
             {"uuid": "owner", "fingerprint": "fp-owner", "trustLevel": "TRUSTED_VERIFIED"},

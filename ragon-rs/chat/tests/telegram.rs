@@ -3345,3 +3345,21 @@ async fn a_batch_of_more_than_a_hundred_updates_is_refused() {
         assert_eq!(api.call("getUpdates", json!({})).await.is_ok(), taken, "{count} updates");
     }
 }
+
+/// #6375: a part of a final answer that Telegram refused is said to the chat.
+#[tokio::test]
+#[ignore = "bug #6375"]
+async fn a_refused_part_of_a_final_answer_is_reported_to_the_chat() {
+    let refusing: Answer = Arc::new(|method, body, _| {
+        if method == "sendMessage" && body["text"].as_str().is_some_and(|text| text.contains("REFUSE-ME")) {
+            (StatusCode::INTERNAL_SERVER_ERROR, json!({ "ok": false, "error_code": 500, "description": "Internal Server Error" }))
+        } else {
+            ok(json!({ "message_id": 1 }))
+        }
+    });
+    let (stand, api) = stand_in(refusing).await;
+    let long = format!("{}\n\nREFUSE-ME", "A sentence of the answer. ".repeat(400));
+    Renderer::new(api).render(Outbound::Message { chat: "telegram:111".into(), markdown: long }).await;
+    let sent = stand.bodies("sendMessage");
+    assert_eq!(sent.last().unwrap()["text"], "Part of the answer above could not be delivered. Ask for it again.", "{} messages", sent.len());
+}

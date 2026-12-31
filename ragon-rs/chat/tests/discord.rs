@@ -1641,3 +1641,21 @@ async fn stop_ends_the_command_of_the_stopped_turn_only() {
         "expected /stop to terminate turn-2's command (102) while leaving turn-1's terminal (101) alive"
     );
 }
+
+/// #6375: a part of a final answer that Discord refused is said to the chat.
+#[tokio::test]
+#[ignore = "bug #6375"]
+async fn a_refused_part_of_a_final_answer_is_reported_to_the_chat() {
+    let refusing: Answer = Arc::new(|call, index| {
+        if call == "POST /channels/222/messages" && index == 0 {
+            (StatusCode::INTERNAL_SERVER_ERROR, json!({ "message": "500: Internal Server Error" }))
+        } else {
+            (StatusCode::OK, json!({ "id": "900" }))
+        }
+    });
+    let (stand, api) = stand_in(refusing).await;
+    let long = "A sentence of the answer. ".repeat(200);
+    Renderer::new(api, "123").render(Outbound::Message { chat: "discord:222".into(), markdown: long }).await;
+    let sent = stand.bodies("POST /channels/222/messages");
+    assert_eq!(sent.last().unwrap()["content"], "Part of the answer above could not be delivered. Ask for it again.", "{} messages", sent.len());
+}
