@@ -107,12 +107,13 @@ describe("managed worktrees", () => {
 
     it.each(["toLocal", "toWorktree"] as const)("copies edits, deletions and renames %s with core.autocrlf (#6466)", async (direction) => {
       const { source, root } = repo();
-      const tracked = "src/main.py";
+      const tracked = "a-handoff.txt";
       for (const name of [tracked, "deleted", "old"]) fs.writeFileSync(path.join(source, name), "first\nsecond\n");
       run(source, "add", "-A");
       run(source, "commit", "-qm", "text files");
       run(source, "config", "core.autocrlf", "true");
-      run(source, "checkout-index", "--all", "--force");
+      for (const name of run(source, "ls-files", "-z").split("\0").filter(Boolean)) fs.unlinkSync(path.join(source, name));
+      run(source, "checkout-index", "--all");
       const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
       const [from, to] = direction === "toLocal" ? [checkout, source] : [source, checkout];
       makeRoomForIncludes(to);
@@ -151,7 +152,8 @@ describe("managed worktrees", () => {
       fs.writeFileSync(path.join(source, ".gitattributes"), `${tracked} text eol=crlf filter=fixture\n`);
       run(source, "add", ".gitattributes");
       run(source, "commit", "-qm", "filtered text");
-      run(source, "checkout-index", "--all", "--force");
+      for (const name of run(source, "ls-files", "-z").split("\0").filter(Boolean)) fs.unlinkSync(path.join(source, name));
+      run(source, "checkout-index", "--all");
       const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
       fs.writeFileSync(path.join(checkout, tracked), "edited\r\n");
       const started = path.join(path.dirname(source), "filter-started");
