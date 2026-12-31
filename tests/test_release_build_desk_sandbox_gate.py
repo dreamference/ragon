@@ -99,8 +99,7 @@ def test_the_release_puts_the_launchers_sandbox_in_place_before_the_desktop_air_
     build_step = text[build : text.index("\n      - name:", build)]
     assert start < build < text.index("src/airgapped.real.test.ts", build)
     assert "apt-get install -y --no-install-recommends bubblewrap" in step
-    assert "sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap" in step
-    assert "bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true" in step
+    assert "bash scripts/ci/userns_profiles.sh bwrap" in step
     assert 'RAGON_REQUIRE_SANDBOX: "1"' in build_step
     real = (ROOT / "desktop" / "electron" / "src" / "airgapped.real.test.ts").read_text()
     required = (

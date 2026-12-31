@@ -3253,3 +3253,72 @@ async fn whoami_and_sessions_say_that_this_node_has_no_accounts() {
         assert_eq!(next(&mut rig.matrix).await, Outbound::Notice { chat: "matrix:!s:x".into(), text: said.into() }, "{command}");
     }
 }
+
+#[tokio::test]
+async fn stop_after_new_still_stops_the_running_turn() {
+    let cases = [
+        ("stop-after-new-command", text(CHAT, "/stop")),
+        ("stop-after-new-button", Inbound::Stop { chat: CHAT.to_owned() }),
+    ];
+    for (tag, stop) in cases {
+        let mut rig = rig(tag, default_script(), false, |_| {});
+        rig.inbound.send(text(CHAT, "something slow")).unwrap();
+        settle().await;
+        rig.inbound.send(text(CHAT, "/new")).unwrap();
+        settle().await;
+        rig.inbound.send(stop).unwrap();
+        settle().await;
+        assert_eq!(rig.log.params("turn/interrupt"), [json!({ "threadId": "th1", "turnId": "tu1" })]);
+    }
+}
+
+/// The link is down when a turn passes its bound: the interrupt is sent again, once it can be.
+#[tokio::test]
+async fn a_limit_interrupt_that_failed_is_sent_again() {
+    let inner = default_script();
+    let failed = Arc::new(Mutex::new(false));
+    let script: Script = Arc::new(move |method, params| {
+        if method == "turn/interrupt" && !std::mem::replace(&mut *failed.lock().unwrap(), true) {
+            return Err("ragon web is not reachable".to_string());
+        }
+        inner(method, params)
+    });
+    let mut rig = rig("interrupt-again", script, false, |config| {
+        config.settings.answer_budget = Some(Duration::from_millis(200));
+        config.grace = Duration::from_millis(200);
+        config.recheck_interval = Duration::from_millis(100);
+    });
+    rig.inbound.send(text(CHAT, "compare these two purifiers")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let interrupt = json!({ "threadId": "th1", "turnId": "tu1" });
+    assert_eq!(rig.log.params("turn/interrupt"), [interrupt.clone(), interrupt], "one that failed, one that got through, no more");
+}
+
+/// The card stays on the screen across a restart; a reply to it then is not a new task for the model.
+#[tokio::test]
+async fn a_reply_to_a_card_from_before_the_restart_is_not_a_prompt() {
+    let room = "matrix:!r:x";
+    let mut before = rig("card-restart", default_script(), false, |_| {});
+    before.inbound.send(text(room, "offer me three things")).unwrap();
+    settle().await;
+    let question = json!([{ "id": "q1", "header": "", "question": "Which one?", "options": [{ "label": "Rice", "description": "" }, { "label": "Tea", "description": "" }] }]);
+    before.events.send(json!({ "id": 55, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "questions": question } })).unwrap();
+    while !matches!(next(&mut before.matrix).await, Outbound::Approval { .. }) {}
+    let dir = before.dir.clone();
+    let mut after = rig("card-restarted", default_script(), false, |config| config.dir = dir);
+    after.inbound.send(text(room, "2")).unwrap();
+    let Outbound::Notice { text: line, .. } = next_settled(&mut after.matrix).await else { panic!("no notice") };
+    assert!(line.contains("expired"), "{line}");
+    assert!(after.log.params("turn/start").is_empty() && after.log.params("turn/steer").is_empty(), "{:?}", after.log.methods());
+    assert!(after.log.responses.lock().unwrap().is_empty());
+    // Said once: the same words are a message from then on.
+    after.inbound.send(text(room, "2")).unwrap();
+    settle().await;
+    assert_eq!(after.log.params("turn/start").len(), 1, "{:?}", after.log.methods());
+    // A number meant for the old card does not answer the next one.
+    after.events.send(json!({ "id": 56, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "questions": question } })).unwrap();
+    while !matches!(next(&mut after.matrix).await, Outbound::Approval { .. }) {}
+    after.inbound.send(text(room, "2")).unwrap();
+    settle().await;
+    assert!(after.log.responses.lock().unwrap().is_empty(), "a bare number after a restart names no card");
+}

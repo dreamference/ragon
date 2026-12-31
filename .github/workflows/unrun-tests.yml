@@ -162,9 +162,7 @@ jobs:
           # The index runs its workers under bubblewrap in scopes of a systemd user manager.
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
-          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
-          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
-          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          bash ../../scripts/ci/userns_profiles.sh bwrap
           sudo loginctl enable-linger "$(id -un)"
           sudo systemctl start "user@$(id -u).service"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"

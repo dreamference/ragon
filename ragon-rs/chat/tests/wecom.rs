@@ -1587,3 +1587,32 @@ async fn bug_3729_an_approval_that_wecom_does_not_take_is_reported_to_the_hub() 
     assert!(frames.try_recv().is_err(), "nothing is sent");
     assert_eq!(inbound.try_recv().ok(), Some(ragon_chat::hub::Inbound::NotShown { chat, approval: "ab".into() }));
 }
+
+/// The bare code `ragon pair` prints pairs a revoked member again, as it does one never paired.
+#[tokio::test]
+async fn a_revoked_member_pairs_again_with_the_bare_code() {
+    use std::sync::atomic::Ordering;
+    let (gate, _status, answered) = accounts_service(200).await;
+    let rig = rig_with_primary("bare-again", &gate).await;
+    let mut bindings = ragon_chat::bindings::Bindings::default();
+    bindings.bind("wecom", STRANGER, ragon_chat::bindings::Binding { username: "member".into(), key: "sk-ragon-old".into(), chat: format!("wecom:{STRANGER}") });
+    bindings.save(&rig.dir).unwrap();
+    rig.deliver(callback("req-ok", "m-ok", STRANGER, None, "ABC234"));
+    until("the code at the primary", || answered.load(Ordering::SeqCst) == 1).await;
+    settle().await;
+    let key = ragon_chat::bindings::Bindings::load(&rig.dir).get("wecom", STRANGER).map(|b| b.key.clone());
+    assert_eq!(key.as_deref(), Some("sk-ragon-bound"));
+}
+
+/// A stopped bridge says that it stopped, not that the member was never paired.
+#[tokio::test]
+async fn a_stopped_bridge_says_so_to_a_message() {
+    let rig = rig_with_primary("stopped-hint", "http://127.0.0.1:9").await;
+    std::fs::write(rig.dir.join("primary.json"), json!({ "gate": "http://127.0.0.1:9", "node_id": "first-node" }).to_string()).unwrap();
+    let record = json!({ "primary_id": "second-node", "primary_name": "Second", "authority_sha256": "ab".repeat(32), "kind": null });
+    std::fs::write(rig.dir.parent().unwrap().join("primary.json"), record.to_string()).unwrap();
+    rig.deliver(callback("req-1", "m1", STRANGER, None, "hello"));
+    until("the line", || !rig.stand.texts().is_empty()).await;
+    let sent = rig.stand.texts();
+    assert!(sent[0].contains("has stopped") && sent[0].contains("ragon pair wecom"), "{sent:?}");
+}

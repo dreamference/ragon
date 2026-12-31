@@ -881,7 +881,7 @@ impl Poller {
         if self.accounts
             && admitted.is_some()
             && message.from == self.binder
-            && crate::bindings::pair_code(&message.text).is_some()
+            && (crate::bindings::pair_code(&message.text).is_some() || crate::bindings::looks_like_code(&message.text))
             && crate::bindings::forget_revoked(&self.dir, &crate::bindings::home_of(&self.dir), "wechat", &message.from).await
         {
             admitted = None;
@@ -974,7 +974,11 @@ impl Poller {
     }
 
     async fn pairing_hint(&self, user: &str, context: &str, text: &str) {
-        self.tell_unpaired(user, context, &Line::NotPaired, text).await;
+        if !crate::bindings::set_up_elsewhere(&self.dir) {
+            self.tell_unpaired(user, context, &Line::NotPaired, text).await;
+        } else if self.api.active(&self.dir).is_some() && !paused(&self.dir) {
+            let _ = self.api.send_text(user, &crate::bindings::stopped_line("wechat"), context).await;
+        }
     }
 
     /// An answer to a sender with no binding yet, which [`Self::reply`] would drop.

@@ -33,4 +33,5 @@ export const backupsText = localized({
   restoreButton: "Restore…", restoreEffect: (file: string, node: string) =>
     msg("{node} will replace its accounts and settings with those in {file}.", { node, file }),
   failed: "The action could not be completed.",
+  jobUnread: "The progress of this job cannot be read. See Jobs for how it ended.",
 });

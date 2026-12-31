@@ -1537,3 +1537,14 @@ async fn bug_3730_a_yes_written_while_the_question_is_on_its_way_is_not_its_answ
     w.say("alice", "yes", None).await;
     assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:alice".into(), text: "yes".into() }));
 }
+
+/// A stopped bridge says that it stopped, not that the chat was never paired.
+#[tokio::test]
+async fn a_stopped_bridge_says_so_to_a_message() {
+    let w = world_with(|options, _| options.accounts = true).await;
+    std::fs::write(w.dir.join("primary.json"), json!({ "node_id": "first-node" }).to_string()).unwrap();
+    let record = json!({ "primary_id": "second-node", "primary_name": "Second", "authority_sha256": "ab".repeat(32), "kind": null });
+    std::fs::write(w.dir.parent().unwrap().join("primary.json"), record.to_string()).unwrap();
+    let texts = w.say("carol", "hello", None).await.texts();
+    assert!(texts.len() == 1 && texts[0].contains("has stopped") && texts[0].contains("ragon pair kakao"), "{texts:?}");
+}

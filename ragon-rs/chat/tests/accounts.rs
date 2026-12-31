@@ -763,3 +763,23 @@ async fn a_replaced_sign_in_stops_the_bridge_and_tells_its_chats() {
     assert_eq!(stopped.len(), chats, "{told:?}");
     assert_eq!(rig.link("key-bob").unwrap().requests.lock().unwrap().len(), asked);
 }
+
+/// While the bridge is stopped nobody can get a report, so none is marked as seen.
+#[tokio::test]
+async fn a_stopped_bridge_marks_no_report_as_seen() {
+    let rig = rig("stopped-reports", Some("ada"), &BOUND, ok_script(), |config| config.report_interval = Duration::from_millis(100));
+    let file = rig.dir.join("primary.json");
+    let mut primary: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    primary["node_id"] = "first-node".into();
+    std::fs::write(&file, primary.to_string()).unwrap();
+    let record = json!({ "primary_id": "second-node", "primary_name": "Second", "authority_sha256": "ab".repeat(32), "kind": null });
+    std::fs::write(rig.dir.parent().unwrap().join("primary.json"), record.to_string()).unwrap();
+    let seen = [("night-report-seen", "r0.md"), ("automation-report-seen", "100"), ("sync-notice-seen", "4")];
+    for (name, mark) in seen {
+        std::fs::write(rig.dir.join(name), mark).unwrap();
+    }
+    pause(600).await;
+    for (name, mark) in seen {
+        assert_eq!(std::fs::read_to_string(rig.dir.join(name)).unwrap(), mark, "{name}");
+    }
+}

@@ -1,5 +1,6 @@
 import { askAnchor } from "../../ask/anchors";
-import { useCallback, useEffect, useState } from "react";
+import { isJobActive } from "../jobs/jobs";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckStatus, useCheck } from "../../CheckStatus";
 import { Confirmation, submit } from "../../ActionForm";
 import type { Action, AdminTransport, NodeInfo, Request, Session } from "../../transport";
@@ -105,7 +106,29 @@ export type BackupTarget = "node" | "fleet";
 
 type Pending = { request: Request; action: Action; target?: BackupTarget };
 
-export function BackupsPage({ node, session, transport }: { node: NodeInfo; session: Session; transport: AdminTransport }) {
+const JOB_READ_MS = 1000;
+/** Failed reads in a row after which the page stops waiting; a restart of the service takes less. */
+const JOB_READS_LOST = 30;
+
+/** Waits for the job to end, however long a backup takes, while the page is shown. False when it cannot be read. */
+async function jobEnd(transport: AdminTransport, id: string, shown: () => boolean): Promise<boolean> {
+  let failed = 0;
+  while (transport.readJob && shown()) {
+    // One failed read says nothing about the job; many in a row say this page will not learn how it ends.
+    const job = await transport.readJob(id).catch(() => undefined);
+    if (job === null || (job && !isJobActive(job.state))) return true;
+    failed = job ? 0 : failed + 1;
+    if (failed === JOB_READS_LOST) return false;
+    await new Promise(done => setTimeout(done, JOB_READ_MS));
+  }
+  return true;
+}
+
+export function BackupsPage({ node, session, transport, openJob }: {
+  node: NodeInfo; session: Session; transport: AdminTransport; openJob?(id: string): void;
+}) {
+  const shown = useRef(true);
+  useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
   const { check, run: runCheck } = useCheck<{ status: BackupStatus; places: string[]; entries: BackupEntry[] }>("pending");
   const [pending, setPending] = useState<Pending>();
   const [required, setRequired] = useState(false);
@@ -144,6 +167,11 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
         return;
       }
       setMessage(answer.summary);
+      if (answer.job) {
+        // The drawer shows progress, Cancel and a failure; the figures here change when the job ends.
+        openJob?.(answer.job);
+        if (!await jobEnd(transport, answer.job, () => shown.current)) setMessage(text.jobUnread);
+      }
       await load();
     } catch { setMessage(text.failed); }
     finally { setBusy(false); setRunning(undefined); }

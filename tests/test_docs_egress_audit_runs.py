@@ -184,7 +184,7 @@ def test_the_release_build_runs_the_docs_egress_audit_on_the_built_ragon_docs():
         "apt-get update",
         "strace",
         "bubblewrap",
-        "profile ragon-bwrap /usr/bin/bwrap",
+        "bash scripts/ci/userns_profiles.sh bwrap",
         "systemd-run --user --scope",
         "bwrap --unshare-net",
         'execve\\("[^"]*/bwrap"',
@@ -219,8 +219,10 @@ def _write_host_stubs(stubs: pathlib.Path, built_bin: pathlib.Path, stub_workers
     )
     if stub_workers:
         (stubs / "systemctl").write_text(plain)
-        # The step refuses a runner whose user namespace rule is off; the test machine's own is not under test.
-        (stubs / "sysctl").write_text("#!/bin/sh\necho 1\n")
+        # Sandbox setup is exercised by test_ci_bubblewrap_permission.py.
+        helper = stubs.parent / "scripts/ci/userns_profiles.sh"
+        helper.parent.mkdir(parents=True)
+        helper.write_text("exit 0\n")
         (stubs / "systemd-run").write_text(_SYSTEMD_RUN_PASSTHROUGH)
         (stubs / "bwrap").write_text(_BWRAP_PASSTHROUGH)
         if shutil.which("strace") is None:
@@ -266,7 +268,12 @@ def _run_step(
         "CODEX_HOME": str(tmp_path / "codex-home"),
     }
     result = subprocess.run(
-        ["bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False
+        ["bash", "-c", step["run"]],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     calls = log.read_text() if log.exists() else ""
     return result.returncode, calls, str(built / "ragon-docs")
@@ -330,7 +337,12 @@ def _execute_step_with_real_audit(
         "CODEX_HOME": str(case_dir / "codex-home"),
     }
     return subprocess.run(
-        ["bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False
+        ["bash", "-c", step["run"]],
+        cwd=case_dir if stub_workers else repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
 

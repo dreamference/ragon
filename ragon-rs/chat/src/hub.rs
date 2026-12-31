@@ -414,6 +414,9 @@ struct Turn {
     place_told: bool,
     /// Why the bridge interrupted it, when it did.
     limit_reason: Option<String>,
+    /// Set when a bound's interrupt could not be sent; `interrupted_at` is when it was last tried.
+    interrupt_failed: Arc<AtomicBool>,
+    interrupted_at: Instant,
     /// The chat stopped it, so an end that reads as interrupted is its end.
     stopped: bool,
     /// A group stop requested before this turn has an id.
@@ -591,6 +594,8 @@ impl Turn {
             place: None,
             place_told: false,
             limit_reason: None,
+            interrupt_failed: Arc::default(),
+            interrupted_at: Instant::now(),
             stopped: false,
             stop_pending: false,
             recheck: None,
@@ -1094,6 +1099,10 @@ pub struct Hub {
     /// The chats where a question closed without an answer from there: one may be on its way, and the
     /// next question has to be named until somebody answers there.
     late: HashSet<String>,
+    /// Chats whose card was open when an earlier bridge ended, until their next message; and what
+    /// `open-cards.json` holds: those and the chats with a card open now.
+    expired_cards: HashSet<String>,
+    saved_cards: HashSet<String>,
     /// The text and the choices of each open question, to ask it again.
     cards: HashMap<String, (String, Vec<String>)>,
     /// The order approvals were asked in, for a typed "yes" (the newest open one).
@@ -1314,6 +1323,25 @@ fn most(mut over: usize, fits: impl Fn(usize) -> bool) -> usize {
     under
 }
 
+/// The chats a card was open in, in the bridge's folder.
+const OPEN_CARDS: &str = "open-cards.json";
+
+fn saved_cards(dir: &std::path::Path) -> HashSet<String> {
+    std::fs::read_to_string(dir.join(OPEN_CARDS)).ok().and_then(|listed| serde_json::from_str(&listed).ok()).unwrap_or_default()
+}
+
+/// Whether a whole message reads as the reply to a card: yes, no or a choice's number, alone or
+/// with the code shown under the card. Such a reply names no task of its own.
+fn card_reply(text: &str) -> bool {
+    let words: Vec<&str> = text.trim_end_matches(['.', '!', '。', '！']).split_whitespace().collect();
+    let choice = |word: &str| text_choice(word, 9).or_else(|| text_choice(word, 2)).is_some() || matches!(word, "是" | "否");
+    match words.as_slice() {
+        [word] => choice(word),
+        [word, code] => choice(word) && (code.len() == 4 || code.len() >= 8) && code.bytes().all(|b| b.is_ascii_hexdigit()),
+        _ => false,
+    }
+}
+
 fn thread_name(text: &str) -> String {
     let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
     cut(line, 60)
@@ -1324,6 +1352,7 @@ impl Hub {
     pub fn new(config: HubConfig, agent: AgentHandle, airgap: Box<dyn Fn() -> bool + Send>) -> Hub {
         let threads = Threads::load(&config.dir);
         let airgapped = airgap();
+        let cards = saved_cards(&config.dir);
         let message_log = Arc::new(crate::msglog::Log::open(&config.dir));
         let mut hub = Hub {
             config,
@@ -1351,7 +1380,10 @@ impl Hub {
             silence_clock: Box::new(now_ms),
             approvals: HashMap::new(),
             by_name: HashSet::new(),
-            late: HashSet::new(),
+            // A plain answer may be meant for a card from before the restart: the next card asks for its code.
+            late: cards.clone(),
+            expired_cards: cards.clone(),
+            saved_cards: cards,
             cards: HashMap::new(),
             next_approval: 0,
             uploaded: HashMap::new(),
@@ -1678,9 +1710,13 @@ impl Hub {
                 _ = node_pairs.tick() => if !self.stops() { self.push_node_pairs().await },
                 _ = repo_notices.tick() => {
                     self.push_repo_notices().await;
-                    self.push_sync_notices().await;
+                    // A stopped bridge reaches nobody, so nothing is marked as seen.
+                    if !self.stops() {
+                        self.push_sync_notices().await;
+                    }
                 },
-                _ = reports.tick() => {
+                // A stopped bridge reaches nobody, so nothing is marked as seen.
+                _ = reports.tick() => if !self.stops() {
                     self.push_reports().await;
                     self.push_automation_reports().await;
                 }
@@ -1823,6 +1859,13 @@ impl Hub {
         {
             self.send(Outbound::RepoTypedRefusal { chat, repo });
             return;
+        }
+        if self.expired_cards.remove(&chat) {
+            self.save_cards();
+            if card_reply(trimmed) {
+                self.notice(&chat, "That question expired when the bridge restarted, so your reply answered nothing. Ask again.");
+                return;
+            }
         }
         if self.answer_by_text(&chat, &text) {
             return;
@@ -2415,9 +2458,17 @@ impl Hub {
     }
 
     async fn stop(&mut self, chat: &str, to: &str) {
-        let Some(thread) = self.current(chat) else { return };
-        let Some(turn) = self.turns.get(&thread).and_then(|t| t.id.clone()) else {
-            self.notice(to, "Nothing is running.");
+        // The current thread's turn; with none there (`/new` or `/use` while an answer runs), the newest turn
+        // this chat still waits for.
+        let current = self.current(chat);
+        let thread = current.clone().filter(|thread| self.turns.contains_key(thread)).or_else(|| {
+            let waiting = self.turns.iter().filter(|(_, turn)| turn.chat == chat && turn.id.is_some());
+            waiting.max_by_key(|(_, turn)| turn.started_ms).map(|(thread, _)| thread.clone())
+        });
+        let Some((thread, turn)) = thread.and_then(|thread| self.turns.get(&thread).and_then(|t| t.id.clone()).map(|turn| (thread, turn))) else {
+            if current.is_some() {
+                self.notice(to, "Nothing is running.");
+            }
             return;
         };
         self.queued.remove(&thread);
@@ -3899,11 +3950,17 @@ impl Hub {
         let mut actions = Vec::new();
         for (thread, turn) in self.turns.iter_mut() {
             let Some(turn_id) = turn.id.clone() else { continue };
+            // A link that was down then: the bound holds once the interrupt gets through.
+            if turn.interrupted_at.elapsed() >= self.config.recheck_interval && turn.interrupt_failed.swap(false, Ordering::SeqCst) {
+                turn.interrupted_at = Instant::now();
+                actions.push((turn.chat.clone(), turn.to.clone(), thread.clone(), turn_id.clone(), None, None));
+            }
             let limits = Limits { answer_ms: adapter_answer_ms(&self.config, adapter_of(&turn.chat), limits.answer_ms), ..limits };
             match turn.watch.check(now, &limits) {
                 Some(Verdict::Steer(text)) => actions.push((turn.chat.clone(), turn.to.clone(), thread.clone(), turn_id, Some(text), None)),
                 Some(Verdict::Interrupt(reason)) => {
                     turn.limit_reason = Some(reason.clone());
+                    turn.interrupted_at = Instant::now();
                     let notice = (!turn.watch.final_turn && !turn.withheld).then(|| limits::interrupted_notice(&reason));
                     actions.push((turn.chat.clone(), turn.to.clone(), thread.clone(), turn_id, None, notice));
                 }
@@ -3922,8 +3979,11 @@ impl Hub {
                     if let Some(line) = notice {
                         self.notice(&to, line);
                     }
+                    let Some(failed) = self.turns.get(&thread).map(|turn| turn.interrupt_failed.clone()) else { continue };
                     tokio::spawn(async move {
-                        let _ = agent.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn_id })).await;
+                        if agent.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn_id })).await.is_err() {
+                            failed.store(true, Ordering::SeqCst);
+                        }
                     });
                 }
             }
@@ -4078,8 +4138,22 @@ impl Hub {
         }
         self.by_name.extend(others);
         self.cards.insert(id.clone(), (text.clone(), options.clone()));
+        self.expired_cards.remove(&pending.chat);
         self.approvals.insert(id.clone(), pending);
+        self.save_cards();
         self.send(Outbound::Approval { chat: to, id, text, options });
+    }
+
+    /// Writes down which chats show a card that takes a typed reply, when that changed.
+    fn save_cards(&mut self) {
+        let typed = |p: &&Pending| p.group.is_none() && !matches!(p.local, Some(Local::LaunchPair { .. }));
+        let chats: HashSet<String> = self.expired_cards.iter().cloned().chain(self.approvals.values().filter(typed).map(|p| p.chat.clone())).collect();
+        if chats != self.saved_cards {
+            let listed = serde_json::to_string(&chats).unwrap_or_default();
+            if crate::store::write_private(&self.config.dir.join(OPEN_CARDS), &listed).is_ok() {
+                self.saved_cards = chats;
+            }
+        }
     }
 
     /// Somebody answered a question here, so they are up to date: with one question left, a plain
@@ -4824,6 +4898,7 @@ impl Hub {
     }
 
     pub fn on_tick(&mut self) {
+        self.save_cards();
         let now = Instant::now();
         let at = (self.clock)();
         self.retention.tick(&self.config.dir, at);
@@ -5162,6 +5237,8 @@ mod tests {
             place: None,
             place_told: false,
             limit_reason: None,
+            interrupt_failed: Arc::default(),
+            interrupted_at: Instant::now(),
             stopped: false,
             stop_pending: false,
             recheck: None,

@@ -367,7 +367,7 @@ All tests use stand-ins. None reaches Telegram, a homeserver, `ragon web` or Doc
 - **`ragon chat status` does not list running turns,** which needs the bridge's own state. It names the messengers, the paired users and whether the unit runs.
 - **The `[chat]` settings of §10 are read** from the user-level config file's `[chat]` table.
 - **Telegram starts even when Telegram does not answer at boot.** The poller backs off and retries, and only a refused token (`Unauthorized`) is reported as needing `ragon chat telegram setup`.
-- **Approvals live in the bridge's memory.** One pending when the bridge restarts is forgotten by the bridge. The app-server's request stays open until another client (the web UI) answers it or the turn ends.
+- **Approvals live in the bridge's memory.** One pending when the bridge restarts is forgotten by the bridge. In a one-to-one chat the bridge notes in `open-cards.json` that a card was open: a yes, no or number sent as the first message after the restart is answered "That question expired when the bridge restarted" and is no prompt, and the chat's next card asks for its code. The app-server's request stays open until another client (the web UI) answers it or the turn ends.
 
 **Verified (on stand-ins only):**
 
