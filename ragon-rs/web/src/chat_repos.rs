@@ -9679,6 +9679,64 @@ mod tests {
         assert_main_reports_rollback_failure("update-ref").await;
     }
 
+    /// Commits on main in `wt`, presses main, and checks that the commit is still main's tip.
+    async fn assert_main_keeps_a_commit_made_on_main(server: &Arc<Server>, cookie: &str, first: &Value) {
+        let thread = first["thread"].as_str().unwrap();
+        let wt = PathBuf::from(first["cwd"].as_str().unwrap());
+        assert_eq!(git_stdout(&wt, &["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+        let records = load_index(&server.config.codex_home);
+        assert_eq!(records[0].branch.as_deref(), first["branch"].as_str(), "the record must still name the old branch");
+        std::fs::write(wt.join("unpushed.txt"), "not on the forge yet\n").unwrap();
+        git_sync(&wt, &["add", "unpushed.txt"]);
+        git_sync(&wt, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Unpushed work"]);
+        let committed = git_stdout(&wt, &["rev-parse", "HEAD"]);
+
+        let nonce = get_nonce(server, cookie, thread, "main").await;
+        let (status, _, body) =
+            post_json(server, cookie, "/api/repos/main", json!({ "thread": thread, "confirm": nonce })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(git_stdout(&wt, &["rev-parse", "refs/heads/main"]), committed, "pressing main dropped the commit made on main");
+        assert!(wt.join("unpushed.txt").exists(), "the committed file is gone from the worktree");
+    }
+
+    #[tokio::test]
+    async fn main_after_a_failed_save_and_rollback_keeps_a_commit_made_on_main() {
+        let s = scratch("main-after-failed-save");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        std::fs::write(server.config.user_config.as_ref().unwrap(), "[chat_repos]\nallow_main = [\"org/first\"]\n").unwrap();
+        let thread = first["thread"].as_str().unwrap();
+        let wt = PathBuf::from(first["cwd"].as_str().unwrap());
+        let index = index_path(&server.config.codex_home);
+        let good = std::fs::read(&index).unwrap();
+        let lock = wt.join(git_stdout(&wt, &["rev-parse", "--git-path", "index.lock"]).trim());
+        let nonce = get_nonce(&server, &cookie, thread, "main").await;
+        server.chat_repos.set_probe(Arc::new(RollbackLockProbe {
+            index: index.clone(),
+            lock: lock.clone(),
+            command: "checkout",
+            switched: false.into(),
+        }));
+        let (status, _, body) =
+            post_json(&server, &cookie, "/api/repos/main", json!({ "thread": thread, "confirm": nonce })).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert!(lock.exists(), "the switch back was not tried");
+
+        // Repair both, and stop the probe from putting the lock back at the next checkout.
+        server.chat_repos.set_probe(Arc::new(DamagingProbe(index.clone(), "no such command")));
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::write(&index, &good).unwrap();
+        assert_main_keeps_a_commit_made_on_main(&server, &cookie, &first).await;
+    }
+
+    #[tokio::test]
+    async fn main_after_a_checkout_of_main_by_hand_keeps_a_commit_made_on_main() {
+        let s = scratch("main-after-hand-checkout");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        std::fs::write(server.config.user_config.as_ref().unwrap(), "[chat_repos]\nallow_main = [\"org/first\"]\n").unwrap();
+        git_sync(Path::new(first["cwd"].as_str().unwrap()), &["checkout", "main"]);
+        assert_main_keeps_a_commit_made_on_main(&server, &cookie, &first).await;
+    }
+
     #[tokio::test]
     async fn a_switch_to_main_with_a_damaged_sibling_record_keeps_branch_index_and_nonce() {
         let s = scratch("index-sibling-damaged-main");
