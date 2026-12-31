@@ -377,6 +377,48 @@ def test_promote_restores_the_primary_backup_from_a_share_onto_a_secondary_with_
         assert conn.execute("select name from users").fetchall() == [("first-admin",)]
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6294: promote silently restores an older backup",
+)
+def test_promote_does_not_silently_skip_an_unreadable_newer_backup(tmp_path):
+    roots = tmp_path / "shares"
+    share = roots / "nas"
+    share.mkdir(parents=True)
+    primary_home = tmp_path / "primary"
+    member_home = tmp_path / "member"
+    _backup_home(primary_home, roots, accounts=True)
+    _backup_home(member_home, roots, accounts=False)
+    backup_time = datetime(2026, 12, 4, 9, tzinfo=UTC)
+    mount_options = {
+        "is_mount": lambda path: path == share,
+        "mount_source": lambda _path: "cifs://nas/backups:/",
+        "systemctl": lambda _args: 0,
+    }
+    primary = AdminBackups(primary_home, clock=lambda: backup_time, **mount_options)
+    member = AdminBackups(member_home, **mount_options)
+    passphrase = "correct horse battery"
+    primary.set_destination("nas", passphrase)
+    made = primary.run()
+    if not made["ok"]:
+        pytest.fail(f"the fixture did not make the older backup: {made}")
+    older = made["fields"]["file"]
+    newer = "ragon-backup-20261204T100000Z.bak"
+    (share / newer).write_bytes(b"truncated backup")
+    if backup_candidates(member) != [("nas", newer), ("nas", older)]:
+        pytest.fail("the fixture did not find both backups in newest-first order")
+
+    emergency, seen = make(tmp_path)
+    emergency.restore_newest = lambda given: _restore_newest(given, member)
+    answer = emergency.promote("12345678", passphrase)
+
+    assert answer["ok"] is False, f"promotion silently restored the older backup: {answer}"
+    assert newer in answer["error"]
+    assert seen["promoted"] == 0
+    assert not member.accounts_path.exists()
+
+
 def test_a_skipped_member_backup_on_another_share_leaves_no_destination_behind(
     tmp_path, monkeypatch
 ):
