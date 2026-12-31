@@ -448,6 +448,12 @@ On the primary, `ragon-admin node user` manages accounts (the full list is in
 | `log [--admin]` | the audit lines; `--admin` filters them to [Admin mode](../apps/admin.md) actions |
 | `usage [--days N]` | requests and tokens per user per day |
 
+The data of a removed account is kept for 30 days. Then the accounts service erases the account and its
+phone data; it looks for such accounts when it starts and every hour. This includes accounts that you
+removed with an older release: their 30 days count from the day of removal, so an account removed longer
+ago is erased when the service first starts after the update. Copy what you still need before you update.
+`log` names the id of each erased account and the places that you must check yourself.
+
 `move-threads --restore <manifest>` undoes a move. Keep both app servers stopped while it runs. It is
 refused once either home was used since the move, because it would write over the later work. An
 interrupted restore goes on only if both homes are as it left them. When it is refused, keep the backup

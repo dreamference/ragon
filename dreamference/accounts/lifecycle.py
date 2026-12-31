@@ -60,6 +60,24 @@ TEXT: Final[dict[str, str]] = {
     "lifecycle.stopped_session": "An admin stopped this session.",
     "lifecycle.stopped_key": "An admin revoked the key {target}.",
     "lifecycle.admin_stopped": "{kind} {target} of {name} is stopped.",
+    "lifecycle.scope_store": "Automatic erasure covers the database only for this non-default store.",
+    "lifecycle.scope_homes": (
+        "Automatic erasure covers the account record and phone data in its registered default homes."
+    ),
+    "lifecycle.scope_copies": (
+        "For account {uid}, separately check custom move-threads --root locations, "
+        "system homes provisioned with node user home --out, and migration backups "
+        "(including backups/move-threads-*). Copies outside the managed homes remain. "
+        "Use the migration manifest to identify this account's copies in shared backups."
+    ),
+    "lifecycle.erasure_pending": (
+        "Account {uid} is disabled. Phone-data erasure is pending. The service will retry hourly. "
+        "For a private home, ask a root operator to stop ragon-web-acct-{short}.service, "
+        "verify the full account id in {homes}/{short}/.ragon/web/served-account.json, "
+        "and give the accounts service user search access through the home, read access to "
+        "the marker and read/write/search access to the directories containing the phone data. "
+        "If the id differs, preserve the other account's files and correct the home mapping."
+    ),
 }
 
 SCHEMA: Final[str] = """
@@ -209,29 +227,18 @@ class AccountLifecycle:
         )
 
     def _scope(self, uid: str) -> str:
-        scope = (
-            "Automatic erasure covers the database only for this non-default store."
-            if self.store.path != self.store.default_path()
-            else "Automatic erasure covers the account record and phone data in its registered default homes."
-        )
-        return (
-            f"{scope} For account {uid}, separately check custom move-threads --root locations, "
-            "system homes provisioned with node user home --out, and migration backups "
-            "(including backups/move-threads-*). Copies outside the managed homes remain. "
-            "Use the migration manifest to identify this account's copies in shared backups."
-        )
+        default = self.store.path == self.store.default_path()
+        scope = self.text("lifecycle.scope_homes" if default else "lifecycle.scope_store")
+        return scope + " " + self.text("lifecycle.scope_copies", uid=uid)
 
     @staticmethod
     def pending_message(uid: str) -> str:
         """Describe the hourly retry and the operator step for an inaccessible private home."""
-        short = AccountsHome.short_id(uid)
-        return (
-            f"Account {uid} is disabled. Phone-data erasure is pending. The service will retry hourly. "
-            f"For a private home, ask a root operator to stop ragon-web-acct-{short}.service, "
-            f"verify the full account id in {HOMES}/{short}/.ragon/web/served-account.json, "
-            "and give the accounts service user search access through the home, read access to "
-            "the marker and read/write/search access to the directories containing the phone data. "
-            "If the id differs, preserve the other account's files and correct the home mapping."
+        return AccountLifecycle.text(
+            "lifecycle.erasure_pending",
+            uid=uid,
+            short=AccountsHome.short_id(uid),
+            homes=str(HOMES),
         )
 
     def _immediate_result(self, uid: str, username: str) -> dict[str, Any]:
@@ -401,17 +408,22 @@ class AccountLifecycle:
                 shutil.rmtree(entry)
 
     def _erase(self, user_id: str, username: str) -> bool:
+        """Wipe an expired account's files without the write lock, then remove its rows.
+
+        An expired keep is never restored, so nothing brings the account back in between; its rows
+        stay until the files are gone, and a wipe that failed or was cut off is done again.
+        """
         db = self.store.db
+        # Under the lock: a restore that began before the keep was over is finished by now.
         with db:
             db.execute("BEGIN IMMEDIATE")
-            kept = db.execute(
-                "SELECT 1 FROM lifecycle_removed JOIN users USING (user_id)"
-                " WHERE user_id = ? AND users.removed IS NOT NULL AND purge_after <= ?",
-                (user_id, self.clock()),
-            ).fetchone()
-            if kept is None:
+            if not self._erasable(user_id):
                 return False
-            self.wipe(user_id, username)
+        self.wipe(user_id, username)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if not self._erasable(user_id):
+                return False
             for table in (
                 "tokens",
                 "keys",
@@ -427,6 +439,14 @@ class AccountLifecycle:
                 db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
             db.execute("DELETE FROM device_codes WHERE approved_user_id = ?", (user_id,))
         return True
+
+    def _erasable(self, user_id: str) -> bool:
+        kept = self.store.db.execute(
+            "SELECT 1 FROM lifecycle_removed JOIN users USING (user_id)"
+            " WHERE user_id = ? AND users.removed IS NOT NULL AND purge_after <= ?",
+            (user_id, self.clock()),
+        ).fetchone()
+        return kept is not None
 
     def _finish_erasure(self, uid: str, username: str) -> None:
         try:

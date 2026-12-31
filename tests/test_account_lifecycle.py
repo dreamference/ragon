@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import sqlite3
 from contextlib import closing
 from pathlib import Path
 
@@ -101,9 +100,6 @@ def test_sweep_erases_only_the_expired(fx: Fixture) -> None:
     assert fx.life.sweep() == ["ana"]
 
 
-@pytest.mark.xfail(
-    strict=True, raises=sqlite3.OperationalError, reason="bug #5108: the wipe holds the write lock"
-)
 def test_slow_erasure_allows_an_unrelated_account_write(fx: Fixture) -> None:
     fx.life.remove("ana", "root")
     fx.now += KEEP_SECONDS
@@ -127,7 +123,49 @@ def test_slow_erasure_allows_an_unrelated_account_write(fx: Fixture) -> None:
     ]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5108: the erasure notices are not in the catalog")
+def test_an_account_cannot_be_restored_while_its_files_are_wiped(fx: Fixture) -> None:
+    fx.life.remove("ana", "root")
+    fx.now += KEEP_SECONDS
+
+    with closing(AccountsStore(fx.store.path, "node", fx.lines.append).db) as connection:
+        other = AccountsStore(fx.store.path, "node", fx.lines.append)
+        second = AccountLifecycle(other, wipe=lambda uid, name: None, clock=lambda: fx.now)
+
+        def wipe(user_id: str, username: str) -> None:
+            kept = connection.execute(
+                "SELECT 1 FROM lifecycle_removed WHERE user_id = ?", (user_id,)
+            )
+            assert kept.fetchone(), "the rows stay until the files are gone"
+            # Another process finds the same expired account and may finish it, never restore it.
+            with pytest.raises(AccountsError, match="is over"):
+                second.restore("ana", "root")
+            fx.wiped.append(username)
+
+        fx.life.wipe = wipe
+        fx.life.sweep()
+        other.db.close()
+
+    assert fx.wiped == ["ana"]
+    assert not fx.store.db.execute("SELECT 1 FROM users WHERE username = 'ana'").fetchone()
+    assert fx.life.removed() == []
+
+
+def test_a_failed_wipe_keeps_the_expired_account_for_the_next_sweep(fx: Fixture) -> None:
+    fx.life.remove("ana", "root")
+    fx.now += KEEP_SECONDS
+
+    def refuse(user_id: str, username: str) -> None:
+        raise PermissionError("the home cannot be entered")
+
+    wipe, fx.life.wipe = fx.life.wipe, refuse
+    assert fx.life.sweep() == []
+    assert fx.store.db.execute("SELECT 1 FROM lifecycle_removed").fetchone()
+    with pytest.raises(AccountsError, match="erasure is pending"):
+        fx.life.restore("ana", "root")
+    fx.life.wipe = wipe
+    assert fx.life.sweep() == ["ana"]
+
+
 def test_erasure_notices_come_from_the_text_catalog(
     fx: Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
