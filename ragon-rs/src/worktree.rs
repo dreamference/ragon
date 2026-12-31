@@ -648,10 +648,14 @@ fn keep_commit(session: &Session, commit: &str) -> Result<String, String> {
 /// the folder then. Not with `git worktree prune`, which is for the whole repository: it drops the git
 /// data of every worktree whose folder is gone.
 fn remove(session: &Session) -> Option<String> {
-    let _ = git(&session.source, &["worktree", "remove", "--force", &session.checkout.to_string_lossy()], None);
-    let _ = git(&session.source, &["branch", "-D", &session.branch], None);
+    let checkout = session.checkout.to_string_lossy();
+    let remove_entry = || git(&session.source, &["worktree", "remove", "--force", &checkout], None);
+    let _ = remove_entry();
     // What git left, of a locked worktree for one.
     let _ = std::fs::remove_dir_all(&session.checkout);
+    // The entry of a checkout git refused to remove, one with a broken `.git` for one. It holds the branch.
+    let _ = remove_entry();
+    let _ = git(&session.source, &["branch", "-D", &session.branch], None);
     let names = || std::fs::read_dir(&session.home).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
     for name in names().filter(|name| name == RECORD || user_pid(name).is_some() || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
         let _ = std::fs::remove_file(session.home.join(name));
@@ -1353,7 +1357,6 @@ mod tests {
 
     /// #5404: git refuses to remove a checkout whose `.git` is broken; its entry and branch go all the same.
     #[test]
-    #[ignore = "bug #5404"]
     fn removing_a_session_with_a_broken_checkout_drops_its_entry_and_branch() {
         let fixture = Fixture::new("broken-checkout");
         let (home, repo) = (fixture.home(), fixture.repo());

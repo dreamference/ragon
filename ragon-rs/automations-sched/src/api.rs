@@ -1409,12 +1409,16 @@ impl Api {
             // of every worktree whose folder is elsewhere. Git finds a missing folder by its real path only.
             if let Some(wt) = wt_path.as_deref().filter(|wt| !wt.exists()) {
                 let gone = crate::host::canonicalize_existing_prefix(wt);
-                let _ = git_long(root, &["worktree", "remove", "--force", &crate::host::git_path(&gone)]);
+                let gone = crate::host::git_path(&gone);
+                // Twice `--force` for a locked entry, as for a folder that is still there.
+                if !git_long(root, &["worktree", "remove", "--force", &gone]).is_ok_and(|o| o.status.success()) {
+                    let _ = git_long(root, &["worktree", "remove", "--force", "--force", &gone]);
+                }
             }
             let deleted = git_long(root, &["branch", "-D", "--", branch]).is_ok_and(|o| o.status.success());
             if !deleted && git_ok(root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
-                record.worktree = None;
-                let _ = self.store.save_run(&record);
+                // The run keeps its worktree path: the next discard needs it to remove the entry that
+                // may still hold the branch.
                 return error(500, format!("not discarded: could not delete branch `{branch}`; it is kept on the run"));
             }
         }

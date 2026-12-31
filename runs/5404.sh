@@ -22,4 +22,9 @@ check ragon/supervisor '--test job_plumbing' removing_a_jobs_tree_keeps_the_git_
 check ragon/automations-sched '--test api' discard_keeps_the_git_data_of_a_moved_worktree
 check ragon/web --lib chat_repos::tests::a_moved_checkout_keeps_its_git_data
 check ragon --lib night_run::tests::a_night_keeps_the_git_data_of_a_moved_worktree
+check ragon/automations-sched --lib host::tests::git_gets_a_canonical_windows_path_without_the_verbatim_prefix
+check ragon/automations-sched '--test api' discard_removes_a_locked_entry_whose_folder_is_gone
+check ragon/automations-sched '--test api' a_discard_that_could_not_remove_the_entry_can_be_tried_again
+check ragon/web --lib chat_repos::tests::a_checkout_under_a_linked_folder_is_made_again_without_its_parent
+check ragon --lib worktree::tests::removing_a_session_with_a_broken_checkout_drops_its_entry_and_branch
 finish_run

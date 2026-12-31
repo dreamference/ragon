@@ -760,7 +760,6 @@ fn assert_discarded(rig: &Rig, repo: &std::path::Path) {
 
 /// #5404: a locked entry whose folder is gone goes as a locked folder does, with `--force` twice.
 #[test]
-#[ignore = "bug #5404"]
 fn discard_removes_a_locked_entry_whose_folder_is_gone() {
     let (rig, _work, repo, wt) = run_without_its_folder();
     git_cmd(&repo, &["worktree", "lock", wt.to_str().unwrap()]);
@@ -771,7 +770,6 @@ fn discard_removes_a_locked_entry_whose_folder_is_gone() {
 /// #5404: a discard git could not finish keeps the folder on the run, so the next one still removes the entry.
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #5404"]
 fn a_discard_that_could_not_remove_the_entry_can_be_tried_again() {
     use std::os::unix::fs::PermissionsExt;
     let (rig, _work, repo, wt) = run_without_its_folder();
