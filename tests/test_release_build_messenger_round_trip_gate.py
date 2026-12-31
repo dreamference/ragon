@@ -52,8 +52,8 @@ def _round_trip(**switches: str) -> str:
 
 
 def test_without_a_binary_all_cases_skip_and_fail_under_the_gate() -> None:
-    assert _round_trip().startswith("3 skipped")
-    assert _round_trip(RAGON_RELEASE_GATE="1").startswith("3 failed")
+    assert _round_trip().startswith("7 skipped")
+    assert _round_trip(RAGON_RELEASE_GATE="1").startswith("7 failed")
 
 
 def _run_step(tmp_path: Path, summary: str, status: int = 0, binary: str = "/bin/sh") -> int:
@@ -77,9 +77,9 @@ def _run_step(tmp_path: Path, summary: str, status: int = 0, binary: str = "/bin
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a shell stand-in for python")
 def test_the_step_needs_all_cases_passed(tmp_path: Path) -> None:
-    assert _run_step(tmp_path / "all", "3 passed in 36.90s") == 0
-    assert _run_step(tmp_path / "skipped", "3 skipped in 0.14s") != 0
-    assert _run_step(tmp_path / "one-skipped", "2 passed, 1 skipped in 2.00s") != 0
-    assert _run_step(tmp_path / "failed", "3 failed in 3.00s", status=1) != 0
-    assert _run_step(tmp_path / "crash", "3 passed in 36.90s", status=1) != 0
-    assert _run_step(tmp_path / "no-binary", "3 passed in 36.90s", binary="/nonexistent") != 0
+    assert _run_step(tmp_path / "all", "7 passed in 36.90s") == 0
+    assert _run_step(tmp_path / "skipped", "7 skipped in 0.14s") != 0
+    assert _run_step(tmp_path / "one-skipped", "6 passed, 1 skipped in 2.00s") != 0
+    assert _run_step(tmp_path / "failed", "7 failed in 3.00s", status=1) != 0
+    assert _run_step(tmp_path / "crash", "7 passed in 36.90s", status=1) != 0
+    assert _run_step(tmp_path / "no-binary", "7 passed in 36.90s", binary="/nonexistent") != 0
