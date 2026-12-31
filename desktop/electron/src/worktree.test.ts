@@ -22,6 +22,7 @@ import { samePath } from "./platform";
 import { Tasks, type TaskEvent } from "./tasks";
 import * as userFs from "./userfs";
 import * as worktree from "./worktree";
+import { WorktreeCleanup } from "./worktree-cleanup";
 import * as worktreeUse from "./worktree-use";
 import { skipWithoutLinks } from "./symlink-support";
 import { nodeScript } from "./test-ragon";
@@ -2065,4 +2066,41 @@ describe("a worktree with a session at work", () => {
     await expect(worktree.remove(source, made.root, root, "thread-1", home)).rejects.toThrow("cannot tell");
     expect(fs.existsSync(made.root)).toBe(true);
   });
+});
+
+describe("the clean-up and the chats' links", () => {
+  /** A managed worktree of `sourceCwd` that belongs to `thread`, and that chat's link to it. */
+  async function linked(sourceCwd: string, root: string, thread: string) {
+    const made = await worktree.create({ sourceCwd, base: null, withChanges: false, worktreeRoot: root });
+    await worktree.bindThread(made.root, thread);
+    return { checkout: made.root, cwd: made.cwd, source: made.sourceRoot, sourceCwd, location: "worktree", snapshot: null as string | null };
+  }
+
+  /** One pass that keeps `keep` checkouts, with every chat idle; `order` names the chats from the oldest to the newest. */
+  function pass(source: string, root: string, prefs: Prefs, keep: number, order: string[]) {
+    const later = Date.now() / 1000 + 1000;
+    return new WorktreeCleanup().run(
+      { sourceCwd: source, otherSources: [], spare: "", running: [], shown: null, activity: Object.fromEntries(order.map((id, index) => [id, later + index])) },
+      prefs, async () => ({ config: { desktop: { "worktree-keep-count": keep } } }), () => root,
+      async () => ({ result: { thread: { status: { type: "idle" } } } }), () => () => undefined, agentHome);
+  }
+
+  it.fails("keeps a worktree that another chat uses as its local checkout, and removes the next oldest (bug #6812)", async () => {
+    const { source, root } = repo();
+    const shared = await linked(source, root, "chat-a");
+    // Chat B was started in chat A's worktree, moved to one of its own, and came back to Local.
+    const other = { ...(await linked(shared.checkout, root, "chat-b")), location: "local", handedOff: true };
+    expect(await samePath(other.source, shared.checkout)).toBe(true);
+    const plain = await linked(source, root, "chat-c");
+    const newest = await linked(source, root, "chat-d");
+    const prefs = new Prefs(path.join(path.dirname(source), "prefs"));
+    prefs.write({ worktreeThreads: { "chat-a": shared, "chat-b": other, "chat-c": plain, "chat-d": newest } });
+
+    const result = await pass(source, root, prefs, 3, ["chat-a", "chat-b", "chat-c", "chat-d"]);
+    expect(result.errors).toEqual([]);
+    expect(result.removed.map((entry) => entry.thread)).toEqual(["chat-c"]);
+    expect(fs.existsSync(path.join(shared.checkout, "src", "main.py"))).toBe(true);
+    expect(fs.existsSync(plain.checkout)).toBe(false);
+    expect(fs.existsSync(newest.checkout)).toBe(true);
+  }, 60_000);
 });
