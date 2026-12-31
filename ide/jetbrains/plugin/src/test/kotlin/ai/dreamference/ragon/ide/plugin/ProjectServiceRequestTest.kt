@@ -28,6 +28,10 @@ class ProjectServiceRequestTest {
                     printf '{"id":"%s","result":{}}\n' "${'$'}id"
                     printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"sub-1","turnId":"u","itemId":"m","delta":"x"}}' ;;
                 *'"method":"review/start"'*)
+                    if [[ "${'$'}line" != *'"threadId":"thread-1"'* ]]; then
+                        printf '{"id":"%s","error":{"code":-32000,"message":"review used the wrong thread"}}\n' "${'$'}id"
+                        continue
+                    fi
                     reviews=${'$'}((reviews + 1))
                     if [ "${'$'}reviews" = 1 ]; then printf '{"id":"%s","error":{"code":-32000,"message":"review refused by the server"}}\n' "${'$'}id"
                     else printf '{"id":"%s","__ragonFailed":"review refused by the policy"}\n' "${'$'}id"; fi ;;
@@ -53,10 +57,12 @@ class ProjectServiceRequestTest {
     }
 
     @Test
-    fun theWindowsThreadIsActedOnNotTheLastOneHeard() = withService { service, approvals, _ ->
+    fun theWindowsThreadIsActedOnNotTheLastOneHeard() = withService { service, approvals, log ->
         assertEquals(null, service.submit("hello", null))
         await("the sub-agent's message") { approvals.lastThread == "sub-1" }
         assertEquals("thread-1", approvals.reviewableThread())
+        assertEquals(true, approvals.reviewChanges())
+        await("review sent to the window thread") { log.any { "review refused by the server" in it } }
     }
 
     private fun withService(test: (RagonProjectService, ApprovalCoordinator, List<String>) -> Unit) {
