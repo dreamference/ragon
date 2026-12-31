@@ -2621,6 +2621,8 @@ done
                             }
                         }
                         if count == 3 {
+                            // The end of the connection reaches the daemon late, as on a loaded machine.
+                            tokio::time::sleep(Duration::from_millis(600)).await;
                             return;
                         }
                     }
@@ -2672,6 +2674,7 @@ done
     }
 
     #[tokio::test]
+    #[should_panic(expected = "left: 4")] // bug #6792: the records are read before the third turn has ended
     async fn an_accepted_message_is_one_trace_named_beside_the_turn_and_nothing_with_telemetry_off() {
         for on in [true, false] {
             let dir = exclusive_dir();
