@@ -1310,6 +1310,11 @@ impl BrowserSession {
         Instant::now() + self.command_timeout
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_command_timeout_for_test(&mut self, timeout: Duration) {
+        self.command_timeout = timeout;
+    }
+
     /// Send a DevTools command, buffering any intervening agent-tab events in wire order.
     pub fn send_command(
         &mut self,

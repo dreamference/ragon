@@ -4143,6 +4143,9 @@ pub(crate) mod tests {
         /// A redirect hop (method, url, type) the browser pauses once `requestId` continues.
         on_continue: HashMap<String, (String, String, String)>,
         redirect_delay: Option<std::time::Duration>,
+        /// Continuing `requestId` commits the page at the URL after the delay, from another thread.
+        late_commit: HashMap<String, (std::time::Duration, String)>,
+        commit_due: Option<(std::time::Duration, String)>,
         /// Pop-ups a click opens: (target id, session id, method, url of its first request).
         click_popups: HashMap<u32, Vec<(String, String, String, String)>>,
         /// First request of an attached pop-up, paused when it is resumed: session -> (method, url).
@@ -4187,6 +4190,8 @@ pub(crate) mod tests {
                 paused_session_override: None,
                 on_continue: HashMap::new(),
                 redirect_delay: None,
+                late_commit: HashMap::new(),
+                commit_due: None,
                 click_popups: HashMap::new(),
                 popup_requests: HashMap::new(),
                 refuse_auto_attach: HashSet::new(),
@@ -4240,9 +4245,22 @@ pub(crate) mod tests {
                 }
                 let reply =
                     guard.handle_cmd(id, &method, session_id.as_deref(), &params, &mut writer);
-                drop(guard);
+                let commit_due = guard.commit_due.take();
+                // The reply goes out under the lock, so a late commit cannot write into it.
                 if write!(writer, "{reply}\0").is_err() {
                     break;
+                }
+                drop(guard);
+                if let Some((delay, url)) = commit_due {
+                    let state = Arc::clone(&state);
+                    let mut writer = writer.try_clone().unwrap();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(delay);
+                        let mut guard = state.lock().unwrap();
+                        guard.navigate_to(&url, &mut writer);
+                        let loaded = json!({"method": "Page.loadEventFired", "sessionId": guard.session_id});
+                        let _ = write!(writer, "{loaded}\0");
+                    });
                 }
             }
         }
@@ -4379,6 +4397,7 @@ pub(crate) mod tests {
                 }
                 (Some(sid), "Fetch.continueRequest") => {
                     let request_id = params["requestId"].as_str().unwrap_or_default();
+                    self.commit_due = self.late_commit.remove(request_id);
                     if self.redirect_delay.is_some() && request_id.ends_with("-hop") {
                         self.navigate_to("http://127.0.0.1:8080/saved", writer);
                         let _ = write!(
@@ -4605,7 +4624,9 @@ pub(crate) mod tests {
                         }
                         if let Some(requests) = self.click_requests.get(&clicked_bid).cloned() {
                             for (i, (method, url, kind)) in requests.iter().enumerate() {
-                                if self.redirect_delay.is_some() && kind == "Document" {
+                                if (self.redirect_delay.is_some() || !self.late_commit.is_empty())
+                                    && kind == "Document"
+                                {
                                     let _ = write!(
                                         writer,
                                         "{}\0",
@@ -9687,6 +9708,73 @@ pub(crate) mod tests {
             "bug #6136: the approved POST redirect was not continued; {result}"
         );
         assert_eq!(result["result"]["isError"], false, "{result}");
+    }
+
+    /// Clicks "Next", which loads a page of a new origin (with `hop`, through a redirect from a
+    /// page of the same origin), and answers the origin question after `think`. The page commits
+    /// a while after the request continues; the settle time is one second.
+    fn click_to_a_new_origin(think: Duration, hop: bool) {
+        const TARGET: &str = "https://other.example/landing";
+        let (rd, ad, state, recorded, dir, channel, _turn) = mutation_fixture();
+        crate::policy::ask_on_new_sites(dir.path());
+        let save = ref_of(&rd, &ad, &channel, "button \"Next\"");
+        {
+            let mut mock = state.lock().unwrap();
+            let first = if hop { "http://127.0.0.1:8080/step" } else { TARGET };
+            mock.click_requests
+                .insert(13, vec![("GET".into(), first.into(), "Document".into())]);
+            let mut last = "req-13-0".to_owned();
+            if hop {
+                mock.on_continue
+                    .insert(last.clone(), ("GET".into(), TARGET.into(), "Document".into()));
+                last.push_str("-hop");
+            }
+            mock.late_commit
+                .insert(last, (Duration::from_millis(400), TARGET.into()));
+        }
+        rd.session()
+            .lock()
+            .unwrap()
+            .set_command_timeout_for_test(Duration::from_secs(1));
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": save, "element": "Next"}),
+            |_| {
+                std::thread::sleep(think);
+                // The page returned is of the new origin too, so the answer has to cover it.
+                "always"
+            },
+        );
+        assert_eq!(prompts.len(), 1, "{prompts:?}");
+        let refused = calls(&recorded, "Fetch.failRequest");
+        assert!(refused.is_empty(), "{refused:?} {result}");
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        assert!(
+            result.to_string().contains(&format!("Page {TARGET}")),
+            "bug #6708: the click returned the page from before the navigation; {result}"
+        );
+    }
+
+    #[test]
+    fn a_click_to_a_new_origin_returns_the_new_page() {
+        click_to_a_new_origin(Duration::ZERO, false);
+        click_to_a_new_origin(Duration::ZERO, true);
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #6708: the click returned the page from before the navigation")]
+    fn a_slow_approval_does_not_use_up_the_settle_time() {
+        click_to_a_new_origin(Duration::from_millis(1500), false);
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #6708: the click returned the page from before the navigation")]
+    fn a_slow_approval_of_a_redirect_hop_does_not_use_up_the_settle_time() {
+        click_to_a_new_origin(Duration::from_millis(1500), true);
     }
 
     #[test]
