@@ -94,7 +94,7 @@ def printed(said: str, code: int) -> tuple[str, int]:
         check=False,
     )
     assert not done.stderr
-    return done.stdout.decode(), done.returncode
+    return done.stdout.decode().replace("\r\n", "\n"), done.returncode
 
 
 def test_a_credential_mismatch_and_a_refused_profile_are_told_without_the_accounts():
@@ -147,7 +147,6 @@ def test_the_two_account_step_is_green_for_exactly_its_four_tests():
     assert printed(good, 101)[1] == 101  # cargo's own error is never turned into a pass
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6604: captured Windows stdout keeps CRLF")
 def test_printed_normalizes_windows_stdout(tmp_path, monkeypatch):
     script = tmp_path / "windows_stdout.py"
     script.write_text(
