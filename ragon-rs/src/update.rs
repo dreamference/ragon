@@ -1056,7 +1056,8 @@ fn installed_app_with(install_dir: &Path, root: Option<u32>) -> Option<(PathBuf,
             }
         },
     };
-    let Some(record) = parse_app_record(&text) else {
+    // A path from nowhere says as little as no path: it is not "the app is gone" (tracker #4388).
+    let Some(record) = parse_app_record(&text).filter(|record| record.path.is_absolute()) else {
         return app_left(format!("{} is not a record of it. Install the app again, then run `ragon update`", file.display()));
     };
     let app = record.path.display();
