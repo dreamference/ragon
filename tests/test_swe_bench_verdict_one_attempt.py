@@ -17,9 +17,11 @@ IDS = [f"repo__r-{n}" for n in range(357)]
 
 def write(path: Path, resolved, ids=IDS) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"results": {i: {"resolved": i in resolved} for i in ids}}), encoding="utf-8"
-    )
+    report = {
+        "benchmark_form": "standard",
+        "results": {i: {"resolved": i in resolved} for i in ids},
+    }
+    path.write_text(json.dumps(report), encoding="utf-8")
     return path
 
 

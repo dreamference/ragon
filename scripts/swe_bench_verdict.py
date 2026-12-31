@@ -62,7 +62,6 @@ PASS: Final[int] = 0
 FAIL: Final[int] = 1
 ERROR: Final[int] = 2
 # --candidate-commit: the commit the candidate run was built from, all 40 hex digits.
-GRADING_SERIES: Final = re.compile(r"eval(-.+)?")
 FULL_COMMIT: Final = re.compile(r"^[0-9a-f]{40}$")
 
 
