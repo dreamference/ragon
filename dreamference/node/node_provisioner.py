@@ -574,7 +574,7 @@ class NodeProvisioner:
 
     def _step_models(self, host: str, session: FleetSession) -> bool:
         state = self._state(host)
-        missing = FleetProbe.missing_models(state, self.plan["folders"])
+        missing = self._unverified_models(state, session)
         needed = FleetModelPlan.bytes_needed(missing)
         if not FleetModelPlan.fits(float(state.get("free_gb") or 0), needed):
             return self._fail(
@@ -601,27 +601,38 @@ class NodeProvisioner:
             )
         return True
 
+    def _unverified_models(self, state: dict[str, str], session: FleetSession) -> list[str]:
+        folders = self.plan["folders"]
+        missing = FleetProbe.missing_models(state, folders)
+        fetch = FleetHubFetch(session, str(state.get("hub")), FleetModelPlan.hub())
+        check_ref = self.options.get("model_source") != HUB_SOURCE
+        return [
+            folder
+            for folder in folders
+            if folder in missing or not fetch.verify(folder, check_ref=check_ref)
+        ]
+
     def _fetch_models(self, host: str, session: FleetSession, missing: list[str]) -> bool:
-        """Brings the model folders to the machine: rsync from here, or from Hugging Face (`hf`)."""
+        """Repairs unverified folders with a usable local snapshot, or uses the Hub."""
         if self.options.get("model_source") == HUB_SOURCE:
             return self._models_from_hub(host, session, missing)
         hub = self._state(host).get("hub")
-        absent = [folder for folder in missing if not FleetModelPlan.local_folders([folder])]
-        if absent and self.options.get("model_source") != HUB_SOURCE:
+        fetch = FleetHubFetch(session, str(hub), FleetModelPlan.hub())
+        absent = [folder for folder in missing if fetch.manifest(folder) is None]
+        if absent:
             return self._fail(
                 host,
                 "copy the model",
-                f"this machine does not have {', '.join(map(FleetHubFetch.repo_of, absent))}",
+                f"this machine does not have a complete snapshot for {', '.join(map(FleetHubFetch.repo_of, absent))}",
                 f"ragon-admin model download {self.model}",
             )
-        # Every folder held here: one there may be cut short, and rsync sends nothing to a whole one.
-        for folder in FleetModelPlan.local_folders(self.plan["folders"]):
-            copied = session.rsync(folder, f"{hub}/{folder.name}", attempts=COPY_ATTEMPTS)
-            if copied.returncode != 0:
+        for folder in missing:
+            copied = session.rsync(fetch.hub / folder, f"{hub}/{folder}", attempts=COPY_ATTEMPTS)
+            if copied.returncode != 0 or not fetch.verify(folder, check_ref=True):
                 return self._fail(
                     host,
                     "copy the model",
-                    copied.stderr.strip()[-200:],
+                    copied.stderr.strip()[-200:] or f"{folder}: the copied snapshot did not verify",
                     f"ragon-admin node provision {host}",
                 )
         return True
@@ -642,23 +653,12 @@ class NodeProvisioner:
         Returns:
             bool: True when every folder is there and checked (a failure is already recorded).
         """
-        from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
-
         state = self._state(host)
         fetch = FleetHubFetch(session, str(state.get("hub")), FleetModelPlan.hub())
-        # A folder the node shows may still be cut short: each is downloaded or compared again. One
-        # held here without a snapshot has nothing to compare with.
-        here = [
-            path.name
-            for path in FleetModelPlan.local_folders(self.plan["folders"])
-            if path.name in missing or (path / "snapshots").is_dir()
-        ]
-        absent = [folder for folder in self.plan["folders"] if folder not in here]
+        here = [folder for folder in missing if fetch.manifest(folder) is not None]
+        absent = [folder for folder in missing if folder not in here]
         for folder in absent:
-            released = ModelMatrixRegistry.get_release_source(FleetHubFetch.repo_of(folder))
-            if folder not in missing and released is not None:
-                continue  # Not on the Hub and not held here: nothing to fetch it from again.
-            if not self._download_unchecked(host, fetch, folder):
+            if not self._download_without_sender(host, fetch, folder):
                 return False
         for folder in here:
             sys.stdout.write(f"⏬ {host}: {folder} from Hugging Face (the node downloads it).\n")
@@ -680,7 +680,7 @@ class NodeProvisioner:
         self.results[host]["models_verified"] = not absent
         return True
 
-    def _download_unchecked(self, host: str, fetch: FleetHubFetch, folder: str) -> bool:
+    def _download_without_sender(self, host: str, fetch: FleetHubFetch, folder: str) -> bool:
         """Has the node download a repository this machine does not have, at its pinned commit.
 
         Args:
@@ -702,7 +702,8 @@ class NodeProvisioner:
                 f"{repo} is not on Hugging Face and this machine does not have it",
                 f"ragon-admin model download {self.model}",
             )
-        if fetch.download(repo, ModelMatrixRegistry.pinned_revision(repo) or "main") != 0:
+        revision = ModelMatrixRegistry.pinned_revision(repo) or "main"
+        if fetch.download(repo, revision, verify_inventory=True) != 0:
             return self._fail(
                 host,
                 "fetch the model",
@@ -1016,7 +1017,10 @@ class NodeProvisioner:
 
     def _describe_dry_run(self, host: str) -> None:
         state = self._state(host)
-        changes = [*self._dry_run_install(state), *self._dry_run_models(state)]
+        changes = [
+            *self._dry_run_install(state),
+            *self._dry_run_models(state, self._unverified_models(state, self.sessions[host])),
+        ]
         node_id = state.get("node_id", "")
         if not node_id or NodePairing.find(node_id, browse=False) is None:
             changes.append("pair (node add over the session)")
@@ -1056,15 +1060,13 @@ class NodeProvisioner:
             changes.append("node enable --no-web")
         return changes
 
-    def _dry_run_models(self, state: dict[str, str]) -> list[str]:
+    def _dry_run_models(self, state: dict[str, str], missing: list[str]) -> list[str]:
         """The weights, images, SearXNG and assignment a dry run names for one probed machine."""
         from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
 
         from_hub = self.options.get("model_source") == HUB_SOURCE
         verb = "download from Hugging Face" if from_hub else "copy"
-        changes = [
-            f"{verb} {folder}" for folder in FleetProbe.missing_models(state, self.plan["folders"])
-        ]
+        changes = [f"{verb} {folder}" for folder in missing]
         changes += [
             f"image {image}"
             for image in FleetProbe.missing_images(

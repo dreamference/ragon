@@ -193,7 +193,7 @@ class FleetProbe:
         """Args: state: A parsed probe. folders: The folders the node needs.
 
         Returns:
-            List[str]: Those it lacks.
+            List[str]: Those with no snapshot directory. A shown folder still needs verification.
         """
         return [folder for folder in folders if state.get(f"model:{folder}") != _FLAG_ON]
 

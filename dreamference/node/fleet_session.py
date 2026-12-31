@@ -374,15 +374,9 @@ class FleetSession:
     ) -> subprocess.CompletedProcess:
         """Copies a folder there over the session.
 
-        `rsync -aH --partial --append-verify`, so the hub cache's links survive and an interrupted
-        copy resumes where it stopped.
-
-        A copy over the internet (a node at another site, through the overlay) drops now and then:
-        rsync gives up after `--timeout` of silence, the ssh keep-alive notices a dead path, and
-        when the exit code says the connection went, the copy is started again (up to `attempts`
-        times), carrying on from the partial file instead of from zero. A weight file is named by
-        its SHA-256 in the hub cache, so `--append-verify` (append, then check the whole file) is
-        safe and spares re-reading what already arrived. Any other exit is a real failure.
+        Rsync keeps the cache links and uses a retained partial file as a basis for its delta.
+        A checksum comparison also detects damaged files of the same size, even if their
+        timestamps match. A dropped connection is retried up to `attempts` times.
 
         Args:
             source: The local folder.
@@ -426,7 +420,8 @@ class FleetSession:
             "rsync",
             "-aH",
             "--partial",
-            "--append-verify",
+            "--checksum",
+            "--exclude=*.incomplete",
             "--timeout=120",
             "--mkpath",
             *([f"--files-from={listing}"] if listing is not None else []),

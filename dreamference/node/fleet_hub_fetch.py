@@ -55,15 +55,33 @@ NOT_ON_HUB: Final[int] = 3
 
 REMOTE_PYTHON: Final[str] = "$HOME/.local/share/dreamference/venv/bin/python"
 
-# Reads: repository, commit, hub cache folder. Exit 0 downloaded (unfinished files resume), 3 not on
-# the Hub, 1 anything else (the network, mostly).
+# Reads repository, commit, cache and whether the Hub must supply the inventory. Exit 0 downloaded,
+# 3 not on the Hub, 1 otherwise.
 DOWNLOAD_SCRIPT: Final[str] = """
+import hashlib
 import sys
-from huggingface_hub import snapshot_download
+from pathlib import Path
+
+from huggingface_hub import HfApi, snapshot_download
 from huggingface_hub.utils import RepositoryNotFoundError, RevisionNotFoundError
-repo, revision, cache = sys.argv[1:4]
+repo, revision, cache, verify_inventory = sys.argv[1:5]
 try:
-    snapshot_download(repo_id=repo, revision=revision, cache_dir=cache, max_workers=4)
+    # Without a sender's manifest, require a fresh Hub inventory. snapshot_download can otherwise
+    # return an existing snapshot directory even when it could not contact the Hub.
+    info = HfApi().model_info(repo, revision=revision, files_metadata=True) if verify_inventory == "1" else None
+    snapshot = Path(snapshot_download(repo_id=repo, revision=revision, cache_dir=cache, max_workers=4))
+    if info is not None:
+        if not info.sha or snapshot.name != info.sha or not info.siblings:
+            raise ValueError("the Hub did not identify this snapshot and its files")
+        for entry in info.siblings:
+            path = snapshot / entry.rfilename
+            if not path.is_file() or entry.size is None or path.stat().st_size != entry.size:
+                raise ValueError(f"{entry.rfilename}: missing or wrong size")
+            if entry.lfs is not None:
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if digest != entry.lfs.sha256:
+                    raise ValueError(f"{entry.rfilename}: wrong checksum")
 except (RepositoryNotFoundError, RevisionNotFoundError) as error:
     print(f"not on the Hub: {error}", file=sys.stderr)
     sys.exit(3)
@@ -76,7 +94,9 @@ except Exception as error:
 LAN_RETRY_CODES: Final[str] = "10|12|30|35|255"
 
 # The LAN copy's rsync; its source is `./`, the folder the donor's `rrsync -ro` serves.
-LAN_RSYNC: Final[str] = "rsync -aH --safe-links --partial --append-verify --timeout=120 --mkpath"
+LAN_RSYNC: Final[str] = (
+    "rsync -aH --safe-links --partial --checksum --exclude=*.incomplete --timeout=120 --mkpath"
+)
 # What may go into the forced command: an absolute path of plain characters, and a folder name.
 # Neither may climb or stand still (`..`, `.`).
 PLAIN_PATH: Final[re.Pattern] = re.compile(r"(?:/(?!\.\.?(?:/|$))[A-Za-z0-9._+-]+)+")
@@ -131,45 +151,44 @@ class FleetHubFetch:
         return folder.removeprefix("models--").replace("--", "/", 1)
 
     def manifest(self, folder: str) -> tuple[str, dict[str, str]] | None:
-        """Names every file of this machine's snapshot with its SHA-256.
-
-        The snapshot is the registry's pin when this cache has it, else the one `refs/main` names,
-        else the only one. A large file's checksum is its blob's name; the others are hashed.
-
-        Args:
-            folder: A hub cache folder name.
-
-        Returns:
-            tuple[str, dict[str, str]] | None: The commit and `{path in the snapshot: sha256}`; None
-            when this machine has no snapshot of it.
-        """
+        """Returns the expected snapshot hashes when this machine has a usable source."""
+        from dreamference.hardware.checkpoint_files import CheckpointFiles
         from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 
+        repo = self.repo_of(folder)
         root = self.hub / folder
         snapshots = root / "snapshots"
-        if not snapshots.is_dir():
+        release = ModelMatrixRegistry.get_release_source(repo)
+        try:
+            if release is not None:
+                revision = release["revision"]
+                files = {name: pin["sha256"] for name, pin in release["files"].items()}
+                base = snapshots / revision
+                if files and all((base / name).is_file() for name in files):
+                    return revision, files
+                return None
+
+            pin = ModelMatrixRegistry.pinned_revision(repo)
+            main = root / "refs" / "main"
+            revision = pin or (main.read_text().strip() if main.is_file() else "")
+            if not revision or not CheckpointFiles.is_complete(
+                self.hub, repo, revision, tokenizer=False
+            ):
+                return None
+
+            base = snapshots / revision
+            files = {}
+            for path in sorted(base.rglob("*")):
+                if path.is_dir() and not path.is_symlink():
+                    continue
+                real = path.resolve()
+                if not real.is_file() or real.name.endswith(".incomplete"):
+                    return None
+                relative = path.relative_to(base).as_posix()
+                files[relative] = real.name if LFS_BLOB.fullmatch(real.name) else self._sha256(real)
+            return (revision, files) if files else None
+        except (OSError, RuntimeError):
             return None
-        names = sorted(path.name for path in snapshots.iterdir() if path.is_dir())
-        pin = ModelMatrixRegistry.pinned_revision(self.repo_of(folder))
-        main = root / "refs" / "main"
-        main_commit = main.read_text().strip() if main.is_file() else ""
-        revision = next(
-            (name for name in (pin, main_commit) if name and name in names),
-            names[0] if len(names) == 1 else "",
-        )
-        if not revision:
-            return None
-        files: dict[str, str] = {}
-        base = snapshots / revision
-        for path in sorted(base.rglob("*")):
-            if path.is_dir():
-                continue
-            relative = path.relative_to(base).as_posix()
-            real = path.resolve()
-            if not real.is_file():
-                continue
-            files[relative] = real.name if LFS_BLOB.fullmatch(real.name) else self._sha256(real)
-        return revision, files
 
     @classmethod
     def _sha256(cls, path: Path) -> str:
@@ -181,12 +200,13 @@ class FleetHubFetch:
 
     # -- the download -----------------------------------------------------------------------------
 
-    def download(self, repo: str, revision: str) -> int:
+    def download(self, repo: str, revision: str, *, verify_inventory: bool = False) -> int:
         """Has the machine download one repository at one commit, again while the line drops.
 
         Args:
             repo: The Hugging Face repository.
             revision: The commit.
+            verify_inventory: Check the Hub inventory if there is no local manifest.
 
         Returns:
             int: 0 when downloaded, `NOT_ON_HUB` when the Hub has no such repository or commit, 1
@@ -195,7 +215,7 @@ class FleetHubFetch:
         line = (
             f"HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DOWNLOAD_TIMEOUT=60 {REMOTE_PYTHON} -c "
             f"{shlex.quote(DOWNLOAD_SCRIPT)} {shlex.quote(repo)} {shlex.quote(revision)} "
-            f"{shlex.quote(self.remote_hub)}"
+            f"{shlex.quote(self.remote_hub)} {int(verify_inventory)}"
         )
         code = 1
         for attempt in range(1, HF_ATTEMPTS + 1):
@@ -236,19 +256,37 @@ class FleetHubFetch:
             digest, _, name = line.partition("  ")
             if digest and name:
                 theirs[name] = digest
-        return [name for name, digest in files.items() if theirs.get(name) != digest]
+        bad = [name for name, digest in files.items() if theirs.get(name) != digest]
+        return bad or (list(files) if answer.returncode else [])
 
-    def verify(self, folder: str) -> bool:
+    def verify(self, folder: str, *, check_ref: bool = False) -> bool:
         """Checks a whole folder against this machine's by SHA-256.
 
         Args:
             folder: A hub cache folder name.
+            check_ref: Check the reference copied with an unpinned snapshot.
 
         Returns:
-            bool: True when every file of this machine's snapshot is there and equal.
+            bool: True when every required file is there and equal.
         """
+        from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+
         found = self.manifest(folder)
-        return found is not None and not self.mismatches(folder, found[0], found[1])
+        if found is None:
+            return False
+        revision, files = found
+        repo = self.repo_of(folder)
+        if (
+            check_ref
+            and ModelMatrixRegistry.get_release_source(repo) is None
+            and ModelMatrixRegistry.pinned_revision(repo) is None
+        ):
+            ref = self.hub / folder / "refs" / "main"
+            try:
+                files = {**files, "../../refs/main": self._sha256(ref)}
+            except OSError:
+                return False
+        return not self.mismatches(folder, revision, files)
 
     def send(self, folder: str, revision: str, names: list[str], attempts: int) -> bool:
         """Sends the files the Hub did not give, from this machine, by rsync.
@@ -280,7 +318,7 @@ class FleetHubFetch:
     # -- one folder -------------------------------------------------------------------------------
 
     def ensure(self, folder: str, attempts: int = 30) -> dict[str, Any]:
-        """Brings one repository to the machine: Hub first, then only what differs, then the check.
+        """Checks the cache first, then fetches an incomplete snapshot and verifies the result.
 
         Args:
             folder: A hub cache folder name.
@@ -301,12 +339,15 @@ class FleetHubFetch:
                 "why": "not in this machine's cache",
             }
         revision, files = found
+        bad = self.mismatches(folder, revision, files)
+        if not bad:
+            return {"ok": True, "hub_failed": False, "sent": 0, "why": ""}
         repo = self.repo_of(folder)
         if ModelMatrixRegistry.get_release_source(repo) is None:
             code = self.download(repo, revision)
             if code == 1:
                 return {"ok": False, "hub_failed": True, "sent": 0, "why": "the download failed"}
-        bad = self.mismatches(folder, revision, files)
+            bad = self.mismatches(folder, revision, files)
         sent = 0
         if bad:
             if not self.send(folder, revision, bad, attempts):
