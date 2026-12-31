@@ -8,6 +8,10 @@ cd "$RUN_REPO"
 if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, toml, rich, argon2, cryptography, numpy'; then
     prepare_run_python
 fi
-run_pytest 8 tests/test_server_start_ready.py::test_stop_during_default_load_suppresses_fallback \
-    tests/test_engine_fallback.py::test_fallback_rechecks_the_failed_launch_before_replacing_it
+run_pytest 13 tests/test_server_start_ready.py::test_stop_during_default_load_suppresses_fallback \
+    tests/test_engine_fallback.py::test_fallback_rechecks_the_failed_launch_before_replacing_it \
+    tests/test_engine_fallback.py::test_fatal_default_engine_is_stopped_before_fallback_preflight \
+    tests/test_engine_fallback.py::test_overtaken_fallback_does_not_publish_loading \
+    tests/test_engine_fallback.py::test_memory_guard_exit_cancels_fallback_before_staging \
+    tests/test_engine_fallback.py::test_docker_stop_refusal_keeps_current_launch_generation
 finish_run

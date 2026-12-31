@@ -3013,9 +3013,11 @@ class VLLMServerManager:
             self.launch_generation = transition.advance()
             return self._launch(cmd, launch, overrides.get("revision"), gate, background)
 
-    def _require_fallback_origin(self, port: int, generation: str) -> None:
+    def _require_fallback_origin(
+        self, port: int, generation: str, origin: LaunchOrigin | None = None
+    ) -> None:
         """Refuse a stale fallback while holding the same lock as start, stop and remove."""
-        origin = self.fallback_origin
+        origin = origin or self.fallback_origin
         if origin is None:
             return
         if origin.generation != generation:
@@ -3043,11 +3045,16 @@ class VLLMServerManager:
         if container_id != origin.container_id:
             raise SystemExit("Fallback cancelled: the model server was removed or replaced.")
         docker_true = "true"
-        if oom_killed == docker_true or exit_code in {"137", "143"}:
+        sigkill, sigterm = "137", "143"
+        if (
+            oom_killed == docker_true
+            or exit_code == sigkill
+            or (exit_code == sigterm and not origin.stopped_for_fallback)
+        ):
             raise SystemExit(
                 "Fallback cancelled: the model server was killed or ran out of memory."
             )
-        if running == docker_true and not origin.fatal_log:
+        if running == docker_true and (not origin.fatal_log or origin.stopped_for_fallback):
             raise SystemExit("Fallback cancelled: the model server is still running.")
 
     def _launch(

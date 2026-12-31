@@ -148,6 +148,7 @@ class LaunchOrigin:
     generation: str
     container_id: str | None
     fatal_log: bool = False
+    stopped_for_fallback: bool = False  # The controller already stopped this verified container.
 
 
 class PortTransition:
