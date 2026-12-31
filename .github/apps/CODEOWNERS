@@ -1818,6 +1818,7 @@
 /tests/test_accounts_enterprise_member_flow_edges.py          @dreamference/nodes @dreamference/security
 /tests/test_accounts_update_switch_failclosed.py @dreamference/nodes @dreamference/security
 /tests/test_logsink_gaps_0911_e.py               @dreamference/quality
+/tests/test_log_windows_build.py                   @dreamference/agent
 /desktop/ui/src/tabs.test.ts                   @dreamference/desktop
 /desktop/ui/src/admin/pages/jobs/retryable.test.ts @dreamference/desktop
 /desktop/ui/src/prefs.test.ts                  @dreamference/desktop
