@@ -2104,7 +2104,7 @@ describe("the clean-up and the chats' links", () => {
     expect(fs.existsSync(newest.checkout)).toBe(true);
   }, 60_000);
 
-  it.fails("answers the kept snapshot when the leaving chat's worktree was already cleaned up (bug #6811)", async () => {
+  it("answers the kept snapshot when the leaving chat's worktree was already cleaned up (bug #6811)", async () => {
     const { source, root } = repo();
     const oldest = await linked(source, root, "chat-a");
     fs.writeFileSync(path.join(oldest.checkout, "draft.txt"), "kept draft\n");

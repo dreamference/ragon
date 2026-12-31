@@ -96,6 +96,10 @@ export class WorktreeCleanup {
         if (link.location === "local" && typeof link.source === "string" &&
             await userFs.samePath(link.source, message.checkout)) throw Error("A chat is using this checkout.");
       }
+      // The clean-up may have removed the leaving chat's worktree already: its snapshot stays the answer.
+      const link = message.leaving === undefined ? undefined : protection.worktreeThreads[message.leaving];
+      if (!message.preview && typeof link?.snapshot === "string" && await userFs.samePath(link.checkout, message.checkout) &&
+          (await userFs.present(message.checkout)) === false) return link.snapshot;
       if (message.preview || previous || message.confirmedIgnored !== undefined) {
         await worktree.checkManaged(source, message.checkout, root);
         const count = await worktree.ignoredCount(message.checkout);
