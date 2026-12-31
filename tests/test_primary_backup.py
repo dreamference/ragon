@@ -27,9 +27,11 @@ from dreamference.admin.backups import AdminBackups
 from dreamference.node import emergency
 from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.cluster_tls import ClusterTls
+from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.old_way_nodes import OldWayNodes
 
@@ -199,6 +201,39 @@ def test_a_paired_node_accepts_the_primary_restored_on_another_machine(first, se
     assert port.call(ClusterTls.primary_client_context())[0] is None
     # And its own next backup needs no passphrase.
     assert "Not in this backup" not in second.backups.run()["summary"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6380: discovery keeps the replacement node ID after restore",
+)
+def test_restore_refreshes_the_installed_primary_discovery_identity(
+    first, second, tmp_path, monkeypatch
+):
+    restored_id = NodeIdentity.read()
+    name, _ = back_up(first)
+    second.use()
+    replacement_id = NodeIdentity.read()
+    if not replacement_id or not restored_id or replacement_id == restored_id:
+        pytest.fail("the fixture did not create two distinct node identities")
+    service = tmp_path / "ragon-node.service"
+    service.write_text(
+        NodeServiceFile.render(8123, replacement_id, "0.9.13", web_port=8432, auth_primary=True),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(NodeServiceFile, "service_path", service)
+
+    done = second.backups.restore(name, PASS, destination="nas")
+    if "identity" not in done["fields"]["restored"] or NodeIdentity.read() != restored_id:
+        pytest.fail("the fixture did not restore the primary identity")
+    NodeAdvertiser.on_server_ready()
+    published = NodeServiceFile.read()
+    if not published or published.get("state") != "ready":
+        pytest.fail(f"the fixture did not publish the ready service: {published}")
+    assert published["node"] == restored_id, "ready discovery still advertises the replaced ID"
+    assert published["auth"] == "primary"
+    assert (published["port"], published["web"]) == ("8123", "8432")
 
 
 def test_the_authoritys_key_is_never_readable_outside_its_folder(first, capfd):
