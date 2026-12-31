@@ -332,7 +332,7 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
     expect(fs.existsSync(path.join(three, "a.txt"))).toBe(true);
   });
 
-  it.fails("automatic cleanup obeys disabling auto-cleanup saved in another window (bug #6318)", async () => {
+  it("automatic cleanup obeys disabling auto-cleanup saved in another window (bug #6318)", async () => {
     const { one, two } = await twoChatsLoadedInSecondWindow();
 
     // Another window disables automatic cleanup in the shared config after this window loaded.
@@ -347,7 +347,7 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
     expect(checkedOut()).toContain(one);
   });
 
-  it.fails("automatic cleanup obeys a higher keep count saved in another window (bug #6318)", async () => {
+  it("automatic cleanup obeys a higher keep count saved in another window (bug #6318)", async () => {
     const { one, two } = await twoChatsLoadedInSecondWindow();
 
     // Another window raises the keep count to three in the shared config after this window loaded.
@@ -362,7 +362,7 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
     expect(checkedOut()).toContain(one);
   });
 
-  it.fails("automatic cleanup protects a chat pinned in another window (bug #6318)", async () => {
+  it("automatic cleanup protects a chat pinned in another window (bug #6318)", async () => {
     const { one, oneId, two } = await twoChatsLoadedInSecondWindow();
 
     // Another window pins the oldest chat in the shared preferences store after this window loaded.

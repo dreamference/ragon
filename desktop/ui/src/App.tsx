@@ -35,7 +35,7 @@ import { inGitInternals, resolvedPath } from "./files";
 import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
 import { minimum as minimumTextContrast, ratio as textContrast } from "./admin/palette/contrast";
-import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, type Prefs, type WorktreeLink } from "./prefs";
+import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, sanitize, savePrefs, type Prefs, type WorktreeLink } from "./prefs";
 import { offeredPlugins, pluginMentions, type OfferedPlugin } from "./plugins";
 import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
 import { theme, useShownTheme } from "./theme";
@@ -1996,9 +1996,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** Keeps the most recent managed worktrees (Settings › Worktrees), snapshotting the ones it removes. */
   const cleanUp = async (sourceCwd: string, spare: string | null) => {
-    const settings = wtSettingsRef.current;
-    if (!settings.autoCleanup) return;
     try {
+      // The settings and, below, the pins as saved now: another window may have changed them since this one
+      // loaded (#6318). Ones that cannot be read remove nothing.
+      const { config } = (await client.request("config/read", {})) as { config?: { desktop?: Record<string, unknown> | null } | null };
+      const settings = worktreeSettings(config?.desktop);
+      if (!settings.autoCleanup) return;
       // Counted across repositories (DESKTOP §16 B25): every repository a thread or project of this window works in.
       const sources = settings.acrossRepos
         ? [sourceCwd, ...new Set(projects(state, askRoot, (thread) => projectFolder(thread, links)).map((group) => group.cwd).filter((folder) => folder && folder !== sourceCwd))]
@@ -2008,8 +2011,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         return [];
       }))));
       const running = Object.values(state.threads).filter((entry) => entry.activeTurnId).map((entry) => entry.thread.id);
-      const kept = protectedOwners(running, state.selected, prefsRef.current.pinnedThreads);
-      const permanent = [...prefsRef.current.permanentWorktrees, ...permanentWorktrees];
+      const saved = sanitize(await bridge.readPrefs());
+      // This window's own pins count too: one just made may not be saved yet.
+      const kept = protectedOwners(running, state.selected, [...saved.pinnedThreads, ...prefsRef.current.pinnedThreads]);
+      const permanent = [...saved.permanentWorktrees, ...prefsRef.current.permanentWorktrees, ...permanentWorktrees];
       // Terminal checkouts share this root. Only a matching desktop link establishes
       // ownership; neither an old directory timestamp nor a missing owner means idle.
       const desktopEntries = [];
