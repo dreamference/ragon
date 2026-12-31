@@ -140,7 +140,8 @@ class AdminClusterIndexActions:
 
             own = NodeIdentity.read() or ""
             if not own or node == own:
-                return AdminRunner.run({"action": action, "inputs": dict(inputs)})
+                with AdminRunner.fleet_own_step():
+                    return AdminRunner.run({"action": action, "inputs": dict(inputs)})
             return AdminClusterIndexActions._remote_fleet_step(node, action, inputs)
 
     @classmethod

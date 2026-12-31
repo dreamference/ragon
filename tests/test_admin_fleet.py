@@ -243,9 +243,6 @@ def test_member_202_operation_is_polled_and_failed_job_is_not_reported_done(
     assert answer["nodes"][0]["summary"] == failure
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6306: the primary step conflicts with its own fleet run"
-)
 @pytest.mark.parametrize("queued", [False, True], ids=["inline", "queued"])
 def test_changing_fleet_run_succeeds_on_primary_inline_and_as_queued_job(
     queued: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

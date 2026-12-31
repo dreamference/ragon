@@ -470,6 +470,13 @@ class AdminRunner:
     _job_id: ClassVar[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
         "admin_runner_job_id", default=None
     )
+    # Set while this context holds the change lock, and around fleet.run's step on its own node.
+    _holds_node: ClassVar[contextvars.ContextVar[bool]] = contextvars.ContextVar(
+        "admin_runner_holds_node", default=False
+    )
+    _fleet_step: ClassVar[contextvars.ContextVar[bool]] = contextvars.ContextVar(
+        "admin_runner_fleet_step", default=False
+    )
     _picker_only: ClassVar[contextvars.ContextVar[bool]] = contextvars.ContextVar(
         "admin_runner_picker_only", default=False
     )
@@ -1449,8 +1456,34 @@ class AdminRunner:
 
     @classmethod
     @contextlib.contextmanager
+    def fleet_own_step(cls) -> Iterator[None]:
+        """Marks `fleet.run`'s step on its own node: it runs under the hold the run already has."""
+        token = cls._fleet_step.set(True)
+        try:
+            yield
+        finally:
+            cls._fleet_step.reset(token)
+
+    @classmethod
+    def _under_fleet_hold(cls) -> bool:
+        """Whether this is that step and the run holds the node: its lock here, or its own job."""
+        if not cls._fleet_step.get():
+            return False
+        if cls._holds_node.get():
+            return True
+        job_id = cls._job_id.get()
+        record = AdminJobs.read(job_id) if job_id else None
+        return (
+            record is not None and cls._record_changing(record) and AdminJobs.holds_node(record)
+        )
+
+    @classmethod
+    @contextlib.contextmanager
     def _node_exclusive(cls) -> Iterator[dict[str, Any] | None]:
         """Holds the node's change lock and yields a refusal if an open changing job holds it."""
+        if cls._under_fleet_hold():
+            yield None
+            return
         with AdminJobs.change_lock() as held:
             if not held:
                 yield cls._refused(cls._text("busy_now"), refused="busy_now")
@@ -1473,7 +1506,11 @@ class AdminRunner:
                     refused="busy",
                 )
                 return
-            yield None
+            token = cls._holds_node.set(True)
+            try:
+                yield None
+            finally:
+                cls._holds_node.reset(token)
 
     @classmethod
     def _job_op(
