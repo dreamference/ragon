@@ -397,23 +397,44 @@ pub fn remove(machine: &Machine, name: &str) -> Result<Vec<String>, String> {
     Err(format!("{name} was not installed by ragon, so it is not removed. It is {}", owners.join("; and ")))
 }
 
+/// Reserves a sibling belonging to just this write, even across callers in one process.
+pub(crate) fn open_staging(path: &Path, mode: u32) -> io::Result<(std::path::PathBuf, std::fs::File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    loop {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let staging = path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+        match options.open(&staging) {
+            Ok(file) => return Ok((staging, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// Replaces a file by writing a sibling and renaming it over the original.
 pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let staging = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let permissions = std::fs::metadata(path).map(|meta| meta.permissions()).ok();
-    std::fs::File::create(&staging)
-        .and_then(|mut file| {
-            // The mode first, so the contents are never readable by more than the file was.
-            if let Some(permissions) = permissions {
-                file.set_permissions(permissions)?;
-            }
-            io::Write::write_all(&mut file, contents)
-        })
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&staging);
-        })?;
-    std::fs::rename(&staging, path).inspect_err(|_| {
+    let (staging, mut file) = open_staging(path, if permissions.is_some() { 0o600 } else { 0o666 })?;
+    let result = (|| {
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        io::Write::write_all(&mut file, contents)?;
+        drop(file);
+        std::fs::rename(&staging, path)
+    })();
+    result.inspect_err(|_| {
         let _ = std::fs::remove_file(&staging);
     })
 }

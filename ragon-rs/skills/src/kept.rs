@@ -42,20 +42,16 @@ impl Kept {
         if !self.linked {
             return crate::write_atomically(&self.target, contents);
         }
-        let name = self.target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let staging = self.target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-        replace_keeping_access(&self.target, &staging, contents).inspect_err(|_| {
+        let (staging, file) = crate::open_staging(&self.target, 0o600)?;
+        replace_keeping_access(&self.target, &staging, file, contents).inspect_err(|_| {
             let _ = std::fs::remove_file(&staging);
         })
     }
 }
 
 #[cfg(unix)]
-fn replace_keeping_access(target: &Path, staging: &Path, contents: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
+fn replace_keeping_access(target: &Path, staging: &Path, mut new: std::fs::File, contents: &[u8]) -> io::Result<()> {
     let old = std::fs::File::open(target)?;
-    // Readable by nobody else until it carries the old file's access.
-    let mut new = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(staging)?;
     keep_access(&old, &new)?;
     new.write_all(contents)?;
     std::fs::rename(staging, target)
@@ -63,7 +59,7 @@ fn replace_keeping_access(target: &Path, staging: &Path, contents: &[u8]) -> io:
 
 /// `ReplaceFileW` gives the new file the replaced one's access list and attributes.
 #[cfg(windows)]
-fn replace_keeping_access(target: &Path, staging: &Path, contents: &[u8]) -> io::Result<()> {
+fn replace_keeping_access(target: &Path, staging: &Path, mut new: std::fs::File, contents: &[u8]) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     // Declared here: one call does not warrant another dependency.
     #[link(name = "kernel32")]
@@ -77,7 +73,8 @@ fn replace_keeping_access(target: &Path, staging: &Path, contents: &[u8]) -> io:
             reserved: *const std::ffi::c_void,
         ) -> i32;
     }
-    std::fs::File::create(staging)?.write_all(contents)?;
+    new.write_all(contents)?;
+    drop(new);
     let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
     let (replaced, replacement) = (wide(target), wide(staging));
     // SAFETY: both names end in a zero and live through the call; the other pointers may be null.
@@ -100,7 +97,11 @@ fn keep_access(old: &std::fs::File, new: &std::fs::File) -> io::Result<()> {
 
 #[cfg(unix)]
 fn keep_owner(file: &std::fs::File, uid: u32, gid: u32) -> io::Result<()> {
-    let _ = std::os::unix::fs::fchown(file, Some(uid), Some(gid));
+    use std::os::unix::fs::MetadataExt;
+    let current = file.metadata()?;
+    if (current.uid(), current.gid()) != (uid, gid) {
+        std::os::unix::fs::fchown(file, Some(uid), Some(gid))?;
+    }
     Ok(())
 }
 
@@ -176,7 +177,8 @@ mod tests {
     }
 
     fn writers_use_private_staging_files(linked_config: bool) {
-        let (dir, target, link) = linked("kept-staging");
+        let name = if linked_config { "kept-staging-linked" } else { "kept-staging-plain" };
+        let (dir, target, link) = linked(name);
         let path = if linked_config { &link } else { &target };
         let reserved = dir.join(format!(".mine.toml.{}.tmp", std::process::id()));
         std::fs::write(&reserved, b"another writer").unwrap();
