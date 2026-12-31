@@ -1776,6 +1776,8 @@ class RemoteAccess:
             tuple[int, list[str]]: The exit status of the steps that print their own failure, and
             what is left otherwise.
         """
+        # The hooks exposure closes before the box's units go. It can update the record.
+        hooks_status = RemoteHooks.off_if_on()
         record, unusable, left = None, False, []
         try:
             record = RemoteSettings.read()
@@ -1786,17 +1788,20 @@ class RemoteAccess:
                 "Repair or restore the file and run this again; delete it when the box is gone for good."
             )
             left.append("the box's relay and haproxy")
-        # The hooks name first: its exposure closes before the box's units go.
-        status = RemoteHooks.off_if_on()
         clean, noted = cls._clean_boxes(record, left)
-        if not clean:
-            status = 1
         RemoteTunnel.remove()
-        if RemoteTunnel.state() != ABSENT:
+        tunnel_stays = RemoteTunnel.state() != ABSENT
+        if tunnel_stays:
             left.append(f"the tunnel (systemctl --user stop {TUNNEL_UNIT})")
         if purge:
-            left += cls._purge(record, unusable, yes, keep_record=not (clean or noted))
-        return status, left
+            left += cls._purge(
+                record,
+                unusable,
+                yes,
+                keep_record=tunnel_stays or not (clean or noted),
+                hooks_stay=hooks_status != 0 and not unusable,
+            )
+        return hooks_status or int(not clean), left
 
     @staticmethod
     def _clean_boxes(record: dict[str, Any] | None, left: list[str]) -> tuple[bool, bool]:
@@ -1835,7 +1840,13 @@ class RemoteAccess:
 
     @classmethod
     def _purge(
-        cls, record: dict[str, Any] | None, unusable: bool, yes: bool, *, keep_record: bool = False
+        cls,
+        record: dict[str, Any] | None,
+        unusable: bool,
+        yes: bool,
+        *,
+        keep_record: bool,
+        hooks_stay: bool,
     ) -> list[str]:
         """The node's own half of remote access: container, timer, overlay peer and files.
 
@@ -1843,7 +1854,8 @@ class RemoteAccess:
             record: `remote.json`, or None.
             unusable: `remote.json` is there and cannot be used: it stays.
             yes: Never wait for input.
-            keep_record: `remote.json` stays: nothing else names a box that is not clean.
+            keep_record: The tunnel remains or the unfinished-box note could not name the box.
+            hooks_stay: The hooks name still needs its record and credentials.
 
         Returns:
             list[str]: What is left.
@@ -1851,18 +1863,42 @@ class RemoteAccess:
         left = [] if RemoteControlPlane.stop() else ["the control plane's container"]
         RemoteControlPlane.remove_proxy()
         RemotePublicCertificate.remove_timer()
+        left += cls._purge_overlay(record, unusable, yes)
+        retry = keep_record or bool(left)
+        if not hooks_stay:
+            kept = {LOCK_FILE, NOTE_FILE}
+            if unusable or retry:
+                kept.add("remote.json")
+            left += cls._delete_files(kept)
+        if hooks_stay or retry or left:
+            print("⚠️  Run `ragon-admin remote remove --purge` again once this is repaired.")
+        return left
+
+    @classmethod
+    def _purge_overlay(cls, record: dict[str, Any] | None, unusable: bool, yes: bool) -> list[str]:
+        """Leave the overlay and refresh the gate once the record no longer names the peer."""
         enrolled = unusable or bool(
             record and (record.get("node_peer") or record.get("peer_check_pending"))
         )
-        if enrolled and not RemoteNodePeer.leave(yes):
-            left.append("the node's own peer on the overlay")
-        # The note is there only while it names a box to clean, or cannot say whether it does.
-        kept = {LOCK_FILE, NOTE_FILE}
-        left += cls._delete_files(kept | {"remote.json"} if unusable or keep_record else kept)
+        gate_due = bool(record and record.get("gate_cleanup_pending") is True)
+        peer_stays = enrolled and not RemoteNodePeer.leave(yes)
+        if enrolled and not peer_stays:
+            gate_due = True
+            if record is not None:
+                record.pop("node_peer", None)
+                record.pop("peer_check_pending", None)
+                record["gate_cleanup_pending"] = True
+                RemoteSettings.write(record)
         cls._advertise(None)
-        if enrolled and not cls._refresh_gate_leaf():
-            left.append("the overlay name on the gate certificate")
-        return left
+        if peer_stays:
+            return ["the node's own peer on the overlay"]
+        if gate_due:
+            if not cls._refresh_gate_leaf():
+                return ["the overlay name on the gate certificate"]
+            if record is not None:
+                record.pop("gate_cleanup_pending", None)
+                RemoteSettings.write(record)
+        return []
 
     @staticmethod
     def _delete_files(keep: set[str]) -> list[str]:
