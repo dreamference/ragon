@@ -23,11 +23,13 @@ import pytest
 
 from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_FILE
 from dreamference.accounts.accounts_jwt import AccountsJwt
+from dreamference.accounts.accounts_service import AccountsService
 from dreamference.admin.fleet_busy_error import FleetBusyError
 from dreamference.node import move_primary as mp
 from dreamference.node.move_primary import MovePrimary
 from dreamference.node.node_admin_hop import NodeAdminHop
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
+from dreamference.node.node_primary_only import NodePrimaryOnly
 from dreamference.node.node_settings import NodeSettings
 from tests.test_accounts_enterprise import Node, assert_company_sign_in
 
@@ -121,6 +123,8 @@ class FakeGroup:
         )
         # The bridges and the relay run elsewhere; here the fake below carries them.
         monkeypatch.setattr(MovePrimary, "WIRED", dict.fromkeys(mp.NOT_HERE, lambda _inputs: {}))
+        # It asks the host's docker for the search service: no test result may hang on that.
+        monkeypatch.setattr(NodePrimaryOnly, "apply", classmethod(lambda cls, **_kwargs: None))
         for node, home in self.homes.items():
             home.mkdir(parents=True)
             with at(home):
@@ -411,6 +415,40 @@ def test_a_lost_seal_with_the_new_primary_gone_rolls_nothing_back(group):
     assert "Nothing was rolled back" in answer["summary"]
     assert answer["manual"] == [f"On {NEW}: rm ~/.config/dreamference/primary-jwt.pub.pem"]
     assert primaries(group) == [NEW]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6749: a role switch that fails while the move is sealed is reported as clean",
+)
+@pytest.mark.parametrize("service", ["accounts service", "port settings"])
+def test_a_role_switch_that_fails_at_the_seal_is_reported_and_leaves_no_copies(
+    group, monkeypatch, service
+):
+    """The new primary is sealed; what its services did not follow is left as a manual step."""
+
+    def accounts_service(_cls):
+        if Path.home() == group.homes[NEW] and service == "accounts service":
+            raise OSError("disk full")
+        return False
+
+    def ports(_cls, *, reconcile=False):
+        assert reconcile
+        failed = Path.home() == group.homes[NEW] and service == "port settings"
+        return "disk full" if failed else None
+
+    monkeypatch.setattr(AccountsService, "follow_role", classmethod(accounts_service))
+    monkeypatch.setattr(NodePrimaryOnly, "apply", classmethod(ports))
+
+    answer = group.move()
+
+    assert answer["ok"], answer
+    assert primaries(group) == [NEW]
+    assert not list((group.homes[NEW] / mp.STATE_DIR).glob("*")), "the copies were left behind"
+    assert answer["manual"] == [
+        f"On {NEW}: ragon-admin node primary --self ({service} (disk full))"
+    ]
 
 
 def test_nothing_starts_when_a_node_is_busy_or_the_target_is_wrong(group):
