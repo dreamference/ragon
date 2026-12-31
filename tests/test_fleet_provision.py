@@ -1924,3 +1924,14 @@ def test_a_refused_server_stop_is_not_reported_as_stopped(fleet, capsys):
     out = capsys.readouterr().out
     assert "server was stopped" not in out
     assert "stopping the model server failed" in out
+
+
+def test_the_recovery_command_goes_to_the_address_the_update_logged_in_to(fleet, capsys):
+    # A logical host whose connection address differs: the name may reach nothing, or another box.
+    machine = StandIn()
+    machine.state["admin"] = "1"
+    machine.prepare_fails = True
+    FakeSession.machines = {"spark-1-direct": machine}
+    assert provision(["spark-1"], os_update=True, via="spark-1-direct") == 1
+    command = capsys.readouterr().out.split("start it with `")[1].split("`")[0]
+    assert shlex.split(command)[1].split("@")[-1] == "spark-1-direct"
