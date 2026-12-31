@@ -617,6 +617,33 @@ fn fetch_prints_title_and_text_and_follows_redirects() {
     assert_eq!(printed["truncated"], false);
 }
 
+#[test]
+#[ignore = "bug #5465: a title without readable body text is reported as success"]
+fn fetch_reports_an_html_shell_without_readable_body_text() {
+    let server = Server::start(|_| {
+        response(
+            "200 OK",
+            "text/html",
+            b"<title>Page   title</title><body> <div id='app'></div><script>start()</script></body>",
+            "",
+        )
+    });
+    let output = fetch(&[&server.base], &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert_eq!(
+        stdout(&output),
+        "❌ The page's text could not be read (it may require JavaScript).\n"
+    );
+
+    let output = fetch(&[&server.base, "--json"], &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    let printed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        printed,
+        serde_json::json!({"error": "The page's text could not be read (it may require JavaScript)."})
+    );
+}
+
 /// An agent like a share link's walk uses, which resolves only loopback addresses: a walk that
 /// requested the Google URL it should only have read fails here instead of leaving the machine.
 fn loopback_only_agent() -> ureq::Agent {
