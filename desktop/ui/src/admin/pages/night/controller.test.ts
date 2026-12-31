@@ -169,3 +169,20 @@ describe("status reads that answer out of order (#6567)", () => {
     }
   });
 });
+
+describe("a failed status read beside a failed action (#6567)", () => {
+  it.each(["read, then save", "save, then read"])("keeps what was said of the save once a read answers: %s fails (#6567)", async order => {
+    const node = mockNight();
+    const real = node.status.bind(node);
+    const c = page(node);
+    await c.load();
+    let down = true;
+    node.status = async () => { if (down) throw new Error("no answer"); return real(); };
+    node.reorder = async () => { throw new Error("refused"); };
+    if (order === "read, then save") { await c.reread(); await c.saveOrder(); }
+    else { await c.saveOrder(); await c.reread(); }
+    down = false;
+    await c.reread();
+    expect(c.state.message).toBe(en.failed);
+  });
+});

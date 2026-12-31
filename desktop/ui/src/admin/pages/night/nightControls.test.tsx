@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminPage } from "../../AdminShell";
 import { connectAdmin } from "../../production";
 import type { NodeInfo, Session } from "../../transport";
+import { NightPage } from "./NightPage";
+import { mockNight } from "./api";
 import { fakeNode, PRIMARY, settled, typeInto } from "../fakeNode.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -233,5 +235,52 @@ describe("a read at a pause's end that fails (#6567)", () => {
     await act(async () => root.unmount());
     await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
     expect(fake.events).toEqual(["read:night.status"]);
+  });
+});
+
+describe("a read at a pause's end that is not answered (#6567)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** The page over a node paused for a second; `reply` says how the read number `read` after the first answers. */
+  async function paused(reply: (read: number) => Promise<void>) {
+    vi.useFakeTimers();
+    const api = mockNight({ enabled: true, pausedUntil: new Date(Date.now() + 1000).toISOString() });
+    const real = api.status.bind(api);
+    const counted = { reads: 0 };
+    api.status = async () => {
+      const read = counted.reads++;
+      const taken = structuredClone(await real());
+      if (read === 0) return taken;
+      await reply(read);
+      return { ...taken, pausedUntil: undefined };
+    };
+    await act(async () => root.render(<NightPage api={api} node="Primary" nodeId={PRIMARY} />));
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await pass(0);
+    expect(buttons()).toContain("Resume");
+    return { counted, pass };
+  }
+
+  it("asks again when a read never answers (#6567)", async () => {
+    const { pass } = await paused(read => read === 1 ? new Promise<void>(() => {}) : Promise.resolve());
+    await pass(10 * 60_000);
+    expect(buttons()).toContain("Pause");
+    expect(buttons()).not.toContain("Resume");
+  });
+
+  it("shows a node that is slow to answer every time (#6567)", async () => {
+    const { pass } = await paused(() => new Promise<void>(resolve => setTimeout(resolve, 200_000)));
+    await pass(30 * 60_000);
+    expect(buttons()).toContain("Pause");
+    expect(buttons()).not.toContain("Resume");
+  });
+
+  it("asks no more once the page is closed while a read is unanswered (#6567)", async () => {
+    const { counted, pass } = await paused(() => new Promise<void>(() => {}));
+    await pass(2_000);
+    expect(counted.reads).toBe(2);
+    await act(async () => root.unmount());
+    await pass(60 * 60_000);
+    expect(counted.reads).toBe(2);
   });
 });
