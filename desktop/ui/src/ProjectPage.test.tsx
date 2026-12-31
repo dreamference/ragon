@@ -132,7 +132,7 @@ describe("ProjectPage", () => {
     expect(host.querySelector(".knowledge-reach")?.textContent).toContain("searches these files");
   });
 
-  it.fails("says the files are searched once an index run longer than the first reading has ended (bug #6658)", async () => {
+  it("says the files are searched once an index run longer than the first reading has ended (bug #6658)", async () => {
     const collection = (indexed: number, pending: number) =>
       ({ collections: [{ name: "project-p1", ...counts(indexed, pending) }], runtime_missing: null }) as unknown as Awaited<ReturnType<typeof bridge.docs.status>>;
     let ends = Infinity;

@@ -63,6 +63,12 @@ export function ProjectPage(props: {
   }).catch(props.notice);
   const instructions = instructionsOf(props.project).trim();
   const reach = knowledgeReach(files?.length ?? 0, collection);
+  // An index run takes as long as it takes: while one is on its way its state is read again, until it has ended or the page closes.
+  useEffect(() => {
+    if (reach !== "indexing") return;
+    const again = setInterval(() => void readStatus(), 1500);
+    return () => clearInterval(again);
+  }, [reach, id]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="project-page" aria-label={`Project ${props.project.name}`}>
       <header>
