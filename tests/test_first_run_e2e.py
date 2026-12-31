@@ -34,15 +34,15 @@ class ModelServer(ThreadingHTTPServer):
         self.answer = answer
         self.requests: list[dict] = []
         self.over = threading.Event()
-        self.listening = False
+        self.timeout = 0.05
 
     def serve_once_started(self) -> None:
         while not (self.home / "serving").is_file():
             if self.over.wait(0.02):
                 return
-        self.listening = True
         self.server_activate()
-        self.serve_forever()
+        while not self.over.is_set():
+            self.handle_request()
 
 
 class ModelHandler(BaseHTTPRequestHandler):
@@ -144,8 +144,6 @@ def first_run_fixture(tmp_path: Path, candidate: Path, request) -> Iterator[Firs
             yield FirstRunFixture(tmp_path, bin_dir, server, scenario)
         finally:
             server.over.set()
-            if server.listening:
-                server.shutdown()
             thread.join()
 
 
