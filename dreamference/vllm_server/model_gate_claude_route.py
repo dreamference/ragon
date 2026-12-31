@@ -422,23 +422,23 @@ class ModelGateClaudeRoute:
         call.session = self.session(call.headers, record)
         chat = await self.chat(call, record, version, peer_count=held)
         ragon_serve = Claude.is_ragon_serve(self.gate.listed)
-        status, body = 0, b""
-        # The own engine first: the nodes count only what it cannot, and a held one is not asked.
-        if not held and (not ragon_serve or await self.counts_tokens()):
+        # The session's node first, as for its messages (CL-33). The own engine counts what that
+        # node cannot, unless it is held.
+        status, body = await self.count_at_front_door(call, chat) if routed else (0, b"")
+        if status != HTTP_OK and not held and (not ragon_serve or await self.counts_tokens()):
             refusal, data = await self.adapted(call, chat)
             if refusal is not None:
                 raise Claude.engine_error(*refusal)
-            status, body = await self.gate.adapters.engine_call(
-                POST, TOKENIZE_PATH, json.loads(data)
-            )
-            down = status == 0 or status >= FIRST_ENGINE_ERROR
-            if status != HTTP_OK and ragon_serve and not (routed and down):
-                raise Claude.engine_error(status, body)
+            own, said = await self.gate.adapters.engine_call(POST, TOKENIZE_PATH, json.loads(data))
+            if own != HTTP_OK and ragon_serve and not routed:
+                raise Claude.engine_error(own, said)
+            # An engine that is down or has no count route leaves the node's answer standing.
+            if not routed or 0 < own < FIRST_ENGINE_ERROR and own != claude.STATUS[claude.NOT_FOUND]:
+                status, body = own, said
         if routed and status != HTTP_OK:
-            status, body = await self.count_at_front_door(call, chat)
             if status in (0, 404, 502, 503):
                 self.check_own(call)
-            if status not in (0, HTTP_OK, 404):
+            if status not in (0, 404):
                 raise Claude.engine_error(status, body)
         with contextlib.suppress(ValueError, RecursionError):
             answer = json.loads(body) if status == HTTP_OK else None
