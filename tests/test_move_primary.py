@@ -21,8 +21,10 @@ from typing import Any
 
 import pytest
 
+from dreamference.accounts import accounts_service
 from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_FILE
 from dreamference.accounts.accounts_jwt import AccountsJwt
+from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.admin.fleet_busy_error import FleetBusyError
 from dreamference.node import move_primary as mp
@@ -31,6 +33,7 @@ from dreamference.node.node_admin_hop import NodeAdminHop
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_primary_only import NodePrimaryOnly
 from dreamference.node.node_settings import NodeSettings
+from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 from tests.test_accounts_enterprise import Node, assert_company_sign_in
 
 
@@ -67,12 +70,14 @@ def at(home: Path) -> Iterator[None]:
 
 @pytest.fixture(scope="module")
 def signing_keys(tmp_path_factory: pytest.TempPathFactory) -> dict[str, bytes]:
-    """One RSA signing key per node, made once for the module (key generation is slow)."""
+    """One RSA signing key per node and a gate's CA, made once for the module (it is slow)."""
     folder = tmp_path_factory.mktemp("keys")
     keys = {}
     for node in GROUP:
         AccountsJwt(folder / node, issuer="")
         keys[node] = (folder / node).read_bytes()
+    ModelGateTls.create_ca(folder)
+    keys[CA_CERT] = (folder / CA_CERT).read_bytes()
     return keys
 
 
@@ -129,6 +134,8 @@ class FakeGroup:
             home.mkdir(parents=True)
             with at(home):
                 self.set_up(node, home, keys[node])
+                if node == NEW:
+                    MovePrimary.write(ModelGateTls.directory() / CA_CERT, keys[CA_CERT], 0o644)
         for node in GROUP:
             if node != OTHER:
                 self.helpers[node] = self.ticket_public(OLD)
@@ -444,6 +451,70 @@ def test_a_role_switch_that_fails_at_the_seal_is_reported_and_leaves_no_copies(
     assert answer["manual"] == [
         f"On {NEW}: ragon-admin node primary --self ({service} (disk full))"
     ]
+
+
+def followers_services(group: FakeGroup, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, bytes]:
+    """Every node has its accounts service: its unit before the move, and the new primary's CA."""
+    monkeypatch.setattr(accounts_service.shutil, "which", lambda _name: "/usr/bin/systemctl")
+    monkeypatch.setattr(AccountsService, "systemctl", classmethod(lambda cls, *_args: 0))
+    before = {}
+    for node, home in group.homes.items():
+        with at(home):
+            unit = AccountsService.unit_dir() / accounts_service.UNIT
+            unit.parent.mkdir(parents=True)
+            before[node] = AccountsService.unit_text()
+            unit.write_text(before[node])
+            if node == NEW:
+                ca = (ModelGateTls.directory() / CA_CERT).read_bytes()
+    return before, ca
+
+
+def accounts_unit(group: FakeGroup, node: str) -> str:
+    """The node's accounts unit as it is now."""
+    with at(group.homes[node]):
+        return (AccountsService.unit_dir() / accounts_service.UNIT).read_text()
+
+
+def pinned_ca(group: FakeGroup, node: str) -> bytes | None:
+    """The CA that a node pins for the new primary."""
+    with at(group.homes[node]):
+        path = AccountsSecondary.ca_path(NEW)
+        return path.read_bytes() if path.is_file() else None
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6748: a primary move pins no CA and leaves the followers' accounts services",
+)
+def test_a_move_pins_the_new_primarys_ca_and_switches_every_accounts_service(group, monkeypatch):
+    """What `ragon-admin node primary <id>` does for the accounts service, the move does too."""
+    before, ca = followers_services(group, monkeypatch)
+    restarted = []
+
+    def systemctl(_cls, *arguments):
+        if arguments[0] == "try-restart":
+            restarted.append(
+                (Path.home().name, NodeSettings.pinned_primary(), pinned_ca(group, OLD) == ca)
+            )
+        return 0
+
+    monkeypatch.setattr(AccountsService, "systemctl", classmethod(systemctl))
+    assert "--secondary" not in before[OLD] and "--secondary" in before[NEW]
+
+    answer = group.move()
+
+    assert answer["ok"], answer
+    for node in (MEMBER, OTHER, OLD):
+        assert pinned_ca(group, node) == ca, node
+        assert "--secondary" in accounts_unit(group, node), node
+    assert "--secondary" not in accounts_unit(group, NEW)
+    # Each service starts again once its node follows the new primary. The old primary's goes on
+    # answering for everybody until the new one's has the role.
+    assert [node for node, _follows, _ca in restarted] == [MEMBER, OTHER, NEW, OLD]
+    assert [follows for _node, follows, _ca in restarted] == [NEW, NEW, None, NEW]
+    assert restarted[-1][2], "the old primary's service started before the CA was there"
+    assert answer["manual"] == []
 
 
 def test_nothing_starts_when_a_node_is_busy_or_the_target_is_wrong(group):
