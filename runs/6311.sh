@@ -18,4 +18,7 @@ cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/appWorktreeHandoff.test.tsx -t '#6311' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/vitest.json"
 expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 10 '#6311'
+late_send='a first message in (Local|Worktree).*a second send meanwhile starts no second chat'
+npm test -- src/appWorktrees.test.tsx -t "$late_send" --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/late-send.json"
+expect_vitest_passes "$RUN_EVIDENCE/late-send.json" 2 "$late_send"
 finish_run

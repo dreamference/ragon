@@ -2687,6 +2687,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (view === "ask") {
       if (message || pending.length) await sendAsk(message, mode);
     } else if (shell || message || pending.length) {
+      if (!threadId && startingThread.current?.holds()) return;
       if (threadId && [...submittingWork.current].some((activity) => activity.thread === threadId)) return;
       const front = destination.watch();
       const claim = await reserveUse(threadId, startingInCloud ? null : workFolder).catch((error) => { notice(error); return null; });
