@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux,spark,mac scope=shared tools=pytest,python3.11
+# est_minutes=3 needs=none platform=linux,spark scope=platform-specific tools=pytest,python3.11
 # covers: An Admin Signal action that sudo refuses says to run the command in a terminal.
 set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
