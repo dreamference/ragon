@@ -582,7 +582,7 @@ impl PdfSearch {
                 if !copy.is_file() && !index_ready(&name) {
                     // A remembered URL whose entry lost its text: fetch again next time.
                     self.urls.retain(|_, (n, _)| *n != name);
-                    bail!("this PDF's index was removed from the cache: ask again to download it once more");
+                    bail!("{REMOVED}");
                 }
                 let file = if copy.is_file() {
                     copy.clone()
@@ -602,7 +602,12 @@ impl PdfSearch {
                         self.running.push((name.clone(), background))
                     }
                     FileIndexed::Ready(None) => {}
-                    FileIndexed::Stopped(Outcome::Failed(why)) => bail!("failed: {why}"),
+                    FileIndexed::Stopped(Outcome::Failed(why)) => {
+                        if !copy.is_file() {
+                            self.urls.retain(|_, (n, _)| *n != name);
+                        }
+                        bail!("failed: {why}")
+                    }
                     FileIndexed::Stopped(other) => bail!("{}", other.status()),
                 }
             }
@@ -624,16 +629,20 @@ impl PdfSearch {
     }
 }
 
+/// What a remembered URL answers when its entry can no longer be searched.
+pub(crate) const REMOVED: &str =
+    "this PDF's index was removed from the cache: ask again to download it once more";
+
 /// Whether an entry's text is in its database.
 fn index_ready(name: &str) -> bool {
     text_in(&config::db_path(name))
 }
 
 fn text_in(db: &Path) -> bool {
-    store::open_ro(db)
-        .ok()
-        .flatten()
-        .is_some_and(|conn| {
+    match store::open_ro(db) {
+        // `index_file` rolls it back under the entry's lock, and then looks at the text.
+        Err(e) => e.is::<store::Interrupted>(),
+        Ok(conn) => conn.is_some_and(|conn| {
             conn.query_row(
                 "SELECT count(*) FROM documents WHERE status = 'ok'",
                 [],
@@ -641,7 +650,8 @@ fn text_in(db: &Path) -> bool {
             )
             .unwrap_or(0)
                 > 0
-        })
+        }),
+    }
 }
 
 /// The answer: a header on the document, the passages as `docs_search` renders them, and how to
