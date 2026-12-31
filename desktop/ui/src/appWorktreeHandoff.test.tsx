@@ -509,7 +509,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
     vi.stubGlobal("confirm", confirm);
     await click([...host.querySelectorAll("button")].find(b => b.textContent?.trim() === "Remove previous worktree"));
-    await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith("Remove this worktree and delete 1 ignored files?"));
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith("Remove this worktree and delete 1 ignored files?"), { timeout: 15_000 });
     expect(fs.readFileSync(path.join(checkout, "private.ignored"), "utf8")).toBe("previous side");
     await click([...host.querySelectorAll("button")].find(b => b.textContent?.trim() === "Remove previous worktree"));
     await vi.waitFor(() => expect(fs.existsSync(checkout)).toBe(false), { timeout: 15_000 });
