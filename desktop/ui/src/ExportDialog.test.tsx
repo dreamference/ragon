@@ -174,7 +174,7 @@ describe("ExportDialog", () => {
 });
 
 describe("an answer's pictures (bug #6562)", () => {
-  it.fails("the saved HTML holds the answer's picture (bug #6562)", async () => {
+  it("the saved HTML holds the answer's picture (bug #6562)", async () => {
     const address = "/images/0123456789abcdef.jpg";
     const gone = "/images/fedcba9876543210.jpg";
     const fetched = vi.fn(async (from: string) => from === address

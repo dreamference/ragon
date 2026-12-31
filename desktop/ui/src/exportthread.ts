@@ -30,6 +30,15 @@ export interface ExportSource {
   turns: { items: ThreadItem[] }[];
 }
 
+/** A picture the app keeps and serves itself (markdown.ts): an address of the app, not a path of the user's. */
+const STORED_PICTURE = /^\/images\/[0-9a-f]{16}\.jpg$/;
+
+/** The stored pictures the chat's answers name, each once. */
+export function answerPictures(source: ExportSource): string[] {
+  const texts = source.turns.flatMap((turn) => turn.items.map((item) => (item.type === "agentMessage" ? item.text : "")));
+  return [...new Set(texts.flatMap((text) => text.match(/\/images\/[0-9a-f]{16}\.jpg/g) ?? []))];
+}
+
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
@@ -42,7 +51,7 @@ export function redact(text: string, options: ExportOptions, places: { cwd: stri
     for (const [place, alias] of [[places.cwd, "."], [places.home, "~"]] as const) {
       if (place && place.length > 1) out = out.replace(new RegExp(`${escapeRegExp(place.replace(/[\\/]+$/, ""))}(?![\\w-]|\\.[\\w-])`, "g"), alias);
     }
-    out = out.replace(/(^|[\s("'`=:])((?:\/[\w.@+-]+){2,}|[A-Za-z]:\\(?:[\w.@+ -]+\\)+[\w.@+ -]*)/g, (_, lead: string, path: string) => `${lead}…/${path.split(/[\\/]/).filter(Boolean).pop()}`);
+    out = out.replace(/(^|[\s("'`=:])((?:\/[\w.@+-]+){2,}|[A-Za-z]:\\(?:[\w.@+ -]+\\)+[\w.@+ -]*)/g, (found, lead: string, path: string) => (STORED_PICTURE.test(path) ? found : `${lead}…/${path.split(/[\\/]/).filter(Boolean).pop()}`));
   }
   if (options.redactEmails) out = out.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]");
   if (options.redactTokens) out = maskSecrets(out);
@@ -105,7 +114,7 @@ export function threadMarkdown(source: ExportSource, options: ExportOptions): st
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char);
 
 /** The thread as one self-contained HTML page (no script, no remote resource), from the same Markdown. */
-export function threadHtml(source: ExportSource, options: ExportOptions): string {
+export function threadHtml(source: ExportSource, options: ExportOptions, pictures: ReadonlyMap<string, string> = new Map()): string {
   const markdown = threadMarkdown(source, options);
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -116,11 +125,16 @@ body { font: 15px/1.6 system-ui, sans-serif; max-width: 760px; margin: 32px auto
 pre { background: #f6f8fa; padding: 12px; border-radius: 8px; overflow: auto; font-size: 13px; }
 code { font-family: ui-monospace, monospace; }
 h3 { margin-top: 28px; font-size: 15px; }
+img { max-width: 100%; }
 blockquote { color: #59636e; border-left: 3px solid #d1d9e0; margin: 0; padding-left: 12px; }
 @media (prefers-color-scheme: dark) { body { color: #ececec; background: #212121; } pre { background: #2f2f2f; } blockquote { color: #b4b4b4; border-color: #444; } }
 </style></head>
 <body>
-${renderMarkdown(markdown)}
+${renderMarkdown(markdown).replace(/<img class="found-image" src="([^"]*)" alt="([^"]*)"[^>]*>/g, (_, address: string, alt: string) => {
+    // The page loads nothing: a picture is inside it, or the page says that it is not.
+    const data = pictures.get(address);
+    return data ? `<img src="${data}" alt="${alt}">` : `<span>[Picture not included: ${alt}]</span>`;
+  })}
 </body></html>
 `;
 }

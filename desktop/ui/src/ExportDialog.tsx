@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import * as bridge from "./bridge";
-import { DEFAULT_EXPORT, exportName, threadHtml, threadMarkdown, type ExportOptions, type ExportSource } from "./exportthread";
+import { answerPictures, DEFAULT_EXPORT, exportName, threadHtml, threadMarkdown, type ExportOptions, type ExportSource } from "./exportthread";
 import { Icon } from "./icons";
 import type { Thread } from "./protocol/v2/Thread";
 import type { Turn } from "./protocol/v2/Turn";
@@ -22,6 +22,24 @@ async function allTurns(client: RpcClient, threadId: string): Promise<Turn[]> {
     if (!cursor) break;
   }
   return turns;
+}
+
+/** The pictures as `data:` addresses; one that cannot be read is left out. */
+async function readPictures(addresses: string[]): Promise<Map<string, string>> {
+  const read = new Map<string, string>();
+  for (const address of addresses) {
+    try {
+      const answer = await fetch(address);
+      if (!answer.ok) continue;
+      const bytes = new Uint8Array(await answer.arrayBuffer());
+      let binary = "";
+      for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+      read.set(address, `data:image/jpeg;base64,${btoa(binary)}`);
+    } catch {
+      // The page says that this picture is not included.
+    }
+  }
+  return read;
 }
 
 export function ExportDialog(props: { client: RpcClient; thread: Thread; title: string; home: string | null; opener?: HTMLElement | null; onClose: () => void; notice: (error: unknown) => void }) {
@@ -68,8 +86,19 @@ export function ExportDialog(props: { client: RpcClient; thread: Thread; title: 
     setAttempt((count) => count + 1);
   };
 
+  /** The answers' pictures, once read; the page is not saved before. */
+  const [pictures, setPictures] = useState<Map<string, string> | null>(null);
+  useEffect(() => {
+    if (!turns) return;
+    let current = true;
+    setPictures(null);
+    void readPictures(answerPictures({ title: "", cwd: "", home: null, turns })).then((read) => { if (current) setPictures(read); });
+    return () => { current = false; };
+  }, [turns]);
+  const reading = turns === null || (options.format === "html" && pictures === null);
+
   const source: ExportSource | null = turns ? { title: props.title, cwd: thread.cwd, home: props.home, turns } : null;
-  const text = useMemo(() => (source ? (options.format === "html" ? threadHtml(source, options) : threadMarkdown(source, options)) : ""), [source, options]);
+  const text = useMemo(() => (source ? (options.format === "html" ? threadHtml(source, options, pictures ?? undefined) : threadMarkdown(source, options)) : ""), [source, options, pictures]);
   const set = (change: Partial<ExportOptions>) => {
     setSaved(null);
     setOptions((current) => ({ ...current, ...change }));
@@ -116,13 +145,13 @@ export function ExportDialog(props: { client: RpcClient; thread: Thread; title: 
           {check("includeCommands", "Include the commands and their output")}
           {check("includeReasoning", "Include the agent's thinking")}
         </div>
-        {failed === null ? <pre className="export-preview" aria-label="What will be saved">{turns === null ? "Reading the chat…" : text}</pre> : (
+        {failed === null ? <pre className="export-preview" aria-label="What will be saved">{reading ? "Reading the chat…" : text.replace(/(data:image\/jpeg;base64,)[A-Za-z0-9+/=]+/g, "$1…")}</pre> : (
           <p className="dialog-note warning" role="alert">
             The chat could not be read: {failed} <button onClick={retry}>Try again</button>
           </p>
         )}
         <div className="buttons">
-          <button className="primary" disabled={turns === null} onClick={() => void save()}>Save…</button>
+          <button className="primary" disabled={reading} onClick={() => void save()}>Save…</button>
           <button onClick={props.onClose}>Close</button>
           {saved ? <span className="planned-note" role="status">Saved {saved}</span> : null}
         </div>
