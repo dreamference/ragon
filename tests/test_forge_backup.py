@@ -669,7 +669,6 @@ def test_forge_backup_take_reports_a_failed_dump_and_returns_none(monkeypatch, c
     assert "forgejo dump failed: no space left" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6853: nothing removes a killed run's scratch folders")
 @pytest.mark.parametrize("run", ["take", "check", "receive", "copy"])
 def test_the_scratch_folders_of_a_killed_run_go_after_a_day(tmp_path, monkeypatch, run):
     monkeypatch.setattr(

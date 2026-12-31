@@ -53,6 +53,11 @@ MAC_BACKUP_ARG_COUNT: Final[int] = 4
 MAC_BACKUP_DAEMON: Final[Path] = Path(
     "/Library/LaunchDaemons/ai.dreamference.ragon-forge-backup.plist"
 )
+# Where a restore and its check unpack, beside the data folder.
+LOCAL_SCRATCH: Final[tuple[str, ...]] = ("forge-restore-", "forge-check-")
+RECEIVE_SCRATCH: Final[str] = ".receiving-"
+FOLDER_SCRATCH: Final[str] = ".forge-backup-"
+SCRATCH_STALE_S: Final[int] = 86400
 SECRET_FILES: Final[tuple] = (
     "owner-password",
     "admin-password",
@@ -181,6 +186,7 @@ class ForgeBackup:
         name = time.strftime("forge-%Y%m%d-%H%M%S", time.gmtime())
         data = ForgeSettings.data_dir()
         (data / "dumps").mkdir(parents=True, exist_ok=True)
+        cls._sweep_scratch(ForgeSettings.share_dir(), *LOCAL_SCRATCH)
         # The dump runs while pushes are taken: the refs before and after it must agree, or the
         # manifest would not be the dump's and the set would never pass its restore check.
         before = cls.repository_refs(data / "git" / "repositories")
@@ -504,8 +510,9 @@ class ForgeBackup:
     def copy_to_folder(cls, source: Path, folder: Path) -> None:
         """Publish a complete private backup in the chosen folder and apply the retention."""
         cls.check_chosen_folder(folder)
+        cls._sweep_scratch(folder, FOLDER_SCRATCH)
         cls.make_room(folder, source.name)
-        with tempfile.TemporaryDirectory(prefix=".forge-backup-", dir=folder) as temporary:
+        with tempfile.TemporaryDirectory(prefix=FOLDER_SCRATCH, dir=folder) as temporary:
             staged = Path(temporary) / source.name
             shutil.copytree(source, staged)
             staged.chmod(0o700)
@@ -653,6 +660,22 @@ class ForgeBackup:
         except (OSError, ValueError):
             return None
 
+    @staticmethod
+    def _sweep_scratch(folder: Path, *prefixes: str) -> None:
+        """Remove the scratch folders of runs that were killed, which clean up nothing themselves.
+
+        Args:
+            folder: Where the scratch folders are.
+            prefixes: What their names start with.
+        """
+        with suppress(OSError):
+            for item in folder.iterdir():
+                if not item.name.startswith(prefixes) or item.is_symlink() or not item.is_dir():
+                    continue
+                # Not the time of the content, which an archive sets.
+                if time.time() - item.stat().st_ctime > SCRATCH_STALE_S:
+                    shutil.rmtree(item, ignore_errors=True)
+
     @classmethod
     def receive(cls, name: str, stream: IO[bytes]) -> int:
         """Store a set another node sends (the forced command's `forge-backup-receive`).
@@ -670,8 +693,10 @@ class ForgeBackup:
         root = cls.received_dir()
         root.mkdir(parents=True, exist_ok=True)
         Path(root).chmod(0o700)
+        cls._sweep_scratch(root, RECEIVE_SCRATCH)
+        cls._sweep_scratch(ForgeSettings.share_dir(), *LOCAL_SCRATCH)
         cls.make_room(root, name)
-        staging = Path(tempfile.mkdtemp(prefix=".receiving-", dir=root))
+        staging = Path(tempfile.mkdtemp(prefix=RECEIVE_SCRATCH, dir=root))
         try:
             with tarfile.open(fileobj=stream, mode="r|") as archive:
                 archive.extractall(staging, filter="data")
@@ -1007,6 +1032,7 @@ class ForgeBackup:
             print("❌ This node holds no backup set.")
             return 1
         ForgeSettings.share_dir().mkdir(parents=True, exist_ok=True)
+        cls._sweep_scratch(ForgeSettings.share_dir(), *LOCAL_SCRATCH)
         scratch = Path(tempfile.mkdtemp(prefix="forge-check-", dir=ForgeSettings.share_dir()))
         try:
             manifest = cls.unpack(folder, scratch / "data")
@@ -1075,6 +1101,9 @@ class ForgeBackup:
             print(f"❌ {folder.name} does not restore: {error}")
             shutil.rmtree(building, ignore_errors=True)
             return None, None
+        except BaseException:
+            shutil.rmtree(building, ignore_errors=True)
+            raise
         aside = None
         if data.exists():
             aside = data.with_name(f"data.before-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}")
@@ -1086,7 +1115,7 @@ class ForgeBackup:
             cls.restore_secrets(folder)
             ForgeAppIni.write(data, cls.host_name(), ROLE_RECORD)
             cls._drop_journal()
-        except OSError:
+        except BaseException:
             if building.exists():
                 if aside and aside.exists():
                     aside.replace(data)
@@ -1212,7 +1241,7 @@ class ForgeBackup:
                     shutil.copy2(path, copy)
             try:
                 yield
-            except OSError:
+            except BaseException:
                 for path, copy in copies.items():
                     cls._put_setting_back(path, copy)
                 raise

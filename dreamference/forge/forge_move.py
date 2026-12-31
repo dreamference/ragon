@@ -128,10 +128,12 @@ class ForgeMove:
         """
         from dreamference.forge.forge_service import ForgeService
 
+        stopping = False
         try:
             # Released before the unit starts, which writes the state itself.
             with ForgeSettings.state_lock():
                 ForgeSettings.kept_state()
+                stopping = True
                 still = ForgeService.not_stopped()
                 if still:
                     ForgeService.systemctl("start", UNIT)
@@ -143,6 +145,11 @@ class ForgeMove:
         except OSError as error:
             ForgeService.systemctl("start", UNIT)
             return None, f"{error}; this node's forge is as it was"
+        except BaseException:
+            # Ctrl-C: the data and the settings of before are back.
+            if stopping:
+                ForgeService.systemctl("start", UNIT)
+            raise
         if manifest is None:
             ForgeService.systemctl("start", UNIT)
             return None, "the set did not restore"
@@ -185,7 +192,7 @@ class ForgeMove:
             )
             ForgeSettings.set_enabled(True)
             ForgeSettings.secret_path(COPY_STOPPED_TOLD).unlink(missing_ok=True)
-        except OSError:
+        except BaseException:
             ForgeBackup.put_data_back(aside)
             raise
         return manifest

@@ -206,7 +206,6 @@ def test_a_restore_that_cannot_write_its_settings_puts_the_node_back(
     assert machine["advertised"] == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6853: Ctrl-C leaves scratch and a stopped forge")
 @pytest.mark.parametrize("during", ["stop", "unpack", "swap", "state"])
 def test_a_restore_that_is_interrupted_puts_the_node_back(
     machine,
