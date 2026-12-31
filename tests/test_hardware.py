@@ -974,10 +974,10 @@ def test_a_recipe_s_nested_values_are_isolated_per_call():
         assert ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, engine) == original
 
 
-def _tensorize_in_docker(
+def _fake_docker_tensorize(
     tmp_path, monkeypatch, image_ready=True, returncode=0, during=None, removal=None
 ):
-    # Runs tensorize_model with docker present and every outside call faked; the fake `docker run`
+    # Docker present and every outside call of tensorize_model faked; the fake `docker run`
     # writes what the container would, at the host path of the file it was told to write.
     import re
     import types
@@ -1015,8 +1015,6 @@ def _tensorize_in_docker(
     monkeypatch.setattr(
         "shutil.which", lambda name: "/usr/bin/docker" if name == "docker" else None
     )
-    # No local tensorizer: attempt 2 fails on its import.
-    monkeypatch.setitem(sys.modules, "tensorizer", None)
     docker_runs, written = [], []
 
     def run(argv, *args, **kwargs):
@@ -1048,11 +1046,146 @@ def _tensorize_in_docker(
                     host.write_bytes(b"tensors")
             if during:
                 during(docker_runs)
-        return types.SimpleNamespace(returncode=returncode, stdout="", stderr="")
+        stderr = "loading\nCUDA is not there\n" if returncode else ""
+        return types.SimpleNamespace(returncode=returncode, stdout="", stderr=stderr)
 
     monkeypatch.setattr("subprocess.run", run)
+    return model_key, docker_runs, written, dgx
+
+
+def _tensorize_in_docker(tmp_path, monkeypatch, **fakes):
+    from dreamference.hardware import ModelDownloader
+
+    # A load on the host fails on this import, instead of reading a real library.
+    monkeypatch.setitem(sys.modules, "tensorizer", None)
+    model_key, docker_runs, written, dgx = _fake_docker_tensorize(tmp_path, monkeypatch, **fakes)
     ModelDownloader.tensorize_model(model_key, force=True)
     return ModelDownloader.get_tensorized_dir(model_key), docker_runs, written, dgx
+
+
+def _record_host_loads(monkeypatch):
+    # Libraries that would load and serialize the model in this process, and every process started
+    # here that is not docker.
+    import types
+
+    loads = []
+
+    class Serializer:
+        def __init__(self, path):
+            self.path = path
+
+        def write_module(self, model):
+            Path(self.path).write_bytes(b"tensors")
+
+        def close(self):
+            pass
+
+    def from_pretrained(path, **kwargs):
+        loads.append(path)
+        return types.SimpleNamespace(register_parameter=lambda *a: None)
+
+    torch = types.ModuleType("torch")
+    torch.tensor = lambda *a, **k: None
+    torch.nn = types.ModuleType("torch.nn")
+    torch.nn.Parameter = lambda *a, **k: None
+    transformers = types.ModuleType("transformers")
+    transformers.AutoModelForCausalLM = types.SimpleNamespace(from_pretrained=from_pretrained)
+    tensorizer = types.ModuleType("tensorizer")
+    tensorizer.TensorSerializer = Serializer
+    for module in (torch, torch.nn, transformers, tensorizer):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    run = subprocess.run
+
+    def recorded(argv, *args, **kwargs):
+        if argv[0] != "docker":
+            loads.append(argv)
+        return run(argv, *args, **kwargs)
+
+    monkeypatch.setattr("subprocess.run", recorded)
+    return loads
+
+
+@pytest.mark.parametrize(
+    ("cause", "said"),
+    [
+        ("container fails", "exit 1: CUDA is not there"),
+        ("container writes nothing", "wrote no file"),
+        ("snapshot outside", "outside the folders"),
+        ("tensors outside", "outside the folders"),
+        ("no image", "is not available"),
+        ("image refused", "air-gapped"),
+        ("no docker", "Docker is not installed"),
+    ],
+)
+def test_tensorize_failure_cannot_fall_back_to_unbounded_host_load(
+    tmp_path, monkeypatch, capsys, cause, said
+):
+    # Only the container has a memory limit. On unified memory a full checkpoint loaded by this
+    # process, or by one it starts, can freeze the host.
+    from dreamference.config.airgap_refusal_error import AirgapRefusalError
+    from dreamference.hardware import ModelDownloader
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    def lose_the_file(_):
+        for part in tmp_path.rglob("*.partial"):
+            part.unlink()
+
+    def refuse(self, image=None):
+        raise AirgapRefusalError("this node is\nair-gapped")
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    model_key, docker_runs, _, _ = _fake_docker_tensorize(
+        tmp_path,
+        monkeypatch,
+        image_ready=cause != "no image",
+        returncode=int(cause == "container fails"),
+        during=lose_the_file if cause == "container writes nothing" else None,
+    )
+    folder = classmethod(lambda cls, *a, **k: elsewhere)
+    if cause == "snapshot outside":
+        monkeypatch.setattr(ModelDownloader, "get_model_snapshot_dir", folder)
+    elif cause == "tensors outside":
+        monkeypatch.setattr(ModelDownloader, "get_tensorized_dir", folder)
+    elif cause == "image refused":
+        monkeypatch.setattr(VLLMServerManager, "ensure_docker_image", refuse)
+    elif cause == "no docker":
+        monkeypatch.setattr("shutil.which", lambda name: None)
+    host_loads = _record_host_loads(monkeypatch)
+
+    result = ModelDownloader.tensorize_model(model_key, force=True)
+    assert host_loads == []
+    assert result is False
+    assert len(docker_runs) == int(cause.startswith("container"))
+    assert not list(tmp_path.rglob("model.tensors*"))
+    skipped = [line for line in capsys.readouterr().out.splitlines() if "skipped" in line]
+    assert len(skipped) == 1
+    assert said in skipped[0] and "normal download will be used" in skipped[0]
+
+
+def test_a_container_that_succeeds_gives_the_tensors_and_only_the_metadata(tmp_path, monkeypatch):
+    from dreamference.hardware import ModelDownloader
+
+    model_key, docker_runs, _, _ = _fake_docker_tensorize(tmp_path, monkeypatch)
+    snapshot = ModelDownloader.get_model_snapshot_dir(model_key)
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    (snapshot / "model.safetensors").write_bytes(b"w")
+    host_loads = _record_host_loads(monkeypatch)
+
+    assert ModelDownloader.tensorize_model(model_key, force=True) is True
+    tdir = ModelDownloader.get_tensorized_dir(model_key)
+    assert {path.name: path.read_bytes() for path in tdir.iterdir()} == {
+        "config.json": b"{}",
+        "model.tensors": b"tensors",
+    }
+    assert len(docker_runs) == 1 and host_loads == []
+
+
+def test_a_failed_new_conversion_keeps_the_finished_tensors_file(tmp_path, monkeypatch):
+    # The container writes under another name, so a failure says nothing about the finished file.
+    tdir = _tensorize_in_docker(tmp_path, monkeypatch)[0]
+    _tensorize_in_docker(tmp_path, monkeypatch, returncode=1)
+    assert (tdir / "model.tensors").read_bytes() == b"tensors"
 
 
 def test_tensorize_runs_the_container_with_the_dreamference_cache_mounted(tmp_path, monkeypatch):
