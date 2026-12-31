@@ -1165,7 +1165,7 @@
 /runs/4850-queue.sh                               @dreamference/nodes
 /runs/4850-receiver.sh                            @dreamference/nodes
 /runs/4850-switch.sh                              @dreamference/nodes
-/runs/5727.sh                                     @dreamference/nodes
+/runs/5727.ps1                                    @dreamference/nodes
 /ragon-rs/telemetry-store/tests/child.rs          @dreamference/nodes
 /ragon-rs/telemetry-store/tests/support/process.rs @dreamference/nodes
 /ragon-rs/watchdog/                              @dreamference/nodes
