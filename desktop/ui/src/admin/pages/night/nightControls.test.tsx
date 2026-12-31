@@ -294,4 +294,10 @@ describe("a read at a pause's end that is not answered (#6567)", () => {
     await pass(60 * 60_000);
     expect(counted.reads).toBe(2);
   });
+
+  it("waits no more than some minutes for a read, however many went unanswered before (#6567)", async () => {
+    const { pass } = await paused(read => read <= 8 ? new Promise<void>(() => {}) : Promise.resolve());
+    await pass(45 * 60_000);
+    expect(buttons()).toContain("Pause");
+  });
 });
