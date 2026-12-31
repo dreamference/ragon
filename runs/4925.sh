@@ -105,9 +105,12 @@ skips() {
 lock=a_service_holds_its_lock_while_it_runs
 # #2028: the second start got the lock in 3 of 5 runs once, so one green run says little.
 drill() {
-    local i
+    local i said
     for ((i = 1; i <= 20; i++)); do
-        crate --test services -- --exact "$lock" || { echo "run $i of 20 failed"; return 1; }
+        said=$(crate --test services -- --exact "$lock" 2>&1) || { echo "$said"; echo "run $i of 20 failed"; return 1; }
+        echo "$said"
+        # Cargo is content with a filter that matches nothing.
+        grep -Eq "^test $lock \.\.\. ok[[:space:]]*\$" <<< "$said" || { echo "run $i of 20 did not run its test"; return 1; }
     done
 }
 
@@ -143,8 +146,8 @@ for part in $parts; do
             a_ragon_that_cannot_be_looked_at_is_refused_with_the_reason \
             an_update_of_a_node_without_an_install_record_begins_one
         green launcher "#4388 a record that cannot be looked at" \
-            update::app_record_tests::a_record_or_an_app_that_cannot_be_looked_at_is_reported_and_stays \
-            update::app_record_tests::a_record_or_an_app_that_is_gone_still_means_that_there_is_nothing_to_update
+            update::app_record_tests::a_record_or_an_app_that_cannot_be_looked_at_stays \
+            update::app_record_tests::an_app_that_is_gone_still_takes_its_record_with_it
         green launcher "#4313 only \"not found\" is not found" \
             node_update::tests::a_ragon_that_cannot_be_looked_at_is_refused_with_the_reason \
             mac_node_update::tests::a_ragon_that_cannot_be_looked_at_is_refused_with_the_reason \
@@ -166,6 +169,7 @@ for part in $needed; do
     [[ " $parts " == *" $part "* ]] || fail "the part $part did not run; the others are above"
 done
 [ "$system" = unix ] || echo "note: the launcher's tests (#4388, #4313, #4268, #4195, #4330) are not in this run"
+[ "$system" = windows ] || echo "note: this run says nothing of Windows: the lock drill (#2028), its accounts (#2695) and its access lists (#4195) are owed there"
 
 printf 'RUN-RESULT issue=4925 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s)-$(uname -m)" "$head"
 [ "$result" = PASS ]
