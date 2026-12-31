@@ -13,6 +13,8 @@ use std::time::Duration;
 
 // Allow room for the JSON envelope, model metadata and HTTP framing around short advice.
 pub(crate) const MAX_REPLY_BYTES: u64 = 256 * 1024;
+pub(crate) const CONSULT_HEADER: &str = "x-ragon-advisor-consult";
+
 /// Where a cluster's primary answers for its advisor, in front of the server's own paths (FRONTDOOR R34).
 pub const DOOR: &str = "/ragon/v1/advisor";
 const REPLY_TOO_LARGE: &str = "advisor reply exceeds the byte limit";
@@ -131,7 +133,7 @@ pub(crate) fn pinned(ep: &Endpoint) -> Result<rustls::ClientConfig, String> {
     primary_trust::given(&[primary_trust::Given { pem: pem.as_bytes().to_vec(), node: ep.node.clone() }])
 }
 
-fn request_tls(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>) -> Result<Response, String> {
+fn request_tls(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>, consult: Option<&str>) -> Result<Response, String> {
     let host = if ep.host.contains(':') { format!("[{}]", ep.host) } else { ep.host.clone() };
     let client = reqwest::blocking::Client::builder()
         .use_preconfigured_tls(pinned(ep)?)
@@ -147,6 +149,9 @@ fn request_tls(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, time
     if let Some(token) = &ep.token {
         call = call.bearer_auth(token);
     }
+    if let Some(id) = consult {
+        call = call.header(CONSULT_HEADER, id);
+    }
     let response = call.send().map_err(|e| primary_trust::refusal(&e).unwrap_or_else(|| e.to_string()))?;
     let status = response.status().as_u16();
     let bytes = read_reply(response)?;
@@ -154,10 +159,10 @@ fn request_tls(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, time
     Ok(Response { status, body: String::from_utf8_lossy(body).into_owned() })
 }
 
-fn request(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>) -> Result<Response, String> {
+fn request(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>, consult: Option<&str>) -> Result<Response, String> {
     check(ep).map_err(str::to_string)?;
     if ep.https {
-        return request_tls(ep, method, path, body, timeout);
+        return request_tls(ep, method, path, body, timeout, consult);
     }
     let addr = (ep.host.as_str(), ep.port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no address")?;
     let mut stream = match timeout {
@@ -170,9 +175,10 @@ fn request(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout:
         let _ = stream.set_write_timeout(Some(t));
     }
     let auth = ep.token.as_ref().map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+    let consult = consult.map(|id| format!("{CONSULT_HEADER}: {id}\r\n")).unwrap_or_default();
     let payload = body.unwrap_or("");
     let head = format!(
-        "{method} {}{path} HTTP/1.1\r\nHost: {}:{}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "{method} {}{path} HTTP/1.1\r\nHost: {}:{}\r\n{auth}{consult}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         ep.base,
         ep.host,
         ep.port,
@@ -250,7 +256,7 @@ fn parse_response(raw: &[u8]) -> Result<Response, String> {
 }
 
 pub fn probe(ep: &Endpoint, timeout: Duration) -> Probe {
-    model_from_reply(request(ep, "GET", "/v1/models", None, Some(timeout))).0
+    model_from_reply(request(ep, "GET", "/v1/models", None, Some(timeout), None)).0
 }
 
 /// A probe owned by the consultation. The runtime drops the in-flight response on a skip,
@@ -259,12 +265,12 @@ pub(crate) fn consult_probe(
     ep: &Endpoint,
     timeout: Duration,
     skipped: impl Fn() -> bool + Send,
-) -> Option<(Probe, Option<String>)> {
+) -> Option<(Probe, bool)> {
     std::thread::scope(|scope| {
         scope.spawn(move || {
             let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(runtime) => runtime,
-                Err(error) => return Some((Probe::Down(error.to_string()), None)),
+                Err(error) => return Some((Probe::Down(error.to_string()), false)),
             };
             runtime.block_on(async {
                 tokio::select! {
@@ -279,7 +285,7 @@ pub(crate) fn consult_probe(
                     )),
                 }
             })
-        }).join().unwrap_or_else(|_| Some((Probe::Down("advisor probe worker ended".into()), None)))
+        }).join().unwrap_or_else(|_| Some((Probe::Down("advisor probe worker ended".into()), false)))
     })
 }
 
@@ -323,39 +329,48 @@ async fn model_reply(ep: &Endpoint) -> Result<Response, String> {
     Ok(Response { status, body: String::from_utf8_lossy(body).into_owned() })
 }
 
-fn model_from_reply(reply: Result<Response, String>) -> (Probe, Option<String>) {
-    let mut load = None;
-    let probe = match reply {
-        Err(e) => Probe::Down(e),
-        Ok(r) if r.status != 200 => Probe::Down(format!("status {}", r.status)),
-        Ok(r) => {
-            let value: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
-            let model = &value["data"][0];
-            load = model["load"].as_str().map(str::to_owned);
-            match (model["id"].as_str(), model["state"].as_str()) {
+fn model_from_reply(reply: Result<Response, String>) -> (Probe, bool) {
+    match model_metadata(reply) {
+        Err(why) => (Probe::Down(why), false),
+        Ok(model) => {
+            let probe = match (model["id"].as_str(), model["state"].as_str()) {
                 (None, _) => Probe::Down("no model listed".into()),
                 (Some(id), None | Some("ready")) => Probe::Ready(id.to_string()),
                 (Some(_), Some(state)) => Probe::NotReady(state.to_string()),
-            }
+            };
+            (probe, model["consult_load"].as_bool() == Some(true))
         }
-    };
-    (probe, load)
+    }
 }
 
-/// Read the load signal from the front while the completion is in progress.
-pub(crate) fn probe_load(ep: &Endpoint, timeout: Duration) -> (Probe, Option<String>) {
-    model_from_reply(request(ep, "GET", "/v1/models", None, Some(timeout)))
+/// A load status only counts when it identifies the same consult as the completion.
+pub(crate) fn probe_load(ep: &Endpoint, timeout: Duration, consult: &str) -> Option<String> {
+    let model = model_metadata(request(ep, "GET", "/v1/models", None, Some(timeout), Some(consult))).ok()?;
+    if model["consult"].as_str() == Some(consult) {
+        model["load"].as_str().map(str::to_owned)
+    } else {
+        None
+    }
+}
+
+fn model_metadata(reply: Result<Response, String>) -> Result<Value, String> {
+    let r = reply?;
+    if r.status != 200 {
+        return Err(format!("status {}", r.status));
+    }
+    let value: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
+    Ok(value.get("data").and_then(|data| data.get(0)).cloned().unwrap_or(Value::Null))
 }
 
 /// One completion; blocks until the server answers (the caller owns the deadline).
 pub fn complete(ep: &Endpoint, model: &str, system: &str, user: &str, max_tokens: u32) -> Result<String, CallError> {
-    complete_with_timeout(ep, model, system, user, max_tokens, "high", None)
+    complete_with_timeout(ep, model, system, user, max_tokens, "high", None, None)
 }
 
-pub(crate) fn complete_with_timeout(ep: &Endpoint, model: &str, system: &str, user: &str, max_tokens: u32, effort: &str, timeout: Option<Duration>) -> Result<String, CallError> {
+pub(crate) fn complete_with_timeout(ep: &Endpoint, model: &str, system: &str, user: &str, max_tokens: u32, effort: &str, timeout: Option<Duration>, consult: Option<&str>) -> Result<String, CallError> {
     let body = json!({"model": model, "reasoning_effort": effort, "max_tokens": max_tokens, "temperature": 0, "stream": false,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]});
-    let response = request(ep, "POST", "/v1/chat/completions", Some(&body.to_string()), timeout).map_err(CallError::Failed)?;
+    let response = request(ep, "POST", "/v1/chat/completions", Some(&body.to_string()), timeout, consult).map_err(CallError::Failed)?;
     match response.status {
         503 if incomplete_reasoning_body(response.body.as_bytes()) => Err(CallError::IncompleteReasoning),
         429 => Err(CallError::Busy),
@@ -442,7 +457,7 @@ mod tests {
                 stream.write_all(reply.as_bytes()).unwrap();
                 end(stream);
             });
-            complete_with_timeout(&ep, "m", "s", "u", 50, "high", Some(Duration::from_secs(3)))
+            complete_with_timeout(&ep, "m", "s", "u", 50, "high", Some(Duration::from_secs(3)), None)
         })
     }
 

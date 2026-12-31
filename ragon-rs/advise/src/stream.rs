@@ -127,6 +127,7 @@ async fn read(
     url: &str,
     body: &str,
     ep: &Endpoint,
+    consult: Option<&str>,
     words: &mut Words,
 ) -> Result<Answer, Error> {
     let mut request = client
@@ -136,6 +137,9 @@ async fn read(
         .body(body.to_owned());
     if let Some(token) = &ep.token {
         request = request.bearer_auth(token);
+    }
+    if let Some(id) = consult {
+        request = request.header(crate::client::CONSULT_HEADER, id);
     }
     let mut response = request.send().await.map_err(|_| Error::Failed)?;
     match response.status().as_u16() {
@@ -231,7 +235,7 @@ pub(crate) fn consult(
                             let body = json!({"model":model, "reasoning_effort":effort, "max_tokens":700, "temperature":0, "stream":true,
                                 "messages":[{"role":"system","content":PROMPT},{"role":"user","content":question}]})
                             .to_string();
-                            match read(&client, &url, &body, ep, &mut words).await {
+                            match read(&client, &url, &body, ep, env.consult_id(), &mut words).await {
                                 // On the retry the pair may still be closing our own first request.
                                 Err(Error::Busy) if (retry || env.deadline.is_none()) && Instant::now() < queue_end => sleep(Duration::from_millis(100)).await,
                                 Err(Error::Invalid { why, .. }) if !retry => {

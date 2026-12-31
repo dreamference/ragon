@@ -11,10 +11,11 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, self, Read};
+use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::process::ChildStdout;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 const TIME_LIMIT: Duration = Duration::from_secs(90);
@@ -258,6 +259,10 @@ impl Env {
         self.load.until.lock().unwrap_or_else(PoisonError::into_inner).unwrap_or(deadline)
     }
 
+    pub(crate) fn consult_id(&self) -> Option<&str> {
+        self.load.consult.get().map(String::as_str)
+    }
+
     /// When the time limit ends, as far as it is known now.
     pub(crate) fn time_limit(&self) -> Option<Instant> {
         self.deadline.map(|deadline| self.until(deadline))
@@ -321,8 +326,8 @@ pub fn is_loading_notice(text: &str) -> bool {
 struct Load {
     /// When the time limit's clock started.
     began: Option<Instant>,
-    /// The front says how far its load is.
-    reported: AtomicBool,
+    /// Opaque correlation ID used only with fronts that support scoped load status.
+    consult: OnceLock<String>,
     /// In place of the time limit's deadline.
     until: Mutex<Option<Instant>>,
     /// The loading line has yet to be shown.
@@ -339,9 +344,10 @@ impl Load {
 /// wait ends at the load limit, and once it has loaded the time to answer starts.
 fn watch_load(load: Arc<Load>, ep: Endpoint, probe_timeout: Duration, load_limit: Duration, answer: Duration, ended: Arc<AtomicBool>) {
     std::thread::spawn(move || {
+        let Some(consult) = load.consult.get() else { return };
         let mut loading = false;
         while !ended.load(Ordering::Relaxed) {
-            match client::probe_load(&ep, probe_timeout).1.as_deref() {
+            match client::probe_load(&ep, probe_timeout, consult).as_deref() {
                 Some("loading") if !loading => {
                     loading = true;
                     load.set_until(load.began.unwrap_or_else(Instant::now) + load_limit);
@@ -448,7 +454,7 @@ fn consult(
     let (load, load_limit, answer_limit) = (env.load.clone(), env.load_limit, env.wait.min(TIME_LIMIT));
     let (watched, watch_over) = (load.clone(), ends.0.clone());
     // The request's own limit: with a front that loads for a question, the longest both may take.
-    let remaining = move || match limit.map(|end| match load.began.filter(|_| load.reported.load(Ordering::Relaxed)) {
+    let remaining = move || match limit.map(|end| match load.began.filter(|_| load.consult.get().is_some()) {
         Some(began) => end.max(began + load_limit + answer_limit),
         None => end,
     }) {
@@ -464,8 +470,8 @@ fn consult(
     remaining()?;
     let model = match probe {
         Probe::Ready(model) => {
-            if limit.is_some() && reported.is_some() {
-                watched.reported.store(true, Ordering::Relaxed);
+            if limit.is_some() && reported {
+                watched.consult.get_or_init(|| format!("{:016x}", RandomState::new().hash_one(())));
                 watch_load(watched, endpoint.clone(), timeout, load_limit, answer_limit, watch_over);
             }
             model
@@ -488,6 +494,7 @@ fn consult(
         });
     }
     let (tx, rx) = mpsc::channel();
+    let request_load = env.load.clone();
     let queue_wait = env.queue_wait;
     let short_context = env.short_context;
     let mut work = move || {
@@ -495,7 +502,7 @@ fn consult(
         let queue_deadline = Instant::now() + queue_wait;
         let mut retry = false;
         loop {
-            let content = match client::complete_with_timeout(&endpoint, &model, system, &user_text, 700, effort, remaining()?) {
+            let content = match client::complete_with_timeout(&endpoint, &model, system, &user_text, 700, effort, remaining()?, request_load.consult.get().map(String::as_str)) {
                 Ok(content) => content,
                 Err(CallError::IncompleteReasoning) => return Err(incomplete_reasoning()),
                 Err(CallError::Busy) if limit.is_some() => return Err(ended("skipped", "advisor busy")),
