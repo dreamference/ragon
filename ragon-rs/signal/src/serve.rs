@@ -223,6 +223,8 @@ struct Daemon {
     /// `conversation.json` last said about unanswered ones.
     lost_questions: bool,
     kept_unanswered: bool,
+    /// What `conversation.json` last said about a card that may still get an answer.
+    kept_open_card: bool,
     /// The last sync notice passed on (RAGON_SYNC §18.3), and whether they come here at all;
     /// the first look after a start only notes the newest.
     sync_seen: Option<(Option<String>, u64)>,
@@ -361,6 +363,9 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
     let info = Info { node: start.config.node.clone(), bridge_version: env!("CARGO_PKG_VERSION").to_string(), signal_cli_version: start.config.signal_cli_version.clone() };
     let mut bridge = Bridge::new(start.conversation.current.clone(), start.conversation.recent.clone(), info);
     bridge.last_activity_ms = start.conversation.last_activity_ms;
+    if start.conversation.open_card {
+        bridge.earlier_card_open();
+    }
     // Note to Self shows no typing: a status line shows the work instead (§19.8).
     bridge.status_line = matches!(start.config.mode, Mode::Linked { .. });
     bridge.delivery = start.config.delivery;
@@ -400,6 +405,7 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
         report_part_way: None,
         lost_questions: start.conversation.unanswered,
         kept_unanswered: start.conversation.unanswered,
+        kept_open_card: start.conversation.open_card,
         sync_seen: None,
         sync_notices: true,
         node_pair_prompts: HashMap::new(),
@@ -1300,7 +1306,8 @@ impl Daemon {
     /// `/use`, and no answer counts as `on`. The rest of the batch for a sealed thread is skipped.
     async fn carry_out(&mut self, actions: Vec<Action>) {
         // A question just taken is stored before the owner is told so.
-        if self.unanswered() && !self.kept_unanswered {
+        // So is a card, before it is sent.
+        if (self.unanswered() && !self.kept_unanswered) || (self.bridge.answer_may_be_coming() && !self.kept_open_card) {
             self.save_conversation();
         }
         let mut sealed: Option<String> = None;
@@ -1321,7 +1328,7 @@ impl Daemon {
             self.carry_out_one(action).await;
         }
         // An answer counts as given once it has been sent.
-        if self.unanswered() != self.kept_unanswered {
+        if self.unanswered() != self.kept_unanswered || self.bridge.answer_may_be_coming() != self.kept_open_card {
             self.save_conversation();
         }
     }
@@ -1712,6 +1719,7 @@ impl Daemon {
     fn save_conversation(&mut self) {
         let conversation = self.conversation();
         self.kept_unanswered = conversation.unanswered;
+        self.kept_open_card = conversation.open_card;
         if self.cookie.starts_with(agent::BEARER) {
             // Bound: the account's home keeps it, through `ragon web` (conversation_writer).
             self.conversation_out.send_replace(Some(conversation.to_json()));
@@ -1745,6 +1753,7 @@ impl Daemon {
             night_seen: self.night_seen.clone(),
             automation_seen: self.automation_seen,
             unanswered: self.unanswered(),
+            open_card: self.bridge.answer_may_be_coming(),
         }
     }
 
@@ -2169,6 +2178,7 @@ mod tests {
             report_part_way: None,
             lost_questions: false,
             kept_unanswered: false,
+            kept_open_card: false,
             sync_seen: None,
             sync_notices: true,
             node_pair_prompts: HashMap::new(),

@@ -189,6 +189,8 @@ pub struct Conversation {
     pub automation_seen: Option<i64>,
     /// A question was taken and not yet answered, so a restart has something to own up to.
     pub unanswered: bool,
+    /// A card was open, or closed unanswered: after a restart an answer to it may still arrive.
+    pub open_card: bool,
 }
 
 impl Conversation {
@@ -203,6 +205,7 @@ impl Conversation {
             "nightSeen": self.night_seen,
             "automationSeen": self.automation_seen,
             "unanswered": self.unanswered,
+            "openCard": self.open_card,
         })
     }
 
@@ -225,6 +228,7 @@ impl Conversation {
             night_seen: value.get("nightSeen").and_then(Value::as_str).map(str::to_string),
             automation_seen: value.get("automationSeen").and_then(Value::as_i64),
             unanswered: value.get("unanswered").and_then(Value::as_bool).unwrap_or(false),
+            open_card: value.get("openCard").and_then(Value::as_bool).unwrap_or(false),
         }
     }
 
@@ -464,6 +468,7 @@ mod tests {
             night_seen: Some("2015-10-21.md".to_string()),
             automation_seen: Some(1_796_083_200_000),
             unanswered: true,
+            open_card: true,
         };
         conversation.save(&dir).unwrap();
         assert_eq!(Conversation::load(&dir), conversation);

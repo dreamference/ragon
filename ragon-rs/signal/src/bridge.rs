@@ -861,6 +861,17 @@ impl Bridge {
         self.stale |= self.approvals.iter().any(|approval| approval.shown && closes(approval));
     }
 
+    /// Whether an answer to a question may still be on its way: one is shown and open, or closed
+    /// without the owner's answer.
+    pub fn answer_may_be_coming(&self) -> bool {
+        self.stale || self.approvals.iter().any(|approval| approval.shown)
+    }
+
+    /// An earlier bridge ended while an answer might still come: the next card takes its code.
+    pub fn earlier_card_open(&mut self) {
+        self.stale = true;
+    }
+
     fn push_approval(&mut self, mut approval: Approval) {
         // Counted on, so that the code of a closed question does not come back soon.
         self.last_code = (self.last_code + 1 + rand::random::<u32>() % 90) % 9000;

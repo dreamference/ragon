@@ -1190,7 +1190,6 @@ fn sent_texts(log: &Path) -> Vec<String> {
 /// A card an earlier bridge showed may still be waiting for its answer, so the next card after a
 /// restart takes its code (tracker #4230).
 #[tokio::test]
-#[ignore = "bug #4230"]
 async fn bug_4230_the_first_card_after_a_restart_is_answered_by_its_code() {
     let (seen, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let port = fake_ragon_web(seen, "asking").await;
