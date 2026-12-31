@@ -94,10 +94,10 @@ class StageHello:
             context.minimum_version = ssl.TLSVersion.TLSv1_3
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE  # `_pinned` compares the key; there is no CA
-            # ssl reads a key from a file only: owner-only, and useless without the password.
-            with tempfile.NamedTemporaryFile(dir=self._key.parent, prefix=".hello-") as handle:
-                handle.write(pem)
-                handle.flush()
+            # Close the encrypted, owner-only PEM before OpenSSL opens it, as Windows requires.
+            with tempfile.TemporaryDirectory(dir=self._key.parent, prefix=".hello-") as scratch:
+                with tempfile.NamedTemporaryFile(dir=scratch, delete=False) as handle:
+                    handle.write(pem)
                 context.load_cert_chain(handle.name, password=password)
             self._context = context
         return self._context

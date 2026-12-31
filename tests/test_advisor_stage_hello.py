@@ -6,7 +6,6 @@ import select
 import selectors
 import socket
 import ssl
-import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -110,10 +109,6 @@ def test_a_slow_connect_leaves_the_handshake_only_the_rest_of_the_limit(
     assert took < slow + limit, "the handshake got the full limit again"
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32", strict=True, raises=AssertionError,
-    reason="bug #6594: the Windows stage client cannot load its temporary certificate",
-)
 def test_a_reply_in_small_pieces_does_not_go_on_after_the_limit(
     keys, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -215,7 +210,9 @@ class Wire:
             return []
         with contextlib.suppress(BlockingIOError):
             self._connect(key.fileobj, ("127.0.0.1", to))
-        assert select.select([], [key.fd], [], 30)[1]
+        # Winsock signals a refused nonblocking connect in the exceptional set.
+        _, writable, exceptional = select.select([], [key.fd], [key.fd], 30)
+        assert writable or exceptional
         return [(key, selectors.EVENT_WRITE)]
 
 
