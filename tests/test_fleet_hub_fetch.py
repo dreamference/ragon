@@ -13,6 +13,7 @@ from typing import ClassVar
 
 import pytest
 
+from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 from dreamference.node import node_provisioner
 from dreamference.node.fleet_hub_fetch import HF_ATTEMPTS, FleetHubFetch
 from dreamference.node.fleet_model_plan import FleetModelPlan
@@ -458,6 +459,8 @@ def test_the_lan_is_read_from_the_route_to_the_donor(probe, network):
 class FakeFetch:
     outcomes: ClassVar[dict] = {}
     copies: ClassVar[list] = []
+    downloads: ClassVar[list] = []
+    repo_of = FleetHubFetch.repo_of
 
     def __init__(self, session, remote_hub, hub):
         self.session = session
@@ -472,9 +475,13 @@ class FakeFetch:
     def verify(self, folder):
         return True
 
+    def download(self, repo, revision):
+        FakeFetch.downloads.append((self.session.host, repo))
+        return 0
+
 
 def provisioner(monkeypatch, tmp_path, outcomes):
-    FakeFetch.outcomes, FakeFetch.copies = outcomes, []
+    FakeFetch.outcomes, FakeFetch.copies, FakeFetch.downloads = outcomes, [], []
     monkeypatch.setattr(node_provisioner, "FleetHubFetch", FakeFetch)
     monkeypatch.setattr(
         FleetModelPlan,
@@ -513,6 +520,22 @@ def test_hf_source_compares_a_model_the_node_already_shows(monkeypatch, tmp_path
     run = provisioner(monkeypatch, tmp_path, {"house-1": failed})
     (tmp_path / FOLDER / "snapshots").mkdir(parents=True)
     assert not run._models_from_hub("house-1", run.sessions["house-1"], [])
+
+
+@pytest.mark.parametrize(
+    ("source", "downloaded"),
+    [(None, [("house-1", "org/m")]), ("release", [])],
+    ids=["hub", "release-only"],
+)
+def test_hf_source_downloads_again_a_shown_model_this_machine_lacks(
+    monkeypatch, tmp_path, source, downloaded
+):
+    """The node shows it and there is nothing here to compare with: only the Hub can finish it."""
+    run = provisioner(monkeypatch, tmp_path, {})
+    monkeypatch.setattr(ModelMatrixRegistry, "get_release_source", lambda repo: source)
+    assert run._models_from_hub("house-1", run.sessions["house-1"], [])
+    assert FakeFetch.downloads == downloaded
+    assert not run.results["house-1"]["models_verified"]
 
 
 def test_a_failed_download_is_copied_from_the_neighbour_over_the_lan(monkeypatch, tmp_path):
