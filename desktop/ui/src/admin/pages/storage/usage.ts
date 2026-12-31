@@ -20,7 +20,8 @@ function space(free: unknown, total: unknown): Space | undefined {
   return { freeBytes, totalBytes };
 }
 
-/** Reads the `fields` of a `storage.usage` answer; anything malformed is refused, never shown half-filled. */
+/** Reads the `fields` of a `storage.usage` answer; anything malformed is refused, never shown half-filled.
+ * The system pair is extra: a partial or malformed one is left out and the home reading stays. */
 export function parseUsage(result: Result | StepUpRequired): Usage | undefined {
   const fields = (result as { fields?: Record<string, unknown> }).fields;
   const raw = fields?.kinds as Record<string, unknown> | undefined;
@@ -33,9 +34,8 @@ export function parseUsage(result: Result | StepUpRequired): Usage | undefined {
   }
   const home = space(fields?.freeBytes, fields?.totalBytes);
   if (!home) return undefined;
-  if (fields?.systemFreeBytes === undefined && fields?.systemTotalBytes === undefined) return { kinds, ...home };
-  const system = space(fields.systemFreeBytes, fields.systemTotalBytes);
-  return system && { kinds, ...home, system };
+  const system = space(fields?.systemFreeBytes, fields?.systemTotalBytes);
+  return { kinds, ...home, ...(system && { system }) };
 }
 
 const GB = 1e9;
