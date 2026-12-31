@@ -268,7 +268,6 @@ def test_setup_for_another_box_closes_what_only_the_switch_says(setup_world):  #
     assert _held() == {"enabled": False}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: the setup plan omits switch-only hooks closure")
 def test_setup_plan_names_switch_only_hooks(setup_world, monkeypatch, capsys):  # noqa: F811
     _switch(_on())
     assert "hooks_name" not in RemoteSettings.read()
@@ -343,7 +342,6 @@ def _without_zone(patch):
     patch.setattr(RemotePublicCertificate, "_cloudflare", classmethod(cloudflare))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_the_setup_plan_lists_a_name_that_only_the_switch_has(
     setup_world,  # noqa: F811
     monkeypatch,
@@ -357,7 +355,6 @@ def test_the_setup_plan_lists_a_name_that_only_the_switch_has(
     assert _held() == {"enabled": False}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_the_setup_plan_lists_both_names_when_the_files_differ(
     setup_world,  # noqa: F811
     monkeypatch,
@@ -377,7 +374,6 @@ def test_the_setup_plan_lists_both_names_when_the_files_differ(
     assert not [r for r in setup_world.records if r["name"] in (HOOKS, OTHER)]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_the_setup_plan_lists_a_name_that_only_the_cleanup_record_has(
     setup_world,  # noqa: F811
     monkeypatch,
@@ -391,7 +387,6 @@ def test_the_setup_plan_lists_a_name_that_only_the_cleanup_record_has(
     assert f"{HOOKS} is closed" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_the_setup_plan_lists_an_open_switch_without_a_name(
     setup_world,  # noqa: F811
     monkeypatch,
@@ -415,7 +410,6 @@ def test_the_setup_plan_lists_no_hooks_name_that_stays_as_it_is(
     assert _plan(monkeypatch, capsys, BOX) == [], "the same box keeps its name"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_off_names_the_field_of_a_cleanup_record_without_a_name(world, capsys):  # noqa: F811
     assert _ragon_admin("hooks", "on") == 0
     record = RemoteSettings.read()
@@ -438,7 +432,6 @@ def test_off_names_the_field_of_a_cleanup_record_without_a_name(world, capsys): 
     assert not {"hooks_name", "hooks_cleanup"} & set(RemoteSettings.read())
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_off_says_how_to_go_on_without_a_cleanup_record_that_lacks_more_than_the_name(
     world,  # noqa: F811
     capsys,
@@ -469,7 +462,6 @@ def test_off_says_how_to_go_on_without_a_cleanup_record_that_lacks_more_than_the
     assert "box:upload" in world.events and _held() == {"enabled": False}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_off_offers_no_name_that_is_not_one_for_a_cleanup_record(world, capsys):  # noqa: F811
     RemoteSettings.write({**RemoteSettings.read(), "hooks_cleanup": {"active": True}})
     for switch in ({"enabled": False}, _on("../../x"), _on(BOX)):
@@ -482,7 +474,6 @@ def test_off_offers_no_name_that_is_not_one_for_a_cleanup_record(world, capsys):
         assert "../../x" not in out and BOX not in out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_off_says_that_the_zone_of_the_switchs_name_was_not_found(
     world,  # noqa: F811
     monkeypatch,
@@ -501,7 +492,6 @@ def test_off_says_that_the_zone_of_the_switchs_name_was_not_found(
     assert why not in capsys.readouterr().out and _held() == {"enabled": False}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_off_says_that_the_zone_of_the_recorded_name_was_not_found(
     world,  # noqa: F811
     monkeypatch,
@@ -568,7 +558,6 @@ def _without_caa(patch):
     patch.setattr(RemotePublicCertificate, "_cloudflare", classmethod(cloudflare))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_setup_closes_no_name_that_came_while_it_asked(
     setup_world,  # noqa: F811
     monkeypatch,
@@ -597,7 +586,6 @@ def test_setup_closes_no_name_that_came_while_it_asked(
     assert _held() == {"enabled": False}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_setup_closes_nothing_on_a_box_it_did_not_show(
     setup_world,  # noqa: F811
     monkeypatch,
@@ -620,7 +608,6 @@ def test_setup_closes_nothing_on_a_box_it_did_not_show(
     assert status == 1 and third in out.partition("nothing was changed")[2]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_setup_stops_when_a_shown_name_went_while_it_asked(
     setup_world,  # noqa: F811
     monkeypatch,
@@ -641,7 +628,6 @@ def test_setup_stops_when_a_shown_name_went_while_it_asked(
     assert status == 1 and "nothing was changed" in out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_off_keeps_the_cleanup_record_of_a_name_that_nothing_confirms(
     world,  # noqa: F811
     capsys,
@@ -669,7 +655,6 @@ def test_off_keeps_the_cleanup_record_of_a_name_that_nothing_confirms(
     assert not {"hooks_name", "hooks_cleanup"} & set(RemoteSettings.read())
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_the_step_that_off_names_clears_a_name_that_nothing_confirms(
     world,  # noqa: F811
     capsys,
@@ -692,7 +677,6 @@ def test_the_step_that_off_names_clears_a_name_that_nothing_confirms(
     assert RemoteHooks.status() == 0
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_off_tells_nobody_to_delete_the_records_of_a_name_that_nothing_confirms(
     world,  # noqa: F811
     capsys,
@@ -712,7 +696,6 @@ def test_off_tells_nobody_to_delete_the_records_of_a_name_that_nothing_confirms(
     assert RemoteSettings.read()["hooks_name"] == WRONG
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_off_keeps_the_relays_certificate_when_its_name_was_recorded(world):  # noqa: F811
     assert _ragon_admin("hooks", "on") == 0
     RemoteSettings.write({**RemoteSettings.read(), "relay_name": OTHER})
@@ -764,7 +747,6 @@ def test_a_name_that_only_the_marker_confirmed_stays_confirmed_after_a_failed_of
     assert not {"hooks_name", "hooks_cleanup"} & set(RemoteSettings.read())
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: what setup shows and closes, and what off says")
 def test_the_plan_and_the_closing_escape_a_recorded_name(
     setup_world,  # noqa: F811
     monkeypatch,
