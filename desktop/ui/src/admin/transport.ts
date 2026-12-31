@@ -106,6 +106,9 @@ export async function accountToken(): Promise<string | null> {
   return (await accountAccess()).token;
 }
 
+/** The gate's setup document, outside the Admin API: what says whether this node has accounts. */
+const nodeSetup = () => fetch("/ragon/v1/setup", { cache: "no-store" });
+
 // The web Account page uses the same signed-in profile. A missing profile cannot attest locality.
 export async function webSession(): Promise<Session | "refused" | null> {
   const { token, refused } = await accountAccess();
@@ -114,7 +117,7 @@ export async function webSession(): Promise<Session | "refused" | null> {
     // A failed renewal is distinct from a browser that has no stored credential.
     if (storedAccountToken()) return null;
     // The web server does not serve /ragon/v1/info (it is the gate's own document): never probe it.
-    const setup = await fetch("/ragon/v1/setup", { cache: "no-store" });
+    const setup = await nodeSetup();
     if (!setup.ok) return null;
     // `local` alone only says the caller is the node's loopback; the setup document must also say accounts are off.
     const doc = await setup.json();
@@ -150,7 +153,7 @@ export async function webBrowserOnly(): Promise<boolean> {
   if (refused) return false;
   if (token) return token.startsWith("sk-ragon-");
   if (storedAccountToken()) return false;
-  const setup = await fetch("/ragon/v1/setup", { cache: "no-store" });
+  const setup = await nodeSetup();
   return setup.ok && (await setup.json()).accounts === false;
 }
 
