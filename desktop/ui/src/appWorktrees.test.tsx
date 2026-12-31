@@ -191,8 +191,17 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
       const request = message.message as Request;
       if (request.id === undefined || !request.method) return undefined;
       requests.push(request);
-      const answer = () => say({ id: request.id, result: answers(request.method, request.params) });
-      const refuse = (why: unknown) => say({ id: request.id, error: { code: -32000, message: String(why) } });
+      const refuse = (why: unknown) => say({ id: request.id, error: {
+        code: why instanceof Error && "code" in why ? why.code : -32000,
+        message: why instanceof Error ? why.message : String(why),
+      } });
+      const answer = () => {
+        try {
+          say({ id: request.id, result: answers(request.method, request.params) });
+        } catch (error) {
+          refuse(error);
+        }
+      };
       if (request.method in slow) void slow[request.method].then(answer, refuse);
       else queueMicrotask(answer);
       return undefined;
@@ -4716,6 +4725,65 @@ describe("worktrees", { timeout: 120_000 }, () => {
 
   it("keeps a checkout active in another window according to thread/list (bug #6189)", () => keepActiveCheckout("thread/list"));
   it("keeps a checkout active in another window according to thread/read (bug #6189)", () => keepActiveCheckout("thread/read"));
+
+  it.each(["missing", "unavailable"])("keeps the newest checkouts when an old thread is %s (#6189)", async (status) => {
+    const make = async (id: string, year: number) => {
+      const checkout = await create({ sourceCwd: repo, worktreeRoot: checkouts, base: null, withChanges: false });
+      await bindThread(checkout.root, id);
+      longAgo(checkout.root, year);
+      return checkout;
+    };
+    const oldest = await make("oldest", 2019);
+    const newer = await make("newer", 2020);
+    const link = (entry: typeof oldest) => ({
+      checkout: entry.root, cwd: entry.cwd, source: repo, sourceCwd: repo, location: "worktree", snapshot: null,
+    });
+    storedPrefs = { welcomed: true, worktreeThreads: { oldest: link(oldest), newer: link(newer) } };
+    appServer["thread/read"] = ({ threadId, includeTurns }) => {
+      if (threadId === "oldest" && includeTurns === false) {
+        throw status === "missing"
+          ? Object.assign(new Error("no rollout found for thread id oldest"), { code: -32600 })
+          : new Error("Cannot read rollout");
+      }
+      return { thread: thread(String(threadId), repo) };
+    };
+
+    await open(2);
+    const newest = await chat("Worktree", "new work", repo);
+    if (status === "missing") {
+      await until(() => [oldest.root, newer.root].some((checkout) => !fs.existsSync(checkout)), "cleanup removed an old checkout");
+    } else {
+      await until(() => host.textContent?.includes("Cannot read rollout"), "the failed status read is shown");
+    }
+    await act(async () => { await settled(); });
+    expect(checkedOut()).toContain(newest);
+    expect(checkedOut()).toContain(newer.root);
+    expect(checkedOut().includes(oldest.root)).toBe(status === "unavailable");
+    expect(requests.some((request) => request.method === "thread/read" && request.params.threadId === "newer")).toBe(false);
+  });
+
+  it("includes a repository learned during worktree creation in cross-repository cleanup (#6189)", async () => {
+    const other = path.join(dir, "other-repo");
+    run(dir, "clone", "-q", repo, other);
+    const old = await create({ sourceCwd: other, worktreeRoot: checkouts, base: null, withChanges: false });
+    await bindThread(old.root, "late-chat");
+    longAgo(old.root, 2019);
+    storedPrefs = { welcomed: true, worktreeThreads: {
+      "late-chat": { checkout: old.root, cwd: old.cwd, source: other, sourceCwd: other, location: "worktree", snapshot: null },
+    } };
+    appServer["config/read"] = () => ({ config: { desktop: {
+      "git-worktree-root": checkouts, "worktree-keep-count": 1, "ragon-worktree-keep-across-repos": true,
+    } } });
+    mainAnswers["worktree/bind"] = async (message) => {
+      await bindThread(String(message.checkout), String(message.thread));
+      await act(async () => say({ method: "thread/started", params: { thread: thread("late-chat", old.cwd) } }));
+    };
+
+    await open(1);
+    const newest = await chat("Worktree", "new work", repo);
+    await until(() => !fs.existsSync(old.root), "cleanup removed the older checkout in the newly listed repository");
+    expect(checkedOut()).toContain(newest);
+  });
 
   it("with the keep count at two, the third worktree chat removes the oldest checkout and keeps the two newest (#3243)", async () => {
     await open(2);
