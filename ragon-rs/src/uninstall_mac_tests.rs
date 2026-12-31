@@ -269,6 +269,22 @@ fn a_whole_node_goes_and_the_model_and_the_other_accounts_stay() {
 }
 
 #[test]
+#[ignore = "bug #6612: uninstall keeps an interrupted engine update's journal"]
+fn uninstall_removes_an_interrupted_engine_update_journal() {
+    let node = node();
+    let journal = node.mac.prefix.join(".engine-update-pending");
+    let previous = node.mac.prefix.join("bin/ragon.previous");
+    write(&journal, r#"{"previous":"0.9.9","target":"0.9.10","moved":{}}"#);
+    write(&previous, "previous node launcher");
+
+    let report = node.remove();
+    assert!(report.left.is_empty(), "{report:?}");
+    assert!(!journal.exists(), "the interrupted update still blocks a later reinstall");
+    assert!(!previous.exists(), "the interrupted update's launcher was kept");
+    assert_eq!(node.tree(), MODEL);
+}
+
+#[test]
 fn a_second_run_has_nothing_to_do_and_purge_takes_the_model_too() {
     let node = node();
     node.remove();

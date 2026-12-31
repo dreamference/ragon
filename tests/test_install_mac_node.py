@@ -1351,6 +1351,27 @@ def test_a_failed_adoption_keeps_the_model(tmp_path, release_server, monkeypatch
     assert weights.read_bytes() == b"local weights"
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6612: a reinstall keeps a stale update journal")
+def test_reinstall_clears_interrupted_update_journal(tmp_path, release_server):
+    initial = installed(tmp_path, release_server, "--no-model")
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+    prefix = tmp_path / "mac/lib"
+    stale = (
+        prefix / ".engine-update-pending",
+        prefix / "bin/ragon.previous",
+        prefix / "bin/ragon-telemetry-export.previous",
+    )
+    stale[0].write_text(
+        '{"previous":"0.9.9","target":"0.9.10","moved":{}}', encoding="utf-8"
+    )
+    for backup in stale[1:]:
+        backup.write_bytes(b"old executable")
+    retry = installed(tmp_path, release_server, "--no-model")
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    assert (prefix / "bin/ragon").is_file() and (prefix / "engine").is_symlink()
+    assert [path for path in stale if path.exists()] == []
+
+
 def test_a_failed_engine_retry_restores_the_only_copy(tmp_path, release_server, monkeypatch):
     prefix = tmp_path / "mac/lib"
     backup = prefix / ".step.previous/engine.old"
