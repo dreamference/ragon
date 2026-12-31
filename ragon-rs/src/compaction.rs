@@ -396,7 +396,8 @@ pub fn register_session_hook(config_path: &Path, hook: &SessionHook, argument: &
         .parent()
         .is_some_and(|home| home.join("hooks.json").is_file());
     let Ok(exe) = std::env::current_exe() else { return Ok(()) };
-    let existing = crate::read_config_for_update(config_path)?;
+    let existing = crate::read_config_for_update(config_path)
+        .with_context(|| format!("could not read {}", config_path.display()))?;
     let command = hook_command_for(&exe, hook, argument);
     let updated = with_session_hook(&existing, config_path, &command, hook, enabled && !has_hooks_json)?;
     if updated != existing {

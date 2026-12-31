@@ -5019,7 +5019,8 @@ args = ["apps", "serve", "gmail"]
             &prompt::Prompt::default_prompt(), true,
         ).is_err());
         assert_eq!(std::fs::read(&config).unwrap(), before);
-        assert!(compaction::register_ledger_hook(&config, true).is_err());
+        let refused = compaction::register_ledger_hook(&config, true).unwrap_err();
+        assert!(refused.to_string().contains(&config.display().to_string()), "{refused:#}");
         assert_eq!(std::fs::read(&config).unwrap(), before);
         assert!(worktree::write_mode(home.path(), worktree::Mode::Local).is_err());
         assert_eq!(std::fs::read(&config).unwrap(), before);
