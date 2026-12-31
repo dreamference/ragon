@@ -221,6 +221,12 @@ class TelegramApi(ThreadingHTTPServer):
             if any(refusal in said.lower() for refusal in REFUSALS):
                 pytest.fail(f"waited for {text!r}, the phone got: {seen!r}")
 
+    def forget_polls(self):
+        """Counts the polls anew once those of a bridge that was stopped have run out."""
+        with self.changed:
+            assert self.changed.wait_for(lambda: not self.polls, 5), "a stopped bridge still polls"
+            self.most_polls = 0
+
     def wait_for_poll(self, seconds=30):
         """Until a bridge asks for updates again."""
         with self.changed:
@@ -270,6 +276,7 @@ class TelegramHandler(BaseHTTPRequestHandler):
             if not server.updates:
                 server.changed.wait(0.25)
             server.polls -= 1
+            server.changed.notify_all()
             return list(server.updates)
 
     def reply(self, status, body):
@@ -405,6 +412,17 @@ class MessengerNode:
         options = ["--port", str(port), "--state-dir", str(state), "--api-root", api.root]
         return self.start_bridge("telegram", "serve", *options)
 
+    def allow_desk_work(self, folder):
+        """Turns `/desk` on, with `folder` for it; a bridge reads this when it starts."""
+        folder.mkdir()
+        settings = self.codex_home / "config.toml"
+        table = "[features]\n"
+        written = settings.read_text()
+        assert written.count(table) == 1, "ragon wrote no [features] table to add desk work to"
+        settings.write_text(written.replace(table, table + "desk_work = true\n"))
+        config = Path(self.env["DREAMFERENCE_CONFIG_PATH"])
+        config.write_text(f"[chat]\ndesk_folder = {json.dumps(str(folder))}\n")
+
     def code(self, kind):
         """A pairing code for the signed-in user, from `ragon pair`."""
         code = re.search(rf"Pairing code for {kind}: (\w{{6}})\b", self.ragon("pair", kind))
@@ -483,7 +501,7 @@ def running(claim, tmp_path, *, tap=False) -> Iterator[MessengerNode]:
     node_id = home / ".config/dreamference/node-id"
     node_id.parent.mkdir(parents=True)
     node_id.write_text("node-1")
-    config = home / "config.toml"
+    config = node_id.with_name("config.toml")
     config.write_text("[chat]\n")
     with ExitStack() as stack:
         runtime = stack.enter_context(TemporaryDirectory(prefix="ragon-msg-"))

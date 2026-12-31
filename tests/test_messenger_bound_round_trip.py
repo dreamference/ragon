@@ -35,7 +35,7 @@ def ask(node, telegram, text="What is the capital of France?"):
     question = node.question(text)
     telegram.say(question)
     telegram.wait_for(node.reply_to(question))
-    assert node.model_read(question)
+    assert node.model_read(question.removeprefix("/desk "))
 
 
 def test_a_paired_matrix_chat_gets_the_models_answer(claim, tmp_path):
@@ -101,6 +101,7 @@ def test_a_telegram_bridge_started_before_its_gate_answers_the_paired_chat(claim
         node.pair("telegram", telegram)
         ask(node, telegram)
         bridge.close()
+        telegram.forget_polls()
         pairing = (node.chat / "bindings.json").read_text()
 
         node.server.gate_open.clear()
@@ -137,8 +138,10 @@ def test_the_app_server_takes_every_request_of_a_private_chat(claim, tmp_path):
 
         # A new bridge opens the thread it finds in its records.
         bridge.close()
+        node.allow_desk_work(tmp_path / "desk")
         node.start_telegram(telegram, claim())
         ask(node, telegram)
+        ask(node, telegram, "/desk List the folder.")
 
         assert {method for method, _, _ in node.tap.calls} >= PRIVATE_CHAT_REQUESTS
         refused = [(method, error) for method, _, error in node.tap.calls if error]
