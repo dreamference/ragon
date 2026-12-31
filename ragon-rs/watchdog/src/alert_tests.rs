@@ -571,3 +571,24 @@ fn a_wait_the_server_asked_for_stays_when_the_answer_cannot_be_written() {
     let mut again = Sender::new(paths, Recorded::default());
     assert_eq!(again.pump(enabled(), Role::Primary, later), Pumped::Quiet);
 }
+
+/// Bug #6042: two watchdogs that both came up without the status port share one record.
+#[test]
+fn a_second_sender_neither_sends_nor_overwrites_the_record() {
+    let mut fixture = Fixture::new(&[401]);
+    let other = Recorded::default();
+    let asked = other.asked.clone();
+    let mut second = Sender::new(fixture.paths.clone(), other);
+    fixture.sender.queue(Kind::Attention, Some(1), NOW).unwrap();
+    assert!(second.queue(Kind::Attention, Some(1), NOW).is_err());
+    assert_eq!(fixture.pump(NOW), Pumped::Held(Held::KeyRefused));
+    let settings = Settings {
+        primary_watchdog: true,
+        ..Settings::default()
+    };
+    assert_eq!(
+        second.pump(settings, Role::Primary, NOW),
+        Pumped::Held(Held::OtherSender)
+    );
+    assert_eq!(asked.borrow().len(), 0);
+}

@@ -68,6 +68,8 @@ pub enum Held {
     NoRecipient,
     /// The record of earlier attempts cannot be read or written, so retries have no bound.
     JournalUnavailable,
+    /// Another watchdog keeps the record and sends from it.
+    OtherSender,
 }
 
 impl Held {
@@ -82,6 +84,7 @@ impl Held {
             Self::RecipientsStale => "the recipient list is out of date",
             Self::NoRecipient => "no administrator is authorized to receive alerts",
             Self::JournalUnavailable => "the alert record cannot be used",
+            Self::OtherSender => "another watchdog sends the alerts",
         }
     }
 }

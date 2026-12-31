@@ -527,11 +527,46 @@ mod tests {
         assert_eq!(role(), Role::NonPrimary);
         says(&state, r#"{"primary": null}"#);
         assert_eq!(role(), Role::Primary);
-        // It cannot tell, or has not said yet.
+        // It cannot tell.
         says(&state, r#"{"primary": ""}"#);
         assert_eq!(role(), Role::Unknown);
-        fs::remove_file(state.join("follows.json")).unwrap();
-        assert_eq!(role(), Role::Unknown);
+    }
+
+    #[test]
+    fn a_service_that_never_started_leaves_the_primary_supervised() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let found = || installed(&[("ragon-node", &state)]);
+        // Installed or updated, and it never came up: it holds no pairing, so the home decides.
+        assert_eq!(role_found(found(), None, home.path()), Role::Primary);
+        let settings = home.path().join(".config/dreamference");
+        fs::create_dir_all(&settings).unwrap();
+        fs::write(settings.join("node-advertise.json"), r#"{"unpaired": true}"#).unwrap();
+        assert_eq!(role_found(found(), None, home.path()), Role::NonPrimary);
+    }
+
+    #[test]
+    fn a_service_that_never_started_but_holds_a_pin_is_not_the_primary() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join("state");
+        let pin = followed_primary::pin_path(&state);
+        fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        fs::write(&pin, "key").unwrap();
+        let found = installed(&[("ragon-node", &state)]);
+        assert_eq!(role_found(found, None, home.path()), Role::NonPrimary);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pin_that_cannot_be_looked_at_leaves_the_role_unknown() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        // The settings folder of the service is a file: what it holds cannot be told.
+        fs::write(state.join(".config"), "").unwrap();
+        let found = installed(&[("ragon-node", &state)]);
+        assert_eq!(role_found(found, None, home.path()), Role::Unknown);
     }
 
     #[test]
@@ -548,7 +583,7 @@ mod tests {
         assert_eq!(role(), Role::NonPrimary);
         says(&other, r#"{"primary": null}"#);
         assert_eq!(role(), Role::Primary);
-        fs::remove_file(other.join("follows.json")).unwrap();
+        says(&other, "{");
         assert_eq!(role(), Role::Unknown);
     }
 
