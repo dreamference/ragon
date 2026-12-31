@@ -8,6 +8,7 @@ cd "$RUN_REPO"
 if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, toml, rich, argon2, cryptography, numpy, tzlocal'; then
     prepare_run_python tzlocal
 fi
-run_pytest 5 tests/test_hardware.py::test_snapshot_metadata_preserves_serializer_output \
+run_pytest 7 tests/test_hardware.py::test_snapshot_metadata_preserves_serializer_output \
+    tests/test_hardware.py::test_metadata_is_not_written_through_a_link_to_the_serializer_output \
     tests/test_hardware.py::test_a_container_that_succeeds_gives_the_tensors_and_only_the_metadata
 finish_run

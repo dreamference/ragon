@@ -1323,6 +1323,32 @@ def test_snapshot_metadata_preserves_serializer_output(
     assert source.read_bytes() == snapshot_bytes
 
 
+@pytest.mark.parametrize("in_folder", [False, True], ids=["link", "link-in-folder"])
+def test_metadata_is_not_written_through_a_link_to_the_serializer_output(
+    tmp_path, monkeypatch, in_folder
+):
+    from dreamference.hardware import ModelDownloader
+
+    model_key, _, _, _ = _fake_docker_tensorize(tmp_path, monkeypatch)
+    snapshot = ModelDownloader.get_model_snapshot_dir(model_key)
+    (snapshot / "config.json").write_bytes(b"{}")
+    (snapshot / "tokenizer.json").write_bytes(b"tokenizer")
+    tdir = ModelDownloader.get_tensorized_dir(model_key)
+    # copy2 writes into a folder that has the file's name.
+    link = tdir / "tokenizer.json" / "tokenizer.json" if in_folder else tdir / "tokenizer.json"
+    link.parent.mkdir(parents=True)
+    try:
+        link.symlink_to(tdir / "model.tensors")
+    except OSError:
+        if sys.platform != "win32":
+            raise
+        pytest.skip("this account cannot make links")
+
+    assert ModelDownloader.tensorize_model(model_key, force=True) is True
+    assert (tdir / "model.tensors").read_bytes() == b"tensors"
+    assert (tdir / "config.json").read_bytes() == b"{}"
+
+
 def test_tensorize_runs_the_container_with_the_dreamference_cache_mounted(tmp_path, monkeypatch):
     # `get_dgx_cache_dir` did not exist: the AttributeError was swallowed and the container never ran.
     tdir, docker_runs, written, dgx = _tensorize_in_docker(tmp_path, monkeypatch)
