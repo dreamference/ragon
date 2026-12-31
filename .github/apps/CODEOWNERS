@@ -96,7 +96,7 @@
 /runs/6727.sh @dreamference/agent
 /runs/6677.sh @dreamference/agent
 /runs/6719.sh @dreamference/night-shift
-/runs/6668.sh @dreamference/release
+/runs/6668.ps1 @dreamference/release
 /runs/6684.sh @dreamference/agent
 /runs/6747.sh @dreamference/nodes
 /runs/6683.sh @dreamference/nodes
