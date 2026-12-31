@@ -454,7 +454,6 @@ fn ctrl_c_withdraws_the_request_by_its_receipt() {
 
 /// Tracker #5251: the primary looked for this machine on its network and never tried SSH.
 #[test]
-#[ignore = "bug #5251"]
 fn a_machine_the_primary_does_not_find_is_not_told_of_a_failed_login() {
     let machine = Machine::new();
     machine.record().save(&machine.home).unwrap();
@@ -535,7 +534,7 @@ fn a_used_request_whose_key_is_gone_is_closed_and_a_new_one_pairs() {
 #[test]
 fn every_message_names_the_command_that_works() {
     let machine = Machine::new();
-    let expired = Some(("complete", 404));
+    let expired = Some(("complete", 404, false));
     for said in [KEY_GONE.to_string(), RUN_AGAIN.into(), unfinished(expired, &machine.record())] {
         assert!(said.contains(&format!("`{COMMAND}`")), "{said}");
     }

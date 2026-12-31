@@ -21,10 +21,12 @@ from dreamference.node.join_transport import (
     CERTIFICATE_REQUEST,
     PAIRING_APPROVED,
     PAIRING_COMPLETED,
+    PAIRING_NOT_ADVERTISED,
     comparison_code,
 )
 from dreamference.node.key_accounts import PAIRING_REQUEST
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_not_advertised_error import NodeNotAdvertisedError
 from dreamference.node.node_pairing import NODE_ID, NodePairing
 from dreamference.node.node_settings import NODE_PAIRING_V2, PAIRING_ID, ROLE_PRIMARY, NodeSettings
 from dreamference.node.pairing_proof import PairingProof
@@ -513,7 +515,11 @@ class PairingRequests:
     def _complete_locked(
         self, fields: Mapping[str, object], row: sqlite3.Row, record: dict[str, Any], host_key: str
     ) -> tuple[HTTPStatus, dict[str, object]]:
-        status = self._complete_verified_request(fields, row, record, host_key)
+        try:
+            status = self._complete_verified_request(fields, row, record, host_key)
+        except NodeNotAdvertisedError:
+            # The status that an earlier release knows; a newer one reads why.
+            return HTTPStatus.CONFLICT, {"reason": PAIRING_NOT_ADVERTISED}
         if status != HTTPStatus.OK:
             return status, {}
         from dreamference.node.node_certificate import NodeCertificate

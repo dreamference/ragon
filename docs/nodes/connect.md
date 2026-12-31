@@ -212,8 +212,8 @@ The installer does step 1 for you when you answer [**Add to my cluster**](#insta
 After the approval the new node finishes the pairing by itself, and its command ends with "This machine
 is now a member." `ragon-admin node list` on the primary now shows it.
 
-If the command was stopped, or says that the primary could not log in, run `ragon-admin node request`
-again on the new node. For ten minutes after the approval it continues the same request without asking
+If the command was stopped, or says that the primary could not log in or does not find the machine on
+its network, run `ragon-admin node request` again on the new node. For ten minutes after the approval it continues the same request without asking
 again; after that it offers a new one. A request that nobody approves changes nothing on either node.
 
 At most five requests wait at once; the primary refuses more until one is approved, cancelled or

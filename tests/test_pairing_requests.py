@@ -1505,11 +1505,7 @@ def _complete_fixture_pair(pair: CompletionFixture, adapter: PairingCompletion) 
 @pytest.mark.parametrize(
     "found",
     [
-        pytest.param(
-            False,
-            marks=pytest.mark.xfail(strict=True, reason="bug #5251: called an SSH fault"),
-            id="not-advertised",
-        ),
+        pytest.param(False, id="not-advertised"),
         pytest.param(True, id="no-ssh-login"),
     ],
 )

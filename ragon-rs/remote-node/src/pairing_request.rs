@@ -259,8 +259,9 @@ impl Decision {
     }
 }
 
-/// The last call of an attempt to finish: its path and the status it had.
-type LastAnswer = Option<(&'static str, u16)>;
+/// The last call of an attempt to finish: its path, the status it had, and whether the primary said
+/// that its network has no advert of this node.
+type LastAnswer = Option<(&'static str, u16, bool)>;
 
 /// One run of the command.
 pub struct Flow<'a> {
@@ -634,7 +635,7 @@ impl<'a> Flow<'a> {
             Err(fault) => (not_finished(&fault.to_string()), 1),
         };
         // 400 and 404: the primary no longer knows this approval.
-        let refused = last.is_some_and(|(_, status)| matches!(status, 400 | 404));
+        let refused = last.is_some_and(|(_, status, _)| matches!(status, 400 | 404));
         if refused {
             self.unstage(&record);
         }
@@ -675,7 +676,7 @@ impl<'a> Flow<'a> {
         ]);
         let mut post = |path: &'static str, fields: &Value| {
             let answered = link.call("POST", path, fields)?;
-            *last = Some((path, answered.0));
+            *last = Some((path, answered.0, text(&answered.1, "reason") == wire::NOT_ADVERTISED));
             Ok(answered)
         };
         let (mut status, mut answer) = post(wire::PREPARE_PATH, &fields)?;
@@ -795,23 +796,28 @@ fn unfinished(last: LastAnswer, record: &Record) -> String {
             "This machine cannot join that primary: it already has another one, or its own key cannot be read. \
              Check ~/.ssh and ~/.config/dreamference; then {RUN_AGAIN}"
         ),
-        Some((_, 400 | 404)) => "The primary no longer accepts this approval; it is valid for ten minutes. \
+        Some((_, 400 | 404, _)) => "The primary no longer accepts this approval; it is valid for ten minutes. \
                                  Run `ragon node request --switched-on` again to send a new request."
             .into(),
-        Some((wire::PREPARE_PATH, 409)) => format!(
+        Some((wire::PREPARE_PATH, 409, _)) => format!(
             "The primary still lists this machine from an earlier pairing. On the primary, run \
              `ragon-admin node remove {} --local-only`; then, here, {RUN_AGAIN}",
             record.node_id
         ),
-        Some((_, 409)) => format!(
+        Some((_, 409, true)) => format!(
+            "The primary does not find this machine on its network, so it did not try SSH. Check that Ragon's node \
+             service runs here, that this node was not set up with --no-advertise, and that both machines are on one \
+             network that passes multicast (mDNS); then {RUN_AGAIN}"
+        ),
+        Some((_, 409, _)) => format!(
             "The primary could not log in to this machine over SSH. Check that the SSH server runs here on port 22 \
              and that the primary's network reaches it; then {RUN_AGAIN}"
         ),
-        Some((_, 200)) => format!(
+        Some((_, 200, _)) => format!(
             "The primary accepted this machine, but its key or its settings could not be stored here. \
              Check that ~/.ssh and ~/.config/dreamference can be written; then {RUN_AGAIN}"
         ),
-        Some((_, status)) => format!("The primary could not finish the pairing (status {status}). Please {RUN_AGAIN}"),
+        Some((_, status, _)) => format!("The primary could not finish the pairing (status {status}). Please {RUN_AGAIN}"),
     }
 }
 

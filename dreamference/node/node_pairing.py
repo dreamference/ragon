@@ -44,6 +44,7 @@ from dreamference.node.key_accounts import (
     KeyAccounts,
 )
 from dreamference.node.node_browser import BROWSE_S, NodeBrowser
+from dreamference.node.node_not_advertised_error import NodeNotAdvertisedError
 from dreamference.node.node_refusal import NodeRefusal
 from dreamference.node.node_settings import PAIRING_ID
 
@@ -2460,11 +2461,14 @@ class NodePairing:
 
         A temporary known-hosts file isolates this probe from previous pins. The primary
         discovers the secondary using the same node-id lookup as subsequent connections.
+
+        Raises:
+            NodeNotAdvertisedError: This network has no advert of the secondary; SSH was not tried.
         """
         node_id = record["node"]
         target = cls._overlay_address(record) or (cls._advertised(node_id) or {}).get("address")
         if not target:
-            return False
+            raise NodeNotAdvertisedError(node_id)
         with tempfile.TemporaryDirectory() as directory:
             known_hosts = Path(directory) / "known_hosts"
             known_hosts.write_text(f"{cls.host_alias(node_id)} {public_key}\n")

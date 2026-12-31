@@ -29,6 +29,8 @@ pub const REQUESTS_PATH: &str = "/ragon/v1/nodes/pairing/requests";
 pub const STATUS_PATH: &str = "/ragon/v1/nodes/pairing/status";
 pub const PREPARE_PATH: &str = "/ragon/v1/nodes/pairing/prepare";
 pub const COMPLETE_PATH: &str = "/ragon/v1/nodes/pairing/complete";
+/// Why a completion was refused: the primary's network has no advert of this node.
+pub const NOT_ADVERTISED: &str = "not_advertised";
 /// The model port, where a primary's gate also answers for accounts (`DEFAULT_MODEL_PORT`).
 pub const DEFAULT_PORT: u16 = 8000;
 /// A primary's door, the one address of its cluster (`DOOR_PORT`).

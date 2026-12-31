@@ -30,6 +30,7 @@ from dreamference.node.join_transport import (
     CODE_GROUPS,
     GROUP_LEN,
     PAIRING_COMPLETE_PATH,
+    PAIRING_NOT_ADVERTISED,
     PAIRING_PREPARE_PATH,
     PAIRING_REQUESTS_PATH,
     PAIRING_STATUS_PATH,
@@ -533,10 +534,13 @@ class SecondaryPairing:
     def _finish(cls, call: Wire, record: SecondaryPairingRecord, *, quiet: bool = False) -> int:
         """Makes this node a member of the primary that approved it, or says what is missing."""
         answered: list[tuple[str, int]] = []
+        reason: object = None
 
         def post(path: str, fields: Mapping[str, str]) -> tuple[int, Mapping[str, object]]:
+            nonlocal reason
             status, answer = call("POST", path, dict(fields))
             answered.append((path, status))
+            reason = answer.get("reason")
             return status, answer
 
         completion = PairingCompletion(record.primary_id, post)
@@ -554,7 +558,7 @@ class SecondaryPairing:
             elif completion.key_gone:
                 result = KEY_GONE.format(command=cls.command), 1
             else:
-                result = cls._unfinished(answered, record), 1
+                result = cls._unfinished(answered, record, reason), 1
             if joined:
                 with suppress(OSError):  # The membership stands without the name.
                     cls._remember_cluster(call, record.primary_id)
@@ -579,7 +583,9 @@ class SecondaryPairing:
         )
 
     @classmethod
-    def _unfinished(cls, answered: list[tuple[str, int]], record: SecondaryPairingRecord) -> str:
+    def _unfinished(
+        cls, answered: list[tuple[str, int]], record: SecondaryPairingRecord, reason: object
+    ) -> str:
         """Names what failed and how to go on, from the last answer of the primary."""
         if not answered:  # PairingCompletion asked nothing: the obstacle is on this machine
             return (
@@ -599,11 +605,16 @@ class SecondaryPairing:
                 + cls._again()
             )
         if status == HTTPStatus.CONFLICT:
-            return (
-                "The primary could not log in to this machine over SSH. Check that the SSH server "
-                "runs here on port 22 and that the primary's network reaches it; then "
-                + cls._again()
+            cause = (
+                "The primary does not find this machine on its network, so it did not try SSH. "
+                "Check that Ragon's node service runs here, that this node was not set up with "
+                "--no-advertise, and that both machines are on one network that passes multicast "
+                "(mDNS); then "
+                if reason == PAIRING_NOT_ADVERTISED
+                else "The primary could not log in to this machine over SSH. Check that the SSH "
+                "server runs here on port 22 and that the primary's network reaches it; then "
             )
+            return cause + cls._again()
         if status == HTTPStatus.OK:
             return (
                 "The primary accepted this machine, but its key or its settings could not be stored "

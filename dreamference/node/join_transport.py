@@ -12,6 +12,8 @@ PAIRING_COMPLETE_PATH: Final[str] = PAIRING_PATH + "/complete"
 
 PAIRING_APPROVED: Final[str] = "approved"
 PAIRING_COMPLETED: Final[str] = "completed"
+# Why a completion was refused: this network has no advert of the node.
+PAIRING_NOT_ADVERTISED: Final[str] = "not_advertised"
 # The node's certificate request in its completion; the answer then carries what was signed.
 CERTIFICATE_REQUEST: Final[str] = "certificate_request"
 PAIRING_MESSENGER_PATH: Final[str] = PAIRING_PATH + "/messenger"
