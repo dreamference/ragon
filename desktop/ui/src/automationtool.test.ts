@@ -56,6 +56,15 @@ describe("automation_update tool client logic", () => {
     expect(parseAutomationCall(daily, null, "~/repo")).toEqual(refused("default cwd must be a plain absolute project folder path"));
   });
 
+  it.fails("checks a folder as it is stored, leading blanks and padding included (bug #6785)", () => {
+    const bad = [" /w/repo", " C:\\work", "\u3000/w/repo", `${" ".repeat(2000)}/w/repo`, `/${"a".repeat(499)}${" ".repeat(2000)}`];
+    for (const dir of bad) {
+      expect(parseAutomationCall({ ...daily, cwds: [dir] }, null, null), dir).toEqual(refused("cwds must contain plain absolute project folder paths"));
+      expect(parseAutomationCall({ ...daily, cwd: dir }, null, null), dir).toEqual(refused("cwd must be a plain absolute project folder path"));
+      expect(parseAutomationCall(daily, null, dir), dir).toEqual(refused("default cwd must be a plain absolute project folder path"));
+    }
+  });
+
   it("accepts plain absolute folders of both path styles (#6785)", () => {
     for (const dir of ["/w/repo", "/w/.cache", "C:\\work", "d:/work", `/${"a".repeat(499)}`]) {
       expect(parseAutomationCall({ ...daily, cwds: [dir] }, null, null).ok, dir).toBe(true);
