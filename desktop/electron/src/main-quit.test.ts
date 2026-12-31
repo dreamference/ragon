@@ -149,6 +149,7 @@ function windowFixture(id: number) {
     isDestroyed: () => destroyed,
     isVisible: () => visible,
     getNormalBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }),
+    isMinimized: () => false,
     isMaximized: () => false,
     setResizable() {},
     setContentSize() {},
@@ -229,4 +230,33 @@ it("keeps the last full window in the tray when enabled (#5656)", async () => {
   expect(full.isVisible()).toBe(false);
   expect(full.isDestroyed()).toBe(false);
   expect(desktop.quit).not.toHaveBeenCalled();
+});
+
+// macOS sends `activate` when the Dock icon is clicked; the listener is run here on every platform.
+it.fails("activate shows the window hidden to the tray (bug #6718)", async () => {
+  const full = windowFixture(1);
+  desktop.openWork.mockReturnValue(full);
+  fs.writeFileSync(path.join(desktop.home, "prefs.json"), JSON.stringify({ keepInTray: true }));
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+  await main({ work: null, audit: null });
+  full.close();
+  expect(full.isVisible()).toBe(false);
+  for (const [name, listener] of desktop.heard) if (name === "activate") listener({ preventDefault() {} });
+  expect(full.isVisible()).toBe(true);
+  expect(desktop.openWork).toHaveBeenCalledOnce();
+});
+
+it.fails("activate shows the hidden full window when a popped-out chat was focused last (bug #6718)", async () => {
+  const full = windowFixture(1);
+  const popout = windowFixture(2);
+  desktop.openWork.mockReturnValueOnce(full).mockReturnValueOnce(popout);
+  fs.writeFileSync(path.join(desktop.home, "prefs.json"), JSON.stringify({ keepInTray: true }));
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+  await main({ work: null, audit: null });
+  await desktop.handled.get(CHANNEL_FROM_VIEW)!({ sender: { id: 1 } }, { type: "window/popout", thread: "thread-1" });
+  popout.emit("focus");
+  full.close();
+  expect(full.isVisible()).toBe(false);
+  for (const [name, listener] of desktop.heard) if (name === "activate") listener({ preventDefault() {} });
+  expect(full.isVisible()).toBe(true);
 });
