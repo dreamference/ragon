@@ -1541,13 +1541,14 @@ mod tests {
         let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| swap(&install, &updating, "v0.9.10")));
         assert_eq!(interrupted.unwrap_err().downcast_ref::<&str>(), Some(&"fixture interrupted the swap"));
 
-        let retry = host(&install, 0, &[1]);
+        let mut retry = host(&install, 0, &[1]);
         retry.advisor.set(Some("stopped"));
-        retry.advisor_next.borrow_mut().extend([Some("stopped")]);
+        retry.advisor_start = Some(vec![Some("running")].into());
         let error = format!("{:#}", preflight_node(&install, &retry).unwrap_err());
         assert!(error.contains("not healthy"), "{error}");
-        assert!(error.contains("the Advisor"), "nothing says what became of the Advisor: {error}");
-        assert!(retry.calls.borrow().iter().any(|call| call == "advisor from old"), "{:?}", retry.calls.borrow());
+        assert!(error.contains("the Advisor was started again"), "nothing says what became of the Advisor: {error}");
+        let noted = retry.page_calls.borrow();
+        assert!(noted.iter().any(|call| call.starts_with("advisor from old")), "{noted:?}");
         assert!(!install.root.join(SWAP_RECORD).exists(), "swap journal still present");
     }
 
