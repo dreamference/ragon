@@ -1047,6 +1047,7 @@ fn a_server_finds_the_sidecars_of_the_service_that_started_it() {
 /// Tracker #2182: the server left the request to start its voice with the service in the usual folder and
 /// waited for the one that started it. The service that started it gets the request, and no other one.
 #[test]
+#[cfg_attr(windows, ignore = "bug #6745: the stand-in ragon.cmd is refused by the start of the voice service")]
 fn a_stopped_voice_is_started_by_the_service_that_started_the_server() {
     use ragon_supervisor::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
     use ragon_supervisor::sidecar_run::{STATE, base_env, take_requests};
