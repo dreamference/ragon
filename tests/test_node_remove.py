@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -1371,16 +1372,16 @@ KEY_B = "ssh-ed25519 AAAAarriving b"
 def _meanwhile(monkeypatch, target: Path, other) -> list[threading.Thread]:
     """Runs `other` while the next new `target` is being written, after the old one was read."""
     threads: list[threading.Thread] = []
-    write = Path.write_text
+    stage = tempfile.mkstemp
 
-    def hooked(path, *args, **kwargs):
-        if not threads and path.name.startswith(f".{target.name}."):
+    def hooked(*args, **kwargs):
+        if not threads and kwargs.get("prefix") == f".{target.name}.":
             threads.append(threading.Thread(target=other))
             threads[0].start()
             threads[0].join(0.5)  # it ends here unless it waits for the writer
-        return write(path, *args, **kwargs)
+        return stage(*args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_text", hooked)
+    monkeypatch.setattr(tempfile, "mkstemp", hooked)
     return threads
 
 
