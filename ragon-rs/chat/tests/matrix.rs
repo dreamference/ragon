@@ -269,7 +269,6 @@ async fn messages_from_allowed_users_reach_the_hub_after_the_first_sync() {
 }
 
 #[tokio::test]
-#[ignore = "bug #4826"]
 async fn resumed_sync_skips_messages_from_before_bridge_start() {
     let (stand, root) = stand_in().await;
     let (dir, config) = setup("resumed-sync", &root);

@@ -502,6 +502,17 @@ pub struct Syncer {
     /// `[features] messenger_groups` and `[chat] matrix_groups`, both true: the bot stays in rooms
     /// with more than one person and answers in those the owner allowed (default: it leaves them).
     groups: bool,
+    /// When this bridge started: what was sent before it is not acted on (RAGON_CHAT §5.4).
+    since_ms: u64,
+}
+
+/// Whether the homeserver took the event before `since_ms`; one without a time is not held back.
+fn sent_before(event: &Value, since_ms: u64) -> bool {
+    event.get("origin_server_ts").and_then(Value::as_u64).is_some_and(|sent| sent < since_ms)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// A room message's own words without the bot's name, when it addresses the bot (MESSENGER_GROUPS
@@ -599,6 +610,9 @@ impl Syncer {
     /// message, no edit and no file.
     async fn group_events(&self, config: &MatrixConfig, room: &str, timeline: &[Value]) {
         for event in timeline {
+            if sent_before(event, self.since_ms) {
+                continue;
+            }
             let Some(sender) = event.get("sender").and_then(Value::as_str).filter(|sender| *sender != config.user_id) else { continue };
             let (chat, sender) = (chat_key(room), sender.to_string());
             let content = &event["content"];
@@ -759,6 +773,9 @@ impl Syncer {
                 }
             };
             for event in timeline {
+                if sent_before(event, self.since_ms) {
+                    continue;
+                }
                 let sender = event.get("sender").and_then(Value::as_str).unwrap_or_default();
                 if sender != person || !config.allowed.iter().any(|user| user == sender) {
                     continue;
@@ -1019,14 +1036,14 @@ pub(crate) async fn start_client(
     let posted: Posted = Arc::default();
     let renderer = Renderer { api: api.clone(), user_id: config.user_id.clone(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default(), unshown: crate::hub::Unshown::to(&hub) };
     tokio::spawn(renderer.run(outbound));
-    Ok(tokio::spawn(Syncer { api, dir, hub, posted, accounts, groups }.run()))
+    Ok(tokio::spawn(Syncer { api, dir, hub, posted, accounts, groups, since_ms: now_ms() }.run()))
 }
 
 /// For tests: a syncer and a renderer sharing their approval map.
 pub fn pair_for_tests(api: MatrixApi, dir: PathBuf, user_id: &str, hub: mpsc::UnboundedSender<Inbound>) -> (Syncer, Renderer) {
     let posted: Posted = Arc::default();
     let renderer = Renderer { api: api.clone(), user_id: user_id.to_string(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default(), unshown: crate::hub::Unshown::to(&hub) };
-    (Syncer { api, dir, hub, posted, accounts: true, groups: false }, renderer)
+    (Syncer { api, dir, hub, posted, accounts: true, groups: false, since_ms: now_ms() }, renderer)
 }
 
 #[cfg(test)]
