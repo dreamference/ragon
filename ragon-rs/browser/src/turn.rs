@@ -21,9 +21,9 @@ pub const INTERRUPT: u8 = 3;
 pub const SOCKET_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_ACTIVE_TURNS: usize = 16;
 
-/// Raises Darwin's 256-descriptor soft `RLIMIT_NOFILE` ceiling so concurrent browser pipes,
-/// turn sockets, and `O_NOFOLLOW` directory walks do not fail closed with `EMFILE`.
-#[cfg(target_os = "macos")]
+/// Raises a low soft `RLIMIT_NOFILE` ceiling (256 on a Mac) so concurrent browser pipes, turn
+/// sockets, the pairing's servers and `O_NOFOLLOW` directory walks do not fail closed with `EMFILE`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn ensure_macos_fd_headroom() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {

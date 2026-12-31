@@ -170,6 +170,9 @@ impl Broker {
     /// Binds the socket. Refuses while another pairing process answers on it; removes a dead
     /// socket of this user's.
     pub fn bind(home: &Path) -> io::Result<Self> {
+        // Every server of every conversation holds a connection here, two files each, and an
+        // accept that finds none left ends the pairing.
+        crate::turn::ensure_macos_fd_headroom();
         let dir = broker_dir(home);
         if let Some(parent) = dir.parent() {
             // Private from the start: the saved site rules live here too, and they are not read
@@ -1123,7 +1126,6 @@ mod tests {
     /// More servers than a low file limit holds, against a pairing process started under it. The
     /// limit is the whole process's, so the scenario runs in a child of its own.
     #[test]
-    #[should_panic(expected = "bug #6709: a pairing started with a low file limit")]
     fn a_pairing_started_with_a_low_file_limit_still_serves_its_servers() {
         const CHILD: &str = "RAGON_TEST_LOW_FILE_LIMIT";
         // The child ends with this once every server was answered; a run of no tests ends with 0.
