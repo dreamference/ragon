@@ -393,3 +393,51 @@ fn remove_keeps_the_manifest_when_the_package_purge_fails() {
     assert!(!relay.exists());
     let _ = fs::remove_dir_all(&scratch);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn remove_keeps_the_manifest_when_the_config_or_sshd_is_not_restored() {
+    use std::os::unix::fs::PermissionsExt;
+    for (tool, fails) in [("mv", "exit 1"), ("sshd", "exit 1"), ("systemctl", r#"[ "$1" = reload ] && exit 1; exit 0"#)] {
+        let (scratch, _) = scratch();
+        let (root, stubs) = (scratch.join("box"), scratch.join("bin"));
+        let relay = root.join("opt/ragon-relay");
+        let saved = root.join("etc/haproxy/haproxy.cfg.ragon-orig");
+        for folder in [&relay, &stubs, &root.join("etc/haproxy"), &root.join("etc/systemd/system")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(relay.join("MANIFEST"), "haproxy=present\n").unwrap();
+        fs::write(&saved, "the box's own").unwrap();
+        let real = |name: &str| ["/usr/bin", "/bin"].iter().map(|at| Path::new(at).join(name)).find(|at| at.is_file()).unwrap();
+        for name in ["grep", "mv", "rm", "find"] {
+            std::os::unix::fs::symlink(real(name), stubs.join(name)).unwrap();
+        }
+        let stub = |name: &str, body: &str| {
+            let _ = fs::remove_file(stubs.join(name));
+            fs::write(stubs.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(stubs.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        for name in ["systemctl", "sshd", "pkill", "userdel", "ufw", "firewall-cmd"] {
+            stub(name, "exit 0");
+        }
+        let script = ["/opt/", "/etc/"]
+            .iter()
+            .fold(remove_script(), |script, folder| script.replace(folder, &format!("{}{folder}", root.display())));
+        let remove = || {
+            let done = std::process::Command::new("/bin/bash").args(["-c", &script]).env_clear().env("PATH", &stubs).output().unwrap();
+            (done.status.success(), String::from_utf8_lossy(&done.stdout).contains(REMOVED_MARK))
+        };
+        stub(tool, fails);
+        assert_eq!(remove(), (false, false), "{tool}");
+        assert!(relay.join("MANIFEST").is_file(), "{tool}");
+        if tool == "mv" {
+            fs::remove_file(stubs.join("mv")).unwrap();
+            std::os::unix::fs::symlink(real("mv"), stubs.join("mv")).unwrap();
+        } else {
+            stub(tool, "exit 0");
+        }
+        assert_eq!(remove(), (true, true), "{tool}");
+        assert!(!relay.exists() && !saved.exists(), "{tool}");
+        let _ = fs::remove_dir_all(&scratch);
+    }
+}
