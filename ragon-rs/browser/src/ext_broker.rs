@@ -1121,8 +1121,6 @@ mod tests {
         handle.join().unwrap();
     }
 
-    /// The connection of an ended conversation is stopped between counting it out and closing its
-    /// window, and a new conversation takes its place in the full table meanwhile.
     /// More servers than a low file limit holds, against a pairing process started under it. The
     /// limit is the whole process's, so the scenario runs in a child of its own.
     #[test]
@@ -1169,6 +1167,8 @@ mod tests {
         std::process::exit(SERVED);
     }
 
+    /// The connection of an ended conversation is stopped between counting it out and closing its
+    /// window, and a new conversation takes its place in the full table meanwhile.
     #[test]
     fn an_evicted_conversation_still_loses_its_window() {
         use std::sync::atomic::{AtomicUsize, Ordering};
