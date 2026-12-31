@@ -7,10 +7,12 @@ concurrency:
   group: windows-folder-diagnostics
   cancel-in-progress: false
 jobs:
-  measure:
+  focused:
     strategy:
       fail-fast: false
       matrix:
+        pass: [1, 2]
+        runner: [windows-latest, windows-11-arm]
         include:
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
@@ -22,6 +24,29 @@ jobs:
       INPUT_VERSION: ""
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: cd87d75bbc26b9fb0b2c4efecb0ee2f0430693b7
+      - name: Apply proposed test cleanup
+        shell: bash
+        run: |
+          git apply --unidiff-zero - <<'PATCH'
+          diff --git a/desktop/electron/src/handoff.test.ts b/desktop/electron/src/handoff.test.ts
+          index dc78894961..6de081e68d 100644
+          --- a/desktop/electron/src/handoff.test.ts
+          +++ b/desktop/electron/src/handoff.test.ts
+          @@ -39,2 +39,2 @@ const write = (dir: string, name: string, data: string | Buffer) => fs.writeFile
+          -afterEach(() => {
+          -  for (const root of cleanup.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+          +afterEach(async () => {
+          +  for (const root of cleanup.splice(0)) await fsPromises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+          diff --git a/desktop/electron/src/server.test.ts b/desktop/electron/src/server.test.ts
+          index 57aed5425c..f0b37d3ab7 100644
+          --- a/desktop/electron/src/server.test.ts
+          +++ b/desktop/electron/src/server.test.ts
+          @@ -562 +562 @@ describe("the time limit of composing a prompt", () => {
+          -    fs.rmSync(dir, { recursive: true, force: true });
+          +    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10 });
+          PATCH
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ragon-windows-${{ matrix.target }}
@@ -46,16 +71,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-      - name: Prepare Windows handle inventory
-        shell: pwsh
-        run: |
-          $zip = Join-Path $env:RUNNER_TEMP Handle.zip
-          Invoke-WebRequest https://download.sysinternals.com/files/Handle.zip -OutFile $zip
-          Expand-Archive $zip $env:RUNNER_TEMP -Force
-          foreach ($exe in 'handle64.exe','handle64a.exe') {
-            $signature = Get-AuthenticodeSignature (Join-Path $env:RUNNER_TEMP $exe)
-            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation,') { throw 'Handle signature verification failed' }
-          }
       - name: Install test dependencies
         working-directory: desktop/electron
         shell: bash
@@ -63,16 +78,87 @@ jobs:
           set -euo pipefail
           npm ci
           node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
-      - name: Observe A and B through cleanup
+      - name: Five files, pass ${{ matrix.pass }}
         working-directory: desktop/electron
         shell: bash
         env:
           RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
           RAGON_RELEASE_GATE: "1"
+        run: npm test -- src/browser-servers.real.test.ts src/server.test.ts src/handoff.test.ts src/start.test.ts src/timed.test.ts
+  whole:
+    needs: focused
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      INPUT_VERSION: ""
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: cd87d75bbc26b9fb0b2c4efecb0ee2f0430693b7
+      - name: Apply proposed test cleanup
+        shell: bash
         run: |
-          failed=0
-          for pass in 1 2 3; do
-            echo "Observed cleanup pass $pass"
-            npm test -- src/browser-servers.real.test.ts src/server.test.ts -t "is gone, and not claimed|is in no window|stays with the first window|leaves no program behind a .cmd" || failed=1
+          git apply --unidiff-zero - <<'PATCH'
+          diff --git a/desktop/electron/src/handoff.test.ts b/desktop/electron/src/handoff.test.ts
+          index dc78894961..6de081e68d 100644
+          --- a/desktop/electron/src/handoff.test.ts
+          +++ b/desktop/electron/src/handoff.test.ts
+          @@ -39,2 +39,2 @@ const write = (dir: string, name: string, data: string | Buffer) => fs.writeFile
+          -afterEach(() => {
+          -  for (const root of cleanup.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+          +afterEach(async () => {
+          +  for (const root of cleanup.splice(0)) await fsPromises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+          diff --git a/desktop/electron/src/server.test.ts b/desktop/electron/src/server.test.ts
+          index 57aed5425c..f0b37d3ab7 100644
+          --- a/desktop/electron/src/server.test.ts
+          +++ b/desktop/electron/src/server.test.ts
+          @@ -562 +562 @@ describe("the time limit of composing a prompt", () => {
+          -    fs.rmSync(dir, { recursive: true, force: true });
+          +    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10 });
+          PATCH
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-windows-${{ matrix.target }}
+          path: clients
+          run-id: 53000073218
+          github-token: ${{ github.token }}
+      - name: Bundled binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Checked against the build's own sums file before anything is unpacked.
+          (cd clients && sha256sum -c "ragon-${{ matrix.target }}.sha256sums")
+          mkdir -p desktop/electron/resources
+          # Named exactly: `ragon-*` would also match ragon-search, ragon-fetch and ragon-code.
+          for name in ragon codex-code-mode-host codex-windows-sandbox-setup codex-command-runner; do
+            gunzip -c "clients/$name-${{ matrix.target }}.gz" > "desktop/electron/resources/$name.exe"
           done
-          exit "$failed"
+          desktop/electron/resources/ragon.exe --version
+          version="$INPUT_VERSION"
+          [[ -n "$version" ]] || version="$(node -p 'require("./desktop/electron/package.json").version')"
+          echo "RAGON_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Install test dependencies
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
+      - name: Main process unit tests
+        working-directory: desktop/electron
+        shell: bash
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
+        run: npm test
