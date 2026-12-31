@@ -79,7 +79,7 @@ class AdvisorCommand:
     @classmethod
     def chain_enabled(cls, config_path: str | None = None) -> bool:
         """Whether an advisor on three Macs can be set up here."""
-        return sys.platform != _WINDOWS and cls._enabled("advisor_mac_chain", config_path)
+        return sys.platform == _MAC and cls._enabled("advisor_mac_chain", config_path)
 
     @classmethod
     def windows_later(cls, config_path: str | None = None) -> bool:

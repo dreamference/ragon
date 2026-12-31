@@ -504,6 +504,7 @@ def test_on_windows_the_switch_offers_no_chain_of_macs(tmp_path, monkeypatch) ->
 def test_with_the_switch_on_the_shipped_command_takes_three_machines(
     tmp_path, monkeypatch, capsys
 ) -> None:
+    monkeypatch.setattr(advisor_command, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setenv("HOME", str(tmp_path))
     config = tmp_path / "ragon.toml"
     config.write_text(ON)
@@ -541,7 +542,7 @@ def test_status_with_the_switch_on_and_nothing_set_up_names_the_chain_program(
     "text",
     [
         pytest.param(OFF, id="switch-off"),
-        pytest.param(ON, id="switch-on", marks=pytest.mark.xfail(strict=True, reason="bug #772")),
+        pytest.param(ON, id="switch-on"),
     ],
 )
 @not_windows
@@ -645,6 +646,7 @@ def test_the_command_of_each_stage(tmp_path: Path) -> None:
 
 
 def test_mac_setup_accepts_only_the_release_manifest(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(advisor_command, "sys", SimpleNamespace(platform="darwin"))
     config = tmp_path / "ragon.toml"
     config.write_text(ON)
     chain = AdvisorCommand.default_env(str(config)).chain

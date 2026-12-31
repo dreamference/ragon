@@ -706,6 +706,8 @@ def test_three_macs_say_that_the_switch_is_not_for_them(tmp_path: Path, monkeypa
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     settings = tmp_path / "ragon.toml"
     settings.write_text("[features]\nadvisor_drafts = true\nadvisor_mac_chain = true\n")
+    # A pair's env with the chain beside it: the command builds that only on a Mac, which drafts nothing.
+    monkeypatch.setattr(AdvisorCommand, "chain_enabled", classmethod(lambda cls, path=None: True))
     env = AdvisorCommand.default_env(str(settings))
     assert env.draft == 3
     assert env.chain is not None and env.chain.draft == 0

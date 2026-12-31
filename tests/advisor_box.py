@@ -412,6 +412,10 @@ def main(argv: list[str]) -> int:
         return gate["main"]([*argv[1:], "--config", str(Path.home() / "ragon.toml")])
     from dreamference.cli.advisor_command import AdvisorCommand
 
+    # A box of a chain plays a Mac: its command offers the chain by the switch alone, whatever this host is.
+    AdvisorCommand.chain_enabled = classmethod(
+        lambda cls, path=None: cls._enabled("advisor_mac_chain", path)
+    )
     return AdvisorCommand.run(argv[1:], AdvisorCommand.default_env(str(Path.home() / "ragon.toml")))
 
 
