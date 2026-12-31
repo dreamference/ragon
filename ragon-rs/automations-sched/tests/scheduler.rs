@@ -2362,3 +2362,15 @@ fn a_run_now_that_waits_for_a_slot_is_queued_once() {
     assert_eq!(rig.machine.started, vec![run_id]);
     assert_eq!(rig.records().len(), 1);
 }
+
+#[test]
+fn a_run_now_of_a_deleted_automation_is_given_up() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + MIN);
+    run_now_from_the_api(&rig, T0 + 2 * MIN);
+    rig.store.remove_to_trash("watch", T0 + 2 * MIN).unwrap();
+    rig.tick(T0 + 3 * MIN);
+    assert_eq!(rig.tick(T0 + 4 * MIN).errors, Vec::<String>::new());
+    assert!(rig.machine.started.is_empty());
+    assert_eq!(std::fs::read_dir(rig.store.sidecars_root().join(".requests")).unwrap().count(), 0);
+}

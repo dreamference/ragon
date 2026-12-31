@@ -254,8 +254,9 @@ pub struct ManualRun {
     pub run_id: String,
 }
 
-/// Where the accepted "run now" requests are kept, one file each, until a record or the queue
-/// holds them: a restart before the next tick must not lose a run id the API answered with.
+/// Where the accepted "run now" requests are kept, one file each, until the run id has a record.
+/// Every tick reads them, so a restart, a failed tick, a request another process accepted and a
+/// record that could not be written do not lose a run id the API answered with.
 fn requests_dir(store: &AutomationStore) -> PathBuf {
     store.sidecars_root().join(".requests")
 }
@@ -412,20 +413,35 @@ impl Scheduler {
         self.store.sidecars_root().join("queue.json")
     }
 
-    fn save_queue(&self) -> bool {
+    fn save_queue(&self) {
         let path = self.queue_path();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let Ok(text) = serde_json::to_string(&self.queue) else { return false };
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_ok()
+        if let Ok(text) = serde_json::to_string(&self.queue) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
     }
 
     fn forget_requests(&self, runs: &[ManualRun]) {
         for run in runs {
             let _ = std::fs::remove_file(request_path(&self.store, &run.run_id));
         }
+    }
+
+    /// The accepted requests whose run id has no record yet. One that has it is consumed here, as
+    /// is one of an automation that is gone from the store: the store takes no record for it.
+    fn unrecorded_requests(&self) -> Vec<ManualRun> {
+        let gone = |dir: PathBuf| matches!(dir.try_exists(), Ok(false));
+        let (done, open): (Vec<_>, Vec<_>) = saved_requests(&self.store).into_iter().partition(|run| {
+            let id = &run.automation_id;
+            self.store.load_run(id, &run.run_id).is_ok() || (gone(self.store.automation_dir(id)) && gone(self.store.sidecar_dir(id)))
+        });
+        self.forget_requests(&done);
+        open
     }
 
     /// First tick after a start: loads the history, the queue, and marks the runs a restart
@@ -528,8 +544,7 @@ impl Scheduler {
         machine.refresh();
         // Read before the runs a restart interrupted are closed with the time of now.
         let mut prev_tick = self.previous_tick(now_ms, &mut report);
-        let first = !self.booted;
-        if first {
+        if !self.booted {
             self.boot(machine, now_ms, &mut report)?;
         }
         if prev_tick > now_ms {
@@ -571,25 +586,15 @@ impl Scheduler {
         let chat_heartbeats = ragon_automations::chat_heartbeats_enabled(self.store.codex_home());
         let by_id: HashMap<&str, &LoadedAutomation> = loaded.iter().map(|automation| (automation.id.as_str(), automation)).collect();
 
-        // A request the last process accepted and no tick took is taken up here, under its id.
-        let mut requested = Vec::new();
-        if first {
-            for saved in saved_requests(&self.store) {
-                if self.queue.iter().any(|pending| pending.run_id.as_deref() == Some(saved.run_id.as_str()))
-                    || self.store.load_run(&saved.automation_id, &saved.run_id).is_ok()
-                {
-                    self.forget_requests(std::slice::from_ref(&saved));
-                } else {
-                    requested.push(saved);
-                }
-            }
-        }
+        // The saved requests are read on every tick; those already in the queue wait there.
+        let mut requested = self.unrecorded_requests();
         for manual in control.take_requested() {
             if !requested.iter().any(|saved| saved.run_id == manual.run_id) {
                 requested.push(manual);
             }
         }
-        for manual in requested.iter().cloned() {
+        requested.retain(|run| !self.queue.iter().any(|pending| pending.run_id.as_deref() == Some(run.run_id.as_str())));
+        for manual in requested {
             if self.queue.iter().any(|pending| pending.manual && pending.automation_id == manual.automation_id) {
                 // Accepted by the API under this id while another is queued: the id still gets its record.
                 if let Some(automation) = by_id.get(manual.automation_id.as_str()).copied() {
@@ -673,10 +678,9 @@ impl Scheduler {
         });
         self.queue.extend(fresh);
         self.admit_queue(machine, &by_id, now_ms, chat_heartbeats, &mut report)?;
-        if self.save_queue() {
-            // Each is now on a record or in the saved queue.
-            self.forget_requests(&requested);
-        }
+        self.save_queue();
+        // Consumes the requests this tick gave a record.
+        self.unrecorded_requests();
 
         let tick = prev_tick.max(now_ms);
         self.last_tick_ms = Some(tick);
