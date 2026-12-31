@@ -1133,7 +1133,8 @@ test("the extension's code imports nothing outside the allowlist and uses no net
     .map((name) => ({ name, text: readFileSync(join(ROOT, name), "utf8") }));
   expect(sources.length).toBeGreaterThan(0);
   expect(sources.flatMap(({ name, text }) => networkCode(name, text))).toEqual([]);
-});
+  // Every source is tokenized twice: over 5 s on a loaded CI runner (#5868).
+}, 30_000);
 
 test("bundled smol-toml sources carry no URL outside the allowlist and use no network API", () => {
   const distDir = join(ROOT, "node_modules", "smol-toml", "dist");
