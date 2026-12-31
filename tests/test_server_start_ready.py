@@ -18,6 +18,8 @@ from dreamference.chat.image_search_sidecar import ImageSearchSidecar
 from dreamference.chat.speech_sidecar import SpeechSidecar
 from dreamference.cli import dreamference_cli_controller as controller
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.hardware.hardware_manager import HardwareManager
+from dreamference.hardware.hardware_telemetry import HardwareTelemetry
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 from dreamference.node import NodeAdvertiser
 from dreamference.vllm_server import DiffusionServerManager, VLLMServerManager
@@ -123,6 +125,7 @@ def start(monkeypatch):
 
 
 REAL_WARM_UP = VLLMServerManager.warm_up
+REAL_START_SERVER = VLLMServerManager.start_server
 NVFP4 = ["server", "start", "--no-diffusion", "--model", "qwen3.8-27b-nvfp4-dflash2"]
 
 
@@ -215,6 +218,52 @@ def test_stop_during_default_load_suppresses_fallback(start, monkeypatch, capsys
     assert len(launches) == 1, (
         f"server stop triggered another engine launch: {launches}; {capsys.readouterr().out}"
     )
+
+
+@pytest.mark.parametrize("during", ["sidecar setup", "download"])
+def test_stop_before_the_launch_starts_no_engine(start, monkeypatch, during):
+    """A stop during the sidecar setup or the download must not be followed by the launch."""
+    launches = []
+
+    def stop_once(*_, **__):
+        DreamferenceCLIController.run_cli(["server", "stop"])
+
+    roomy = HardwareTelemetry(
+        is_gb10=True,
+        gpu_name="NVIDIA GB10",
+        driver_version="0",
+        arch="aarch64",
+        total_unified_memory_gb=128.0,
+        available_memory_gb=128.0,
+        used_memory_gb=0.0,
+        vram_gb=0.0,
+    )
+    monkeypatch.setattr(HardwareManager, "detect_gb10_hardware", classmethod(lambda cls: roomy))
+    monkeypatch.setattr(VLLMServerManager, "start_server", REAL_START_SERVER)
+    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
+    monkeypatch.setattr(VLLMServerManager, "ensure_docker_image", lambda self, *a: True)
+    monkeypatch.setattr(VLLMServerManager, "check_host_safety", classmethod(lambda cls: None))
+    monkeypatch.setattr(VLLMServerManager, "_evict_model_page_cache", lambda self, model: 0.0)
+    monkeypatch.setattr(
+        VLLMServerManager, "build_launch_command", lambda self, **_: ["docker", "run", "image"]
+    )
+    monkeypatch.setattr(VLLMServerManager, "_launch", lambda self, *a: launches.append(a))
+    monkeypatch.setattr(
+        VLLMServerManager, "ragon_serve_plan", classmethod(lambda cls, *a, **k: None)
+    )
+    monkeypatch.setattr(VLLMServerManager, "stop_server", lambda self, port=8000, **_: True)
+    monkeypatch.setattr(ApiSidecars, "stop_on_node", classmethod(lambda cls: []))
+    monkeypatch.setattr(
+        "dreamference.hardware.download_model", stop_once if during == "download" else lambda *a, **k: None
+    )
+    if during == "sidecar setup":
+        monkeypatch.setattr(DreamferenceCLIController, "_ensure_node_sidecars", stop_once)
+
+    with pytest.raises(SystemExit, match="stopped or replaced"):
+        DreamferenceCLIController.run_cli(NVFP4)
+
+    assert launches == []
+    assert start["node"][-1] == "on_server_stopped"
 
 
 def test_a_ready_server_is_advertised_ready_and_never_stopped(start, monkeypatch, capsys):

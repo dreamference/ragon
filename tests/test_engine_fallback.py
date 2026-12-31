@@ -96,7 +96,9 @@ def test_a_default_engine_that_cannot_start_is_replaced_by_sglang_with_one_warni
     assert "server_engine" in warnings[0]
 
 
-def test_fatal_default_engine_is_stopped_before_fallback_preflight(monkeypatch):
+@pytest.mark.parametrize("exit_code", ["143", "137"])
+def test_fatal_default_engine_is_stopped_before_fallback_preflight(monkeypatch, exit_code):
+    """137 too: `docker stop` sends SIGKILL to an engine that does not leave on SIGTERM."""
     _Harness(monkeypatch, "fatal")
     running = True
 
@@ -117,7 +119,7 @@ def test_fatal_default_engine_is_stopped_before_fallback_preflight(monkeypatch):
     def docker(command, *args, **kwargs):
         if command[:2] != ["docker", "inspect"]:
             return real_run(command, *args, **kwargs)
-        state = "current false 0 true" if running else "current false 143 false"
+        state = "current false 0 true" if running else f"current false {exit_code} false"
         return subprocess.CompletedProcess(command, 0, stdout=state)
 
     monkeypatch.setattr(VLLMServerManager, "stop_server", stop)
@@ -126,6 +128,18 @@ def test_fatal_default_engine_is_stopped_before_fallback_preflight(monkeypatch):
     with pytest.raises(RuntimeError, match="fallback preflight refused"):
         DreamferenceCLIController.run_cli(["server", "start"])
     assert not running
+
+
+def test_an_out_of_memory_kill_cancels_the_fallback_also_after_our_stop(monkeypatch):
+    manager = VLLMServerManager()
+    origin = LaunchOrigin("current", "a", stopped_for_fallback=True)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda command, **_: subprocess.CompletedProcess(command, 0, stdout="a true 137 false"),
+    )
+    with pytest.raises(SystemExit, match="killed or ran out of memory"):
+        manager._require_fallback_origin(8000, "current", origin)
 
 
 def test_overtaken_fallback_does_not_publish_loading(monkeypatch):
