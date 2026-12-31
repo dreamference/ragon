@@ -99,17 +99,40 @@ describe("the automations", () => {
     expect(box.textContent).toContain("Task daily");
   });
 
-  it("withholds the UTC preview when the scheduler zone is unknown (bug #6387)", async () => {
-    const peer = sampleAutomation({ id: "peer", owner: "node-b", foreign: true });
-    await show({ openCreate: true }, [], [peer]);
-    const preview = () => box.querySelector(".automation-rrule-preview")?.textContent;
-    expect(preview()).toContain("The scheduler’s time zone is unavailable.");
-    expect(preview()).not.toContain("runs (UTC)");
-    await click("Cancel");
-    await click("Edit");
-    expect(preview()).toContain("The scheduler’s time zone is unavailable.");
-    expect(preview()).not.toContain("runs (UTC)");
-    expect(buttons("Save automation")[0]?.hasAttribute("disabled")).toBe(false);
+  describe("the upcoming runs, in the zone of the scheduler that owns them (bug #6387)", () => {
+    // Daily at 09:00: Kathmandu is UTC+05:45 and Chatham is never a whole hour either, so neither
+    // is the browser's zone nor UTC by accident.
+    const preview = () => box.querySelector(".automation-rrule-preview")?.textContent ?? "";
+    const listed = async (zone: string | undefined, peerZone: string | undefined, over: Partial<AutomationsPanelProps> = {}) => {
+      const peer = sampleAutomation({ id: "peer", owner: "node-b", foreign: true, timezone: peerZone });
+      vi.spyOn(bridge.automations, "list").mockResolvedValue({ machine: "node-a", timezone: zone, automations: [active, peer] });
+      vi.spyOn(bridge.automations, "runs").mockResolvedValue({ runs: [], latest: null });
+      await act(async () => root.render(<AutomationsPanel projects={[]} defaultProject={null} permissions={async () => resolveAutomationPermissions({})} onOpenRun={vi.fn()} notice={vi.fn()} {...over} />));
+    };
+
+    it("previews a new automation and an own one in the listing scheduler's zone (bug #6387)", async () => {
+      await listed("Asia/Kathmandu", "Pacific/Chatham", { openCreate: true });
+      expect(preview()).toContain("03:15");
+      expect(preview()).not.toContain("unavailable");
+      await click("Cancel");
+      await click("Edit", 0);
+      expect(preview()).toContain("03:15");
+    });
+
+    it("previews a peer's automation in the peer's zone (bug #6387)", async () => {
+      await listed("Asia/Kathmandu", "Asia/Kolkata");
+      await click("Edit", 1);
+      expect(preview()).toContain("03:30");
+      expect(preview()).not.toContain("03:15");
+    });
+
+    it("says the zone is unavailable for a peer that sends none, and still saves (bug #6387)", async () => {
+      await listed("Asia/Kathmandu", undefined);
+      await click("Edit", 1);
+      expect(preview()).toContain("The scheduler’s time zone is unavailable.");
+      expect(preview()).not.toContain("runs (UTC)");
+      expect(buttons("Save automation")[0]?.hasAttribute("disabled")).toBe(false);
+    });
   });
 
   it("opens on the form for ragon://automations, and closes it", async () => {
