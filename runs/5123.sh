@@ -3,7 +3,7 @@
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 5123 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
-copy_source dreamference scripts tests pyproject.toml || exit 1
+copy_source dreamference scripts tests pyproject.toml ragon-rs/remote-node/tests/fixtures || exit 1
 cd "$fixture/source"
 run_pytest 10 \
     tests/test_advisor_chain.py::test_status_with_the_switch_on_and_nothing_set_up_names_the_chain_program \
