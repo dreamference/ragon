@@ -283,7 +283,6 @@ fn attempts_that_change_nothing_leave_no_branch() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #5491"]
 fn an_attempt_that_committed_itself_keeps_its_commit_under_a_ref() {
     let (repo, dir, fake) = setup("own-commit", &["commit"]);
     let id = queue(&dir, &repo, None, "Add hello.txt");

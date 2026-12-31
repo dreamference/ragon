@@ -661,6 +661,15 @@ class NightShiftBestOfN:
             if not paths:
                 continue
             worktree, branch = paths
+            if not NightShiftTaskRun.keep_commits(
+                self._git,
+                (self.night_dir, self.task_id),
+                self.repo,
+                self.base,
+                Path(worktree),
+                branch,
+            ):
+                continue
             if Path(worktree).is_dir():
                 self._git(self.repo, "worktree", "remove", "--force", worktree)
             self._git(self.repo, "branch", "-D", branch)

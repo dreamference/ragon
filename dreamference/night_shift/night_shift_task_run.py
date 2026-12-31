@@ -369,9 +369,7 @@ class NightShiftTaskRun:
     def _prepare_worktree(self) -> str | None:
         if self.attempt is not None:
             # An attempt always starts from the base: what an earlier, broken run left is the runner's own.
-            if self.worktree.is_dir():
-                self._git(self.repo, "worktree", "remove", "--force", str(self.worktree))
-            self._git(self.repo, "branch", "-D", self.branch)
+            self._remove_branch_and_worktree()
         if self.worktree.is_dir():
             return None
         if self._git(self.repo, "cat-file", "-e", f"{self.base}^{{commit}}")[0] != 0:
@@ -927,15 +925,99 @@ class NightShiftTaskRun:
 
     def _cleanup_and_finish(self, status: str, last_message: str | None = None) -> str:
         """No change to keep: remove the worktree and delete the branch."""
-        if self.worktree.is_dir():
-            self._git(self.repo, "worktree", "remove", "--force", str(self.worktree))
-        self._git(self.repo, "branch", "-D", self.branch)
+        self._remove_branch_and_worktree()
         result: dict[str, Any] = self._timing()
         if last_message is not None and status in ("stalled", "failed"):
             result["last_message"] = last_message
         if status in ("stalled", "failed"):
             result["log"] = str(self.log_path)
         return self._finish(status, result=result)
+
+    def _remove_branch_and_worktree(self) -> None:
+        """Removes the run's worktree and branch, unless a commit on them could not be kept."""
+        if not self.keep_commits(
+            self._git,
+            (self.night_dir, self.task_id),
+            self.repo,
+            self.base,
+            self.worktree,
+            self.branch,
+        ):
+            return
+        if self.worktree.is_dir():
+            self._git(self.repo, "worktree", "remove", "--force", str(self.worktree))
+        self._git(self.repo, "branch", "-D", self.branch)
+
+    @staticmethod
+    def keep_commits(
+        git: Callable[..., tuple[int, str]],
+        task: tuple[Path, str],
+        repo: Path,
+        base: str,
+        worktree: Path,
+        branch: str,
+    ) -> bool:
+        """Keeps the commits that would go with a branch and its worktree (the agent's own).
+
+        They go under `refs/ragon/snapshots/night-<attempt>`, or `…-2` and so on, and the task's
+        history names the ref.
+
+        Args:
+            git: The caller's git runner, as `_git`.
+            task: The queue directory and the task's id, for the note.
+            repo: The task's repository.
+            base: The commit the branch started from.
+            worktree: The branch's checkout, which may be gone.
+            branch: The branch about to be deleted.
+
+        Returns:
+            bool: False when a commit could not be kept, so nothing is to be removed.
+        """
+        found = [git(repo, "for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}")]
+        # Only of this checkout: in a folder that is no checkout, git would answer for one around it.
+        if (worktree / ".git").exists():
+            found.append(git(worktree, "rev-parse", "--verify", "--quiet", "HEAD"))
+        kept = True
+        for commit in dict.fromkeys(
+            out.strip() for code, out in found if code == 0 and out.strip()
+        ):
+            # Empty: the base, a tag or a branch that is not a night run's or a session's has it too.
+            code, own = git(
+                repo,
+                *(
+                    "rev-list",
+                    "--ignore-missing",
+                    "-n1",
+                    commit,
+                    "--not",
+                    *([base] if base else []),
+                ),
+                *("--exclude=night/*", "--exclude=ragon/*", "--branches", "--tags", "--remotes"),
+            )
+            if code == 0 and not own.strip():
+                continue
+            first = f"refs/ragon/snapshots/night-{branch.removeprefix('night/')}"
+            reference, number = first, 1
+            while True:
+                code, earlier = git(repo, "rev-parse", "--verify", "--quiet", reference)
+                if code != 0 or earlier.strip() == commit:
+                    break
+                number += 1
+                reference = f"{first}-{number}"
+            held = code == 0 or git(repo, "update-ref", reference, commit, "")[0] == 0
+            kept = kept and held
+            note = (
+                f"the agent's own commits are kept as {reference} (git log {reference})"
+                if held
+                else f"{branch} is not removed: its commit {commit} could not be kept as {reference}"
+            )
+
+            def add(record: dict[str, Any], note: str = note) -> None:
+                NightShiftQueue.set_status(record, record.get("status", ""), note)
+
+            with contextlib.suppress(OSError, ValueError):
+                NightShiftQueue.update(*task, add)
+        return kept
 
     def _finish(
         self, status: str, note: str | None = None, result: dict[str, Any] | None = None

@@ -525,7 +525,7 @@ fn run_task(dir: &Path, task: &Value, options: &Options) -> Value {
     }
     if cancel_requested(dir, &id) {
         for attempt in &attempts {
-            discard(task, attempt);
+            discard(dir, task, attempt);
         }
         return transition(dir, &id, "cancelled", |_| {});
     }
@@ -542,7 +542,7 @@ fn run_task(dir: &Path, task: &Value, options: &Options) -> Value {
         .copied()
         .unwrap_or(candidates[0]);
     for attempt in attempts.iter().filter(|a| a.k != chosen.k) {
-        discard(task, attempt);
+        discard(dir, task, attempt);
     }
     match commit(task, chosen, options.remote.is_some()) {
         Ok(branch) => {
@@ -643,7 +643,7 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
         test_log: None,
         hint: None,
     };
-    remove_worktree(&repo, &worktree, &branch);
+    remove_worktree(dir, &id, &repo, &worktree, &branch);
     let worktree_text = worktree.to_string_lossy().into_owned();
     if let Err(error) = git_checked(&repo, &["worktree", "add", "-q", &worktree_text, "-b", &branch, &base]) {
         attempt.hint = Some(format!("the worktree could not be made: {error}"));
@@ -676,7 +676,7 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
     }
     attempt.last_message = read(&last);
     if options.window_closed() {
-        interrupt_attempt(&repo, &mut attempt, started);
+        interrupt_attempt(dir, &id, &repo, &mut attempt, started);
         return attempt;
     }
     attempt.timed_out = end == End::TimedOut;
@@ -696,7 +696,7 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
             });
         }
         attempt.wall_s = started.elapsed().as_secs();
-        remove_worktree(&repo, &worktree, &branch);
+        remove_worktree(dir, &id, &repo, &worktree, &branch);
         return attempt;
     }
     if let Err(error) = git_checked(&worktree, &["add", "-A"]) {
@@ -713,7 +713,7 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
         // A test run may leave files behind; what is staged is the agent's change.
     }
     if options.window_closed() {
-        interrupt_attempt(&repo, &mut attempt, started);
+        interrupt_attempt(dir, &id, &repo, &mut attempt, started);
         return attempt;
     }
     let diff_path = logs.join(format!("{tag}.diff"));
@@ -726,10 +726,10 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
     attempt
 }
 
-fn interrupt_attempt(repo: &Path, attempt: &mut Attempt, started: Instant) {
+fn interrupt_attempt(dir: &Path, id: &str, repo: &Path, attempt: &mut Attempt, started: Instant) {
     attempt.status = "interrupted".to_string();
     attempt.wall_s = started.elapsed().as_secs();
-    remove_worktree(repo, &attempt.worktree, &attempt.branch);
+    remove_worktree(dir, id, repo, &attempt.worktree, &attempt.branch);
 }
 
 /// How a child ended.
@@ -1308,11 +1308,60 @@ fn commit(task: &Value, attempt: &Attempt, remote: bool) -> Result<String, Strin
     Ok(branch)
 }
 
-fn discard(task: &Value, attempt: &Attempt) {
-    remove_worktree(&PathBuf::from(night::text(task, "repo")), &attempt.worktree, &attempt.branch);
+fn discard(dir: &Path, task: &Value, attempt: &Attempt) {
+    remove_worktree(dir, &night::text(task, "id"), &PathBuf::from(night::text(task, "repo")), &attempt.worktree, &attempt.branch);
 }
 
-fn remove_worktree(repo: &Path, worktree: &Path, branch: &str) {
+/// Keeps the commits that would go with an attempt's branch and checkout, those the agent made
+/// itself: under `refs/ragon/snapshots/night-<attempt>`, or `…-2` and so on, and notes the ref in the
+/// task's history. False when a commit could not be kept: then nothing is to be removed.
+fn keep_commits(dir: &Path, id: &str, repo: &Path, worktree: &Path, branch: &str) -> bool {
+    let base = night::read_task(&dir.join("tasks").join(format!("{id}.json"))).map(|task| night::text(&task, "base")).unwrap_or_default();
+    let tip = git(repo, &["for-each-ref", "--format=%(objectname)", &format!("refs/heads/{branch}")]).unwrap_or_default();
+    // Only of this checkout: in a folder that is no checkout, Git would answer for one around it.
+    let head = worktree.join(".git").exists().then(|| git(worktree, &["rev-parse", "--verify", "--quiet", "HEAD"])).flatten();
+    let mut commits: Vec<String> = Vec::new();
+    for commit in [tip, head.unwrap_or_default()] {
+        if !commit.is_empty() && !commits.contains(&commit) {
+            commits.push(commit);
+        }
+    }
+    let mut kept = true;
+    for commit in commits {
+        // Empty: the base, a tag or a branch that is not a night run's or a session's has it too.
+        let mut args = vec!["rev-list", "--ignore-missing", "-n1", commit.as_str(), "--not"];
+        args.extend((!base.is_empty()).then_some(base.as_str()));
+        args.extend(["--exclude=night/*", "--exclude=ragon/*", "--branches", "--tags", "--remotes"]);
+        if git(repo, &args).is_some_and(|own| own.is_empty()) {
+            continue;
+        }
+        let first = format!("refs/ragon/snapshots/night-{}", branch.trim_start_matches("night/"));
+        let (mut reference, mut number) = (first.clone(), 1);
+        while git(repo, &["rev-parse", "--verify", "--quiet", &reference]).is_some_and(|earlier| earlier != commit) {
+            number += 1;
+            reference = format!("{first}-{number}");
+        }
+        let held = git(repo, &["rev-parse", "--verify", "--quiet", &reference]).is_some()
+            || git(repo, &["update-ref", &reference, &commit, ""]).is_some();
+        kept &= held;
+        let note = if held {
+            format!("the agent's own commits are kept as {reference} (git log {reference})")
+        } else {
+            format!("{branch} is not removed: its commit {commit} could not be kept as {reference}")
+        };
+        let _ = night::update_task(dir, id, |task| {
+            let status = night::text(task, "status");
+            night::set_status(task, &status, Some(&note));
+            Ok(())
+        });
+    }
+    kept
+}
+
+fn remove_worktree(dir: &Path, id: &str, repo: &Path, worktree: &Path, branch: &str) {
+    if !keep_commits(dir, id, repo, worktree, branch) {
+        return;
+    }
     remove_checkout(repo, worktree);
     let _ = git(repo, &["branch", "-D", branch]);
 }

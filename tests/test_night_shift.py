@@ -1482,7 +1482,6 @@ def test_no_change_and_no_announcement_is_no_change(setup, monkeypatch):
     assert git(setup["repo"], "branch", "--list", "night/*").stdout == ""
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5491: the branch goes with the agent's own commit")
 def test_a_commit_the_agent_made_itself_is_kept_under_a_named_ref(setup, monkeypatch):
     status, record, _ = run_task(setup, monkeypatch, "commit")
     assert status == "no-change"

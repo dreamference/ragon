@@ -477,7 +477,7 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
 }
 
 /// Removes the worktrees of finished sessions that hold nothing: no change since their base (or
-/// since what was applied), no other repository and, without their folder, no commits of their own. Of
+/// since what was applied), no other repository and no commits of their own. Of
 /// `dir`'s repository, answers how many are kept with changes, and what to say of the others kept.
 fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
     let _lock = match lock_cleanup(&codex_home.join(DIR)) {
@@ -496,7 +496,7 @@ fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
             changed += usize::from(ours);
             continue;
         }
-        match held_by(&session).or_else(|| left_without_folder(&session)) {
+        match held_by(&session).or_else(|| left_with_commits(&session)) {
             // Also of another repository: without its record the session is not named again.
             None => held.extend(remove(&session).map(|stays| format!("Removed worktree session {}. {stays}", session.id))),
             Some(held_by) if ours => {
@@ -561,9 +561,9 @@ fn held_by(session: &Session) -> Option<HeldBy> {
     Some(HeldBy { reason, steps })
 }
 
-/// Why the next start keeps a session whose folder is gone: commits that were not applied and would go
+/// Why the next start keeps a session that shows no change: commits that were not applied and would go
 /// with it.
-fn left_without_folder(session: &Session) -> Option<HeldBy> {
+fn left_with_commits(session: &Session) -> Option<HeldBy> {
     let mut commits = match own_commits(session) {
         Ok(commits) => commits,
         Err(err) => return Some(HeldBy { reason: format!("{err}."), steps: Vec::new() }),
@@ -576,18 +576,23 @@ fn left_without_folder(session: &Session) -> Option<HeldBy> {
     if commits.is_empty() {
         return None;
     }
-    let mut steps = vec![format!("  If you moved the folder, move it back to {}.", session.checkout.display())];
+    let gone = !session.checkout.is_dir();
+    let mut steps = Vec::new();
+    if gone {
+        steps.push(format!("  If you moved the folder, move it back to {}.", session.checkout.display()));
+    }
     steps.extend(commits.iter().map(|(name, _)| format!("  To see the commits: git log {name}. To bring them to your branch: git merge {name}")));
     steps.push(format!("  To remove the session: ragon worktree discard {} (keeps them under {SNAPSHOTS}/{})", session.id, session.id));
-    Some(HeldBy { reason: "its folder is gone, and no other branch has its commits.".to_string(), steps })
+    let reason = if gone { "its folder is gone, and no other branch has its commits." } else { "no other branch has its commits." };
+    Some(HeldBy { reason: reason.to_string(), steps })
 }
 
-/// The commits that would go with a session whose folder is gone, each with the name to give git: the
+/// The commits that would go with a session, each with the name to give git: the
 /// last one of its branch, and the one its worktree was at when that is another (in a rebase, say).
 /// Not those that its base, a tag or a branch that is not a session's has too.
 fn own_commits(session: &Session) -> Result<Vec<(String, String)>, String> {
     // Without the repository, only the session's own folder is left to remove.
-    if session.checkout.is_dir() || !session.source.exists() {
+    if !session.source.exists() {
         return Ok(Vec::new());
     }
     let read = |args: &[&str]| {
@@ -882,7 +887,9 @@ fn list(codex_home: &Path, cwd: &Path) -> Vec<String> {
         if let Some(held_by) = held_by(&session) {
             any_held = true;
             lines.push(format!("    cannot be discarded: {}", held_by.reason));
-        } else if let Some(left) = left_without_folder(&session) {
+        } else if (!session.checkout.is_dir() || !has_changes(&session))
+            && let Some(left) = left_with_commits(&session)
+        {
             lines.push(format!("    kept: {}", left.reason));
         }
     }
@@ -927,7 +934,8 @@ fn apply_session(mut session: Session, into: &Path) -> (Vec<String>, i32) {
     match apply_between(into, &from, &tree, &session.branch) {
         Ok(lines) => {
             // With nothing new, commits made since the last apply were not applied.
-            if git_text(&session.checkout, &["rev-parse", &format!("{from}^{{tree}}")]).as_ref() != Some(&tree) {
+            // A read that fails, of a folder that just vanished say, tells nothing.
+            if git_text(&session.checkout, &["rev-parse", &format!("{from}^{{tree}}")]).is_some_and(|before| before != tree) {
                 session.applied_commit = commit;
             }
             session.applied = Some(tree);
@@ -978,8 +986,8 @@ pub fn apply_between(into: &Path, from: &str, to: &str, branch: &str) -> Result<
     Ok(lines)
 }
 
-/// Drops a session's changes, keeping a snapshot commit under `refs/ragon/snapshots/<id>`, or its own
-/// commits there when its folder is gone.
+/// Drops a session's changes, keeping its own commits, and a snapshot commit of its files while its
+/// folder is there, under `refs/ragon/snapshots/<id>`.
 /// From inside the running session the worktree goes back to its base (the session's folder must
 /// stay); otherwise the worktree, its branch and its folder are removed, unless another git
 /// repository is in it.
@@ -999,18 +1007,20 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
             Ok(None) => {}
             Err(err) => return (vec![format!("Not discarded: {err}.")], 1),
         }
-    } else {
-        let kept = own_commits(session)
-            .and_then(|commits| commits.iter().map(|(_, commit)| keep_commit(session, commit)).collect::<Result<Vec<_>, _>>());
-        match kept {
-            Ok(references) => {
-                lines.extend(references.iter().map(|reference| format!("Its commits are kept as {reference} (git log {reference} to see them).")));
-            }
-            Err(err) => return (vec![format!("Not discarded: {err}.")], 1),
+    }
+    let kept = own_commits(session)
+        .and_then(|commits| commits.iter().map(|(_, commit)| keep_commit(session, commit)).collect::<Result<Vec<_>, _>>());
+    match kept {
+        Ok(references) => {
+            lines.extend(references.iter().map(|reference| format!("Its commits are kept as {reference} (git log {reference} to see them).")));
         }
+        Err(err) => return (vec![format!("Not discarded: {err}.")], 1),
     }
     if in_place {
-        let reset = git(&session.checkout, &["reset", "-q", "--hard", &session.base], None).is_some_and(|output| output.status.success());
+        // Not `reset --hard`: that would move whatever branch is checked out. The session's own
+        // branch, whose commits are kept above, is the one that goes back to the base.
+        let reset = git(&session.checkout, &["checkout", "-q", "-f", "-B", &session.branch, &session.base], None)
+            .is_some_and(|output| output.status.success());
         let cleaned = git(&session.checkout, &["clean", "-fdq"], None).is_some_and(|output| output.status.success());
         if !(reset && cleaned) {
             return (vec![format!("Could not reset {} to {}.", session.checkout.display(), short(&session.base))], 1);
@@ -1052,11 +1062,7 @@ fn snapshot(session: &Session) -> Result<Option<String>, String> {
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
         .ok_or("the snapshot commit could not be made")?;
-    let reference = format!("{SNAPSHOTS}/{}", session.id);
-    git(&session.checkout, &["update-ref", &reference, &commit], None)
-        .filter(|output| output.status.success())
-        .ok_or("the snapshot could not be kept")?;
-    Ok(Some(reference))
+    keep_commit(session, &commit).map(Some)
 }
 
 fn short(sha: &str) -> &str {
@@ -2588,7 +2594,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5491"]
     fn prune_keeps_commits_when_the_session_tree_matches_its_base() {
         let fixture = Fixture::new("prune-cancelling-commits");
         let (session, _) = session_with_a_commit(&fixture);
@@ -2604,7 +2609,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5491"]
     fn discard_keeps_the_single_commits_of_a_session_whose_folder_is_there() {
         let fixture = Fixture::new("discard-commits");
         let (session, commit) = session_with_a_commit(&fixture);
@@ -2614,7 +2618,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5491"]
     fn discard_from_inside_leaves_another_branch_where_it_is() {
         let fixture = Fixture::new("discard-other-branch");
         let (session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
@@ -2626,7 +2629,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5491"]
     fn a_second_discard_leaves_the_first_snapshot() {
         let fixture = Fixture::new("discard-twice");
         let (session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
@@ -2643,7 +2645,6 @@ mod tests {
     /// the changes are applied and fails to read it in the session: the second read of an apply that
     /// finds nothing new fails, as when the folder vanishes between the two.
     #[test]
-    #[ignore = "bug #5491"]
     fn an_apply_whose_second_read_fails_does_not_count_the_commits_as_applied() {
         let fixture = Fixture::new("apply-unread");
         let (mut session, commit) = session_with_a_commit(&fixture);
