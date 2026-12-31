@@ -3497,6 +3497,20 @@ def test_status_gives_the_days_of_the_relay_certificate_it_names(monkeypatch, ca
     assert "valid 12 more days" in line and "remote setup` to reissue" in line, line
 
 
+def _assert_purge_retry_state(failing, output):
+    kept = RemoteSettings.read()
+    if failing == "box":
+        assert kept is None
+        assert [box["dns_name"] for box in RemoteUnfinishedBox.boxes()] == [BOX]
+        assert "Run this again when the box answers" in output
+    else:
+        assert kept is not None, f"retry lost the record for {failing}"
+        assert ("hooks_name" in kept) == (failing == "hooks")
+        assert "remote remove --purge` again" in output
+    # The token goes unless the hooks name still has to be closed with what is here.
+    assert (RemoteSettings.read_private("admin-token") is not None) == (failing == "hooks")
+
+
 @pytest.mark.parametrize("failing", ["box", "stop", "leave", "hooks", "tunnel", "gate"])
 def test_a_purge_that_fails_keeps_what_a_second_one_needs(monkeypatch, capsys, failing):
     _set_up()
@@ -3541,6 +3555,7 @@ def test_a_purge_that_fails_keeps_what_a_second_one_needs(monkeypatch, capsys, f
         RemoteTunnel, "state", classmethod(lambda cls: "absent" if works("tunnel") else "active")
     )
     monkeypatch.setattr(RemoteControlPlane, "stop", classmethod(lambda cls: works("stop")))
+
     def leave(cls, yes):
         leaves.append(works("leave"))
         return leaves[-1]
@@ -3549,24 +3564,11 @@ def test_a_purge_that_fails_keeps_what_a_second_one_needs(monkeypatch, capsys, f
     monkeypatch.setattr(RemoteControlPlane, "remove_proxy", classmethod(lambda cls: None))
     monkeypatch.setattr(RemotePublicCertificate, "remove_timer", classmethod(lambda cls: None))
     assert RemoteAccess.remove(purge=True, yes=True) == 1
-    kept = RemoteSettings.read()
-    output = capsys.readouterr().out
-    if failing == "box":
-        assert kept is None
-        assert [box["dns_name"] for box in RemoteUnfinishedBox.boxes()] == [BOX]
-        assert "Run this again when the box answers" in output
-    else:
-        assert kept is not None, f"retry lost the record for {failing}"
-        assert ("hooks_name" in kept) == (failing == "hooks")
-        assert "remote remove --purge` again" in output
-    # The token goes all the same, unless the hooks name still has to be closed with what is here.
-    assert (RemoteSettings.read_private("admin-token") is not None) == (failing == "hooks")
+    _assert_purge_retry_state(failing, capsys.readouterr().out)
     broken[0] = False
     assert RemoteAccess.remove(purge=True, yes=True) == 0
     assert boxes == [BOX, BOX] and RemoteSettings.read() is None
     assert RemoteUnfinishedBox.boxes() == []
-    if failing == "leave":
-        assert leaves == [False, True]
+    assert leaves == ([False, True] if failing == "leave" else [True])
     if failing == "gate":
-        assert leaves == [True]
         assert gate == [False, True], "the second purge must retry the gate refresh"

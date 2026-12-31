@@ -409,18 +409,20 @@ def test_a_purge_leaves_its_lock_to_the_command_that_waits_for_it(removable, mon
 
 
 def test_what_a_purge_left_outside_the_folder_is_tried_again(removable, monkeypatch, capsys):
-    """The lock's file alone is no setup, and no reason to forget a tunnel or a container that stays."""
+    """Keep the record for a running tunnel and retry the container even after the record is gone."""
     unit = RemoteTunnel.unit_path()
     unit.write_text("[Service]", encoding="utf-8")
     run = RemoteTunnel._run
     busy = classmethod(lambda cls, argv: subprocess.CompletedProcess(argv, 1, "active", "busy"))
     monkeypatch.setattr(RemoteTunnel, "_run", busy)
-    assert RemoteAccess.remove(purge=True, yes=True) == 1 and unit.is_file() and _files() == {}
+    assert RemoteAccess.remove(purge=True, yes=True) == 1 and unit.is_file()
+    assert set(_files()) == {"remote.json"}
     assert RemoteAccess.remove(yes=True) == 1, "the tunnel is still there"
     monkeypatch.setattr(RemoteTunnel, "_run", run)
     assert RemoteAccess.remove(yes=True) == 0 and not unit.exists()
     removable.calls.clear()
     assert RemoteAccess.remove(purge=True, yes=True) == 0 and "stop" in removable.calls
+    assert _files() == {}
     capsys.readouterr()
     removable.calls.clear()
     assert RemoteAccess.remove() == 0, "nothing is asked"
@@ -632,7 +634,10 @@ def test_a_purge_goes_through_over_a_malformed_cleanup_record(removable, capsys,
     assert RemoteAccess.remove(purge=True, yes=True) == 1
     said = capsys.readouterr().out
     assert "malformed" in said and "✅" not in said, "the name's DNS records may be left"
-    assert "box" in removable.calls and _files() == {}
+    assert "box" in removable.calls
+    record = RemoteSettings.read()
+    assert record is not None
+    assert {field: record[field] for field in MALFORMED[case]} == MALFORMED[case]
 
 
 @pytest.mark.parametrize("text", ["", '{"enabled": tr', "[]", '{"enabled": true, "later": NaN}'])
