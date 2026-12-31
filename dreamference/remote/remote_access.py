@@ -912,10 +912,11 @@ class RemoteAccess:
         port = RemoteBox.check_public_port(dns_name, RemoteCertificateAuthority.ca_certificate())
         healthy &= port == {"own": "verified", "other": "closed"}
         print(f"Port {BOX_PUBLIC_PORT}:   {RemoteBox.public_port_line(port)}")
-        expiry = RemoteCertificateAuthority.expiry(
-            RemoteSettings.path("certs", "control-plane.crt")
-        )
         public = RemoteSettings.public_certificate()
+        # With a public certificate the node CA's one left to watch is the relay's.
+        expiry = RemoteCertificateAuthority.expiry(
+            RemoteSettings.path("certs", "relay.crt" if public else "control-plane.crt")
+        )
         if RemoteCertificateAuthority.is_wide(
             list(dict.fromkeys([dns_name, RemoteSettings.relay_name(dns_name)]))
         ):

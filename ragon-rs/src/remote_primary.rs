@@ -295,9 +295,11 @@ fn squatter_lines(peers: &[Peer], record: &Record, node_id: &str) -> Vec<String>
     lines
 }
 
-/// The days left of the node CA's certificate that `status` names.
-fn node_ca_days(dirs: &RemoteDirs, _public: bool, now: std::time::SystemTime) -> Option<i64> {
-    ragon_remote_node::public_cert::describe(&ragon_remote_node::ca::leaf_files(dirs, "control-plane").0, now).map(|d| d.days)
+/// The days left of the node CA's certificate that `status` names: the relay's alone once the
+/// control plane serves a public one.
+fn node_ca_days(dirs: &RemoteDirs, public: bool, now: std::time::SystemTime) -> Option<i64> {
+    let label = if public { "relay" } else { "control-plane" };
+    ragon_remote_node::public_cert::describe(&ragon_remote_node::ca::leaf_files(dirs, label).0, now).map(|d| d.days)
 }
 
 /// `remote status`: the box, port 443, the certificates, the sidecars and the peers (the Linux
@@ -841,7 +843,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #4894"]
     fn status_gives_the_days_of_the_relay_certificate_it_names() {
         let (_home, dirs) = machine();
         let now = std::time::SystemTime::now();
