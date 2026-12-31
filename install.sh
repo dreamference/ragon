@@ -2956,7 +2956,7 @@ if [ "$MAC_NODE" = 1 ]; then
         # -B: no .pyc files, which would be in the engine's folder and in no record.
         if mac_note_sidecars \
             && { mac_root "$sidecars/python/bin/python3" -I -B -m dreamference.chat.mac_sidecars "${sidecar_args[@]}"; sidecars_rc=$?; mac_note_settings && [ "$sidecars_rc" = 0 ]; }; then
-            step done "sidecar daemons installed"
+            step done "sidecar daemons configured"
         else
             step failed "sidecar daemons: the packed runtime could not install them"
         fi
