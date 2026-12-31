@@ -1000,6 +1000,7 @@ fn run_phase(
                     .join(" | ");
                 return Ok(Err(match status {
                     Stop::Outside => Outcome::Deferred("stopped (a model load?)".into()),
+                    Stop::OcrUnavailable => Outcome::Failed(format!("OCR model unavailable: {tail}")),
                     _ => Outcome::Failed(format!(
                         "the {} sandbox did not start: {tail}",
                         if kind == Kind::Ocr {
@@ -1026,6 +1027,7 @@ enum Stop {
     Crashed(i32),
     TimedOut,
     Outside,
+    OcrUnavailable,
 }
 
 /// Follows a worker's events until it exits or a file takes too long. Returns the ids it
@@ -1043,27 +1045,18 @@ fn watch(
 ) -> Result<(Vec<i64>, Option<(i64, String)>, Stop)> {
     let mut finished = Vec::new();
     let mut current: Option<i64> = None;
+    let mut ocr_unavailable = false;
     let mut since = Instant::now();
     loop {
         for event in read_marks(events, offset)? {
-            if let Some(id) = event.finished() {
-                finished.push(id);
-                current = None;
-            } else if event.event == "start" {
-                current = Some(event.id);
-            }
+            ocr_unavailable |= event.record(&mut finished, &mut current);
             // A start, an end or a page read: the time limit starts again.
             since = Instant::now();
         }
         if let Some(status) = child.try_wait()? {
             // Events written just before the exit.
             for event in read_marks(events, offset)? {
-                if let Some(id) = event.finished() {
-                    finished.push(id);
-                    current = None;
-                } else if event.event == "start" {
-                    current = Some(event.id);
-                }
+                ocr_unavailable |= event.record(&mut finished, &mut current);
             }
             if std::env::var_os("RAGON_DOCS_TRACE_SCOPES").is_some() {
                 eprintln!(
@@ -1072,6 +1065,7 @@ fn watch(
                 );
             }
             let stop = match (status.code(), exit_signal(&status)) {
+                _ if ocr_unavailable => Stop::OcrUnavailable,
                 (Some(0), _) => Stop::Done,
                 (Some(143), _) | (_, Some(15)) => Stop::Outside,
                 (Some(137), _) | (_, Some(9)) => Stop::Killed,
@@ -1096,19 +1090,15 @@ fn watch(
             let _ = child.kill();
             let _ = child.wait();
             for event in read_marks(events, offset)? {
-                if let Some(id) = event.finished() {
-                    finished.push(id);
-                    if current == Some(id) {
-                        current = None;
-                    }
-                }
+                ocr_unavailable |= event.record_end(&mut finished, &mut current);
             }
             let why = if what == "OCR" {
                 format!("timed out: a page took over {} s", timeout.as_secs())
             } else {
                 format!("timed out after {} s", timeout.as_secs())
             };
-            return Ok((finished, current.map(|id| (id, why)), Stop::TimedOut));
+            let stop = if ocr_unavailable { Stop::OcrUnavailable } else { Stop::TimedOut };
+            return Ok((finished, current.map(|id| (id, why)), stop));
         }
         std::thread::sleep(env.poll);
     }
@@ -1127,6 +1117,28 @@ impl Mark {
     /// The document an event ends, if it ends one (as [`Event::finished`]).
     fn finished(&self) -> Option<i64> {
         matches!(self.event.as_str(), "done" | "failed" | "ocr" | "ocrfailed").then_some(self.id)
+    }
+
+    fn record(&self, finished: &mut Vec<i64>, current: &mut Option<i64>) -> bool {
+        if self.event == "start" {
+            *current = Some(self.id);
+        }
+        self.record_end(finished, current)
+    }
+
+    /// Keep a scan pending when the OCR installation stops the worker.
+    fn record_end(&self, finished: &mut Vec<i64>, current: &mut Option<i64>) -> bool {
+        if self.event == "ocrunavailable" {
+            *current = None;
+            return true;
+        }
+        if let Some(id) = self.finished() {
+            finished.push(id);
+            if *current == Some(id) {
+                *current = None;
+            }
+        }
+        false
     }
 }
 
@@ -1650,7 +1662,7 @@ pub fn index_worker_with(
             continue;
         };
         match event {
-            Event::Start { .. } | Event::Progress { .. } => {}
+            Event::Start { .. } | Event::Progress { .. } | Event::OcrUnavailable { .. } => {}
             Event::Failed { id, error } => {
                 store::set_status(&conn, id, &format!("failed: {error}"))?
             }
@@ -2522,6 +2534,16 @@ mod tests {
         events.write_all(b"\n").unwrap();
         let marks = read_marks(&path, &mut offset).unwrap();
         assert_eq!((marks[0].event.as_str(), marks[0].id), ("start", 4));
+        let mut current = None;
+        let mut finished = Vec::new();
+        assert!(!marks[0].record(&mut finished, &mut current));
+        assert_eq!(current, Some(4));
+
+        append_event(&path, &Event::OcrUnavailable { id: 4 }).unwrap();
+        let marks = read_marks(&path, &mut offset).unwrap();
+        assert!(marks[0].record(&mut finished, &mut current));
+        assert_eq!(current, None);
+        assert!(finished.is_empty());
     }
 
     #[test]

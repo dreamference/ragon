@@ -145,6 +145,16 @@ fn open_session(path: &Path, threads: usize) -> Result<Session> {
         .with_context(|| format!("loading {}", path.display()))
 }
 
+/// Mark a failed model open separately from inference and page errors.
+#[derive(Debug)]
+struct ModelOpenFailed;
+
+impl std::fmt::Display for ModelOpenFailed {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("OCR model could not be opened")
+    }
+}
+
 /// The loaded OCR: sessions opened as routes need them, Tesseract once.
 pub struct Ocr {
     dir: PathBuf,
@@ -176,7 +186,7 @@ impl Ocr {
 
     fn model(&mut self, file: &'static str) -> Result<&mut Model> {
         if !self.models.contains_key(file) {
-            let session = open_session(&self.dir.join(file), self.threads)?;
+            let session = open_session(&self.dir.join(file), self.threads).context(ModelOpenFailed)?;
             let classes = session
                 .metadata()
                 .ok()

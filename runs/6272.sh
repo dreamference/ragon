@@ -16,7 +16,8 @@ copy_source ragon-docs-rs ragon-code-rs ragon-rs
 rm -- "$fixture/source/ragon-rs/Cargo.toml"
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$fixture/target}
 for name in ocr::worker::tests::an_ocr_engine_that_does_not_load_leaves_scans_waiting \
-    ocr::worker::tests::unavailable_pdfium_leaves_documents_waiting; do
+    ocr::worker::tests::unavailable_pdfium_leaves_documents_waiting \
+    ocr::worker::tests::detector_removed_after_start_leaves_the_scan_waiting; do
     cargo test --manifest-path "$fixture/source/ragon-docs-rs/Cargo.toml" --locked --lib \
         -j "${CARGO_BUILD_JOBS:-4}" "$name" -- --exact --show-output 2>&1 | tee "$RUN_EVIDENCE/6272.log"
     expect_cargo_pass "$RUN_EVIDENCE/6272.log" "$name"

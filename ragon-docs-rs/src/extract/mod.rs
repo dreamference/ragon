@@ -360,6 +360,10 @@ pub enum Event {
         id: i64,
         error: String,
     },
+    /// A runtime failure stopped the worker; this document stays in the queue.
+    OcrUnavailable {
+        id: i64,
+    },
 }
 
 impl Event {
@@ -370,7 +374,7 @@ impl Event {
             | Event::Failed { id, .. }
             | Event::Ocr { id, .. }
             | Event::OcrFailed { id, .. } => Some(*id),
-            Event::Start { .. } | Event::Progress { .. } => None,
+            Event::Start { .. } | Event::Progress { .. } | Event::OcrUnavailable { .. } => None,
         }
     }
 }

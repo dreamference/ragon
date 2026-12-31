@@ -80,14 +80,11 @@ pub fn worker(
         .map_while(|l| l.ok())
         .filter_map(|l| serde_json::from_str(&l).ok())
         .collect();
-    let sink = std::cell::RefCell::new(
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(out)?,
-    );
+    let mut sink = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(out)?;
     let emit = |event: &Event| -> Result<()> {
-        let mut sink = sink.borrow_mut();
         writeln!(sink, "{}", serde_json::to_string(event)?)?;
         sink.flush()?;
         Ok(())
@@ -189,6 +186,10 @@ fn read_jobs(
         })();
         match outcome {
             Ok(()) => emit(&Event::Ocr { id: job.id, result })?,
+            Err(error) if error.is::<super::ModelOpenFailed>() => {
+                emit(&Event::OcrUnavailable { id: job.id })?;
+                return Err(error);
+            }
             Err(error) => emit(&Event::OcrFailed {
                 id: job.id,
                 error: format!("{error:#}"),
@@ -327,7 +328,12 @@ mod tests {
         ::image::GrayImage::from_pixel(200, 60, ::image::Luma([255]))
             .save(&path)
             .unwrap();
-        let job = OcrJob { id: 1, path, kind: Kind::Image, pages: vec![1] };
+        let job = OcrJob {
+            id: 1,
+            path,
+            kind: Kind::Image,
+            pages: vec![1],
+        };
 
         let mut events = Vec::new();
         // Remove only the fixture's link after preflight, before the page opens its detector.
@@ -342,6 +348,7 @@ mod tests {
         assert!(matches!(events.first(), Some(Event::Start { id: 1 })), "{events:?}");
         assert!(events.iter().all(|event| event.finished().is_none()), "{events:?}");
         assert!(result.is_err(), "a missing detector must stop the worker");
+        assert!(matches!(events.last(), Some(Event::OcrUnavailable { id: 1 })), "{events:?}");
 
         std::os::unix::fs::symlink(ocr.join(super::super::DET_V6), detector).unwrap();
         let (result, events) = run_jobs(dir.path(), &[job], &lib, &models);
