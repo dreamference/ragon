@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn drain_keeps_concurrent_rebuild() {
         use std::collections::BTreeSet;
-        use std::sync::{Barrier, mpsc};
+        use std::sync::{mpsc, Barrier};
 
         let dir = tempfile::tempdir().unwrap();
         let docs = dir.path();

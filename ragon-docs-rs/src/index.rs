@@ -1129,7 +1129,9 @@ fn run_phase(
                     .join(" | ");
                 return Ok(Err(match status {
                     Stop::Outside => Outcome::Deferred("stopped (a model load?)".into()),
-                    Stop::OcrUnavailable => Outcome::Failed(format!("OCR model unavailable: {tail}")),
+                    Stop::OcrUnavailable => {
+                        Outcome::Failed(format!("OCR model unavailable: {tail}"))
+                    }
                     _ => Outcome::Failed(format!(
                         "the {} sandbox did not start: {tail}",
                         if kind == Kind::Ocr {
@@ -1226,7 +1228,11 @@ fn watch(
             } else {
                 format!("timed out after {} s", timeout.as_secs())
             };
-            let stop = if ocr_unavailable { Stop::OcrUnavailable } else { Stop::TimedOut };
+            let stop = if ocr_unavailable {
+                Stop::OcrUnavailable
+            } else {
+                Stop::TimedOut
+            };
             return Ok((finished, current.map(|id| (id, why)), stop));
         }
         std::thread::sleep(env.poll);
@@ -2107,7 +2113,14 @@ mod tests {
             let blob = candidate(dir.path(), "blob.txt", b"\x7fELF\0\0\0");
             let files = [export.clone(), table.clone(), blob.clone()];
             for file in &files {
-                upsert(&conn, file, None, "skipped: binary content (NUL byte)", None).unwrap();
+                upsert(
+                    &conn,
+                    file,
+                    None,
+                    "skipped: binary content (NUL byte)",
+                    None,
+                )
+                .unwrap();
             }
             if let Some(recorded) = recorded {
                 store::set_meta(&conn, "extractors", recorded).unwrap();
@@ -2124,7 +2137,11 @@ mod tests {
             }
             store::mark_stale_extractors(&conn, &versions).unwrap();
             let s = scan(&mut conn, &files, &[]).unwrap();
-            assert_eq!((s.unchanged, s.jobs.len()), (3, 0), "{recorded:?}: only once");
+            assert_eq!(
+                (s.unchanged, s.jobs.len()),
+                (3, 0),
+                "{recorded:?}: only once"
+            );
         }
     }
 

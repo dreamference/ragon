@@ -238,7 +238,10 @@ mod tests {
 
     fn run_jobs(dir: &Path, jobs: &[OcrJob], lib: &Path, ocr: &Path) -> (Result<()>, Vec<Event>) {
         let (list, out) = (dir.join("jobs.jsonl"), dir.join("out.jsonl"));
-        let lines: Vec<String> = jobs.iter().map(|j| serde_json::to_string(j).unwrap()).collect();
+        let lines: Vec<String> = jobs
+            .iter()
+            .map(|j| serde_json::to_string(j).unwrap())
+            .collect();
         std::fs::write(&list, lines.join("\n")).unwrap();
         let _ = std::fs::remove_file(&out);
         let result = worker(&list, &out, lib, ocr, 1);
@@ -285,13 +288,19 @@ mod tests {
 
             let (result, events) =
                 run_jobs(dir.path(), std::slice::from_ref(&image), &lib, &broken);
-            assert!(events.is_empty(), "{cut}: no document may be started: {events:?}");
+            assert!(
+                events.is_empty(),
+                "{cut}: no document may be started: {events:?}"
+            );
             assert!(result.is_err(), "{cut}: the worker must fail");
         }
 
         let (result, events) = run_jobs(dir.path(), std::slice::from_ref(&image), &lib, &ocr);
         result.unwrap();
-        assert!(matches!(events.last(), Some(Event::Ocr { id: 1, .. })), "{events:?}");
+        assert!(
+            matches!(events.last(), Some(Event::Ocr { id: 1, .. })),
+            "{events:?}"
+        );
 
         // PDFium missing when a PDF follows an image: the image is read, the PDF keeps waiting.
         let without = linked(
@@ -307,8 +316,13 @@ mod tests {
         };
         let (result, events) = run_jobs(dir.path(), &[image, pdf], &without, &ocr);
         assert!(result.is_err());
-        assert!(matches!(events.last(), Some(Event::Ocr { id: 1, .. })), "{events:?}");
-        assert!(!events.iter().any(|e| matches!(e, Event::Start { id: 2 } | Event::OcrFailed { .. })));
+        assert!(
+            matches!(events.last(), Some(Event::Ocr { id: 1, .. })),
+            "{events:?}"
+        );
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, Event::Start { id: 2 } | Event::OcrFailed { .. })));
     }
 
     #[cfg(unix)]
@@ -344,16 +358,31 @@ mod tests {
             events.push(serde_json::to_string(event)?);
             Ok(())
         });
-        let events: Vec<Event> = events.iter().map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert!(matches!(events.first(), Some(Event::Start { id: 1 })), "{events:?}");
-        assert!(events.iter().all(|event| event.finished().is_none()), "{events:?}");
+        let events: Vec<Event> = events
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(
+            matches!(events.first(), Some(Event::Start { id: 1 })),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().all(|event| event.finished().is_none()),
+            "{events:?}"
+        );
         assert!(result.is_err(), "a missing detector must stop the worker");
-        assert!(matches!(events.last(), Some(Event::OcrUnavailable { id: 1 })), "{events:?}");
+        assert!(
+            matches!(events.last(), Some(Event::OcrUnavailable { id: 1 })),
+            "{events:?}"
+        );
 
         std::os::unix::fs::symlink(ocr.join(super::super::DET_V6), detector).unwrap();
         let (result, events) = run_jobs(dir.path(), &[job], &lib, &models);
         result.unwrap();
-        assert!(matches!(events.last(), Some(Event::Ocr { id: 1, .. })), "{events:?}");
+        assert!(
+            matches!(events.last(), Some(Event::Ocr { id: 1, .. })),
+            "{events:?}"
+        );
     }
 
     #[test]

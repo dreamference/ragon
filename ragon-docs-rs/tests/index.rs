@@ -305,13 +305,12 @@ fn a_name_that_is_not_utf8_does_not_stop_the_other_files() {
 
     host.started.lock().unwrap().clear();
     assert_eq!(index::run(&env, &docs, None, false).unwrap(), expected);
-    assert!(
-        host.started
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|(unit, _)| !unit.contains("-x"))
-    );
+    assert!(host
+        .started
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(unit, _)| !unit.contains("-x")));
 }
 
 #[test]

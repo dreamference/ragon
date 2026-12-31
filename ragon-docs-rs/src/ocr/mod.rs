@@ -133,9 +133,7 @@ fn open_session(path: &Path, threads: usize) -> Result<Session> {
     // worker that switches scripts under its cap.
     Session::builder()
         .map_err(|e| anyhow!("{e}"))?
-        .with_execution_providers([ort::ep::CPU::default()
-            .with_arena_allocator(false)
-            .build()])
+        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
         .map_err(|e| anyhow!("{e}"))?
         .with_intra_threads(threads)
         .map_err(|e| anyhow!("{e}"))?
@@ -186,7 +184,8 @@ impl Ocr {
 
     fn model(&mut self, file: &'static str) -> Result<&mut Model> {
         if !self.models.contains_key(file) {
-            let session = open_session(&self.dir.join(file), self.threads).context(ModelOpenFailed)?;
+            let session =
+                open_session(&self.dir.join(file), self.threads).context(ModelOpenFailed)?;
             let classes = session
                 .metadata()
                 .ok()

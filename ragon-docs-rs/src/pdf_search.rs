@@ -445,11 +445,15 @@ pub(crate) fn try_entry_lock(dir: &Path, name: &str) -> Result<Option<std::fs::F
 }
 
 fn remove_entry(dir: &Path, name: &str) -> bool {
-    let Ok(gate) = lock_entries(dir) else { return false };
+    let Ok(gate) = lock_entries(dir) else {
+        return false;
+    };
     if crate::host::flock(&gate, false).is_err() {
         return false;
     }
-    let Ok(lock) = open_entry_lock(dir, name) else { return false };
+    let Ok(lock) = open_entry_lock(dir, name) else {
+        return false;
+    };
     if crate::host::flock(&lock, false).is_err() {
         return false;
     }
