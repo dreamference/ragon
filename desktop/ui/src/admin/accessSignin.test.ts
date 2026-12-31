@@ -102,7 +102,7 @@ function bootLoginPage(opts: {
   authorizeHost?: string;
   accountToken?: string;
   savedSession?: { access_token: string; refresh_token: string };
-  responder?: (method: string, url: string, body: unknown) => { status: number; body: unknown };
+  responder?: (method: string, url: string, body: unknown) => { status: number; body: unknown; retryAfter?: string };
 }) {
   const { byId, headingNode, document } = parseLoginDom({
     appSession: opts.appSession,
@@ -127,12 +127,13 @@ function bootLoginPage(opts: {
     const method = init?.method ?? "GET";
     const parsed = init?.body ? JSON.parse(init.body) : null;
     calls.push({ method, url, body: parsed, auth: init?.headers?.Authorization });
-    const reply = opts.responder
+    const reply: { status: number; body: unknown; retryAfter?: string } = opts.responder
       ? opts.responder(method, url, parsed)
       : { status: 200, body: { access_token: "at-new", refresh_token: "rt-new" } };
     return Promise.resolve({
       ok: reply.status >= 200 && reply.status < 300,
       status: reply.status,
+      headers: { get: (name: string) => (name.toLowerCase() === "retry-after" ? reply.retryAfter ?? null : null) },
       json: () => Promise.resolve(reply.body),
     });
   };
@@ -442,5 +443,35 @@ describe("access sign-in, device approval, consent & expired-link pages (S02, F1
     env.byId.get("signin-form")?.submit();
     await flushMicrotasks();
     expect(env.byId.get("new-password-row")?.hidden).toBe(false);
+  });
+});
+
+describe("the sign-in limit's wait", () => {
+  async function refusedSignIn(status: number, code: string, retryAfter?: string) {
+    const env = bootLoginPage({
+      pathname: "/signin",
+      responder: (_method, url) => (url === "/api/admin/v1/access/logins"
+        ? { status, body: { error: { code, message: "no" } }, retryAfter }
+        : { status: 401, body: {} }),
+    });
+    await flushMicrotasks();
+    env.byId.get("username")!.value = "ann";
+    env.byId.get("password")!.value = "secret";
+    env.byId.get("signin-form")?.submit();
+    await flushMicrotasks();
+    return env.byId.get("message")!.textContent;
+  }
+
+  it.fails("says that there were too many attempts and how long to wait (bug #6520)", async () => {
+    expect(await refusedSignIn(400, "invalid_grant", "900")).toBe("Too many attempts. Wait 15 min and try again.");
+    expect(await refusedSignIn(400, "invalid_grant", "90")).toBe("Too many attempts. Wait 2 min and try again.");
+    expect(await refusedSignIn(400, "invalid_grant", "1")).toBe("Too many attempts. Wait 1 s and try again.");
+    expect(await refusedSignIn(429, "rate_limited", "59")).toBe("Too many attempts. Wait 59 s and try again.");
+  });
+
+  it("says only that the sign-in failed when no wait is named, or another refusal carries one", async () => {
+    expect(await refusedSignIn(400, "invalid_grant")).toBe("Sign in failed.");
+    expect(await refusedSignIn(400, "invalid_grant", "soon")).toBe("Sign in failed.");
+    expect(await refusedSignIn(503, "accounts_unavailable", "5")).toBe("Sign in failed.");
   });
 });
