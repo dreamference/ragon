@@ -1139,6 +1139,30 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Tracker #6828: the next runner settles the job while its test still runs, and the test passes.
+    #[test]
+    #[ignore = "bug #6828"]
+    fn a_settled_job_stays_as_it_was_settled() {
+        let root = std::env::temp_dir().join(format!("rsj-settled-{}", std::process::id()));
+        let id = "20261231-0000-001";
+        let store = queued_job(&root, id, r#""test":"exit 0""#);
+        let (seen, log) = (store.clone(), store.job_dir(id).unwrap().join(OUTPUT_LOG));
+        let level = move || {
+            if std::fs::read_to_string(&log).is_ok_and(|text| text.contains("--- test:")) {
+                seen.settle_orphans("2026-12-31T00:00:00Z");
+            }
+            Ok(false)
+        };
+        execute(&store, id, &Sandbox::None, &mut Permit::new(Some(Box::new(level))));
+        let record = store.read(id).unwrap();
+        assert_eq!(jobs::status_of(&record), "failed", "{record:?}");
+        assert_eq!(record.get("finished").and_then(Value::as_str), Some("2026-12-31T00:00:00Z"), "{record:?}");
+        let tree = store.job_dir(id).unwrap().join(TREE_DIR);
+        assert!(record.get("note").and_then(Value::as_str).unwrap().contains(&path_str(&tree)), "{record:?}");
+        assert!(std::fs::read_to_string(tree.join("result.txt")).is_ok_and(|text| text.contains("saved")), "{record:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn prune_removes_only_expired_finished_jobs() {
         let root = std::env::temp_dir().join(format!("rsj-prune-{}", std::process::id()));

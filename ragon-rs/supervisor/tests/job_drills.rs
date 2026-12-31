@@ -952,3 +952,34 @@ fn a_job_killed_while_its_worktree_is_removed_keeps_its_committed_result() {
     assert!(job_cmd(&jobs, &["fetched", &id], None).status.success());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Tracker #6828: a runner that is killed leaves its job's process in a process group of its own.
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #6828"]
+fn a_job_ends_with_its_killed_runner_and_stays_as_the_next_runner_settled_it() {
+    let (jobs, commit) = jobs_dir("orphan");
+    let id = submit(&jobs, &request(&commit, &[STANDIN, "spawn", "300000"], &[]));
+    let first = RunnerProcess::start(&jobs, &std::env::var_os("PATH").unwrap());
+    let log = jobs.join(&id).join("output.log");
+    wait_until(60, "the command's child", || std::fs::read_to_string(&log).is_ok_and(|text| text.contains("child ")));
+    let left: Vec<i32> = descendants(first.0.id()).iter().map(|pid| pid.parse().unwrap()).collect();
+    assert!(left.len() >= 3, "the job's process, its command and the child: {left:?}");
+    drop(first);
+    let next = exec_runner(&jobs);
+    let settled = record(&jobs, &id);
+    let until = Instant::now() + Duration::from_secs(15);
+    while left.iter().any(|pid| alive(*pid)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let running: Vec<String> = left.iter().filter(|pid| alive(**pid)).map(i32::to_string).collect();
+    if !running.is_empty() {
+        let _ = Command::new("kill").arg("-9").args(&running).status();
+    }
+    assert!(running.is_empty(), "still running without a runner: {running:?} of {left:?}");
+    drop(next);
+    assert_eq!(text(&settled, "status"), "failed", "{}", settled.to_json());
+    assert_eq!(record(&jobs, &id).to_json(), settled.to_json());
+    assert!(jobs.join(&id).join("tree").is_dir(), "{}", settled.to_json());
+    let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+}
