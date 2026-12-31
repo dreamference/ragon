@@ -9,5 +9,6 @@ cd "$RUN_REPO"
 tests=(
     tests/test_admin_fleet.py::test_changing_fleet_run_succeeds_on_primary_inline_and_as_queued_job
 )
-run_pytest "${#tests[@]}" "${tests[@]}" || exit 1
+# The test runs twice: inline and as a queued job.
+run_pytest 2 "${tests[@]}" || exit 1
 finish_run
