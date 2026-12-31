@@ -206,6 +206,9 @@ struct Daemon {
     /// The last scheduled automation report stamp sent (AUTOMATIONS §4.7), and whether they come here.
     automation_seen: Option<i64>,
     automation_reports: bool,
+    /// A report signal-cli took only the start of: its text and how many messages of it went, so
+    /// the next look sends the rest.
+    report_part_way: Option<(String, usize)>,
     /// The last sync notice passed on (RAGON_SYNC §18.3), and whether they come here at all;
     /// the first look after a start only notes the newest.
     sync_seen: Option<(Option<String>, u64)>,
@@ -376,6 +379,7 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
         night_reports: true,
         automation_seen: start.conversation.automation_seen,
         automation_reports: true,
+        report_part_way: None,
         sync_seen: None,
         sync_notices: true,
         node_pair_prompts: HashMap::new(),
@@ -581,8 +585,9 @@ impl Daemon {
         }
         for report in value.get("reports").and_then(Value::as_array).cloned().unwrap_or_default() {
             let (Some(name), Some(text)) = (report.get("name").and_then(Value::as_str), report.get("text").and_then(Value::as_str)) else { continue };
-            let reply = crate::format::reply(&format!("**Night Shift's report** ({})\n\n{text}", name.trim_end_matches(".md")));
-            self.carry_out(vec![Action::Reply(reply)]).await;
+            if !self.send_report(&format!("**Night Shift's report** ({})\n\n{text}", name.trim_end_matches(".md"))).await {
+                return;
+            }
             self.night_seen = Some(name.to_string());
             self.save_conversation();
         }
@@ -611,8 +616,10 @@ impl Daemon {
         let mut next_seen = after;
         for report in value.get("reports").and_then(Value::as_array).cloned().unwrap_or_default() {
             let Some(text) = crate::bridge::auto_report_text(&report) else { continue };
-            let reply = crate::format::reply(&text);
-            self.carry_out(vec![Action::Reply(reply)]).await;
+            // The cursor stays before a report that did not go, so the next look asks for it again.
+            if !self.send_report(&text).await {
+                return;
+            }
             if let Some(stamp) = report.get("cursor").or_else(|| report.get("stamp_ms")).or_else(|| report.get("ended_at_ms")).and_then(Value::as_i64) {
                 next_seen = next_seen.max(stamp);
                 self.automation_seen = Some(next_seen);
@@ -1276,26 +1283,50 @@ impl Daemon {
         }
     }
 
+    /// Sends a reply's messages from number `from` on. Returns how many of them are with
+    /// signal-cli, counted from the first, and whether that is the whole reply.
+    async fn send_reply(&mut self, reply: &crate::format::Reply, from: usize) -> (usize, bool) {
+        let mut acked = None;
+        let mut gone = from;
+        for (number, part) in reply.parts.iter().enumerate().skip(from) {
+            let sent = self.send_with(part, &[]).await;
+            acked = acked.or(sent);
+            if sent.is_some() && gone == number {
+                gone += 1;
+            }
+        }
+        if acked.is_some() && self.cookie.starts_with(agent::BEARER) && self.last_owner_message_ms.is_some() {
+            self.binding_answered_ms = Some(now_ms());
+        }
+        self.timed_send(acked);
+        let mut whole = gone >= reply.parts.len();
+        if let Some(markdown) = &reply.attachment {
+            let path = self.state_dir.join("outbox").join("answer.md");
+            let mut attached = None;
+            if state::write_private(&path, markdown.as_bytes()).is_ok() {
+                attached = self.send_with(&Styled::plain("answer.md"), &[path.to_string_lossy().into_owned()]).await;
+                let _ = std::fs::remove_file(path);
+            }
+            whole &= attached.is_some();
+        }
+        (gone, whole)
+    }
+
+    /// Sends one report. False when not all of it went: it is to be sent again.
+    async fn send_report(&mut self, markdown: &str) -> bool {
+        let from = self.report_part_way.take_if(|(text, _)| text == markdown).map_or(0, |(_, gone)| gone);
+        let (gone, whole) = self.send_reply(&crate::format::reply(markdown), from).await;
+        if !whole {
+            self.report_part_way = Some((markdown.to_string(), gone));
+        }
+        whole
+    }
+
     async fn carry_out_one(&mut self, action: Action) {
         let owner = self.owner();
         match action {
             Action::Reply(reply) => {
-                let mut acked = None;
-                for part in &reply.parts {
-                    let sent = self.send_with(part, &[]).await;
-                    acked = acked.or(sent);
-                }
-                if acked.is_some() && self.cookie.starts_with(agent::BEARER) && self.last_owner_message_ms.is_some() {
-                    self.binding_answered_ms = Some(now_ms());
-                }
-                self.timed_send(acked);
-                if let Some(markdown) = reply.attachment {
-                    let path = self.state_dir.join("outbox").join("answer.md");
-                    if state::write_private(&path, markdown.as_bytes()).is_ok() {
-                        self.send_with(&Styled::plain("answer.md"), &[path.to_string_lossy().into_owned()]).await;
-                        let _ = std::fs::remove_file(path);
-                    }
-                }
+                self.send_reply(&reply, 0).await;
             }
             Action::Notice(text) => {
                 let acked = self.send_with(&Styled::plain(&text), &[]).await;
@@ -1952,6 +1983,7 @@ mod tests {
             night_reports: true,
             automation_seen: None,
             automation_reports: true,
+            report_part_way: None,
             sync_seen: None,
             sync_notices: true,
             node_pair_prompts: HashMap::new(),
@@ -3276,7 +3308,6 @@ done
     }
 
     #[tokio::test]
-    #[ignore = "bug #6382"]
     async fn automation_report_cursor_waits_for_successful_signal_send() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -3448,5 +3479,61 @@ for line in sys.stdin:
         let final_count = delivered(&log).len();
         daemon.signal.kill().await;
         assert_eq!(final_count, all_sent.len(), "third morning-report poll repeated a report");
+    }
+
+    /// A report of several messages whose second one fails: the retry sends the rest, not the start again.
+    #[tokio::test]
+    async fn a_report_sent_part_way_goes_on_from_the_part_that_failed() {
+        let dir = exclusive_dir();
+        let state = dir.join("state");
+        std::fs::create_dir_all(state.join("signal-cli")).unwrap();
+        let log = dir.join("delivered.log");
+        let cli_script = r#"
+import json, sys
+sends = 0
+for line in sys.stdin:
+    call = json.loads(line)
+    reply = {"jsonrpc": "2.0", "id": call["id"]}
+    if call.get("method") == "send":
+        sends += 1
+    if call.get("method") == "send" and sends == 2:
+        reply["error"] = {"code": -1, "message": "transient Signal send error"}
+    else:
+        if call.get("method") == "send":
+            with open(sys.argv[1], "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(call["params"].get("message", "")) + "\n")
+        reply["result"] = {"timestamp": call["id"]}
+    sys.stdout.write(json.dumps(reply) + "\n")
+    sys.stdout.flush()
+"#;
+        let config = Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".to_string(),
+            own_uuid: Some("bridge".to_string()),
+            owner: Some(crate::gate::Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+            binding: None,
+            port: 9,
+            node: "test-node".to_string(),
+            signal_cli: crate::test_support::python(),
+            signal_cli_args: vec!["-X".into(), "utf8".into(), "-u".into(), "-c".into(), cli_script.into(), log.to_string_lossy().into_owned()],
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: crate::bridge::Delivery::Messages,
+        };
+        let mut daemon = daemon_of(&state, config);
+        let report = format!("first {}\n\nsecond {}", "a".repeat(1900), "b".repeat(1900));
+
+        assert!(!daemon.send_report(&report).await, "the second message failed");
+        assert!(daemon.send_report(&report).await);
+        daemon.signal.kill().await;
+
+        let sent: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let parts: Vec<String> = crate::format::reply(&report).parts.into_iter().map(|part| part.text).collect();
+        assert!(parts.len() > 1);
+        assert_eq!(sent, parts, "every message once, in order");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
