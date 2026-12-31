@@ -39,7 +39,7 @@ import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, 
 import { offeredPlugins, pluginMentions, type OfferedPlugin } from "./plugins";
 import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
 import { theme, useShownTheme } from "./theme";
-import { RpcClient, RpcError, type ParamsOf } from "./rpc";
+import { composerElsewhere, RpcClient, RpcError, type ParamsOf } from "./rpc";
 import { AdvisorAnswers } from "./AdvisorAnswers";
 import type { FuzzyFileSearchResult } from "./protocol/FuzzyFileSearchResult";
 import type { ServerNotification } from "./protocol/ServerNotification";
@@ -204,6 +204,8 @@ const ASKED = new Set<ServerRequest["method"]>([
 type View = "ask" | "work";
 
 const HOST = bridge.host();
+/** The checkout a message or a command works in, reserved until it is under way; `targetKnown` names its chat once there is one. */
+type Claim = { release: () => Promise<void>; targetKnown: (id: string) => void };
 const enclosingRoot = async (folder: string) => (await bridge.git.enclosing(folder))?.root ?? null;
 /** The editor's panel shows Work alone (IDE_EXTENSION §3.3): no rail, no Ask, no Settings, Scheduled or Customize. */
 const IN_EDITOR = HOST === "ide";
@@ -1822,7 +1824,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         await client.request("thread/revert", { threadId: thread.id, beforeTurnId: turn.id });
       } catch (error) {
         if (!undone) throw error;
-        const refused = error instanceof RpcError || (error instanceof Error && error.message.includes("composer of this thread is in another window"));
+        const refused = error instanceof RpcError || composerElsewhere(error);
         if (!refused) {
           // A lost answer can follow a successful history write. Restore files only if the turn is still there.
           if (await alreadyRemoved().catch(() => { throw error; })) return;
@@ -2403,7 +2405,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const listedUnsent = unsent.filter((message) => known && message.id !== openedMessage?.id && keeping.whose(message.tenure) === "here"
     && (drafts[unsentKeyOf(message.id, message.tenure)]?.trim() || attachedTo[unsentKeyOf(message.id, message.tenure)]?.length));
 
-  const sendWork = async (message: string, mode: "default" | "steer" | "queue", targetKnown: (id: string) => void) => {
+  const sendWork = async (message: string, mode: "default" | "steer" | "queue", claim: Claim) => {
     if (IN_EDITOR && folderlessWork) return notice(NAME_THE_FOLDER);
     if (startingInCloud && newChoice.cloudEnvironment) {
       // The task takes text only: a long paste goes into it as in a local chat, an image is refused here.
@@ -2471,7 +2473,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const waits = sameSince(destination.watch());
     const target = selected?.thread ?? (await started);
     if (!target) return notSent(composed, waits);
-    targetKnown(target.id);
+    claim.targetKnown(target.id);
     const shown = selected?.thread.id === target.id ? selected : null;
     try {
       await stillTheirs(composed.tenure, target);
@@ -2561,7 +2563,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * Codex app runs it, its output shown in the thread. A thread is started first when none is open.
    * The policy refuses it at `/airgapped on`; the refusal is the notice.
    */
-  const runShell = async (command: string, targetKnown: (id: string) => void) => {
+  const runShell = async (command: string, claim: Claim) => {
     const composed = asComposed("work", `!${command}`);
     sentFrom(draftKeyRef.current, draft);
     if (!selected) setOpened(null);
@@ -2569,7 +2571,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const waits = sameSince(destination.watch());
     const target = selected?.thread ?? (await started);
     if (!target) return notSent(composed, waits);
-    targetKnown(target.id);
+    claim.targetKnown(target.id);
     try {
       await stillTheirs(composed.tenure, target);
       await client.request("thread/shellCommand", { threadId: target.id, command });
@@ -2584,7 +2586,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * asking for a short AGENTS.md at the repository's root, or changes proposed to the one there. It
    * runs as any message does, under the thread's permissions, so the file is the turn's change.
    */
-  const initRepo = async (words: string, targetKnown: (id: string) => void) => {
+  const initRepo = async (words: string, claim: Claim) => {
     const typed = words ? `/init ${words}` : "/init";
     const composed = asComposed("work", typed);
     if (!selected) setOpened(null);
@@ -2592,7 +2594,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const waits = sameSince(destination.watch());
     const target = selected?.thread ?? (await started);
     if (!target) return notSent(composed, waits);
-    targetKnown(target.id);
+    claim.targetKnown(target.id);
     const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
     const present = await client.request("fs/readFile", { path: agentsPath(cwd ?? target.cwd) }).then(() => true, () => false);
     try {
@@ -2647,7 +2649,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       if (moveOwns(thread, folder)) throw new Error(movePending);
       if (HOST === "electron") {
-        const root = folder && bridge.git.available() ? await enclosingRoot(folder) : null;
+        // A look-up that fails does not hold the message back: the folder itself is what is reserved then.
+        const root = folder && bridge.git.available() ? await enclosingRoot(folder).catch(() => folder) : null;
         if (root) activity.folder = root;
         if (moveOwns(thread, activity.folder)) throw new Error(movePending);
         reservation = await bridge.worktrees.reserve("use", thread, root ? [root] : []);
@@ -2694,8 +2697,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (!claim) return;
       try {
         if (!front.holds()) return;
-        if (shell) await runShell(shell, claim.targetKnown);
-        else await sendWork(message, mode, claim.targetKnown);
+        if (shell) await runShell(shell, claim);
+        else await sendWork(message, mode, claim);
       } finally {
         await claim.release();
       }
@@ -4165,7 +4168,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     const front = destination.watch();
     const from = draftKeyRef.current;
-    const claim = tells ? await reserveUse(threadId, workFolder).catch((error) => { notice(error); return null; }) : null;
+    // Run with the right to choose that was taken before the reservation was waited for (selection.test.ts).
+    const perform = async (front: Front, claim: Claim | null): Promise<void> => {
     try {
       if (tells && !front.holds()) return;
       if (tells && !claim) {
@@ -4264,7 +4268,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "side":
           return commands.sideChat();
         case "init":
-          if (claim) await initRepo(args, claim.targetKnown);
+          if (claim) await initRepo(args, claim);
           return;
         case "pin":
           return commands.pinChat();
@@ -4329,6 +4333,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     } finally {
       await claim?.release();
     }
+    };
+    await perform(front, tells ? await reserveUse(threadId, workFolder).catch((error) => { notice(error); return null; }) : null);
   };
 
   const escapeLayerOpen =

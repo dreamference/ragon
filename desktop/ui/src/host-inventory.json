@@ -523,6 +523,9 @@
   "worktree/branch": {
    "ide": "none"
   },
+  "worktree/cleanup": {
+   "ide": "none"
+  },
   "worktree/create": {
    "ide": "none"
   },
@@ -533,6 +536,9 @@
    "ide": "none"
   },
   "worktree/remove": {
+   "ide": "none"
+  },
+  "worktree/reservation": {
    "ide": "none"
   },
   "worktree/restore": {
@@ -578,7 +584,7 @@
   {
    "file": "App.tsx",
    "in": "App",
-   "text": "if (bridge.host() === \"electron\") {",
+   "text": "if (!shell && bridge.host() === \"electron\") {",
    "decision": "keep",
    "note": "The Electron renderer preflights attachment uploads before starting a chat; other hosts skip this check."
   },

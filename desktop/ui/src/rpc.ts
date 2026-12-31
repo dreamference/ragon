@@ -75,6 +75,10 @@ export class RpcError extends Error {
   }
 }
 
+/** Whether the main process refused a request because the chat's composer is in another window (its windows.ts and main.ts). */
+export const composerElsewhere = (error: unknown): boolean =>
+  error instanceof Error && /composer of this thread is in another window/.test(error.message);
+
 interface Waiting {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;

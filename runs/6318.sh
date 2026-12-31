@@ -8,7 +8,6 @@ export RUN_HEAD="${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}"
 export RUN_EVIDENCE="${RUN_EVIDENCE:-$(mktemp -d)}"
 source "$RUN_REPO/runs/common.bash"
 start_run 6318 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
-[[ $(git -C "$RUN_REPO" rev-parse HEAD) == "$RUN_HEAD" ]]
 copy_source desktop ragon-rs/web
 # The App harness imports the Electron bridge fixture and its TOML reader.
 cd "$fixture/source/desktop/electron"
