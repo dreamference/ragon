@@ -101,13 +101,13 @@ impl Service {
         }
         if let Some(id) = name.strip_suffix(".jpg").filter(|id| valid_id(id)) {
             return match std::fs::read(self.search.store.path(id)) {
-                Ok(payload) => Response {
+                Ok(payload) if !payload.is_empty() => Response {
                     status: 200,
                     content_type: "image/jpeg",
                     body: payload,
                     cache_control: Some("public, max-age=604800, immutable"),
                 },
-                Err(_) => Response::error(404, "unknown image"),
+                _ => Response::error(404, "unknown image"),
             };
         }
         Response::error(404, "not found")
@@ -279,7 +279,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6730"]
     fn an_empty_stored_image_is_not_served() {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(dir.path(), "s");

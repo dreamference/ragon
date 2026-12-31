@@ -213,7 +213,6 @@ def test_rewriting_a_stored_image_never_leaves_a_half_written_file_to_serve(tmp_
     assert pathlib.Path(store.path(file_id)).read_bytes() == original
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6730: an empty stored image counts as stored")
 def test_an_empty_stored_file_counts_as_absent(tmp_path):
     store = ImageStore(str(tmp_path))
     file_id = store.persist("http://img.example/a.jpg", _jpeg("red"), "a", 1)
@@ -222,7 +221,6 @@ def test_an_empty_stored_file_counts_as_absent(tmp_path):
     assert store.lookup_id(file_id) is None
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6730: a new image is not flushed before its row")
 def test_a_new_image_is_flushed_before_its_row_is_recorded(tmp_path, monkeypatch):
     store = ImageStore(str(tmp_path))
     real_fsync = os.fsync
@@ -1039,7 +1037,6 @@ def test_an_image_request_serves_only_well_formed_ids(served):
     assert _http(port, "GET", "/images/ABCDEF0123456789.jpg")[0] == 404
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6730: an empty stored image is served as a good one")
 def test_an_empty_stored_image_is_not_served(served):
     port, stub, _ = served
     file_id = stub.store.persist("http://img.example/a", _jpeg("red"), "a", None)

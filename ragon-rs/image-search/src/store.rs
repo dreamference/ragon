@@ -4,6 +4,7 @@
 //! the first 16 hex digits of its source URL's SHA-256.
 
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -82,7 +83,8 @@ impl Store {
         self.images_dir.join(format!("{file_id}.jpg"))
     }
 
-    /// A stored image by source URL; a row whose file is gone is purged and counts as absent.
+    /// A stored image by source URL; a row whose file is gone or empty is purged and counts as
+    /// absent.
     pub fn lookup_source(&self, source_url: &str) -> Option<Cached> {
         let row: Option<(String, Option<String>)> = self
             .db()
@@ -93,7 +95,7 @@ impl Store {
             .ok()
             .flatten();
         let (file_id, title) = row?;
-        if !self.path(&file_id).exists() {
+        if !std::fs::metadata(self.path(&file_id)).is_ok_and(|m| m.len() > 0) {
             let _ = self.db().execute("DELETE FROM images WHERE file_id=?1", params![file_id]);
             return None;
         }
@@ -133,9 +135,15 @@ impl Store {
         let temporary = target.with_file_name(format!("{id}.jpg.{}.{:?}.tmp", std::process::id(), std::thread::current().id()));
         // The collector must not see the renamed file before its row is recorded.
         let db = self.db();
-        let written = std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, &target));
+        // Flushed before the row is recorded: a power loss must not leave a row for an empty file.
+        let written = std::fs::File::create(&temporary)
+            .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
+            .and_then(|()| std::fs::rename(&temporary, &target));
         let _ = std::fs::remove_file(&temporary);
         written?;
+        // The new name too; Windows cannot open a folder this way, and some filesystems refuse.
+        #[cfg(unix)]
+        let _ = std::fs::File::open(&self.images_dir).and_then(|folder| folder.sync_all());
         db.execute(
                 "INSERT OR REPLACE INTO images (file_id, source_url, phash, title, created) VALUES (?1,?2,?3,?4,?5)",
                 params![id, source_url, phash.map(|h| h as i64), title, now()],
@@ -273,7 +281,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6730"]
     fn an_empty_file_counts_as_absent() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();

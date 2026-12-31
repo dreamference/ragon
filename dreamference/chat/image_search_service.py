@@ -446,8 +446,8 @@ class ImageStore:
             source_url (str): The original image URL.
 
         Returns:
-            Optional[Dict[str, Any]]: The row, or None. A row whose file has been garbage
-                collected is treated as absent and purged.
+            Optional[Dict[str, Any]]: The row, or None. A row whose file is gone or empty is
+                treated as absent and purged.
         """
         with self._lock:
             row = self._db.execute(
@@ -455,7 +455,11 @@ class ImageStore:
             ).fetchone()
         if not row:
             return None
-        if not pathlib.Path(self.path(row[0])).exists():
+        try:
+            stored = pathlib.Path(self.path(row[0])).stat().st_size
+        except OSError:
+            stored = 0
+        if not stored:
             with self._lock:
                 self._db.execute("DELETE FROM images WHERE file_id=?", (row[0],))
                 self._db.commit()
@@ -515,9 +519,19 @@ class ImageStore:
         try:
             with open(temporary, "wb") as fh:  # noqa: PTH123 - the half-written-file test wraps open
                 fh.write(payload)
+                # A power loss must not leave a row for an empty file.
+                fh.flush()
+                os.fsync(fh.fileno())
             temporary.replace(target)
         finally:
             temporary.unlink(missing_ok=True)
+        # The new name too; not every platform or filesystem lets a folder be flushed.
+        with contextlib.suppress(OSError):
+            folder = os.open(self.images_dir, os.O_RDONLY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)
         with self._lock:
             self._db.execute(
                 "INSERT OR REPLACE INTO images (file_id, source_url, phash, title, created)"
@@ -1279,6 +1293,8 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             payload = pathlib.Path(self.service.store.path(file_id)).read_bytes()
         except OSError:
+            payload = b""
+        if not payload:
             self._reply(404, {"error": "unknown image"})
             return
         self.send_response(200)
