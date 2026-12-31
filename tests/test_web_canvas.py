@@ -97,6 +97,38 @@ def test_any_other_path_is_a_404():
     assert _get("/nope")[0] == 404
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6636: the Canvas bind asks the reverse resolver",
+)
+def test_the_canvas_binds_without_reverse_dns():
+    # A child gets the standard HTTPServer bind, without pytest's Mac-specific fixture.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import socket
+from dreamference.web_canvas import _canvas_server
+
+def getfqdn(_address):
+    raise AssertionError("Canvas bind called the reverse resolver")
+
+socket.getfqdn = getfqdn
+with _canvas_server(0) as server:
+    host, port = server.server_address
+    assert host == server.server_name == "127.0.0.1"
+    assert port == server.server_port > 0
+""",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_the_server_binds_loopback_and_runs_in_a_thread(monkeypatch, capsys):
     bound = []
 
