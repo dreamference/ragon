@@ -231,6 +231,47 @@ def test_restore_refreshes_the_installed_primary_discovery_identity(
     assert (published["port"], published["web"]) == ("8123", "8432")
 
 
+@pytest.mark.parametrize("blocked", ["advert", "invalid-advert", "node-id", "missing-id"])
+def test_restore_discovery_failure_keeps_the_restore_pending(
+    first, second, tmp_path, monkeypatch, blocked
+):
+    restored_id = NodeIdentity.read()
+    name, _ = back_up(first)
+    second.use()
+    replacement_id = NodeIdentity.read()
+    assert restored_id and replacement_id and restored_id != replacement_id
+    service = tmp_path / "ragon-node.service"
+    text = NodeServiceFile.render(8123, replacement_id, "0.9.13", auth_primary=True)
+    service.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(NodeServiceFile, "service_path", service)
+    identity = NodeIdentity.path()
+    read_text = Path.read_text
+
+    def blocked_read(path, *args, **kwargs):
+        if (blocked == "advert" and path == service) or (blocked == "node-id" and path == identity):
+            raise PermissionError(path.name)
+        if blocked == "missing-id" and path == identity:
+            raise FileNotFoundError(path.name)
+        return read_text(path, *args, **kwargs)
+
+    if blocked == "invalid-advert":
+        service.write_text("invalid service record", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", blocked_read)
+        with pytest.raises(BackupError, match="Could not refresh discovery"):
+            second.backups.restore(name, PASS, destination="nas")
+
+    assert second.backups._due(restored_id)
+    if blocked != "invalid-advert":
+        assert NodeServiceFile.read()["node"] == replacement_id
+    else:
+        service.write_text(text, encoding="utf-8")
+
+    assert "identity" in second.backups.restore(name, PASS, destination="nas")["fields"]["restored"]
+    assert NodeServiceFile.read()["node"] == restored_id
+    assert not second.backups._due(restored_id)
+
+
 def test_the_authoritys_key_is_never_readable_outside_its_folder(first, capfd):
     name, summary = back_up(first)
     secret = "".join((first.root.ca / "ca.key").read_text().splitlines()[1:-1]).encode()
