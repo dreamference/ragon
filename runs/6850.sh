@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tracker #6850: a forge that already runs on a restored backup is named the forge when a later step fails, not a
 # failed restore. systemd and docker are stand-ins in a temporary home; the backup set and its restore are real.
-# est_minutes=2 needs=none platform=linux,spark,mac scope=shared kit=none tools=python3
+# est_minutes=2 needs=none platform=linux,spark,mac scope=shared kit=none tools=python3.11,git
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6850 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
