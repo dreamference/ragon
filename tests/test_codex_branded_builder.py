@@ -745,7 +745,8 @@ def test_the_patches_stay_small():
     # Raised from 135,348, by what was needed, for 0034's Mac search fallback (832 bytes, #5597);
     # 136,179 after. Raised from 136,180, by what was needed, for 0047's growth (1,138 bytes,
     # #6013), 0087 (601 bytes, #6229) and 0088 (1,121 bytes, #6464); 139,039 after.
-    assert sum(sizes.values()) - sign_in_growth - log_growth < 139_040
+    # Raised from 139,040, by what was needed, for 0040 (243 bytes, #4938); 139,282 after.
+    assert sum(sizes.values()) - sign_in_growth - log_growth < 139_283
 
 
 def test_an_airgapped_windows_command_cannot_start_with_loopback_open():
