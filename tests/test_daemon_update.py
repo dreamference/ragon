@@ -164,7 +164,7 @@ def node(monkeypatch):
     try:
         yield SimpleNamespace(
             ragon=ragon, home=home, state=home / "app-server-daemon", gate=gate, asked=asked,
-            called=called, daemon=daemon, switch=switch, primary=primary, model=model,
+            called=called, env=env, daemon=daemon, switch=switch, primary=primary, model=model,
         )  # fmt: skip
     finally:
         model.free.set()
@@ -261,10 +261,32 @@ def test_with_the_switch_off_the_command_is_codexs_and_asks_nobody(node, switch)
     assert not node.called.exists()
 
 
+@contextlib.asynccontextmanager
+async def attached(node):
+    """A client on the daemon's control socket. Python on Windows has no Unix sockets: `proxy` relays them there."""
+    socket = node.home / "app-server-control/app-server-control.sock"
+    relay = None
+    if WINDOWS:
+        relay = await asyncio.create_subprocess_exec(
+            node.ragon, "app-server", "proxy", "--sock", socket, env=node.env,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        )  # fmt: skip
+        rpc = await Rpc._upgrade(relay.stdout, relay.stdin, "localhost", None)
+    else:
+        rpc = await Rpc.attach_unix(socket)
+    try:
+        yield rpc
+    finally:
+        await rpc.close()
+        if relay:
+            with contextlib.suppress(ProcessLookupError):
+                relay.kill()
+            await relay.wait()
+
+
 async def session_of(node, thread=None):
     """The running server's own version, and one finished chat of it (a new one without `thread`)."""
-    rpc = await Rpc.attach_unix(node.home / "app-server-control/app-server-control.sock")
-    try:
+    async with attached(node) as rpc:
         hello = (await rpc.initialize())["result"]
         version = hello["userAgent"].split("/", 1)[1].split()[0]
         if thread is None:
@@ -276,8 +298,6 @@ async def session_of(node, thread=None):
             assert done["params"]["turn"]["status"] == "completed", done
         read = await rpc.call("thread/read", {"threadId": thread, "includeTurns": True})
         return version, read["result"]["thread"]
-    finally:
-        await rpc.close()
 
 
 @pytest.mark.parametrize("selection", [None, "pinned", "legacy"])
