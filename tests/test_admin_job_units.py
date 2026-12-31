@@ -925,7 +925,6 @@ def test_a_start_sweep_does_not_wait_for_a_running_job(member, monkeypatch):
     assert (AdminJobs.job_dir(JOB) / "process.json").exists()  # running: swept past, not waited on
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6763: written in place")
 def test_a_member_jobs_definition_is_whole_or_absent(member, monkeypatch):
     """A power loss must not leave a partial `process.json`, which holds the node for ever."""
     _, process = member

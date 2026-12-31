@@ -14,6 +14,7 @@ In both, the job process puts itself and its children in a Job Object that kills
 ends, so a stop ends the whole tree.
 """
 
+import contextlib
 import ctypes
 import json
 import os
@@ -714,9 +715,17 @@ class NativeJobUnits:
             )
         except OSError as error:
             return cls._answer(1, error=f"the job's process did not start: {error}")
+        # Whole or absent: a partial definition would read as a process nothing can ever rule out.
+        unfinished = definition.with_name(f".{definition.name}.{os.getpid()}.tmp")
         try:
-            definition.write_text(json.dumps({"pid": pid, "created": created}), encoding="utf-8")
+            with unfinished.open("w", encoding="utf-8") as handle:
+                handle.write(json.dumps({"pid": pid, "created": created}))
+                handle.flush()
+                os.fsync(handle.fileno())
+            unfinished.replace(definition)
         except OSError as error:
+            with contextlib.suppress(OSError):
+                unfinished.unlink()
             # Without its definition nothing could ever stop or find the process: end it now.
             cls.process_stop(pid, created, STOP_WAIT_SECONDS)
             return cls._answer(1, error=f"the job's process was not recorded: {error}")
