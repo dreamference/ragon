@@ -495,3 +495,24 @@ fn a_childs_errors_neither_stall_it_nor_spoil_its_answer() {
     assert_eq!(output.code, Some(1));
     assert!(start.elapsed() < Duration::from_secs(5));
 }
+
+/// The reader that Windows uses, on a real child that leaves a process holding its standard error.
+#[cfg(unix)]
+#[test]
+fn the_threaded_reader_of_errors_ends_with_the_child() {
+    let mut child = Command::new("sh")
+        .args(["-c", "echo refused >&2; sleep 8 >/dev/null & exit 1"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut errors = ThreadedErrors::new(child.stderr.take().unwrap()).unwrap();
+    errors.read();
+    child.wait().unwrap();
+    let start = Instant::now();
+    while !errors.drained() {
+        assert!(start.elapsed() < Duration::from_secs(5), "waits for the end of the stream");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(errors.take(), b"refused\n");
+}

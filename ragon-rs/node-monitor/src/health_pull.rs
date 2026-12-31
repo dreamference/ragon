@@ -796,7 +796,7 @@ impl Job for ChildJob {
         let Some(status) = self.child.try_wait()? else {
             return Ok(None);
         };
-        if !self.errors.read() {
+        if !self.errors.drained() {
             return Ok(None);
         }
         let stdout = String::from_utf8(self.output.take()).map_err(io::Error::other)?;
@@ -924,6 +924,11 @@ impl Errors {
         })
     }
 
+    /// Asked once the child has ended.
+    fn drained(&mut self) -> bool {
+        self.read()
+    }
+
     /// Reads what is there. Whether all that an ended child wrote is read: always, since a pipe
     /// holds less than one call reads. The pipe's end is not awaited, for a process that the child
     /// left behind may keep it open.
@@ -949,12 +954,17 @@ impl Errors {
 }
 
 #[cfg(not(unix))]
-struct Errors {
+type Errors = ThreadedErrors;
+
+/// The reader of standard error where a pipe cannot be read without blocking. Built for tests
+/// everywhere, so that it is run where the tests run.
+#[cfg(any(not(unix), test))]
+struct ThreadedErrors {
     reader: Option<std::thread::JoinHandle<Vec<u8>>>,
 }
 
-#[cfg(not(unix))]
-impl Errors {
+#[cfg(any(not(unix), test))]
+impl ThreadedErrors {
     fn new(mut pipe: ChildStderr) -> io::Result<Self> {
         let reader = std::thread::Builder::new().spawn(move || {
             let mut bytes = Vec::new();
@@ -968,6 +978,11 @@ impl Errors {
         Ok(Self {
             reader: Some(reader),
         })
+    }
+
+    /// Asked once the child has ended.
+    fn drained(&mut self) -> bool {
+        self.read()
     }
 
     /// Whether all that an ended child wrote is read.
