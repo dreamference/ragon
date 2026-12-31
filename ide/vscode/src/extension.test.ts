@@ -513,6 +513,12 @@ test("the editor context follows a turn into the second workspace folder and sta
   show(two, "text of the second");
   expect(await chip(second)).toMatchObject({ activeFile: two, selectionLines: 1 });
   expect((await input(second)).text).toContain("text of the second");
+
+  // A resumed terminal thread names its working directory inside the second folder.
+  const resumedCwd = path.join(second, "project");
+  fs.mkdirSync(resumedCwd);
+  expect(await chip(resumedCwd)).toMatchObject({ activeFile: two, selectionLines: 1 });
+  expect((await input(resumedCwd)).text).toContain("text of the second");
   for (const other of [first, nested, temp, path.join(temp, "elsewhere"), ""]) {
     expect(await chip(other)).toBeNull();
     expect(await input(other)).toEqual({ text: "Read this", file: null, revision: null });
