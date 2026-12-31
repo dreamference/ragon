@@ -12,6 +12,9 @@ export_codex || exit 1
 from dreamference.runner.codex_test_runner import CodexTestRunner
 sys.exit(0 if CodexTestRunner.apply_test_overlay(sys.argv[1]) else 1)' "$fixture/src") || exit 1
 cd "$fixture/src/codex-rs"
+# The test binaries hold the folder they were built in; with a reused target folder they would look for
+# an earlier run's export, so these sources are built again.
+find exec utils/cargo-bin core/tests/common -name '*.rs' -exec touch {} +
 name=suite::resume::exec_reports_rejected_image
 env -u CODEX_SANDBOX_NETWORK_DISABLED cargo test -p codex-exec --test all "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/tests.log"
 expect_cargo_pass "$RUN_EVIDENCE/tests.log" "$name" || exit 1
