@@ -1,0 +1,26 @@
+name: Release build probe
+'on':
+  push:
+    branches:
+    - probe/release-ragon-all
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release-build.yml
+    with:
+      version: 0.9.12
+      build_clients: false
+      build_desk: false
+      build_windows: false
+      build_mac_preview: false
+      build_mac_engine: false
+      check_no_codex_signin: true
+      check_airgapped_sandbox_network: true
+      check_sandbox_host_sockets: true
+      audit_egress: true
+      sign: false
