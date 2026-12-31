@@ -13,4 +13,5 @@ run_test() {
 run_test guard::tests::an_untested_new_untracked_file_is_held || exit 1
 run_test guard::tests::an_untested_new_file_with_a_non_ascii_name_is_held || exit 1
 run_test guard::tests::an_untested_change_to_a_file_with_a_non_ascii_name_is_held || exit 1
+run_test guard::tests::an_untested_change_to_files_whose_names_git_quotes_is_held || exit 1
 finish_run
