@@ -13,5 +13,5 @@ copy_source desktop ragon-rs/web/policy.json ragon-rs/web/admin-rest.json
 cd "$fixture/source/desktop/electron"
 install_js
 npm test -- src/worktree.test.ts -t '#6466' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/electron.json"
-expect_vitest_passes "$RUN_EVIDENCE/electron.json" 8 '#6466'
+expect_vitest_passes "$RUN_EVIDENCE/electron.json" 12 '#6466'
 finish_run

@@ -489,11 +489,15 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
   });
 
   it("shows both paths and removes an old worktree only after a click (#6463)", async () => {
+    fs.writeFileSync(path.join(repo, ".gitignore"), "*.ignored\n");
+    run(repo, "add", ".gitignore");
+    run(repo, "commit", "-qm", "ignore private files");
     await open();
     await openChat();
     await clickHandOffToWorktree();
     await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("worktree"));
     const checkout = linkedOf("thread-0")!.checkout;
+    fs.writeFileSync(path.join(checkout, "private.ignored"), "previous side");
     fs.writeFileSync(path.join(checkout, "draft"), "keep");
     await submitComposer("/local");
     await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("local"));
@@ -501,8 +505,15 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     expect(host.textContent).toContain(checkout);
     expect(host.textContent).toContain(repo);
     expect(fs.existsSync(checkout)).toBe(true);
+    expect(host.textContent).toContain("Ignored files left behind: 1");
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    vi.stubGlobal("confirm", confirm);
+    await click([...host.querySelectorAll("button")].find(b => b.textContent?.trim() === "Remove previous worktree"));
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith("Remove this worktree and delete 1 ignored files?"));
+    expect(fs.readFileSync(path.join(checkout, "private.ignored"), "utf8")).toBe("previous side");
     await click([...host.querySelectorAll("button")].find(b => b.textContent?.trim() === "Remove previous worktree"));
     await vi.waitFor(() => expect(fs.existsSync(checkout)).toBe(false));
+    expect(confirm).toHaveBeenCalledTimes(2);
     expect(fs.readFileSync(path.join(repo, "draft"), "utf8")).toBe("keep");
   });
 

@@ -485,7 +485,10 @@ export const worktrees = {
   list: (sourceCwd: string, root: string | null) => send<ManagedWorktree[]>({ type: "worktree/list", sourceCwd, root }),
   cleanup: (request: import("../../electron/src/worktree-cleanup").CleanupRequest) =>
     send<import("../../electron/src/worktree-cleanup").CleanupResult>({ type: "worktree/cleanup", ...request }),
-  remove: (sourceCwd: string, checkout: string, root: string | null, snapshot: string | null) => send<string | null>({ type: "worktree/remove", sourceCwd, checkout, root, snapshot }),
+  removalIgnored: (sourceCwd: string, checkout: string, root: string | null) =>
+    send<number>({ type: "worktree/remove", sourceCwd, checkout, root, snapshot: null, preview: true }),
+  remove: (sourceCwd: string, checkout: string, root: string | null, snapshot: string | null, confirmedIgnored?: number) =>
+    send<string | null>({ type: "worktree/remove", sourceCwd, checkout, root, snapshot, ...(confirmedIgnored === undefined ? {} : { confirmedIgnored }) }),
   restore: (sourceCwd: string, snapshot: string, root: string | null) => send<ManagedWorktree>({ type: "worktree/restore", sourceCwd, snapshot, root }),
   branch: (checkout: string, name: string) => send<string>({ type: "worktree/branch", checkout, name }),
   reserve: (operation: "move" | "use", thread: string | null, roots: string[], reservation?: string) =>

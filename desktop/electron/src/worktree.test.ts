@@ -122,6 +122,53 @@ describe("managed worktrees", () => {
       expect([bytes(source), bytes(link.checkout)]).toEqual(original);
     });
 
+    it("refuses publication when source bytes change during the copy (#6466)", async () => {
+      const { source, root } = repo();
+      const draft = path.join(source, "draft");
+      fs.writeFileSync(draft, "before");
+      const time = fs.statSync(draft).mtime;
+      const realOpen = fsp.open;
+      const open = vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        if (String(args[0]).endsWith(path.sep + "draft") && args[1] === "wx") {
+          const sync = handle.sync.bind(handle);
+          vi.spyOn(handle, "sync").mockImplementationOnce(async () => {
+            await sync();
+            fs.writeFileSync(draft, "after!");
+            fs.utimesSync(draft, time, time);
+          });
+        }
+        return handle;
+      });
+      const publish = vi.fn();
+      try { await expect(worktree.handOff("toWorktree", null, source, root, "t1", publish)).rejects.toThrow("draft"); }
+      finally { open.mockRestore(); }
+      expect(publish).not.toHaveBeenCalled();
+      expect(fs.readFileSync(draft, "utf8")).toBe("after!");
+    });
+
+    it("reclaims only the interrupted handoff's own index lock (#6466)", async () => {
+      const { source, root } = repo();
+      const { link } = await worktree.handOff("toWorktree", null, source, root, "t1");
+      const pid = spawnSync(process.execPath, ["-e", ""]).pid;
+      const marker = path.join(source, ".git", `ragon-index-${pid}-${crypto.randomUUID()}`);
+      const lock = path.join(source, ".git", "index.lock");
+      fs.writeFileSync(marker, "unfinished");
+      fs.writeFileSync(lock, "git operation");
+      await expect(worktree.handOff("toLocal", link.checkout, source, root, "t1")).rejects.toThrow("index.lock");
+      expect(fs.readFileSync(lock, "utf8")).toBe("git operation");
+      fs.unlinkSync(lock);
+      fs.writeFileSync(marker, "unfinished");
+      fs.linkSync(marker, lock);
+      const partial = "." + path.basename(marker);
+      fs.writeFileSync(path.join(source, partial), "partial bytes");
+      fs.writeFileSync(marker + ".path", partial);
+      await worktree.handOff("toLocal", link.checkout, source, root, "t1");
+      expect(fs.existsSync(lock)).toBe(false);
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(fs.readFileSync(marker + ".partial", "utf8")).toBe("partial bytes");
+    });
+
     it("flushes the staged and mixed-line-ending working versions before publishing (#6463)", async () => {
       const { source, root } = repo();
       run(source, "config", "core.autocrlf", "true");
@@ -307,10 +354,10 @@ describe("managed worktrees", () => {
       const original = bytes(created.root);
       const dest = path.join(source, "draft");
       makeRoomForIncludes(source);
-      const realOpen = fsp.open;
-      const spy = vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
-        if (args[0] === dest && args[1] === "wx") fs.writeFileSync(dest, "arrived after preflight", { flag: "wx" });
-        return realOpen(...args);
+      const realLink = fsp.link;
+      const spy = vi.spyOn(fsp, "link").mockImplementation(async (...args) => {
+        if (args[1] === dest) fs.writeFileSync(dest, "arrived after preflight", { flag: "wx" });
+        return realLink(...args);
       });
       try { await expect(worktree.handOff("toLocal", created.root, source, root, "t1")).rejects.toThrow("draft"); }
       finally { spy.mockRestore(); }
@@ -366,10 +413,10 @@ describe("managed worktrees", () => {
       const beforeLink = prefs.read().worktreeThreads;
       for (const name of ["first.txt", "second.txt"]) fs.writeFileSync(path.join(from, name), "work");
       const original = bytes(from);
-      const realOpen = fsp.open;
-      const spy = vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
-        if (args[0] === path.join(to, "second.txt") && args[1] === "wx") throw Error("stop after first file");
-        return realOpen(...args);
+      const realLink = fsp.link;
+      const spy = vi.spyOn(fsp, "link").mockImplementation(async (...args) => {
+        if (args[1] === path.join(to, "second.txt")) throw Error("stop after first file");
+        return realLink(...args);
       });
       try {
         await expect(worktree.handOff(direction, created.root, source, root, "thread", link =>
@@ -1169,6 +1216,7 @@ import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`
       expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
       expect(fs.existsSync(checkout)).toBe(false);
       expect(fs.existsSync(marker)).toBe(false);
+      expect(fs.readFileSync(marker + ".partial", "utf8")).toBe("partial bytes");
     }, 45_000);
 
     it("do not follow a symbolic link to a repository outside the worktree", async () => {
@@ -1385,15 +1433,11 @@ import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`
       if (change === "restored on disk") run(from, "restore", "--source=HEAD", "--worktree", "--", name);
       else fs.unlinkSync(file);
       const before = state(from);
-      if (change === "deleted on disk") {
-        await expect(transfer()).rejects.toThrow(name);
-        expect(fs.readFileSync(path.join(to, name), "utf8")).toBe("baseline");
-      } else {
-        await transfer();
-        expect(run(to, "show", ":" + name)).toBe("only staged");
-        if (change === "restored on disk") expect(fs.readFileSync(path.join(to, name), "utf8")).toBe("baseline");
-        else expect(fs.existsSync(path.join(to, name))).toBe(false);
-      }
+      const { link } = await transfer();
+      expect(run(to, "show", ":" + name)).toBe("only staged");
+      if (change === "restored on disk") expect(fs.readFileSync(path.join(to, name), "utf8")).toBe("baseline");
+      else expect(fs.existsSync(path.join(to, name))).toBe(false);
+      if (change === "deleted on disk") expect(fs.readFileSync(path.join(link.keptFolder!, name), "utf8")).toBe("baseline");
       expect(state(from)).toEqual(before);
     });
 

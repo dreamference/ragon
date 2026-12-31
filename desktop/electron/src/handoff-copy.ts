@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { GitError, git, gitPatch } from "./git";
+import { GitError, git, gitPatch, printedPath } from "./git";
 
 const occupied = (name: string) => new GitError(`The destination already contains ${name}.`);
 const fields = (data: Buffer) => {
@@ -69,21 +69,34 @@ export async function planCopy(from: string, to: string | null, included: string
     }
   }
   const destinationIndex = to ? await gitPatch(to, ["ls-files", "--stage", "-z"]) : null;
+  const entries = (data: Buffer) => new Map(fields(data).map(record => {
+    const tab = record.indexOf("\t");
+    return [record.slice(tab + 1), record.slice(0, tab)] as const;
+  }));
+  const incoming = entries(index);
+  const existing = entries(destinationIndex ?? Buffer.alloc(0));
+  const dirtyPaths = new Set<string>();
   if (to) {
     // Committed differences and staged deletions can also collide with an ignored file.
     for (const name of fields(await gitPatch(from, ["diff", "--name-only", "--no-renames", "-z", (await git(to, ["rev-parse", "HEAD"])).trim(), "HEAD"]))) {
       if (await stat(path.join(to, name))) throw occupied(name);
       throw new GitError(`The checkouts have different committed versions of ${name}.`);
     }
+    for (const deleted of fields(await gitPatch(from, ["diff", "--cached", "--diff-filter=D", "--no-renames", "--name-only", "-z", "HEAD"]))) names.add(deleted);
     const dirty = fields(await gitPatch(to, ["status", "--porcelain", "--no-renames", "-z", "--untracked-files=all", "--ignore-submodules=none"]));
     for (const entry of dirty) {
       const name = entry.slice(3);
-      if (entry.startsWith(" D ") && names.has(name)) continue;
+      dirtyPaths.add(name);
+      const staged = entry[0] !== " " && entry[0] !== "?";
+      if ((names.has(name) || (entry.startsWith("D ") && !incoming.has(name))) &&
+          (!staged || incoming.get(name) === existing.get(name))) continue;
       throw new GitError(`The destination has uncommitted changes at ${name}.`);
     }
-    for (const deleted of fields(await gitPatch(from, ["diff", "--cached", "--diff-filter=D", "--no-renames", "--name-only", "-z", "HEAD"]))) names.add(deleted);
   }
   const paths: string[] = [];
+  const replace = new Map<string, string>();
+  const displaced = new Set<string>();
+  const identical: string[] = [];
   for (const name of names) {
     if (path.isAbsolute(name) || name.split("/").some(part => !part || part === "." || part === ".." || part.toLowerCase() === ".git"))
       throw new GitError(`Unsupported handoff path: ${name}`);
@@ -96,14 +109,22 @@ export async function planCopy(from: string, to: string | null, included: string
       const output = path.join(to, name);
       const target = await stat(output);
       if (target) {
-        if (!source || !target.isFile() || !tracked.has(name) || target.size !== source.size ||
-            (target.mode & 0o111) !== (source.mode & 0o111) || await digest(input) !== await digest(output)) throw occupied(name);
-        continue;
+        if (!target.isFile()) throw occupied(name);
+        if (source && target.size === source.size && (target.mode & 0o111) === (source.mode & 0o111) &&
+            await digest(input) === await digest(output)) {
+          identical.push(name);
+          continue;
+        }
+        const entry = existing.get(name);
+        if (!entry || dirtyPaths.has(name)) throw occupied(name);
+        await checkOriginal(to, name, entry);
+        replace.set(name, entry);
+        if (!source) displaced.add(name);
       }
     }
     if (source) paths.push(name);
   }
-  return { index, paths, destinationIndex };
+  return { index, paths, destinationIndex, replace, displaced, identical };
 }
 
 // POSIX needs directory entries flushed separately. Windows does not expose directory fsync through Node.
@@ -113,28 +134,103 @@ export async function flushDirectory(dir: string) {
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
-export async function copyFiles(from: string, to: string, paths: string[]) {
+// A clean Git status can hide filters, line-ending conversion or assume-unchanged edits.
+async function checkOriginal(root: string, name: string, entry: string) {
+  const file = await stat(path.join(root, name));
+  const [mode, oid, stage] = entry.split(" ");
+  if (!file?.isFile() || stage !== "0" || !/^100(644|755)$/.test(mode) ||
+      (process.platform !== "win32" && !!(file.mode & 0o111) !== (mode === "100755")) ||
+      (await git(root, ["hash-object", "--no-filters", "--", name])).trim() !== oid) throw occupied(name);
+}
+
+export async function copyFiles(from: string, to: string, plan: Awaited<ReturnType<typeof planCopy>>, marker: string) {
   const directories = new Set<string>();
-  for (const name of paths) {
-    await safeParents(from, name);
-    await safeParents(to, name);
-    const output = path.join(to, name);
-    await fs.mkdir(path.dirname(output), { recursive: true });
-    for (let dir = path.dirname(output); ; dir = path.dirname(dir)) {
-      directories.add(dir);
-      if (dir === to) break;
-    }
-    const input = await fs.open(path.join(from, name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    try {
-      const entry = await input.stat();
-      if (!entry.isFile()) throw new GitError(`Unsupported handoff file: ${name}`);
-      const dest = await fs.open(output, "wx", 0o600);
+  const copied = new Map<string, { size: number; mtimeMs: number; hash: string }>();
+  const common = plan.displaced.size ? path.resolve(to, printedPath(await git(to, ["rev-parse", "--git-common-dir"]))) : null;
+  const keptFolder = common && await fs.mkdtemp(path.join(common, "ragon-handoff-" + new Date().toISOString().slice(0, 10) + "-"));
+  try {
+    for (const name of [...plan.paths, ...plan.displaced]) {
+      await safeParents(from, name);
+      await safeParents(to, name);
+      const output = path.join(to, name);
+      const parent = path.dirname(output);
+      await fs.mkdir(parent, { recursive: true });
+      for (let dir = parent; ; dir = path.dirname(dir)) {
+        directories.add(dir);
+        if (dir === to) break;
+      }
+      const original = plan.replace.get(name);
+      if (plan.displaced.has(name)) {
+        if (await stat(path.join(from, name))) throw new GitError(`Source changed during handoff: ${name}`);
+        const kept = path.join(keptFolder!, name);
+        await fs.mkdir(path.dirname(kept), { recursive: true });
+        await checkOriginal(to, name, original!);
+        await fs.rename(output, kept);
+        for (let dir = path.dirname(kept); dir !== common; dir = path.dirname(dir)) directories.add(dir);
+        directories.add(common!);
+        continue;
+      }
+      const sourcePath = path.join(from, name);
+      const input = await fs.open(sourcePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      // Fresh worktrees are private until publication. Existing checkouts get complete files atomically.
+      const temp = plan.destinationIndex ? path.join(parent, "." + path.basename(marker)) : output;
+      let ownsTemp = false;
       try {
-        for await (const chunk of input.createReadStream({ autoClose: false })) await dest.writeFile(chunk);
-        await dest.chmod(entry.mode & 0o777);
-        await dest.sync();
-      } finally { await dest.close(); }
-    } finally { await input.close(); }
+        const entry = await input.stat();
+        if (!entry.isFile()) throw new GitError(`Unsupported handoff file: ${name}`);
+        // Record the unique temporary name before creating it. A stopped writer's partial bytes
+        // can then be moved aside on retry, even when it stopped inside a file.
+        if (temp !== output) {
+          const receipt = await fs.open(marker + ".next", "wx", 0o600);
+          try { await receipt.writeFile(path.relative(to, temp)); await receipt.sync(); }
+          finally { await receipt.close(); }
+          await fs.rename(marker + ".next", marker + ".path");
+          await flushDirectory(path.dirname(marker));
+        }
+        const dest = await fs.open(temp, "wx", 0o600);
+        ownsTemp = temp !== output;
+        const hash = createHash("sha256");
+        try {
+          for await (const chunk of input.createReadStream({ autoClose: false })) {
+            hash.update(chunk);
+            await dest.writeFile(chunk);
+          }
+          await dest.chmod(entry.mode & 0o777);
+          await dest.sync();
+        } finally { await dest.close(); }
+        copied.set(name, { size: entry.size, mtimeMs: entry.mtimeMs, hash: hash.digest("hex") });
+        if (temp !== output) {
+          await safeParents(to, name);
+          if (original) {
+            await checkOriginal(to, name, original);
+            await fs.rename(temp, output);
+            ownsTemp = false;
+          } else await fs.link(temp, output);
+        }
+      } finally {
+        await input.close();
+        if (ownsTemp) await fs.unlink(temp);
+      }
+    }
+    for (const name of plan.displaced) {
+      if (await stat(path.join(from, name))) throw new GitError(`Source changed during handoff: ${name}`);
+    }
+    for (const [name, before] of copied) {
+      const file = path.join(from, name);
+      const after = await stat(file);
+      if (!after?.isFile() || after.size !== before.size || after.mtimeMs !== before.mtimeMs ||
+          await digest(file) !== before.hash) throw new GitError(`Source changed during handoff: ${name}`);
+    }
+    for (const name of plan.identical) {
+      const left = path.join(from, name), right = path.join(to, name);
+      const a = await stat(left), b = await stat(right);
+      if (!a?.isFile() || !b?.isFile() || a.size !== b.size || (a.mode & 0o111) !== (b.mode & 0o111) ||
+          await digest(left) !== await digest(right)) throw occupied(name);
+    }
+    for (const dir of [...directories].sort((a, b) => b.length - a.length)) await flushDirectory(dir);
+  } catch (error) {
+    if (keptFolder) throw new GitError(`${(error as Error).message} Previous files are kept in ${keptFolder}.`);
+    throw error;
   }
-  for (const dir of [...directories].sort((a, b) => b.length - a.length)) await flushDirectory(dir);
+  return keptFolder;
 }

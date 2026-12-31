@@ -97,6 +97,7 @@ export async function includedIgnoredFiles(sourceRoot: string, forHandoff = fals
     const listed = await names(["ls-files", "-z", "--others", "--ignored", `--exclude-from=${include}`]);
     for (const file of listed) if (ignored.has(file)) wanted.add(file);
   }
+  if (forHandoff && ignored.has(".worktreeinclude")) wanted.add(".worktreeinclude");
   for (const file of ignored) if (path.basename(file) === "AGENTS.override.md") wanted.add(file);
   return [...wanted].sort().slice(0, forHandoff ? undefined : 2000).map(name => {
     const raw = Buffer.from(name, "latin1");
@@ -634,6 +635,56 @@ export async function createBranch(checkout: string, name: unknown): Promise<str
   return name.trim();
 }
 
+export async function ignoredCount(checkout: string) {
+  const paths = await gitPatch(checkout, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard"]);
+  return paths.reduce((count, byte) => count + Number(byte === 0), 0);
+}
+
+// A hard link proves ownership even if Git has since replaced index.lock.
+async function recoverHandoffLock(checkout: string, admin: string) {
+  const lockPath = path.join(admin, "index.lock");
+  for (const file of await fs.readdir(admin)) {
+    const match = /^(ragon-index-(\d+)-[a-f0-9-]+)(?:\.recover-(\d+))?$/.exec(file);
+    if (!match) continue;
+    try { process.kill(Number(match[3] ?? match[2]), 0); continue; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue; }
+    const name = match[1];
+    const marker = path.join(admin, name);
+    const claim = marker + ".recover-" + process.pid;
+    try { await fs.rename(path.join(admin, file), claim); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
+    const old = await fs.lstat(claim, { bigint: true });
+    const lock = await fs.lstat(lockPath, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (old.isFile() && old.ino !== 0n && old.ino === lock?.ino && old.dev === lock.dev) {
+      const receipt = marker + ".path";
+      if (await userFs.lstatOrNull(receipt)) {
+        const relative = await fs.readFile(receipt, "utf8");
+        if (path.basename(relative) !== "." + name || path.isAbsolute(relative) || relative.split(path.sep).some(p => !p || p === ".." || p === "." || p.toLowerCase() === ".git"))
+          throw new GitError("Cannot read the interrupted handoff’s temporary path.");
+        await checkFolder(checkout, path.dirname(relative) === "." ? "" : path.dirname(relative));
+        const temp = path.join(checkout, relative);
+        if (await userFs.lstatOrNull(temp)) await fs.rename(temp, marker + ".partial");
+      }
+      await fs.unlink(lockPath);
+    }
+    await fs.rm(marker + ".path", { force: true });
+    await fs.rm(marker + ".next", { force: true });
+    await fs.unlink(claim);
+  }
+}
+
+async function handoffIndexLock(admin: string) {
+  const lockPath = path.join(admin, "index.lock");
+  const marker = path.join(admin, `ragon-index-${process.pid}-${crypto.randomUUID()}`);
+  const lock = await fs.open(marker, "wx", 0o600);
+  try { await fs.link(marker, lockPath); }
+  catch (error) { await lock.close(); await fs.unlink(marker); throw error; }
+  return { lock, marker };
+}
+
 export interface HandoffLink {
   checkout: string;
   cwd: string;
@@ -642,6 +693,8 @@ export interface HandoffLink {
   location: "local" | "worktree";
   snapshot: null;
   handedOff: true;
+  ignoredLeft: number;
+  keptFolder: string | null;
 }
 
 export async function handOff(direction: "toLocal" | "toWorktree", worktree: string | null, local: string,
@@ -680,8 +733,13 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
     }
   }
   const relative = path.relative(source, sourceCwd);
-  if (target) await checkFolder(target, relative);
-  const plan = await planCopy(from, target, await includedIgnoredFiles(from, true));
+  if (target) {
+    await recoverHandoffLock(target, printedPath(await git(target, ["rev-parse", "--absolute-git-dir"])));
+    await checkFolder(target, relative);
+  }
+  const included = await includedIgnoredFiles(from, true);
+  const ignoredLeft = Math.max(0, await ignoredCount(from) - included.length);
+  const plan = await planCopy(from, target, included);
   const fresh = worktree === null;
   const checkout = worktree ?? await allocate(checkWorktreeRoot(worktreeRoot), path.basename(source));
   if (fresh) reserveNew?.(checkout);
@@ -699,7 +757,8 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
     const destIndex = path.join(destAdmin, "index");
     const prepared = destIndex + "." + crypto.randomUUID();
     const lockPath = destIndex + ".lock";
-    const lock = await fs.open(lockPath, "wx", 0o600);
+    const { lock, marker } = await handoffIndexLock(destAdmin);
+    let keptFolder: string | null = null;
     let installed = false;
     try {
       // Only staged object IDs and modes cross over. Cached stat data belongs to its original checkout.
@@ -714,7 +773,8 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
         await lock.writeFile(await fs.readFile(prepared));
         await lock.sync();
       }
-      await copyFiles(from, to, plan.paths);
+      keptFolder = await copyFiles(from, to, plan, marker);
+      if (!(await gitPatch(from, ["ls-files", "--stage", "-z"])).equals(plan.index)) throw new GitError("The source index changed during handoff.");
       if (relative) {
         await checkFolder(to, relative);
         const cwd = path.join(to, relative);
@@ -729,6 +789,9 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
     } finally {
       await lock.close();
       if (!installed) await fs.rm(lockPath, { force: true });
+      await fs.rm(marker + ".next", { force: true });
+      await fs.rm(marker + ".path", { force: true });
+      await fs.rm(marker, { force: true });
       await fs.rm(prepared, { force: true });
     }
     await flushDirectory(path.dirname(destIndex));
@@ -743,7 +806,7 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
         checkout, path.dirname(checkout), path.dirname(path.dirname(checkout))]) await flushDirectory(dir);
     }
     const link: HandoffLink = { checkout, cwd: path.join(checkout, relative), source, sourceCwd,
-      location: direction === "toLocal" ? "local" : "worktree", snapshot: null, handedOff: true };
+      location: direction === "toLocal" ? "local" : "worktree", snapshot: null, handedOff: true, keptFolder, ignoredLeft };
     await publish?.(link);
     return { snapshot: null, link };
   } catch (error) {

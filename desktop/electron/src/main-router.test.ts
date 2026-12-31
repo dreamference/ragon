@@ -1606,6 +1606,9 @@ it("publishes the new link in main after copying and before the renderer receive
   fs.writeFileSync(path.join(checkout, ".git"), "gitdir: " + admin);
   fs.writeFileSync(path.join(checkout, "draft"), "working bytes");
   f.prefs.write({ worktreeThreads: { [thread]: { checkout, location: "worktree" } } });
+  await expect(f.handle({ type: "worktree/remove", checkout, sourceCwd: project, root, snapshot: thread }, f.own))
+    .rejects.toThrow("A chat is using this worktree");
+  expect(fs.readFileSync(path.join(checkout, "draft"), "utf8")).toBe("working bytes");
   await f.handle({ type: "worktree/handoff", direction: "toLocal", worktree: checkout, local: project, root, thread }, f.own);
   expect(new Prefs(f.home).read().worktreeThreads).toMatchObject({ [thread]: { checkout, location: "local", handedOff: true } });
   for (const dir of [project, checkout]) expect(fs.readFileSync(path.join(dir, "draft"), "utf8")).toBe("working bytes");

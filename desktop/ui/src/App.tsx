@@ -3866,7 +3866,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }
       const current = (await bridge.readPrefs()).worktreeThreads as Record<string, WorktreeLink>;
       if (current?.[thread]?.location !== "local" || current[thread].checkout !== link.checkout) throw Error(movePending);
-      const snapshot = await bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, thread);
+      const count = await bridge.worktrees.removalIgnored(link.sourceCwd, link.checkout, wtSettings.root);
+      if (count && !window.confirm(desktopText("handoffConfirmIgnored").replace("{count}", String(count)))) return;
+      const snapshot = await bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, thread, count);
       await setLink(thread, { ...link, previousRemoved: true, snapshot });
     } catch (error) {
       notice(error);
@@ -5373,6 +5375,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               from: <code>{selectedLink.location === "local" ? selectedLink.cwd : selectedLink.sourceCwd}</code>,
               to: <code>{selectedLink.location === "local" ? selectedLink.sourceCwd : selectedLink.cwd}</code>,
             })}</span>
+            {selectedLink.ignoredLeft !== undefined && <span>{desktopText("handoffIgnored").replace("{count}", String(selectedLink.ignoredLeft))}</span>}
+            {selectedLink.keptFolder && <span>{withParts(desktopText("handoffKept"), { folder: <code>{selectedLink.keptFolder}</code> })}</span>}
             {selectedLink.location === "local" ? <button className="link-button" onClick={() => void removePreviousWorktree(selected.thread.id, selectedLink)}>
               {desktopText("removePreviousWorktree")}
             </button> : null}

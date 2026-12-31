@@ -157,6 +157,8 @@ export interface WorktreeLink {
   sourceCwd: string;
   location: "worktree" | "local";
   handedOff?: boolean;
+  ignoredLeft?: number;
+  keptFolder?: string | null;
   previousRemoved?: boolean;
   snapshot: string | null;
 }
