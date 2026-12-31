@@ -303,7 +303,7 @@ const deleted = async (threadId: string) => {
 const longAgo = (folder: string, year: number) => fs.utimesSync(folder, new Date(Date.UTC(year, 0, 1)), new Date(Date.UTC(year, 0, 1)));
 
 describe("worktrees", { timeout: 120_000 }, () => {
-  it("identifies the detached local checkout after moving back to an older commit (#5973)", async () => {
+  it("names the conflicting path and keeps the chat in its older worktree (#5973)", async () => {
     await open(4);
     const checkout = await chat("Worktree", "prepare a change", repo);
     const older = run(checkout, "rev-parse", "HEAD").trim();
@@ -321,13 +321,14 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await until(handoff, "the chat can hand off");
     await click(handoff());
     await click([...host.querySelectorAll('[role="menuitem"]')].find((entry) => entry.textContent === "To the local checkout"));
-    await until(() => host.querySelector(".worktree-header .location.local"), "the chat is local");
-    expect(run(repo, "rev-parse", "HEAD").trim()).toBe(older);
-    expect(run(repo, "rev-parse", "refs/heads/main").trim()).toBe(newer);
-    expect(run(repo, "branch", "--show-current").trim()).toBe("");
-    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toContain("worktree edit");
-    await until(() => host.querySelector(".worktree-header .location.local")?.textContent?.includes(`detached at ${older.slice(0, 8)}`), "the local badge names its detached commit");
-    expect(host.textContent).toContain(`The local checkout switched to detached HEAD at ${older.slice(0, 8)}.`);
+    await until(() => host.textContent?.includes("The destination already contains newer.txt."), "the conflicting local path is shown");
+    expect(host.querySelector(".worktree-header .location.worktree")?.getAttribute("title")).toBe(checkout);
+    expect(run(repo, "branch", "--show-current").trim()).toBe("main");
+    expect(run(repo, "rev-parse", "HEAD").trim()).toBe(newer);
+    expect(fs.readFileSync(path.join(repo, "newer.txt"), "utf8")).toBe("local commit\n");
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha\n");
+    expect(run(checkout, "rev-parse", "HEAD").trim()).toBe(older);
+    expect(fs.readFileSync(path.join(checkout, "a.txt"), "utf8")).toBe("worktree edit\n");
   });
 
   it("finds an element by a title that is a Windows path (tracker #3794)", () => {
