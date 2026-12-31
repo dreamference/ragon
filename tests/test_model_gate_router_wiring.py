@@ -869,3 +869,45 @@ def test_a_refusal_never_lands_inside_a_message_the_app_server_sends_in_parts():
 
     sent = run(go())
     assert sent.startswith(b"\x01\x02ab\x80\x02cd\x81") and b'"id":7' in sent
+
+
+async def read_reply(reader, ident, timeout=8.0):
+    while True:
+        _opcode, payload = await asyncio.wait_for(read_frame(reader), timeout)
+        message = json.loads(payload)
+        if message.get("id") == ident and "method" not in message:
+            return message
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6303: new thread falls back to a secondary")
+def test_new_thread_waits_for_primary_during_app_server_restart(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            set_router(c)
+            reader, writer, _ = await routed(c)
+            old_primary = c.nodes["P"]["app"]
+            sock_path = old_primary.path
+            await old_primary.stop()
+            Path(sock_path).unlink(missing_ok=True)
+            registry = c.nodes["P"]["gate"].pause_registry
+            assert registry is not None
+            await until(lambda: "P" in registry.paused())
+            body = {"id": 2, "method": "thread/start", "params": {"model": None}}
+            writer.write(frame(TEXT, json.dumps(body).encode(), masked=True))
+            await writer.drain()
+            await asyncio.sleep(0.1)
+            restarted = RpcAppServer(sock_path)
+            c.nodes["P"]["app"] = restarted
+            await restarted.start()
+            started = await read_reply(reader, 2)
+            writer.close()
+            return started, restarted.methods(), c.nodes["S"]["app"].methods()
+
+    started, primary_methods, secondary_methods = run(go())
+    assert "thread/start" not in secondary_methods, (started, secondary_methods)
+    if "result" in started:
+        assert started["result"]["thread"]["id"] == "P-t1"
+        assert "thread/start" in primary_methods
+    else:
+        assert isinstance(started.get("error", {}).get("message"), str)
+        assert started["error"]["message"]
