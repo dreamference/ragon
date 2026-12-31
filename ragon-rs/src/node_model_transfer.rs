@@ -396,6 +396,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "bug #6689: the model folders are beside the system jobs folder")]
     fn powershell_refusal_falls_back_to_the_legacy_model_receiver() -> Result<()> {
         use crate::night_send::tests::{NODE, OldPairing};
         use std::{fs, os::unix::fs::PermissionsExt};
