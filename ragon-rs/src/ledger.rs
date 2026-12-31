@@ -443,8 +443,11 @@ mod tests {
         let text = ledger.render();
         assert!(text.contains("- exit 2: cargo build -p thing"), "{text}");
         assert!(text.ends_with("Last test result, from `pytest tests/test_x.py`: 1 failed, 3 passed"), "{text}");
-        assert!(text.len() <= MAX_CHARS + "\n…".len(), "{}", text.len());
-        // The lists gave way, from the start of the text on.
+        assert!(text.len() <= MAX_CHARS, "{}", text.len());
+        // The lists gave way, from the start of the text on, by whole rows.
+        for row in text.lines().filter(|line| line.contains("/d")) {
+            assert!(row.ends_with(".rs"), "a cut row: {row}");
+        }
         assert!(text.contains("\n…\nCommands that failed"), "{text}");
     }
 
