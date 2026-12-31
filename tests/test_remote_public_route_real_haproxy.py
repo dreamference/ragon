@@ -109,7 +109,14 @@ def _assert_shared_cap(
 ) -> None:
     for number in range(1, 52):
         address, request = routes[(number - 1) % len(routes)]
-        client = stack.enter_context(socket.create_connection(address, timeout=10))
+        try:
+            client = stack.enter_context(socket.create_connection(address, timeout=10))
+        except ConnectionResetError:
+            # The refusal can arrive before connect() returns.
+            assert number > 50, f"connection {number} was refused"
+            tunnel_ready, _, _ = select.select([tunnel], [], [], 0)
+            assert not tunnel_ready, f"connection {number} reached the tunnel"
+            continue
         with suppress(ConnectionResetError):
             client.sendall(request)
         ready, _, _ = select.select([tunnel, client], [], [], 10)
