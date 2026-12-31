@@ -63,6 +63,14 @@ RUST_UNIT_READERS = {
         "reads the port of the running web server from what systemctl shows of its unit; writes no unit",
         ('.filter_map(|line| line.strip_prefix("ExecStart="));',),
     ),
+    "ragon-rs/src/uninstall_units.rs": (
+        "reads which program a user's unit starts, to stop only the units of the install that is "
+        "removed; writes no unit",
+        (
+            "let mut programs = text.lines().filter_map(|line| "
+            'line.trim().strip_prefix("ExecStart=")).filter(|value| !value.is_empty()).peekable();',
+        ),
+    ),
 }
 # The one file that writes a DROP-IN over a unit that exists already: it changes only which program
 # starts, so the unit under it keeps its own directives. With why, and the exact code lines.
@@ -74,6 +82,8 @@ RUST_UNIT_DROP_INS = {
         ),
     ),
 }
+# Files whose test module alone writes such units, as fixtures: no production line may name `ExecStart=`.
+RUST_UNIT_FIXTURES = {"ragon-rs/src/uninstall.rs"}
 # A top-level `#[cfg(test)] mod name {` up to its closing `}` in column 0 (rustfmt's layout). A
 # raw string inside the module with a lone `}` line would end it early: the fixtures after it then
 # count as production code and the guard fails loudly, never quietly.
@@ -92,6 +102,8 @@ def _unlisted_writers(sources: dict[Path, str], writers: set[Path]) -> set[Path]
     unlisted = set()
     for path, text in sources.items():
         if "ExecStart=" not in text or path in writers:
+            continue
+        if path.as_posix() in RUST_UNIT_FIXTURES and not _production_code_lines(text):
             continue
         reader = (RUST_UNIT_READERS | RUST_UNIT_DROP_INS).get(path.as_posix())
         if reader is not None and _production_code_lines(text) == list(reader[1]):
