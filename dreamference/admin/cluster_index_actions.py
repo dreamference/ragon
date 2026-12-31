@@ -147,8 +147,8 @@ class AdminClusterIndexActions:
         def run(self, node: str, action: str, inputs: Mapping[str, Any]) -> Mapping[str, Any]:
             from dreamference.admin.runner import AdminRunner
 
-            own = NodeIdentity.read() or ""
-            if not own or node == own:
+            own = NodeIdentity.read()
+            if own and node == own:
                 with AdminRunner.fleet_own_step():
                     return AdminRunner.run({"action": action, "inputs": dict(inputs)})
             return AdminClusterIndexActions._remote_fleet_step(node, action, inputs)

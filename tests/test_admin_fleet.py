@@ -243,7 +243,6 @@ def test_member_202_operation_is_polled_and_failed_job_is_not_reported_done(
     assert answer["nodes"][0]["summary"] == failure
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6805: member step runs locally")
 def test_fleet_sends_member_step_without_a_local_node_id(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
