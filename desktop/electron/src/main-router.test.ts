@@ -1043,11 +1043,11 @@ const cases = {
       [["write-tree"], sha], [["rev-parse", "HEAD^{tree}"], sha],
       [["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", sha, "--"], ""],
       [["symbolic-ref", "--quiet", "--short", "HEAD"], "topic"],
-      [["switch", "--quiet", "--detach"], ""], [["switch", "--quiet", "topic"], ""],
+      [["switch", "--quiet", "--detach"], ""], [["switch", "--quiet", "--no-overwrite-ignore", "topic"], ""],
     );
     return [{ direction: "toLocal", worktree: checkout, local: f.home, root, thread }, value({ snapshot: null }, () => {
       expect(commands.mock.calls.slice(-2)).toEqual([
-        [["switch", "--quiet", "--detach"], checkout], [["switch", "--quiet", "topic"], f.home],
+        [["switch", "--quiet", "--detach"], checkout], [["switch", "--quiet", "--no-overwrite-ignore", "topic"], f.home],
       ]);
     })];
   },
