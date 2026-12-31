@@ -1073,20 +1073,12 @@ fn apply_session_locked(session: Session, into: &Path, after_apply: impl FnOnce(
         if ![&receipt.before, &receipt.after, &receipt.tree].iter().all(|id| object_id(id)) {
             return Err(vec!["The interrupted Apply receipt is invalid.".into()]);
         }
-        if canonical(&into).as_os_str() != receipt.destination.as_os_str() {
-            return Err(vec![format!("Finish the interrupted Apply in {} first.", Path::new(&receipt.destination).display())]);
-        }
-        let current = current_tree(&into).map_err(|error| vec![error])?;
-        let touched = changed_paths(&into, &receipt.before, &receipt.after)?;
-        if !touched.is_empty() && changed_paths(&into, &receipt.after, &current)?.iter().all(|path| !touched.contains(path)) {
-            session.applied = Some(receipt.tree);
-            session.applied_commit = receipt.commit;
-            session.write().map_err(|error| vec![format!("Could not record the recovered Apply: {error}.")])?;
-        } else if changed_paths(&into, &receipt.before, &current)?.iter().any(|path| touched.contains(path)) {
-            return Err(vec![format!(
-                "Not applied: the files touched by the interrupted Apply in {} have changed. Nothing was changed.",
-                into.display()
-            )]);
+        // A checkout that is gone has nothing left to finish: the receipt is dropped.
+        if Path::new(&receipt.destination).is_dir() {
+            if canonical(&into).as_os_str() != receipt.destination.as_os_str() {
+                return Err(vec![format!("Finish the interrupted Apply in {} first.", Path::new(&receipt.destination).display())]);
+            }
+            recover_apply(&mut session, &into, receipt)?;
         }
     }
 
@@ -1095,7 +1087,7 @@ fn apply_session_locked(session: Session, into: &Path, after_apply: impl FnOnce(
     let tree = current_tree(&session.checkout).map_err(|error| std::iter::once(error).chain(moved_hint(&session)).collect::<Vec<_>>())?;
     let from = session.applied.clone().unwrap_or_else(|| session.base.clone());
     let branch = session.branch.clone();
-    let mut lines = apply_between_with(&into, &from, &tree, &branch, |patch| {
+    let applied = apply_between_with(&into, &from, &tree, &branch, |patch| {
         let (before, after) = preview_apply(&into, patch)?;
         session.pending_apply = Some(ApplyReceipt {
             destination: canonical(&into).into_os_string(),
@@ -1105,7 +1097,19 @@ fn apply_session_locked(session: Session, into: &Path, after_apply: impl FnOnce(
             commit: commit.clone(),
         });
         session.write().map_err(|error| vec![format!("Could not write the Apply receipt: {error}.")])
-    })?;
+    });
+    let mut lines = match applied {
+        Ok(lines) => lines,
+        Err(mut lines) => {
+            // The receipt is on disk and Git failed: with the files as they were, nothing is to recover.
+            if session.pending_apply.take().is_some_and(|receipt| untouched(&into, &receipt))
+                && let Err(error) = session.write()
+            {
+                lines.push(format!("(Could not clear the Apply receipt: {error}.)"));
+            }
+            return Err(lines);
+        }
+    };
     after_apply();
     // With nothing new, commits made since the last apply were not applied.
     if git_text(&session.checkout, &["rev-parse", &format!("{from}^{{tree}}")]).is_some_and(|before| before != tree) {
@@ -1117,6 +1121,52 @@ fn apply_session_locked(session: Session, into: &Path, after_apply: impl FnOnce(
         lines.push(format!("(Could not note what was applied in the session record: {err}.)"));
     }
     Ok(lines)
+}
+
+/// Settles the receipt of an interrupted Apply into `into`: recorded when its files are all there,
+/// refused when they have changed since, left to be applied again when none has.
+fn recover_apply(session: &mut Session, into: &Path, receipt: ApplyReceipt) -> Result<(), Vec<String>> {
+    let current = current_tree(into).map_err(|error| vec![error])?;
+    let touched = changed_paths(into, &receipt.before, &receipt.after)?;
+    if !touched.is_empty() && changed_paths(into, &receipt.after, &current)?.iter().all(|path| !touched.contains(path)) {
+        session.applied = Some(receipt.tree);
+        session.applied_commit = receipt.commit;
+        session.write().map_err(|error| vec![format!("Could not record the recovered Apply: {error}.")])?;
+    } else if changed_paths(into, &receipt.before, &current)?.iter().any(|path| touched.contains(path)) {
+        return Err(changed_refusal(into, &receipt.before, &touched));
+    }
+    Ok(())
+}
+
+/// Why the interrupted Apply cannot be settled, and the commands that let `apply` run again.
+fn changed_refusal(into: &Path, before: &str, touched: &std::collections::BTreeSet<Vec<u8>>) -> Vec<String> {
+    let quote = |path: &str| {
+        if path.chars().all(|c| c.is_alphanumeric() || "/._-+".contains(c)) { path.to_string() } else { format!("'{}'", path.replace('\'', "'\\''")) }
+    };
+    let (kept, added): (Vec<_>, Vec<_>) = touched
+        .iter()
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .partition(|path| git(into, &["cat-file", "-e", &format!("{before}:{path}")], None).is_some_and(|output| output.status.success()));
+    let mut lines = vec![
+        format!("Not applied: the files touched by the interrupted Apply in {} have changed. Nothing was changed.", into.display()),
+        "To apply again, save your edits to these files, then at the top of that checkout put them back as they were before that Apply:".to_string(),
+    ];
+    if !kept.is_empty() {
+        let paths: Vec<_> = kept.iter().map(|path| quote(path)).collect();
+        lines.push(format!("  git restore --source={before} --worktree -- {}", paths.join(" ")));
+    }
+    lines.extend(added.iter().map(|path| format!("  delete {path}")));
+    lines
+}
+
+/// Whether every file the receipt's patch touches is as it was before it.
+fn untouched(into: &Path, receipt: &ApplyReceipt) -> bool {
+    let unchanged = || -> Result<bool, Vec<String>> {
+        let current = current_tree(into).map_err(|error| vec![error])?;
+        let touched = changed_paths(into, &receipt.before, &receipt.after)?;
+        Ok(changed_paths(into, &receipt.before, &current)?.iter().all(|path| !touched.contains(path)))
+    };
+    unchanged().unwrap_or(false)
 }
 
 fn changed_paths(into: &Path, from: &str, to: &str) -> Result<std::collections::BTreeSet<Vec<u8>>, Vec<String>> {
