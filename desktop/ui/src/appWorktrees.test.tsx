@@ -4834,6 +4834,30 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(checkedOut()).toContain(newest);
   });
 
+  it.fails("keeps a recently used chat whose checkout directory is older (bug #6186)", async () => {
+    const make = async (id: string, year: number) => {
+      const checkout = await create({ sourceCwd: repo, worktreeRoot: checkouts, base: null, withChanges: false });
+      await bindThread(checkout.root, id);
+      longAgo(checkout.root, year);
+      return checkout.root;
+    };
+    const recent = await make("recent", 2019);
+    const idle = await make("idle", 2020);
+    const link = (checkout: string) => ({ checkout, cwd: checkout, source: repo, sourceCwd: repo, location: "worktree", snapshot: null });
+    storedPrefs = { welcomed: true, worktreeThreads: { recent: link(recent), idle: link(idle) } };
+    appServer["thread/list"] = () => ({ data: [
+      thread("thread-0", repo),
+      { ...thread("recent", recent), updatedAt: Date.UTC(2025, 0, 2) / 1000 },
+      { ...thread("idle", idle), updatedAt: Date.UTC(2025, 0, 1) / 1000 },
+    ], nextCursor: null });
+
+    await open(2);
+    await chat("Worktree", "a new chat triggers cleanup", repo);
+    await until(() => !fs.existsSync(recent) || !fs.existsSync(idle), "cleanup removes one checkout");
+    expect(fs.existsSync(recent)).toBe(true);
+    expect(fs.existsSync(idle)).toBe(false);
+  });
+
   it("with the keep count at two, the third worktree chat removes the oldest checkout and keeps the two newest (#3243)", async () => {
     await open(2);
     const one = await chat("Worktree", "one", repo);
