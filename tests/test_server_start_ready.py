@@ -7,6 +7,7 @@ the warm-up warning. Nothing here reaches Docker, a model server or the network.
 
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -257,6 +258,12 @@ def test_ctrl_c_during_the_load_stops_the_container_and_the_advertised_loading(
     assert "Shutting down server" in capsys.readouterr().out
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32",
+    raises=SystemExit,
+    strict=True,
+    reason="bug #6590: the fixture reports that the Windows Advisor service exists",
+)
 def test_a_detached_load_interrupt_stops_the_new_container(start, monkeypatch):
     process = Process()
     process.stdout = None
