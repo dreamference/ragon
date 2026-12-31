@@ -7,12 +7,30 @@
 pub fn host_name() -> Option<String> {
     #[cfg(windows)]
     let name = dns_host_name().or_else(|| std::env::var("COMPUTERNAME").ok());
-    #[cfg(not(windows))]
+    // A Mac has no such files and a login command no HOSTNAME.
+    #[cfg(target_os = "macos")]
+    let name = gethostname();
+    #[cfg(not(any(windows, target_os = "macos")))]
     let name = std::fs::read_to_string("/proc/sys/kernel/hostname")
         .or_else(|_| std::fs::read_to_string("/etc/hostname"))
         .ok()
         .or_else(|| std::env::var("HOSTNAME").ok());
     name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
+}
+
+/// The name `hostname` prints.
+#[cfg(target_os = "macos")]
+fn gethostname() -> Option<String> {
+    unsafe extern "C" {
+        fn gethostname(name: *mut std::ffi::c_char, len: usize) -> i32;
+    }
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer is valid for its length.
+    if unsafe { gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    Some(String::from_utf8_lossy(&buf[..end]).into_owned())
 }
 
 /// `GetComputerNameExW(ComputerNameDnsHostname)`: up to 63 characters, the case as set.
@@ -45,7 +63,6 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore = "bug #5321"]
     fn on_a_mac_it_is_what_hostname_prints() {
         let out = std::process::Command::new("/bin/hostname").output().unwrap();
         let printed = String::from_utf8(out.stdout).unwrap().trim().to_string();
