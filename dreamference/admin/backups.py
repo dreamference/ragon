@@ -64,7 +64,7 @@ MIN_PASSPHRASE: Final[int] = 8
 MAX_BYTES: Final[int] = 512 * 1024 * 1024
 MAX_LIST_VERIFY_BYTES: Final[int] = 64 * 1024 * 1024
 #: Windows gives `st_ctime_ns` the creation time, which writing in place leaves as it was.
-CTIME_IS_CHANGE_TIME: Final[bool] = os.name != "nt"
+CTIME_IS_CHANGE_TIME: Final[bool] = os.name not in {"nt"}
 HEADER_SCAN_BYTES: Final[int] = 8192
 HEADER_DOUBLE_SCAN_BYTES: Final[int] = 2 * HEADER_SCAN_BYTES
 HOP_TIMEOUT_S: Final[int] = 30
@@ -1423,35 +1423,26 @@ class AdminBackups:
         if peeked is None:
             return None
         key_id, created_at, size = peeked
-        if held_fp is None or key_id != held_fp:
+        other_key = held_fp is None or key_id != held_fp
+        if other_key or size > MAX_LIST_VERIFY_BYTES:
             return {
                 "file": name,
                 "createdAt": created_at,
                 "verified": False,
-                "needsPassphrase": True,
-            }
-        if size > MAX_LIST_VERIFY_BYTES:
-            return {
-                "file": name,
-                "createdAt": created_at,
-                "verified": False,
-                "needsPassphrase": False,
+                "needsPassphrase": other_key,
             }
         # Looked at before it is read: a change during the read is seen by the next listing. The
         # change time and the inode are not set by whoever copies an old writing time onto a file.
+        blob = None
         try:
             info = path.lstat()
-        except OSError:
-            return None
-        seen = [held_fp, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
-        blob = None
-        if not CTIME_IS_CHANGE_TIME:
-            # Only the content says that it changed; hashing it costs far less than decrypting it.
-            try:
+            seen = [held_fp, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
+            if not CTIME_IS_CHANGE_TIME:
+                # Only the content says that it changed; hashing costs far less than decrypting.
                 blob = self._read_bounded(path, MAX_LIST_VERIFY_BYTES)
-            except BackupError:
-                return None
-            seen.append(hashlib.sha256(blob).hexdigest())
+                seen.append(hashlib.sha256(blob).hexdigest())
+        except (OSError, BackupError):
+            return None
         was = known.get(str(path))
         if isinstance(was, list) and was[:-1] == seen:
             return {"file": name, "createdAt": was[-1], "verified": True}
