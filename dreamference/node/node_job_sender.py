@@ -20,10 +20,12 @@ import sys
 import tarfile
 import tempfile
 import time
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import IO, Any, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_job import (
     DEFAULT_MEMORY,
@@ -49,6 +51,10 @@ OPTION_ASSIGN: Final[str] = "="
 # no longer has it. This machine's clock and the job's id never stand in for either.
 PRUNE_AFTER: Final[str] = "prune_after"
 GONE: Final[str] = "gone"
+# When the list that a record's note comes from was asked for, on this machine's clock.
+SEEN: Final[str] = "seen_at"
+# The picker asks a node for its list; one that says nothing for this long counts as off.
+PICKER_TIMEOUT_S: Final[int] = 5
 # A record is written before its request reaches the node, so a young one may not be listed yet.
 SUBMIT_GRACE_S: Final[int] = 3600
 
@@ -364,6 +370,7 @@ class NodeJobSender:
             _say("No node is paired (`ragon-admin node add <node>`).")
             return 0
         for record in records:
+            sampled = time.time()
             answer = NodePairing.run(record, "job-list")
             if answer.returncode != 0:
                 _say(f"{record['name']}: not answering ({answer.stderr.strip()[-100:]})")
@@ -371,7 +378,7 @@ class NodeJobSender:
             listed = [
                 json.loads(line) for line in answer.stdout.splitlines() if line.startswith("{")
             ]
-            cls._note_listed(record["node"], listed)
+            cls._note_listed(record["node"], listed, sampled)
             if not listed:
                 _say(f"{record['name']}: no jobs")
             for job in listed:
@@ -424,6 +431,7 @@ class NodeJobSender:
     ) -> bool:
         """Acknowledge a finished job only after every advertised result has arrived."""
         retry = f"Try `ragon-admin node fetch {job_id}`."
+        sampled = time.time()
         answer = NodePairing.run(record, "job-list")
         try:
             rows = [json.loads(line) for line in answer.stdout.splitlines() if line.startswith("{")]
@@ -432,7 +440,7 @@ class NodeJobSender:
         else:
             job = None
             if answer.returncode == 0:
-                cls._note_listed(record["node"], rows)
+                cls._note_listed(record["node"], rows, sampled)
                 job = next((row for row in rows if row.get("id") == job_id), None)
         if job is None or job.get("status") not in FINAL_STATUSES:
             if not (refused and answer.returncode == 0 and job is None):
@@ -457,7 +465,8 @@ class NodeJobSender:
             return False
         confirmed = NodePairing.run(record, f"job-fetched {job_id}").returncode == 0
         if confirmed:
-            cls._note_fetched(job_id)
+            # The node has just stamped its shorter keep: take its word, not this clock.
+            cls._refresh(record)
         else:
             _say(f"⚠️  The result arrived, but the node did not confirm receipt. {retry}")
         return confirmed
@@ -566,12 +575,20 @@ class NodeJobSender:
         cls._write_sent(job_id, {"id": job_id, "node": record["node"], "repo": repo, "slug": slug})
 
     @classmethod
-    def _write_sent(cls, job_id: str, sent: dict[str, Any]) -> None:
-        """Replaces a sent job's record whole, so a reader never finds half of one."""
+    def _write_sent(cls, job_id: str, sent: dict[str, Any], written: float | None = None) -> None:
+        """Replaces a sent job's record whole, so a reader never finds half of one.
+
+        Args:
+            job_id: The job's id.
+            sent: The record.
+            written: The file time to keep, which says when the job was sent; None for now.
+        """
         handle, staging = tempfile.mkstemp(prefix=f".{job_id}.", suffix=".tmp", dir=cls.sent_dir())
         try:
             with os.fdopen(handle, "w") as stream:
                 stream.write(json.dumps(sent, indent=2) + "\n")
+            if written is not None:
+                os.utime(staging, (written, written))
             Path(staging).replace(cls.sent_dir() / f"{job_id}.json")
         finally:
             with contextlib.suppress(OSError):
@@ -581,13 +598,21 @@ class NodeJobSender:
     def sent_ids(cls) -> list[str]:
         """The jobs sent from this machine that a paired node may still keep, newest first.
 
-        A job is left out only on the node's own word: its keep time is over, or its list no
-        longer has the job.
+        Each node with such a job is asked for its list first: another machine's sends make it
+        prune, and a record from an older version carries no word of the node. A job is left out
+        only on the node's own word: its keep time is over, or its list no longer has the job.
 
         Returns:
             list[str]: The ids that `logs`, `cancel` and `fetch` can act on.
         """
-        paired = {record["node"] for record in NodePairing.paired()}
+        paired = {record["node"]: record for record in NodePairing.paired()}
+        offered = cls._offered(paired)
+        for node in sorted({(cls._sent(job_id) or {})["node"] for job_id in offered}):
+            cls._refresh(paired[node])
+        return cls._offered(paired)
+
+    @classmethod
+    def _offered(cls, paired: dict[str, dict[str, Any]]) -> list[str]:
         ids = sorted((path.stem for path in cls.sent_dir().glob("*.json")), reverse=True)
         return [
             job_id
@@ -596,43 +621,72 @@ class NodeJobSender:
         ]
 
     @classmethod
-    def _note_listed(cls, node: str, rows: list[dict[str, Any]]) -> None:
-        """Keeps what a node's complete `job-list` says about the jobs sent to it."""
+    def _refresh(cls, record: dict[str, Any]) -> None:
+        """Notes a node's job list; a node that does not answer changes nothing."""
+        sampled = time.time()
+        answer = NodePairing.run(record, "job-list", timeout=PICKER_TIMEOUT_S)
+        if answer.returncode != 0:
+            return
+        with contextlib.suppress(ValueError):
+            rows = [json.loads(line) for line in answer.stdout.splitlines() if line.startswith("{")]
+            cls._note_listed(record["node"], rows, sampled)
+
+    @classmethod
+    def _note_listed(cls, node: str, rows: list[dict[str, Any]], sampled: float) -> None:
+        """Keeps what a node's complete `job-list` says about the jobs sent to it.
+
+        Args:
+            node: The node's id.
+            rows: The list.
+            sampled: When the list was asked for; a list older than a record's note says nothing.
+        """
+        if not cls.sent_dir().is_dir():
+            return
         listed = {row.get("id"): row for row in rows}
-        for path in cls.sent_dir().glob("*.json"):
-            sent = cls._sent(path.stem)
-            if sent is None or sent.get("node") != node:
-                continue
-            # The note only shortens a list: what the user asked for does not fail for it.
-            with contextlib.suppress(OSError):
-                noted = cls._noted(sent, listed.get(path.stem), path.stat().st_mtime)
-                if noted != sent:
-                    cls._write_sent(path.stem, noted)
+        # The note only shortens a list: what the user asked for does not fail for it.
+        with contextlib.suppress(OSError), cls._sent_lock():
+            for path in cls.sent_dir().glob("*.json"):
+                sent = cls._sent(path.stem)
+                if sent is None or sent.get("node") != node or cls._noted_later(sent, sampled):
+                    continue
+                with contextlib.suppress(OSError):
+                    written = path.stat().st_mtime
+                    noted = cls._noted(sent, listed.get(path.stem), written)
+                    if noted is not sent:
+                        cls._write_sent(path.stem, {**noted, SEEN: sampled}, written)
+
+    @classmethod
+    @contextlib.contextmanager
+    def _sent_lock(cls) -> Iterator[None]:
+        """Holds the sent records, so that two commands do not write over each other's note."""
+        with cls.sent_dir().with_suffix(".lock").open("a") as handle:
+            FileLock.lock(handle)
+            try:
+                yield
+            finally:
+                FileLock.unlock(handle)
+
+    @staticmethod
+    def _noted_later(sent: dict[str, Any], sampled: float) -> bool:
+        """Tells whether a record's note is from a list asked for after `sampled`."""
+        seen = sent.get(SEEN)
+        # A time ahead of the clock means the clock was set back: it orders nothing.
+        return isinstance(seen, float) and sampled < seen <= time.time()
 
     @staticmethod
     def _noted(sent: dict[str, Any], row: dict[str, Any] | None, written: float) -> dict[str, Any]:
         """A sent record with what one list says of its job; unchanged while it may be on its way."""
         if row is None and time.time() - written <= SUBMIT_GRACE_S:
             return sent
-        noted = {key: value for key, value in sent.items() if key not in (PRUNE_AFTER, GONE)}
+        noted = {key: value for key, value in sent.items() if key != GONE}
         if row is None:
+            noted.pop(PRUNE_AFTER, None)
             noted[GONE] = True
         elif row.get(PRUNE_AFTER):
             noted[PRUNE_AFTER] = row[PRUNE_AFTER]
+        elif row.get("status") not in FINAL_STATUSES:
+            noted.pop(PRUNE_AFTER, None)
         return noted
-
-    @classmethod
-    def _note_fetched(cls, job_id: str) -> None:
-        """Keeps the shorter keep that starts when the node confirms the result arrived."""
-        sent = cls._sent(job_id)
-        if sent is None:
-            return
-        until = NodeJob.prune_after({"status": "done", "fetched": NodeJob.now()})
-        # The node counts from the first confirmation: a later one does not extend the keep.
-        if sent.get(PRUNE_AFTER) and until and cls._before(sent[PRUNE_AFTER], until):
-            return
-        with contextlib.suppress(OSError):
-            cls._write_sent(job_id, {**sent, PRUNE_AFTER: until})
 
     @staticmethod
     def _before(one: str, other: str) -> bool:
