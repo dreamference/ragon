@@ -92,6 +92,11 @@ describe("the bridge", () => {
     expect(busy.observe("turn/completed", { threadId: "a" })).toBe(true);
     expect(busy.observe("thread/closed", { threadId: "b" })).toBe(true);
     expect(busy.isBusy).toBe(false);
+    // What the server says of a thread this app does not follow counts for the thread, not for the marker.
+    expect(busy.observe("thread/status/changed", { threadId: "c", status: { type: "active", activeFlags: [] } })).toBe(false);
+    expect([busy.isWorking("c"), busy.isWorking("a"), busy.isBusy]).toEqual([true, false, false]);
+    expect(busy.observe("thread/status/changed", { threadId: "c", status: { type: "idle" } })).toBe(false);
+    expect(busy.isWorking("c")).toBe(false);
     busy.syncMarker(marker);
     expect(fs.existsSync(marker)).toBe(false);
     // Removing a marker that is already gone is not an error.

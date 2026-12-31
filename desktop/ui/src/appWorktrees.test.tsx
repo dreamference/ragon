@@ -13,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Prefs } from "../../electron/src/prefs";
+import { BusyTracker } from "../../electron/src/bridge";
 import { WorktreeCleanup, type CleanupRequest } from "../../electron/src/worktree-cleanup";
 import { bindThread, create } from "../../electron/src/worktree";
 import * as realGit from "../../electron/src/git";
@@ -112,7 +113,13 @@ afterEach(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 }, 60_000); // `settled` alone may wait 20 s, more than the default for a hook.
 
-const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
+/** What the main process knows of the turns that run: it sees every message before a window does. */
+let busy = new BusyTracker();
+const say = (payload: unknown) => {
+  const { method, params } = payload as { method?: unknown; params?: unknown };
+  if (typeof method === "string") busy.observe(method, params);
+  return window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
+};
 const thread = (id: string, cwd: string) => ({ id, preview: id, cwd, createdAt: 1, updatedAt: 1, name: id, turns: [], status: { type: "idle" }, modelProvider: "ragon", source: "vscode" });
 
 /** The window on the repo, with the app-server stood in for; the worktree settings are what Settings writes into config.toml. */
@@ -146,6 +153,7 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
       default: return {};
     }
   };
+  busy = new BusyTracker();
   const cleanup = new WorktreeCleanup();
   const retention = new Prefs(path.join(dir, "retention-prefs"));
   installMain(null, async (message) => {
@@ -167,11 +175,11 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
         const params = { threadId, includeTurns: false };
         requests.push({ id: 0, method: "thread/read", params });
         try {
-          return { result: answers("thread/read", params) };
+          return { result: await answers("thread/read", params) };
         } catch (error) {
           return { error: { code: error instanceof Error && "code" in error ? error.code : -32000, message: error instanceof Error ? error.message : String(error) } };
         }
-      });
+      }, (threadId) => busy.isWorking(threadId));
     }
     if (message.type === "test/wait-for-source-git") return sourceGit;
     if (message.type === "prefs/read") return { ...storedPrefs };
@@ -4704,7 +4712,8 @@ describe("worktrees", { timeout: 120_000 }, () => {
     const other = thread("other-window", active.cwd);
     const working = { ...other, status: { type: "active", activeFlags: [] } };
     appServer["thread/read"] = ({ threadId }) => ({
-      thread: threadId === other.id ? working : thread(String(threadId), repo),
+      // Where the list is what protects the chat, a read would call it idle.
+      thread: threadId === other.id && method === "thread/read" ? working : thread(String(threadId), repo),
     });
     appServer["thread/list"] = () => ({
       data: [
@@ -4721,10 +4730,50 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await until(() => [active.root, idle.root].some((checkout) => !fs.existsSync(checkout)), "cleanup removed an old checkout");
     expect(fs.existsSync(active.root)).toBe(true);
     expect(fs.existsSync(idle.root)).toBe(false);
+    const read = requests.filter((request) => request.method === "thread/read" && request.params.includeTurns === false).map((request) => request.params.threadId);
+    expect(read.includes(other.id)).toBe(method === "thread/read");
   };
 
   it("keeps a checkout active in another window according to thread/list (bug #6189)", () => keepActiveCheckout("thread/list"));
   it("keeps a checkout active in another window according to thread/read (bug #6189)", () => keepActiveCheckout("thread/read"));
+
+  it.each([
+    ["its turn starts", { method: "turn/started", params: { threadId: "oldest", turn: { id: "turn-9", items: [], status: "inProgress", error: null } } }],
+    ["the server calls it active", { method: "thread/status/changed", params: { threadId: "oldest", status: { type: "active", activeFlags: [] } } }],
+  ])("keeps a checkout when %s while the clean-up waits for its idle answer (#6189)", async (_what, news) => {
+    const make = async (id: string, year: number) => {
+      const checkout = await create({ sourceCwd: repo, worktreeRoot: checkouts, base: null, withChanges: false });
+      await bindThread(checkout.root, id);
+      longAgo(checkout.root, year);
+      return checkout;
+    };
+    const oldest = await make("oldest", 2019);
+    const newer = await make("newer", 2020);
+    const link = (entry: typeof oldest) => ({
+      checkout: entry.root, cwd: entry.cwd, source: repo, sourceCwd: repo, location: "worktree", snapshot: null,
+    });
+    storedPrefs = { welcomed: true, worktreeThreads: { oldest: link(oldest), newer: link(newer) } };
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    let asked = false;
+    appServer["thread/read"] = ({ threadId, includeTurns }) => {
+      const idle = { thread: thread(String(threadId), repo) };
+      if (threadId !== "oldest" || includeTurns !== false) return idle;
+      asked = true;
+      return held.then(() => idle);
+    };
+
+    await open(2);
+    const newest = await chat("Worktree", "new work", repo);
+    await until(() => asked, "the clean-up asks for the oldest chat");
+    await act(async () => { say(news); });
+    await act(async () => answer());
+    await until(() => [oldest.root, newer.root].some((checkout) => !fs.existsSync(checkout)), "cleanup removed an old checkout");
+    await act(async () => { await settled(); });
+    expect(checkedOut()).toContain(newest);
+    expect(checkedOut()).toContain(oldest.root);
+    expect(checkedOut()).not.toContain(newer.root);
+  });
 
   it.each(["missing", "unavailable"])("keeps the newest checkouts when an old thread is %s (#6189)", async (status) => {
     const make = async (id: string, year: number) => {

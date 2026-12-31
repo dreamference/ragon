@@ -73,6 +73,8 @@ export class HeartbeatTurns {
 /** The threads with a turn running, from the server's own notifications, and the marker that tells Night Shift about them (§8.3). */
 export class BusyTracker {
   private readonly threads = new Set<string>();
+  /** Threads the server called active: it says so to every client, also to one that does not follow the thread. */
+  private readonly active = new Set<string>();
 
   /** Notes a notification. Returns true when the set of busy threads changed. */
   observe(method: string, params: unknown): boolean {
@@ -85,10 +87,20 @@ export class BusyTracker {
         return true;
       case "turn/completed":
       case "thread/closed":
+        this.active.delete(thread);
         return this.threads.delete(thread);
+      case "thread/status/changed":
+        if (isObject(params) && isObject(params.status) && params.status.type === "active") this.active.add(thread);
+        else this.active.delete(thread);
+        return false;
       default:
         return false;
     }
+  }
+
+  /** Whether the thread works now, by what the server said last. */
+  isWorking(thread: string): boolean {
+    return this.threads.has(thread) || this.active.has(thread);
   }
 
   get isBusy(): boolean {

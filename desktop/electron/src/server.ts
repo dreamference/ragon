@@ -259,6 +259,11 @@ export class AppServer {
     }
   }
 
+  /** Whether the thread works now, by what the server said last (`BusyTracker.isWorking`). */
+  isWorking(threadId: string): boolean {
+    return this.busy.isWorking(threadId);
+  }
+
   /**
    * One request the app itself makes (the sign-in form, login.ts): it is not a window's message and
    * not vetted against the shared policy (which `ragon web` also enforces for browsers), and its
