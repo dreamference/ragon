@@ -319,9 +319,9 @@ def test_an_interrupted_note_leaves_the_sent_record_readable(monkeypatch):
 
     monkeypatch.setattr(Path, "write_text", cut_off)
     monkeypatch.setattr(os, "replace", no_replace)
-    _node_lists(monkeypatch, [_row(job_id, timedelta(days=1))])
+    _node_lists(monkeypatch, [{**_row(job_id, timedelta(days=1)), "out_files": 0}])
 
-    NodeJobSender.jobs()
+    assert NodeJobSender._receive({"node": "n1", "name": "box"}, job_id, check_out=False)
 
     assert NodeJobSender._sent(job_id) == before
     assert [one.name for one in NodeJobSender.sent_dir().iterdir()] == [f"{job_id}.json"]
