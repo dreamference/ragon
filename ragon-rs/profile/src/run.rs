@@ -220,7 +220,9 @@ pub fn preflight(cfg: &Config) -> Result<Option<std::fs::File>, Refusal> {
     let met = http::get(&addr, "/metrics", cfg.timeout)
         .map(|t| Metrics::parse(&t))
         .map_err(Refusal::Unreachable)?;
-    let (run, q) = (met.get(m::RUNNING), met.get(m::QUEUED));
+    let (run, q) = met
+        .busy()
+        .ok_or_else(|| Refusal::Unreachable(m::NO_BUSY_GAUGES.into()))?;
     if run > 0.0 || q > 0.0 {
         return Err(Refusal::Busy(format!(
             "Production has {run} running and {q} queued requests"
@@ -254,12 +256,12 @@ fn lone(
 ) -> Result<Result<Value, String>, String> {
     let before = srv.metrics()?;
     let (spec0, off) = (srv.spec(), srv.log_len());
-    if before.get(m::RUNNING) + before.get(m::QUEUED) > 0.0 {
+    if before.busy().is_none_or(|(r, q)| r + q > 0.0) {
         return Ok(Err("production busy before the request".into()));
     }
     let s = stream_request(&srv.addr, model, prompt, max_tokens, srv.timeout)?;
     let after = srv.settled(&before, 1.0)?;
-    if after.get(m::RUNNING) + after.get(m::QUEUED) > 0.0 {
+    if after.busy().is_none_or(|(r, q)| r + q > 0.0) {
         return Ok(Err("production busy after the requests".into()));
     }
     let spec1 = srv.spec();
@@ -653,7 +655,7 @@ fn fan(
     timeout: Duration,
 ) -> Result<Result<Value, String>, String> {
     let before = srv.metrics()?;
-    if before.get(m::RUNNING) + before.get(m::QUEUED) > 0.0 {
+    if before.busy().is_none_or(|(r, q)| r + q > 0.0) {
         return Ok(Err("production busy before the request".into()));
     }
     let off = srv.log_len();
@@ -677,7 +679,7 @@ fn fan(
         );
     }
     let after = srv.settled(&before, n as f64)?;
-    if after.get(m::RUNNING) + after.get(m::QUEUED) > 0.0 {
+    if after.busy().is_none_or(|(r, q)| r + q > 0.0) {
         return Ok(Err("production busy after the requests".into()));
     }
     let counters = before.has(m::E2E_COUNT);

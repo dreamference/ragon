@@ -38,6 +38,12 @@ impl Metrics {
             .map(|n| self.get(n))
             .unwrap_or(0.0)
     }
+    /// Running and queued requests. `None` when the server exports no gauge for one of them: that says
+    /// nothing about whether it is idle.
+    pub fn busy(&self) -> Option<(f64, f64)> {
+        let known = |names: &[&str]| names.iter().any(|n| self.has(n));
+        (known(&RUNNING) && known(&QUEUED)).then(|| (self.first(&RUNNING), self.first(&QUEUED)))
+    }
     pub fn delta(&self, before: &Metrics, name: &str) -> f64 {
         self.get(name) - before.get(name)
     }
@@ -51,8 +57,9 @@ pub const E2E_SUM: &str = "sglang:e2e_request_latency_seconds_sum";
 pub const E2E_COUNT: &str = "sglang:e2e_request_latency_seconds_count";
 pub const TTFT_SUM: &str = "sglang:time_to_first_token_seconds_sum";
 pub const TTFT_COUNT: &str = "sglang:time_to_first_token_seconds_count";
-pub const RUNNING: &str = "sglang:num_running_reqs";
-pub const QUEUED: &str = "sglang:num_queue_reqs";
+pub const RUNNING: [&str; 2] = ["sglang:num_running_reqs", "vllm:num_requests_running"];
+pub const QUEUED: [&str; 2] = ["sglang:num_queue_reqs", "vllm:num_requests_waiting"];
+pub const NO_BUSY_GAUGES: &str = "its /metrics has no gauge of running and queued requests";
 pub const DRAFTED: &str = "ragon:spec_drafted_tokens_total";
 pub const ACCEPTED: &str = "ragon:spec_accepted_tokens_total";
 

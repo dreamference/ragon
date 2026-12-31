@@ -264,7 +264,6 @@ fn a_marker_left_by_a_killed_window_is_logged_alerted_and_does_not_block_the_nex
 }
 
 #[test]
-#[ignore = "bug #6769"]
 fn a_window_reads_the_vllm_busy_gauges_and_refuses_an_endpoint_without_any() {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let d = tmp();

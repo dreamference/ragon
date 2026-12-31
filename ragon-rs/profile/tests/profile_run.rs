@@ -554,7 +554,8 @@ fn incomplete_profile_stream_cannot_count_as_success() {
     let mut failures = Vec::new();
     for (case, raw, expected) in responses {
         let dir = tmp(case);
-        let fake = fake_with_reply(&dir, |_| String::new(), 1, Some(raw.leak()));
+        let idle = |_| "sglang:num_running_reqs 0\nsglang:num_queue_reqs 0\n".to_string();
+        let fake = fake_with_reply(&dir, idle, 1, Some(raw.leak()));
         let mut cfg = config(&fake, &dir, Shape::OneStream);
         cfg.reps = 1;
         let result = run::run(&cfg).unwrap();
@@ -738,7 +739,6 @@ fn a_cold_request_that_the_server_had_cached_is_discarded_in_every_shape() {
 }
 
 #[test]
-#[ignore = "bug #6769"]
 fn preflight_reads_either_name_of_the_busy_gauges_and_refuses_an_endpoint_without_them() {
     let dir = tmp("gauges");
     let ask = |body: &'static str| {

@@ -230,7 +230,9 @@ pub fn check_refusals(cfg: &WindowConfig) -> Result<(), Refusal> {
     let met = http::get(&addr, "/metrics", cfg.timeout)
         .map(|t| Metrics::parse(&t))
         .map_err(Refusal::Unreachable)?;
-    let (run, q) = (met.get(m::RUNNING), met.get(m::QUEUED));
+    let (run, q) = met
+        .busy()
+        .ok_or_else(|| Refusal::Unreachable(m::NO_BUSY_GAUGES.into()))?;
     if run > 0.0 || q > 0.0 {
         return Err(Refusal::Busy(format!(
             "Production has {run} running and {q} queued requests"
