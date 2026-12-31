@@ -1982,7 +1982,6 @@
 /desktop/ui/src/appWorktrees.test.tsx            @dreamference/desktop
 /desktop/ui/src/appWorktreeCleanup.test.tsx      @dreamference/desktop
 /desktop/electron/src/worktree-cleanup.ts         @dreamference/desktop
-/desktop/ui/src/AppStop.test.tsx                 @dreamference/desktop
 /desktop/ui/src/AppFileChange.test.tsx           @dreamference/desktop
 /desktop/ui/src/appSignedOut.test.tsx            @dreamference/desktop
 /tests/test_windows_acl_local_admin_alias.py        @dreamference/nodes @dreamference/security
@@ -3011,12 +3010,7 @@
 /runs/6386.sh                                      @dreamference/release
 /runs/6380.sh @dreamference/security
 /runs/6319.sh @dreamference/web
-/runs/6320.sh @dreamference/desktop
 /runs/6335.sh @dreamference/desktop
-/runs/6339.sh @dreamference/desktop
 /runs/6274.sh @dreamference/release
-/runs/6306.sh @dreamference/release
-/runs/6309.sh @dreamference/release
-/runs/6393.sh @dreamference/release
-/runs/6312.sh                                   @dreamference/desktop
 /runs/6318.sh                                   @dreamference/desktop
+/runs/6548.sh @dreamference/agent

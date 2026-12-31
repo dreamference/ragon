@@ -10,8 +10,8 @@ import os
 import shutil
 import sqlite3
 import stat
-import tarfile
 import sys
+import tarfile
 from datetime import UTC, datetime
 from pathlib import Path
 

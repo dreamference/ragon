@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # est_minutes=6 needs=none platform=linux scope=shared kit=none tools=cargo
 set -eu
-source "$(dirname "$0")/common.bash"
+source "${RUN_REPO:?}/runs/common.bash"
 start_run 6548 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source ragon-rs
 # The launcher manifest is valid only inside the exported workspace.
