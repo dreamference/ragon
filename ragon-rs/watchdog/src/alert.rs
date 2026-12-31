@@ -535,7 +535,14 @@ impl<T: Transport> Sender<T> {
     fn save(&mut self) -> Result<(), Held> {
         let journal = self.journal()?;
         let bytes = serde_json::to_vec(journal).map_err(|_| Held::JournalUnavailable)?;
-        write_private(&self.paths.journal, &bytes).map_err(|_| Held::JournalUnavailable)
+        let saved = write_private(&self.paths.journal, &bytes);
+        if saved.is_err() {
+            // What is not on disk did not happen: read it again, so that no attempt is spent that
+            // was never made.
+            self.journal = None;
+            let _ = self.journal();
+        }
+        saved.map_err(|_| Held::JournalUnavailable)
     }
 }
 

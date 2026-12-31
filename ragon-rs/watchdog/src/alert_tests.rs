@@ -492,7 +492,6 @@ fn a_setup_may_come_from_windows_powershell() {
 }
 
 #[test]
-#[ignore = "bug #6042"]
 fn attempts_that_could_not_be_recorded_are_not_spent() {
     let mut fixture = Fixture::new(&[200]);
     fixture.sender.queue(Kind::Attention, Some(1), NOW).unwrap();
