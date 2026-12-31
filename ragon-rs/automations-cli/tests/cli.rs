@@ -552,6 +552,21 @@ fn reported_upstream_bugs_stay_fixed_and_failed_edits_leave_disk_untouched() {
     );
 }
 
+/// Tracker #6728: a folder the user named and that holds no automations folder is an error.
+#[test]
+#[ignore = "bug #6728"]
+fn import_from_a_missing_folder_fails() {
+    let h = Harness::new();
+    let missing = h.env.home.join("no-such-folder");
+    let named = h.run(&["import", "--from", missing.to_str().unwrap()]);
+    assert_eq!(named.exit_code, 1, "{}{}", named.stdout, named.stderr);
+    assert!(named.stderr.contains(&missing.join("automations").display().to_string()), "{}", named.stderr);
+
+    // The default source may be absent: a machine that never ran the other program.
+    let default = h.run(&["import"]);
+    assert_eq!(default.exit_code, 0, "{}", default.stderr);
+}
+
 #[test]
 fn import_copies_as_paused_leaves_original_untouched_and_is_idempotent() {
     let mut h = Harness::new();
