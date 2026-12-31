@@ -480,3 +480,51 @@ fn certutil_nte_not_found_means_the_certificate_is_absent() {
 
     assert_eq!(trust_from(&check, false, output, print), Ok(false));
 }
+
+#[test]
+fn an_enrolled_windows_purge_can_retry_after_the_box_answers() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = RemoteDirs::windows(&root.path().join("node"));
+    let record = r#"{"dns_name":"remote.example.org","ssh":"the-box","node_peer":true}"#;
+    placed(&dirs, Some(record), None);
+    let certificate = ca::ca_certificate(&dirs);
+    std::fs::create_dir_all(certificate.parent().unwrap()).unwrap();
+    std::fs::write(&certificate, "fixture CA").unwrap();
+    let key = ca::ca_key(&dirs);
+    std::fs::write(&key, "fixture key").unwrap();
+    let mut ssh = Asked {
+        commands: Vec::new(),
+        answer: RunOutput { code: 255, stdout: String::new(), stderr: String::new() },
+    };
+    let mut left = Vec::new();
+    let mut leave = |enrolled: bool| {
+        std::fs::read(&certificate).map_err(|why| why.to_string())?;
+        left.push(enrolled);
+        Ok(())
+    };
+    let purge = |ssh: &mut Asked, leave: &mut dyn FnMut(bool) -> Result<(), String>| {
+        remove_here(
+            &RemoveArgs { purge: true, yes: true },
+            Machine {
+                dirs: &dirs,
+                switches: &[],
+                supervisor: root.path().join("supervisor").join("node"),
+                program: PathBuf::from("ssh"),
+                ssh,
+                remove_renewal: &mut || Ok(()),
+                leave,
+            },
+        )
+    };
+    purge(&mut ssh, &mut leave).unwrap_err();
+    assert!(setup_run::unfinished_box(&dirs).is_file());
+    assert!(!dirs.record().exists(), "the unfinished note already names the box");
+    assert!(certificate.is_file(), "the next purge still needs the public CA");
+    assert!(!key.exists(), "only the public CA certificate is needed for retry");
+    ssh.answer.code = 0;
+    ssh.answer.stdout = box_deploy::REMOVED_MARK.to_string();
+    assert_eq!(purge(&mut ssh, &mut leave), Ok(()));
+    assert_eq!(left, [true, false]);
+    assert_eq!(ssh.commands.len(), 2);
+    assert!(!dirs.record().exists() && !certificate.exists());
+}
