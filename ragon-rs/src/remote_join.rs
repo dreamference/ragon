@@ -2078,17 +2078,15 @@ async fn join_network_as(home: &Path, bundle: &Bundle, client: &reqwest::Client,
     let folder = if peer_name.is_some() { home.to_path_buf() } else { home.join("remote") };
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let os = os_name();
-    if peer_name.is_none() {
-        // Before the trust store or a service is touched.
-        let facts = ClientFacts::here(os)?;
-        if let Some(found) = choose_client(os, &facts)? {
-            // A service that does not run answers nothing and is connected to nothing; `join_overlay`
-            // asks again once it runs.
-            let running = service_state(os, &found, &facts)? == ServiceState::Running;
-            let state = settled_management(found.path(), if running { SETTLE } else { Duration::ZERO });
-            if running || state != Management::Unknown {
-                refuse_another_network(&state, bundle)?;
-            }
+    // Before the trust store or a service is touched.
+    let facts = ClientFacts::here(os)?;
+    if let Some(found) = choose_client(os, &facts)? {
+        // A service that does not run answers nothing and is connected to nothing; `join_overlay`
+        // asks again once it runs.
+        let running = service_state(os, &found, &facts)? == ServiceState::Running;
+        let state = settled_management(found.path(), if running { SETTLE } else { Duration::ZERO });
+        if running || state != Management::Unknown {
+            refuse_another_network(&state, bundle, peer_name.is_some())?;
         }
     }
     if !bundle.ca.is_empty() {
@@ -2238,10 +2236,17 @@ fn is_nodes_management(url: &str, bundle: &Bundle) -> bool {
     server(url).is_some_and(|found| Some(found) == server(&bundle.management_url))
 }
 
-/// A client connected to another network is its owner's: joining here would end that connection. One
-/// that does not say what it is connected to may be just that.
-fn refuse_another_network(state: &Management, bundle: &Bundle) -> Result<(), String> {
+/// A NetBird connected to another network is its owner's, on a client and on the primary alike:
+/// joining here would end that connection. One that does not say what it is connected to may be just
+/// that.
+fn refuse_another_network(state: &Management, bundle: &Bundle, primary: bool) -> Result<(), String> {
     match state {
+        Management::Connected(url) | Management::Connecting(url) if primary && !is_nodes_management(url, bundle) => Err(format!(
+            "NetBird on this computer is connected to another network ({url}), and joining this node's own network would end that connection. This node did not join it. To leave that other network, run `netbird down`; then run `ragon node remote setup` again"
+        )),
+        Management::Unknown if primary => Err(
+            "NetBird on this computer does not say what it is connected to, and joining this node's own network could end a connection to another one. This node did not join it. When `netbird status` answers, run `ragon node remote setup` again".into(),
+        ),
         Management::Connected(url) | Management::Connecting(url) if !is_nodes_management(url, bundle) => Err(format!(
             "NetBird on this computer is connected to another network ({url}), and joining this node would end that connection. This computer is not enrolled. To leave that network, run `netbird down`; then join again with a new code"
         )),
@@ -2269,9 +2274,10 @@ fn disconnect(netbird: &str, before: &Management, within: Duration) -> Result<()
 fn join_overlay(netbird: &str, home: &Path, bundle: &Bundle, peer_name: Option<&str>, within: Duration) -> Result<(), String> {
     // The primary joins only after setup proves that a join is needed, a client to be enrolled again.
     // A stale active profile otherwise makes NetBird report "already connected" and ignore the key.
+    // Only a connection to this node's own management is ended for that.
+    let before = settled_management(netbird, within.min(SETTLE));
+    refuse_another_network(&before, bundle, peer_name.is_some())?;
     if peer_name.is_none() {
-        let before = settled_management(netbird, within.min(SETTLE));
-        refuse_another_network(&before, bundle)?;
         disconnect(netbird, &before, within.min(SETTLE))?;
     } else {
         let _ = Command::new(netbird).arg("down").status().map_err(|error| error.to_string())?;
@@ -3886,7 +3892,6 @@ esac
     /// Tracker #6683: the owner may reach the primary over that other network.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6683"]
     fn the_primarys_join_does_not_end_a_connection_to_another_network() {
         let other = "https://vpn.example.net:443";
         for (fault, named) in [(None, other), (Some("trying"), other), (Some("mute"), "netbird status")] {
