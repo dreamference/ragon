@@ -2655,9 +2655,7 @@ class DreamferenceCLIController:
             if diffusion_on
             else "Stop the running model server",
         )
-        stop_parser.add_argument(
-            "--port", type=int, help="Port of the server to stop"
-        )
+        stop_parser.add_argument("--port", type=int, help="Port of the server to stop")
         stop_parser.add_argument(
             "--diffusion-port",
             type=int,
@@ -2672,9 +2670,7 @@ class DreamferenceCLIController:
             if diffusion_on
             else "Remove the model server's container",
         )
-        remove_parser.add_argument(
-            "--port", type=int, help="Port of the server to remove"
-        )
+        remove_parser.add_argument("--port", type=int, help="Port of the server to remove")
         remove_parser.add_argument(
             "--diffusion-port",
             type=int,
