@@ -430,12 +430,12 @@ AccountsAdmin.run(parser.parse_args(sys.argv[3:]), store)
 """
 
 
-@pytest.mark.parametrize("unlinked", [0, 1])
-def test_a_move_killed_during_the_removal_is_named_and_can_be_restored(tmp_path, capsys, unlinked):
+def _killed_move(tmp_path, unlinked):
+    """A move whose process dies in the removal: rows and index lines are gone, files are not."""
     home = _home(tmp_path)
     store, move = _move_command(tmp_path, home)
-    before = AccountsThreadMove.manifest(home)
     manifest = tmp_path / "m1.json"
+    before = AccountsThreadMove.manifest(home)
     args = [*move, "--manifest", str(manifest), "--backup", str(tmp_path / "b1")]
     killed = subprocess.run(
         [sys.executable, "-c", KILLED_MOVE, str(tmp_path / "a.db"), str(unlinked), *args],
@@ -447,19 +447,101 @@ def test_a_move_killed_during_the_removal_is_named_and_can_be_restored(tmp_path,
     )
     assert killed.returncode == 9, killed.stderr
     assert AccountsThreadMove.manifest(home) != before
-    # A second run neither calls the thread moved nor touches what is left of it.
-    left = AccountsThreadMove.manifest(home)
-    again = ["--manifest", str(tmp_path / "m2.json"), "--backup", str(tmp_path / "b2")]
-    assert _admin(store, [*move, *again]) == 0
-    summary = json.loads(capsys.readouterr().out)
-    reasons = {u["id"]: u["reason"] for u in summary["uncertain"]}
-    assert summary["moved"] == summary["already"] == []
-    assert "--restore" in reasons[THEIR_SIGNAL]
-    assert AccountsThreadMove.manifest(home) == left
     restore = ["user", "move-threads", "erin", "--restore", str(manifest)]
+    again = [*move, "--manifest", str(tmp_path / "m2.json"), "--backup", str(tmp_path / "b2")]
+    return home, store, before, again, restore
+
+
+@pytest.mark.parametrize("unlinked", [0, 1])
+def test_a_move_killed_during_the_removal_is_finished_by_a_second_run(tmp_path, capsys, unlinked):
+    home, store, before, again, restore = _killed_move(tmp_path, unlinked)
+    root = tmp_path / "root"
+    copy = AccountsThreadMove.manifest(root)
+    left = AccountsThreadMove.manifest(home)
+    assert _admin(store, [*again, "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["finish"] == [THEIR_SIGNAL]
+    assert AccountsThreadMove.manifest(home) == left
+    assert _admin(store, again) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["finish"] == summary["already"] == [THEIR_SIGNAL]
+    assert summary["moved"] == summary["uncertain"] == []
+    assert AccountsThreadMove.manifest(root) == copy
+    assert not AccountsThreadMove._leftovers(home, root, THEIR_SIGNAL)
+    # The first move's manifest still undoes all of it.
     assert _admin(store, restore) == 0
     assert AccountsThreadMove.manifest(home) == before
-    assert AccountsThreadMove.manifest(tmp_path / "root")["threads"] == []
+    assert AccountsThreadMove.manifest(root)["threads"] == []
+
+
+def test_a_second_run_keeps_what_the_root_does_not_hold(tmp_path, capsys):
+    home, store, before, again, restore = _killed_move(tmp_path, 0)
+    changed = next((home / "sessions").rglob(f"rollout-*-{THEIR_SIGNAL}.jsonl"))
+    changed.write_text(changed.read_text(encoding="utf-8") + "{}\n", encoding="utf-8")
+    left = AccountsThreadMove.manifest(home)
+    assert _admin(store, again) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["finish"] == summary["moved"] == summary["already"] == []
+    assert "--restore" in {u["id"]: u["reason"] for u in summary["uncertain"]}[THEIR_SIGNAL]
+    assert AccountsThreadMove.manifest(home) == left
+    assert _admin(store, restore) == 0
+    assert AccountsThreadMove.manifest(home) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a folder cannot be opened to be synced on Windows")
+def test_the_backup_and_the_manifest_are_on_the_disk_before_anything_is_removed(tmp_path):
+    home = _home(tmp_path)
+    store, move = _move_command(tmp_path, home)
+    backup, manifest = tmp_path / "kept" / "b", tmp_path / "records" / "m.json"
+    sync, remove = AccountsThreadMove._sync, AccountsThreadMove._remove
+    synced, at_removal = [], []
+
+    def recorded(path):
+        synced.append((path, manifest.exists()))
+        sync(path)
+
+    def removing(where, items):
+        at_removal.extend(synced)
+        remove(where, items)
+
+    with (
+        patch.object(AccountsThreadMove, "_sync", side_effect=recorded),
+        patch.object(AccountsThreadMove, "_remove", side_effect=removing),
+    ):
+        assert _admin(store, [*move, "--backup", str(backup), "--manifest", str(manifest)]) == 0
+    folders = [p for p in backup.rglob("*") if p.is_dir() and not p.is_symlink()]
+    assert folders
+    paths = {path for path, _ in at_removal}
+    assert {*folders, backup, backup.parent, tmp_path} <= paths
+    assert (manifest.parent, True) in at_removal  # the rename to the manifest's name
+
+
+@pytest.mark.parametrize("first", ["move", "restore"])
+def test_a_move_and_a_restore_of_the_same_homes_run_one_at_a_time(tmp_path, capsys, first):
+    home = _home(tmp_path)
+    store, move = _move_command(tmp_path, home)
+    manifest = tmp_path / "m1.json"
+    command = [*move, "--manifest", str(manifest), "--backup", str(tmp_path / "b1")]
+    restore = ["user", "move-threads", "erin", "--restore", str(manifest)]
+    other = [*move, "--manifest", str(tmp_path / "m2.json"), "--backup", str(tmp_path / "b2")]
+    name = "_remove" if first == "move" else "_restore"
+    if first == "restore":
+        assert _admin(store, command) == 0
+        command, other = restore, other
+    else:
+        other = restore
+    step = getattr(AccountsThreadMove, name)
+    nested = []
+
+    def meanwhile(*args):
+        if not nested:
+            nested.append(None)
+            nested[0] = _admin(store, other)
+        step(*args)
+
+    with patch.object(AccountsThreadMove, name, side_effect=meanwhile):
+        assert _admin(store, command) == 0
+    assert nested == [1]
+    assert "is running" in "".join(capsys.readouterr())
 
 
 @pytest.mark.skipif(
