@@ -1375,7 +1375,7 @@ def test_reinstall_clears_interrupted_update_journal(tmp_path, release_server):
     ("tool", "target", "said"),
     [
         ("tar", '/mac/lib/.step."*"/ragon-engine-macos', "❌ engine:"),
-        ("install", '/mac/lib/bin/ragon-telemetry-export', "❌ ragon for the node daemon"),
+        ("install", "/mac/lib/bin/ragon-telemetry-export", "❌ ragon for the node daemon"),
     ],
 )
 def test_a_reinstall_that_replaced_ragon_and_then_failed_clears_the_update_journal(
