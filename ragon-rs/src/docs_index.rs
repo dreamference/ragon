@@ -101,10 +101,15 @@ pub fn run_cli(args: &[String]) -> i32 {
 }
 
 fn run_cli_on(
-    args: &[String], binary: Option<PathBuf>, _platform: &str, errors: &mut impl std::io::Write,
+    args: &[String], binary: Option<PathBuf>, platform: &str, errors: &mut impl std::io::Write,
 ) -> i32 {
     let Some(binary) = binary else {
-        let _ = writeln!(errors, "The local file index (ragon-docs) is not installed: a release installs it on Linux, and `ragon-admin codex build` builds it.");
+        let message = if platform == "linux" {
+            "The local file index (ragon-docs) is not installed: a release installs it on Linux, and `ragon-admin codex build` builds it."
+        } else {
+            "The local file index (ragon-docs) is available on Linux only."
+        };
+        let _ = writeln!(errors, "{message}");
         return 1;
     };
     match ragon_safegit::programs::given(&binary).and_then(|mut command| command.args(args).status()) {
@@ -187,7 +192,6 @@ mod tests {
     static BIN_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
-    #[ignore = "bug #6510: missing documents binary suggests the Linux build on macOS"]
     fn mac_missing_docs_reports_platform_limit() {
         let args = ["status".to_string()];
         let mut errors = Vec::new();
