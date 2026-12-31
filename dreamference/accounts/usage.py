@@ -3,7 +3,7 @@
 Four counters per user and UTC day, counts only:
 
 - `devices`: signed-in devices, the user's live refresh tokens, sampled from the account store;
-- `sessions`: running sessions, the day's peak, sent by the web crate's tally (`ragon-rs/web/src/usage.rs`);
+- `sessions`: the day's observed peak of local browser sign-ins and live public web sessions;
 - `tokens`: input plus output tokens, read from the AUTH usage ledger (`AccountsStore.usage`), the
   one place tokens are counted, so nothing is counted twice;
 - `api_keys`: the user's live API keys, sampled from the account store.
@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
-from dreamference.accounts.accounts_store import USERNAME_PATTERN, AccountsStore
+from dreamference.accounts.accounts_store import PUBLIC_WEB_MACHINE, USERNAME_PATTERN, AccountsStore
 
 SCHEMA: Final[str] = """
 CREATE TABLE IF NOT EXISTS usage_counters (
@@ -36,6 +36,7 @@ BY_GROUP: Final[str] = "group"
 BY_DAY: Final[str] = "day"
 GROUPINGS: Final[tuple[str, ...]] = (BY_USER, BY_GROUP, BY_DAY)
 DAY_FORMAT: Final[re.Pattern[str]] = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+WEB_CLIENT_ID: Final[str] = "ragon-web"
 RETENTION_DAYS: Final[int] = 400
 MAX_USERS: Final[int] = 500
 MAX_COUNT: Final[int] = 1_000_000
@@ -55,7 +56,7 @@ TEXT: Final[dict[str, str]] = {
     "column_group": "group",
     "column_day": "day",
     "column_devices": "signed-in devices",
-    "column_sessions": "running sessions (peak)",
+    "column_sessions": "web sessions (peak)",
     "column_tokens": "tokens",
     "column_api_keys": "API keys",
 }
@@ -79,17 +80,13 @@ class UsageCounters:
         """Today's UTC date."""
         return time.strftime("%Y-%m-%d", time.gmtime(self.clock()))
 
-    def sample(self) -> int:
-        """Records each live user's signed-in devices and API keys for today (the day's peak).
-
-        Also drops counter rows older than `RETENTION_DAYS`.
-
-        Returns:
-            int: The number of users sampled.
-        """
+    def sample(self, user_id: str | None = None) -> int:
+        """Records today's account peaks, pruning old rows during the all-user sample."""
         day, db = self.today(), self.store.db
         users = db.execute(
             "SELECT user_id FROM users WHERE removed IS NULL AND service = 0"
+            " AND (? IS NULL OR user_id = ?)",
+            (user_id, user_id),
         ).fetchall()
         for row in users:
             uid = row["user_id"]
@@ -101,11 +98,31 @@ class UsageCounters:
             keys = db.execute(
                 "SELECT COUNT(*) FROM keys WHERE user_id = ? AND revoked IS NULL", (uid,)
             ).fetchone()[0]
-            self._upsert(day, uid, devices=devices, api_keys=keys)
-        cutoff = time.strftime("%Y-%m-%d", time.gmtime(self.clock() - RETENTION_DAYS * 86400))
-        db.execute("DELETE FROM usage_counters WHERE day < ?", (cutoff,))
+            sessions = self._local_web_sessions(uid)
+            if user_id is None or devices or keys or sessions:
+                self._upsert(day, uid, devices=devices, api_keys=keys, sessions=sessions)
+        if user_id is None:
+            cutoff = time.strftime("%Y-%m-%d", time.gmtime(self.clock() - RETENTION_DAYS * 86400))
+            db.execute("DELETE FROM usage_counters WHERE day < ?", (cutoff,))
         db.commit()
         return len(users)
+
+    def _local_web_sessions(self, user_id: str) -> int:
+        """Browser sign-ins owned by Accounts. The public listener owns its own lifetimes."""
+        return int(
+            self.store.db.execute(
+                "SELECT COUNT(*) FROM tokens WHERE user_id = ? AND revoked IS NULL"
+                " AND client_id = ? AND machine != ?",
+                (user_id, WEB_CLIENT_ID, PUBLIC_WEB_MACHINE),
+            ).fetchone()[0]
+        )
+
+    def note_public_web_sessions(self, user_id: str, count: object) -> None:
+        """Records the web listener's live count alongside local browser sign-ins."""
+        self._check_count(count)
+        assert isinstance(count, int)
+        self._upsert(self.today(), user_id, sessions=self._local_web_sessions(user_id) + count)
+        self.store.db.commit()
 
     def note_sessions(self, username: str, running: int) -> None:
         """Raises today's running-session peak of one user to `running` if higher.
@@ -300,9 +317,10 @@ class UsageCounters:
         columns = ", ".join(counts)
         marks = ", ".join("?" for _ in counts)
         updates = ", ".join(f"{c} = MAX({c}, excluded.{c})" for c in counts)
+        raised = " OR ".join(f"excluded.{c} > {c}" for c in counts)
         self.store.db.execute(
             f"INSERT INTO usage_counters (day, user_id, {columns}) VALUES (?, ?, {marks})"
-            f" ON CONFLICT(day, user_id) DO UPDATE SET {updates}",
+            f" ON CONFLICT(day, user_id) DO UPDATE SET {updates} WHERE {raised}",
             (day, user_id, *counts.values()),
         )
 

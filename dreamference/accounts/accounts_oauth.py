@@ -9,8 +9,10 @@ carries a password, a token or a key, and a sign-in failure never says which hal
 import base64
 import binascii
 import contextlib
+import hmac
 import json
 import re
+import sqlite3
 import urllib.parse
 from collections.abc import Callable
 from http import HTTPStatus
@@ -82,6 +84,7 @@ from dreamference.accounts.accounts_step_up import (
 from dreamference.accounts.accounts_store import (
     KEY_PREFIX,
     MAX_ADMIN_KEY_LIFE,
+    PUBLIC_WEB_MACHINE,
     ROLE_ADMIN,
     AccountsStore,
 )
@@ -91,6 +94,7 @@ from dreamference.accounts.accounts_user_admin import NAMED_PATH, AccountsUserAd
 from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.accounts.refresh_rotation import RefreshRotation
+from dreamference.accounts.usage import WEB_CLIENT_ID, UsageCounters
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
     PAIRING_COMPLETE_PATH,
@@ -108,7 +112,7 @@ RETRY_AFTER: Final[str] = "Retry-After"
 GRANT_PASSWORD: Final[str] = "password"
 GRANT_REFRESH: Final[str] = "refresh_token"
 JSON_TYPE: Final[str] = "application/json"
-RESERVED_CLIENT: Final[str] = "ragon-web"
+RESERVED_CLIENT: Final[str] = WEB_CLIENT_ID
 
 
 def reserved_lookalike(client_id: str) -> bool:
@@ -236,6 +240,7 @@ class AccountsOauth:
         self.bindings = AccountsBindings(store)
         self.step_up = AccountsStepUp(store, log=self.log)
         self.usage = AccountsUsage(store)
+        self.usage_counters = UsageCounters(store)
         self.rotation = RefreshRotation(store)
         self.plugins = AccountsPluginMirror(self)
         self.pairing = PairingRequests(store)
@@ -276,6 +281,7 @@ class AccountsOauth:
             BINDINGS_PATH: ((GET, POST), self.bindings_root),
             BINDINGS_PATH + "/redeem": ((POST,), self.redeem_binding),
             USAGE_PATH: ((GET,), self.usage_read),
+            "/internal/usage/web-sessions": ((POST,), self.web_session_usage),
             USAGE_PATH + "/unauthenticated": ((GET, POST), self.usage_unauthenticated),
         }
         # An administrator's read-only watch of a remote-control host (ruling S23).
@@ -421,7 +427,16 @@ class AccountsOauth:
     def new_session(self, user: dict[str, Any], client_id: str, machine: str) -> dict[str, Any]:
         """Opens a session for the user and answers its token set."""
         refresh, session_id = self.store.open_session(user["username"], client_id, machine)
+        self.sample_usage(user["user_id"])
         return self.token_set(user, client_id, machine, session_id, refresh)
+
+    def sample_usage(self, user_id: str | None = None) -> None:
+        """Observes account peaks without failing an already committed sign-in or key change."""
+        try:
+            self.usage_counters.sample(user_id)
+        except sqlite3.Error as error:
+            self.store.db.rollback()
+            self.log(f"usage sample will retry: {type(error).__name__}")
 
     # ----- routing ------------------------------------------------------------------------
 
@@ -651,6 +666,7 @@ class AccountsOauth:
             refresh, sid = self.store.open_session(username, client_id, "Browser")
             tokens = self.token_set(user, client_id, "Browser", sid, refresh)
             tokens["browser_cookie"] = self.store.remember_browser(sid, user["user_id"])
+            self.sample_usage(user["user_id"])
             return 200, {}, tokens
         return 200, {}, self.new_session(user, client_id, machine)
 
@@ -1266,6 +1282,7 @@ class AccountsOauth:
             key = self.store.mint_key(user["username"], name, client="ragon")
         except AccountsError as error:
             return self.api_error(409, "key_exists", str(error))
+        self.sample_usage(user["user_id"])
         return 200, {}, {"name": name, "key": key}
 
     def revoke_own_key(self, user: dict[str, Any], name: str) -> Answer:
@@ -1631,6 +1648,38 @@ class AccountsOauth:
             else self.usage.for_user(user["username"], days)
         )
         return 200, {}, {"usage": rows}
+
+    def web_session_usage(self, headers: dict[str, str], body: bytes) -> Answer:
+        """Accepts a counts-only observation from the local public web listener."""
+        from dreamference.node.service_key import ServiceKey
+
+        local_key = ServiceKey.read()
+        credential = self.credential(headers)
+        if (
+            not local_key
+            or not credential
+            or not hmac.compare_digest(credential.encode(), local_key.encode())
+        ):
+            return self.unauthorized()
+        caller = self.caller(headers)
+        if caller is None or not caller[0]["service"]:
+            return self.unauthorized()
+        session = self.rotation.live_credential(headers.get("x-ragon-web-session", ""))
+        if (
+            session is None
+            or session["client_id"] != RESERVED_CLIENT
+            or session["machine"] != PUBLIC_WEB_MACHINE
+            or session["service"]
+        ):
+            return self.unauthorized()
+        fields = self.parse_body(headers, body)
+        if fields is None or set(fields) != {"sessions"}:
+            return self.api_error(400, "invalid_request", "Send only the web session count.")
+        try:
+            self.usage_counters.note_public_web_sessions(session["user_id"], fields["sessions"])
+        except AccountsError as error:
+            return self.api_error(400, "invalid_request", str(error))
+        return 200, {}, {}
 
     def usage_unauthenticated(self, headers: dict[str, str], body: bytes) -> Answer:
         """A node's daily unauthenticated counts (POST) and the admin's read of them (GET)."""

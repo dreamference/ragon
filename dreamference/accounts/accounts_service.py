@@ -471,6 +471,11 @@ class AccountsService:
             cls.log(f"account erasure will retry: {type(error).__name__}")
 
     @classmethod
+    def _maintain_primary(cls, oauth: AccountsOauth, life: AccountLifecycle) -> None:
+        cls._sweep_removed(life)
+        oauth.sample_usage()
+
+    @classmethod
     def main(cls, argv: list[str] | None = None) -> int:
         """Runs the service until interrupted.
 
@@ -543,9 +548,9 @@ class AccountsService:
         try:
             if isinstance(oauth, AccountsOauth):
                 life = AccountLifecycle(oauth.store)
-                cls._sweep_removed(life)
+                cls._maintain_primary(oauth, life)
                 if isinstance(httpd, AccountsParallelServer):
-                    httpd.maintenance = lambda: cls._sweep_removed(life)
+                    httpd.maintenance = lambda: cls._maintain_primary(oauth, life)
                 Thread(
                     target=oauth.remote_policy.feedback.sweep_until_stopped,
                     args=(stop_feedback, cls.log),

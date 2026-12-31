@@ -95,6 +95,13 @@ class RefreshRotation:
         store.db.execute(FORGET_USED)
         store.db.commit()
 
+    def live_credential(self, token: str) -> sqlite3.Row | None:
+        """Resolves a current refresh token or an unredeemed offer without rotating it."""
+        digest = _hash(token)
+        return self._live(digest, "t.token_hash = ?") or self._live(
+            digest, "t.rowid IN (SELECT session_id FROM refresh_chain WHERE offer_hash = ?)"
+        )
+
     def redeem(
         self, token: str, accept: Callable[[str], bool] | None = None
     ) -> dict[str, Any] | None:
