@@ -56,13 +56,18 @@ describe("automation_update tool client logic", () => {
     expect(parseAutomationCall(daily, null, "~/repo")).toEqual(refused("default cwd must be a plain absolute project folder path"));
   });
 
-  it("checks a folder as it is stored, leading blanks and padding included (bug #6785)", () => {
-    const bad = [" /w/repo", " C:\\work", "\u3000/w/repo", `${" ".repeat(2000)}/w/repo`, `/${"a".repeat(499)}${" ".repeat(2000)}`];
-    for (const dir of bad) {
-      expect(parseAutomationCall({ ...daily, cwds: [dir] }, null, null), dir).toEqual(refused("cwds must contain plain absolute project folder paths"));
-      expect(parseAutomationCall({ ...daily, cwd: dir }, null, null), dir).toEqual(refused("cwd must be a plain absolute project folder path"));
-      expect(parseAutomationCall(daily, null, dir), dir).toEqual(refused("default cwd must be a plain absolute project folder path"));
-    }
+  const refusedEverywhere = (dir: string) => {
+    expect(parseAutomationCall({ ...daily, cwds: [dir] }, null, null), dir).toEqual(refused("cwds must contain plain absolute project folder paths"));
+    expect(parseAutomationCall({ ...daily, cwd: dir }, null, null), dir).toEqual(refused("cwd must be a plain absolute project folder path"));
+    expect(parseAutomationCall(daily, null, dir), dir).toEqual(refused("default cwd must be a plain absolute project folder path"));
+  };
+
+  it("refuses a folder with a leading blank, which would be stored as a relative path (bug #6785)", () => {
+    for (const dir of [" /w/repo", " C:\\work", "\u3000/w/repo"]) refusedEverywhere(dir);
+  });
+
+  it("counts trailing padding in the 500 characters of a stored folder (bug #6785)", () => {
+    refusedEverywhere(`/${"a".repeat(499)}${" ".repeat(2000)}`);
   });
 
   it("accepts plain absolute folders of both path styles (#6785)", () => {

@@ -15,7 +15,7 @@ fixture=$(cd "$fixture" && pwd -P)
 evidence=${RUN_EVIDENCE:-}
 if [[ -n $evidence ]]; then mkdir -p "$evidence" && evidence=$(cd "$evidence" && pwd -P); else evidence=$fixture; fi
 
-# The #6785 cases, all passed and exactly 5 of them.
+# The #6785 cases, all passed and exactly 6 of them.
 check() {
     export CI=1 GIT_TERMINAL_PROMPT=0 TMPDIR="$fixture"
     mkdir -p "$fixture/ragon-rs" || return 1
@@ -27,7 +27,7 @@ check() {
             npm ci --ignore-scripts --no-audit --no-fund &&
             npx vitest run src/automationtool.test.ts -t '#6785' --reporter=json --outputFile="$evidence/6785.json" &&
             node -e 'const r = require(process.argv[1]); process.exit(r.success && r.numPassedTests === Number(process.argv[2]) ? 0 : 1)' \
-                "$evidence/6785.json" 5
+                "$evidence/6785.json" 6
     ) >"$evidence/6785.log" 2>&1 || { tail -n 30 "$evidence/6785.log"; return 1; }
 }
 
