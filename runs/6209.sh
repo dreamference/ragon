@@ -10,9 +10,13 @@ rm "$fixture/source/ragon-rs/Cargo.toml"
 export CARGO_TARGET_DIR="$fixture/target" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 (cd "$fixture/source/ragon-rs" && cargo test --manifest-path remote-node/Cargo.toml --lib -- \
-    --exact box_deploy::tests::remove_keeps_the_manifest_when_the_package_purge_fails) 2>&1 | tee "$RUN_EVIDENCE/cargo.log"
+    --exact box_deploy::tests::remove_keeps_the_manifest_when_the_package_purge_fails \
+    box_deploy::tests::remove_keeps_the_manifest_when_the_config_or_sshd_is_not_restored) 2>&1 |
+    tee "$RUN_EVIDENCE/cargo.log"
 expect_cargo_pass "$RUN_EVIDENCE/cargo.log" box_deploy::tests::remove_keeps_the_manifest_when_the_package_purge_fails
+expect_cargo_pass "$RUN_EVIDENCE/cargo.log" box_deploy::tests::remove_keeps_the_manifest_when_the_config_or_sshd_is_not_restored
 prepare_run_python || exit 1
 cd "$fixture/source"
-run_pytest 2 tests/test_remote_access.py::test_box_remove_fails_and_keeps_manifest_when_package_purge_fails
+run_pytest 5 tests/test_remote_access.py::test_box_remove_fails_and_keeps_manifest_when_package_purge_fails \
+    tests/test_remote_access.py::test_box_remove_keeps_manifest_when_a_restore_or_reload_fails
 finish_run

@@ -5,7 +5,7 @@ has() { grep -qx "$1" "$manifest" 2>/dev/null; }
 systemctl disable --now ragon-relay.service 2>/dev/null
 rm -f /etc/systemd/system/ragon-relay.service
 systemctl daemon-reload
-if [ -f /etc/haproxy/haproxy.cfg.ragon-orig ]; then mv -f /etc/haproxy/haproxy.cfg.ragon-orig /etc/haproxy/haproxy.cfg; fi
+if [ -f /etc/haproxy/haproxy.cfg.ragon-orig ]; then mv -f /etc/haproxy/haproxy.cfg.ragon-orig /etc/haproxy/haproxy.cfg || failed=1; fi
 if has haproxy=installed; then
   systemctl disable --now haproxy 2>/dev/null
   if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q haproxy >/dev/null || failed=1; else dnf remove -y -q haproxy >/dev/null || failed=1; fi
@@ -23,11 +23,11 @@ elif has firewall=firewalld; then
   firewall-cmd --quiet --reload
 fi
 rm -f /etc/ssh/sshd_config.d/ragon-tunnel.conf
-sshd -t && { systemctl reload ssh 2>/dev/null || systemctl reload sshd; }
+sshd -t && { systemctl reload ssh 2>/dev/null || systemctl reload sshd; } || failed=1
 pkill -u ragon-tunnel 2>/dev/null; userdel -r ragon-tunnel 2>/dev/null
 userdel ragon-relay 2>/dev/null
 if [ "$failed" -ne 0 ]; then
-  echo 'haproxy could not be removed; run the removal again' >&2
+  echo 'the box is not clean yet; run the removal again' >&2
   find /opt/ragon-relay -mindepth 1 ! -name MANIFEST -exec rm -rf {} +
   exit 1
 fi
