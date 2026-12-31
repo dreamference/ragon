@@ -19,7 +19,9 @@ try {
   & $Python -m pytest -q -p no:cacheprovider "$T::test_an_existing_pdf_at_a_long_ordinary_path_is_opened" `
     "$T::test_a_path_is_long_by_what_windows_counts" "$T::test_a_long_unicode_pdf_path_is_rendered_by_the_worker" |
     Tee-Object -Variable Lines | Out-Host
-  if (@($Lines | Where-Object { "$_" -match '^(=+ )?3 passed( in |,? \d+ warnings? in )' }).Count -eq 1) { $Result = 'PASS' }
+  $PytestExit = $LASTEXITCODE
+  if ($PytestExit -eq 0 -and
+      @($Lines | Where-Object { "$_" -match '^(=+ )?3 passed( in |,? \d+ warnings? in )' }).Count -eq 1) { $Result = 'PASS' }
 } finally {
   Pop-Location
 }
