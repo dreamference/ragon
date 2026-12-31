@@ -26,6 +26,7 @@ pruned a day after the sender fetched them, and unfetched ones after 14 days (§
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -104,6 +105,9 @@ LOCK_FILES: Final[tuple] = (
 # What `--out` may name: a path inside the worktree.
 OUT_PATH: Final[re.Pattern] = re.compile(r"[A-Za-z0-9._-][A-Za-z0-9._/-]{0,200}")
 _EXPANDUSER_NAME: Final[str] = "expanduser"
+# `--out .`, the repository itself, and git's way of writing a true setting.
+_WHOLE_TREE: Final[str] = "."
+_GIT_TRUE: Final[str] = "true"
 
 
 def _expanduser(path: str) -> str:
@@ -1107,6 +1111,9 @@ class NodeJob:
     def _commit(cls, record: dict[str, Any], tree: Path, admin: Path) -> str | None:
         """Commits what `git status` shows on `job/<id>`; None when the job changed nothing.
 
+        The `--out` folder stays as the submitted commit has it. It was moved out of the tree, so
+        a tracked file there is missing without the job having deleted it.
+
         This runs outside the sandbox, so git is pointed at the worktree's administrative folder
         in the job repository and never at the worktree's `.git`, which the job could have
         replaced with a repository of its own: its hooks, fsmonitor or config would run here as
@@ -1128,9 +1135,25 @@ class NodeJob:
             f"user.email={record['author']['email']}",
         ]
         first_line = shlex.join(record["command"])[:72]
+        steps = [("add", ["add", "-A"])]
+        # `_keep_out` never moves the whole tree.
+        out = posixpath.normpath(record.get("out") or _WHOLE_TREE)
+        if out != _WHOLE_TREE:
+            # On a case-insensitive disk `--out CKPT` moves the tracked `ckpt` folder too.
+            folded = cls._git([*location, "config", "--bool", "core.ignorecase"])
+            magic = "top,literal,icase" if folded.stdout.strip() == _GIT_TRUE else "top,literal"
+            steps.append(("reset", ["reset", "-q", record["commit"], "--", f":({magic}){out}"]))
+        for step, arguments in steps:
+            result = cls._git([*location, *arguments])
+            if result.returncode != 0:
+                raise RuntimeError(f"git {step} failed: {result.stderr.strip()[-200:]}")
+        if (
+            out != _WHOLE_TREE
+            and cls._git([*location, "diff", "--cached", "--quiet"]).returncode == 0
+        ):
+            return None
         for step, arguments in (
             ("checkout", ["checkout", "-q", "-b", branch]),
-            ("add", ["add", "-A"]),
             ("commit", [*identity, "commit", "-q", "-m", f"job: {first_line}"]),
         ):
             result = cls._git([*location, *arguments])

@@ -3230,9 +3230,9 @@ def test_out_files_are_kept_beside_the_job_and_never_committed(job_node, capsysb
             NodeJob.validate(job_request(**changes))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6268: tracked files under --out are committed deleted")
+@pytest.mark.parametrize("out", ["ckpt", "./ckpt", "CKPT"])
 @pytest.mark.parametrize("elsewhere", [True, False])
-def test_out_on_a_tracked_folder_leaves_it_out_of_the_commit(job_node, tmp_path, elsewhere):
+def test_out_on_a_tracked_folder_leaves_it_out_of_the_commit(job_node, tmp_path, elsewhere, out):
     from dreamference.node import NodeJob
 
     def run(*args):
@@ -3252,20 +3252,35 @@ def test_out_on_a_tracked_folder_leaves_it_out_of_the_commit(job_node, tmp_path,
     script = "echo w > ckpt/w.bin && echo new > ckpt/base.txt && rm ckpt/old.txt"
     if elsewhere:
         script += " && echo two >> data.txt"
+    if out == "CKPT":
+        # A case-insensitive disk (macOS, Windows): git records it in the job repository, and
+        # `--out CKPT` names the tracked `ckpt` folder.
+        subprocess.run(
+            ["git", "--git-dir", str(job_node["repo"]), "config", "core.ignorecase", "true"],
+            check=True,
+        )
     job = NodeJob.submit(
-        job_request(commit=run("rev-parse", "HEAD"), out="ckpt", command=["bash", "-c", script]),
+        job_request(commit=run("rev-parse", "HEAD"), out=out, command=["bash", "-c", script]),
         "/x",
     )
     assert NodeJob.execute(job["id"]) == 0
     record = NodeJob.read(job["id"])
-    assert record["out_files"] == 3
+    # On a case-sensitive disk `CKPT` is another folder, which this job never made.
+    assert record["out_files"] == (3 if (tmp_path / "source" / out).exists() else 0)
     if not elsewhere:
         # Nothing but the output folder changed: there is nothing to commit.
         assert record["branch"] is None, record.get("note")
         return
     changed = subprocess.run(
-        ["git", "--git-dir", str(job_node["repo"]), "show", "--name-status", "--format="]
-        + [f"job/{job['id']}"],
+        [
+            "git",
+            "--git-dir",
+            str(job_node["repo"]),
+            "show",
+            "--name-status",
+            "--format=",
+            f"job/{job['id']}",
+        ],
         capture_output=True,
         text=True,
     ).stdout.split()
