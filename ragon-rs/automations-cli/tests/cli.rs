@@ -2496,7 +2496,6 @@ fn on_windows_add_and_resume_say_that_nothing_runs_until_a_scheduler_runs() {
 
 // Bug #2661: an import saves automations too.
 #[test]
-#[ignore = "bug #2661"]
 fn on_windows_nothing_is_imported_while_no_scheduler_runs() {
     let h = Harness::new();
     let from = h.env.cwd.join("upstream");

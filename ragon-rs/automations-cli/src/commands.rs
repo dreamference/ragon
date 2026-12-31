@@ -39,7 +39,7 @@ pub fn dispatch(system: &str, raw_args: &[String], env: &Environment) -> Output 
         Command::Resume { id, json } => cmd_set_status(system, env, &store, &id, AutomationStatus::Active, json),
         Command::Run { id, json } => cmd_run(env, &store, &id, json),
         Command::Rm { id, json } => cmd_rm(env, &store, &id, json),
-        Command::Import { from, json } => cmd_import(env, &store, from.as_deref(), json),
+        Command::Import { from, json } => cmd_import(system, env, &store, from.as_deref(), json),
         Command::Doctor { json } => run_doctor(env, &store, json),
         Command::Enable { dry_run } => crate::enable::run(env, dry_run),
         Command::Serve => cmd_serve(env),
@@ -1208,7 +1208,7 @@ fn import_skipping_symlinks(
     copy_res
 }
 
-fn cmd_import(env: &Environment, store: &AutomationStore, from: Option<&str>, json_out: bool) -> Output {
+fn cmd_import(system: &str, env: &Environment, store: &AutomationStore, from: Option<&str>, json_out: bool) -> Output {
     let upstream: PathBuf = match from {
         Some(raw) => {
             let p = Path::new(raw);
@@ -1221,6 +1221,9 @@ fn cmd_import(env: &Environment, store: &AutomationStore, from: Option<&str>, js
             1,
             "ragon automations import: source directory is the same as Ragon's CODEX_HOME\n",
         );
+    }
+    if let Some(why) = not_run_here(system, store) {
+        return Output::err(1, format!("ragon automations import: Nothing was imported. {why}\n"));
     }
 
     // Never follow symlinks inside `~/.codex/automations`: refuse if `automations/` itself is a
