@@ -658,6 +658,53 @@ def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
         assert str(port) in capsys.readouterr().out
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #5481: an inspect error removes the healthy sidecar",
+    raises=AssertionError,
+)
+def test_failed_inspect_does_not_remove_running_sidecar(monkeypatch, capsys):
+    """Docker reports a brief inspection error for a sidecar that has its port."""
+    from dreamference.hardware.model_matrix_registry import (
+        DEFAULT_DIFFUSION_MODEL_ALIAS,
+        DEFAULT_MODEL_ALIAS,
+    )
+    from dreamference.vllm_server import diffusion_server_manager
+    from dreamference.vllm_server.diffusion_openai_service import SERVING
+
+    container = "a" * 64
+    inspections = iter([(1, "", "daemon temporarily unavailable"), (0, "running 0", "")])
+    removed = []
+
+    def docker(command, **_):
+        assert command[0] == "docker"
+        if command[1] == "run":
+            return subprocess.CompletedProcess(command, 0, container + "\n", "")
+        if command[1] == "logs":
+            return subprocess.CompletedProcess(command, 0, f"[INFO] {SERVING} on port", "")
+        if command[1] == "inspect":
+            assert command[-1] == container
+            code, out, err = next(inspections)
+            return subprocess.CompletedProcess(command, code, out, err)
+        assert command[1:3] == ["rm", "-f"]
+        removed.append(command[-1])
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    with socket.socket() as vacant:
+        vacant.bind((LOCAL, 0))
+        port = vacant.getsockname()[1]
+    manager = diffusion_server_manager.DiffusionServerManager(host=f"http://localhost:{port}")
+    monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(diffusion_server_manager, "START_POLL_S", 0)
+    monkeypatch.setattr(manager, "require_everything_here", lambda *args: None)
+    monkeypatch.setattr(manager, "image_is_here", lambda *_: True)
+
+    started = manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=port)
+
+    assert container not in removed, capsys.readouterr().out
+    assert started
+
+
 def test_gate_bridge_port(tmp_path):
     """The host-network gate has a free loopback listener but an occupied gateway."""
     with socket.socket() as holder:
