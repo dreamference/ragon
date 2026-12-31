@@ -163,13 +163,20 @@ fn cmd_list(env: &Environment, store: &AutomationStore, json_out: bool) -> Outpu
                 None
             }
             Ok(reply) if reply.status == 200 => Some(reply),
-            _ => None,
+            Ok(reply) => {
+                warning = Some(format!("the primary did not list its automations: {}", api_error_msg(&reply)));
+                None
+            }
+            Err(err) => {
+                warning = Some(format!("the primary cannot be reached: {err}"));
+                None
+            }
         },
-        Err(err) if automatic => {
+        Ok(None) => None,
+        Err(err) => {
             warning = Some(err);
             None
         }
-        Ok(None) | Err(_) => None,
     };
     if let Some(reply) = &reply
         && let Some(remote_list) = reply.body.get("automations").and_then(Value::as_array)
@@ -267,28 +274,33 @@ fn cmd_show(env: &Environment, store: &AutomationStore, id: &str, json_out: bool
     }
     match store.load(id) {
         Ok(item) => render_local_show(env, store, &item, json_out),
-        Err(AutomationError::NotFound(_)) => {
-            let primary = ApiClient::primary(env);
-            if let Err(err) = &primary
-                && env.primary_api_url.is_none()
-            {
-                return Output::err(1, format!("ragon automations show: {err}\n"));
-            }
-            if let Ok(Some(mut client)) = primary
-                && let Ok(reply) = client.request("GET", "/api/automations", None)
-                && reply.status == 200
-                && let Some(found) = reply
-                    .body
-                    .get("automations")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.iter().find(|v| v.get("id").and_then(Value::as_str) == Some(id)))
-            {
-                return render_remote_show(env, found, json_out);
-            }
-            Output::err(1, format!("ragon automations show: automation `{id}` not found\n"))
-        }
+        Err(AutomationError::NotFound(_)) => show_from_primary(env, id, json_out),
         Err(err) => Output::err(1, format!("ragon automations show: {err}\n")),
     }
+}
+
+/// An automation this computer does not hold: ask the primary, and say when it cannot be asked.
+fn show_from_primary(env: &Environment, id: &str, json_out: bool) -> Output {
+    let failed = |message: String| Output::err(1, format!("ragon automations show: {message}\n"));
+    let not_found = || failed(format!("automation `{id}` not found"));
+    let mut client = match ApiClient::primary(env) {
+        Ok(Some(client)) => client,
+        Ok(None) => return not_found(),
+        Err(err) => return failed(err),
+    };
+    let reply = match client.request("GET", "/api/automations", None) {
+        Ok(reply) => reply,
+        Err(err) => return failed(format!("the primary cannot be reached: {err}")),
+    };
+    if reply.status != 200 {
+        return failed(format!("the primary did not list its automations: {}", api_error_msg(&reply)));
+    }
+    reply
+        .body
+        .get("automations")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find(|v| v.get("id").and_then(Value::as_str) == Some(id)))
+        .map_or_else(not_found, |found| render_remote_show(env, found, json_out))
 }
 
 fn render_local_show(

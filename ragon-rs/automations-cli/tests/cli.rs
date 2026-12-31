@@ -1003,7 +1003,6 @@ fn malformed_primary_index_node_blocks_mutations() {
 
 /// Tracker #6727: a primary that cannot be reached, or does not answer the list, is said so.
 #[test]
-#[ignore = "bug #6727"]
 fn list_and_show_say_when_the_primary_cannot_be_reached() {
     // Bound and dropped, so nothing listens there.
     let closed = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
