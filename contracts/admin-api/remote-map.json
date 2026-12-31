@@ -342,6 +342,7 @@
    "dreamference/remote/remote_relay_certificate.py": "the remote-access relay server, not a Ragon node",
    "dreamference/remote/remote_tunnel.py": "the tunnel to the remote-access relay",
    "dreamference/remote/remote_windows_service.py": "the tunnel to the remote-access relay",
+   "dreamference/remote/remote_unfinished_box.py": "names the ssh field of an unfinished relay server; runs no ssh",
    "dreamference/runner/safe_git.py": "refuses a repository's own ssh settings; runs no ssh to a node",
    "dreamference/node/__init__.py": "re-exports the node classes; runs nothing",
    "dreamference/node/fleet_hub_fetch.py": "bootstrap: the LAN weight copy of node provision, over its provisioning session",
