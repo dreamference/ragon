@@ -1935,3 +1935,59 @@ def test_the_recovery_command_goes_to_the_address_the_update_logged_in_to(fleet,
     assert provision(["spark-1"], os_update=True, via="spark-1-direct") == 1
     command = capsys.readouterr().out.split("start it with `")[1].split("`")[0]
     assert shlex.split(command)[1].split("@")[-1] == "spark-1-direct"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="FleetProbe uses a POSIX shell")
+@pytest.mark.xfail(strict=True, reason="bug #6274: a partial model is skipped on rerun")
+def test_a_rerun_fetches_a_partly_copied_model(fleet, tmp_path, monkeypatch):
+    from dreamference.node import fleet_probe
+
+    host, folder = "member", "models--org--m"
+    hub = tmp_path / "member-hub"
+    remote = hub / folder
+    blobs = remote / "blobs"
+    blobs.mkdir(parents=True)
+    (blobs / "weight").write_bytes(b"short")
+    snapshot = remote / "snapshots" / "revision"
+    snapshot.mkdir(parents=True)
+    (snapshot / "weights.safetensors").symlink_to("../../blobs/weight")
+
+    local = tmp_path / folder
+    (local / "blobs").mkdir(parents=True)
+    (local / "blobs" / "weight").write_bytes(b"complete weights")
+    local_snapshot = local / "snapshots" / "revision"
+    local_snapshot.mkdir(parents=True)
+    (local_snapshot / "weights.safetensors").symlink_to("../../blobs/weight")
+
+    # Supply the fixed machine readings and run the real generated model scan on the temp cache.
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    monkeypatch.setattr(
+        fleet_probe,
+        "BASE_SCRIPT",
+        """v() { printf '%s=%s\\n' "$1" "$2"; }
+hub="$HF_HUB_CACHE"
+v hub "$hub"
+v dgx 1
+v free_gb 500
+v searxng true
+""",
+    )
+    machine = StandIn(ready=True)
+    FakeSession.machines = {host: machine}
+    session = FakeSession(host, "fixture", tmp_path)
+    monkeypatch.setattr(
+        session,
+        "run",
+        lambda script: subprocess.run(
+            ["sh", "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=5
+        ),
+    )
+    provisioner = NodeProvisioner([host], {"model_source": "copy"})
+    provisioner.plan = {"folders": [folder], "copy_images": [], "pull_images": []}
+    provisioner.results[host] = {"done": []}
+
+    assert provisioner._step_probe(host, session)
+    assert provisioner._step_models(host, session)
+    assert f"rsync {local} {remote}" in machine.commands, (
+        "provisioning skipped rsync for a snapshot with a truncated blob"
+    )
