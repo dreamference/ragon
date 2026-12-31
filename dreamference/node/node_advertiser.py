@@ -147,10 +147,19 @@ class NodeAdvertiser:
             "install Avahi, which publishes the advertisement",
             yes=yes,
         ):
+            from dreamference.vllm_server.model_gate_tls import LOOPBACK_NAME, ModelGateTls
+
+            # The certificate has no addresses but loopback; a DNS server can know the plain name.
+            names = ModelGateTls.names()
+            plain = (
+                name for name in names if not name.endswith(".local") and name != LOOPBACK_NAME
+            )
+            origin = f"https://{next(plain, names[0])}:{cls.model_port()}"
             _say(
                 "❌ Avahi is not installed, so this node cannot be advertised: `sudo apt install avahi-daemon`, "
-                "then run this again. Until then sign in to it by address: "
-                "ragon login --primary https://<this machine's address>:8000."
+                "then run this again. Until then sign in to it by name: "
+                f"ragon login --primary {origin}. If that name is not found, give it this machine's "
+                "address in DNS or in the other machine's hosts file."
             )
             return False
         node_id = NodeIdentity.ensure()

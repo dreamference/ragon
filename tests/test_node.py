@@ -4393,11 +4393,6 @@ def test_enable_without_avahi_installs_it_or_publishes_nothing(machine, monkeypa
     assert not NodeServiceFile.service_path.exists()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #5500: the no-Avahi login hint gives an uncovered address",
-    raises=AssertionError,
-)
 def test_enable_without_avahi_prints_a_certificate_covered_login_origin(
     machine, monkeypatch, capsys, tmp_path
 ):
