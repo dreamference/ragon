@@ -75,11 +75,11 @@ A node that only announces an advisor on the network is never asked by a session
 
 ## What a consultation sends
 
-A consultation you ask for sends your question and the folder's uncommitted changes (`git diff HEAD`, cut short when it is very long) to the advisor node.
+A consultation you ask for sends your question, the folder's uncommitted changes (`git diff HEAD`) and its new files that Git does not track or ignore to the advisor node. The new files come from the whole repository, also when you ask in a subfolder. Long parts are cut short, and a binary or very large new file is only named.
 
-A consultation the session starts sends more: your messages in the session, its steps with the output of its commands, a summary of the session, and the changes in the folder since the session's first steps, commits included. Long parts are cut short.
+A consultation the session starts sends more: your messages in the session, its steps with the output of its commands, a summary of the session, and the changes in the folder since the session's first steps, commits and new files included. Long parts are cut short.
 
-The changes are the file contents as they stand in the diff, so anything secret in them is sent too, and so is anything secret in a message or a command's output. Commit, stash or remove what the advisor should not see before you ask, and set the level to `off`, or `RAGON_ADVISOR_LEVEL` to `off` for one session, when nothing should be sent on its own.
+The changes are the file contents as they stand in the diff, so anything secret in them is sent too, and so is anything secret in a message or a command's output. In a new file, what looks like a key, a password or a token is taken out first, but do not rely on it. Commit, stash or remove what the advisor should not see before you ask, or name it in `.gitignore` when it is a new file, and set the level to `off`, or `RAGON_ADVISOR_LEVEL` to `off` for one session, when nothing should be sent on its own.
 
 The advisor node is one of your own machines. Air gap limits a consultation to the paired node on your network. If the advisor cannot be reached when you ask, you get the reason and no advice.
 
