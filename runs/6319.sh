@@ -8,6 +8,9 @@ cd "$RUN_REPO"
 if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, toml, rich, argon2, cryptography, numpy'; then
     prepare_run_python
 fi
-run_pytest 2 tests/test_mac_sidecars.py::test_installed_mac_speech_provisions_or_reports_missing_weights \
-    tests/test_mac_sidecars.py::test_installer_main
+run_pytest 6 tests/test_mac_sidecars.py::test_installed_mac_speech_provisions_or_reports_missing_weights \
+    tests/test_mac_sidecars.py::test_installer_main \
+    tests/test_mac_sidecars.py::test_images_status_handles_unreadable_weights \
+    tests/test_mac_sidecars.py::test_model_status_uses_installed_plist \
+    tests/test_mac_sidecars.py::test_installer_leaves_images_unloaded_without_weights
 finish_run

@@ -37,6 +37,7 @@ from dreamference.chat.mac_platform_caps import (
 )
 from dreamference.chat.searxng_macos import DaemonState, Layout, Runner, SearxngMacDaemon
 from dreamference.chat.searxng_settings import UNWRITTEN, WRITTEN, SearxngSettings
+from dreamference.chat.speech_unavailable import SpeechUnavailable
 
 __all__ = [
     "DARWIN",
@@ -191,20 +192,19 @@ def _images_health(text: str, probe: Callable[[int], bool] | None) -> str:
     return f"degraded (port {', '.join(map(str, dead))} not answering)" if dead else text
 
 
-def _missing_model(name: str) -> bool:
+def _missing_model(name: str, folder: Path) -> bool:
     """Check the files the native backends actually need without loading or fetching them."""
-    if name == IMAGES:
-        from dreamference.chat.siglip_onnx_server import model_files
+    try:
+        if name == IMAGES:
+            from dreamference.chat.siglip_onnx_server import model_files
 
-        return not all(path.is_file() for path in model_files(DATA_ROOT / IMAGES))
-    if name == SPEECH:
-        from dreamference.chat.speech_faster_whisper import local_model_path
-        from dreamference.chat.speech_unavailable import SpeechUnavailable
+            return not all(path.is_file() for path in model_files(folder))
+        if name == SPEECH:
+            from dreamference.chat.speech_faster_whisper import local_model_path
 
-        try:
-            local_model_path(str(DATA_ROOT / SPEECH))
-        except (SpeechUnavailable, OSError):
-            return True
+            local_model_path(str(folder))
+    except (OSError, SpeechUnavailable):
+        return True
     return False
 
 
@@ -312,6 +312,27 @@ def unstated_cap(name: str) -> int:
     return _installed_limit(name) or DEFAULT_CAPS[name]
 
 
+def _installed_model_dir(name: str) -> Path | None:
+    try:
+        doc = plistlib.loads(_read_config(LAUNCH_DAEMONS / f"{_label(name)}.plist"))
+        if doc["Label"] != _label(name):
+            return None
+        args = doc["ProgramArguments"]
+        folder = Path(args[args.index("--model-dir") + 1])
+        return folder if folder.is_absolute() else None
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        AttributeError,
+        plistlib.InvalidFileException,
+        ExpatError,
+    ):
+        return None
+
+
 def _write_plist(path: Path, content: bytes) -> None:
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
@@ -397,7 +418,7 @@ class MacSidecars:
         owner: str | None = None,
         client_secret: str | None = None,
         chown: Callable[[int], None] = _chown_role,
-    ) -> dict[str, bool]:
+    ) -> dict[str, bool | None]:
         """Writes and bootstraps the named daemons (needs root).
 
         With `owner` (the role account the daemons run as) the log folder and the speech and image
@@ -408,7 +429,7 @@ class MacSidecars:
         All plists are rendered first, so a bad layout or cap installs nothing.
 
         Returns:
-            dict[str, bool]: Per sidecar, whether `launchctl bootstrap` succeeded.
+            Per sidecar, whether bootstrap succeeded, or None when missing weights defer it.
         """
         documents = cls.plists(layout, caps, data_root, log_dir)
         if SEARXNG in names:
@@ -428,13 +449,21 @@ class MacSidecars:
                 folders.append(folder)
             for folder in folders:
                 _chown_folder(folder, chown)
-        results: dict[str, bool] = {}
+        results: dict[str, bool | None] = {}
         for name in names:
             path = launch_daemons / f"{_label(name)}.plist"
             if not cls._unload(name, run):
                 results[name] = False
                 continue
-            _write_plist(path, documents[name])
+            document = documents[name]
+            if name == IMAGES and _missing_model(name, data_root / name):
+                # LaunchDaemons are read again at boot, so also disable automatic start there.
+                idle = plistlib.loads(document)
+                idle["RunAtLoad"] = idle["KeepAlive"] = False
+                _write_plist(path, plistlib.dumps(idle))
+                results[name] = None
+                continue
+            _write_plist(path, document)
             results[name] = run(["launchctl", "bootstrap", "system", str(path)]).returncode == 0
         return results
 
@@ -499,10 +528,13 @@ class MacSidecars:
         lines = []
         for name in (only,) if only else SIDECAR_NAMES:
             state = cls.state(name, run)
-            if not state.loaded:
-                text = "absent"
-            elif _missing_model(name):
+            model_dir = _installed_model_dir(name) if name in (IMAGES, SPEECH) else None
+            if (state.loaded or model_dir is not None) and _missing_model(
+                name, model_dir or DATA_ROOT / name
+            ):
                 text = "unavailable (local model weights missing)"
+            elif not state.loaded:
+                text = "absent"
             elif state.running:
                 text = f"running (pid {state.pid})" if state.pid else "running"
                 text = _images_health(text, probe) if name == IMAGES else text
@@ -553,13 +585,15 @@ def _install(options: dict[str, str], caps: PlatformCaps, run: Runner) -> int:
         _err(f"refused: {exc}")
         return 2
     for name, ok in results.items():
-        if ok:
+        if ok is None:
+            _err(f"{_title(name)}: unavailable (local model weights missing)")
+        elif ok:
             _out(f"{_title(name)}: bootstrapped")
-            if _missing_model(name):
+            if _missing_model(name, DATA_ROOT / name):
                 _err(f"{_title(name)}: unavailable (local model weights missing)")
         else:
             _err(f"{_title(name)}: FAILED to bootstrap")
-    return 0 if all(results.values()) else 1
+    return 1 if False in results.values() else 0
 
 
 def main(argv: list[str], run: Runner = searxng_macos._run) -> int:
