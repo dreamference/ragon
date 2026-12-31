@@ -150,7 +150,7 @@ def test_an_endpoint_off_loopback_is_refused():
 
 def test_every_funnel_case_says_what_it_expects():
     for case in DATA["funnel"]:
-        assert case["expect"].get("status") in (200, 500), case["name"]
+        assert case["expect"].get("status") in (200, 502), case["name"]
         assert set(case["expect"]) - {"status"}, case["name"]
 
 
