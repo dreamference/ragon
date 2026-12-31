@@ -1519,3 +1519,20 @@ async fn pair_signal_remove_ends_that_signal_binding_only() {
     let deleted: Vec<&str> = seen.iter().filter_map(|line| line.strip_prefix("DELETE ")).map(|rest| rest.split(' ').next().unwrap()).collect();
     assert_eq!(deleted, ["/ragon/v1/bindings/b-signal"], "{out}");
 }
+
+#[tokio::test]
+async fn pair_signal_remove_checks_the_binding_owner_before_listing() {
+    let (stub, home) = (stub(&[]), tempdir("unbind-owner"));
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let args = ["signal", "--identity", "+15551234567", "--remove", "--owner", "other-account"];
+    let (code, out) = pair_in(&args, &stub, &home, &home, "").await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("other-account"), "{out}");
+    assert_eq!(asked(&stub, "GET /ragon/v1/bindings"), 0);
+    assert_eq!(asked(&stub, "DELETE /ragon/v1/bindings/b-signal"), 0);
+
+    let args = ["signal", "--identity", "+15551234567", "--remove", "--owner", "ann"];
+    let (code, out) = pair_in(&args, &stub, &home, &home, "").await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(asked(&stub, "DELETE /ragon/v1/bindings/b-signal"), 1);
+}
