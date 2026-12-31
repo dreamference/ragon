@@ -585,7 +585,6 @@ def test_a_stopped_restore_and_a_record_without_after_can_still_be_restored(tmp_
     assert AccountsThreadMove.restore(again) == again["before"]["home"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6289: JSONL split at Unicode line separators")
 def test_move_preserves_unicode_line_separators_in_index_files(tmp_path):
     home, root = _home(tmp_path), tmp_path / "root"
     text = "a\u2028b\u2029c\u0085d"

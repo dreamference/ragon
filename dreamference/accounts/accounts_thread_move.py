@@ -280,7 +280,7 @@ class AccountsThreadMove:
                 if path.name == THREADS_DB:
                     threads = sorted(r[0] for r in db.execute("SELECT id FROM threads"))
         lines = {
-            name: len(cls._read(home / name).splitlines())
+            name: len(cls._lines(cls._read(home / name)))
             for name, _ in INDEX_FILES
             if (home / name).exists()
         }
@@ -471,7 +471,7 @@ class AccountsThreadMove:
         for name, key in INDEX_FILES:
             if (home / name).exists():
                 mine, _ = cls._index_lines(cls._read(home / name), key, thread)
-                present = cls._read(root / name).splitlines()
+                present = cls._lines(cls._read(root / name))
                 missing = [line for line in mine if line not in present]
                 if missing:
                     cls._write_private(
@@ -559,7 +559,7 @@ class AccountsThreadMove:
         cls._delete_rows(home, list(items))
         for name, key in INDEX_FILES:
             if (home / name).exists():
-                text = cls._read(home / name).splitlines()
+                text = cls._lines(cls._read(home / name))
                 for thread in items:
                     text = cls._index_lines("\n".join(text), key, thread)[1]
                 cls._write_private(home / name, "".join(f"{line}\n" for line in text))
@@ -897,11 +897,17 @@ class AccountsThreadMove:
         return sqlite3.connect(path)
 
     @classmethod
+    def _lines(cls, text: str) -> list[str]:
+        """The lines of a JSONL index. Only a newline ends one: `splitlines` also splits at
+        U+2028, U+2029 and U+0085, which a JSON string may hold unescaped."""
+        return text.removesuffix("\n").split("\n") if text else []
+
+    @classmethod
     def _index_lines(cls, text: str, key: str, thread: str) -> tuple[list[str], list[str]]:
         """(the lines of a JSONL index that belong to the thread, the other lines)."""
         mine: list[str] = []
         rest: list[str] = []
-        for line in text.splitlines():
+        for line in cls._lines(text):
             try:
                 owner = json.loads(line).get(key)
             except (ValueError, AttributeError):
