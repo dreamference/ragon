@@ -1282,7 +1282,7 @@ class MovePrimary:
             if key:
                 raise ValueError("enterprise key")
             target.unlink(missing_ok=True)
-            if move_key:
+            if move_key and target == paths["accounts"]:
                 key_path.unlink(missing_ok=True)
             return {"ok": True}
         data = base64.b64decode(text, validate=True)

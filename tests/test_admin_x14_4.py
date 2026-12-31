@@ -1028,3 +1028,18 @@ def test_a_failed_import_on_a_disk_without_links_leaves_the_key_as_it_was(
     assert imported["ok"] is False, imported
     assert key.read_bytes() == before
     assert not path.exists()
+
+
+def test_empty_accounts_built_aside_leave_the_live_company_key_alone(cluster_home: Path) -> None:
+    from dreamference.node.move_primary import MovePrimary
+
+    key = AccountsStore.default_path().with_name(SECRET_KEY_FILE)
+    key.parent.mkdir(parents=True, exist_ok=True)
+    before = os.urandom(SECRET_KEY_BYTES)
+    key.write_bytes(before)
+
+    MovePrimary.node_accounts_take(
+        {"accounts": "", "enterpriseKey": ""}, cluster_home / "aside" / "accounts.db"
+    )
+
+    assert key.is_file() and key.read_bytes() == before

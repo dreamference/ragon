@@ -10,7 +10,7 @@ prepare_run_python || exit 1
 copy_source . || exit 1
 cd "$fixture/source"
 file=tests/test_admin_x14_4.py
-run_pytest 15 \
+run_pytest 16 \
     "$file::test_fleet_import_restores_account_sign_in" \
     "$file::test_fleet_import_preserves_the_local_company_key" \
     "$file::test_fleet_import_damaged_accounts_preserves_existing_store" \
@@ -20,5 +20,6 @@ run_pytest 15 \
     "$file::test_a_failed_first_accounts_copy_leaves_the_key_as_it_was" \
     "$file::test_accounts_built_aside_leave_the_live_company_key_alone" \
     "$file::test_a_failed_accounts_take_puts_the_key_back_and_leaves_no_new_database" \
-    "$file::test_a_failed_import_on_a_disk_without_links_leaves_the_key_as_it_was"
+    "$file::test_a_failed_import_on_a_disk_without_links_leaves_the_key_as_it_was" \
+    "$file::test_empty_accounts_built_aside_leave_the_live_company_key_alone"
 finish_run
