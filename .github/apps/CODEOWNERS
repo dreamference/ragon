@@ -3202,3 +3202,5 @@
 /runs/6606.sh @dreamference/release
 /runs/6512.sh @dreamference/agent
 /codex-tests/patches/0074-tests-apply-patch-move-executable.patch @dreamference/agent
+/codex-patches/0099-patch-move-keeps-mode.patch   @dreamference/agent
+/runs/6367.sh                                     @dreamference/agent

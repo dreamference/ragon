@@ -17,6 +17,7 @@ use codex_exec_server::LOCAL_FS;
 use codex_exec_server::ReadFileOptions;
 use codex_exec_server::RemoveOptions;
 use codex_exec_server::WriteFileOptions;
+use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 use unicode_normalization::UnicodeNormalization;
 
@@ -553,6 +554,52 @@ pub async fn replace(
         .write_file(target, new.as_bytes().to_vec(), write, sandbox)
         .await;
     kept.settle(written, target, exact).await
+}
+
+/// Gives the new file of a move the permissions of its source (tracker #6367). `target` is there
+/// with the text `new`; a copy of the source carries the mode, and the text is written over it.
+///
+/// Where links are refused nothing is done: a copy cannot refuse them.
+pub async fn keep_mode(
+    source: &PathUri,
+    target: &PathUri,
+    new: &str,
+    fs: &dyn ExecutorFileSystem,
+    follow_symlinks: bool,
+    sandbox: Option<&FileSystemSandboxContext>,
+) -> anyhow::Result<()> {
+    if !follow_symlinks || target.infer_path_convention() != Some(PathConvention::Posix) {
+        return Ok(());
+    }
+    let options = GetMetadataOptions { follow_symlinks };
+    let regular = fs
+        .get_metadata(source, options, sandbox)
+        .await
+        .is_ok_and(|found| found.is_file && !found.is_symlink);
+    if !regular {
+        return Ok(());
+    }
+    let write = WriteFileOptions { follow_symlinks };
+    let carried = async {
+        fs.copy(source, target, COPY, sandbox).await?;
+        fs.write_file(target, new.as_bytes().to_vec(), write, sandbox)
+            .await
+    }
+    .await;
+    if carried.is_err() {
+        // The copy of a read-only file takes no text: the new file starts over, without the mode.
+        let remove = RemoveOptions {
+            recursive: false,
+            force: true,
+            follow_symlinks,
+        };
+        let _ = fs.remove(target, remove, sandbox).await;
+        let write = WriteFileOptions { follow_symlinks };
+        fs.write_file(target, new.as_bytes().to_vec(), write, sandbox)
+            .await
+            .map_err(|error| failed_write(target, error))?;
+    }
+    Ok(())
 }
 
 /// The filesystem has no rename: the file goes over a copy, which also carries its mode.

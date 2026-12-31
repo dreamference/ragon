@@ -1,0 +1,14 @@
+diff --git a/codex-rs/apply-patch/src/lib.rs b/codex-rs/apply-patch/src/lib.rs
+index 1dbd236..8fe0fd5 100644
+--- a/codex-rs/apply-patch/src/lib.rs
++++ b/codex-rs/apply-patch/src/lib.rs
+@@ -713,6 +713,9 @@ async fn apply_hunks_to_files(
+                         modified.push(affected_path);
+                         continue;
+                     }
++                    if overwritten_move_content.is_none() {
++                        ragon_same_file::keep_mode(&path_uri, &dest_uri, &new_contents, fs, follow_symlinks, sandbox).await?;
++                    }
+                     ensure_not_directory(&path_uri, fs, follow_symlinks, sandbox)
+                         .await
+                         .with_context(|| {

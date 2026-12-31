@@ -657,11 +657,12 @@ def test_the_patches_stay_small():
     # Tracker #1972: 0065 reads a file again after a write that failed, so that a refused first
     # attempt which changed nothing does not cost the turn its diff. Its allowance is its own size.
     assert sizes.pop("0065-failed-write-delta.patch") <= 3_827
-    # Tracker #6360, #6362, #6364 and patch 0100: each has its own allowance, its own size.
+    # Tracker #6360, #6362, #6364, #6367 and patch 0100: each has its own allowance, its own size.
     for name, allowed in (
         ("0096-no-replay-of-written-patch.patch", 5_480),
         ("0097-patch-context-addition.patch", 834),
         ("0098-patch-keeps-context-text.patch", 3_680),
+        ("0099-patch-move-keeps-mode.patch", 719),
         ("0100-exec-rejected-image.patch", 1_596),
     ):
         assert sizes.pop(name) <= allowed

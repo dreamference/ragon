@@ -2,13 +2,12 @@ diff --git a/codex-rs/apply-patch/src/file_update_tests.rs b/codex-rs/apply-patc
 index 2c1891d..0db6cd8 100644
 --- a/codex-rs/apply-patch/src/file_update_tests.rs
 +++ b/codex-rs/apply-patch/src/file_update_tests.rs
-@@ -266,6 +266,56 @@ async fn test_unified_diff_insert_at_eof() {
+@@ -266,6 +266,55 @@ async fn test_unified_diff_insert_at_eof() {
      assert_eq!(expected, diff);
  }
  
 +#[cfg(unix)]
 +#[tokio::test]
-+#[ignore = "bug #6367: moving an executable file to a fresh path drops execute bits"]
 +async fn move_to_fresh_path_keeps_executable_mode() {
 +    use std::os::unix::fs::PermissionsExt;
 +
