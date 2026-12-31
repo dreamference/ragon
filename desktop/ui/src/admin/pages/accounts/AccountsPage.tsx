@@ -14,10 +14,12 @@ import {
   type SortDirection,
   type SortState,
 } from "../../TableToolbar";
+import { clearsField } from "../../../../../shared/policy";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request, type Session } from "../../transport";
 import {
   formatEpochUtc,
   groupRemoveRequest,
+  groupDraft,
   groupSetRequest,
   inviteDurations,
   inviteRequest,
@@ -34,6 +36,7 @@ import {
   userLimitsRequest,
   type AccountEntry,
   type AccountsSnapshot,
+  type GroupEdits,
   type OpenInviteEntry,
   type RegularKeyEntry,
 } from "./accounts";
@@ -381,9 +384,7 @@ export function AccountsPage({
       : "",
   );
   const [groupName, setGroupName] = useState("");
-  const [groupMembers, setGroupMembers] = useState<string[]>([]);
-  const [groupSessions, setGroupSessions] = useState("");
-  const [groupTokens, setGroupTokens] = useState("");
+  const [groupEdits, setGroupEdits] = useState<GroupEdits>({ ticks: {} });
   const [stopKind, setStopKind] = useState<"device" | "session">("device");
   const [stopTarget, setStopTarget] = useState("");
 
@@ -467,6 +468,7 @@ export function AccountsPage({
         onCommitted({ summary, once: oncePayload, job, clearSelectedUser }) {
           setMessage(summary);
           setProblem("");
+          if (item.request.action === "node.group.set") setGroupEdits({ ticks: {} });
           if (clearSelectedUser) {
             selectPerson(null);
           }
@@ -511,7 +513,8 @@ export function AccountsPage({
     const action: Action = { ...baseAction, ...custom };
     const resolved = inputRisk(action, request.inputs);
     const item: Pending = { request, action, handOverUser, ...named };
-    if (resolved === "danger" || resolved === "risky") setPending(item);
+    const clears = Object.entries(request.inputs).some(([key, value]) => clearsField(action.id, key, value));
+    if (resolved === "danger" || resolved === "risky" || clears) setPending(item);
     else void execute(item);
   }
 
@@ -519,6 +522,8 @@ export function AccountsPage({
 
   const usernames = snapshot.users.map(u => u.username);
   const groupNames = snapshot.groups.map(g => g.name);
+  const savedGroup = snapshot.groups.find(g => g.name === groupName.trim());
+  const group = groupDraft(savedGroup, groupEdits, usernames);
   const openInviteIds = snapshot.invites.map(i => i.id);
   const selectedAccount = selectedUser ? snapshot.users.find(u => u.username === selectedUser) : undefined;
   const fleetSessions = snapshot.fleetLimits.sessions === null ? text.unlimited : String(snapshot.fleetLimits.sessions);
@@ -857,7 +862,7 @@ export function AccountsPage({
       {find("node.group.set") && <form onSubmit={event => {
         event.preventDefault();
         try {
-          const req = groupSetRequest(node.id, groupName.trim(), groupMembers, usernames, groupSessions, groupTokens);
+          const req = groupSetRequest(node.id, groupName.trim(), savedGroup, groupEdits, usernames);
           dispatch(find("node.group.set"), req);
         } catch {
           setProblem(text.failed);
@@ -866,16 +871,17 @@ export function AccountsPage({
         <label>{text.groupName} <input {...askAnchor("accounts", "node.group.set.group")} value={groupName} required onChange={e => setGroupName(e.target.value)} autoComplete="off" /></label>
         <fieldset {...askAnchor("accounts", "node.group.set.members")}><legend>{text.groupMembers}</legend>
           {usernames.map(name => <label key={name}>
-            <input data-ask-part="node.group.set.members" type="checkbox" checked={groupMembers.includes(name)} onChange={e => {
-              setGroupMembers(prev => e.target.checked ? [...prev, name] : prev.filter(m => m !== name));
+            <input data-ask-part="node.group.set.members" type="checkbox" checked={group.members.includes(name)} onChange={e => {
+              const { checked } = e.target;
+              setGroupEdits(prev => ({ ...prev, ticks: { ...prev.ticks, [name]: checked } }));
             }} />
             {name}
           </label>)}
         </fieldset>
-        <label>{text.groupSessions} <input {...askAnchor("accounts", "node.group.set.sessions")} type="number" min={0} max={64} value={groupSessions}
-          onChange={e => setGroupSessions(e.target.value)} /></label>
-        <label>{text.groupTokens} <input {...askAnchor("accounts", "node.group.set.tokensPerDay")} type="number" min={0} max={100_000_000} value={groupTokens}
-          onChange={e => setGroupTokens(e.target.value)} /></label>
+        <label>{text.groupSessions} <input {...askAnchor("accounts", "node.group.set.sessions")} type="number" min={0} max={64} value={group.sessions}
+          onChange={e => { const sessions = e.target.value; setGroupEdits(prev => ({ ...prev, sessions })); }} /></label>
+        <label>{text.groupTokens} <input {...askAnchor("accounts", "node.group.set.tokensPerDay")} type="number" min={0} max={100_000_000} value={group.tokens}
+          onChange={e => { const tokens = e.target.value; setGroupEdits(prev => ({ ...prev, tokens })); }} /></label>
         <button {...askAnchor("accounts", "node.group.set")} disabled={busy || !groupName.trim()}>{text.saveGroup}</button>
       </form>}
     </section>

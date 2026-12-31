@@ -152,6 +152,9 @@ export const accountsText = localized({
   removeGroupAria: (group: string) => msg("Remove group {group}", { group }),
   groupSetEffect: (group: string, node: string) =>
     msg("Save group {group} on {node}'s primary accounts store.", { group, node }),
+  groupClearsMembers: "Removes every member from the group.",
+  groupClearsSessions: "Clears the group's session limit.",
+  groupClearsTokens: "Clears the group's daily token limit.",
   groupRemoveEffect: (group: string, node: string) =>
     msg("Remove group {group} on {node}'s primary accounts store. Members fall back to the fleet default.", { group, node }),
 

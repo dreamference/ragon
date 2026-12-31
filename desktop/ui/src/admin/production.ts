@@ -1,5 +1,5 @@
 import policyFile from "../../../../ragon-rs/web/policy.json";
-import { POLICY, adminEffective, vetAdminInputs } from "../../../shared/policy";
+import { POLICY, adminEffective, clearsField, vetAdminInputs } from "../../../shared/policy";
 import { catalogueText, type Area } from "./english";
 import { messageLogRequest } from "./pages/messageLog/messageLog";
 import { AUTHORITY_HEADER, named, reported, WEB_HEADER, type Authority } from "./pages/nodes/authority/authority";
@@ -679,7 +679,11 @@ const accountsActions: Action[] = [
       members: { label: accountsText.groupMembers, kind: "list:pick:node.user.list?" },
       sessions: { label: accountsText.groupSessions, kind: "int:0..64?" },
       tokensPerDay: { label: accountsText.groupTokens, kind: "int:0..100000000?" } },
-    effect: (node, inputs) => accountsText.groupSetEffect(String(inputs.group ?? ""), node), command: () => "" },
+    effect: (node, inputs) => [accountsText.groupSetEffect(String(inputs.group ?? ""), node),
+      clearsField("node.group.set", "members", inputs.members) && accountsText.groupClearsMembers,
+      clearsField("node.group.set", "sessions", inputs.sessions) && accountsText.groupClearsSessions,
+      clearsField("node.group.set", "tokensPerDay", inputs.tokensPerDay) && accountsText.groupClearsTokens,
+    ].filter(Boolean).join(" "), command: () => "" },
   { id: "node.group.remove", area: "accounts", label: accountsText.removeGroup, risk: "risky",
     inputs: { group: { label: accountsText.groupName, kind: "pick:node.group.list" } },
     effect: (node, inputs) => accountsText.groupRemoveEffect(String(inputs.group ?? ""), node), command: () => "" },

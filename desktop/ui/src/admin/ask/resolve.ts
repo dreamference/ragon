@@ -1,7 +1,9 @@
 // Trusted resolution: a model reply names ids only. Everything the administrator sees on a destination
 // button or a review card comes from this installation's live catalogue and node list, never from the
 // model's text. An id that does not resolve here gets the unavailable state, not a link or a card.
+import { clearsField } from "../../../../shared/policy";
 import { areas, type Area } from "../english";
+import { accountsText } from "../pages/accounts/english";
 import { inputRisk, type Action, type AdminTransport, type Inputs, type NodeInfo } from "../transport";
 import { askCatalogueFormIsTarget, isModelsCatalogueAction } from "../production";
 import { classify } from "./registrations";
@@ -158,6 +160,7 @@ export function resolveProposal(transport: AdminTransport, proposal: AskProposal
   const inputs: Inputs = {};
   for (const [key, value] of Object.entries(given)) {
     if (!Object.hasOwn(action.inputs, key)) return { ok: false, reason: "inputs", node, action };
+    if (clearsField(action.id, key, value)) { inputs[key] = value; continue; }
     const field = action.inputs[key];
     const kind = Array.isArray(field.kind) ? "" : field.kind.replace(/\?$/, "");
     if (kind.startsWith("secret") || kind.startsWith("upload:")) return { ok: false, reason: "secret", node, action };
@@ -189,5 +192,5 @@ export function pageFields(action: Action): string[] {
 /** The values a review card lists, with the catalogue's own field labels. */
 export function reviewRows(action: Action, inputs: Inputs): [string, string][] {
   return Object.entries(inputs).map(([key, value]) => [action.inputs[key]?.label ?? key,
-    Array.isArray(value) ? value.join(", ") : String(value)]);
+    clearsField(action.id, key, value) ? accountsText.noneValue : Array.isArray(value) ? value.join(", ") : String(value)]);
 }

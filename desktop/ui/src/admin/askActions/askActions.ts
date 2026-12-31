@@ -211,11 +211,11 @@ export function reviewedInputs(review: AskReview): Inputs {
   const out: Inputs = {};
   for (const [key, value] of Object.entries(review.inputs)) {
     if (pageOnly.has(key)) continue;
-    if (typeof value === "string" || typeof value === "boolean" || typeof value === "number") {
+    if (value === null || typeof value === "string" || typeof value === "boolean" || typeof value === "number") {
       out[key] = value;
     } else if (Array.isArray(value) && value.every(item => typeof item === "string")) {
       out[key] = [...value];
-    } else if (value !== null && typeof value === "object") {
+    } else if (typeof value === "object") {
       out[key] = value as unknown as Inputs[string];
     }
   }

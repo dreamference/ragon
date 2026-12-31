@@ -705,12 +705,8 @@ function syntheticAccountsAdmin() {
         }
         if (message.action === "node.group.set") {
           assert.equal(message.node, PRIMARY);
-          groups.set(message.inputs.group, {
-            name: message.inputs.group,
-            members: message.inputs.members ?? [],
-            sessions: message.inputs.sessions ?? null,
-            tokensPerDay: message.inputs.tokensPerDay ?? null,
-          });
+          const { group: name, ...changes } = message.inputs;
+          groups.set(name, { members: [], sessions: null, tokensPerDay: null, ...groups.get(name), ...changes, name });
           return ok({ ok: true, risk: "change", result: { ok: true, summary: `Group ${message.inputs.group} saved.` } });
         }
         if (message.action === "node.user.limits") {

@@ -106,6 +106,9 @@ describe("the Ask box's confirmation on the trusted page", () => {
       node: NODE, action: "backup.destination", inputs: { destination: "nas", passphrase: "page-only" }, ask: { ticket: TICKET, confirm: "studio", confirmTarget: "nas" },
     });
     expect(askRequest(proposal, review({ confirm: null }), "ignored", {}).ask).toEqual({ ticket: TICKET, confirmTarget: "ana" });
+    // The values that clear a group's fields reach the request as reviewed (bug #6377).
+    const clears = { group: "crew", members: [], tokensPerDay: null };
+    expect(askRequest(proposal, review({ action: "node.group.set", risk: "change", confirm: null, inputs: clears }), "", {}).inputs).toEqual(clears);
   });
 
   it("asks for step-up in place, keeps one-time results on the page and offers the undo as a new proposal", async () => {

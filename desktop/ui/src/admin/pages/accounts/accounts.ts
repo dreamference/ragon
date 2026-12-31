@@ -358,25 +358,35 @@ export function userLimitsRequest(
   return { node, action: "node.user.limits", inputs };
 }
 
+/** What the group form changed: ticked and unticked names, and the limits typed in; anything else was left alone. */
+export interface GroupEdits { ticks: Readonly<Record<string, boolean>>; sessions?: string; tokens?: string }
+
+/** The members and limits the group form shows: the saved group's, with the edits on top. */
+export function groupDraft(saved: GroupEntry | undefined, edits: GroupEdits, users: readonly string[]) {
+  return {
+    members: users.filter(name => edits.ticks[name] ?? saved?.members.includes(name) ?? false),
+    sessions: edits.sessions ?? String(saved?.sessions ?? ""),
+    tokens: edits.tokens ?? String(saved?.tokensPerDay ?? ""),
+  };
+}
+
+/** Sends only what was changed: a field left out stays as it is, an empty list or null clears it. */
 export function groupSetRequest(
   node: string,
   group: string,
-  members: readonly string[],
+  saved: GroupEntry | undefined,
+  edits: GroupEdits,
   users: readonly string[],
-  sessionsRaw: string,
-  tokensRaw: string,
 ): Request {
   if (!GROUP_NAME.test(group)) throw new Error("group");
-  if (new Set(members).size !== members.length || members.some(m => !users.includes(m))) {
-    throw new Error("members");
-  }
-  const inputs: Record<string, unknown> = { group };
-  if (members.length > 0) inputs.members = [...members];
-  const sessions = parseOptionalInt(sessionsRaw, 64);
-  const tokens = parseOptionalInt(tokensRaw, 100_000_000);
-  if (sessions !== undefined) inputs.sessions = sessions;
-  if (tokens !== undefined) inputs.tokensPerDay = tokens;
-  return { node, action: "node.group.set", inputs: inputs as Inputs };
+  const inputs: Inputs = { group };
+  const draft = groupDraft(saved, edits, users);
+  if (users.some(name => draft.members.includes(name) !== (saved?.members.includes(name) ?? false))) inputs.members = draft.members;
+  const sessions = parseOptionalInt(draft.sessions, 64);
+  const tokens = parseOptionalInt(draft.tokens, 100_000_000);
+  if (edits.sessions !== undefined && (sessions !== undefined || (saved?.sessions ?? null) !== null)) inputs.sessions = sessions ?? null;
+  if (edits.tokens !== undefined && (tokens !== undefined || (saved?.tokensPerDay ?? null) !== null)) inputs.tokensPerDay = tokens ?? null;
+  return { node, action: "node.group.set", inputs };
 }
 
 export function groupRemoveRequest(node: string, group: string, groups: readonly string[]): Request {

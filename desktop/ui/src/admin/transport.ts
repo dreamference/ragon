@@ -156,7 +156,7 @@ export async function webWindowOwner(session: Session | "refused" | null): Promi
   return token?.startsWith("sk-ragon-") ? JSON.stringify(["API key", node, token]) : null;
 }
 
-export type Inputs = Record<string, string | boolean | number | File | string[] | Record<string, number | boolean>>;
+export type Inputs = Record<string, string | boolean | number | null | File | string[] | Record<string, number | boolean>>;
 export interface NodeInfo {
   publicCertificateWarning?: string;
   publicSignInCounts?: [number, number];

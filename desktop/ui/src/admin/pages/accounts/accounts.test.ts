@@ -189,7 +189,7 @@ describe("A32 + A53 Accounts page and production bindings", () => {
 
     // Request validators reject unlisted values before transport.
     expect(() => stopKeyRequest(MEMBER, { selector: KEY_SEL, username: "root", name: "x", lastUse: null }, snap!.keys)).toThrow();
-    expect(() => groupSetRequest(MEMBER, "Bad Group", ["ana"], ["ana"], "", "")).toThrow();
+    expect(() => groupSetRequest(MEMBER, "Bad Group", undefined, { ticks: { ana: true } }, ["ana"])).toThrow();
     expect(() => userLimitsRequest(MEMBER, "ana", ["ana"], "99", "")).toThrow();
     expect(() => removedUserRequest(MEMBER, "node.user.purge", "missing", [])).toThrow();
   });

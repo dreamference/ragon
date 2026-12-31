@@ -228,7 +228,7 @@ describe("Admin Accounts page buttons", () => {
     expect(control("accounts.person-demote")).toBeNull();
   });
 
-  it.fails("keeps what a group edit leaves alone and names what it clears before saving (bug #6377)", async () => {
+  it("keeps what a group edit leaves alone and names what it clears before saving (bug #6377)", async () => {
     const state = { ...fresh(), groups: [{ name: "crew", members: ["root"], sessions: 1, tokensPerDay: 100 }] };
     const n = await open(state);
     const form = control("accounts.groups")!.querySelector("form")!;

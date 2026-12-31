@@ -123,6 +123,18 @@ describe("Ask trusted resolution (resolve.ts)", () => {
     expect(reviewRows(inviteAccount, values)).toEqual([["Account", "acct-alpha"], ["force", "false"], ["port", "8443"], ["tags", "edge, gpu"]]);
   });
 
+  it("takes the values that clear a group's fields and shows each as none (bug #6377)", () => {
+    const setGroup: Action = { ...stopServer, id: "node.group.set", area: "accounts", risk: "change", inputs: {
+      group: { label: "Group name", kind: "name" }, members: { label: "Group members", kind: "list:pick:node.user.list?" },
+      sessions: { label: "Group max sessions", kind: "int:0..64?" }, tokensPerDay: { label: "Group max tokens", kind: "int:0..100000000?" } } };
+    const transport = makeTransport({ [primaryNode.id]: [setGroup, stopServer] });
+    const inputs: Inputs = { group: "crew", members: [], sessions: 4, tokensPerDay: null };
+    expect(resolveProposal(transport, { node: primaryNode.id, action: "node.group.set", inputs })).toMatchObject({ ok: true, inputs });
+    expect(reviewRows(setGroup, inputs)).toEqual([["Group name", "crew"], ["Group members", "None"], ["Group max sessions", "4"], ["Group max tokens", "None"]]);
+    expect(resolveProposal(transport, { node: primaryNode.id, action: "node.group.set", inputs: { group: null } })).toMatchObject({ ok: false, reason: "inputs" });
+    expect(resolveProposal(transport, { node: primaryNode.id, action: "server.stop", inputs: { grace: null, force: false } })).toMatchObject({ ok: false, reason: "inputs" });
+  });
+
   it("takes a part-said pick name for the one listed name it ends (r7 row 65: the group Beta is askconf-Beta)", () => {
     const groups = ["askconf-team", "askconf-Beta", "askconf-Gamma"];
     const transport = makeTransport({ [primaryNode.id]: [inviteAccount] }, { picks: () => groups });
