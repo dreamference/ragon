@@ -59,6 +59,8 @@ def signal_cli(args):
         state["verified"] = True
     elif not state.get("verified"):
         sys.exit("User is not registered.")
+    elif verb == "removePin" and (HOME / "refuse-unlock").exists():
+        sys.exit("fixture could not reach Signal")
     marker.write_text(json.dumps(state))
 
 
@@ -173,6 +175,8 @@ def sudo(args):
             command = command[1:]
     if Path(command[0]).name == "signal-cli":
         signal_cli(command[1:])
+    elif command[0] == "cat":
+        print((HOME / "kept" / command[1].lstrip("/")).read_text(), end="")
     elif command[0] == "sh":
         target = command[2].split("cat > ", 1)[1]
         kept = HOME / "kept" / target.lstrip("/")
@@ -181,6 +185,8 @@ def sudo(args):
     else:
         given = sys.stdin.read().strip() if command[1] == "account-bind" else ""
         note("bridge", *command[1:], *([given] if given else []))
+        if command[1] == "bind" and (HOME / "refuse-code").exists():
+            sys.exit("fixture could not make the owner's code")
         if LIVE:
             live_bridge(command[1:], given)
         elif command[1] == "bind":
@@ -200,7 +206,14 @@ elif NAME == "ragon":
         print(f"ragon web is running on port {os.environ.get('REGISTER_WEB_PORT', '3177')}")
     elif ARGS == ["login", "status", "--json"]:
         print(json.dumps({"reachable": True, "accounts": True, "setup": False, "signedIn": True}))
+    elif ARGS[:3] == ["pair", "signal", "--identity"] and ARGS[4:] == ["--remove"]:
+        pass
+    elif ARGS[:2] == ["web", "revoke"]:
+        # No setup pairs a `ragon web` device any more, so this is what `ragon web` answers.
+        sys.exit(f"No paired device is called {ARGS[2]}; `ragon web devices` lists them.")
     elif ARGS[:3] == ["pair", "signal", "--identity"] and ARGS[4] == "--out":
+        if (HOME / "refuse-pair").exists():
+            sys.exit("fixture refused Signal pairing")
         binding = {"username": "fixture", "key": "sk-ragon-fixture", "identity": ARGS[3]}
         Path(ARGS[5]).write_text(json.dumps(binding))
     else:

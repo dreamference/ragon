@@ -194,6 +194,79 @@ fn a_wrong_code_fails_the_setup_and_removes_what_it_made() {
     assert!(done.called(&["sudo", "userdel"]), "{:?}", done.calls);
 }
 
+/// Where `word` is the verb of the first signal-cli call that has it.
+fn first_call(done: &Outcome, word: &str) -> Option<usize> {
+    done.signal_cli().iter().position(|args| args.first().is_some_and(|verb| verb == word))
+}
+
+#[test]
+#[ignore = "bug #4833"]
+fn a_refused_account_pair_does_not_leave_a_registration_lock() {
+    let node = scratch_node("refused-pair");
+    std::fs::write(node.0.join("refuse-pair"), "").unwrap();
+    let done = signal(&node, &["setup", "--number", NUMBER], &answers("123456"), None);
+    assert_eq!(done.code, Some(1), "{}", done.output);
+    assert!(done.output.contains("fixture refused Signal pairing"), "{}", done.output);
+    let set = first_call(&done, "setPin").expect("the lock is set");
+    let removed = first_call(&done, "removePin").expect("account pairing failed and left the Signal registration lock in place");
+    assert!(set < removed);
+    assert_eq!(first_call(&done, "unregister"), None, "a failed setup never unregisters");
+}
+
+#[test]
+#[ignore = "bug #4833"]
+fn a_lock_that_cannot_be_lifted_after_a_failed_setup_shows_its_pin() {
+    let node = scratch_node("kept-lock");
+    std::fs::write(node.0.join("refuse-pair"), "").unwrap();
+    std::fs::write(node.0.join("refuse-unlock"), "").unwrap();
+    let done = signal(&node, &["setup", "--number", NUMBER], &answers("123456"), None);
+    let pin = done.signal_cli().iter().find(|args| args[0] == "setPin").expect("the lock is set")[1].clone();
+    assert!(done.output.contains(&format!("registration lock PIN of {NUMBER} is {pin}")), "{}", done.output);
+}
+
+#[test]
+#[ignore = "bug #4833"]
+fn a_setup_that_fails_after_the_binding_ends_the_binding() {
+    let node = scratch_node("failed-after-binding");
+    std::fs::write(node.0.join("refuse-code"), "").unwrap();
+    let done = signal(&node, &["setup", "--number", NUMBER], &answers("123456"), None);
+    assert_eq!(done.code, Some(1), "{}", done.output);
+    assert!(done.called(&["ragon", "pair", "signal", "--identity", NUMBER, "--out"]), "{:?}", done.calls);
+    assert!(done.called(&["ragon", "pair", "signal", "--identity", NUMBER, "--remove"]), "{}", done.output);
+    assert!(first_call(&done, "removePin").is_some(), "{}", done.output);
+}
+
+/// A dedicated bridge that is set up and then removed, its `ragon web` paired with no device.
+fn set_up_then_remove(name: &str, unlock_refused: bool) -> Outcome {
+    let web = ragon_web();
+    let node = scratch_node(name);
+    let made = signal(&node, &["setup", "--number", NUMBER], &answers("123456"), Some(web));
+    assert_eq!(made.code, Some(0), "{}", made.output);
+    if unlock_refused {
+        std::fs::write(node.0.join("refuse-unlock"), "").unwrap();
+    }
+    signal(&node, &["remove"], "y\n", Some(web))
+}
+
+#[test]
+#[ignore = "bug #4833"]
+fn removing_a_dedicated_bridge_lifts_the_lock_and_ends_the_binding() {
+    let done = set_up_then_remove("remove-bound", false);
+    let removed = first_call(&done, "removePin").expect("remove deleted the only PIN and left the lock");
+    assert!(removed < first_call(&done, "unregister").expect("the number goes off Signal"));
+    assert!(done.called(&["ragon", "pair", "signal", "--identity", NUMBER, "--remove"]), "{}", done.output);
+    assert_eq!(done.code, Some(0), "{}", done.output);
+}
+
+#[test]
+#[ignore = "bug #4833"]
+fn a_lock_that_cannot_be_lifted_on_remove_shows_its_pin() {
+    let done = set_up_then_remove("remove-locked", true);
+    let pin = done.signal_cli().iter().find(|args| args[0] == "setPin").expect("the lock is set")[1].clone();
+    assert!(done.output.contains(&format!("registration lock PIN of {NUMBER} is {pin}")), "{}", done.output);
+    assert_eq!(done.code, Some(1), "{}", done.output);
+}
+
 /// A `ragon web` that knows only that the air gap is off: a bridge leaves every message unread until
 /// it has that answer. Returns its port.
 fn ragon_web() -> u16 {
