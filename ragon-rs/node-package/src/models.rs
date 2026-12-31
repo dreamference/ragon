@@ -134,10 +134,12 @@ pub fn rollback(store: &Path) -> Result<usize, String> {
     {
         return Err(format!("could not remove {}: {e}", staged.display()));
     }
-    let Ok(text) = std::fs::read_to_string(journal(store)) else {
-        return Ok(0);
+    let bytes = match std::fs::read(journal(store)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("could not read {}: {e}", journal(store).display())),
     };
-    let v: Value = match serde_json::from_str(&text) {
+    let v: Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
         // The journal is written whole before any model moves, so a torn one (power cut while it
         // was being written) beside nothing else in `.rollback` means no model was touched:
@@ -283,7 +285,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6726"]
     fn a_journal_that_cannot_be_read_is_an_error_and_keeps_the_rollback_copies() {
         let s = store();
         let saved = s.join(ROLLBACK);
