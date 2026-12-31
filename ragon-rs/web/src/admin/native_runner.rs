@@ -2954,10 +2954,13 @@ fn job_log_op(home: &Path, request: &Value) -> Value {
     json!({
         "ok": true,
         "local": true,
+        "node": rec["node"],
+        "job": id,
         "lines": slice,
         "next": total,
         "state": state,
         "done": matches!(state, "done" | "failed" | "cancelled"),
+        "ended": super::jobs::ended(state),
     })
 }
 

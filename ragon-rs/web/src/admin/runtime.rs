@@ -2450,7 +2450,6 @@ esac
     }
 
     #[tokio::test]
-    #[ignore = "bug #6670"]
     async fn the_board_reads_a_log_the_native_runner_answers() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();

@@ -24,5 +24,3 @@
 5480 ragon-rs/desk/src/undo/tests.rs::a_stream_list_left_by_an_interrupted_snapshot_is_dropped
 4758 tests/test_release_install.py::test_install_stops_before_a_download_when_the_shared_update_lock_is_held
 4446 ragon-rs/image-search/src/config.rs::unnamed_image_search_does_not_take_a_port_from_either_of_two_services
-6670 ragon-rs/web/src/admin/runtime.rs::the_board_reads_a_log_the_native_runner_answers
-6671 ragon-rs/web/src/chat_repos.rs::repo_commit_completes_a_merge_the_agent_resolved

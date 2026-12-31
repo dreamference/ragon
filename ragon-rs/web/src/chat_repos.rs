@@ -4342,6 +4342,77 @@ fn read_only_response_for(server: &Server, record: &CheckoutRecord, action: Refu
     read_only_response()
 }
 
+/// Whether an unmerged path is still as the merge left it, so `/commit` must not stage it. The
+/// agent cannot stage (its sandbox holds `.git` read-only), so a resolution is a deleted file or
+/// an edited one without conflict markers. Where git writes no markers (binary, a `merge`
+/// attribute, one side removed the file) the file must differ from the side git left there.
+/// Anything that cannot be judged (a link, a submodule, a very large file) stays unresolved.
+async fn holds_unresolved_conflict(server: &Server, dir: &Path) -> Result<bool, String> {
+    const MAX_READ: u64 = 16 * 1024 * 1024;
+    let listed = run_git_checked(server, Some(dir), &["ls-files", "--unmerged", "-z"], false).await?;
+    // Path to its (mode, object) in the base, our and their stage.
+    let mut paths: std::collections::BTreeMap<&str, [Option<(&str, &str)>; 3]> = Default::default();
+    for entry in listed.split_terminator('\0') {
+        let Some((info, path)) = entry.split_once('\t') else { return Ok(true) };
+        let mut info = info.split(' ');
+        let (Some(mode), Some(object), Some(stage @ 1..=3)) =
+            (info.next(), info.next(), info.next().and_then(|n| n.parse::<usize>().ok()))
+        else {
+            return Ok(true);
+        };
+        paths.entry(path).or_default()[stage - 1] = Some((mode, object));
+    }
+    for (path, stages) in paths {
+        // A name that is not UTF-8 reads here as some other name, which is not there.
+        if path.contains('\u{FFFD}') || stages.iter().flatten().any(|(mode, _)| !mode.starts_with("100")) {
+            return Ok(true);
+        }
+        let file = dir.join(path);
+        match tokio::fs::symlink_metadata(&file).await {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(meta) if meta.is_file() && meta.len() <= MAX_READ => {}
+            _ => return Ok(true),
+        }
+        let Ok(content) = tokio::fs::read(&file).await else { return Ok(true) };
+        if content
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.starts_with(b"<<<<<<<") || line.starts_with(b">>>>>>>"))
+        {
+            return Ok(true);
+        }
+        let [base, ours, theirs] = stages;
+        let Some(left) = ours.or(theirs) else { continue };
+        let attributes = run_git_checked(
+            server,
+            Some(dir),
+            &["check-attr", "-z", "merge", "conflict-marker-size", "--", path],
+            false,
+        )
+        .await?;
+        let mut values = attributes.split_terminator('\0').skip(2).step_by(3);
+        let merge = values.next();
+        if values.next() != Some("unspecified") {
+            return Ok(true);
+        }
+        let mut marked = matches!(merge, Some("unspecified" | "set" | "text"))
+            && matches!((ours, theirs), (Some(a), Some(b)) if a.0 == b.0 && a.1 != b.1);
+        for (_, object) in [base, ours, theirs].into_iter().flatten() {
+            if !marked {
+                break;
+            }
+            let blob = run_git(server, Some(dir), &["cat-file", "blob", object], false).await?;
+            marked = blob.status.success() && !blob.stdout.iter().take(8000).any(|byte| *byte == 0);
+        }
+        // Hashed by git, so that line-ending and other filters count as `git add` would.
+        if !marked
+            && run_git_checked(server, Some(dir), &["hash-object", "--", path], false).await?.trim() == left.1
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `POST /api/repos/commit {thread, message, confirm}` (§4.4): stages all changes and commits with
 /// the node owner's git identity, never adding a trailer or messenger name.
 async fn repo_commit(State(server): State<Arc<Server>>, headers: HeaderMap, body: Bytes) -> Response {
@@ -4376,14 +4447,14 @@ async fn repo_commit(State(server): State<Arc<Server>>, headers: HeaderMap, body
         return json_response(StatusCode::CONFLICT, json!({ "error": error }));
     }
 
-    match run_git_checked(&server, Some(&worktree_dir), &["ls-files", "--unmerged", "-z"], false).await {
-        Ok(entries) if !entries.is_empty() => {
+    match holds_unresolved_conflict(&server, &worktree_dir).await {
+        Ok(true) => {
             return json_response(
                 StatusCode::CONFLICT,
                 json!({ "error": "Resolve and stage the unmerged files before committing." }),
             );
         }
-        Ok(_) => {}
+        Ok(false) => {}
         Err(err) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err })),
     }
 
@@ -7798,7 +7869,6 @@ mod tests {
 
     /// The agent edits the files but cannot stage: its sandbox holds `.git` read-only.
     #[tokio::test]
-    #[ignore = "bug #6671"]
     async fn repo_commit_completes_a_merge_the_agent_resolved() {
         let (_s, server, cookie, thread, wt) =
             conflicted_checkout("resolved-commit", &[("README.md", Some(b"main\n"), Some(b"phone\n"))]).await;
@@ -7811,6 +7881,51 @@ mod tests {
         assert_eq!(parents.split_whitespace().count(), 3, "{parents}");
         assert_eq!(git_stdout(&wt, &["show", "HEAD:README.md"]), "resolved\n");
         assert_eq!(git_stdout(&wt, &["ls-files", "-u"]), "");
+    }
+
+    #[tokio::test]
+    async fn repo_commit_refuses_while_one_file_keeps_its_markers() {
+        let (_s, server, cookie, thread, wt) = conflicted_checkout(
+            "one-marked-commit",
+            &[("README.md", Some(b"main\n"), Some(b"phone\n")), ("NOTES.md", Some(b"main\n"), Some(b"phone\n"))],
+        )
+        .await;
+        std::fs::write(wt.join("README.md"), "resolved\n").unwrap();
+        let before = (git_stdout(&wt, &["rev-parse", "HEAD"]), git_stdout(&wt, &["ls-files", "-s"]));
+
+        let (status, body) = commit_thread(&server, &cookie, &thread).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("unmerged"), "{body}");
+        assert_eq!((git_stdout(&wt, &["rev-parse", "HEAD"]), git_stdout(&wt, &["ls-files", "-s"])), before);
+
+        // Removing the file resolves it too.
+        std::fs::remove_file(wt.join("NOTES.md")).unwrap();
+        let (status, body) = commit_thread(&server, &cookie, &thread).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(git_stdout(&wt, &["ls-tree", "--name-only", "HEAD"]), "README.md\n");
+    }
+
+    #[tokio::test]
+    async fn repo_commit_refuses_an_untouched_conflict_without_markers() {
+        for (name, main, phone) in [
+            ("binary-commit", Some(&b"main\0"[..]), Some(&b"phone\0"[..])),
+            ("removed-by-main-commit", None, Some(&b"phone\n"[..])),
+            ("removed-by-phone-commit", Some(&b"main\n"[..]), None),
+        ] {
+            let (_s, server, cookie, thread, wt) = conflicted_checkout(name, &[("README.md", main, phone)]).await;
+            let before = git_stdout(&wt, &["rev-parse", "HEAD"]);
+
+            let (status, body) = commit_thread(&server, &cookie, &thread).await;
+
+            assert_eq!(status, StatusCode::CONFLICT, "{name}: {body}");
+            assert!(body.contains("unmerged"), "{name}: {body}");
+            assert_eq!(git_stdout(&wt, &["rev-parse", "HEAD"]), before, "{name}");
+
+            std::fs::write(wt.join("README.md"), "resolved\n").unwrap();
+            let (status, body) = commit_thread(&server, &cookie, &thread).await;
+            assert_eq!(status, StatusCode::OK, "{name}: {body}");
+        }
     }
 
     #[tokio::test]
