@@ -147,6 +147,20 @@ fn connect(
     })
 }
 
+/// Whether the node refused a request its forced command does not know: exit code 2, or 1 with the
+/// refusal's words, because PowerShell as sshd's shell ends with 1 for every program that failed
+/// (dreamference/node/node_refusal.py).
+fn refused(code: Option<i32>, stderr: &[u8]) -> bool {
+    code == Some(2)
+        || code == Some(1)
+            && String::from_utf8_lossy(stderr).lines().any(|line| {
+                ["ragon node", "ragon-admin node"].iter().any(|program| {
+                    line.strip_prefix(program)
+                        .is_some_and(|rest| rest.starts_with(" serve-job: this key may only ask for Ragon node operations "))
+                })
+            })
+}
+
 fn send(peer: &str, key: &str) -> Result<()> {
     use crate::node::{Browser, MdnsBrowser};
     let jobs = ragon_supervisor::job_cli::default_jobs_dir();
@@ -182,7 +196,7 @@ fn send(peer: &str, key: &str) -> Result<()> {
     let probe = ssh(format!("model-sync-version {key}"), false)
         .stdin(Stdio::null())
         .output()?;
-    if probe.status.code() == Some(2) {
+    if refused(probe.status.code(), &probe.stderr) {
         source.verify()?;
         let mut child = ssh(
             format!("model-receive {key} {}", source.archive_bytes()),
@@ -378,6 +392,60 @@ mod tests {
     fn status_maps_ok_to_0_and_an_error_to_1() {
         assert_eq!(status(Ok(())), 0);
         assert_eq!(status(Err("boom".into())), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn powershell_refusal_falls_back_to_the_legacy_model_receiver() -> Result<()> {
+        use crate::night_send::tests::{NODE, OldPairing};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let pairing = OldPairing::new();
+        let home = node_pairing::home().unwrap();
+        let jobs = ragon_supervisor::job_cli::default_jobs_dir();
+        let key = ModelRegistry::bundled()?.default_model;
+        let models = jobs.with_file_name("models");
+        let hash = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5";
+        for (repo, revision) in wanted(&key)? {
+            let folder = models.join(repo.split_once('/').unwrap().1);
+            fs::create_dir_all(&folder)?;
+            fs::write(folder.join("part"), b"payload")?;
+            fs::write(
+                folder.join(".ragon-model.tsv"),
+                format!("{repo}\t{revision}\npart\t{hash}\t7\n"),
+            )?;
+        }
+        let mut record = pairing.record();
+        record["checked_after_upgrade"] = true.into();
+        fs::write(
+            node_pairing::nodes_dir(&home).join(format!("{NODE}.json")),
+            serde_json::to_vec(&record)?,
+        )?;
+        let ssh = home.join("bin/ssh");
+        fs::write(
+            &ssh,
+            r#"#!/bin/sh
+for request; do :; done
+case "$request" in
+    "model-sync-version "*) cat "$HOME/refusal" >&2; exit 1 ;;
+    "model-receive "*) cat > "$HOME/received" ;;
+    *) exit 99 ;;
+esac
+"#,
+        )?;
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755))?;
+
+        let refusal = home.join("refusal");
+        let received = home.join("received");
+        fs::write(&refusal, "unrelated SSH failure\n")?;
+        assert!(send(NODE, &key).is_err());
+        assert!(!received.exists(), "an unrelated exit 1 must not start a copy");
+
+        fs::write(&refusal, format!("{}\n", node_pairing::REFUSAL))?;
+        let sent = send(NODE, &key);
+        assert!(sent.is_ok(), "the PowerShell refusal did not fall back: {sent:?}");
+        assert!(!fs::read(received)?.is_empty(), "the legacy receiver got no archive");
+        Ok(())
     }
 
     #[test]
