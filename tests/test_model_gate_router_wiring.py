@@ -879,7 +879,6 @@ async def read_reply(reader, ident, timeout=8.0):
             return message
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6303: new thread falls back to a secondary")
 def test_new_thread_waits_for_primary_during_app_server_restart(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:

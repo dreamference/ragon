@@ -2602,6 +2602,9 @@ class ModelGateService:
         async def opener(node_id: str) -> Any:  # noqa: ANN401
             return spare.pop() if node_id == home and spare else await dialer.open(node_id)
 
+        async def on_primary(_params: dict[str, Any]) -> str:
+            return home  # agent work stays on the primary (FrontDoor R48), also while it restarts
+
         if self.pause_registry is None:
             self.pause_registry = module.PauseRegistry(self.state_dir)
         if self.pause_registry.problem:
@@ -2613,6 +2616,7 @@ class ModelGateService:
             registry=self.pause_registry,
             account=user,
             managed=functools.partial(ManagedConfig.add, settings=managed) if managed else None,
+            place=on_primary,
         )
         client = module.WsLink(reader, writer, server_side=True)
         counted = False

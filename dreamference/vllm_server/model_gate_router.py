@@ -955,7 +955,11 @@ class Router:
         return self.settings.home
 
     async def placed(self, params: dict[str, Any]) -> str:
-        """The node a new thread goes to; the home node when the hook fails or names a stranger."""
+        """The node a new thread goes to; the home node when the hook fails or names a stranger.
+
+        A hook that names the home node is obeyed while that node is paused: the start waits
+        for it and does not move to another node.
+        """
         if self.settings.place is None:
             return await self.unpaused(self.settings.home)
         try:
@@ -965,7 +969,7 @@ class Router:
         if (
             isinstance(chosen, str)
             and chosen in self.settings.nodes
-            and chosen not in self.stopped()
+            and (chosen == self.settings.home or chosen not in self.stopped())
         ):
             return chosen
         return await self.unpaused(self.settings.home)
