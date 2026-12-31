@@ -13,10 +13,7 @@ import pytest
 
 from dreamference.accounts import accounts_secondary
 from dreamference.accounts.accounts_secondary import CACHE_LIMIT, UNREACHABLE, AccountsSecondary
-from dreamference.accounts.accounts_service import AccountsService
 from dreamference.node.join_transport import PAIRING_MESSENGER_PATH
-from dreamference.node.node_browser import NodeBrowser
-from dreamference.node.node_settings import NodeSettings
 
 
 @pytest.mark.parametrize(
@@ -452,6 +449,11 @@ def test_the_gate_reads_its_role_from_its_own_state_folder_only(tmp_path, monkey
 
 
 def test_secondary_recovers_when_its_pinned_primary_moves_address(monkeypatch, tmp_path, clock):
+    # Imported here: a test below needs the gate's paths to be computed inside its own home.
+    from dreamference.accounts.accounts_service import AccountsService
+    from dreamference.node.node_browser import NodeBrowser
+    from dreamference.node.node_settings import NodeSettings
+
     advertised, sent = ["before.invalid"], []
     monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda cls: "node-p"))
     monkeypatch.setattr(
