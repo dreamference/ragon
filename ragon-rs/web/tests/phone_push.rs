@@ -490,6 +490,36 @@ async fn a_browser_that_did_not_ask_or_asked_to_stop_gets_nothing() {
     assert!(node.sent.try_recv().is_err(), "switched off in the browser");
 }
 
+/// Remote sessions switched off and on again while a browser is subscribed: a turn that then starts and
+/// ends is told, also when the gate names the linked hosts only some seconds after the switch.
+#[tokio::test(flavor = "multi_thread")]
+#[should_panic(expected = "no push")] // bug #888
+async fn a_turn_soon_after_switching_on_again_is_pushed() {
+    let runs = [(3, 0), (12, 0), (12, 8)].map(|(turn_s, gate_s)| async move {
+        let mut node = Node::listening().await;
+        let host = node.world.host.clone();
+        node.switch("false");
+        for _ in 0..400 {
+            if host.says.receiver_count() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(host.says.receiver_count(), 0, "switched off, it still listens");
+        node.world.linked.lock().unwrap().clear();
+        node.switch("true");
+        tokio::time::sleep(Duration::from_secs(gate_s)).await;
+        node.world.linked.lock().unwrap().push("h1");
+        tokio::time::sleep(Duration::from_secs(turn_s - gate_s)).await;
+        host.status("t1", "active", &[]);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        host.status("t1", "idle", &[]);
+        println!("a turn {turn_s} s after the switch, the gate after {gate_s} s");
+        assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "turn" }));
+    });
+    futures::future::join_all(runs).await;
+}
+
 /// Run by the next test in a process of its own, where `/airgapped` is on.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run by with_airgapped_on_nothing_leaves"]
