@@ -17,7 +17,8 @@ import { SettingsDialog, type SettingsPage, type SettingsProps } from "./Setting
 
 vi.mock("./bridge", async (original) => ({
   ...(await original<typeof import("./bridge")>()),
-  git: { available: () => true },
+  // As the real one answers for the window: the desktop app only.
+  git: { available: () => window.ragonWindowType === "electron" },
   preview: { available: () => true, clear: vi.fn() },
   recall: { available: () => true },
   memoryFiles: { available: () => true, list: vi.fn(async () => [{ name: "memory_summary.md", about: "the summary", text: "- Prefers tabs.", cut: false, version: "v1" }]), save: vi.fn() },
@@ -41,7 +42,7 @@ let root: Root;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // The desktop app, as the mocked git above says; the last group also opens the page on other hosts.
+  // The desktop app, for which the mocked git above answers yes; the last group also opens the page on other hosts.
   window.ragonWindowType = "electron";
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -689,7 +690,7 @@ describe("the Settings navigation, the profile and the pet", () => {
   });
 });
 
-// The web relay refuses `personal/read` and `status/text`, so Settings must not send what the host lacks.
+// The web relay and the IDE extension refuse `personal/read` and `status/text`, so Settings must not send what the host lacks.
 describe("Settings asks only for what the host has", () => {
   const sent = async (page: SettingsPage, windowType: "electron" | "ide" | undefined) => {
     window.ragonWindowType = windowType;
@@ -711,8 +712,15 @@ describe("Settings asks only for what the host has", () => {
     expect((await sent("notifications", "electron")).status).toBe(1);
   });
 
-  it("the IDE, which has the status and no personal file, asks for the first only (bug #6433)", async () => {
-    expect((await sent("personalization", "ide")).personal).toBe(0);
-    expect((await sent("notifications", "ide")).status).toBe(1);
+  it.fails("the IDE: neither page sends a request the extension refuses, and no error shows (bug #6433)", async () => {
+    // What ide/vscode/src/extension.ts answers to a message it has no case for.
+    vi.mocked(bridge.statusText).mockRejectedValueOnce(new Error("The Ragon panel cannot send status/text."));
+    const personal = await sent("personalization", "ide");
+    expect(personal.personal).toBe(0);
+    const notifications = await sent("notifications", "ide");
+    expect(notifications.props.notice).not.toHaveBeenCalled();
+    expect(notifications.status).toBe(0);
+    expect(main().querySelector(".status-text")).toBeNull();
+    expect(main().querySelector("details code")?.textContent).toBe("ragon signal setup");
   });
 });
