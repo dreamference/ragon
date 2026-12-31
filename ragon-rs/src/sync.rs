@@ -154,6 +154,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "bug #6693: a Mac has no second IPv4 loopback address")]
     fn remembered_lan_ip_reaches_the_pinned_hub_and_no_other() {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
