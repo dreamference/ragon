@@ -1054,8 +1054,19 @@ class AccountsThreadMove:
         if checkpoint is not None:
             checkpoint()
         cls._delete_rows(root, list(items))
+        cls._remove_index_lines(root, list(items))
         if checkpoint is not None:
             checkpoint()
+
+    @classmethod
+    def _remove_index_lines(cls, root: Path, threads: list[str]) -> None:
+        """Takes the copied index lines out of the root; a file with nothing else goes too."""
+        for name, key in INDEX_FILES:
+            text = cls._read(root / name)
+            if any(cls._index_lines(text, key, thread)[0] for thread in threads):
+                cls._remove_from(root / name, threads)
+                if not cls._read(root / name):
+                    (root / name).unlink()
 
     # ------------------------------------------------------------------ helpers
 

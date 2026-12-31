@@ -1123,7 +1123,6 @@ def test_a_root_that_serves_another_account_is_refused(tmp_path, served):
     assert not (root / "config.toml").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6772: an undone move leaves its index lines")
 @pytest.mark.parametrize("undone", ["restore", "rollback"])
 @pytest.mark.parametrize("own", [False, True])
 def test_an_undone_move_takes_its_index_lines_out_of_the_root(tmp_path, undone, own):
