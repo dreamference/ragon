@@ -111,6 +111,14 @@ class NodePowerSettings:
         return None
 
     @classmethod
+    def identity(cls, name: str) -> str:
+        """The paired node's id for a name, address or id; the text itself when none is paired."""
+        from dreamference.node.node_pairing import NodePairing
+
+        record = NodePairing.find(name, browse=False)
+        return str(record["node"]) if record else name
+
+    @classmethod
     def set_node(cls, node: str, plug: str, via: str | None = None) -> str | None:
         """Says which plug powers a node, and which paired node reaches it.
 
@@ -124,7 +132,7 @@ class NodePowerSettings:
         """
         if not NAME.fullmatch(plug) or (via is not None and not NAME.fullmatch(via)):
             return "a plug or node name may hold letters, digits, . _ - only"
-        if via == node:
+        if via is not None and cls.identity(via) == cls.identity(node):
             return f"{node} cannot switch its own plug: once off it cannot switch it on again"
         if via is None and plug not in cls.load()["plugs"]:
             return f"no plug named {plug} here: `ragon-admin node power-config plug {plug} --host …` first"

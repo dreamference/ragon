@@ -18,6 +18,7 @@ turns the machine's mains on and nothing boots: tested once by hand before it is
 """
 
 import contextlib
+import hashlib
 import json
 import signal
 import subprocess
@@ -195,8 +196,14 @@ class NodePowerCycle:
 
         A second cycle could cut the plug after the first one restored it, or restore it early.
         """
-        saved = NodePowerSettings.path()
-        path = saved.with_name(f".node-power.{via or 'here'}.{plug}.lock")
+        # The relay itself, not the words for it: the neighbour's id, or the plug's address here.
+        if via is not None:
+            relay = [NodePowerSettings.identity(via), plug]
+        else:
+            entry = NodePowerSettings.load()["plugs"].get(plug)
+            relay = [str(entry["host"]).lower(), entry.get("channel")] if entry else [plug]
+        digest = hashlib.sha256(json.dumps([via is None, relay]).encode()).hexdigest()[:16]
+        path = NodePowerSettings.path().with_name(f".node-power.{digest}.lock")
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as handle:
             try:
@@ -308,7 +315,7 @@ class NodePowerCycle:
             )
             return 3
         plug, via = str(entry["plug"]), entry.get("via")
-        if via == node:
+        if via and NodePowerSettings.identity(via) == NodePowerSettings.identity(node):
             # Saved by an earlier version; `set_node` refuses it now.
             print(
                 f"❌ {node} cannot switch its own plug: once off it cannot switch it on again. "
