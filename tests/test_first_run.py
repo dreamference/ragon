@@ -205,7 +205,7 @@ def test_init_starts_the_server_on_the_configured_port(tmp_path, machine):
     host = "http://localhost:9123"
     assert FirstRun.run(config(tmp_path, host), None, None) == 0
     start = machine["calls"][2][0]
-    assert start[3:] == ["server", "start", "--port", "9123"]
+    assert start[3:] == ["server", "start", "--port", "9123", "--model", MODEL]
     assert machine["calls"][3][1]["env"]["DREAMFERENCE_VLLM_HOST"] == host
 
 
