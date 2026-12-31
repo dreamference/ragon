@@ -208,12 +208,13 @@ function cutOff(args: string[], timeoutMs: number): string {
 }
 
 /** Runs `git args` in `cwd`; resolves with stdout, rejects with git's own message. */
-export function git(cwd: string, args: string[], input?: string | Buffer, timeoutMs = 60_000, extraEnv: Record<string, string> = {}, encoding: "utf8" | "latin1" = "utf8"): Promise<string> {
+export function git(cwd: string, args: string[], input?: string | Buffer, timeoutMs = 60_000, extraEnv: Record<string, string> = {}, encoding: "utf8" | "latin1" = "utf8", beforeSpawn?: () => void): Promise<string> {
   const missing = gitToolsMissing();
   if (missing) return Promise.reject(new GitError(missing));
   return driverOverrides(cwd).then((drivers) => new Promise<string>((resolve, reject) => {
     const program = gitProgram();
     if (!program) return reject(new GitError(NO_GIT));
+    beforeSpawn?.();
     runProgram(program, hardenedArgs(args, drivers), { cwd, env: { ...gitEnv(), ...extraEnv }, maxBuffer: MAX_OUTPUT, timeout: timeoutMs, input, encoding }, (error, stdout, stderr) => {
       if (error) {
         const tooBig = (error as { code?: string }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
@@ -670,7 +671,7 @@ async function patchPaths(root: string, patch: string): Promise<string[]> {
  * Applies a Git patch or a patch the page built from one hunk: to the index (stage), reversed to the index
  * (unstage), reversed to the work tree (revert), or reversed to both (revert a staged hunk).
  */
-export async function apply(root: string, patch: unknown, options: { cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean; expectedDiff?: unknown }): Promise<void> {
+export async function apply(root: string, patch: unknown, options: { cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean; expectedDiff?: unknown; beforeWrite?: () => void }): Promise<void> {
   if (typeof patch !== "string" || patch.length > MAX_OUTPUT || !/^(?:diff --git |@@ )/m.test(patch)) throw new GitError("not a patch");
   // Git reads the stand-in of a file Review does not show (`notShown`) as a new empty file.
   if (/^new file mode \d+\nPreview omitted: /m.test(patch)) throw new GitError("not a patch");
@@ -686,7 +687,7 @@ export async function apply(root: string, patch: unknown, options: { cached?: bo
     if (options.index) checkReviewDiff(options.expectedDiff, (await diff(root, "staged")).diff);
     else await checkUnstaged(root, files, options.expectedDiff);
   }
-  await git(root, [...args, "-"], patchBytes(patch));
+  await git(root, [...args, "-"], patchBytes(patch), 60_000, {}, "utf8", options.beforeWrite);
 }
 
 /** Commits what is staged, or everything first when `all` is set; resolves with the new commit's sha. */

@@ -1753,6 +1753,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return () => { stopped = true; clearTimeout(timer); };
   }, [staleId, state.server, client]);
 
+  // Keep the applied reverse patch until history is confirmed or the files are restored.
+  const pendingReverts = useRef(new Map<string, { turnId: string; root: string; patch: string }>());
+  const revertingThreads = useRef(new Set<string>());
+
   /**
    * Revert: the turn's file changes undone (its diff applied in reverse, in the thread's repository),
    * then the turn and every later one removed from the thread (`thread/revert`, which changes the
@@ -1764,6 +1768,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const front = destination.watch();
     if (!selected) return;
     const thread = selected.thread;
+    if (revertingThreads.current.has(thread.id)) return;
+    let undone = pendingReverts.current.get(thread.id);
+    if (undone && undone.turnId !== turn.id) throw new Error("Retry the previous Revert before reverting another turn in this chat.");
     const diff = turn.diff?.trim() ? turn.diff : null;
     if (diff && HOST === "web") {
       throw new Error("Undoing a turn's file changes is unavailable in the browser.");
@@ -1776,37 +1783,59 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       locale && locale !== "en" ? (key, values = {}) => desktopLine(key, locale, values) : undefined,
     );
     if (!window.confirm(question)) return;
-    /** The patch whose reverse was applied, and where: what puts the files back. */
-    let undone: { root: string; patch: string } | null = null;
-    if (diff) {
-      const place = bridge.git.available() ? await bridge.git.enclosing(thread.cwd) : null;
-      if (!place) throw new Error("Undoing a turn's file changes needs its folder in a git repository: nothing was changed.");
-      const { root, inside } = place;
-      let patch = diff;
-      try {
-        await bridge.git.apply(root, patch, { reverse: true, thread: thread.id });
-      } catch (error) {
-        if (!inside) throw error;
-        patch = underDirectory(diff, inside);
-        await bridge.git.apply(root, patch, { reverse: true, thread: thread.id });
+    const alreadyRemoved = async () => {
+      const answer = await client.request("thread/read", { threadId: thread.id, includeTurns: true });
+      if (answer.thread?.id !== thread.id || !Array.isArray(answer.thread.turns)) {
+        throw new Error("Could not verify the turn's history.");
       }
-      undone = { root, patch };
-    }
+      if (answer.thread.turns.some((entry) => entry.id === turn.id)) return false;
+      pendingReverts.current.delete(thread.id);
+      dispatch({ type: "reread", thread: answer.thread });
+      return true;
+    };
+    revertingThreads.current.add(thread.id);
     try {
-      await client.request("thread/revert", { threadId: thread.id, beforeTurnId: turn.id });
-    } catch (error) {
-      // Only on a refusal: a lost answer does not say whether the turn is gone. git applies the patch
-      // whole or not at all, so an edit made meanwhile is not written over.
-      const refused = error instanceof RpcError || (error instanceof Error && error.message.includes("composer of this thread is in another window"));
-      if (!refused || !undone) throw error;
-      try {
-        await bridge.git.apply(undone.root, undone.patch, {});
-      } catch (failure) {
-        throw new Error(`The turn stays in the chat, but its file changes are undone and could not be put back: ${failure instanceof Error ? failure.message : String(failure)}`);
+      if (undone) {
+        // Retry only the history step, and only if a fresh read still shows the turn.
+        if (await alreadyRemoved()) return;
+      } else if (diff) {
+        const place = bridge.git.available() ? await bridge.git.enclosing(thread.cwd) : null;
+        if (!place) throw new Error("Undoing a turn's file changes needs its folder in a git repository: nothing was changed.");
+        const { root, inside } = place;
+        let patch = diff;
+        try {
+          await bridge.git.apply(root, patch, { reverse: true, thread: thread.id });
+        } catch (error) {
+          if (!inside) throw error;
+          patch = underDirectory(diff, inside);
+          await bridge.git.apply(root, patch, { reverse: true, thread: thread.id });
+        }
+        undone = { turnId: turn.id, root, patch };
+        pendingReverts.current.set(thread.id, undone);
       }
-      throw error;
+      try {
+        await client.request("thread/revert", { threadId: thread.id, beforeTurnId: turn.id });
+      } catch (error) {
+        if (!undone) throw error;
+        const refused = error instanceof RpcError || (error instanceof Error && error.message.includes("composer of this thread is in another window"));
+        if (!refused) {
+          // A lost answer can follow a successful history write. Restore files only if the turn is still there.
+          if (await alreadyRemoved().catch(() => { throw error; })) return;
+        }
+        try {
+          await bridge.git.apply(undone.root, undone.patch, {});
+        } catch (failure) {
+          // Git refuses a conflicting patch. Keep the edit and let a retry finish the history step.
+          throw new Error(`The turn stays in the chat, but its file changes are undone and could not be put back: ${failure instanceof Error ? failure.message : String(failure)}`);
+        }
+        pendingReverts.current.delete(thread.id);
+        throw error;
+      }
+      pendingReverts.current.delete(thread.id);
+      await openThread(thread.id, front);
+    } finally {
+      revertingThreads.current.delete(thread.id);
     }
-    await openThread(thread.id, front);
   };
 
   /** The goal row's requests (`thread/goal/*`); the server's notifications update the row. */

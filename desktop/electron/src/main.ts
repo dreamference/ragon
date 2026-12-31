@@ -1252,12 +1252,18 @@ export function createMessageHandler({
         return git.unstage(await git.checkRoot(message.root), message.paths);
       case "git/discard":
         return git.discard(await git.checkRoot(message.root), message.paths, message.expectedDiff);
-      case "git/apply":
-        // A turn's Revert names its thread: a window `thread/revert` would be refused to may not undo its files.
-        if (typeof message.thread === "string" && hub.composerElsewhere(String(own.webContents.id), message.thread)) {
-          throw new Error("the composer of this thread is in another window: thread/revert is sent from there");
-        }
-        return git.apply(await git.checkRoot(message.root), message.patch, { cached: message.cached, reverse: message.reverse, index: message.index, zeroContext: message.zeroContext === true, expectedDiff: message.expectedDiff });
+      case "git/apply": {
+        // Check before preparing the patch and again at the write: preparation can yield to a composer move.
+        const thread = message.thread;
+        const id = String(own.webContents.id);
+        const beforeWrite = typeof thread === "string" ? () => {
+          if (hub.composerElsewhere(id, thread)) {
+            throw new Error("the composer of this thread is in another window: thread/revert is sent from there");
+          }
+        } : undefined;
+        beforeWrite?.();
+        return git.apply(await git.checkRoot(message.root), message.patch, { cached: message.cached, reverse: message.reverse, index: message.index, zeroContext: message.zeroContext === true, expectedDiff: message.expectedDiff, beforeWrite });
+      }
       case "git/commit":
         return git.commit(await git.checkRoot(message.root), message.message, Boolean(message.all));
       case "git/push": {
