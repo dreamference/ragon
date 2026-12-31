@@ -9697,6 +9697,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(git_stdout(&wt, &["rev-parse", "refs/heads/main"]), committed, "pressing main dropped the commit made on main");
         assert!(wt.join("unpushed.txt").exists(), "the committed file is gone from the worktree");
+        assert_eq!(load_index(&server.config.codex_home)[0].branch.as_deref(), Some("main"));
     }
 
     #[tokio::test]
@@ -9726,6 +9727,35 @@ mod tests {
         std::fs::remove_file(&lock).unwrap();
         std::fs::write(&index, &good).unwrap();
         assert_main_keeps_a_commit_made_on_main(&server, &cookie, &first).await;
+    }
+
+    #[tokio::test]
+    async fn main_from_the_phone_branch_refuses_to_drop_unpushed_commits() {
+        let s = scratch("main-back-on-phone");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        std::fs::write(server.config.user_config.as_ref().unwrap(), "[chat_repos]\nallow_main = [\"org/first\"]\n").unwrap();
+        let wt = PathBuf::from(first["cwd"].as_str().unwrap());
+        git_sync(&wt, &["checkout", "main"]);
+        std::fs::write(wt.join("unpushed.txt"), "not on the forge yet\n").unwrap();
+        git_sync(&wt, &["add", "unpushed.txt"]);
+        git_sync(&wt, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Unpushed work"]);
+        let committed = git_stdout(&wt, &["rev-parse", "HEAD"]);
+        let phone = first["branch"].as_str().unwrap();
+        git_sync(&wt, &["checkout", phone]);
+        let thread = first["thread"].as_str().unwrap();
+        let nonce = get_nonce(&server, &cookie, thread, "main").await;
+        let (status, resp, body) =
+            post_json(&server, &cookie, "/api/repos/main", json!({ "thread": thread, "confirm": nonce })).await;
+        assert_eq!(
+            git_stdout(&wt, &["rev-parse", "refs/heads/main"]),
+            committed,
+            "pressing main dropped its local commit (HTTP {status}: {body})"
+        );
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(resp["code"], "main_has_unpushed_commits", "{body}");
+        assert!(body.contains("Push main") && body.contains("computer"), "{body}");
+        assert_eq!(git_stdout(&wt, &["symbolic-ref", "--short", "HEAD"]).trim(), phone);
+        assert_eq!(load_index(&server.config.codex_home)[0].branch.as_deref(), Some(phone));
     }
 
     #[tokio::test]
