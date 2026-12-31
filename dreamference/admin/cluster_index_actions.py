@@ -12,6 +12,7 @@ import secrets
 import ssl
 import subprocess
 import time
+import urllib.parse
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -30,6 +31,12 @@ from dreamference.admin.fleet_nodes import (
 )
 from dreamference.admin.fleet_routes import FleetRoutes
 from dreamference.admin.fleet_transport import FleetTransport
+from dreamference.admin.update_power_actions import (
+    OPERATION_DONE,
+    OPERATION_FAILED,
+    OPERATION_POLL_S,
+    OPERATION_TIMEOUT_S,
+)
 from dreamference.config.admin_settings import SECTIONS, AdminSettings
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 from dreamference.config.config_path_resolver import ConfigPathResolver
@@ -112,6 +119,8 @@ class AdminClusterIndexActions:
 
     FLEET_TRANSPORT: ClassVar[FleetTransport | None] = None
     STOP_INDEX_SCOPES: ClassVar[Callable[[], None] | None] = None
+    OPERATION_POLL_S: ClassVar[float] = OPERATION_POLL_S
+    OPERATION_TIMEOUT_S: ClassVar[float] = OPERATION_TIMEOUT_S
 
     class _DefaultFleetTransport:
         """Primary-side `FleetTransport` dispatching locally or over `NodeApiRoute`."""
@@ -656,7 +665,7 @@ class AdminClusterIndexActions:
     @staticmethod
     def _fleet_answer(status: int, raw: bytes) -> dict[str, Any]:
         """What a member's HTTP answer says about its step."""
-        if status not in (http.client.OK, http.client.ACCEPTED):
+        if status != http.client.OK:
             return {"ok": False, "summary": f"HTTP {status}"}
         try:
             parsed = json.loads(raw) if raw else {}
@@ -664,6 +673,60 @@ class AdminClusterIndexActions:
             return {"ok": False, "summary": "The node's answer is not readable."}
         said = parsed.get("summary") if isinstance(parsed, Mapping) else None
         return {"ok": True, "summary": str(said or "Done.")}
+
+    @classmethod
+    def _await_fleet_operation(
+        cls, node_id: str, held: dict[str, str], raw: bytes
+    ) -> dict[str, Any]:
+        """Polls a member's accepted (202) operation to its end; only a success is `ok`."""
+        unreadable = {"ok": False, "summary": "The node's answer is not readable."}
+        try:
+            current = json.loads(raw)
+        except ValueError:
+            return unreadable
+        op_id = str(current.get("id") or "") if isinstance(current, Mapping) else ""
+        if not op_id:
+            return unreadable
+        path = (
+            f"/api/admin/v1/nodes/{urllib.parse.quote(node_id, safe='')}"
+            f"/operations/{urllib.parse.quote(op_id, safe='')}"
+        )
+        deadline = time.monotonic() + cls.OPERATION_TIMEOUT_S
+        while True:
+            state = str(current.get("state") or "")
+            if state in OPERATION_DONE or state in OPERATION_FAILED:
+                break
+            if time.monotonic() >= deadline:
+                waited = int(cls.OPERATION_TIMEOUT_S)
+                return {
+                    "ok": False,
+                    "summary": f"The operation is still running on the node after {waited} s.",
+                }
+            time.sleep(cls.OPERATION_POLL_S)
+            # An update restarts the member's web server: a missed or 5xx answer is asked again.
+            try:
+                status, answer = NodeApiRoute.send(held, METHOD_GET, path, None, {}, timeout=60.0)
+            except ssl.SSLError:
+                return {"ok": False, "summary": "The node's certificate does not match the pinned one."}
+            except (OSError, http.client.HTTPException):
+                continue
+            if status >= http.client.INTERNAL_SERVER_ERROR:
+                continue
+            if status != http.client.OK:
+                return {"ok": False, "summary": f"HTTP {status}"}
+            try:
+                parsed = json.loads(answer)
+            except ValueError:
+                return unreadable
+            if not isinstance(parsed, Mapping):
+                return unreadable
+            current = parsed
+        said = current.get("error") or current.get("result")
+        said = said if isinstance(said, Mapping) else {}
+        if state in OPERATION_DONE:
+            return {"ok": True, "summary": str(said.get("summary") or "Done.")}
+        why = said.get("message") or said.get("summary")
+        return {"ok": False, "summary": str(why or f"The operation on the node ended {state}.")}
 
     @classmethod
     def _remote_fleet_step(
@@ -691,6 +754,8 @@ class AdminClusterIndexActions:
             away = getattr(error, "errno", None) in NodeApiRoute.NO_ROUTE
             broken = "The node is not reachable." if away else "The connection to the node broke."
         else:
+            if status == http.client.ACCEPTED:
+                return cls._await_fleet_operation(node_id, held, raw)
             return cls._fleet_answer(status, raw)
         return {"ok": False, "summary": broken}
 

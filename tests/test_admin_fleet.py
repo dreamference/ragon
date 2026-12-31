@@ -179,7 +179,6 @@ def test_the_catalogue_knows_the_fleet_actions(name: str) -> None:
     assert name in catalogue.load_catalogue()["actions"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6309: queued member operation reports Done.")
 def test_member_202_operation_is_polled_and_failed_job_is_not_reported_done(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
