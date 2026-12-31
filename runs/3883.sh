@@ -3,10 +3,15 @@
 # covers: `advisor setup` stops a real native model server before the stage loads and `advisor remove` brings it
 # back, with a server started by hand and with one that launchd runs. The supervisor, its engine process and launchd
 # are real; the model stage, the peer and the download are stand-ins. Needs a login session and sudo without a
-# question: each launchd test writes and removes one file in /Library/LaunchAgents.
+# question: each launchd test writes and removes one file in /Library/LaunchAgents. So only on a Mac that is thrown
+# away (RUN_DISPOSABLE_MAC=1).
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if [[ ${RUN_DISPOSABLE_MAC:-} != 1 ]]; then
+    echo 'TOOLS-MISSING disposable-mac'
+    exit 75
+fi
 start_run 3883 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 require_mac_session || exit 1
 sudo -n true || exit 1

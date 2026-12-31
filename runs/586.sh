@@ -56,16 +56,21 @@ smoke=$(program real_chromium_smoke)
 policy=$(program forced_policy)
 
 # The browser that `ragon-admin browser install` brings, named by its place inside the application.
-(cd "$RUN_REPO" && python3 - "$fixture/browser-home" > "$RUN_EVIDENCE/browser-install.log" <<'PYTHON'
+# The archive is fetched here: without a `ragon` to ask, the installer takes the computer as air-gapped. It
+# checks the archive against its pin.
+(cd "$RUN_REPO" && python3 - "$fixture" > "$RUN_EVIDENCE/browser-install.log" <<'PYTHON'
+import subprocess
 import sys
 from pathlib import Path
 
 from dreamference.runner.clean_browser_installer import CleanBrowserInstaller
 
-home = Path(sys.argv[1])
+home, archive = Path(sys.argv[1]) / "browser-home", Path(sys.argv[1]) / "browser.zip"
 home.mkdir(mode=0o700)
-installed = CleanBrowserInstaller.install(codex_home=home)
-print("installed:", installed)
+url = CleanBrowserInstaller.pin_for()["url"]
+subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", archive, url], check=True)
+if not CleanBrowserInstaller.install(archive=archive, codex_home=home):
+    sys.exit("the pinned browser was not installed")
 print(CleanBrowserInstaller.executable_path(codex_home=home))
 PYTHON
 ) || { cat "$RUN_EVIDENCE/browser-install.log"; exit 1; }

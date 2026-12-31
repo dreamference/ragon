@@ -70,6 +70,10 @@ jobs:
           # Windows' own tar, which takes a path with a drive letter.
           $env:PATH = "$env:SystemRoot\System32;$env:PATH"
           $env:RUN_DISPOSABLE_WINDOWS = "1"
+          # The script starts a test program outside cargo, and that program builds the runner: without a fixed
+          # toolchain a dependency's own toolchain file makes rustup replace the compiler in the middle of it.
+          $env:RUSTUP_TOOLCHAIN = (rustup show active-toolchain).Split(" ")[0]
+          Write-Output "toolchain $env:RUSTUP_TOOLCHAIN"
           $env:RUN_ISSUE = "1350"
           $env:RUN_PLATFORM = "windows"
           $env:RUN_HEAD = $env:CANDIDATE
@@ -139,6 +143,7 @@ jobs:
         env:
           RUN_ISSUE: "3883"
           RUN_PLATFORM: mac
+          RUN_DISPOSABLE_MAC: "1"
           # Short: the suite makes sockets below it.
           TMPDIR: /private/tmp
         run: |
@@ -180,6 +185,9 @@ jobs:
         run: |
           set -o pipefail
           mkdir evidence
+          # Short, for the browser's sockets, and closed to others, as the launcher wants it.
+          mkdir -m 700 "$HOME/t"
+          export TMPDIR="$HOME/t"
           export RUN_HEAD="$CANDIDATE" RUN_REPO="$PWD/candidate" RUN_EVIDENCE="$PWD/evidence"
           bash proofs/runs/586.sh 2>&1 | tee evidence/console.log
           tail -n 1 evidence/console.log | grep -Fx "RUN-RESULT issue=586 result=PASS platform=mac head=$CANDIDATE needs=none"
