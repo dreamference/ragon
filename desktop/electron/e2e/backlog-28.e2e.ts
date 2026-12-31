@@ -12,7 +12,6 @@ test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSy
 test.afterEach(closeLeftovers);
 
 test("B28: a terminal opens as a tab in the tab area, from New tab or, when Settings say so, from Ctrl+`", async () => {
-  test.fail(process.platform === "darwin", "bug #6694: the spec does not wait for what it needs");
   const { page, home, close } = await open();
   try {
     await mode(page, "Work");
@@ -38,7 +37,7 @@ test("B28: a terminal opens as a tab in the tab area, from New tab or, when Sett
     await page.getByRole("button", { name: "New tab" }).click();
     await page.getByRole("menuitem", { name: "Terminal" }).click();
     await expect(page.getByRole("tab", { name: /Terminal/ })).toHaveCount(2);
-    expect(received(home).filter((m) => m.method === "command/exec")).toHaveLength(2);
+    await expect.poll(() => received(home).filter((m) => m.method === "command/exec").length).toBe(2);
     expect(appServers(home)).toBe(1);
   } finally {
     await close();

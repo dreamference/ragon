@@ -404,6 +404,13 @@ async function openDesktop(
   };
 }
 
+/** Nothing is sent before the folder's branches and environments are read (#4122); a worktree's base list is the sign of it. */
+async function folderRead(page: Page): Promise<void> {
+  await page.locator(".location-chip").click();
+  await page.getByRole("menu", { name: "Work in" }).getByRole("menuitemradio", { name: "Worktree" }).click();
+  await expect(page.getByRole("combobox", { name: "Base branch" })).toBeVisible();
+}
+
 test("896 switch on: choose cloud environment and branch in a real desktop window, follow status, inspect diff, local working copy untouched", async () => {
   const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-896-fixture-"));
   const fixture = await createCloudFixture(scratchRoot);
@@ -413,6 +420,7 @@ test("896 switch on: choose cloud environment and branch in a real desktop windo
   try {
     await mode(session.page, "Work");
     await workIn(session.app, session.page, fixture.localRepo);
+    await folderRead(session.page);
 
     // Desktop new chat > run location > cloud environment
     await session.page.locator(".location-chip").click();
@@ -493,7 +501,6 @@ test("896 switch on: choose cloud environment and branch in a real desktop windo
 });
 
 test("1162 a started cloud task opens again after New chat and a restart, and a lost primary is named in the view and the menu", async () => {
-  test.fail(process.platform === "darwin", "bug #6694: the spec does not wait for what it needs");
   const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-1162-fixture-"));
   const fixture = await createCloudFixture(scratchRoot);
   let session = await openDesktop(fixture.port, fixture.caPem, "on");
@@ -504,6 +511,7 @@ test("1162 a started cloud task opens again after New chat and a restart, and a 
   try {
     await mode(session.page, "Work");
     await workIn(session.app, session.page, fixture.localRepo);
+    await folderRead(session.page);
     await openMenu();
     await expect(menu().getByRole("menuitemradio", { name: "Cloud: Beta Cloud" })).toBeVisible();
     await expect(menu()).not.toContainText("Cloud tasks");
@@ -557,7 +565,6 @@ test("1162 a started cloud task opens again after New chat and a restart, and a 
 });
 
 test("1162 a cloud task older than the newest twenty is found in the menu and opens", async () => {
-  test.fail(process.platform === "darwin", "bug #6694: the spec does not wait for what it needs");
   const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-1162-pages-"));
   const fixture = await createCloudFixture(scratchRoot);
   const session = await openDesktop(fixture.port, fixture.caPem, "on");
@@ -569,6 +576,7 @@ test("1162 a cloud task older than the newest twenty is found in the menu and op
   try {
     await mode(page, "Work");
     await workIn(session.app, page, fixture.localRepo);
+    await folderRead(page);
     await page.locator(".location-chip").click();
     await menu.getByRole("menuitemradio", { name: "Cloud: Beta Cloud" }).click();
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
