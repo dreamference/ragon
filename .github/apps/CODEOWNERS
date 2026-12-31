@@ -2778,3 +2778,8 @@
 /codex-patches/0089-exec-closed-stdout.patch @dreamference/agent
 /codex-tests/patches/0034-tests-exec-schema-bom.patch @dreamference/agent
 /codex-patches/0090-exec-output-schema-bom.patch @dreamference/agent
+/runs/6428.sh @dreamference/quality
+/runs/6477.sh @dreamference/quality
+/runs/6480.sh @dreamference/quality
+/runs/6488.sh @dreamference/quality
+/runs/6489.sh @dreamference/quality
