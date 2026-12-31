@@ -112,7 +112,10 @@ class PacedEngine(Engine):
             for _ in range(int(tokens)):
                 self.say(call, {"type": "response.output_text.delta", "delta": "1 "})
                 time.sleep(1 / self.WRITES)
-            self.say(call, {"type": "response.completed", "response": {"status": "completed", "usage": USAGE}})
+            self.say(
+                call,
+                {"type": "response.completed", "response": {"status": "completed", "usage": USAGE}},
+            )
         except OSError:
             self.left += 1
 
@@ -855,13 +858,19 @@ def test_a_whole_answer_or_one_at_its_token_limit_ended_well(kind, response):
         ("response.completed", {"usage": USAGE, **LOOP}),
         ("response.completed", {"status": "completed", "stop_reason": "repetition"}),
         ("response.incomplete", {**LIMIT, "stop_reason": "repetition"}),
-        ("response.completed", {"status": "completed", "stop_reason": "repetition", "incomplete_details": {}}),
+        (
+            "response.completed",
+            {"status": "completed", "stop_reason": "repetition", "incomplete_details": {}},
+        ),
         ("response.incomplete", {"status": "incomplete", "stop_reason": "max_output_tokens"}),
         ("response.completed", {}),
         ("response.incomplete", {**LOOP, "incomplete_details": {"reason": "other"}}),
         ("response.incomplete", {**LIMIT, "status": "completed"}),
         ("response.incomplete", {"status": "incomplete"}),
-        ("response.incomplete", {"status": "incomplete", "incomplete_details": "max_output_tokens"}),
+        (
+            "response.incomplete",
+            {"status": "incomplete", "incomplete_details": "max_output_tokens"},
+        ),
         ("response.incomplete", {"usage": USAGE}),
         ("response.incomplete", None),
     ],
