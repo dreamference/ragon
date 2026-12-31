@@ -59,10 +59,15 @@ fn migrate_binds_the_bridge_and_revokes_its_device_and_a_failure_leaves_the_cook
         &bin.join("sudo"),
         &format!(
             r#"{record}case "$*" in
-  *" credential --state "*) echo '{{"binding":null,"cookie":true,"account":"+15550002","port":8787}}' ;;
+  *" credential --state "*)
+    if [ -e '{stdin}' ]; then
+        echo '{{"binding":{{"username":"erin"}},"bindingGeneration":"fixture-generation","cookie":true,"account":"+15550002","port":8790}}'
+    else
+        echo '{{"binding":null,"cookie":true,"account":"+15550002","port":8787}}'
+    fi ;;
   *" account-bind --state "*) /bin/cat > '{stdin}' ;;
   "systemctl start "*) now=$(($(/bin/date +%s) * 1000 + 3600000))
-    echo "{{\"credential\":\"binding\",\"webConnected\":true,\"updatedMs\":$now,\"bindingAnsweredMs\":$now}}" > '{status}' ;;
+    echo "{{\"credential\":\"binding\",\"webConnected\":true,\"updatedMs\":$now,\"bindingAnsweredMs\":$now,\"bindingGeneration\":\"fixture-generation\"}}" > '{status}' ;;
   *" probe --state "*) [ ! -e '{probe_fails}' ] ;;
 esac
 "#,
@@ -237,17 +242,70 @@ esac
     // The owner sends Note to Self and gets an answer after the switch, before the next retry.
     std::thread::sleep(Duration::from_millis(20));
     let answered_between_runs = now_ms();
-    ragon_signal::state::write_status(
-        &runtime_dir,
-        &json!({
-            "credential": "binding",
-            "webConnected": true,
-            "updatedMs": answered_between_runs,
-            "bindingAnsweredMs": answered_between_runs,
-        }),
-    )
-    .unwrap();
+    let original_binding = std::fs::read(state_dir.join("binding.json")).unwrap();
+    let original_config = std::fs::read(state_dir.join("bridge.json")).unwrap();
+    let credential = || {
+        let output = std::process::Command::new(bridge_exe)
+            .arg("credential").arg("--state").arg(&state_dir).output().unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let answer = json!({
+        "credential": "binding",
+        "webConnected": true,
+        "updatedMs": answered_between_runs,
+        "bindingAnsweredMs": answered_between_runs,
+        "bindingGeneration": credential()["bindingGeneration"],
+    });
+    ragon_signal::state::write_status(&runtime_dir, &answer).unwrap();
     std::thread::sleep(Duration::from_millis(20));
+
+    // A replacement binding can have the same account and port, but its process must answer
+    // for the replacement. A late status write by the previous process cannot retire the cookie.
+    let old_binding = ragon_signal::state::load_binding(&state_dir).unwrap();
+    ragon_signal::state::save_binding(&state_dir, &old_binding).unwrap();
+    let mut stale: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&status).unwrap()).unwrap();
+    stale["bindingAnsweredMs"] = json!(now_ms() + 60_000);
+    ragon_signal::state::write_status(&runtime_dir, &stale).unwrap();
+    let assert_waits = |what: &str| {
+        let (code, ran) = migrate_once();
+        assert_eq!(code, ragon_signal::migrate::WAITING, "{what}:\n{ran}");
+        assert!(ragon_signal::state::load_cookie(&state_dir).is_some());
+        assert!(!ran.contains("web revoke") && !ran.contains("forget-cookie"), "{ran}");
+    };
+    assert_waits("previous binding's answer was accepted");
+
+    std::fs::write(state_dir.join("binding.json"), &original_binding).unwrap();
+    let mut config = ragon_signal::state::Config::load(&state_dir).unwrap();
+    config.port += 1;
+    config.save(&state_dir).unwrap();
+    config.port -= 1;
+    config.save(&state_dir).unwrap();
+    assert_waits("answer from before the port switched away and back was accepted");
+
+    // Rollback restores both generation components, so the original answer is valid again.
+    std::fs::write(state_dir.join("binding.json"), &original_binding).unwrap();
+    std::fs::write(state_dir.join("bridge.json"), &original_config).unwrap();
+    ragon_signal::state::write_status(&runtime_dir, &answer).unwrap();
+    let (code, ran) = migrate_once();
+    assert_eq!(code, 0, "rollback did not restore the answer's generation:\n{ran}");
+    assert_eq!(ragon_signal::state::load_cookie(&state_dir), None);
+
+    // A prior release's binding has no revision or date. An untagged status is unsafe,
+    // but after the upgraded daemon answers, a subsequent retry can finish it.
+    ragon_signal::state::save_cookie(&state_dir, "ragon_device=scratch").unwrap();
+    std::fs::write(state_dir.join("binding.json"), old_binding.to_json().to_string()).unwrap();
+    if state_dir.join("binding-since").exists() {
+        std::fs::remove_file(state_dir.join("binding-since")).unwrap();
+    }
+    let mut legacy_answer = stale;
+    legacy_answer.as_object_mut().unwrap().remove("bindingGeneration");
+    ragon_signal::state::write_status(&runtime_dir, &legacy_answer).unwrap();
+    assert_waits("untagged answer for an older installation was accepted");
+    legacy_answer["bindingGeneration"] = credential()["bindingGeneration"].clone();
+    legacy_answer["bindingAnsweredMs"] = json!(answered_between_runs);
+    ragon_signal::state::write_status(&runtime_dir, &legacy_answer).unwrap();
 
     let (code, ran) = migrate_once();
     assert_eq!(code, 0, "retry ignored answer sent between runs:\n{ran}");
@@ -257,4 +315,26 @@ esac
         "{ran}"
     );
     assert_eq!(ragon_signal::state::load_cookie(&state_dir), None);
+}
+
+
+#[test]
+fn replacing_a_binding_does_not_depend_on_the_old_date_sidecar() {
+    use ragon_signal::state::{AccountBinding, load_binding, save_binding};
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "ragon-signal-binding-save-{}", std::process::id()
+    )));
+    let dir = &scratch.0;
+    let binding = AccountBinding {
+        username: "example".into(), key: "fixture-key".into(), identity: "+15550002".into(),
+    };
+    save_binding(dir, &binding).unwrap();
+    let sidecar = dir.join("binding-since");
+    if sidecar.exists() {
+        std::fs::remove_file(&sidecar).unwrap();
+    }
+    std::fs::create_dir(&sidecar).unwrap();
+    let new = AccountBinding { key: "replacement-key".into(), ..binding };
+    save_binding(dir, &new).expect("one atomic binding save");
+    assert_eq!(load_binding(dir), Some(new));
 }
