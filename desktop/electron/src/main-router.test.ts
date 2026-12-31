@@ -433,7 +433,7 @@ function deskFolder(f: Fixture, undo?: string) {
   fs.writeFileSync(path.join(store, "snapshots.json"), "[]");
   vi.spyOn(f.server, "threadFolder").mockImplementation((asked) => (asked === thread ? folder : undefined));
   const mine = { id: 2, created_at: 2, task_id: thread, kind: "before_change", task_start: true };
-  stubRagon(f.home, [["desk", "undo", "-C", folder, "--list", "--json"], JSON.stringify([{ ...mine, id: 1, task_id: "earlier" }, mine])], ...(undo ? [[["desk", "undo", "-C", folder, "--change", "2", "--json"], undo] as Reply] : []));
+  stubRagon(f.home, [["desk", "undo", "-C", folder, "--list", "--json"], JSON.stringify([{ ...mine, id: 1, task_id: "earlier" }, mine])], ...(undo ? [[["desk", "undo", "-C", folder, "--change", "2", "--json", "--for-task", thread], undo] as Reply] : []));
   return { folder, mine };
 }
 
@@ -474,7 +474,7 @@ const nodeListArgs = ["node", "list", "--json"];
 
 const sha = "a".repeat(40);
 const gitStatusArgs = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"];
-const gitStatus = "# branch.head topic\0# branch.upstream origin/topic\0";
+const gitStatus = `# branch.oid ${sha}\0# branch.head topic\0# branch.upstream origin/topic\0`;
 const origin = "https://github.example.invalid/example/project.git";
 const compareUrl = "https://github.example.invalid/example/project/compare/main...topic?expand=1";
 const patch = "diff --git a/fixture.txt b/fixture.txt\n--- a/fixture.txt\n+++ b/fixture.txt\n@@ -1 +1 @@\n-before\n+after\n";
