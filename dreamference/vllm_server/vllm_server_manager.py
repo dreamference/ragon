@@ -49,7 +49,7 @@ from dreamference.hardware.model_matrix_registry import (
     ModelMatrixRegistry,
     require_pinned_image,
 )
-from dreamference.vllm_server.container_record import ContainerRecord
+from dreamference.vllm_server.container_record import ContainerRecord, LaunchOrigin, PortTransition
 from dreamference.vllm_server.docker_unavailable_error import DockerUnavailableError
 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 from dreamference.vllm_server.ragon_serve_launch_builder import (
@@ -316,6 +316,8 @@ class VLLMServerManager:
         self.host: str = host.rstrip("/")
         self.process: subprocess.Popen | None = None
         self.launched_container_id: str | None = None
+        self.launch_generation: str | None = None
+        self.fallback_origin: LaunchOrigin | None = None
         self.replaced_engine = False
         self._startup_credential: str | None = None
         self.streamer: VLLMLogStreamer = VLLMLogStreamer()
@@ -3003,8 +3005,50 @@ class VLLMServerManager:
         # sees the container and stops it, or this start sees the setup's half and refuses.
         from dreamference.advisor.serve_only import AdvisorServeOnly
 
-        with AdvisorServeOnly.admission():
+        if not background:
+            with AdvisorServeOnly.admission():
+                return self._launch(cmd, launch, overrides.get("revision"), gate, background)
+        with PortTransition.locked(port) as transition, AdvisorServeOnly.admission():
+            self._require_fallback_origin(port, transition.generation())
+            self.launch_generation = transition.advance()
             return self._launch(cmd, launch, overrides.get("revision"), gate, background)
+
+    def _require_fallback_origin(self, port: int, generation: str) -> None:
+        """Refuse a stale fallback while holding the same lock as start, stop and remove."""
+        origin = self.fallback_origin
+        if origin is None:
+            return
+        if origin.generation != generation:
+            raise SystemExit("Fallback cancelled: the model server was stopped or replaced.")
+        if not origin.container_id:
+            return
+        try:
+            container_id, oom_killed, exit_code, running = subprocess.run(
+                [
+                    "docker",
+                    "inspect",
+                    "--format",
+                    "{{.Id}} {{.State.OOMKilled}} {{.State.ExitCode}} {{.State.Running}}",
+                    f"dreamference-vllm-{port}",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=5,
+            ).stdout.split()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise SystemExit(
+                "Fallback cancelled: the failed container could not be verified."
+            ) from error
+        if container_id != origin.container_id:
+            raise SystemExit("Fallback cancelled: the model server was removed or replaced.")
+        docker_true = "true"
+        if oom_killed == docker_true or exit_code in {"137", "143"}:
+            raise SystemExit(
+                "Fallback cancelled: the model server was killed or ran out of memory."
+            )
+        if running == docker_true and not origin.fatal_log:
+            raise SystemExit("Fallback cancelled: the model server is still running.")
 
     def _launch(
         self,
@@ -3070,7 +3114,9 @@ class VLLMServerManager:
             self._disarm(container_name)
             return None
         self.process = subprocess.Popen(
-            ["docker", "logs", "-f", container_name] if in_docker else cmd,
+            ["docker", "logs", "-f", self.launched_container_id or container_name]
+            if in_docker
+            else cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

@@ -177,7 +177,9 @@ def test_canary_skipped_on_http_error_and_on_exception(monkeypatch, capsys):
 
 def test_fatal_monitor_stops_the_server(monkeypatch, capsys):
     monkeypatch.setattr(C, "_exit_unless_fall_back", classmethod(lambda cls, *a: None))
-    _, stopped, _ = _start(monkeypatch, _Monitor(fatal="out of memory"))
+    _, stopped, _ = _start(
+        monkeypatch, _Monitor(fatal="out of memory"), extra=("--model", _MODEL, "--engine", "ragon")
+    )
     assert stopped and "out of memory" in capsys.readouterr().out
 
 
@@ -191,10 +193,10 @@ def test_fallback_after_fatal_hands_over_to_sglang(monkeypatch):
     handed = []
     monkeypatch.setattr(C, "_exit_unless_fall_back", classmethod(lambda cls, *a: "why"))
     monkeypatch.setattr(
-        C, "_fall_back_to_sglang", classmethod(lambda cls, *a, launched: handed.append(launched))
+        C, "_fall_back_to_sglang", classmethod(lambda cls, *a, origin: handed.append(origin))
     )
     _start(monkeypatch, _Monitor())
-    assert handed == [True]
+    assert len(handed) == 1
 
 
 def test_runtime_error_before_the_container_goes_through_fall_back(monkeypatch):

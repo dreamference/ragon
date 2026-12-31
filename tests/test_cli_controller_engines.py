@@ -118,13 +118,13 @@ def test_may_fall_back_and_exit_or_raise(monkeypatch, capsys):
 def test_fall_back_to_sglang_reruns_start(monkeypatch, capsys):
     rerun = MagicMock()
     monkeypatch.setattr(C, "run_cli", rerun)
-    vm = MagicMock()
-    C._fall_back_to_sglang(vm, MagicMock(port=8000), "line one\nline two", ["server", "start"])
-    vm.stop_server.assert_called_once_with(port=8000)
-    vm.remove_server.assert_called_once_with(port=8000)
-    rerun.assert_called_once_with(["server", "start", "--engine", "sglang"])
+    from dreamference.vllm_server.container_record import LaunchOrigin
+
+    origin = LaunchOrigin("generation", "container")
+    C._fall_back_to_sglang("line one\nline two", ["server", "start"], origin=origin)
+    rerun.assert_called_once_with(["server", "start", "--engine", "sglang"], fallback_origin=origin)
     assert "line one" in capsys.readouterr().out
-    C._fall_back_to_sglang(vm, MagicMock(port=1), "", [])
+    C._fall_back_to_sglang("", [], origin=origin)
     assert "no reason given" in capsys.readouterr().out
 
 

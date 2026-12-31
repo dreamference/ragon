@@ -1,9 +1,11 @@
 """`server start` hands over to SGLang once when the default engine (ragon-serve) cannot start.
 
 Only the default engine does: a flag, `DREAMFERENCE_SERVER_ENGINE` or `server_engine` in the config
-is a choice, and a failure of a chosen engine is the error. The container of the failed engine is
-stopped and removed before SGLang starts. Nothing here runs Docker or a model server.
+is a choice, and a failure of a chosen engine is the error. The SGLang launch carries the identity
+of the attempt it may replace. Nothing here runs Docker or a model server.
 """
+
+import subprocess
 
 import pytest
 
@@ -11,6 +13,7 @@ from dreamference.cli import dreamference_cli_controller as controller
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.hardware.model_matrix_registry import ENGINE_RAGON, ENGINE_SGLANG
 from dreamference.vllm_server import DiffusionServerManager, VLLMServerManager
+from dreamference.vllm_server.container_record import LaunchOrigin
 
 
 class _Monitor:
@@ -35,12 +38,18 @@ class _Harness:
         self.events = []
         self.engines = []
         self.first_failure = first_failure
+        self.origins = []
         monkeypatch.setattr(
             controller,
             "create_model_loading_monitor",
             lambda *a, **k: _Monitor("model load failed" if first_failure == "fatal" else None),
         )
-        monkeypatch.setattr(VLLMServerManager, "start_server", lambda mgr, **k: self._start(**k))
+
+        def launch(manager, **kwargs):
+            self.origins.append(manager.fallback_origin)
+            self._start(**kwargs)
+
+        monkeypatch.setattr(VLLMServerManager, "start_server", launch)
         monkeypatch.setattr(
             DiffusionServerManager, "remove_leftover", classmethod(lambda cls, port=8001: None)
         )
@@ -75,10 +84,9 @@ def test_a_default_engine_that_cannot_start_is_replaced_by_sglang_with_one_warni
     assert _start([]) == 0
     assert harness.engines[1] == ENGINE_SGLANG
     assert harness.engines[0] in (None, ENGINE_RAGON)
-    if failure == "pull":
-        assert "stop" not in harness.events and "remove" not in harness.events
-    else:
-        assert harness.events.index("remove") < harness.events.index(f"start:{ENGINE_SGLANG}")
+    first, fallback = harness.origins
+    assert first is None and fallback is not None
+    assert "stop" not in harness.events and "remove" not in harness.events
     out = capsys.readouterr().out
     warnings = [line for line in out.splitlines() if "serving with SGLang instead" in line]
     assert len(warnings) == 1 and warnings[0].startswith("⚠️")
@@ -177,3 +185,34 @@ def test_the_unattended_callers_name_the_engine_so_the_fallback_never_applies():
         DreamferenceCLIController._may_fall_back("qwen3.8-27b-nvfp4-dflash2", ENGINE_SGLANG, False)
         is False
     )
+
+
+@pytest.mark.parametrize(
+    ("generation", "docker_state", "fatal_log", "refusal"),
+    [
+        ("other", None, False, "stopped or replaced"),
+        ("current", "b false 1 false", False, "removed or replaced"),
+        ("current", "a true 1 false", False, "killed or ran out of memory"),
+        ("current", "a false 137 false", False, "killed or ran out of memory"),
+        ("current", "a false 0 true", False, "still running"),
+        ("current", "a false 0 true", True, None),
+        ("current", "a false 1 false", False, None),
+    ],
+)
+def test_fallback_rechecks_the_failed_launch_before_replacing_it(
+    monkeypatch, generation, docker_state, fatal_log, refusal
+):
+    manager = VLLMServerManager()
+    manager.fallback_origin = LaunchOrigin("current", "a", fatal_log)
+
+    def inspect(command, **_):
+        assert docker_state is not None, "a stopped launch must not reach Docker"
+        assert command[:2] == ["docker", "inspect"]
+        return subprocess.CompletedProcess(command, 0, stdout=docker_state)
+
+    monkeypatch.setattr(subprocess, "run", inspect)
+    if refusal is None:
+        manager._require_fallback_origin(8000, generation)
+    else:
+        with pytest.raises(SystemExit, match=refusal):
+            manager._require_fallback_origin(8000, generation)

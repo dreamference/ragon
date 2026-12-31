@@ -182,7 +182,6 @@ def test_authenticated_start_reports_ready(start, monkeypatch, capsys, gated):
     assert "Canary Passed" in output and "Warm-up done" in output
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6372: a stopped load starts the fallback engine")
 def test_stop_during_default_load_suppresses_fallback(start, monkeypatch, capsys):
     launches = []
     stopped = False
@@ -312,7 +311,7 @@ def test_a_detached_load_interrupt_stops_the_new_container(start, monkeypatch):
         return subprocess.CompletedProcess(command, 0, stdout=container_id + "\n")
 
     def follow(command, **_):
-        assert command == ["docker", "logs", "-f", "dreamference-vllm-8000"]
+        assert command == ["docker", "logs", "-f", container_id]
         return process
 
     def launch(manager, **kwargs):
