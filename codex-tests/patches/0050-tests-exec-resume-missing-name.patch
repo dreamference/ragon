@@ -1,0 +1,43 @@
+diff --git a/codex-rs/exec/tests/suite/resume.rs b/codex-rs/exec/tests/suite/resume.rs
+index 1594b6d..c645b99 100644
+--- a/codex-rs/exec/tests/suite/resume.rs
++++ b/codex-rs/exec/tests/suite/resume.rs
+@@ -893,6 +893,38 @@ async fn exec_resume_accepts_images_after_subcommand() -> anyhow::Result<()> {
+     Ok(())
+ }
+ 
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn explicit_missing_name_reports_error() -> anyhow::Result<()> {
++    skip_if_no_network!(Ok(()));
++
++    let test = test_codex_exec();
++    let server = MockServer::start().await;
++
++    let output = test
++        .cmd_with_server(&server)
++        .arg("--skip-git-repo-check")
++        .arg("--json")
++        .arg("resume")
++        .arg("does-not-exist-tour")
++        .arg("Reply with OK")
++        .output()?;
++
++    let stdout = String::from_utf8_lossy(&output.stdout);
++    let stderr = String::from_utf8_lossy(&output.stderr);
++    assert!(
++        !stdout.contains("thread.started"),
++        "a new session: {stdout}"
++    );
++    assert!(!output.status.success(), "{stderr}");
++    assert!(stderr.contains("does-not-exist-tour"), "{stderr}");
++    let requests = server.received_requests().await.unwrap_or_default();
++    assert!(
++        requests.iter().all(|request| request.method != "POST"),
++        "a turn was sent"
++    );
++    Ok(())
++}
++
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn exec_fork_creates_distinct_threads_with_and_without_a_prompt() -> anyhow::Result<()> {
+     skip_if_no_network!(Ok(()));

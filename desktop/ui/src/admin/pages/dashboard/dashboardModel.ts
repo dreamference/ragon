@@ -36,6 +36,8 @@ export interface RawProblem {
   kind: string;
   detail?: string;
   freeGb?: number;
+  /** The mount the node measured, where it says. */
+  volume?: string;
   daysLeft?: number;
 }
 
@@ -229,6 +231,7 @@ export function parseSummaryAnswer(
         kind: String(p.kind),
         detail: typeof p.detail === "string" ? p.detail : undefined,
         freeGb: finite(p.freeGb) ?? undefined,
+        volume: typeof p.volume === "string" ? p.volume : undefined,
         daysLeft: finite(p.daysLeft) ?? undefined,
       }))
     : [];
@@ -381,7 +384,7 @@ export function buildProblems(
       if ((alertKinds as readonly string[]).includes(normalized)) {
         const kind = normalized as AlertKind;
         const msg = kind === "disk-full"
-          ? t.problemText["disk-full"](card.name, raw.freeGb ?? (card.disk.totalGb > 0 ? card.disk.freeGb : undefined))
+          ? t.problemText["disk-full"](raw.volume ? `${card.name} (${raw.volume})` : card.name, raw.freeGb ?? (card.disk.totalGb > 0 ? card.disk.freeGb : undefined))
           : t.problemText[kind](card.name);
         put(kind, card.id, card.name, msg, raw.detail ?? "");
       }

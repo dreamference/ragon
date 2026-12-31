@@ -7,7 +7,7 @@ use ragon_node_locator as locator;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -137,6 +137,14 @@ impl Network {
         if known.is_some() {
             return Ok(known);
         }
+        if damaged_path(path).exists() {
+            bail!(
+                "cannot read the installed VPN's network: {} was damaged; connect the VPN once, \
+                 or delete {}",
+                path.display(),
+                damaged_path(path).display()
+            );
+        }
         // A fresh install can report a real logged-out state before it owns any network.
         if status.is_some_and(|s| {
             matches!(
@@ -170,7 +178,8 @@ impl Network {
     fn remember_at(path: &Path, live: Option<Self>) -> Result<Option<Self>> {
         let stored = read_record(path)?;
         if let Some(network) = live {
-            if Self::recorded(&stored)?.as_ref() != Some(&network) {
+            // A saved network that cannot be read is replaced by the live one.
+            if Self::recorded(&stored).ok().flatten().as_ref() != Some(&network) {
                 update_record(path, |record| {
                     record["netbird_network"] = Value::String(network.addresses.join(" "));
                     record["netbird_domain"] = Value::String(network.domain.clone());
@@ -299,7 +308,42 @@ fn routed_by(_: IpAddr, _: &[if_addrs::Interface]) -> Result<bool> {
     bail!("cannot determine the route to the node on this platform")
 }
 
+/// The record. A damaged one is moved aside by the first read of it, under the lock of its writers.
 fn read_record(path: &Path) -> io::Result<Value> {
+    match parse_record(path) {
+        Ok(record) if record.is_object() => Ok(record),
+        Err(error) if !is_damaged(&error) => Err(error),
+        _ => {
+            let _lock = record_lock(path)?;
+            quarantined_record(path)
+        }
+    }
+}
+
+fn record_lock(path: &Path) -> io::Result<std::fs::File> {
+    crate::node::node_file_lock(path.parent().unwrap_or_else(|| Path::new(".")))
+}
+
+/// The record for a caller that holds [`record_lock`]: one that is not a JSON object is renamed
+/// to [`damaged_path`] and read as empty. It is read again here, as a writer may have been first.
+fn quarantined_record(path: &Path) -> io::Result<Value> {
+    match parse_record(path) {
+        Ok(record) if record.is_object() => Ok(record),
+        Err(error) if !is_damaged(&error) => Err(error),
+        _ => {
+            let kept = damaged_path(path);
+            fs::rename(path, &kept)?;
+            eprintln!(
+                "{} was damaged; it is kept as {} and written anew.",
+                path.display(),
+                kept.display()
+            );
+            Ok(serde_json::json!({}))
+        }
+    }
+}
+
+fn parse_record(path: &Path) -> io::Result<Value> {
     match fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(serde_json::json!({})),
@@ -309,27 +353,36 @@ fn read_record(path: &Path) -> io::Result<Value> {
 
 // Both the remembered node and the VPN snapshot live in node.json. Serialize their updates so
 // a late status read cannot resurrect a previous node or discard a concurrently learned network.
+/// A record that is not JSON (and not one that could not be read).
+fn is_damaged(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof)
+}
+
+/// Where [`quarantined_record`] keeps a damaged record. While it is there, a record without a
+/// VPN network
+/// proves nothing: the damaged one may have named it.
+fn damaged_path(path: &Path) -> PathBuf {
+    path.with_extension("json.damaged")
+}
+
 pub(crate) fn update_record(
     path: &Path,
     update: impl FnOnce(&mut Value) -> io::Result<()>,
 ) -> io::Result<()> {
-    let _lock = crate::node::node_file_lock(path.parent().unwrap_or_else(|| Path::new(".")))?;
-    let mut record = read_record(path)?;
-    if !record.is_object() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid node record",
-        ));
-    }
+    let _lock = record_lock(path)?;
+    let mut record = quarantined_record(path)?;
     update(&mut record)?;
     if record.is_null() {
         return fs::remove_file(path);
     }
     let staging = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&staging, serde_json::to_vec_pretty(&record)?)?;
-    fs::rename(&staging, path).inspect_err(|_| {
-        let _ = fs::remove_file(&staging);
-    })
+    let bytes = serde_json::to_vec_pretty(&record)?;
+    fs::File::create(&staging)
+        .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
+        .and_then(|()| fs::rename(&staging, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&staging);
+        })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -946,5 +999,71 @@ mod tests {
         .unwrap();
         assert!(matches!(refused, Destination::Overlay(_)));
         assert!(book.lock().unwrap()[name].is_empty());
+    }
+
+    #[test]
+    fn a_damaged_record_is_quarantined_by_the_first_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("node.json");
+        let kept = temp.path().join("node.json.damaged");
+        let logged_out = serde_json::json!({"daemonStatus": "NeedsLogin"});
+        for damaged in [&b""[..], b"{\"node\"", b"[]"] {
+            // No writer runs first: the VPN read itself meets the damaged record.
+            std::fs::write(&path, damaged).unwrap();
+            let refused = Network::network_for_status(&path, Some(&logged_out))
+                .expect_err("a logged-out VPN and a damaged record prove nothing");
+            assert!(refused.to_string().contains("was damaged"), "{refused:#}");
+            assert_eq!(std::fs::read(&kept).unwrap(), damaged);
+            assert_eq!(Network::remember_at(&path, None).unwrap(), None);
+            std::fs::remove_file(&kept).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_live_network_replaces_a_malformed_saved_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("node.json");
+        let live = Network {
+            addresses: vec![format!("{}/32", std::net::Ipv4Addr::LOCALHOST)],
+            domain: String::new(),
+        };
+        for malformed in [serde_json::json!(7), serde_json::json!("not-a-network")] {
+            let record = serde_json::json!({"node": "n", "netbird_network": malformed});
+            std::fs::write(&path, record.to_string()).unwrap();
+            // Without a live network the saved one still counts, and it cannot be read.
+            assert!(Network::remember_at(&path, None).is_err());
+            let learned = Network::remember_at(&path, Some(live.clone())).unwrap();
+            assert_eq!(learned.as_ref(), Some(&live));
+            assert_eq!(read_record(&path).unwrap()["node"], "n");
+            assert_eq!(Network::remember_at(&path, None).unwrap(), Some(live.clone()));
+        }
+    }
+
+    #[test]
+        fn damaged_node_record_is_quarantined_and_repaired() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("node.json");
+        let logged_out = serde_json::json!({"daemonStatus": "NeedsLogin"});
+        let live = Network {
+            addresses: vec![format!("{}/32", std::net::Ipv4Addr::LOCALHOST)],
+            domain: String::new(),
+        };
+        for damaged in [&b""[..], b"{\"node\"", b"[]"] {
+            std::fs::write(&path, damaged).unwrap();
+            update_record(&path, |record| {
+                record["node"] = "n".into();
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(read_record(&path).unwrap()["node"], "n");
+            assert_eq!(std::fs::read(temp.path().join("node.json.damaged")).unwrap(), damaged);
+            // The lost record may have named a network: a logged-out VPN proves nothing.
+            assert!(Network::network_for_status(&path, Some(&logged_out)).is_err());
+            std::fs::write(&path, damaged).unwrap();
+            let learned = Network::remember_at(&path, Some(live.clone())).unwrap();
+            assert_eq!(learned.as_ref(), Some(&live));
+            let kept = Network::network_for_status(&path, Some(&logged_out)).unwrap();
+            assert_eq!(kept.as_ref(), Some(&live));
+        }
     }
 }

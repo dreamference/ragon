@@ -92,6 +92,9 @@ PROBLEM_FIX_ACTIONS: Final[dict[str, str]] = {
     "backup-failed": "backup.now",
     "update-failed": "update.run",
 }
+# Two readings of one Mac disk closer than this are one: the page shows 0.1 GB.
+MAC_SAME_READING_BYTES: Final[int] = 100_000_000
+MACOS_PLATFORM: Final[str] = "darwin"
 ROTATED_LOG_RE: Final[re.Pattern[str]] = re.compile(r".*\.log(?:\.\d+|\.gz)$")
 MCP_SCAN_LIMIT: Final[int] = 8000
 MCP_SERVER_MARKER: Final[str] = "server_name="
@@ -675,17 +678,52 @@ class AdminLocalReads:
             "sessions": _bounded_dir_bytes(_codex_home() / "sessions"),
         }
         used = sum(kinds.values())
-        return {
-            "summary": f"{round(disk.free / 1e9, 1)} GB free",
-            "fields": {
-                "node": checked,
-                "kinds": kinds,
-                "usage": kinds,
-                "usedBytes": used,
-                "freeBytes": disk.free,
-                "totalBytes": disk.total,
-            },
+        fields = {
+            "node": checked,
+            "kinds": kinds,
+            "usage": kinds,
+            "usedBytes": used,
+            "freeBytes": disk.free,
+            "totalBytes": disk.total,
         }
+        # The Overview's low-disk warning measures "/": report it too when home is on another volume.
+        fields.update(cls._system_volume_fields(home))
+        return {"summary": f"{round(disk.free / 1e9, 1)} GB free", "fields": fields}
+
+    @staticmethod
+    def _system_volume_fields(home: Path) -> dict[str, int]:
+        """The disk use of "/" when home is on another filesystem.
+
+        Returns:
+            dict[str, int]: The two fields; none when home is on that filesystem, when "/"
+            cannot be read, or when a Mac reports one reading for both volumes of its disk.
+        """
+        try:
+            if home.stat().st_dev == Path("/").stat().st_dev:
+                return {}
+            system = shutil.disk_usage("/")
+        except OSError:
+            return {}
+        from dreamference.admin.runner import AdminRunner
+
+        platform = AdminRunner.current_platform() or AdminRunner.platform_name()
+        if platform == MACOS_PLATFORM and AdminLocalReads._is_one_mac_disk(
+            home, system.total, system.free
+        ):
+            return {}
+        return {"systemFreeBytes": system.free, "systemTotalBytes": system.total}
+
+    @staticmethod
+    def _is_one_mac_disk(home: Path, total: int, free: int) -> bool:
+        """Tells whether macOS keeps home beside "/" and reports one reading for the two."""
+        # macOS keeps "/" and home on two volumes of one disk, which mostly share their free space.
+        try:
+            if home.stat().st_dev != Path("/System/Volumes/Data").stat().st_dev:
+                return False
+            beside = shutil.disk_usage(home)  # read beside "/"
+        except OSError:
+            return False
+        return beside.total == total and abs(beside.free - free) < MAC_SAME_READING_BYTES
 
     @staticmethod
     def _clean_rotated_logs(log_dir: Path) -> int:

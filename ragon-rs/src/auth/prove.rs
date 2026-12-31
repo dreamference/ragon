@@ -4,6 +4,7 @@ use super::strings::{self, Key};
 use super::{Info, pin, store};
 use anyhow::{Context, bail};
 use reqwest::{Client, Method, RequestBuilder};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::sync::{Arc, Mutex, RwLock};
@@ -370,6 +371,29 @@ impl Proven {
             return key.trim().starts_with("sk-ragon-").then(|| key.trim().to_owned());
         }
         super::local::bearer_of_entry(&self.entry(home)?)
+    }
+
+    /// Renews the stored sign-in at this primary; false when there is none or it cannot be renewed.
+    pub(super) async fn refresh(&self, home: &Path) -> bool {
+        let expected = self.binding();
+        let Some(mut entry) = self.entry(home) else { return false };
+        let Some(refresh) = entry.pointer("/tokens/refresh_token").and_then(Value::as_str).map(str::to_string) else { return false };
+        let body = json!({ "grant_type": "refresh_token", "refresh_token": refresh, "client_id": super::commands::CLIENT_ID });
+        let Ok(request) = self.request(Method::POST, "/oauth/token") else { return false };
+        let Ok(response) = request.json(&body).send().await else { return false };
+        if !response.status().is_success() {
+            return false;
+        }
+        let Ok(tokens) = response.json::<Value>().await else { return false };
+        // The refresh token rotates: keep the successor, or the next refresh signs the session out.
+        for key in ["id_token", "access_token", "refresh_token"] {
+            if let Some(value) = tokens.get(key).filter(|v| v.as_str().is_some_and(|text| !text.is_empty())).cloned() {
+                entry["tokens"][key] = value;
+            }
+        }
+        super::fill_account_id(&mut entry);
+        entry["last_refresh"] = Value::String(chrono::Utc::now().to_rfc3339());
+        store::renew_bound(home, &expected, &entry).is_ok()
     }
 
     fn cache_authorities(&self, home: &Path) -> anyhow::Result<()> {

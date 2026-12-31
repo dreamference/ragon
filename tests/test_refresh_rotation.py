@@ -10,7 +10,7 @@ import pytest
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.accounts.accounts_jwt import RAGON_AUTH_CLAIM
-from dreamference.accounts.refresh_rotation import GRACE_S
+from dreamference.accounts.refresh_rotation import GRACE_S, RefreshRotation
 
 PASSWORD = "rotation-pass-1"
 
@@ -388,3 +388,61 @@ def test_r16_a_client_upgraded_in_place_keeps_its_session(oauth, store, clock, l
     status, answer = refresh(oauth, offered)
     assert status == 200 and refresh(oauth, answer["refresh_token"])[0] == 200
     assert not reused(lines) and live(store) == 1
+
+
+# ----- the rows of used tokens --------------------------------------------------------
+
+
+def used_rows(store):
+    """How many used tokens are kept, by session."""
+    rows = store.db.execute("SELECT session_id, COUNT(*) FROM refresh_used GROUP BY session_id")
+    return dict(rows.fetchall())
+
+
+@pytest.mark.parametrize("end", ["logout", "reuse", "admin"])
+def test_an_ended_session_leaves_no_used_tokens_and_a_live_one_keeps_them(
+    oauth, store, clock, lines, end
+):
+    first, current = strict_session(oauth)
+    (ended,) = used_rows(store)
+    other_first, _ = strict_session(oauth)
+    (live_id,) = set(used_rows(store)) - {ended}
+    assert used_rows(store) == {ended: 2, live_id: 2}
+    if end == "logout":
+        revoke(oauth, current)
+    elif end == "reuse":
+        clock.now += GRACE_S + 1
+        assert refresh(oauth, first)[0] == 400
+    else:
+        user = store.user_by_name("t-rot")
+        store.revoke_sessions(user["user_id"], ended)
+    assert live(store) == 1
+    assert used_rows(store) == {live_id: 2}
+    assert refresh(oauth, first)[0] == 400
+    # The live session's used token is still known for what it is.
+    clock.now += GRACE_S + 1
+    lines.clear()
+    assert refresh(oauth, other_first)[0] == 400
+    assert reused(lines) and live(store) == 0
+
+
+def test_used_tokens_an_earlier_release_left_are_removed_at_the_start(oauth, store):
+    _, current = strict_session(oauth)
+    (ended,) = used_rows(store)
+    revoke(oauth, current)
+    strict_session(oauth)
+    (live_id,) = set(used_rows(store)) - {ended}
+    store.db.execute("INSERT INTO refresh_used VALUES ('left-behind', ?, 1.0)", (ended,))
+    store.db.commit()
+    RefreshRotation(store)
+    assert used_rows(store) == {live_id: 2}
+
+
+def test_used_tokens_an_earlier_release_left_for_an_erased_session_are_removed_too(oauth, store):
+    strict_session(oauth)
+    (live_id,) = used_rows(store)
+    # The erasure of an account deletes its sessions' own rows.
+    store.db.execute("INSERT INTO refresh_used VALUES ('left-behind', ?, 1.0)", (live_id + 1,))
+    store.db.commit()
+    RefreshRotation(store)
+    assert used_rows(store) == {live_id: 2}

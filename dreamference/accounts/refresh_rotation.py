@@ -17,8 +17,9 @@ moves. Every token of a session is in exactly one state:
 - *superseded*: an offer replaced before anybody redeemed it. Its holder and the holder of the
   first token are two parties, so presenting it is a reuse at once.
 
-A token of a revoked session never yields a token set, and logout with any token of a session
-ends it. Successors are random. To answer the same one again within the grace, also after a
+A token of a revoked session never yields a token set, so its used tokens are forgotten with it;
+those of a live session stay, however old, because presenting one is a reuse. Logout with any
+token of a session ends it. Successors are random. To answer the same one again within the grace, also after a
 restart, the session keeps one *wrap*: its newest successor (the offer, or the current token)
 XOR a pad that only the token it replaced can compute, `HMAC(key=that token)`. Each rotation
 overwrites it, so the store alone yields no token, and an older token unwraps nothing. Tokens
@@ -55,7 +56,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS refresh_chain_offer ON refresh_chain(offer_has
 CREATE TABLE IF NOT EXISTS refresh_used (
     token_hash TEXT PRIMARY KEY, session_id INTEGER NOT NULL, used REAL
 );
+CREATE TRIGGER IF NOT EXISTS forget_used_of_revoked AFTER UPDATE OF revoked ON tokens
+WHEN NEW.revoked IS NOT NULL BEGIN
+    DELETE FROM refresh_used WHERE session_id = NEW.rowid;
+END;
 """
+
+# What a release without the trigger left behind.
+FORGET_USED: Final[str] = (
+    "DELETE FROM refresh_used WHERE session_id NOT IN"
+    " (SELECT rowid FROM tokens WHERE revoked IS NULL)"
+)
 
 LIVE_SESSION: Final[str] = (
     "SELECT t.rowid AS session_id, t.token_hash, t.client_id, t.machine, u.* FROM tokens t"
@@ -81,6 +92,7 @@ class RefreshRotation:
         self.store = store
         self.clock = clock
         store.db.executescript(SCHEMA)
+        store.db.execute(FORGET_USED)
         store.db.commit()
 
     def redeem(

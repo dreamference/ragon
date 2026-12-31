@@ -7,7 +7,7 @@ import type { Session } from "../../transport";
 import { dashboardFor, matchesHistoryPeriod } from "./dashboardController";
 import { DashboardPage, DashboardView } from "./DashboardPage";
 import {
-  defaultViewMode, fleetChartPoints, parseAlertsAnswer, parseHistoryAnswer, parseSummaryAnswer, TABLE_THRESHOLD,
+  defaultViewMode, fleetChartPoints, buildProblems, parseAlertsAnswer, parseHistoryAnswer, parseSummaryAnswer, TABLE_THRESHOLD,
   type MetricSample,
 } from "./dashboardModel";
 import { mockFleet } from "./mockFleet";
@@ -1065,5 +1065,17 @@ describe("T15 dashboard and fleet table (row A26)", () => {
       globals[key] = prev[key];
     }
     globals.IS_REACT_ACT_ENVIRONMENT = false;
+  });
+});
+
+describe("the low-disk problem", () => {
+  it("names_the_measured_volume: the node that measured it says which one, an older one does not (#6561)", () => {
+    const node = { id: "primary", name: "Primary", state: "online" } as const;
+    const said = (problem: object) => buildProblems(
+      [parseSummaryAnswer(node, "primary", { version: "1", disk: { freeGb: 3, totalGb: 100 }, problems: [problem] }).card],
+      [], () => [],
+    ).find(one => one.kind === "disk-full")?.message;
+    expect(said({ kind: "disk-full", freeGb: 3, volume: "/" })).toBe("The disk on Primary (/) is nearly full (3 GB free).");
+    expect(said({ kind: "disk-full", freeGb: 3 })).toBe("The disk on Primary is nearly full (3 GB free).");
   });
 });

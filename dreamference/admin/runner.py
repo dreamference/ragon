@@ -2745,6 +2745,7 @@ class AdminRunner:
             problem: dict[str, Any] = {"kind": "disk-full"}
             if disk_low:
                 problem["freeGb"] = free_gb
+                problem["volume"] = "/"  # what was measured; home may be on another one
             if disk_bad is not None:
                 problem["detail"] = str(disk_bad.get("detail", ""))
             problems.append(problem)

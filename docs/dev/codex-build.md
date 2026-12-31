@@ -201,6 +201,8 @@ The cap went from 136,180 to 139,040 bytes, allowed by the coordinator on 2026-1
 - `0087-worktree-session-use` (601 bytes; tracker #6229: the terminal's session picker records the worktree it opens, so a prune keeps it);
 - `0088-restored-home-rollouts` (1,121 bytes; tracker #6464: a chat whose saved file moved with the home folder is found again by its id, through `ragon-rs/relocated_rollouts.rs`).
 
+`0089-exec-resume-missing-name` (894 bytes; tracker #5992) and `0090-exec-rejected-image` (1,596 bytes; tracker #6104) have allowances of their own too. `ragon exec resume <name>` with a name no saved session has started a new session and exited 0; it now fails and names it. An image `exec` could not read or decode was replaced by a note to the model alone; `exec` now reads each image once, sends that snapshot in the turn, and also warns on stderr about one it cannot attach.
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.

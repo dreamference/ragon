@@ -689,6 +689,6 @@ mod verbatim_path_tests {
     fn a_verbatim_path_is_given_to_programs_plain() {
         assert_eq!(plain(Path::new(r"\\?\UNC\server\share\x")), r"\\server\share\x");
         assert_eq!(plain(Path::new(r"\\?\C:\repo")), r"C:\repo");
-        assert_eq!(plain(Path::new("/home/a/repo")), "/home/a/repo");
+        assert_eq!(plain(Path::new("/var/tmp/repo")), "/var/tmp/repo");
     }
 }

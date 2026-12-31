@@ -725,6 +725,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0092-session-index-lock.patch") <= 2_040
     # #6471: the default light syntax theme is darkened until it reads.
     assert sizes.pop("0094-light-theme-contrast.patch") <= 1_950
+    # #5992, #6104: `exec` fails on a session name it does not find, and names an image it dropped.
+    assert sizes.pop("0089-exec-resume-missing-name.patch") <= 894
+    assert sizes.pop("0090-exec-rejected-image.patch") <= 1_596
     # Raised from 133,294, by what was needed, for growth in 0001 (1,047 bytes, #5854), 0002
     # (1,651 bytes, #5716) and 0029 (221 bytes, #5894); 135,347 after.
     # Raised from 135,348, by what was needed, for 0034's Mac search fallback (832 bytes, #5597);
