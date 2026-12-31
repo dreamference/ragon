@@ -30,6 +30,7 @@ fn read_terminal_line(prompt: &str) -> Option<String> {
 /// for another reason than not existing is left alone, and the new text replaces the old in one
 /// rename, so the air-gap check never reads a half-written file.
 pub fn write_full_access(path: &Path, enabled: bool) -> Result<(), String> {
+    let _held = ragon_airgapped::hold_user_config(path);
     let existing = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
