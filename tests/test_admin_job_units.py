@@ -923,3 +923,43 @@ def test_a_start_sweep_does_not_wait_for_a_running_job(member, monkeypatch):
     AdminJobs.job_dir(other).mkdir(parents=True)
     assert AdminJobs.systemctl(["start", f"ragon-admin-job@{other}.service"]).returncode == 0
     assert (AdminJobs.job_dir(JOB) / "process.json").exists()  # running: swept past, not waited on
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6763: written in place")
+def test_a_member_jobs_definition_is_whole_or_absent(member, monkeypatch):
+    """A power loss must not leave a partial `process.json`, which holds the node for ever."""
+    _, process = member
+    definition = AdminJobs.job_dir(JOB) / "process.json"
+    fsync, replace = os.fsync, os.replace
+    synced: list[int] = []
+    renamed: list[tuple[bool, str]] = []
+
+    def recording_fsync(descriptor):
+        synced.append(os.fstat(descriptor).st_ino)
+        fsync(descriptor)
+
+    def recording_replace(source, target):
+        if Path(target) == definition:
+            renamed.append((Path(source).stat().st_ino in synced, Path(source).read_text("utf-8")))
+        replace(source, target)
+
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    monkeypatch.setattr(os, "replace", recording_replace)
+    assert AdminJobs.systemctl(["start", UNIT]).returncode == 0
+    # The whole definition reached the disk before it took the name.
+    assert [(durable, json.loads(text)) for durable, text in renamed] == [
+        (True, {"pid": 4242, "created": 777})
+    ]
+
+    definition.unlink()
+
+    def failing_replace(source, target):
+        if Path(target) == definition:
+            raise OSError("the disk went away")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    before = sorted(path.name for path in definition.parent.iterdir())
+    assert AdminJobs.systemctl(["start", UNIT]).returncode == 1
+    assert process["stopped"][-1][:2] == (4242, 777)
+    assert sorted(path.name for path in definition.parent.iterdir()) == before  # nothing left over
