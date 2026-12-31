@@ -451,7 +451,6 @@ def test_the_gate_reads_its_role_from_its_own_state_folder_only(tmp_path, monkey
     assert gate.forwarding() is False
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6383: the primary's first address is kept for good")
 def test_secondary_recovers_when_its_pinned_primary_moves_address(monkeypatch, tmp_path, clock):
     advertised, sent = ["before.invalid"], []
     monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda cls: "node-p"))

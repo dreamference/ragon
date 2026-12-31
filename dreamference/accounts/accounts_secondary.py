@@ -47,6 +47,7 @@ RELAY_BINARY_LIMIT: Final[int] = 64 * 1024 * 1024
 # The held key set is re-read this often, and on an unknown key id no more often than this.
 JWKS_REFRESH_S: Final[float] = 3600.0
 JWKS_UNKNOWN_KID_S: Final[float] = 60.0
+REDISCOVER_S: Final[float] = 30.0
 JWT_PARTS: Final[int] = 3
 JWKS_PATH: Final[str] = "/.well-known/jwks.json"
 USERINFO_PATH: Final[str] = "/oauth/userinfo"
@@ -114,6 +115,7 @@ class AccountsSecondary:
         transport: Transport | None = None,
         clock: Callable[[], float] = time.monotonic,
         node_id: str | None = None,
+        rediscover: Callable[[], str | None] | None = None,
     ) -> None:
         """Binds the service to its pinned primary.
 
@@ -124,7 +126,11 @@ class AccountsSecondary:
             clock: A monotonic clock in seconds.
             node_id: The primary's id. With it and `ca_file` the primary is asked at its door while
                 its model port is closed.
+            rediscover: The pinned primary's URL as advertised now, asked when a request does not
+                reach it; None when the URL was given by hand.
         """
+        self.rediscover = rediscover
+        self.rediscovered = float("-inf")
         self.node_id = node_id
         self.primary_url = primary_url.rstrip("/")
         self.ca_file = ca_file
@@ -362,7 +368,28 @@ class AccountsSecondary:
             source = headers[SOURCE]
             kept[CLIENT_ADDRESS_HEADER] = "127.0.0.1" if source == LOCAL_SOURCE else source
             kept[NODE_KEY_HEADER] = key
+        try:
+            return self.transport(method, self.primary_url + path, kept, body)
+        except OSError:
+            # A change may have arrived before the failure: only a read is sent a second time.
+            if not self.follow_primary() or method != METHOD_GET:
+                raise
         return self.transport(method, self.primary_url + path, kept, body)
+
+    def follow_primary(self) -> bool:
+        """Takes the pinned primary's address as advertised now; True when it is another one.
+
+        Only where the URL was found by discovery, and at most once in `REDISCOVER_S`. The pinned
+        CA and node id stay, so the new address has to prove itself as the old one did.
+        """
+        if self.rediscover is None or self.clock() - self.rediscovered < REDISCOVER_S:
+            return False
+        self.rediscovered = self.clock()
+        url = self.rediscover()
+        if url is None or url.rstrip("/") == self.primary_url:
+            return False
+        self.primary_url = url.rstrip("/")
+        return True
 
     # ----- the routes ---------------------------------------------------------------------
 
