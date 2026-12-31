@@ -11760,8 +11760,9 @@ mod tests {
     }
 
     impl Orphan {
-        /// The turn lists `items` in the full view only, as the app-server does; `between` is sent after the
-        /// answer of `thread/resume`, `after` after the answer of `thread/turns/list`.
+        /// As the app-server with a paginated thread: the live turn's `items`, the running command among them, come
+        /// only in the full first page of `thread/resume`; `thread/turns/list` reads what is stored, not them.
+        /// `between` is sent after the answer of `thread/resume`, `after` after that of `thread/turns/list`.
         async fn start(name: &str, settings: &str, items: Value, between: Vec<Value>, after: Vec<Value>) -> Self {
             use futures::SinkExt;
             use futures::StreamExt;
@@ -11809,11 +11810,12 @@ mod tests {
                             let _ = seen_tx.send(request.clone());
                             let Some(id) = request.get("id").cloned() else { continue };
                             let (result, then) = match request["method"].as_str().unwrap_or("") {
-                                "thread/resume" => (json!({}), between.clone()),
-                                "thread/turns/list" => {
-                                    let listed = if request["params"]["itemsView"] == "full" { items.clone() } else { json!([]) };
-                                    (json!({ "data": [{ "id": "turn-r1", "status": "inProgress", "items": listed }] }), after.clone())
+                                "thread/resume" => {
+                                    let page = (request["params"]["initialTurnsPage"]["itemsView"] == "full")
+                                        .then(|| json!({ "data": [{ "id": "turn-r1", "status": "inProgress", "items": items }] }));
+                                    (json!({ "initialTurnsPage": page }), between.clone())
                                 }
+                                "thread/turns/list" => (json!({ "data": [{ "id": "turn-r1", "status": "inProgress" }] }), after.clone()),
                                 _ => (json!({}), Vec::new()),
                             };
                             ws.send(Message::Text(json!({ "id": id, "result": result }).to_string().into())).await.unwrap();
@@ -11897,11 +11899,12 @@ mod tests {
         o.server.forget_tab(101);
         sweep_full_access(&o.server).await;
         let resume = o.request("thread/resume").await.expect("the turn is followed");
-        assert_eq!(resume["params"]["excludeTurns"], true);
         o.request("thread/turns/list").await.expect("the turn is read");
         tokio::time::sleep(Duration::from_millis(500)).await;
         o.probe.set_now_ms(800_000);
         assert!(o.not_steered().await, "a command that ended was held to its bound");
+        // The whole history is not asked for with it.
+        assert_eq!(resume["params"]["excludeTurns"], true);
     }
 
     /// Bug #6675: a command that started while no page followed the turn is bounded too.
