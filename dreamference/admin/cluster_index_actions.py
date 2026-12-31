@@ -704,30 +704,42 @@ class AdminClusterIndexActions:
                     "summary": f"The operation is still running on the node after {waited} s.",
                 }
             time.sleep(cls.OPERATION_POLL_S)
-            # An update restarts the member's web server: a missed or 5xx answer is asked again.
-            try:
-                status, answer = NodeApiRoute.send(held, METHOD_GET, path, None, {}, timeout=60.0)
-            except ssl.SSLError:
-                return {"ok": False, "summary": "The node's certificate does not match the pinned one."}
-            except (OSError, http.client.HTTPException):
-                continue
-            if status >= http.client.INTERNAL_SERVER_ERROR:
-                continue
-            if status != http.client.OK:
-                return {"ok": False, "summary": f"HTTP {status}"}
-            try:
-                parsed = json.loads(answer)
-            except ValueError:
-                return unreadable
-            if not isinstance(parsed, Mapping):
-                return unreadable
-            current = parsed
+            answer, broken = cls._ask_operation(held, path)
+            if broken:
+                return {"ok": False, "summary": broken}
+            current = current if answer is None else answer
         said = current.get("error") or current.get("result")
         said = said if isinstance(said, Mapping) else {}
         if state in OPERATION_DONE:
             return {"ok": True, "summary": str(said.get("summary") or "Done.")}
         why = said.get("message") or said.get("summary")
         return {"ok": False, "summary": str(why or f"The operation on the node ended {state}.")}
+
+    @classmethod
+    def _ask_operation(
+        cls, held: dict[str, str], path: str
+    ) -> tuple[Mapping[str, Any] | None, str]:
+        """(the operation as a member tells it, or None to ask again; what ends the asking, or "").
+
+        An update restarts the member's web server: a missed or 5xx answer is asked again.
+        """
+        try:
+            status, raw = NodeApiRoute.send(held, METHOD_GET, path, None, {}, timeout=60.0)
+        except ssl.SSLError:
+            return None, "The node's certificate does not match the pinned one."
+        except (OSError, http.client.HTTPException):
+            return None, ""
+        if status >= http.client.INTERNAL_SERVER_ERROR:
+            return None, ""
+        if status != http.client.OK:
+            return None, f"HTTP {status}"
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, Mapping):
+            return None, "The node's answer is not readable."
+        return parsed, ""
 
     @classmethod
     def _remote_fleet_step(

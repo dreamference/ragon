@@ -1473,9 +1473,7 @@ class AdminRunner:
             return True
         job_id = cls._job_id.get()
         record = AdminJobs.read(job_id) if job_id else None
-        return (
-            record is not None and cls._record_changing(record) and AdminJobs.holds_node(record)
-        )
+        return record is not None and cls._record_changing(record) and AdminJobs.holds_node(record)
 
     @classmethod
     @contextlib.contextmanager
