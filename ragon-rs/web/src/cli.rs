@@ -2594,6 +2594,72 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
+    /// The person's own "no web" and the node's both hold, and the node's settings count only for a node
+    /// that has its id. Both commands ask `shares_web`; `serve` shows its answer.
+    #[tokio::test]
+    async fn a_mac_users_opt_out_and_the_nodes_denial_hold_and_the_node_needs_its_id() {
+        let scratch = scratch("mac-lan-policy");
+        let (home, node, daemons) = (scratch.join("home"), scratch.join("node-home"), scratch.join("daemons"));
+        let (own, settings) = (home.join(".config/dreamference"), node.join(".config/dreamference"));
+        for folder in [&own, &settings, &daemons] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let state = node.join("node").display().to_string();
+        let words = ["/x/ragon", "server", "run", "--state-dir", &state, "--", "/x/engine"].map(String::from).to_vec();
+        let daemon = ragon_supervisor::macos_launchd::Daemon::new("ragon-node", words, "/x");
+        std::fs::write(daemons.join("ai.dreamference.ragon-node.plist"), ragon_supervisor::macos_launchd::plist(&daemon)).unwrap();
+        MAC_DAEMONS.set(Some(daemons.clone()));
+        let environment = Environment { codex_home: home.join(".ragon"), home, ragon: "/nonexistent/ragon".into(), child_env: Vec::new() };
+        let args = ["--lan", "--port", "none"].map(String::from);
+        let gate = RunnerGate::for_ragon_path("/nonexistent/ragon".into());
+        let set = |file: PathBuf, text: Option<&str>| match text {
+            Some(text) => std::fs::write(file, text).unwrap(),
+            None => drop(std::fs::remove_file(file)),
+        };
+        const YES: Option<&str> = Some(r#"{"advertise": true, "web": true}"#);
+        const NO_WEB: Option<&str> = Some(r#"{"advertise": true, "web": false}"#);
+        // The person's file, the node's file, the node has its id, `--lan` is allowed.
+        for (user, daemon, id, allowed) in [
+            (None, None, true, true),
+            (None, None, false, false),
+            (None, YES, true, true),
+            (None, YES, false, false),
+            (None, NO_WEB, true, false),
+            (None, NO_WEB, false, false),
+            (NO_WEB, None, true, false),
+            (NO_WEB, YES, true, false),
+            (NO_WEB, NO_WEB, true, false),
+            (Some(r#"{"web": false}"#), YES, true, false),
+            (Some(r#"{"advertise": false}"#), YES, true, false),
+            (Some("not json"), YES, true, false),
+            (Some(r#"{"primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b002"}"#), YES, true, true),
+            (YES, None, true, true),
+            (YES, YES, true, true),
+            (YES, YES, false, true),
+            (YES, NO_WEB, true, false),
+            (YES, NO_WEB, false, false),
+        ] {
+            set(own.join("node-advertise.json"), user);
+            set(settings.join("node-advertise.json"), daemon);
+            set(settings.join("node-id"), id.then_some("7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001\n"));
+            let code = if allowed { 2 } else { 1 };
+            let case = format!("user {user:?}, node {daemon:?}, id {id}");
+            assert_eq!(serve_command(&args, &environment, gate.clone()).await, code, "{case}");
+        }
+        MAC_DAEMONS.set(None);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// A port that is none is an argument error on every machine, whatever it advertises.
+    #[test]
+    fn start_reports_a_bad_port_before_the_lan_check() {
+        let scratch = scratch("start-port");
+        let home = scratch.join("home");
+        let environment = Environment { codex_home: home.join(".ragon"), home, ragon: "/nonexistent/ragon".into(), child_env: Vec::new() };
+        assert_eq!(start(&["--lan", "--port", "none"].map(String::from), &environment), 2);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
     #[test]
     fn the_mac_lan_refusal_fits_a_client_and_a_node() {
         let refusal = lan_refusal("macos");
