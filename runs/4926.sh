@@ -5,6 +5,9 @@
 # The tests of the committed head, in a copy of it. PARTS picks some: python crates launcher.
 # Needs: PYTHON with the repository's dev extras; for the other parts Rust and CODEX, a checkout of the
 # pinned Codex commit (default: the codex submodule). WORK keeps the build between runs; JOBS bounds it.
+# Each group names how many tests are built on Linux, macOS and native Windows. None on a platform is said
+# as "n/a": install.sh is not for Windows, install.ps1 writes no VERSION file, and the flock and delegate
+# repair cases are Linux's.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 head=$(git rev-parse HEAD) || exit 1
@@ -22,11 +25,23 @@ mkdir -p "$work/home/.local/bin" || exit 1
 export HOME=$work/home
 rm -rf "$tree" && mkdir "$tree" && git archive HEAD | tar -x -m -C "$tree" || exit 1
 result=PASS
+case $(uname -s) in
+Linux*) column=1 system=Linux ;;
+Darwin*) column=2 system=macOS ;;
+MINGW* | MSYS* | CYGWIN*) column=3 system=Windows ;;
+*) echo "FAIL no expected counts for $(uname -s)" && column=1 system=unknown result=FAIL ;;
+esac
 
-# check NAME EXPECTED COMMAND...: the command succeeds, and exactly EXPECTED tests passed.
+# check NAME LINUX MACOS WINDOWS COMMAND...: the command succeeds, and exactly as many tests passed as are
+# built on this platform.
 check() {
-    local name=$1 expected=$2 passed code=0
-    shift 2
+    local name=$1 counts=("$2" "$3" "$4") expected passed code=0
+    shift 4
+    expected=${counts[column - 1]}
+    if [ "$expected" = 0 ]; then
+        echo "n/a  $name: not on $system"
+        return
+    fi
     "$@" > "$temporary/out" 2>&1 || code=$?
     passed=$(sed -nE 's/^(test result: ok\. |=* *)?([0-9]+) passed.*/\2/p' "$temporary/out" |
         awk '{ n += $1 } END { print n + 0 }')
@@ -80,17 +95,17 @@ PY
 for part in $parts; do
     case $part in
     python)
-        check "#2615 install.sh writes through no link" 16 pytests tests/test_install_sh_links.py \
+        check "#2615 install.sh writes through no link" 16 15 0 pytests tests/test_install_sh_links.py \
             tests/test_install_sh_venv_folder.py::test_a_link_at_the_name_that_marks_a_folder_as_ours_is_refused
-        check "#2703 and #2617 the locks of install.sh" 10 pytests tests/test_install_sh_lock.py
+        check "#2703 and #2617 the locks of install.sh" 10 0 0 pytests tests/test_install_sh_lock.py
         ;;
     crates)
-        check "#2454 VERSION names the version that runs" 5 crate update-rollback --test version_file
-        check "#3731 the archive's own list stays in the tree" 1 crate node-package --lib -- \
+        check "#2454 VERSION names the version that runs" 5 5 0 crate update-rollback --test version_file
+        check "#3731 the archive's own list stays in the tree" 1 1 1 crate node-package --lib -- \
             the_tree_keeps_the_archives_own_list
-        check "#3731 a failed unpacking takes back what it made" 2 crate node-package --lib -- \
+        check "#3731 a failed unpacking takes back what it made" 2 2 1 crate node-package --lib -- \
             a_bad_last_member_leaves_the_tree what_lies_at_a_name_of_the_archive
-        check "#2454 an interrupted or unsynced VERSION" 2 crate update-rollback --lib -- version_file::tests
+        check "#2454 an interrupted or unsynced VERSION" 2 2 0 crate update-rollback --lib -- version_file::tests
         ;;
     launcher)
         rmdir "$tree/codex" 2>/dev/null
@@ -100,23 +115,23 @@ for part in $parts; do
             result=FAIL
             continue
         fi
-        check "#1905 the delegate" 2 launcher \
+        check "#1905 the delegate" 2 0 0 launcher \
             an_update_with_nothing_due_brings_a_delegate_that_is_missing_or_was_left_behind \
             a_delegate_that_the_lists_and_the_release_do_not_agree_on_ends_the_update
-        check "#1905 the delegate says its release" 1 workspace -p ragon-delegate --test commands -- \
+        check "#1905 the delegate says its release" 1 1 1 workspace -p ragon-delegate --test commands -- \
             version_names_the_release_the_program_was_built_as
-        check "#2919 and #2454 VERSION" 2 launcher \
+        check "#2919 and #2454 VERSION" 2 1 0 launcher \
             an_update_names_the_version_at_its_own_place_beside_a_record_that_is_not_its_own \
             version_names_the_version_that_starts_after_an_update_and_a_rollback
-        check "#2704 a launcher that never answers" 1 launcher \
+        check "#2704 a launcher that never answers" 1 0 0 launcher \
             a_launcher_that_never_says_its_version_does_not_hold_up_the_update
-        check "#3731 a sidecar that is gone" 1 launcher \
+        check "#3731 a sidecar that is gone" 1 1 1 launcher \
             a_node_that_lost_a_whole_sidecar_or_a_part_of_one_is_due_for_the_archive_again
-        check "#2725 a folder beside bin that cannot be written" 1 launcher \
+        check "#2725 a folder beside bin that cannot be written" 1 1 0 launcher \
             an_update_that_cannot_write_beside_bin_keeps_a_version_that_the_uninstall_knows
         # The record's lines are counted also where the temporary folder's own name holds the word.
         mkdir -p "$temporary/folders"
-        TMPDIR=$temporary/folders check "#2976 a temporary folder called folders" 1 launcher \
+        TMPDIR=$temporary/folders check "#2976 a temporary folder called folders" 1 1 0 launcher \
             an_update_of_a_node_without_an_install_record_begins_one
         ;;
     esac

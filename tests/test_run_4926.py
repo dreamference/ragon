@@ -50,7 +50,6 @@ def _run(tmp_path: Path, system: str) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4926: Linux and macOS cases count as failures on Windows")
 def test_windows_counts_the_tests_that_are_built_there(tmp_path):
     ran = _run(tmp_path, "MINGW64_NT-10.0")
     assert "result=PASS" in ran.stdout and ran.returncode == 0, ran.stdout
