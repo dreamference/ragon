@@ -278,19 +278,35 @@ def unbind(codex_home: Path, kind: str, identity: int) -> bool:
     return True
 
 
+def _ended(
+    what: str, command: list[str], env: dict[str, str], stdin: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Runs a `ragon` command to its end.
+
+    Raises:
+        Unpairable: It did not end in time. The timeout's own text holds the program's path, the
+            test user's name and the output, so only `what` is said.
+    """
+    try:
+        return subprocess.run(
+            command,
+            env=env,
+            input=stdin or "",
+            capture_output=True,
+            text=True,
+            timeout=COMMAND_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise Unpairable(f"{what} did not end within {COMMAND_TIMEOUT_S} s") from None
+
+
 def signed_in(ragon: Path, env: dict[str, str], username: str | None = None) -> bool:
     """Whether the scratch home has an active user session (`auth.json` + `ragon login status`)."""
     clean = user_env(env)
     if (codex_home := clean.get("CODEX_HOME")) and not has_served_account(Path(codex_home)):
         return False
-    done = subprocess.run(
-        [str(ragon), "login", "status"],
-        env=clean,
-        capture_output=True,
-        text=True,
-        timeout=COMMAND_TIMEOUT_S,
-        check=False,
-    )
+    done = _ended("the look at the test user's sign-in", [str(ragon), "login", "status"], clean)
     output = done.stdout + done.stderr
     if done.returncode != 0 or NOT_SIGNED_IN in output or USING_API_KEY in output:
         return False
@@ -305,15 +321,8 @@ def primary_fingerprint(ragon: Path, env: dict[str, str]) -> str | None:
     From 0.9.12 a first sign-in confirms the primary, and without a terminal that is
     `--fingerprint`. The harness asks its own machine's node on loopback, so what it shows is taken.
     """
-    done = subprocess.run(
-        [str(ragon), "login", "--look", "--json"],
-        env=user_env(env),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=COMMAND_TIMEOUT_S,
-        check=False,
-    )
+    command = [str(ragon), "login", "--look", "--json"]
+    done = _ended("the look at this machine's primary", command, user_env(env))
     try:
         shown = json.loads(done.stdout.strip().splitlines()[-1])
     except (IndexError, ValueError):
@@ -326,19 +335,8 @@ def sign_in(ragon: Path, env: dict[str, str], user: str, password: str) -> None:
     """Signs the test user in to the scratch home (`ragon login --username U --password-stdin`)."""
     fingerprint = primary_fingerprint(ragon, env)
     confirmation = [] if fingerprint is None else ["--fingerprint", fingerprint]
-    try:
-        done = subprocess.run(
-            [str(ragon), "login", "--username", user, "--password-stdin", *confirmation],
-            env=user_env(env),
-            input=password + "\n",
-            capture_output=True,
-            text=True,
-            timeout=COMMAND_TIMEOUT_S,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:  # its text holds the command, and so the user's name
-        late = f"the test user's sign-in did not end within {COMMAND_TIMEOUT_S} s"
-        raise Unpairable(late) from None
+    command = [str(ragon), "login", "--username", user, "--password-stdin", *confirmation]
+    done = _ended("the test user's sign-in", command, user_env(env), password + "\n")
     if done.returncode != 0:
         confirmed = "not shown" if fingerprint is None else "confirmed"
         raise Unpairable(

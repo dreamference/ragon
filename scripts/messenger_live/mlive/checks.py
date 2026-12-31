@@ -66,6 +66,8 @@ ERROR_KINDS: Final = (
     (re.compile(r"refused", re.I), "refused"),
     (re.compile(r"timed out|timeout", re.I), "timed out"),
     (re.compile(r"not signed in|not logged in|unauthori[sz]ed", re.I), "not signed in"),
+    (re.compile(r"requires experimentalApi capability"), "capability not declared"),
+    (re.compile(r"server is draining", re.I), "draining"),
     (re.compile(r"no model|model\b.{0,80}?\bnot (?:found|available)", re.I), "no model"),
 )
 HTTP_STATUS: Final = re.compile(

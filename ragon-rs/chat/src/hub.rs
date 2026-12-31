@@ -4505,11 +4505,17 @@ impl Hub {
                 turn.place = None;
                 turn.watch.queued(false, now_ms());
             }
-            if let Ok(opened) = agent.request("thread/resume", json!({ "threadId": thread })).await {
-                self.follows(&thread, &agent, &opened);
-                // Its questions now come over this link.
-                if let Some(turn) = self.turns.get_mut(&thread) {
-                    turn.link = agent.id();
+            match agent.request("thread/resume", json!({ "threadId": thread })).await {
+                Ok(opened) => {
+                    self.follows(&thread, &agent, &opened);
+                    // Its questions now come over this link.
+                    if let Some(turn) = self.turns.get_mut(&thread) {
+                        turn.link = agent.id();
+                    }
+                }
+                Err(err) => {
+                    let messenger = self.turns.get(&thread).map_or("", |turn| adapter_of(&turn.to));
+                    eprintln!("ragon chat: {messenger}: the thread of a running answer was not resumed: {}", ragon_log::log_reason(&err));
                 }
             }
             self.look_at_end(&thread, RECHECKS).await;
