@@ -110,7 +110,7 @@ export async function copyInto(sourceRoot: string, checkout: string, files: stri
 }
 
 /** Refuse when a path's index entry is preserved by neither the base nor the prepared work tree. */
-async function checkStagedVersions(checkout: string, head: string, tree: string): Promise<void> {
+async function checkStagedVersions(checkout: string, head: string, tree: string, operation = "handing off"): Promise<void> {
   const changedPaths = async (against: string) => {
     const bytes = await gitPatch(checkout, ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", against, "--"]);
     // Keep path bytes distinct even for names outside UTF-8.
@@ -122,7 +122,7 @@ async function checkStagedVersions(checkout: string, head: string, tree: string)
   const lost = staged.filter((name) => missing.has(name));
   if (lost.length) {
     const names = lost.slice(0, 3).map((name) => JSON.stringify(Buffer.from(name, "latin1").toString())).join(", ");
-    throw new GitError(`Commit the staged changes before handing off. Only the index has the staged version of ${names}${lost.length > 3 ? " and more files" : ""}.`);
+    throw new GitError(`Commit the staged changes before ${operation}. Only the index has the staged version of ${names}${lost.length > 3 ? " and more files" : ""}.`);
   }
 }
 
@@ -580,7 +580,8 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
     if (error.code === "ENOENT") return null;
     throw error;
   }) : null;
-  const current = name ? await snapshot(root, name, true) : null;
+  const current = name ? await snapshot(root, name, true,
+    (checkout, base, tree) => checkStagedVersions(checkout, base, tree, "removing the worktree")) : null;
   const head = name ? (await git(root, ["rev-parse", "HEAD"])).trim() : null;
   let saved = current;
   let refresh = true;

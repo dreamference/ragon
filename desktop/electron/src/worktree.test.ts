@@ -351,8 +351,8 @@ describe("managed worktrees", () => {
     expect(fs.readFileSync(file, "utf8")).toBe(working);
   }
 
-  it.fails("keeps the staged version when the worktree file was restored to HEAD (bug #5949)", () => keepStagedVersion("print('hello')\n"), 45_000);
-  it.fails("keeps the staged version when the worktree file was changed again (bug #5949)", () => keepStagedVersion("print('new work')\n"), 45_000);
+  it("keeps the staged version when the worktree file was restored to HEAD (bug #5949)", () => keepStagedVersion("print('hello')\n"), 45_000);
+  it("keeps the staged version when the worktree file was changed again (bug #5949)", () => keepStagedVersion("print('new work')\n"), 45_000);
 
   describe("with another git repository inside (#4773)", () => {
     /** A worktree of `app`, with the submodule `lib` checked out by `git submodule update --init` when `submodule` says which of its commits `app` names. */
