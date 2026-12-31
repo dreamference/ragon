@@ -477,6 +477,13 @@ async fn card_answered_after_ragon_web_went(tag: &str, restarted: bool) -> Strin
         let (frame, reply) = next_frame(&mut app_server).await;
         assert_eq!(frame["method"], "thread/resume");
         reply.send(json!({ "id": frame["id"], "result": { "thread": { "id": "thr-1" } } })).unwrap();
+        // Whatever else the hub asks on taking the thread up again is answered, so it is not held.
+        tokio::spawn(async move {
+            while let Some((frame, reply)) = app_server.recv().await {
+                eprintln!("after the reconnect: {}", frame["method"]);
+                let _ = reply.send(json!({ "id": frame["id"], "result": {} }));
+            }
+        });
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 
