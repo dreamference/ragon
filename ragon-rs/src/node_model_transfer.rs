@@ -396,14 +396,16 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "bug #6689: the model folders are beside the system jobs folder")]
     fn powershell_refusal_falls_back_to_the_legacy_model_receiver() -> Result<()> {
         use crate::night_send::tests::{NODE, OldPairing};
         use std::{fs, os::unix::fs::PermissionsExt};
 
         let pairing = OldPairing::new();
         let home = node_pairing::home().unwrap();
-        let jobs = ragon_supervisor::job_cli::default_jobs_dir();
+        // A Mac's jobs folder is the system's: this case keeps its own, so its models are its own too.
+        let jobs = home.join("jobs");
+        // SAFETY: the case is a process of its own (test_home.rs), and no other thread runs yet.
+        unsafe { std::env::set_var(ragon_supervisor::job_cli::JOBS_DIR_ENV, &jobs) };
         let key = ModelRegistry::bundled()?.default_model;
         let models = jobs.with_file_name("models");
         let hash = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5";
