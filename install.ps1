@@ -2211,6 +2211,7 @@ try {
                 $NewKey = Get-Asset "release-key-transition.pub" -Quiet
                 $NewKeySig = Get-Asset "release-key-transition.pub.sig" -Quiet
                 [IO.File]::WriteAllText($Signers, (($Lines -join "`n") + "`n"))
+                Lock-File $NewKey
                 if (-not (Test-Signature $Keygen $Signers "ragon-release-key" $NewKeySig $NewKey)) {
                     Fail "release $Tag names a new release key that no trusted key has signed; nothing was installed."
                 }

@@ -720,7 +720,6 @@ def test_a_new_key_is_trusted_only_when_endorsed_and_beside_the_current_keys():
     assert "$Lines = Get-Signers (Get-Content" not in block
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5383: transition key lacks a file lock")
 def test_the_release_transition_key_is_held_during_verification_and_read() -> None:
     text = script()
     verification = text.index('Test-Signature $Keygen $Signers "ragon-release-key"')
@@ -731,7 +730,6 @@ def test_the_release_transition_key_is_held_during_verification_and_read() -> No
     assert acquisition + held.start() < verification
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5383: transition key lacks a file lock")
 def test_the_installer_holds_the_transition_key_when_calling_the_verifier(tmp_path: Path) -> None:
     pwsh = shutil.which("pwsh") or shutil.which("powershell")
     if pwsh is None:
@@ -763,7 +761,9 @@ function Test-Signature($Keygen, $Signers, $Namespace, $Signature, $Message) {
         + ps_function("Lock-File")
         + "\n}\ntry {\n"
         + text[begin:end]
-        + """    if ($Lines -ne 'ragon-release ssh-ed25519 fixture') { throw 'Endorsed key was not added' }
+        + """    if ($Lines.Count -ne 1 -or $Lines[0] -ne 'ragon-release ssh-ed25519 fixture') {
+        throw 'Endorsed key was not added'
+    }
 } finally { foreach ($Handle in $Held) { $Handle.Dispose() } }
 """,
         encoding="utf-8",
