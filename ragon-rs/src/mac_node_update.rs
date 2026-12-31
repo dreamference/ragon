@@ -1250,7 +1250,7 @@ mod tests {
             assert_eq!(outcome, Outcome::Updated, "{host}");
             assert_eq!(requests.len(), 2, "{host}");
         }
-        assert_eq!(canary_address("url: http://192.0.2.7:8000/v1/models\n"), Some(("192.0.2.7", 8000)));
+        assert_eq!(canary_address("url: http://node.example:8000/v1/models\n"), Some(("node.example", 8000)));
         assert_eq!(canary_address("url: http://nowhere/v1/models\n"), None);
     }
 
