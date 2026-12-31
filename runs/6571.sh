@@ -12,7 +12,7 @@ start_run 6571 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source ragon-rs
 # The crate builds beside its neighbours, without the folder's workspace file.
 rm -- "$fixture/source/ragon-rs/Cargo.toml"
-cargo test --manifest-path "$fixture/source/ragon-rs/chat/Cargo.toml" --lib \
+RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= cargo test --manifest-path "$fixture/source/ragon-rs/chat/Cargo.toml" --lib \
     -j "${CARGO_BUILD_JOBS:-4}" \
     matrix::tests::an_image_event_with_a_generic_mime_is_a_picture -- --exact \
     2>&1 | tee "$RUN_EVIDENCE/6571.log"
