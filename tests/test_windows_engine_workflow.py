@@ -655,3 +655,209 @@ def test_the_zip_has_the_program_that_sets_the_graphics_memory(tmp_path, version
 def test_the_node_starts_the_graphics_memory_program_from_the_installed_engine():
     node = (ROOT / "ragon-rs/supervisor/src/memory_setup_windows.rs").read_text(encoding="utf-8")
     assert rf"\Ragon\current\engine\{GRAPHICS_MEMORY}" in node
+
+
+_GH_EXPR_TOKEN = re.compile(
+    r"\s*(?:(&&|\|\||==|!=|!|\(|\)|,)|'([^']*)'|([A-Za-z_][A-Za-z0-9_.-]*))"
+)
+
+
+def _tokenize_if(expr: str) -> list[tuple[str, str]]:
+    body = expr.strip()
+    if body.startswith("${{") and body.endswith("}}"):
+        body = body[3:-2].strip()
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(body):
+        match = _GH_EXPR_TOKEN.match(body, pos)
+        assert match is not None, f"unparsed expression at {body[pos:]!r}"
+        op, string, ident = match.groups()
+        if op is not None:
+            tokens.append(("OP", op))
+        elif string is not None:
+            tokens.append(("STR", string))
+        elif ident is not None:
+            tokens.append(("ID", ident))
+        pos = match.end()
+    return tokens
+
+
+def _if_call(name: str, args: list[object], dep_results: list[str]) -> object:
+    handlers = {
+        "always": lambda: True,
+        "cancelled": lambda: False,
+        "failure": lambda: "failure" in dep_results,
+        "success": lambda: all(r == "success" for r in dep_results),
+        "contains": lambda: str(args[1]).lower() in str(args[0]).lower(),
+        "startsWith": lambda: str(args[0]).lower().startswith(str(args[1]).lower()),
+    }
+    return handlers[name]()
+
+
+def _if_atom(
+    tokens: list[tuple[str, str]], idx: int, context: dict[str, object], dep_results: list[str]
+) -> tuple[object, int]:
+    kind, value = tokens[idx]
+    idx += 1
+    if kind == "STR":
+        return value, idx
+    if (kind, value) == ("OP", "("):
+        inner, idx = _if_or(tokens, idx, context, dep_results)
+        assert tokens[idx] == ("OP", ")")
+        return inner, idx + 1
+    if idx < len(tokens) and tokens[idx] == ("OP", "("):
+        idx += 1
+        args: list[object] = []
+        while tokens[idx] != ("OP", ")"):
+            arg, idx = _if_or(tokens, idx, context, dep_results)
+            args.append(arg)
+            if tokens[idx] == ("OP", ","):
+                idx += 1
+        return _if_call(value, args, dep_results), idx + 1
+    if value in ("true", "false"):
+        return value == "true", idx
+    return context.get(value, ""), idx
+
+
+def _if_unary(
+    tokens: list[tuple[str, str]], idx: int, context: dict[str, object], dep_results: list[str]
+) -> tuple[object, int]:
+    if idx < len(tokens) and tokens[idx] == ("OP", "!"):
+        val, next_idx = _if_unary(tokens, idx + 1, context, dep_results)
+        return not bool(val), next_idx
+    return _if_atom(tokens, idx, context, dep_results)
+
+
+def _if_eq(
+    tokens: list[tuple[str, str]], idx: int, context: dict[str, object], dep_results: list[str]
+) -> tuple[object, int]:
+    val, idx = _if_unary(tokens, idx, context, dep_results)
+    while idx < len(tokens) and tokens[idx][0] == "OP" and tokens[idx][1] in ("==", "!="):
+        op = tokens[idx][1]
+        rhs, idx = _if_unary(tokens, idx + 1, context, dep_results)
+        eq = (
+            val.lower() == rhs.lower()
+            if isinstance(val, str) and isinstance(rhs, str)
+            else val == rhs
+        )
+        val = eq if op == "==" else not eq
+    return val, idx
+
+
+def _if_and(
+    tokens: list[tuple[str, str]], idx: int, context: dict[str, object], dep_results: list[str]
+) -> tuple[object, int]:
+    val, idx = _if_eq(tokens, idx, context, dep_results)
+    while idx < len(tokens) and tokens[idx] == ("OP", "&&"):
+        rhs, idx = _if_eq(tokens, idx + 1, context, dep_results)
+        val = rhs if bool(val) else val
+    return val, idx
+
+
+def _if_or(
+    tokens: list[tuple[str, str]], idx: int, context: dict[str, object], dep_results: list[str]
+) -> tuple[object, int]:
+    val, idx = _if_and(tokens, idx, context, dep_results)
+    while idx < len(tokens) and tokens[idx] == ("OP", "||"):
+        rhs, idx = _if_and(tokens, idx + 1, context, dep_results)
+        val = val if bool(val) else rhs
+    return val, idx
+
+
+def _windows_job_runs(
+    spec: dict,
+    dep_outcomes: dict[str, str],
+    inputs: dict[str, object],
+    variables: dict[str, str],
+    event_name: str,
+) -> bool:
+    dep_results = list(dep_outcomes.values())
+    raw = str(spec.get("if", ""))
+    if not raw:
+        return all(r == "success" for r in dep_results)
+    status_funcs = ("always()", "failure()", "cancelled()", "success()")
+    if (
+        dep_results
+        and not any(fn in raw for fn in status_funcs)
+        and not all(r == "success" for r in dep_results)
+    ):
+        return False
+    context: dict[str, object] = {
+        "github.event_name": event_name,
+        **{f"inputs.{k}": v for k, v in inputs.items()},
+        **{f"vars.{k}": v for k, v in variables.items()},
+        **{f"needs.{d}.result": outcome for d, outcome in dep_outcomes.items()},
+    }
+    tokens = _tokenize_if(raw)
+    val, end = _if_or(tokens, 0, context, dep_results)
+    assert end == len(tokens)
+    return bool(val)
+
+
+def _windows_runnable_jobs(
+    inputs: dict[str, object], variables: dict[str, str], event_name: str = "workflow_dispatch"
+) -> dict[str, dict]:
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
+    )
+    all_jobs: dict[str, dict] = workflow["jobs"]
+    outcomes: dict[str, str] = {}
+    runnable: dict[str, dict] = {}
+    while len(outcomes) < len(all_jobs):
+        for name, spec in all_jobs.items():
+            if name in outcomes:
+                continue
+            needs = spec.get("needs", [])
+            deps = [needs] if isinstance(needs, str) else list(needs)
+            if any(d not in outcomes for d in deps):
+                continue
+            dep_map = {d: outcomes[d] for d in deps}
+            if _windows_job_runs(spec, dep_map, inputs, variables, event_name):
+                runnable[name] = spec
+                outcomes[name] = "success"
+            else:
+                outcomes[name] = "skipped"
+    return runnable
+
+
+def _job_fails_naming_runner(spec: dict) -> bool:
+    ubuntu_bash = spec.get("runs-on") == "ubuntu-latest"
+    for s in spec.get("steps", []):
+        run_text = s.get("run", "")
+        if not run_text:
+            continue
+        if ubuntu_bash and s.get("shell", "bash") == "bash":
+            done = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", run_text],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if done.returncode != 0 and "windows_engine_runner" in (done.stdout + done.stderr):
+                return True
+        elif "windows_engine_runner" in run_text and ("exit 1" in run_text or "throw" in run_text):
+            return True
+    return False
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #5487: engine_proof without an engine runner skips every job silently",
+)
+def test_engine_proof_without_a_runner_fails_with_a_message():
+    cases = [
+        (
+            {"engine_proof": True, "windows_x64_runner": "github", "windows_engine_runner": ""},
+            {"WINDOWS_X64_RUNNER": '["self-hosted","windows","x64"]'},
+        ),
+        (
+            {"engine_proof": True, "windows_x64_runner": "box", "windows_engine_runner": ""},
+            {"WINDOWS_X64_RUNNER": ""},
+        ),
+    ]
+    for overrides, variables in cases:
+        inputs = {"display_version": "", "sign": False, "version": "", **overrides}
+        active = _windows_runnable_jobs(inputs, variables)
+        assert active, "every job was skipped"
+        assert "engine" not in active and "tools" not in active and "ragon" not in active
+        assert any(_job_fails_naming_runner(spec) for spec in active.values()), active
