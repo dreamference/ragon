@@ -92,6 +92,7 @@
 /runs/6747.sh @dreamference/nodes
 /runs/6683.sh @dreamference/nodes
 /runs/4947.sh @dreamference/quality
+/runs/6199.sh @dreamference/night-shift
 /tests/work_composer_driver.js @dreamference/quality
 /tests/test_phone_page_browser.py @dreamference/quality
 /tests/phone_page_driver.js @dreamference/quality

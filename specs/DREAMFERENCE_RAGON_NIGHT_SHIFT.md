@@ -258,7 +258,7 @@ In the `night` table of `dreamference.toml`, resolved like every other setting (
 | `test_timeout` | `20m` | Per test run. |
 | `task_memory` | `8G` | `MemoryMax` of each task's scope. |
 | `nudges` | `2` | Nudges before `stalled`. |
-| `best_of` | `3` | Attempts per task, chosen among by chooser v1 (§11.9); `1` is a single attempt, as earlier. A task's own `best_of` key outranks it. |
+| `best_of` | `3` | Attempts per task, chosen among by chooser v1 (§11.9); `1` is a single attempt, as earlier. A task's own `best_of` key outranks it; then comes the value in the `dreamference.toml` committed at the task's base in its repository, then this setting as the run reads it (a scheduled window: the user's configuration). |
 | `test` | *(detected)* | Default test command for the repository. |
 | `test_sandbox` | `true` | Run the test command in the agent's sandbox (§6, §11.1). `false` runs it with the user's rights, for a test command that must reach Docker or write outside the worktree; at `/airgapped on` the tests are then not run at all, because nothing would keep them off the network. Read from the user's configuration, never from the worktree. |
 | `airgapped` | *(none)* | A stricter `/airgapped` level for night runs alone ([RAGON_AIRGAPPED §7](./DREAMFERENCE_RAGON_AIRGAPPED.md)); a looser one than the configured level is ignored (§11.1). |

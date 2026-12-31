@@ -161,17 +161,44 @@ class NightShiftBestOfN:
 
         Returns:
             int: 1 for a resumed task, a task from another machine or a worktree kept from an
-            earlier single run; else the task's `best_of`, then `[night] best_of`.
+            earlier single run; else the task's `best_of`, then `[night] best_of` of its
+            repository's `dreamference.toml` at the task's base commit, then of `settings`.
         """
         if task.get("session") or isinstance(task.get("remote"), dict):
             return 1
         if night_dir is not None and (night_dir / "worktrees" / str(task.get("id"))).is_dir():
             return 1
+        own = task.get("best_of") or None
+        for value in (own, cls._repository_best_of(task)):
+            if value is not None:
+                try:
+                    return max(1, int(value))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        return max(1, int(getattr(settings, "best_of", 1) or 1))
+
+    @staticmethod
+    def _repository_best_of(task: dict[str, Any]) -> int | float | str | None:
+        """`[night] best_of` as the task's repository committed it at the task's base.
+
+        A scheduled window starts in the home directory, so the run's own settings are the
+        user's and never a repository's.
+
+        Args:
+            task: The task record.
+
+        Returns:
+            int | float | str | None: The number as written, or None when there is none, it is
+                of another kind or it cannot be read.
+        """
+        repo, base = task.get("repo"), task.get("base")
+        if not repo or not base:
+            return None
         try:
-            wanted = int(task.get("best_of") or getattr(settings, "best_of", 1) or 1)
-        except (TypeError, ValueError):
-            wanted = int(getattr(settings, "best_of", 1))
-        return max(1, wanted)
+            value = NightShiftTaskRun._base_table(Path(repo), str(base)).get("best_of")
+        except (OSError, ValueError):
+            return None
+        return value if isinstance(value, (int, float, str)) else None
 
     @classmethod
     def hints_for(cls, task: dict[str, Any], settings: NightShiftSettings) -> tuple[str, ...]:

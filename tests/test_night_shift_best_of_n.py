@@ -1284,7 +1284,6 @@ def test_a_missing_git_identity_refuses_before_any_attempt(bon, monkeypatch, bes
     assert branches(bon["repo"]) == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6199: the repository's [night] best_of is not read")
 def test_scheduled_run_from_home_reads_repo_best_of_and_user_autofill(bon, fake_host, monkeypatch):  # noqa: F811 - the imported fixture
     """A scheduled window starts in HOME: autofill is the user's, best_of the task repository's."""
     user = config_path_resolver.GLOBAL_DREAMFERENCE_CONFIG_PATH
