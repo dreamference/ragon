@@ -246,7 +246,13 @@ def test_the_overlay_network_itself_is_not_deprecated(legacy_pairing, capsys, ar
 
 
 @pytest.mark.parametrize(
-    ("setting", "enabled"), [(None, False), ("true", True), ("false", False), ('"true"', False)]
+    ("setting", "enabled"),
+    [
+        pytest.param(None, True, marks=pytest.mark.xfail(strict=True, reason="bug #385: default off")),
+        ("true", True),
+        ("false", False),
+        ('"true"', False),
+    ],
 )
 def test_node_pairing_v2_owner_inventory(pairing_switch_config, setting, enabled, capsys):
     # A project may suggest the switch, but only the owner's config can turn it on.
