@@ -4,7 +4,6 @@ import json
 import os
 import sqlite3
 import subprocess
-import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -564,12 +563,11 @@ def test_a_system_volume_that_cannot_be_read_leaves_the_home_answer(
 
 def test_the_two_volumes_of_a_mac_disk_are_shown_once(monkeypatch, tmp_path: Path) -> None:
     node_id = _seed_home(monkeypatch, tmp_path)
-    monkeypatch.setattr(sys, "platform", "darwin")
     shared = _volume(1000, 4)
     _volumes(monkeypatch, {"/": shared, "home": shared}, {"/": 2, "/System/Volumes/Data": 1})
 
     usage = AdminRunner.run(
-        {"action": "storage.usage", "inputs": {"node": node_id}}, platform="linux"
+        {"action": "storage.usage", "inputs": {"node": node_id}}, platform="darwin"
     )["fields"]
 
     assert "systemFreeBytes" not in usage
@@ -580,12 +578,11 @@ def test_a_failed_probe_of_the_mac_data_volume_keeps_the_system_volume(
     monkeypatch, tmp_path: Path, system: str
 ) -> None:
     node_id = _seed_home(monkeypatch, tmp_path)
-    monkeypatch.setattr(sys, "platform", system)
     readings = {"/": _volume(100, 4), "home": _volume(2000, 900)}
     _volumes(monkeypatch, readings, {"/": 2, "/System/Volumes/Data": PermissionError("no access")})
 
     usage = AdminRunner.run(
-        {"action": "storage.usage", "inputs": {"node": node_id}}, platform="linux"
+        {"action": "storage.usage", "inputs": {"node": node_id}}, platform=system
     )["fields"]
 
     assert usage.get("systemFreeBytes") == 4 * 10**9
@@ -603,12 +600,11 @@ def test_only_a_mac_volume_with_the_same_reading_hides_the_system_volume(
     monkeypatch, tmp_path: Path, system: str, home_free: float, shown: bool
 ) -> None:
     node_id = _seed_home(monkeypatch, tmp_path)
-    monkeypatch.setattr(sys, "platform", system)
     readings = {"/": _volume(1000, 4), "home": _volume(1000, home_free)}
     _volumes(monkeypatch, readings, {"/": 2, "/System/Volumes/Data": 1})
 
     usage = AdminRunner.run(
-        {"action": "storage.usage", "inputs": {"node": node_id}}, platform="linux"
+        {"action": "storage.usage", "inputs": {"node": node_id}}, platform=system
     )["fields"]
 
     assert ("systemFreeBytes" in usage) is shown
