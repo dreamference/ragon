@@ -2081,6 +2081,29 @@ pub(crate) fn loop_runs(store: &AutomationStore) -> bool {
     std::fs::File::open(loop_lock_path(store)).is_ok_and(|file| matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
+/// Whether a scheduler runs the automations of the store whose `sidecars_root` this is: its loop holds
+/// `.scheduler.lock`. The file is only opened, never made.
+#[cfg(unix)]
+pub fn scheduler_runs(sidecars_root: &Path) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let Ok(file) = std::fs::File::open(sidecars_root.join(".scheduler.lock")) else { return false };
+    // SAFETY: `flock` on a descriptor this function owns; a lock it gets is released when it is closed.
+    let free = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0;
+    !free && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
+}
+
+/// See the Unix version. The holder shares the file with nobody, so opening it fails with a sharing violation.
+#[cfg(windows)]
+pub fn scheduler_runs(sidecars_root: &Path) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    std::fs::File::open(sidecars_root.join(".scheduler.lock")).is_err_and(|err| err.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn scheduler_runs(_sidecars_root: &Path) -> bool {
+    false
+}
+
 /// Takes the scheduler's `.scheduler.lock`, independently of the store's writer lock. Only one loop fires the
 /// automations of a store, so a `ragon-automations-serve` beside `ragon web` waits as a standby.
 /// The lock is held as long as the returned file lives. `None` when another process holds it.

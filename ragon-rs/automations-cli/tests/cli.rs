@@ -2465,7 +2465,6 @@ fn a_run_left_for_the_scheduler_starts_the_runner_once() {
 
 // Bug #2661: on Windows only the elevated sandbox admits a scheduler; while none runs, nothing is saved.
 #[test]
-#[ignore = "bug #2661"]
 fn on_windows_add_and_resume_say_that_nothing_runs_until_a_scheduler_runs() {
     let mut h = Harness::new();
     h.env.editor = replacing_editor(&[("status = \"PAUSED\"", "status = \"ACTIVE\"")]);
