@@ -75,12 +75,12 @@ describe("findRanges across formatting", () => {
     return findRanges(root, query);
   };
 
-  it.fails("finds a phrase across an inline code span (bug #6564)", () => {
+  it("finds a phrase across an inline code span (bug #6564)", () => {
     const ranges = rangesIn("<p>Deploy <code>staging</code> today.</p>", "Deploy staging today");
     expect(ranges.map((range) => range.toString())).toEqual(["Deploy staging today"]);
   });
 
-  it.fails("finds a phrase across bold, a link and nested formatting (bug #6564)", () => {
+  it("finds a phrase across bold, a link and nested formatting (bug #6564)", () => {
     const ranges = rangesIn('<ul><li>the <strong>very <em>last</em></strong> <span class="link">step</span></li></ul>', "very last step");
     expect(ranges.map((range) => range.toString())).toEqual(["very last step"]);
   });

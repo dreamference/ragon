@@ -20,17 +20,49 @@ export function occurrences(text: string, query: string, limit = FIND_MATCH_LIMI
   return offsets;
 }
 
+/** Elements that format text within a line: a phrase is read across them. Any other element ends it. */
+const INLINE = new Set(["a", "abbr", "b", "bdi", "bdo", "cite", "code", "del", "dfn", "em", "i", "ins", "kbd", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var"]);
+
+/** The text under `root` as it is read: the text nodes of one unbroken run within a block, in order. */
+function textRuns(root: Element): Text[][] {
+  const runs: Text[][] = [];
+  let run: Text[] = [];
+  let block: Element | null = null;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node instanceof Element) {
+      if (!INLINE.has(node.localName)) run = [];
+      continue;
+    }
+    let parent = node.parentElement;
+    while (parent && parent !== root && INLINE.has(parent.localName)) parent = parent.parentElement;
+    // Text after a nested block has the same parent block as text before it, but does not follow it.
+    if (parent !== block || run.length === 0) runs.push((run = []));
+    block = parent;
+    run.push(node as Text);
+  }
+  return runs;
+}
+
+/** The node and offset of the character at `at` in a run's joined text. */
+function position(run: Text[], at: number): [Text, number] {
+  let index = 0;
+  while (at >= run[index].length) at -= run[index++].length;
+  return [run[index], at];
+}
+
 /** Up to FIND_MATCH_LIMIT matches under `root`, in document order. */
 export function findRanges(root: Element, query: string): Range[] {
   const ranges: Range[] = [];
   if (!query.trim()) return ranges;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const text = node.textContent ?? "";
+  for (const run of textRuns(root)) {
+    const text = run.map((node) => node.data).join("");
     for (const at of occurrences(text, query, FIND_MATCH_LIMIT - ranges.length)) {
       const range = document.createRange();
-      range.setStart(node, at);
-      range.setEnd(node, at + query.length);
+      range.setStart(...position(run, at));
+      // The end is after the match's last character, in the node that holds it.
+      const [end, offset] = position(run, at + query.length - 1);
+      range.setEnd(end, offset + 1);
       ranges.push(range);
     }
     if (ranges.length === FIND_MATCH_LIMIT) break;
