@@ -784,7 +784,8 @@ def test_a_second_run_on_a_finished_node_changes_nothing(fleet):
     FakeSession.machines["spark-1"].commands.clear()
     assert provision(["spark-1"]) == 0
     changing = [c for c in FakeSession.machines["spark-1"].commands if "host check" not in c]
-    assert changing == []
+    # The model folder is compared again (#6274): rsync sends nothing to a whole copy.
+    assert [c for c in changing if not c.startswith("rsync ")] == []
 
 
 def test_a_new_model_without_restart_is_reported_pending(fleet):

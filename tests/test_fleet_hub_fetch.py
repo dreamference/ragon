@@ -486,6 +486,7 @@ def provisioner(monkeypatch, tmp_path, outcomes):
     run.options = {"model_source": "hf"}
     run.user, run.users, run.sessions, run.connect = "owner", {}, {}, {}
     run.results = {}
+    run.plan = {"folders": [FOLDER]}
     for name in ("house-1", "house-2"):
         session = type("S", (), {"host": name})()
         run.sessions[name] = session
@@ -504,6 +505,14 @@ def test_hf_source_never_rsyncs_the_weights_and_marks_the_machine_as_a_donor(mon
     assert run._models_from_hub("house-1", run.sessions["house-1"], [FOLDER])
     assert run.results["house-1"]["models_verified"]
     assert any("not on the Hub" in line for line in run.results["house-1"]["done"])
+
+
+def test_hf_source_compares_a_model_the_node_already_shows(monkeypatch, tmp_path):
+    """A download cut part-way leaves the folder that the probe takes as the model (#6274)."""
+    failed = {"ok": False, "hub_failed": False, "sent": 0, "why": "1 file(s) differ"}
+    run = provisioner(monkeypatch, tmp_path, {"house-1": failed})
+    (tmp_path / FOLDER / "snapshots").mkdir(parents=True)
+    assert not run._models_from_hub("house-1", run.sessions["house-1"], [])
 
 
 def test_a_failed_download_is_copied_from_the_neighbour_over_the_lan(monkeypatch, tmp_path):
