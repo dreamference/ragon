@@ -96,7 +96,6 @@ def test_file_mode_and_forget_user(groups):
     assert groups.effective_limits("ann")["sessions"] is None
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6302: group writers can overwrite each other")
 def test_concurrent_writers_serialize_without_dropping_updates(groups, monkeypatch):
     groups.set_user_limits("member-a", sessions=1)
     other = AccountsGroups(groups._path)
