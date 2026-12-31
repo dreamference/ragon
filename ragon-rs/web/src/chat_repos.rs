@@ -1206,6 +1206,7 @@ impl ChatRepos {
                     chat_key: record.chat_key(),
                     repo: record.repo.clone(),
                     owner_tab: tab,
+                    unfollowed: false,
                     watch,
                 },
             );
@@ -1255,7 +1256,7 @@ impl ChatRepos {
             return false;
         }
         if crate::repo_limits::is_tool(kind) {
-            entry.watch.on_tool_started();
+            entry.watch.on_tool_item(item_id);
         }
         if kind == "commandExecution" && !item_id.is_empty() {
             entry.watch.on_command_started_at(item_id, now_ms);
@@ -1286,11 +1287,9 @@ impl ChatRepos {
             None
         };
         let Some(entry) = entry else { return false };
-        if entry.owner_tab != tab {
-            return false;
-        }
+        // Whichever page saw it end: the owner may close before it reads this itself.
         entry.watch.on_command_finished(item_id);
-        true
+        entry.owner_tab == tab
     }
 
     /// Feeds cumulative token usage from `tab`; if a watch is active on `thread_id`, only its
@@ -1366,6 +1365,34 @@ impl ChatRepos {
                     .iter()
                     .find(|(_, set)| set.contains(&entry.thread_id))
                     .map_or(NO_TAB, |(next_tab, _)| *next_tab);
+                entry.unfollowed |= entry.owner_tab == NO_TAB;
+            }
+        }
+    }
+
+    /// The threads of the turns that lost their last page and are still watched.
+    pub fn unfollowed_threads(&self) -> Vec<String> {
+        let watches = self.watches.lock().unwrap_or_else(|p| p.into_inner());
+        watches.values().filter(|w| w.unfollowed).map(|w| w.thread_id.clone()).collect()
+    }
+
+    /// Brings the watch of `turn` up to the items the app-server holds for it: what ran while nobody listened.
+    fn reconcile_turn_items(&self, turn: &str, items: &[Value]) {
+        let now_ms = self.now_ms();
+        let mut watches = self.watches.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = watches.get_mut(turn) else { return };
+        for item in items {
+            let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+            let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+            if crate::repo_limits::is_tool(kind) {
+                entry.watch.on_tool_item(id);
+            }
+            if kind == "commandExecution" {
+                match item.get("status").and_then(Value::as_str) {
+                    Some("inProgress") => entry.watch.on_command_running(id, now_ms),
+                    Some(_) => entry.watch.on_command_finished(id),
+                    None => {}
+                }
             }
         }
     }
@@ -5876,6 +5903,10 @@ pub const FULL_ACCESS_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 ///
 /// The same sweep starts a follower for each repository turn that no tab follows any more.
 pub async fn sweep_full_access(server: &Arc<Server>) {
+    // A watch can be removed by a path that does not write the busy marker.
+    if server.marker_path().exists() {
+        server.sync_busy();
+    }
     for (follower, thread, turn) in server.chat_repos.claim_orphaned_turns() {
         tokio::spawn(follow_orphaned_turn(server.clone(), follower, thread, turn));
     }
@@ -5967,7 +5998,7 @@ async fn initialize_own(upstream: &mut crate::app_server::Upstream, name: &str) 
 async fn follow_orphaned_turn(server: Arc<Server>, follower: crate::relay::Shared, thread: String, turn: String) {
     follow_turn(&server, &follower, &thread, &turn).await;
     // As a closing tab: to a page that follows the thread by now, or back to the sweep.
-    server.chat_repos.forget_tab(follower.tab_id);
+    server.forget_tab(follower.tab_id);
 }
 
 /// Feeds the watch of `turn` what a tab would: the thread's notifications and the passing time.
@@ -5982,9 +6013,13 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
         return Some(());
     };
     let mut next_id = initialize_own(&mut upstream, "ragon-web-bounds").await?;
-    reset_ask(&mut upstream, &mut next_id, "thread/resume", json!({ "threadId": thread })).await?;
+    // What the app-server says while it is being asked is applied after the list, never dropped.
+    let mut missed = Vec::new();
+    let resume = json!({ "threadId": thread, "excludeTurns": true });
+    ask_keeping(&mut upstream, &mut next_id, "thread/resume", resume, &mut missed).await?;
     // Asked after the resume, so a turn that ends from here on is reported by a notification.
-    let turns = reset_ask(&mut upstream, &mut next_id, "thread/turns/list", json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" })).await?;
+    let list = json!({ "threadId": thread, "limit": 1, "sortDirection": "desc", "itemsView": "full" });
+    let turns = ask_keeping(&mut upstream, &mut next_id, "thread/turns/list", list, &mut missed).await?;
     // An answer without the turns is a refusal: the app-server has no such thread.
     let latest = turns.pointer("/result/data").and_then(|data| data.get(0));
     let running = latest.is_some_and(|latest| {
@@ -5996,20 +6031,21 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
         return Some(());
     }
     follower.running_turns.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.to_string(), turn.to_string());
+    if let Some(items) = latest.and_then(|latest| latest.get("items")).and_then(Value::as_array) {
+        server.chat_repos.reconcile_turn_items(turn, items);
+    }
 
     let (send, mut queued) = tokio::sync::mpsc::unbounded_channel();
+    for value in &missed {
+        apply_notification(server, follower, value, &send);
+    }
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     while server.chat_repos.owns_a_watch(follower.tab_id) {
         tokio::select! {
             frame = upstream.next() => {
                 let Message::Text(text) = frame?.ok()? else { continue };
                 let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else { continue };
-                // Requests (an approval) are for a page to answer, never for this connection.
-                if value.get("id").is_none()
-                    && let Some(method) = value.get("method").and_then(Value::as_str)
-                {
-                    crate::relay::handle_notification_repo_limits(server, follower, method, value.get("params"), &send);
-                }
+                apply_notification(server, follower, &value, &send);
             }
             Some(message) = queued.recv() => upstream.send(message).await.ok()?,
             _ = tick.tick() => crate::relay::check_repo_watches(server, follower, &send),
@@ -6019,8 +6055,34 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     Some(())
 }
 
-/// One request over `own_connection` and its answer, skipping the notifications between.
+/// Gives a notification to the watch `follower` owns. Requests (an approval) are for a page to
+/// answer, never for the server's own connection.
+fn apply_notification(
+    server: &Server,
+    follower: &crate::relay::Shared,
+    value: &Value,
+    send: &tokio::sync::mpsc::UnboundedSender<tokio_tungstenite::tungstenite::Message>,
+) {
+    if value.get("id").is_none()
+        && let Some(method) = value.get("method").and_then(Value::as_str)
+    {
+        crate::relay::handle_notification_repo_limits(server, follower, method, value.get("params"), send);
+    }
+}
+
+/// One request of `reset_checkout_sandbox` and its answer, skipping the notifications between.
 async fn reset_ask(upstream: &mut crate::app_server::Upstream, next_id: &mut u64, method: &str, params: Value) -> Option<Value> {
+    ask_keeping(upstream, next_id, method, params, &mut Vec::new()).await
+}
+
+/// One request and its answer; what else arrives before the answer goes into `missed`.
+async fn ask_keeping(
+    upstream: &mut crate::app_server::Upstream,
+    next_id: &mut u64,
+    method: &str,
+    params: Value,
+    missed: &mut Vec<Value>,
+) -> Option<Value> {
     use futures::SinkExt;
     use futures::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
@@ -6036,6 +6098,7 @@ async fn reset_ask(upstream: &mut crate::app_server::Upstream, next_id: &mut u64
             if value.get("id").and_then(Value::as_str) == Some(id.as_str()) && value.get("method").is_none() {
                 return Some(value);
             }
+            missed.push(value);
         }
         None
     })

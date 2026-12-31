@@ -12,9 +12,19 @@ copy_source ragon-rs contracts dreamference
 rm "$fixture/source/ragon-rs/Cargo.toml"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0
-test_name=chat_repos::tests::a_turn_keeps_its_bounds_when_the_last_page_following_it_closes
+names=(a_turn_keeps_its_bounds_when_the_last_page_following_it_closes
+    a_command_that_ended_unfollowed_does_not_trip_the_command_bound
+    a_command_that_started_unfollowed_is_bounded
+    tool_calls_made_unfollowed_count
+    a_tool_call_told_twice_counts_once
+    a_notification_before_the_turn_list_is_applied
+    an_unfollowed_turn_stays_busy_until_it_ends
+    a_command_another_page_saw_end_is_gone_from_the_watch)
+tests=("${names[@]/#/chat_repos::tests::}")
 cd "$fixture/source"
-cargo test --manifest-path ragon-rs/web/Cargo.toml -j "${CARGO_BUILD_JOBS:-4}" --lib "$test_name" -- --exact 2>&1 |
+cargo test --manifest-path ragon-rs/web/Cargo.toml -j "${CARGO_BUILD_JOBS:-4}" --lib -- --exact "${tests[@]}" 2>&1 |
     tee "$RUN_EVIDENCE/web.log"
-expect_cargo_pass "$RUN_EVIDENCE/web.log" "$test_name" || exit 1
+for test_name in "${tests[@]}"; do
+    expect_cargo_pass "$RUN_EVIDENCE/web.log" "$test_name" || exit 1
+done
 finish_run

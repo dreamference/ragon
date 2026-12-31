@@ -6,7 +6,7 @@
 //! `chat-work` turn that hits its bound is steered once (`"Stop here and summarise what changed so
 //! far."`) and interrupted 60 s later if still running, with no final toolless turn.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::chat_repos::ChatReposSettings;
 
@@ -77,6 +77,10 @@ pub struct RepoWatch {
     last_now_ms: u64,
     tools: u32,
     commands: HashMap<String, u64>,
+    /// Tool items already counted, and commands seen to end: the server's own follower reads a turn's items
+    /// and then its notifications, so one item can be told of twice and in either order.
+    counted: HashSet<String>,
+    finished: HashSet<String>,
     limits: RepoLimits,
     stage: Stage,
 }
@@ -89,6 +93,8 @@ impl RepoWatch {
             last_now_ms: started_ms,
             tools: 0,
             commands: HashMap::new(),
+            counted: HashSet::new(),
+            finished: HashSet::new(),
             limits,
             stage: Stage::Running,
         }
@@ -99,6 +105,20 @@ impl RepoWatch {
         self.tools = self.tools.saturating_add(1);
     }
 
+    /// Notes a tool item by its id: each id is one call, however often it is told of.
+    pub fn on_tool_item(&mut self, item_id: &str) {
+        if item_id.is_empty() || self.counted.insert(item_id.to_string()) {
+            self.on_tool_started();
+        }
+    }
+
+    /// Notes a command found running with its start unknown: one already watched keeps its start.
+    pub fn on_command_running(&mut self, item_id: &str, now_ms: u64) {
+        if !item_id.is_empty() && !self.finished.contains(item_id) {
+            self.commands.entry(item_id.to_string()).or_insert(now_ms);
+        }
+    }
+
     /// Notes that a `commandExecution` item started at the watch's current clock reading.
     pub fn on_command_started(&mut self, item_id: &str) {
         self.commands.insert(item_id.to_string(), self.last_now_ms);
@@ -107,12 +127,15 @@ impl RepoWatch {
     /// Notes that a `commandExecution` item started at `now_ms`.
     pub fn on_command_started_at(&mut self, item_id: &str, now_ms: u64) {
         self.last_now_ms = self.last_now_ms.max(now_ms);
-        self.commands.insert(item_id.to_string(), now_ms);
+        if !self.finished.contains(item_id) {
+            self.commands.insert(item_id.to_string(), now_ms);
+        }
     }
 
     /// Notes that a `commandExecution` item finished.
     pub fn on_command_finished(&mut self, item_id: &str) {
         self.commands.remove(item_id);
+        self.finished.insert(item_id.to_string());
     }
 
     /// Evaluates the turn's bounds at `now_ms`. Each verdict (`Steer`, then `Interrupt`) is

@@ -1055,9 +1055,15 @@ impl Server {
         self.chat_repos.forget_tab(tab);
         self.login.forget(tab);
         let mut busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
-        if busy.remove(&tab).is_some() {
-            self.sync_marker(&busy);
-        }
+        busy.remove(&tab);
+        // Also with nothing removed: the tab may have left a turn behind that runs on.
+        self.sync_marker(&busy);
+    }
+
+    /// Writes Night Shift's marker and the running threads again.
+    pub fn sync_busy(&self) {
+        let busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+        self.sync_marker(&busy);
     }
 
     pub fn marker_path(&self) -> PathBuf {
@@ -1065,7 +1071,8 @@ impl Server {
     }
 
     fn sync_marker(&self, busy: &HashMap<u64, BusyTracker>) {
-        let threads: BTreeSet<String> = busy.values().flat_map(|tracker| tracker.threads().cloned()).collect();
+        let mut threads: BTreeSet<String> = busy.values().flat_map(|tracker| tracker.threads().cloned()).collect();
+        threads.extend(self.chat_repos.unfollowed_threads());
         self.chat_repos.sync_running_threads(&threads);
         let path = self.marker_path();
         if threads.is_empty() {

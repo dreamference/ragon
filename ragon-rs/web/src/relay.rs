@@ -88,6 +88,9 @@ pub struct ActiveTurnWatch {
     pub chat_key: String,
     pub repo: String,
     pub owner_tab: u64,
+    /// Set for good once the last page following the turn closed: from then on the watch itself, not a
+    /// page's connection, says that the thread is busy.
+    pub unfollowed: bool,
     pub watch: RepoWatch,
 }
 
