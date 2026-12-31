@@ -2085,6 +2085,8 @@ class SupportBundle:
                 continue
             if not child.is_file() or not cls._allow_log_file(child):
                 continue
+            if not cls._has_one_name(child):
+                continue
             relative = "/".join((*parts, child.name))
             component = child.name.split(".", 1)[0]
             if cls._is_component_log(relative, component) == components:
@@ -2098,6 +2100,14 @@ class SupportBundle:
             return False
         try:
             return directory.resolve() != excluded
+        except OSError:
+            return False
+
+    @staticmethod
+    def _has_one_name(path: Path) -> bool:
+        """A hard link may be a second name of a file in a folder that is left out."""
+        try:
+            return path.stat(follow_symlinks=False).st_nlink == 1
         except OSError:
             return False
 
