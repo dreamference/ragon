@@ -26,6 +26,9 @@ use crate::sqlite;
 pub const SECRET_FILES: [&str; 6] =
     ["owner-password", "admin-password", "admin-token", "mirror-token", "repositories.json", "github-mirror.json"];
 pub const DENYLIST_KEY: &str = "anonymity-denylist";
+/// Beside the data folder while a restore swaps it: which folders it moves, and whose set it is
+/// (the Linux nodes' file, forge_backup.py SWAP_JOURNAL).
+const SWAP_JOURNAL: &str = "restore-journal.json";
 pub const BUNDLE_LIMIT_BYTES: u64 = 200 * 1000 * 1000;
 
 pub type Refs = BTreeMap<String, BTreeMap<String, String>>;
@@ -435,30 +438,131 @@ fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::rename(from, to)
 }
 
-/// Replaces this node's data folder with the set's (the forge must be stopped), moving the
-/// current one aside; restores the set's secrets, re-renders `app.ini` and rewrites the hooks.
-/// Returns where the previous data folder went.
-pub fn install(set: &Path, forgejo: &Forgejo, host: &str, run_user: &str) -> Result<Option<PathBuf>, String> {
-    let paths: &Paths = &forgejo.paths;
-    let data = paths.data();
-    let building = paths.root.join(format!("data.restoring-{}", now()));
-    if let Err(e) = unpack(set, &building) {
-        remove_tree(&building);
-        return Err(format!("{} does not restore: {e}", set.file_name().unwrap_or_default().to_string_lossy()));
+/// Waits until a folder and everything in it is on the disk and not only in memory.
+fn flush_tree(path: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        for entry in fs::read_dir(path)? {
+            flush_tree(&entry?.path())?;
+        }
+        return flush_folder(path);
     }
-    let aside = if data.exists() {
-        let to = paths.root.join(format!("data.before-{}", &set_name(now())[6..]));
-        move_folder(&data, &to).map_err(|e| e.to_string())?;
-        Some(to)
-    } else {
-        None
+    if !meta.is_file() {
+        return Ok(());
+    }
+    // Windows flushes only a file that is open for writing, which a read-only one (a Git object) refuses.
+    let read_only = cfg!(windows) && meta.permissions().readonly();
+    if read_only {
+        let mut writable = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        writable.set_readonly(false);
+        fs::set_permissions(path, writable)?;
+    }
+    fs::OpenOptions::new().read(true).write(cfg!(windows)).open(path)?.sync_all()?;
+    if read_only {
+        fs::set_permissions(path, meta.permissions())?;
+    }
+    Ok(())
+}
+
+/// Waits until a folder's list of names is on the disk. NTFS keeps the order of renames itself.
+fn flush_folder(path: &Path) -> std::io::Result<()> {
+    if cfg!(windows) { Ok(()) } else { fs::File::open(path)?.sync_all() }
+}
+
+/// Keeps on the disk what `install` is about to move, for `settle_folders`.
+fn write_journal(paths: &Paths, set: &Path, building: &Path, aside: Option<&Path>) -> std::io::Result<()> {
+    flush_tree(building)?;
+    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let set = std::path::absolute(set)?;
+    let swap = json!({"set": set.to_string_lossy(), "building": name(building), "aside": aside.map(name)});
+    write_private(&paths.root.join(SWAP_JOURNAL), &swap.to_string())?;
+    flush_folder(&paths.root)
+}
+
+/// Forgets the swap, once the renames it names are on the disk.
+fn drop_journal(paths: &Paths) -> std::io::Result<()> {
+    flush_folder(&paths.root)?;
+    fs::remove_file(paths.root.join(SWAP_JOURNAL))?;
+    flush_folder(&paths.root)
+}
+
+/// Finishes the renames of a restore that was broken off: the set's data goes in place when it is
+/// still there; otherwise the data of before comes back. Returns the set whose data is in place and
+/// still needs `finish`. The caller holds the lock.
+fn settle_folders(paths: &Paths) -> Result<Option<PathBuf>, String> {
+    let journal = paths.root.join(SWAP_JOURNAL);
+    let text = match fs::read_to_string(&journal) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} does not read: {e}", journal.display())),
     };
-    move_folder(&building, &data).map_err(|e| e.to_string())?;
-    let text = fs::read_to_string(set.join("secrets.json")).map_err(|e| format!("the set's secrets: {e}"))?;
-    if let Ok(Value::Object(secrets)) = serde_json::from_str::<Value>(&text) {
-        for key in SECRET_FILES.iter().chain([&DENYLIST_KEY]) {
-            if let Some(value) = secrets.get(*key).and_then(Value::as_str).filter(|v| !v.is_empty()) {
-                write_secret(paths, key, value).map_err(|e| e.to_string())?;
+    let unreadable = || format!("{} cannot be read, so the restore it is about is not finished", journal.display());
+    let swap: Value = serde_json::from_str(&text).map_err(|_| unreadable())?;
+    let beside = |key: &str| {
+        let name = swap[key].as_str().filter(|n| Path::new(n).file_name() == Some(n.as_ref()));
+        name.map(|n| paths.root.join(n)).ok_or_else(unreadable)
+    };
+    let set = PathBuf::from(swap["set"].as_str().ok_or_else(unreadable)?);
+    let building = beside("building")?;
+    let aside = if swap.get("aside").is_some_and(Value::is_null) { None } else { Some(beside("aside")?) };
+
+    let data = paths.data();
+    let kept = aside.as_ref().is_some_and(|a| a.exists());
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let undone = paths.root.join(format!("data.undone-{nanos}"));
+    // A start prepares an empty data folder; a set's always holds this one (`unpack`).
+    let mut in_place = paths.repositories().is_dir() && (aside.is_none() || kept);
+    let settled = (|| {
+        if building.is_dir() {
+            if data.exists() {
+                move_folder(&data, aside.as_ref().filter(|_| !kept).unwrap_or(&undone))?;
+            }
+            move_folder(&building, &data)?;
+            in_place = true;
+        } else if let Some(aside) = aside.as_ref().filter(|_| kept && !in_place) {
+            if data.exists() {
+                move_folder(&data, &undone)?;
+            }
+            move_folder(aside, &data)?;
+        }
+        if in_place { Ok(()) } else { drop_journal(paths) }
+    })();
+    settled.map_err(|e: std::io::Error| format!("a restore that was broken off cannot be finished: {e}"))?;
+    Ok(in_place.then_some(set))
+}
+
+/// Finishes a restore that a power cut or a kill broke off, before the forge starts. An error means
+/// that the forge must not start; the next call tries again.
+pub fn settle_swap(forgejo: &Forgejo, host: &str, run_user: &str) -> Result<(), String> {
+    let paths = &forgejo.paths;
+    if !paths.root.join(SWAP_JOURNAL).exists() {
+        return Ok(());
+    }
+    // A restore that still runs holds the lock.
+    let _lock = lock(&paths.dumps()).map_err(|e| format!("a restore is not finished: {e}"))?;
+    match settle_folders(paths)? {
+        Some(set) if !set.join("secrets.json").exists() => {
+            // The set went after its data was put in place: the forge starts with the secrets it has.
+            eprintln!("forge: {} is gone, so its secrets were not restored", set.display());
+            finish(None, forgejo, host, run_user)
+        }
+        Some(set) => finish(Some(&set), forgejo, host, run_user),
+        None => Ok(()),
+    }
+}
+
+/// What a restore does once the set's data is in place: the set's secrets, `app.ini` and the hooks.
+/// The journal stays until all of it is done.
+fn finish(set: Option<&Path>, forgejo: &Forgejo, host: &str, run_user: &str) -> Result<(), String> {
+    let paths = &forgejo.paths;
+    if let Some(set) = set {
+        let text = fs::read_to_string(set.join("secrets.json")).map_err(|e| format!("the set's secrets: {e}"))?;
+        if let Ok(Value::Object(secrets)) = serde_json::from_str::<Value>(&text) {
+            for key in SECRET_FILES.iter().chain([&DENYLIST_KEY]) {
+                if let Some(value) = secrets.get(*key).and_then(Value::as_str).filter(|v| !v.is_empty()) {
+                    write_secret(paths, key, value).map_err(|e| e.to_string())?;
+                }
             }
         }
     }
@@ -468,6 +572,48 @@ pub fn install(set: &Path, forgejo: &Forgejo, host: &str, run_user: &str) -> Res
             "the data is in place, but `forgejo admin regenerate hooks` failed: pushes would not run the hooks".into(),
         );
     }
+    drop_journal(paths).map_err(|e| format!("the data is in place, but {SWAP_JOURNAL} is still there: {e}"))
+}
+
+/// Replaces this node's data folder with the set's (the forge must be stopped), moving the
+/// current one aside; restores the set's secrets, re-renders `app.ini` and rewrites the hooks.
+/// Returns where the previous data folder went. Broken off in the middle, it is finished by
+/// `settle_swap` at the next start.
+pub fn install(set: &Path, forgejo: &Forgejo, host: &str, run_user: &str) -> Result<Option<PathBuf>, String> {
+    let paths: &Paths = &forgejo.paths;
+    let _lock = lock(&paths.dumps()).map_err(|e| format!("the restore did not start: {e}"))?;
+    // The journal of an earlier restore stays until this one's takes its place.
+    settle_folders(paths)?;
+    let data = paths.data();
+    let building = paths.root.join(format!("data.restoring-{}", now()));
+    if let Err(e) = unpack(set, &building) {
+        remove_tree(&building);
+        return Err(format!("{} does not restore: {e}", set.file_name().unwrap_or_default().to_string_lossy()));
+    }
+    let aside = data.exists().then(|| paths.root.join(format!("data.before-{}", &set_name(now())[6..])));
+    if let Err(e) = write_journal(paths, set, &building, aside.as_deref()) {
+        remove_tree(&building);
+        return Err(format!("the restore's journal: {e}"));
+    }
+    let mut moved = false;
+    let swapped = (|| {
+        if let Some(aside) = &aside {
+            move_folder(&data, aside)?;
+            moved = true;
+        }
+        move_folder(&building, &data)
+    })();
+    if let Err(e) = swapped {
+        // The data of before comes back at once. Should that fail too, the journal stays for the next start.
+        if let Some(aside) = aside.as_ref().filter(|_| moved) {
+            move_folder(aside, &data).map_err(|back| format!("{e}; the former data folder is not back: {back}"))?;
+        }
+        // Before the new data goes: the next start would finish with what is left of it.
+        drop_journal(paths).map_err(|left| format!("{e}; {SWAP_JOURNAL} is still there: {left}"))?;
+        remove_tree(&building);
+        return Err(e.to_string());
+    }
+    finish(Some(set), forgejo, host, run_user)?;
     Ok(aside)
 }
 
@@ -847,7 +993,6 @@ fn main() {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6807")]
     fn an_interrupted_swap_is_finished_at_the_next_start() {
         // An installer's run (`secure`) or an older version leaves an empty data folder in the gap.
         for (rename, empty_data) in [(SECOND_RENAME, false), (SECOND_RENAME, true), (FIRST_RENAME, false)] {
@@ -867,7 +1012,6 @@ fn main() {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6807")]
     fn an_interrupted_swap_whose_new_data_is_gone_puts_the_former_folder_back() {
         for empty_data in [false, true] {
             let node = Node::new();
@@ -884,7 +1028,6 @@ fn main() {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6807")]
     fn a_failed_rename_puts_the_former_folder_back_at_once() {
         for rename in [SECOND_RENAME, FIRST_RENAME] {
             let node = Node::new();
@@ -899,7 +1042,6 @@ fn main() {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6807")]
     fn a_swap_that_cannot_be_settled_keeps_the_forge_stopped() {
         let node = Node::new();
         node.cut_restore_before(SECOND_RENAME);
@@ -920,7 +1062,6 @@ fn main() {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6807")]
     fn a_restore_cut_off_after_the_swap_gets_its_secrets_and_hooks_at_the_next_start() {
         let node = Node::new();
         let hooks_fail = node.install.join("hooks-fail");
@@ -936,7 +1077,6 @@ fn main() {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6807")]
     fn a_second_restore_first_settles_the_one_that_was_broken_off() {
         let node = Node::new();
         node.cut_restore_before(SECOND_RENAME);

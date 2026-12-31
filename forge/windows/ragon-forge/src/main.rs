@@ -118,7 +118,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let forgejo = Forgejo::new(&paths, &install);
     match args.first().map(String::as_str) {
         Some("prepare") => {
-            let role = serve::prepare(&paths, &serve_args(args)?)?;
+            let role = serve::prepare(&forgejo, &serve_args(args)?)?;
             println!("forge prepared: {role}");
             Ok(())
         }

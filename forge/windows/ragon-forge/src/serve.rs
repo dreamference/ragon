@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use crate::anonymity;
 use crate::app_ini::{self, Ports};
+use crate::backup;
 use crate::forgejo::{Forgejo, ensure_accounts, read_secret};
 use crate::role::{self, Advertised};
 use crate::settings::{self, Paths};
@@ -39,7 +40,10 @@ pub struct Serve {
 pub const REFUSED: i32 = 3;
 
 /// Steps before Forgejo starts. Returns the role, or why the forge must not start.
-pub fn prepare(paths: &Paths, s: &Serve) -> Result<String, String> {
+pub fn prepare(forgejo: &Forgejo, s: &Serve) -> Result<String, String> {
+    let paths = &forgejo.paths;
+    // Before `make_folders`, which would put an empty data folder where a broken-off restore left none.
+    backup::settle_swap(forgejo, &s.host, &s.run_user)?;
     settings::make_folders(paths).map_err(|e| format!("the forge's folders: {e}"))?;
     let role = role::decide(&paths.state(), &s.node_id, s.found.as_deref()).map_err(|e| e.to_string())?;
     role::may_start(&role, &paths.state())?;
@@ -158,7 +162,8 @@ static CHILD: AtomicU32 = AtomicU32::new(0);
 
 /// Runs the forge until Forgejo exits; returns the exit code the wrapper ends with.
 pub fn serve(paths: &Paths, install: &Path, s: &Serve) -> i32 {
-    let role = match prepare(paths, s) {
+    let forgejo = Forgejo::new(paths, install);
+    let role = match prepare(&forgejo, s) {
         Ok(role) => role,
         Err(why) => {
             eprintln!("{why}");
@@ -166,7 +171,6 @@ pub fn serve(paths: &Paths, install: &Path, s: &Serve) -> i32 {
         }
     };
     eprintln!("forge prepared: {role}, http {} ssh {}", s.ports.http, s.ports.ssh);
-    let forgejo = Forgejo::new(paths, install);
     let mut child: Child = match web_command(&forgejo).spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -294,7 +298,7 @@ mod tests {
             found: Some(Vec::new()),
             ready_within: Duration::from_secs(1),
         };
-        prepare(&paths, &s).unwrap();
+        prepare(&Forgejo::new(&paths, dir.path()), &s).unwrap();
         let ini = app_ini::parse(&std::fs::read_to_string(paths.app_ini()).unwrap());
         assert_eq!(ini["server.HTTP_PORT"], "3300");
         assert_eq!(ini["server.SSH_PORT"], "2322");
