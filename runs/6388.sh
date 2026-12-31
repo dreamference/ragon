@@ -27,6 +27,10 @@ done
 for name in matrix_automation_report_retries_after_homeserver_send_error matrix_report_queued_when_the_bridge_stops_is_sent_after_a_restart \
     matrix_waiting_report_is_dropped_when_paired_again_between_polls matrix_report_handed_over_before_a_new_pairing_is_not_sent_after_it \
     matrix_waiting_report_without_its_pairing_is_dropped matrix_report_refused_in_one_room_is_not_repeated_in_the_other \
+    matrix_report_pairing_change_during_first_room_check_stops_delivery matrix_report_pairing_change_during_later_room_check_stops_delivery \
+    matrix_report_pairing_change_during_rate_limit_stops_retry \
+    matrix_waiting_report_survives_equal_primary_rewrite matrix_waiting_report_survives_binding_key_renewal \
+    matrix_waiting_report_is_dropped_when_owner_changes_with_same_key matrix_waiting_report_is_dropped_when_binding_account_changes_with_same_key \
     validation_during_poll_interrupted_by_sign_in_leaves_the_automation_cursor; do
     cat "$RUN_EVIDENCE"/cargo-*.log | grep -Fx "test $name ... ok" > /dev/null || { echo "not green: $name"; exit 1; }
 done
