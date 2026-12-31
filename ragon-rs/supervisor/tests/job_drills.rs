@@ -895,3 +895,61 @@ fn the_runner_sandboxes_the_job() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+
+/// `server job runner` as a process of its own, killed when the test ends.
+#[cfg(unix)]
+struct RunnerProcess(Child);
+
+#[cfg(unix)]
+impl RunnerProcess {
+    fn start(jobs: &Path, path: &std::ffi::OsStr) -> Self {
+        let mut command = Command::new(SUPERVISOR);
+        command.args(["server", "job", "runner", "--sandbox", "none", "--jobs-dir"]).arg(jobs).env("PATH", path);
+        RunnerProcess(command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RunnerProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Tracker #6830: the job's process dies while it removes the worktree of a result that is committed.
+/// `git worktree remove` itself kills it here, once.
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #6830"]
+fn a_job_killed_while_its_worktree_is_removed_keeps_its_committed_result() {
+    use std::os::unix::fs::PermissionsExt;
+    let (jobs, commit) = jobs_dir("killed-removal");
+    let root = jobs.parent().unwrap().to_path_buf();
+    let path = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&path).map(|dir| dir.join("git")).find(|file| file.is_file()).unwrap();
+    let (bin, killed) = (root.join("bin"), root.join("killed"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' worktree remove '*) mkdir '{}' 2>/dev/null && kill -9 $PPID && exit 1 ;; esac\nexec '{}' \"$@\"\n",
+        killed.display(),
+        real.display()
+    );
+    std::fs::write(bin.join("git"), script).unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap();
+
+    let id = submit(&jobs, &request(&commit, &[STANDIN, "write", "out.txt", "hello"], &[]));
+    let runner = RunnerProcess::start(&jobs, &path);
+    wait_until(60, "the kill", || killed.is_dir());
+    let rec = final_record(&jobs, &id, 60);
+    assert_eq!(text(&rec, "status"), "done", "{}", rec.to_json());
+    assert_eq!(text(&rec, "branch"), format!("job/{id}"));
+    assert!(!jobs::result_unsaved(&rec), "{}", rec.to_json());
+    wait_until(30, "the runner to remove the worktree", || !jobs.join(&id).join("tree").exists());
+    drop(runner);
+    assert_eq!(record(&jobs, &id).to_json(), rec.to_json());
+    assert_eq!(git(&jobs.join("repos").join("demo.git"), &["show", &format!("job/{id}:out.txt")]), "hello");
+    assert!(job_cmd(&jobs, &["fetched", &id], None).status.success());
+    let _ = std::fs::remove_dir_all(&root);
+}
