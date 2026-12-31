@@ -957,11 +957,15 @@ jobs:
             $compatHome = Join-Path $env:RUNNER_TEMP "compat-home"
             New-Item -ItemType Directory -Force (Join-Path $compatHome ".config\dreamference") | Out-Null
             Set-Content -Path (Join-Path $compatHome ".config\dreamference\config.toml") -Value 'ragon_compat = "claude"'
+            # On Windows ragon reads the home from USERPROFILE before HOME (node-locator, home_from).
             $ownHome = $env:HOME
+            $ownProfile = $env:USERPROFILE
             $env:HOME = $compatHome
+            $env:USERPROFILE = $compatHome
             $out = $null | & $ragon exec --skip-git-repo-check "What is the magic word?" 2>&1 | Out-String
             $code = $LASTEXITCODE
             $env:HOME = $ownHome
+            $env:USERPROFILE = $ownProfile
             Write-Host "the user's file: exit $code, $out"
             if ($code -eq 0 -or ($out -replace '\s+', ' ') -notmatch [regex]::Escape("ragon compat use off")) { $failures += "the user's file: no refusal naming ragon compat use off" }
           } finally {
