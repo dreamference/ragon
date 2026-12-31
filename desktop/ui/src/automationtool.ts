@@ -340,16 +340,18 @@ function tomlCompatibleJson(value: unknown): boolean {
 
 const HIDDEN_OR_CONTROL = /[\p{Cc}\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF\u{E0000}-\u{E007F}]/u;
 
-/** `plain_folder` of `ragon-rs/web/src/automation_tool.rs`: the two refuse the same folders. */
+/**
+ * `plain_folder` of `ragon-rs/web/src/automation_tool.rs`, on the string exactly as it is stored: the
+ * server trims what it stores, Desktop keeps it (#3874), so a leading blank or padding is refused here.
+ */
 function plainFolder(raw: string): boolean {
   if (HIDDEN_OR_CONTROL.test(raw)) return false;
-  const dir = raw.trim();
-  const root = /^(?:\/|[A-Za-z]:[/\\])/.exec(dir);
+  const root = /^(?:\/|[A-Za-z]:[/\\])/.exec(raw);
   if (!root) return false;
-  const rest = dir.slice(root[0].length);
+  const rest = raw.slice(root[0].length);
   if (/^[/\\]/.test(rest)) return false;
   const parts = rest.split(/[/\\]/);
-  return Array.from(dir).length <= 500 &&
+  return Array.from(raw).length <= 500 &&
     parts.some((part) => part.trim() !== "" && part.trim() !== ".") &&
     !parts.some((part) => part.trim() === ".." || part.startsWith("~"));
 }
