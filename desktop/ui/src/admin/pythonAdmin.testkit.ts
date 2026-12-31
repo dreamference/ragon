@@ -114,6 +114,19 @@ export async function stopChild(child: ChildProcess, remove: () => void, limitMs
   remove();
 }
 
+/** Deletes `folder`. A virtual environment's Python on Windows is a second program that works in the folder a moment
+ * longer than the one the test ended: it is tried again until that has ended (rmSync's own maxRetries is not, #2712). */
+export async function removeFolder(folder: string, limitMs = 10_000): Promise<void> {
+  for (const end = Date.now() + limitMs; ;) {
+    try {
+      return fs.rmSync(folder, { recursive: true, force: true });
+    } catch (error) {
+      if (!["EBUSY", "EPERM", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "") || Date.now() > end) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+
 interface Spec { inputs: Record<string, string>; risk: Action["risk"]; }
 const specs = (catalogue as unknown as { actions: Record<string, Spec> }).actions;
 
@@ -176,6 +189,9 @@ export function startPythonAdmin(python: string): PythonAdmin {
     transport,
     sent,
     python: code => ask({ code }),
-    stop: () => stopChild(child, () => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })),
+    stop: async () => {
+      await stopChild(child, () => {});
+      await removeFolder(home);
+    },
   };
 }
