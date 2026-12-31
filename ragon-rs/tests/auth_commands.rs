@@ -1509,10 +1509,11 @@ async fn an_account_is_created_only_after_the_replacement_is_agreed() {
 }
 
 /// `ragon signal remove` ends the bridge's binding with this command.
-#[tokio::test]
+#[test]
 async fn pair_signal_remove_ends_that_signal_binding_only() {
     let (stub, home) = (stub(&[]), tempdir("unbind"));
-    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let (login, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    assert_eq!(login.code, 0, "{out}");
     let args = ["signal", "--identity", "+15551234567", "--remove"];
     let (code, out) = pair_in(&args, &stub, &home, &home, "").await;
     assert_eq!(code, 0, "{out}");
@@ -1521,10 +1522,11 @@ async fn pair_signal_remove_ends_that_signal_binding_only() {
     assert_eq!(deleted, ["/ragon/v1/bindings/b-signal"], "{out}");
 }
 
-#[tokio::test]
+#[test]
 async fn pair_signal_remove_checks_the_binding_owner_before_listing() {
     let (stub, home) = (stub(&[]), tempdir("unbind-owner"));
-    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let (login, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    assert_eq!(login.code, 0, "{out}");
     let args = ["signal", "--identity", "+15551234567", "--remove", "--owner", "other-account"];
     let (code, out) = pair_in(&args, &stub, &home, &home, "").await;
     assert_eq!(code, 1, "{out}");
@@ -1539,7 +1541,7 @@ async fn pair_signal_remove_checks_the_binding_owner_before_listing() {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
+#[test]
 async fn pair_signal_reports_how_to_end_a_binding_after_write_failure() {
     const CASE: &str = "pair_signal_reports_how_to_end_a_binding_after_write_failure";
     if let Some(gate) = std::env::var_os("SIGNAL_TEST_WRITE_GATE") {
@@ -1564,7 +1566,8 @@ async fn pair_signal_reports_how_to_end_a_binding_after_write_failure() {
     let base = tempdir("pair-write-failure");
     std::fs::create_dir_all(base.join(".config/dreamference")).unwrap();
     std::fs::write(base.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
-    run("login", &["--username", "ann", "--password-stdin"], &stub, &base.join(".ragon"), "right\n").await;
+    let (login, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &base.join(".ragon"), "right\n").await;
+    assert_eq!(login.code, 0, "{out}");
     // Limit only the child. The fixture can still serve the full response to it.
     let child = std::process::Command::new("sh")
         .args(["-c", r#"trap '' XFSZ; ulimit -f 64 || exit; exec "$@""#, "sh"])
