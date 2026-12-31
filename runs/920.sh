@@ -1,11 +1,27 @@
 #!/usr/bin/env bash
-# est_minutes=10 needs=model platform=spark kit=none tools=python3.11
-# covers: CA13 on a DGX Spark: every Claude field against the gate of this commit with the box's own model, the switch off and on.
-# Not covered: Linux with an AMD or RTX card, the Mac and Windows; each needs its own run with a model served there.
+# est_minutes=15 needs=model platform=spark,mac,linux kit=none tools=python3.11
+# covers: CA13 on this box, a DGX Spark, a Mac, or Linux with an AMD or RTX card: every Claude field against the gate of
+# this commit with the box's own model, the switch off and on. A model without image input must refuse images, and its
+# image fields stay unproven; on a DGX Spark that is a failure.
+# Not covered: Windows, and each platform this run is not on; each needs its own run with a model served there.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 920 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=model' || exit 1
-[[ $RUN_PLATFORM == spark && $(uname -s) == Linux && $(uname -m) == aarch64 ]] || exit 1
+# The platform by its name in the public table.
+case "$RUN_PLATFORM $(uname -s) $(uname -m)" in
+    'spark Linux aarch64') proven=dgx-spark ;;
+    'mac Darwin arm64') proven=macos ;;
+    'linux Linux x86_64')
+        if command -v nvidia-smi > /dev/null && nvidia-smi -L 2> /dev/null | grep -q '^GPU '; then
+            proven=linux-rtx
+        elif [[ -e /dev/kfd ]]; then
+            proven=linux-amd
+        else
+            block_run 'no AMD or RTX card on this box'
+        fi
+        ;;
+    *) exit 1 ;;
+esac
 
 # The engine behind the box's own gate, or alone at the public port. It is asked and never changed.
 engine=
@@ -31,7 +47,7 @@ cd "$fixture/source" || exit 1
 # state folder of this run and on free loopback ports. No file of the user's node is read.
 export HOME="$fixture/home" PYTHONPATH="$PWD"
 mkdir -p "$HOME" || exit 1
-python3 - "$fixture/state" "$engine" "$RUN_EVIDENCE" <<'PY' || exit 1
+python3 - "$fixture/state" "$engine" "$RUN_EVIDENCE" "$proven" <<'PY' || exit 1
 import http.client
 import json
 import os
@@ -50,7 +66,7 @@ from recorded_engine import with_accounts
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.vllm_server.model_gate_tls import STAGED_DIR, ModelGateTls
 
-state, engine, evidence = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+state, engine, evidence, platform = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), sys.argv[4]
 gate_dir = state / "gate"
 gate_dir.mkdir(parents=True)
 assert ModelGateTls.stage(ModelGateTls.ensure(state / "tls", ["localhost", "127.0.0.1"]), gate_dir)
@@ -114,17 +130,17 @@ try:
             time.sleep(0.5)
     model = switched_off("before")
     switch(True)
-    report = evidence / "dgx-spark.json"
+    report = evidence / f"{platform}.json"
     done = subprocess.run(
         [sys.executable, "scripts/claude_conformance_node.py", "--url", f"https://localhost:{port}", "--ca", str(ca),
-         "--counts", "100", "--platform", "dgx-spark", "--out", str(report)],
+         "--counts", "100", "--platform", platform, "--out", str(report)],
         env={**os.environ, "RAGON_API_KEY": key}, text=True, check=False,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (evidence / "conformance.log").write_text(done.stdout)
     print(done.stdout[-3000:])
     assert done.returncode == 0, f"the conformance command ended with {done.returncode}"
     found = json.loads(report.read_text())
-    assert found["platform"] == "dgx-spark" and found["model"] == model, "the report names another node"
+    assert found["platform"] == platform and found["model"] == model, "the report names another node"
     assert found["rows"].get("agree", 0) > 0 and not found["rows"].get("disagree"), found["rows"]
     assert found["observed_fields"], "no field was observed"
     assert len(found["checks"]) == 6 and not any(found["checks"].values()), found["checks"]
