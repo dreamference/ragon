@@ -881,4 +881,44 @@ mod tests {
         assert!(store.mark_fetched(&id, now).unwrap());
         let _ = std::fs::remove_dir_all(&store.root);
     }
+
+    /// Tracker #6835: several writers find the lock that a dead process left; one at a time gets in.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6835"]
+    fn a_lock_left_by_a_dead_process_lets_one_writer_in_at_a_time() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const WRITERS: usize = 8;
+        const ROUNDS: usize = 60;
+        let store = temp_store("dead-lock");
+        let id = id_of(&store.submit(&request(&[]), &node(), "2026-11-25T11:30:00Z").unwrap()).to_string();
+        let left = store.job_dir(&id).unwrap().join("record.lock");
+        let (inside, together) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        for _ in 0..ROUNDS {
+            std::fs::create_dir(&left).unwrap();
+            let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+            std::fs::File::open(&left).unwrap().set_modified(hour_ago).unwrap();
+            let start = Barrier::new(WRITERS);
+            std::thread::scope(|scope| {
+                for _ in 0..WRITERS {
+                    scope.spawn(|| {
+                        start.wait();
+                        // A write that fails is missing in the count below.
+                        let _ = store.update(&id, |record| {
+                            together.fetch_max(inside.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                            let writes = record.get("writes").and_then(Value::as_u64).unwrap_or(0);
+                            std::thread::sleep(Duration::from_millis(1));
+                            record.set("writes", Value::num((writes + 1) as f64));
+                            inside.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    });
+                }
+            });
+            let _ = std::fs::remove_dir(&left);
+        }
+        let writes = store.read(&id).unwrap().get("writes").and_then(Value::as_u64);
+        assert_eq!((together.into_inner(), writes), (1, Some((WRITERS * ROUNDS) as u64)));
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
 }
