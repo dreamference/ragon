@@ -5680,9 +5680,17 @@ class DreamferenceCLIController:
         from dreamference.vllm_server.model_gate import ModelGate
 
         ModelGate.require_ports(args.port, not getattr(args, "no_gate", False))
-        previous = NodeServiceFile.read()
+        with PortTransition.locked(args.port) as transition:
+            generation = transition.generation()
+            if vllm_mgr.fallback_origin is not None:
+                vllm_mgr._require_fallback_origin(args.port, generation)
+            previous = NodeServiceFile.read()
+            try:
+                NodeAdvertiser.on_server_starting(args.model, args.port)
+            except BaseException:
+                NodeAdvertiser.on_server_start_failed(previous, args.port, replaced=False)
+                raise
         try:
-            NodeAdvertiser.on_server_starting(args.model, args.port)
             skip = f"{DIFFUSION}{args.diffusion_port}" if args.no_diffusion else ""
             cls._ensure_node_sidecars(config, args.model, skip)
             diffusion_mgr = cls._start_diffusion_sidecar(args, config, engine)
@@ -5694,7 +5702,9 @@ class DreamferenceCLIController:
                 vllm_mgr, recipe_env_keys=set(recipe.get("env", {}).keys())
             )
         except BaseException:
-            NodeAdvertiser.on_server_start_failed(previous, args.port, replaced=False)
+            with PortTransition.locked(args.port) as transition:
+                if transition.generation() == generation:
+                    NodeAdvertiser.on_server_start_failed(previous, args.port, replaced=False)
             raise
         return diffusion_mgr, monitor, previous
 
@@ -5716,17 +5726,26 @@ class DreamferenceCLIController:
         fall_back: bool,
         engine: str | None,
         initial_generation: str,
-    ) -> str | None:
+    ) -> tuple[str, LaunchOrigin] | None:
         """Publish the outcome only while this launch still owns the port."""
         from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node import NodeAdvertiser
 
         with PortTransition.locked(args.port) as transition:
-            if transition.generation() != (vllm_mgr.launch_generation or initial_generation):
+            generation = vllm_mgr.launch_generation or initial_generation
+            if transition.generation() != generation:
                 print("The model server load was stopped or replaced.")
                 raise SystemExit(1)
             if not monitor.server_ready:
-                return cls._model_load_failure(vllm_mgr, monitor, args, fall_back, engine)
+                container = vllm_mgr.launched_container_id
+                fatal = bool(monitor.fatal)
+                if fall_back and container:
+                    origin = LaunchOrigin(generation, container, fatal)
+                    vllm_mgr._require_fallback_origin(args.port, generation, origin)
+                reason = cls._model_load_failure(vllm_mgr, monitor, args, fall_back, engine)
+                if reason:
+                    return reason, LaunchOrigin(generation, container, stopped_for_fallback=fatal)
+                return None
             AdvisorServeOnly().server_answers(args.port)
             NodeAdvertiser.on_server_ready()
         return None
@@ -5749,8 +5768,8 @@ class DreamferenceCLIController:
         """Report a fatal or ended load, and return its reason when fallback is enabled."""
         if monitor.fatal:
             print(f"\n❌ {monitor.fatal}")
-            if not fall_back:
-                cls._stop_this_launch(vllm_mgr, args.port)
+            if cls._stop_this_launch(vllm_mgr, args.port) is False:
+                raise SystemExit(1)
             return cls._exit_unless_fall_back(fall_back, monitor.fatal)
         print(
             f"\n❌ The model server stopped before it answered. Its log: "
@@ -5761,12 +5780,11 @@ class DreamferenceCLIController:
         )
 
     @staticmethod
-    def _stop_this_launch(vllm_mgr, port: int) -> None:
+    def _stop_this_launch(vllm_mgr, port: int) -> bool:
         """Stop the engine of this load; the caller holds its port transition lock."""
         if vllm_mgr.launched_container_id:
-            vllm_mgr.stop_server(port=port, container_id=vllm_mgr.launched_container_id)
-        else:
-            vllm_mgr.stop_server(port=port)
+            return vllm_mgr.stop_server(port=port, container_id=vllm_mgr.launched_container_id)
+        return vllm_mgr.stop_server(port=port)
 
     @staticmethod
     def _end_model_server(port: int, *, remove: bool) -> None:
@@ -5776,12 +5794,13 @@ class DreamferenceCLIController:
 
         manager = VLLMServerManager(host=f"http://localhost:{port}")
         with PortTransition.locked(port) as transition:
-            transition.advance()
             if remove:
                 manager.remove_server(port=port)
-                AdvisorServeOnly().forget_server(port)
             elif manager.stop_server(port=port) is False:
                 raise SystemExit(1)
+            transition.advance()
+            if remove:
+                AdvisorServeOnly().forget_server(port)
             NodeAdvertiser.on_server_stopped(port)
 
     @staticmethod
@@ -5854,7 +5873,7 @@ class DreamferenceCLIController:
         fall_back = cls._may_fall_back(
             args.model, engine, bool(args.engine or config.server_engine)
         )
-        fallback_reason = None
+        fallback = None
         launched = False
         vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
         vllm_mgr.fallback_origin = fallback_origin
@@ -5874,7 +5893,7 @@ class DreamferenceCLIController:
             monitor.start()
             cls._wait_for_model_server(monitor, vllm_mgr)
 
-            fallback_reason = cls._finish_model_load(
+            fallback = cls._finish_model_load(
                 vllm_mgr, monitor, args, fall_back, engine, initial_generation
             )
             if monitor.server_ready:
@@ -5886,7 +5905,12 @@ class DreamferenceCLIController:
         except RuntimeError as exc:
             # Before the container ran (the image, Docker, the hardware): the default engine
             # hands over to SGLang; otherwise SGLang is named and the error reported as before.
-            fallback_reason = cls._raise_unless_fall_back(fall_back, exc, args.model, engine)
+            fallback = (
+                cls._raise_unless_fall_back(fall_back, exc, args.model, engine),
+                LaunchOrigin(
+                    vllm_mgr.launch_generation or initial_generation, vllm_mgr.launched_container_id
+                ),
+            )
         except KeyboardInterrupt:
             print("\n⏹️  Shutting down server...")
             cls._terminate_server_process(vllm_mgr)
@@ -5905,9 +5929,9 @@ class DreamferenceCLIController:
                     NodeAdvertiser.on_server_start_failed(
                         previous, args.port, replaced=vllm_mgr.replaced_engine
                     )
-        if fallback_reason:
-            origin = LaunchOrigin(generation, vllm_mgr.launched_container_id, bool(monitor.fatal))
-            cls._fall_back_to_sglang(fallback_reason, raw_argv, origin=origin)
+        if fallback and fallback[0]:
+            reason, origin = fallback
+            cls._fall_back_to_sglang(reason, raw_argv, origin=origin)
         elif diffusion_mgr is not None and monitor.server_ready:
             # Out here, a Ctrl-C ends the download and not the server.
             diffusion_mgr.fetch_missing_image()
