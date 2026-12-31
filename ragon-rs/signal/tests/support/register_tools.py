@@ -186,6 +186,12 @@ def sudo(args):
         kept = HOME / "kept" / target.lstrip("/")
         kept.parent.mkdir(parents=True, exist_ok=True)
         kept.write_text(sys.stdin.read())
+    elif command[:2] == ["ls", "-A"]:
+        folders = [rooted(command[2]), HOME / "kept" / command[2].lstrip("/")]
+        if not any(folder.is_dir() for folder in folders):
+            sys.exit(f"ls: cannot access '{command[2]}': No such file or directory")
+        for name in sorted({p.name for f in folders if f.is_dir() for p in f.iterdir()}):
+            print(name)
     else:
         given = sys.stdin.read().strip() if command[1] == "account-bind" else ""
         note("bridge", *command[1:], *([given] if given else []))
@@ -193,6 +199,10 @@ def sudo(args):
             sys.exit("fixture could not read settings")
         if command[1] == "bind" and (HOME / "refuse-code").exists():
             sys.exit("fixture could not make the owner's code")
+        # A bridge binary installed before `credential --strict`: what it answers.
+        if command[1] == "credential" and "--strict" in command and (HOME / "old-bridge").exists():
+            print("`ragon signal credential` takes no `--strict`", file=sys.stderr)
+            sys.exit(2)
         if LIVE:
             live_bridge(command[1:], given)
         elif command[1] == "bind":

@@ -315,6 +315,91 @@ fn removal_rejects_an_overlapping_setup_or_remove() {
     assert!(done.output.contains("another Signal setup or removal"), "{}", done.output);
 }
 
+/// A bridge set up on a live node, then `change`d, then removed.
+fn set_up_change_remove(name: &str, change: impl Fn(&Path)) -> Outcome {
+    let web = ragon_web();
+    let node = scratch_node(name);
+    let made = signal(&node, &["setup", "--number", NUMBER], &answers("123456"), Some(web));
+    assert_eq!(made.code, Some(0), "{}", made.output);
+    change(&node.0);
+    signal(&node, &["remove"], "y\n", Some(web))
+}
+
+/// The installed bridge copy is renewed only by `setup --refresh`: after `ragon update` it can be
+/// older than the program that removes it.
+#[test]
+fn removing_works_with_an_installed_bridge_that_has_no_strict_credential() {
+    let done = set_up_change_remove("old-bridge", |home| std::fs::write(home.join("old-bridge"), "").unwrap());
+    assert_eq!(done.code, Some(0), "{}", done.output);
+    assert!(done.called(&["ragon", "pair", "signal", "--identity", NUMBER, "--remove"]), "{}", done.output);
+    assert!(first_call(&done, "removePin").is_some(), "{}", done.output);
+    assert!(done.called(&["sudo", "rm", "-rf"]), "{}", done.output);
+}
+
+fn keeps_a_bad_binding(name: &str, old_bridge: bool, binding: &str) {
+    let done = set_up_change_remove(name, |home| {
+        if old_bridge {
+            std::fs::write(home.join("old-bridge"), "").unwrap();
+        }
+        std::fs::write(home.join("root/var/lib/ragon-signal/binding.json"), binding).unwrap();
+    });
+    assert_eq!(done.code, Some(1), "{}", done.output);
+    assert!(first_call(&done, "removePin").is_none(), "{}", done.output);
+    assert!(first_call(&done, "unregister").is_none(), "{}", done.output);
+    assert!(!done.called(&["sudo", "rm"]), "{}", done.output);
+}
+
+const OTHERS_BINDING: &str = r#"{"username":"fixture","key":"sk-ragon-fixture","identity":"+15550000000"}"#;
+
+#[test]
+fn removal_keeps_an_unreadable_binding_of_an_old_bridge() {
+    keeps_a_bad_binding("old-unreadable", true, "{");
+}
+
+#[test]
+fn removal_keeps_another_numbers_binding_of_an_old_bridge() {
+    keeps_a_bad_binding("old-other", true, OTHERS_BINDING);
+}
+
+#[test]
+fn removal_keeps_a_binding_the_current_bridge_refuses() {
+    keeps_a_bad_binding("new-unreadable", false, "{");
+}
+
+/// What a setup killed during the QR link or the CAPTCHA leaves: a state folder without settings.
+fn remove_half_setup(name: &str, files: &[&str]) -> Outcome {
+    let node = scratch_node(name);
+    let state = node.0.join("root/var/lib/ragon-signal");
+    std::fs::create_dir_all(state.join("signal-cli")).unwrap();
+    for file in files {
+        std::fs::write(state.join(file), "12345678").unwrap();
+    }
+    signal(&node, &["remove"], "y\n", None)
+}
+
+#[test]
+fn a_half_setup_without_settings_is_removed() {
+    let done = remove_half_setup("half", &[]);
+    assert_eq!(done.code, Some(0), "{}", done.output);
+    assert!(done.called(&["sudo", "rm", "-rf"]), "{}", done.output);
+    assert!(first_call(&done, "unregister").is_none(), "{}", done.output);
+}
+
+#[test]
+fn a_half_setup_that_holds_a_lock_pin_is_kept() {
+    let done = remove_half_setup("half-pin", &["pin"]);
+    assert_eq!(done.code, Some(1), "{}", done.output);
+    assert!(!done.called(&["sudo", "rm"]), "{}", done.output);
+    assert!(done.output.contains("/var/lib/ragon-signal/pin"), "{}", done.output);
+}
+
+#[test]
+fn a_half_setup_that_holds_a_binding_is_kept() {
+    let done = remove_half_setup("half-bound", &["binding.json"]);
+    assert_eq!(done.code, Some(1), "{}", done.output);
+    assert!(!done.called(&["sudo", "rm"]), "{}", done.output);
+}
+
 /// A `ragon web` that knows only that the air gap is off: a bridge leaves every message unread until
 /// it has that answer. Returns its port.
 fn ragon_web() -> u16 {
