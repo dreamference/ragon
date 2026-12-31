@@ -124,23 +124,41 @@ fn mac_daemons() -> Option<PathBuf> {
 }
 
 /// Whether `--lan` may serve this machine's network: the user's own settings say so, or this Mac is an
-/// installed node that does. `install.sh` writes only the node id into that node's home, and the daemon
-/// advertises the node with it; what the settings beside it say, when there are any, holds.
+/// installed node that does. A "no" in the user's settings or in the node's holds against the other.
 fn shares_web(home: &Path) -> bool {
-    advertised_web(home) || mac_daemons().is_some_and(|daemons| mac_node_shares_web(&daemons))
+    match mac_daemons().and_then(|daemons| mac_node_shares_web(&daemons)) {
+        Some(node) => node && !denies_web(home),
+        None => advertised_web(home),
+    }
 }
 
-fn mac_node_shares_web(daemons: &Path) -> bool {
-    let Ok(Some(node)) = ragon_supervisor::macos_launchd::daemon_node(daemons) else { return false };
+/// Whether the settings under `home` say no to sharing: `advertise` or `web` set to anything but yes,
+/// or a file that is there and cannot be read. Settings that name neither say nothing.
+fn denies_web(home: &Path) -> bool {
+    let path = home.join(".config/dreamference/node-advertise.json");
+    let value = match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str::<Value>(&text),
+        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+    };
+    let Ok(Value::Object(settings)) = value else { return true };
+    ["advertise", "web"].iter().any(|key| settings.get(*key).is_some_and(|set| set != &Value::Bool(true)))
+}
+
+/// What this Mac's installed node says of sharing its page: None when there is no node, or it has no id
+/// and its settings do not say no (it advertises nothing then). `install.sh` writes only the node id into
+/// the node's home, and the daemon advertises the node with it; what the settings beside it say, when
+/// there are any, holds.
+fn mac_node_shares_web(daemons: &Path) -> Option<bool> {
+    let node = ragon_supervisor::macos_launchd::daemon_node(daemons).ok()??;
     // The daemon's HOME is the folder that holds its state folder (`macos_launchd::NODE_HOME`).
-    let Some(home) = node.state.parent() else { return false };
+    let home = node.state.parent()?;
     let settings = home.join(".config/dreamference");
-    match std::fs::symlink_metadata(settings.join("node-advertise.json")) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::read_to_string(settings.join("node-id")).is_ok_and(|id| !id.trim().is_empty())
-        }
-        _ => advertised_web(home),
+    let file = std::fs::symlink_metadata(settings.join("node-advertise.json"));
+    let unset = file.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    if !unset && !advertised_web(home) {
+        return Some(false);
     }
+    std::fs::read_to_string(settings.join("node-id")).is_ok_and(|id| !id.trim().is_empty()).then_some(true)
 }
 
 /// Why `--lan` is refused on a machine that is not an advertised node, and what to do. Windows has
@@ -152,7 +170,7 @@ pub fn lan_refusal(os: &str) -> &'static str {
     if os == "windows" {
         "--lan serves the web UI to the network, which on Windows only an advertised node does: install the node (install.ps1 -Role node), then run `ragon web start --lan` (the node's service does not serve the web UI by itself), or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
     } else if os == "macos" {
-        "--lan serves the web UI to the network, which on a Mac only an advertised node does: install the node with `install.sh --role node`, without --no-advertise, and with no \"web\": false in /Library/Application Support/Ragon/.config/dreamference/node-advertise.json. For this Mac alone, run `ragon web start`."
+        "--lan serves the web UI to the network, which on a Mac only an advertised node does: install the node with `install.sh --role node`, without --no-advertise, and with no \"web\": false in /Library/Application Support/Ragon/.config/dreamference/node-advertise.json or in your own ~/.config/dreamference/node-advertise.json. For this Mac alone, run `ragon web start`."
     } else {
         "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
     }
@@ -2113,19 +2131,29 @@ fn taken_by_another(state: &Path, port: u16, lan: bool) -> bool {
     busy && !(running_port(state) == port && probe(state, port).is_some())
 }
 
-fn start(args: &[String], environment: &Environment) -> i32 {
-    let lan = args.iter().any(|arg| arg == "--lan");
-    if lan && !shares_web(&environment.home) {
-        eprintln!("{}", lan_refusal(std::env::consts::OS));
-        return 1;
-    }
+/// The port `ragon web start` takes, or the exit status it ends with: a port that is none before a
+/// `--lan` this machine may not serve.
+fn start_port(args: &[String], environment: &Environment) -> Result<u16, i32> {
     let port = match flag_value(args, "--port").map(str::parse::<u16>) {
         None => DEFAULT_PORT,
         Some(Ok(port)) => port,
         Some(Err(_)) => {
             eprintln!("--port takes a port number");
-            return 2;
+            return Err(2);
         }
+    };
+    if args.iter().any(|arg| arg == "--lan") && !shares_web(&environment.home) {
+        eprintln!("{}", lan_refusal(std::env::consts::OS));
+        return Err(1);
+    }
+    Ok(port)
+}
+
+fn start(args: &[String], environment: &Environment) -> i32 {
+    let lan = args.iter().any(|arg| arg == "--lan");
+    let port = match start_port(args, environment) {
+        Ok(port) => port,
+        Err(status) => return status,
     };
     let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
     if let Some(refused) = start_refusal(std::env::consts::OS, own) {
@@ -2552,12 +2580,14 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         }
         MAC_DAEMONS.set(Some(daemons.clone()));
         let environment = Environment { codex_home: home.join(".ragon"), home, ragon: "/nonexistent/ragon".into(), child_env: Vec::new() };
-        // A port that is none ends both commands with 2, right after the check; a refusal is 1.
+        // For `serve`, a port that is none ends with 2 right after the check; a refusal is 1. `start` reads
+        // its port first, so it is asked through the step that comes before it writes or starts anything.
         let args = ["--lan", "--port", "none"].map(String::from);
+        let valid = ["--lan", "--port", "3199"].map(String::from);
         let gate = RunnerGate::for_ragon_path("/nonexistent/ragon".into());
         let check = async |case: &str, passes: bool| {
             let code = if passes { 2 } else { 1 };
-            assert_eq!(start(&args, &environment), code, "start: {case}");
+            assert_eq!(start_port(&valid, &environment), if passes { Ok(3199) } else { Err(1) }, "start: {case}");
             assert_eq!(serve_command(&args, &environment, gate.clone()).await, code, "serve: {case}");
         };
 
