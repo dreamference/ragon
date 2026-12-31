@@ -663,8 +663,12 @@ class ForgeMove:
         known = ForgeFirstNode.known(folder)
         label, answering = ForgeFirstNode.look(known)
         if answering:
+            commands = ForgeFirstNode.hand_over()
             print(
-                f"❌ {answering}, the forge's node until now, still answers, so nothing was "
+                f"❌ {answering} still answers, so nothing was restored: two forges would take "
+                f"pushes.\n{commands}"
+                if commands
+                else f"❌ {answering}, the forge's node until now, still answers, so nothing was "
                 "restored: two forges would take pushes. Turn that machine off first."
             )
             return 1
@@ -720,6 +724,7 @@ class ForgeMove:
             Path | None: The newest set here, or None after saying why not.
         """
         from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
+        from dreamference.forge.forge_first_node import ForgeFirstNode
 
         if name and not cls.names_this_node(name):
             print("❌ Run `ragon-admin forge promote` on that node itself.")
@@ -733,6 +738,8 @@ class ForgeMove:
                 "❌ This node holds no backup set to restore. Run `ragon-admin forge promote` on "
                 "the node that holds the nightly backup."
             )
+            if commands := ForgeFirstNode.hand_over():
+                print(commands)
             return None
         return folder
 

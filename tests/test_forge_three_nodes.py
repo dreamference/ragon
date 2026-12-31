@@ -15,7 +15,7 @@ from dreamference.forge import ForgeBackup, ForgeContainer, ForgeSettings
 from dreamference.forge.forge_command import ForgeCommand
 from dreamference.forge.forge_move import ForgeMove
 from dreamference.forge.forge_serve import ForgeServe
-from dreamference.forge.forge_service import ForgeService
+from dreamference.forge.forge_service import PRIMARY_ONLY, ForgeService
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
@@ -157,7 +157,6 @@ def commands_in(said):
     return [line.strip() for line in said.splitlines() if line.startswith("   ")]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6615: no refusal names a way that works")
 def test_a_forge_that_0_9_12_moved_is_handed_over_by_the_commands_every_refusal_names(
     moved, capsys
 ):
@@ -192,3 +191,18 @@ def test_a_forge_that_0_9_12_moved_is_handed_over_by_the_commands_every_refusal_
     fleet.at("second")
     assert ForgeService.primary_refusal(), "it is no second forge when it is on again"
     assert ForgeBackup.latest() is not None, "nothing was deleted there"
+
+
+def test_no_other_paired_machine_is_told_to_hand_its_forge_over(moved, capsys):
+    fleet, _ = moved
+    fleet.at("third")
+    ForgeSettings.update_state(role="record")  # the forge of its own, from before it was paired
+    ForgeService.rebind()
+    assert "stopped" in capsys.readouterr().out
+    assert ForgeCommand.header_lines({}, "record", False)[1:] == [f"💡 {PRIMARY_ONLY}"]
+    # A former secondary has no word on the machine that it copied from.
+    fleet.at("first")
+    ForgeSettings.update_state(record_node=fleet.ids["third"])
+    assert ForgeMove.promote(None, yes=True) == 1
+    assert "holds no backup set" in capsys.readouterr().out
+    assert ForgeCommand.header_lines({}, "mirror", False)[1:] == [f"💡 {PRIMARY_ONLY}"]

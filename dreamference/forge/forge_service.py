@@ -90,6 +90,10 @@ COPY_STOPPED: Final[str] = (
     "Nothing was deleted; its data is still in {folder}. If the first node is lost, "
     "`ragon-admin forge promote` on the node that holds the nightly backup restores it."
 )
+MOVED_STOPPED: Final[str] = (
+    "The forge runs only on the primary node now, so the one on this node was stopped and stays "
+    "off. Nothing was deleted; its data is still in {folder}."
+)
 
 
 class ForgeService:
@@ -551,8 +555,11 @@ class ForgeService:
         _, answering = ForgeFirstNode.look([record] if record else [])
         if not answering:
             return None
+        name = state.get("record_name") or answering
+        if commands := ForgeFirstNode.hand_over():
+            return f"{name}, the forge's node until now, still answers.\n{commands}"
         return (
-            f"The forge's first node, {state.get('record_name') or answering}, still answers. "
+            f"The forge's first node, {name}, still answers. "
             "The forge runs on one node only: turn it off there first."
         )
 
@@ -566,6 +573,8 @@ class ForgeService:
         Returns:
             bool: Whether nothing of an old copy runs any more.
         """
+        from dreamference.forge.forge_first_node import ForgeFirstNode
+
         if ForgeSettings.role() in ROLES or (cls.unit_dir() / UNIT).exists():
             try:
                 cls.stop_units()
@@ -574,7 +583,11 @@ class ForgeService:
                 print(f"❌ {error}")
                 return False
             if tell and not ForgeSettings.read_secret(COPY_STOPPED_TOLD):
-                print(f"💡 {COPY_STOPPED.format(folder=ForgeSettings.share_dir())}")
+                commands = ForgeFirstNode.hand_over()
+                stopped = MOVED_STOPPED if commands else COPY_STOPPED
+                print(f"💡 {stopped.format(folder=ForgeSettings.share_dir())}")
+                if commands:
+                    print(commands)
                 ForgeSettings.write_secret(COPY_STOPPED_TOLD, "1")
         return True
 

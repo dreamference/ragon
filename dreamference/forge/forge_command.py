@@ -544,6 +544,7 @@ class ForgeCommand:
         Returns:
             list[str]: The lines.
         """
+        from dreamference.forge.forge_first_node import ForgeFirstNode
         from dreamference.forge.forge_move import ForgeMove
         from dreamference.forge.forge_service import ForgeService
 
@@ -555,6 +556,7 @@ class ForgeCommand:
         ]
         if refusal := ForgeService.primary_refusal():
             lines.append(f"💡 {refusal}")
+            lines += ForgeFirstNode.hand_over().splitlines()
         if ForgeMove.frozen_flag().exists():
             lines.append("⚠️  Frozen: pushes are refused while the role moves.")
         return lines
