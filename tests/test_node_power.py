@@ -449,13 +449,21 @@ def test_the_node_under_another_name_cannot_be_the_way_to_its_own_plug(monkeypat
 
 @pytest.mark.parametrize(
     ("first", "second"),
-    [(("p1", "house-2"), ("p1", "n2")), (("p1", None), ("p2", None))],
-    ids=["neighbour-by-id", "local-alias"],
+    [
+        (("p1", "house-2"), ("p1", "n2")),
+        (("p1", None), ("p2", None)),
+        (("p1", None), ("no-channel", None)),
+        (("p1", None), ("house-plug", "house-2")),
+        (("house-plug", "house-2"), ("same-plug", "house-2")),
+    ],
+    ids=["neighbour-by-id", "local-alias", "channel-left-out", "direct-and-via", "neighbour-alias"],
 )
 def test_one_relay_under_two_spellings_is_cycled_once(monkeypatch, first, second):
     _with_aliases(monkeypatch)
     relay = {"kind": "shelly", "host": "plug.lan", "channel": 0, "generation": 2}
-    NodePowerSettings._save({"plugs": {"p1": relay, "p2": relay}, "nodes": {}})
+    older = {key: value for key, value in relay.items() if key != "channel"}
+    plugs = {"p1": relay, "p2": relay, "no-channel": older}
+    NodePowerSettings._save({"plugs": plugs, "nodes": {}})
     state = {"on": True}
     offs: list = []
     nested: list = []
