@@ -194,9 +194,11 @@ function attachSurface(
   /** The open workspace folder a turn runs in: its context is read from that folder and from no other. */
   const contextRoot = (place: unknown): string | null => {
     if (typeof place !== "string" || place === "") return null;
-    const root = canonicalPath(place);
-    const open = (vscode.workspace.workspaceFolders ?? []).filter(({ uri }) => uri.fsPath !== "" && canonicalPath(uri.fsPath) === root);
-    return open.length === 1 ? root : null;
+    const [deepest, next] = (vscode.workspace.workspaceFolders ?? [])
+      .filter(({ uri }) => pathInside(place, uri.fsPath))
+      .map(({ uri }) => canonicalPath(uri.fsPath))
+      .sort((a, b) => b.length - a.length);
+    return deepest !== next ? deepest : null;
   };
   /** The folder of the thread on screen, as the panel last named it. */
   let shownFolder = cwd;
