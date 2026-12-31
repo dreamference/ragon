@@ -12,7 +12,7 @@ use crate::config::{Access, BrowserConfig};
 use crate::origins::{ValidatedUrl, validate_navigation_url};
 use crate::policy::{CategoryPolicy, MutationPolicy};
 use rustix::fs::AtFlags;
-use rustix::fs::{Mode, OFlags, RenameFlags, fchmod, fstat, linkat, mkdirat, openat, renameat, renameat_with, unlinkat};
+use rustix::fs::{Mode, OFlags, RenameFlags, fchmod, fstat, linkat, mkdirat, openat, renameat_with, unlinkat};
 use rustix::io::Errno;
 use std::fs::File;
 use std::io::{self, Write};
@@ -468,21 +468,16 @@ impl DownloadSink {
             match link(&self.dir, &self.stage, &name) {
                 Ok(()) => return Ok(self.path.with_file_name(name)),
                 Err(Errno::EXIST) => continue,
-                Err(_) => {}
-            }
-            // No hard links either: take the name with an empty file of our own, then move the
-            // finished download over it.
-            let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            match openat(&self.dir, name.as_str(), flags, Mode::from_bits_truncate(0o600)) {
-                Ok(_) => {}
-                Err(Errno::EXIST) => continue,
+                // With no hard links either, a name could only be taken with an empty file, which
+                // stays there if the process ends before the move.
+                Err(err) if [Errno::PERM, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS].contains(&err) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Downloads/Ragon is on a filesystem that cannot name a finished download without replacing a file",
+                    ));
+                }
                 Err(err) => return Err(err.into()),
             }
-            if let Err(err) = renameat(&self.dir, self.stage.as_str(), &self.dir, name.as_str()) {
-                let _ = unlinkat(&self.dir, name.as_str(), AtFlags::empty());
-                return Err(err.into());
-            }
-            return Ok(self.path.with_file_name(name));
         }
         Err(io::Error::other("too many files with this name"))
     }
