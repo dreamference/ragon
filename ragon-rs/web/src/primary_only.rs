@@ -356,9 +356,19 @@ pub struct Primary {
     installed: OnceLock<fn() -> Installed>,
     last: tokio::sync::Mutex<Option<Browse>>,
     said: AtomicBool,
+    no_accounts: AtomicBool,
 }
 
+/// What a Mac without a primary answers where a person would sign in, and what its commands say.
+pub(crate) const NO_ACCOUNTS: &str = "Nobody can sign in to this web UI, because this Mac keeps no accounts: use `ragon` in a terminal, or pair this Mac with a primary and open the web UI there.";
+
 impl Primary {
+    /// This server has no accounts service to sign a person in through: while the machine has no
+    /// primary, its page and its sign-in answer [`NO_ACCOUNTS`]. Everything else is served.
+    pub(crate) fn keep_no_accounts(&self) {
+        self.no_accounts.store(true, Ordering::Relaxed);
+    }
+
     /// Names the home whose settings and certificate say what this server serves. Without it (a
     /// server made by a test) this is a single node.
     pub fn follow(&self, home: &Path) {
@@ -535,6 +545,11 @@ pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server
         Role::Unpaired => return primary.waits(),
         Role::Single | Role::Primary => match primary.closed() {
             Some(id) if !here => return refuse(primary, &id).await,
+            _ if primary.no_accounts.load(Ordering::Relaxed)
+                && (asks_for_a_page(&request) || request.uri().path().starts_with("/api/auth/") && sends(&request)) =>
+            {
+                return plain(StatusCode::FORBIDDEN, NO_ACCOUNTS);
+            }
             _ => return next.run(request).await,
         },
     };

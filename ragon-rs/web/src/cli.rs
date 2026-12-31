@@ -1324,6 +1324,11 @@ pub async fn run_cli_with_runner_gate(
         Some("start") => start(&args[1..], &environment),
         Some("stop") => stop(&environment),
         Some("status") => status(&state),
+        // A secondary and an unpaired node have returned above: this Mac has no primary.
+        Some("open") if keeps_no_accounts(system(), false) => {
+            eprintln!("{}", crate::primary_only::NO_ACCOUNTS);
+            1
+        }
         Some("open") if words.contains(&"--print-url") => print_login_url(&state),
         Some("open") => open(&state, words.contains(&"--no-browser")),
         Some("pair") => pair(&state),
@@ -1365,6 +1370,22 @@ pub fn accounts_addr_arg(args: &[String]) -> Result<String, String> {
         Some(Ok(port)) if port != 0 => Ok(format!("127.0.0.1:{port}")),
         Some(_) => Err("--accounts-port takes a port number".to_string()),
     }
+}
+
+/// The system this program takes itself to run on; a test names another.
+fn system() -> &'static str {
+    #[cfg(test)]
+    if let Some(named) = tests::SYSTEM.get() {
+        return named;
+    }
+    std::env::consts::OS
+}
+
+/// Whether nothing here signs a person in: a Mac runs no accounts service and forwards to none,
+/// unless one is named (`--accounts-port`, `RAGON_ACCOUNTS_URL`). A paired Mac sends browsers to its
+/// primary whatever this says.
+fn keeps_no_accounts(system: &str, named: bool) -> bool {
+    system == "macos" && !named && std::env::var_os("RAGON_ACCOUNTS_URL").is_none()
 }
 
 /// The sign-in back end of a Windows node, made ready: the pinned primary, a TLS configuration
@@ -1726,6 +1747,12 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         }
     };
     server.primary.follow(&environment.home);
+    if keeps_no_accounts(system(), flag_value(args, "--accounts-port").is_some()) {
+        server.primary.keep_no_accounts();
+        if matches!(role, crate::primary_only::Role::Single | crate::primary_only::Role::Primary) {
+            eprintln!("{}", crate::primary_only::NO_ACCOUNTS);
+        }
+    }
     crate::admin::runtime::install(&server, &environment.home);
     let supervised = node_dir.is_some();
     if let Some(node_dir) = node_dir.clone() {
@@ -2064,10 +2091,15 @@ fn start(args: &[String], environment: &Environment) -> i32 {
     }
     #[cfg(target_os = "linux")]
     let port = if port == 0 { running_port(&environment.state_dir()) } else { port };
-    println!(
-        "Ragon web server started on http://127.0.0.1:{port}/{}. Open it with `ragon web open` and sign in with your Ragon username and password.",
-        if lan { ", and on the LAN" } else { "" }
-    );
+    let role = crate::primary_only::role(&environment.home);
+    let alone = matches!(role, crate::primary_only::Role::Single | crate::primary_only::Role::Primary);
+    let sign_in = if alone && keeps_no_accounts(system(), false) {
+        // It runs on for the scheduled tasks.
+        crate::primary_only::NO_ACCOUNTS
+    } else {
+        "Open it with `ragon web open` and sign in with your Ragon username and password."
+    };
+    println!("Ragon web server started on http://127.0.0.1:{port}/{}. {sign_in}", if lan { ", and on the LAN" } else { "" });
     0
 }
 
@@ -2760,7 +2792,6 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
     /// Bug #5595: a Mac without a primary keeps no accounts, so its sign-in page lets nobody in. The
     /// real server and the real commands, told that they run on macOS.
     #[tokio::test]
-    #[ignore = "bug #5595: a Mac without a primary shows a sign-in page that nobody can pass"]
     async fn a_mac_without_a_primary_offers_no_sign_in() {
         SYSTEM.set(Some("macos"));
         let home = scratch("mac-alone");

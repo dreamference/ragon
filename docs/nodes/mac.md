@@ -70,7 +70,7 @@ How fast it is: [Mac node speed](mac-speed.md).
 - **Images.** A request with an image gets an HTTP 400 error. Send text and code, or use a DGX Spark node.
 - **Network audit.** The audit (`ragon-admin audit egress` on Linux, `ragon audit egress` on Windows) runs on those two systems only, so a Mac node has no machine-checked proof that it opens no outside connection.
 - **Sign-in.** See [On your local network](#on-your-local-network).
-- **`ragon web` on a Mac by itself.** The web UI asks for a Ragon account, and a Mac node keeps no accounts, so nobody can sign in there. On the Mac use `ragon` in a terminal. If the Mac belongs to a [primary](accounts.md), open the web UI of the primary.
+- **`ragon web` on a Mac by itself.** The web UI asks for a Ragon account, and a Mac node keeps no accounts, so there is no sign-in page: the page and `ragon web open` say so. On the Mac use `ragon` in a terminal. If the Mac belongs to a [primary](accounts.md), open the web UI of the primary. `ragon web start` still runs your [scheduled tasks](../night-shift/scheduled-tasks.md#on-a-mac).
 - **Other node services.** Model sync, Night Shift and the private Git server do not run on a Mac node. Web search, image search and speech-to-text do ([sidecars](mac-sidecars.md)).
 
 ## Older Macs {#slower-mode}
