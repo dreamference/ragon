@@ -1351,6 +1351,20 @@ mod tests {
         assert!(!changed.home.exists());
     }
 
+    /// #5404: git refuses to remove a checkout whose `.git` is broken; its entry and branch go all the same.
+    #[test]
+    #[ignore = "bug #5404"]
+    fn removing_a_session_with_a_broken_checkout_drops_its_entry_and_branch() {
+        let fixture = Fixture::new("broken-checkout");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::remove_file(session.checkout.join(".git")).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(remove(&session), None);
+        let listed = git_text(&repo, &["worktree", "list", "--porcelain"]).unwrap_or_else(|| panic!("no list"));
+        assert!(!listed.contains(&session.branch), "{listed}");
+        assert!(git_text(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", session.branch)]).is_none());
+    }
+
     #[test]
     fn worktree_mode_moves_a_new_session_and_rewrites_cd() {
         let fixture = Fixture::new("prepare");

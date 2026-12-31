@@ -1409,7 +1409,7 @@ impl Api {
             // of every worktree whose folder is elsewhere. Git finds a missing folder by its real path only.
             if let Some(wt) = wt_path.as_deref().filter(|wt| !wt.exists()) {
                 let gone = crate::host::canonicalize_existing_prefix(wt);
-                let _ = git_long(root, &["worktree", "remove", "--force", &gone.to_string_lossy()]);
+                let _ = git_long(root, &["worktree", "remove", "--force", &crate::host::git_path(&gone)]);
             }
             let deleted = git_long(root, &["branch", "-D", "--", branch]).is_ok_and(|o| o.status.success());
             if !deleted && git_ok(root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {

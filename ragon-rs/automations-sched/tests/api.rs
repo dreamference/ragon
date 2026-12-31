@@ -738,6 +738,56 @@ fn discard_keeps_the_git_data_of_a_moved_worktree() {
     }
 }
 
+/// A finished run whose worktree folder is gone, with git's entry for it still there.
+fn run_without_its_folder() -> (Rig, TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let (rig, work, repo, wt) = managed_rig("run-42");
+    let branch = "automation/fix-answer/run-42";
+    git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", branch, "HEAD"]);
+    let mut rec = finished("run-42", "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some(branch.to_owned());
+    rig.store.save_run(&rec).unwrap();
+    (rig, work, repo, wt)
+}
+
+fn assert_discarded(rig: &Rig, repo: &std::path::Path) {
+    let discarded = call(rig, "POST", "/api/automations/runs/run-42/discard", &[], Value::Null);
+    assert_eq!(discarded.status, 200, "{:?}", discarded.body);
+    assert!(git_cmd(repo, &["branch", "--list", "automation/fix-answer/run-42"]).is_empty());
+    let listed = git_cmd(repo, &["worktree", "list", "--porcelain"]);
+    assert!(!listed.contains("run-42"), "{listed}");
+}
+
+/// #5404: a locked entry whose folder is gone goes as a locked folder does, with `--force` twice.
+#[test]
+#[ignore = "bug #5404"]
+fn discard_removes_a_locked_entry_whose_folder_is_gone() {
+    let (rig, _work, repo, wt) = run_without_its_folder();
+    git_cmd(&repo, &["worktree", "lock", wt.to_str().unwrap()]);
+    std::fs::remove_dir_all(&wt).unwrap();
+    assert_discarded(&rig, &repo);
+}
+
+/// #5404: a discard git could not finish keeps the folder on the run, so the next one still removes the entry.
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #5404"]
+fn a_discard_that_could_not_remove_the_entry_can_be_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let (rig, _work, repo, wt) = run_without_its_folder();
+    std::fs::remove_dir_all(&wt).unwrap();
+    let entry = repo.join(".git/worktrees/run-42");
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // Root writes there anyway: nothing to show then.
+    if std::fs::write(entry.join("probe"), "").is_ok() {
+        return;
+    }
+    let refused = call(&rig, "POST", "/api/automations/runs/run-42/discard", &[], Value::Null);
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(refused.status, 500, "{:?}", refused.body);
+    assert_discarded(&rig, &repo);
+}
+
 #[test]
 fn a_worktree_outside_the_managed_folder_is_refused_by_apply_discard_and_diff() {
     let (rig, work, repo, _) = managed_rig("run-1");

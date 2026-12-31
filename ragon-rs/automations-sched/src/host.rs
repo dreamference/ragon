@@ -1739,6 +1739,11 @@ pub(crate) fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// A canonical path as git takes it.
+pub(crate) fn git_path(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
 fn normalize_lexical(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -2079,6 +2084,15 @@ mod probe_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #5404: Windows canonicalizes to `\\?\C:\...`, which git does not match with the path of the entry.
+    #[test]
+    #[ignore = "bug #5404"]
+    fn git_gets_a_canonical_windows_path_without_the_verbatim_prefix() {
+        for (from, to) in [(r"\\?\C:\work\run", r"C:\work\run"), (r"\\?\UNC\server\share\run", r"\\server\share\run"), ("/srv/run", "/srv/run")] {
+            assert_eq!(super::git_path(std::path::Path::new(from)), to);
+        }
+    }
+
     use super::*;
 
     /// A home that holds the plain sign-in of `acct-alice` at `primary-one` and the record that binds it.
