@@ -30,7 +30,6 @@ def test_the_vector_covers_an_empty_sender_a_long_name_and_a_name_with_nothing_l
     assert any(case["slug"].startswith("repo-") for case in CASES)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6808: the node takes ASCII repository names only")
 @pytest.mark.parametrize("folder", ["naïve repo", "Résumé", "日本", "é_x"])
 def test_the_node_accepts_the_name_of_a_checkout_with_a_non_ascii_folder(folder):
     slug = NodeJobSender.repo_slug(f"/srv/ragon-vectors/{folder}")

@@ -109,8 +109,12 @@ class NodeJobSender:
             resolved = os.path.realpath(repo).removeprefix("\\\\?\\")
             raw_name = Path(resolved).name
         digest = hashlib.sha1(f"{NodeIdentity.read() or ''}:{resolved}".encode()).hexdigest()[:10]
-        name = "".join(c if c.isalnum() or c in SLUG_SAFE_PUNCTUATION else "-" for c in raw_name)
-        return f"{name.strip('.-') or 'repo'}-{digest}"[:80]
+        # The node takes ASCII names that begin with a letter or a digit (`node_job.REPO_SLUG`).
+        name = "".join(
+            c if (c.isascii() and c.isalnum()) or c in SLUG_SAFE_PUNCTUATION else "-"
+            for c in raw_name
+        )
+        return f"{name.strip('.-').lstrip('._-') or 'repo'}-{digest}"[:80]
 
     @classmethod
     def new_id(cls) -> str:

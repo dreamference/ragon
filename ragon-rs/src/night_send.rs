@@ -163,8 +163,9 @@ pub fn repo_slug(sender_id: &str, real_path: &str) -> String {
     let digest = Sha1::digest(format!("{sender_id}:{}", if trimmed.is_empty() { real_path } else { trimmed }).as_bytes());
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     let last = trimmed.rsplit(|c| c == '/' || (cfg!(windows) && c == '\\')).next().unwrap_or_default();
-    let name: String = last.chars().map(|c| if c.is_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect();
-    let name = name.trim_matches(|c| c == '.' || c == '-');
+    let name: String = last.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect();
+    // The node takes ASCII names that begin with a letter or a digit (`jobs::is_slug`).
+    let name = name.trim_matches(|c| c == '.' || c == '-').trim_start_matches(['.', '_', '-']);
     let name = if name.is_empty() { "repo" } else { name };
     format!("{name}-{}", &hex[..DIGEST_LEN]).chars().take(SLUG_MAX).collect()
 }

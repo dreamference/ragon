@@ -138,7 +138,6 @@ fn a_repository_is_named_as_the_python_sender_names_it() {
 }
 
 #[test]
-#[ignore = "bug #6808"]
 fn the_node_accepts_the_name_of_a_checkout_with_a_non_ascii_folder() {
     for folder in ["naïve repo", "Résumé", "日本", "é_x"] {
         let slug = repo_slug(SENDER, &format!("/srv/ragon-vectors/{folder}"));

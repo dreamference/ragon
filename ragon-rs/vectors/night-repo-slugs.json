@@ -29,7 +29,12 @@
     {
       "sender": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
       "path": "/srv/ragon-vectors/naïve repo",
-      "slug": "naïve-repo-d6376650b3"
+      "slug": "na-ve-repo-d6376650b3"
+    },
+    {
+      "sender": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "path": "/srv/ragon-vectors/é_x",
+      "slug": "x-4671376c33"
     },
     {
       "sender": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
