@@ -702,7 +702,7 @@ class NodeModelSync:
     def _repairs(cls, staged: Path, target: Path) -> bool:
         """Whether a blob in the cache does not match its name and the staged one does."""
         files = staged.is_file() and target.is_file()
-        if not files or staged.is_symlink() or target.is_symlink() or target.parent.name != "blobs":
+        if not files or staged.is_symlink() or target.is_symlink() or target.parent.name != BLOBS:
             return False
         name = target.name
         # A large file's blob is named by its SHA-256, any other by its Git SHA-1.
