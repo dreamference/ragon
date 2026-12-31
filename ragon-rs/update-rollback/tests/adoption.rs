@@ -5,7 +5,7 @@
 mod support;
 
 use ragon_update_rollback::{
-    FirstCopy, Folders, Installed, Layout, NOT_SET_UP, Operation, Outcome, Record, State,
+    Engine, FirstCopy, Folders, Installed, Layout, NOT_SET_UP, Operation, Outcome, Record, State,
     hand_over, program,
 };
 use std::fs;
@@ -1297,6 +1297,35 @@ fn the_undo_takes_everything_back_and_can_be_repeated() {
         machine.old_updater(N2, 1).unwrap();
         let (code, out) = machine.cli(true, &["--undo", "--yes"], None);
         assert_eq!((code, out), (1, format!("{NOT_SET_UP}\n")), "{kind}");
+    }
+}
+
+/// An update that was cut off leaves its copy of the installed version behind: hard links that would
+/// keep every program of it on the disk.
+#[test]
+#[ignore = "bug #6797"]
+fn the_undo_removes_what_a_cut_off_update_left_behind() {
+    for (kind, prepare) in KINDS {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = prepare(root.path());
+        machine.set_up();
+        let layout = machine.layout.clone();
+        // Dropped without `discard`, as when the process ends: only its locks go.
+        let folder = Engine {
+            layout: &layout,
+            host: &mut machine,
+            enabled: true,
+        }
+        .stage_update()
+        .unwrap()
+        .folder;
+        assert!(
+            fs::read_dir(&folder).unwrap().next().is_some(),
+            "{kind}: nothing staged"
+        );
+        let (code, out) = machine.cli(true, &["--undo", "--yes"], None);
+        assert!(code == 0, "{kind}: {out}");
+        assert!(!folder.exists(), "{kind}: {}", folder.display());
     }
 }
 
