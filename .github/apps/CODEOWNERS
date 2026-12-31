@@ -3125,6 +3125,8 @@
 /runs/6272.sh @dreamference/local-index
 /runs/6705.sh @dreamference/local-index
 /runs/6619.sh                                    @dreamference/release
+/runs/6894.sh                                    @dreamference/release
+/runs/6894.ps1                                   @dreamference/release
 /runs/6613.sh                                    @dreamference/release
 /runs/6302.sh                                    @dreamference/nodes
 /runs/5957.sh                                    @dreamference/release

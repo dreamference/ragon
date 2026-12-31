@@ -3017,8 +3017,11 @@ if ($Role -eq "node") {
     Say 'Power: for the node to return after a power loss, set "Restore on AC power loss" / "Power on after power failure" in the PC''s firmware; Ragon cannot set it.'
 }
 
+# A desktop app that could not be installed fails the install, as in install.sh: no "Done.", and an
+# error once everything else is said and done.
+$AppFailed = $AppResult -and $AppResult -notin "ok", "deferred"
 Say ""
-Say "Done. Ragon $Tag is in $InstallDir."
+if ($AppFailed) { Say "Ragon $Tag is in $InstallDir." } else { Say "Done. Ragon $Tag is in $InstallDir." }
 if ($AppResult -eq "ok") {
     Say "The desktop app is installed: open Ragon from the Start menu."
 } elseif ($AppResult -eq "deferred") {
@@ -3042,3 +3045,4 @@ if ($Role -eq "node") {
     # 4: something is missing that Ragon cannot set, and the report has named it. The node works without it.
     if ($HostSetup -and $SetupExit -notin 0, 4) { Fail "The node is installed, but not every setting of this PC was changed." }
 }
+if ($AppFailed) { Fail "Ragon is installed, but its desktop app is not." }

@@ -915,7 +915,6 @@ def installer_ending(tmp_path: Path, role: str, app_result: str) -> subprocess.C
     )
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6894: install.ps1 exits 0 without the desktop app")
 @pytest.mark.parametrize("role", ["client", "node"])
 def test_a_desktop_app_that_was_not_installed_fails_the_install(tmp_path: Path, role: str) -> None:
     result = installer_ending(tmp_path, role, "the installer exited with 1")

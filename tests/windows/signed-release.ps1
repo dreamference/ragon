@@ -64,7 +64,7 @@ function Reset-Release {
 # environment pointed at the temporary folder. $Damaged is the program with a byte appended: it still
 # runs, so only a checksum stands between it and the user.
 function Open-StandIn {
-    foreach ($Name in @("RAGON_RELEASE_API", "RAGON_RELEASE_REPO", "RAGON_INSTALL_DIR", "RAGON_TEST_SETUP_RAN",
+    foreach ($Name in @("RAGON_RELEASE_API", "RAGON_RELEASE_REPO", "RAGON_INSTALL_DIR", "RAGON_TEST_SETUP_RAN", "RAGON_TEST_SETUP_EXIT",
                          "GH_TOKEN", "GITHUB_TOKEN", "TEMP", "TMP")) {
         $script:Saved[$Name] = [Environment]::GetEnvironmentVariable($Name)
     }
@@ -82,7 +82,10 @@ class StandIn {
         string log = Environment.GetEnvironmentVariable("RAGON_TEST_SETUP_RAN");
         string name = Path.GetFileName(System.Reflection.Assembly.GetExecutingAssembly().Location);
         File.AppendAllText(log, name + " " + String.Join(" ", args) + "\n");
-        return 0;
+        // The app's Setup alone can be told to fail.
+        int code = 0;
+        if (name.StartsWith("Ragon-Setup-")) int.TryParse(Environment.GetEnvironmentVariable("RAGON_TEST_SETUP_EXIT"), out code);
+        return code;
     }
 }
 '@)
@@ -94,6 +97,7 @@ class StandIn {
     foreach ($Name in @("RAGON_RELEASE_REPO", "GH_TOKEN", "GITHUB_TOKEN")) { [Environment]::SetEnvironmentVariable($Name, $null) }
     $env:RAGON_INSTALL_DIR = Join-Path $Prefix "bin"
     $env:RAGON_TEST_SETUP_RAN = $Ran
+    $env:RAGON_TEST_SETUP_EXIT = $null
     $env:TEMP = $ChildTemp
     $env:TMP = $ChildTemp
 }
