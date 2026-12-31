@@ -635,13 +635,21 @@ def test_the_host_setup_is_the_last_step_of_a_node_install() -> None:
     assert '$HostSetup -and ($Role -ne "node" -or $UndoSsh)' in INSTALL
 
 
+posix_node_tool = pytest.mark.xfail(
+    os.name == "nt",
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5123: PowerShell cannot run the shell script as a Windows executable",
+)
+
+
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
 @pytest.mark.parametrize(
     ("record", "yes", "can_ask", "words", "said"),
     [
-        ("memory.json", "$false", "$true", "server setup --restore", "The old values stay in"),
-        ("memory.json", "$false", "$false", "server setup --restore --plan", "To put them back"),
-        ("memory.json", "$true", "$false", "server setup --restore --yes", ""),
+        pytest.param("memory.json", "$false", "$true", "server setup --restore", "The old values stay in", marks=posix_node_tool),
+        pytest.param("memory.json", "$false", "$false", "server setup --restore --plan", "To put them back", marks=posix_node_tool),
+        pytest.param("memory.json", "$true", "$false", "server setup --restore --yes", "", marks=posix_node_tool),
         ("host.json", "$true", "$true", "", "Not every setting of this PC could be put back"),
         ("", "$true", "$true", "", ""),
     ],
@@ -732,6 +740,7 @@ def test_the_way_back_is_the_last_step_of_an_uninstall() -> None:
 
 
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+@posix_node_tool
 def test_the_node_install_hands_the_host_setup_to_the_placed_ragon(tmp_path: Path) -> None:
     """The installer's own functions, run against a ragon that records what it was asked."""
     pwsh = _find_pwsh()
