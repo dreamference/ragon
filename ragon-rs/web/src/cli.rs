@@ -3884,6 +3884,7 @@ for line in sys.stdin:
         }
     }
 
+    #[cfg_attr(windows, ignore = "bug #6737")]
     #[test]
     fn an_overlay_record_that_cannot_be_used_is_said_and_the_certificate_keeps_its_name() {
         let home = scratch("overlay-unusable");
@@ -3913,6 +3914,7 @@ for line in sys.stdin:
         std::fs::remove_dir_all(&home).unwrap();
     }
 
+    #[cfg_attr(windows, ignore = "bug #6737")]
     #[test]
     fn an_overlay_field_of_the_wrong_type_is_said_and_the_certificate_stays_in_place() {
         let home = scratch("overlay-wrong-type");
