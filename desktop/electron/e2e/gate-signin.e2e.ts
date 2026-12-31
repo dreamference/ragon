@@ -37,7 +37,7 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
   const exe = packagedApp();
   const primary = process.env.DREAMFERENCE_VLLM_HOST || node;
 
-  // The version the About panel shows is app.getVersion(), which `--version` prints first.
+  // The first line of `--version` and the About panel both use the packaged release stamp.
   expect(appVersionLine(exe)).toBe(`Ragon ${version}`);
 
   let app: DrivenApp | null = null;
