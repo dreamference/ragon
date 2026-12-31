@@ -1351,7 +1351,6 @@ def test_a_failed_adoption_keeps_the_model(tmp_path, release_server, monkeypatch
     assert weights.read_bytes() == b"local weights"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6612: a reinstall keeps a stale update journal")
 def test_reinstall_clears_interrupted_update_journal(tmp_path, release_server):
     initial = installed(tmp_path, release_server, "--no-model")
     assert initial.returncode == 0, initial.stdout + initial.stderr

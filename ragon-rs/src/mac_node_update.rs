@@ -29,7 +29,7 @@ use crate::update::EXPORT_COMMAND;
 /// The install prefix `install.sh` uses (`RAGON_MAC_PREFIX` there too).
 pub const DEFAULT_PREFIX: &str = "/usr/local/lib/ragon";
 const ENGINE_PREFIX: &str = "engine-";
-const PENDING_UPDATE: &str = ".engine-update-pending";
+pub(crate) const PENDING_UPDATE: &str = ".engine-update-pending";
 /// Who owns an installed node's files (`install.sh`'s `chown -R root:wheel`).
 const OWNER: &str = "root:wheel";
 
@@ -202,9 +202,28 @@ struct PendingUpdate {
     moved: Moved,
 }
 
+/// Holds the prefix while an operation can change the installed node's swap files.
+#[cfg(unix)]
+pub(crate) fn lock_prefix(directory: &std::fs::File) -> anyhow::Result<()> {
+    match directory.try_lock() {
+        Ok(()) => Ok(()),
+        Err(std::fs::TryLockError::WouldBlock) => bail!("another update is in progress on this node"),
+        Err(std::fs::TryLockError::Error(error)) => Err(error).context("could not lock the node prefix"),
+    }
+}
+
 /// Completes a swap interrupted after placing the new files, before checking the daemon.
 pub fn resume_pending(node: &MacNode) -> anyhow::Result<()> {
     let path = node.prefix.join(PENDING_UPDATE);
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    let _prefix_lock = {
+        let directory = std::fs::File::open(&node.prefix).context("could not open the node prefix")?;
+        lock_prefix(&directory)?;
+        directory
+    };
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -636,11 +655,8 @@ where
     #[cfg(unix)]
     let _prefix_lock = {
         let directory = std::fs::File::open(&node.prefix).context("could not open the node prefix")?;
-        match directory.try_lock() {
-            Ok(()) => directory,
-            Err(std::fs::TryLockError::WouldBlock) => bail!("another update is in progress on this node"),
-            Err(std::fs::TryLockError::Error(error)) => return Err(error).context("could not lock the node prefix"),
-        }
+        lock_prefix(&directory)?;
+        directory
     };
     let installed = node_at(&node.prefix).context("the node is no longer installed")?;
     if installed.version != node.version {

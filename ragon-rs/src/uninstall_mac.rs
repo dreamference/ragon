@@ -333,6 +333,16 @@ impl Mac {
         let mut made = record.map(|record| record.made(Path::new("/"))).unwrap_or_default();
         let roots = self.roots();
         made.retain(|path, _| roots.iter().any(|root| path.starts_with(root)));
+        let pending = self.prefix.join(crate::mac_node_update::PENDING_UPDATE);
+        if self.unsound(&pending, Is::File).is_none() {
+            made.insert(pending, Made::Data);
+            for name in ["bin/ragon.previous", "bin/ragon-telemetry-export.previous"] {
+                let backup = self.prefix.join(name);
+                if self.unsound(&backup, Is::File).is_none() {
+                    made.insert(backup, Made::Data);
+                }
+            }
+        }
         for name in names(&self.prefix).iter().filter(|name| is_engine(name)) {
             let folder = self.prefix.join(name);
             let noted = folder.join(install_record::ENGINE_NAME);
@@ -636,6 +646,20 @@ impl Mac {
         if !report.left.is_empty() {
             return report;
         }
+        let _prefix_lock = match std::fs::File::open(&self.prefix) {
+            Ok(directory) => {
+                if let Err(error) = crate::mac_node_update::lock_prefix(&directory) {
+                    report.left.push(format!("{error:#}"));
+                    return report;
+                }
+                Some(directory)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                report.left.push(format!("could not open {}: {error}", self.prefix.display()));
+                return report;
+            }
+        };
         let record = self.record().unwrap_or_default();
         let made = self.made(record.as_ref());
         // First: it would start the daemons again.

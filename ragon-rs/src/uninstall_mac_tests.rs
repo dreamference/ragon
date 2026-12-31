@@ -269,7 +269,6 @@ fn a_whole_node_goes_and_the_model_and_the_other_accounts_stay() {
 }
 
 #[test]
-#[ignore = "bug #6612: uninstall keeps an interrupted engine update's journal"]
 fn uninstall_removes_an_interrupted_engine_update_journal() {
     let node = node();
     let journal = node.mac.prefix.join(".engine-update-pending");

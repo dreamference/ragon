@@ -989,7 +989,11 @@ MAC_PREFIX_MADE=0  # 1: this run made the folder
 mac_lock() {
     local lock="$MAC_PREFIX/install.flock"
     if mac_absent "$MAC_PREFIX"; then MAC_PREFIX_MADE=1; fi
-    mac_folder "$MAC_PREFIX" && mac_root touch "$lock" && mac_root chmod 0644 "$lock" \
+    mac_folder "$MAC_PREFIX" && { exec 6< "$MAC_PREFIX"; } 2>> "$LOG" \
+        || fail "$MAC_PREFIX could not be opened for the node, see $LOG."
+    # The in-place updater locks this same directory while it can roll a swap back.
+    lockf -s -t 0 6 2>> "$LOG" || fail "another installer, update, or uninstall is changing the node on this Mac. Run this again when it is done."
+    mac_root touch "$lock" && mac_root chmod 0644 "$lock" \
         && { exec 8< "$lock"; } 2>> "$LOG" || fail "$MAC_PREFIX could not be made ready for the node, see $LOG. The node on this Mac is as it was."
     lockf -s -t 0 8 2>> "$LOG" || fail "another installer is changing the node on this Mac. Run this again when it is done; the node is as it was."
     # Uninstall can unlink the lock as its last step. Reject a descriptor opened before that.
@@ -1027,7 +1031,7 @@ mac_lock() {
         done
     ' sh "$MAC_PREFIX" "$MAC_STATE" || fail "Could not recover the previous Mac node install, see $LOG."
 }
-mac_unlock() { exec 8<&-; }
+mac_unlock() { exec 8<&- 6<&-; }
 
 # The role account can change its own folders at any time, so root opens, makes and gives away nothing in
 # them: that account does it itself, and could do no more there than it can anyway.
@@ -2921,6 +2925,12 @@ if [ "$MAC_NODE" = 1 ]; then
     else
         MAC_BROKEN="$MAC_BROKEN engine"
         step failed "engine: could not unpack $ENGINE into $MAC_PREFIX, see $LOG"
+    fi
+    if [ -z "$MAC_BROKEN" ] && { [ -e "$MAC_PREFIX/.engine-update-pending" ] || [ -L "$MAC_PREFIX/.engine-update-pending" ]; }; then
+        if ! mac_root rm -f "$MAC_PREFIX/bin/ragon.previous" "$MAC_PREFIX/bin/ragon-telemetry-export.previous" \
+            || ! mac_root rm -f "$MAC_PREFIX/.engine-update-pending"; then
+            step failed "node update: could not clear the interrupted update in $MAC_PREFIX; run this script again"
+        fi
     fi
     mac_step_end || true
 
