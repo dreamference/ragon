@@ -185,6 +185,9 @@ MESSAGES: Final[dict[str, str]] = {
     "backup.restored_primary": "Restored {what} from {file} (created {created_at}).",
     "backup.left_out": " Not in this backup: {why}.",
     "backup.not_restored": " Not restored: {why}.",
+    "backup.discovery_stale": (
+        " The other nodes are still told this machine's old node id: run `ragon-admin node enable`."
+    ),
     "backup.folders_kept": " {count} files in the users' folders were there already and were kept.",
     "backup.set_aside": " The identity files this machine had were moved to {folder}.",
     "backup.later_certificates": (
@@ -2140,6 +2143,11 @@ class AdminBackups:
         if AUTHORITY in done and passphrase:
             self._note_restored_authority(passphrase)
         if IDENTITY in done:
+            from dreamference.node.node_identity import NodeIdentity
+            from dreamference.node.node_service_file import NodeServiceFile
+
+            if NodeServiceFile.update(node_id=NodeIdentity.read()) is False:
+                notes.append(MESSAGES["backup.discovery_stale"])
             self._note_due(None)  # the last step: until here a retry does each one again
         self._note(RESTORE_FROM, None)
         summary = MESSAGES["backup.restored"].format(file=name, created_at=created_at)

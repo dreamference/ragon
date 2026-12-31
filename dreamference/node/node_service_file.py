@@ -380,6 +380,7 @@ class NodeServiceFile:
         platform: object = KEEP,
         advisor: bool | None = None,
         expected_port: int | None = None,
+        node_id: str | None = None,
     ) -> bool | None:
         """Changes records of the installed file and leaves the others as they are.
 
@@ -398,6 +399,7 @@ class NodeServiceFile:
             platform: The node's GPU platform, or None to stop advertising it; `KEEP` leaves it.
             advisor: Whether `advisor=1` is advertised; None leaves it as it is.
             expected_port: Only update an advertisement for this port, if given.
+            node_id: The node's id after a restore replaced it; None leaves the advertised one.
 
         Returns:
             Optional[bool]: None when the node is not advertised (nothing to do), True when the
@@ -420,7 +422,7 @@ class NodeServiceFile:
             role, cluster, primary = cls.place(current, new_state, leads)
             text = cls.render(
                 port=int(port if port is not None else current["port"]),
-                node_id=current["node"],
+                node_id=node_id or current["node"],
                 version=version or current.get("version", ""),
                 state=new_state,
                 web_port=(int(current["web"]) if current.get("web", "").isdigit() else None)

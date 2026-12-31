@@ -203,11 +203,6 @@ def test_a_paired_node_accepts_the_primary_restored_on_another_machine(first, se
     assert "Not in this backup" not in second.backups.run()["summary"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6380: discovery keeps the replacement node ID after restore",
-)
 def test_restore_refreshes_the_installed_primary_discovery_identity(
     first, second, tmp_path, monkeypatch
 ):
