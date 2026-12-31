@@ -913,7 +913,6 @@ fn the_scan_finds_a_leak_in_a_decoded_export() {
 }
 
 #[test]
-#[ignore = "bug #6257"]
 fn an_unreachable_first_address_does_not_stop_a_reachable_one() {
     let (ca, tls) = certificate(NAME);
     let (at, _sees) = collector(tls, ok());

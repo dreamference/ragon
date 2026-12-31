@@ -131,14 +131,26 @@ pub fn post(
     if answers.iter().any(|ip| !settings.approved.contains(ip)) {
         return Err(Refusal::Moved);
     }
-    let ip = *answers.first().ok_or(Refusal::Lookup)?;
-    // The resolver may have taken long.
-    if !guard.stands() {
-        return Err(Refusal::Cut);
+    // Another approved address when one takes no connection. Nothing was sent to that one.
+    let until = Instant::now() + CONNECT;
+    let mut connected = None;
+    for (tried, ip) in answers.iter().enumerate() {
+        // The resolver, or the address before, may have taken long.
+        if !guard.stands() {
+            return Err(Refusal::Cut);
+        }
+        // What is left of the one time limit, shared with the addresses still to try.
+        let to_try = u32::try_from(answers.len() - tried).unwrap_or(u32::MAX);
+        let share = until.saturating_duration_since(Instant::now()) / to_try;
+        if share.is_zero() {
+            break;
+        }
+        if let Ok(stream) = net.connect(SocketAddr::new(*ip, collector.port), share) {
+            connected = Some(stream);
+            break;
+        }
     }
-    let stream = net
-        .connect(SocketAddr::new(ip, collector.port), CONNECT)
-        .map_err(|_| Refusal::Unreachable)?;
+    let stream = connected.ok_or(Refusal::Unreachable)?;
     // A cut resets the connection: what the kernel has not sent yet is thrown away.
     let _ = socket2::SockRef::from(&stream).set_linger(Some(Duration::ZERO));
     if !guard.open(&stream) {
