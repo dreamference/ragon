@@ -80,10 +80,11 @@ def _held(path: Path) -> bytes:
 
 
 def _files() -> dict[str, tuple[int, int]]:
-    """Every file of remote access with its size and time of change; the lock file is no record."""
+    """Every file of remote access with its size and time of change; a lock file is no record."""
     folder = RemoteSettings.folder()
     found = {str(path.relative_to(folder)): path.lstat() for path in folder.rglob("*")}
-    return {n: (s.st_size, s.st_mtime_ns) for n, s in found.items() if n != "hooks.lock"}
+    locks = ("hooks.lock", "public-route.lock")
+    return {n: (s.st_size, s.st_mtime_ns) for n, s in found.items() if n not in locks}
 
 
 def _names_it(said: str, name: str, case: str) -> bool:
