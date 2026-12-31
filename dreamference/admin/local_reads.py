@@ -15,6 +15,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date
 from pathlib import Path
@@ -699,19 +700,23 @@ class AdminLocalReads:
         """The disk use of "/" when home is on another filesystem.
 
         Returns:
-            dict[str, int]: The two fields; none when home is on that filesystem, or when "/"
-            cannot be read.
+            dict[str, int]: The two fields; none when home is on that filesystem, when "/"
+            cannot be read, or when a Mac reports one reading for both volumes of its disk.
         """
         try:
-            devices = {Path("/").stat().st_dev}
-            # macOS keeps "/" and home on two volumes of one disk, which share their free space.
-            with contextlib.suppress(FileNotFoundError):
-                devices.add(Path("/System/Volumes/Data").stat().st_dev)
-            if home.stat().st_dev in devices:
+            if home.stat().st_dev == Path("/").stat().st_dev:
                 return {}
             system = shutil.disk_usage("/")
         except OSError:
             return {}
+        # macOS keeps "/" and home on two volumes of one disk, which mostly share their free space.
+        if sys.platform == "darwin":
+            with contextlib.suppress(OSError):
+                if home.stat().st_dev == Path("/System/Volumes/Data").stat().st_dev:
+                    # Read beside "/"; closer than the 0.1 GB the page shows is one reading.
+                    beside = shutil.disk_usage(home)
+                    if beside.total == system.total and abs(beside.free - system.free) < 10**8:
+                        return {}
         return {"systemFreeBytes": system.free, "systemTotalBytes": system.total}
 
     @staticmethod
