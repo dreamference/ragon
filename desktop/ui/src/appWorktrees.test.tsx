@@ -4671,6 +4671,44 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(host.textContent).not.toContain("This thread's worktree was removed");
   });
 
+  const keepActiveCheckout = async (method: "thread/list" | "thread/read") => {
+    const make = async (id: string, year: number) => {
+      const checkout = await create({ sourceCwd: repo, worktreeRoot: checkouts, base: null, withChanges: false });
+      await bindThread(checkout.root, id);
+      longAgo(checkout.root, year);
+      return checkout;
+    };
+    const active = await make("other-window", 2019);
+    const idle = await make("idle-chat", 2020);
+    const link = (entry: typeof active) => ({
+      checkout: entry.root, cwd: entry.cwd, source: repo, sourceCwd: repo, location: "worktree", snapshot: null,
+    });
+    storedPrefs = { welcomed: true, worktreeThreads: { "other-window": link(active), "idle-chat": link(idle) } };
+    const other = thread("other-window", active.cwd);
+    const working = { ...other, status: { type: "active", activeFlags: [] } };
+    appServer["thread/read"] = ({ threadId }) => ({
+      thread: threadId === other.id ? working : thread(String(threadId), repo),
+    });
+    appServer["thread/list"] = () => ({
+      data: [
+        thread("thread-0", repo),
+        method === "thread/list" ? working : other,
+        thread("idle-chat", idle.cwd),
+      ],
+      nextCursor: null,
+    });
+
+    await open(2);
+    await until(() => host.querySelector('[data-thread-id="other-window"]'), "the other window's chat was listed");
+    await chat("Worktree", "new work", repo);
+    await until(() => [active.root, idle.root].some((checkout) => !fs.existsSync(checkout)), "cleanup removed an old checkout");
+    expect(fs.existsSync(active.root)).toBe(true);
+    expect(fs.existsSync(idle.root)).toBe(false);
+  };
+
+  it.fails("keeps a checkout active in another window according to thread/list (bug #6189)", () => keepActiveCheckout("thread/list"));
+  it.fails("keeps a checkout active in another window according to thread/read (bug #6189)", () => keepActiveCheckout("thread/read"));
+
   it("with the keep count at two, the third worktree chat removes the oldest checkout and keeps the two newest (#3243)", async () => {
     await open(2);
     const one = await chat("Worktree", "one", repo);
