@@ -359,10 +359,13 @@ def pair(tmp_path: Path) -> Iterator[Spark]:
         while not stop.wait(0.02):
             once()
 
-    def forget() -> None:
-        """Drop what the watcher saw, also in a look under way. Put the servers back first."""
+    def forget(*stages: int) -> None:
+        """Drop what the watcher saw of these boxes (of both without a number), also in a look under way.
+
+        Put the servers back first.
+        """
         with look:
-            kit.seen.clear()
+            kit.seen[:] = [stage for stage in kit.seen if stages and stage not in stages]
 
     watcher = threading.Thread(target=watch)
     watcher.start()
@@ -402,6 +405,15 @@ def test_a_look_under_way_adds_nothing_after_forget(pair: Spark) -> None:
         note.set()
     forgetting.join(20)
     assert waited and not forgetting.is_alive() and not pair.seen
+
+
+def test_forgetting_one_box_keeps_what_was_seen_of_the_other(pair: Spark) -> None:
+    """#5031: a test that stops one box on purpose must not hide a free lock on the other."""
+    pair.seen.extend([0, 1, 1])
+    pair.forget(1)
+    kept = list(pair.seen)
+    pair.forget()
+    assert kept == [0] and not pair.seen
 
 
 def running(kit: Spark, answers: int = 20) -> subprocess.Popen:

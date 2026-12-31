@@ -613,6 +613,11 @@ def test_the_shipped_test_patches_touch_only_test_files():
     test_data = ("codex-rs/core/config.schema.json", "codex-rs/.config/nextest.toml")
     # Files whose tests sit in the same file, with the line their test module starts on.
     inline_tests = {"codex-rs/tui/src/bottom_pane/chat_composer.rs": 5072}
+    # These two files end in a dedicated cfg(test) module, after all proxy code.
+    network_test_modules = {
+        "codex-rs/network-proxy/src/http_proxy.rs": 1211,
+        "codex-rs/network-proxy/src/socks5.rs": 853,
+    }
     for name in (entry.name for entry in pathlib.Path(runner_module.TEST_PATCHES_DIR).iterdir()):
         with (pathlib.Path(runner_module.TEST_PATCHES_DIR) / name).open(encoding="utf-8") as handle:
             text = handle.read()
@@ -626,6 +631,11 @@ def test_the_shipped_test_patches_touch_only_test_files():
                 starts = [int(at) for at in re.findall(r"^@@ -(\d+)", text, flags=re.M)]
                 assert min(starts) > inline_tests[path], name
                 assert "+    #[test]" in text, name
+                continue
+            if path in network_test_modules:
+                section = text.split(f"+++ b/{path}\n", 1)[1].split("\ndiff --git ", 1)[0]
+                starts = [int(at) for at in re.findall(r"^@@ -(\d+)", section, flags=re.M)]
+                assert starts and min(starts) > network_test_modules[path], name
                 continue
             assert "/tests/" in path or path.endswith("tests.rs") or path in test_data, path
 
