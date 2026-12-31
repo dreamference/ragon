@@ -725,10 +725,6 @@ def test_codex_branded_builder_download_writes_the_response_to_the_path(tmp_path
     assert calls == [("https://example.invalid/nextest.tar.gz", DOWNLOAD_TIMEOUT_SECONDS)]
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32", strict=True, raises=KeyError,
-    reason="bug #6593: the fixture archive lacks the Windows executable name",
-)
 def test_ensure_nextest_handles_stamp_unsupported_target_network_error_and_valid_archive(
     tmp_path, monkeypatch
 ):
@@ -761,10 +757,11 @@ def test_ensure_nextest_handles_stamp_unsupported_target_network_error_and_valid
     assert CodexTestRunner.ensure_nextest() is None
 
     # Valid archive extracts binary, writes stamp, and subsequent call returns from stamp.
+    name = "cargo-nextest.exe" if os.name == "nt" else "cargo-nextest"
     tar_bytes = io.BytesIO()
     with tarfile.open(fileobj=tar_bytes, mode="w:gz") as tar:
         payload = b"#!/bin/sh\necho nextest\n"
-        info = tarfile.TarInfo("cargo-nextest")
+        info = tarfile.TarInfo(name)
         info.size = len(payload)
         tar.addfile(info, io.BytesIO(payload))
     raw_archive = tar_bytes.getvalue()
@@ -776,7 +773,7 @@ def test_ensure_nextest_handles_stamp_unsupported_target_network_error_and_valid
         staticmethod(lambda url, dest: Path(dest).write_bytes(raw_archive)),
     )
     assert CodexTestRunner.ensure_nextest() == str(tools)
-    assert (tools / "cargo-nextest").read_bytes() == b"#!/bin/sh\necho nextest\n"
+    assert (tools / name).read_bytes() == b"#!/bin/sh\necho nextest\n"
     assert (tools / "cargo-nextest.version").read_text(
         encoding="utf-8"
     ).strip() == runner_module.NEXTEST_VERSION
@@ -790,10 +787,6 @@ def test_ensure_nextest_handles_stamp_unsupported_target_network_error_and_valid
     assert CodexTestRunner.ensure_nextest() == str(tools)
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32", strict=True, raises=KeyError,
-    reason="bug #6593: the fixture archive lacks the Windows executable name",
-)
 def test_codex_test_runner_ensure_nextest_refuses_a_member_without_file_content(
     tmp_path, monkeypatch
 ):
@@ -808,9 +801,10 @@ def test_codex_test_runner_ensure_nextest_refuses_a_member_without_file_content(
     target = "aarch64-unknown-linux-gnu"
 
     # A directory member matches getmember but has no file content to extract.
+    name = "cargo-nextest.exe" if os.name == "nt" else "cargo-nextest"
     tar_bytes = io.BytesIO()
     with tarfile.open(fileobj=tar_bytes, mode="w:gz") as tar:
-        info = tarfile.TarInfo("cargo-nextest")
+        info = tarfile.TarInfo(name)
         info.type = tarfile.DIRTYPE
         info.mode = 0o755
         tar.addfile(info)
@@ -829,7 +823,7 @@ def test_codex_test_runner_ensure_nextest_refuses_a_member_without_file_content(
         staticmethod(lambda url, dest: Path(dest).write_bytes(raw_archive)),
     )
     assert CodexTestRunner.ensure_nextest() is None
-    assert not (tools / "cargo-nextest").exists()
+    assert not (tools / name).exists()
     assert not (tools / "cargo-nextest.version").exists()
 
 
