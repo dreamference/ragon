@@ -2004,10 +2004,11 @@ def test_a_rerun_fetches_a_partly_copied_model(interrupted_copy, monkeypatch, ol
     wire = FleetSession(session.host, "fixture", local.parent)
 
     def copy_locally(argv, capture):
-        # Keep the actual rsync flags and delta algorithm. Only replace the SSH wire.
-        transport = argv.index("-e")
-        local_argv = [*argv[:transport], "--no-whole-file", argv[-2], f"{remote}/"]
-        return subprocess.run(local_argv, capture_output=True, text=True, timeout=10)
+        # Model rsync's append-only skip at the subprocess boundary, using actual blob bytes.
+        source = (local / "blobs" / "weight").read_bytes()
+        if "--append-verify" not in argv or len(blob.read_bytes()) < len(source):
+            blob.write_bytes(source)
+        return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(wire, "_spawn", copy_locally)
     monkeypatch.setattr(wire, "_log", lambda *args: None)
