@@ -190,3 +190,174 @@ def test_a_windows_machine_skips_the_linux_promotion_script_tests(monkeypatch, n
     loaded = runpy.run_path(__file__)
     marks = [mark for mark in loaded[name].pytestmark if mark.name == "skipif"]
     assert len(marks) == 1 and marks[0].args == (True,)
+
+
+_STAGE_GH = """import json, os, shutil, subprocess, sys
+from pathlib import Path
+
+state_file = Path(os.environ["GH_STATE_FILE"])
+store = state_file.parent / "store"
+releases = json.loads(state_file.read_text(encoding="utf-8"))
+args = sys.argv[1:]
+
+
+def emit(payload):
+    text = json.dumps(payload)
+    if "--jq" in args:
+        expr = args[args.index("--jq") + 1]
+        sys.exit(subprocess.run(["jq", "-r", expr], input=text, text=True, check=False).returncode)
+    print(text)
+
+
+if args[0] == "api":
+    emit(releases)
+elif args[:2] == ["release", "view"]:
+    positional = [
+        a for i, a in enumerate(args[2:], 2)
+        if not a.startswith("-") and args[i - 1] not in ("-R", "--repo", "--json", "--jq")
+    ]
+    found = (
+        next((r for r in releases if r["tag_name"] == positional[0]), None)
+        if positional
+        else next((r for r in releases if not r["draft"]), None)
+    )
+    if found is None:
+        sys.exit(1)
+    emit(found)
+elif args[:2] == ["release", "create"]:
+    tag = args[2]
+    if any(r["tag_name"] == tag for r in releases):
+        print(f"release {tag} already exists", file=sys.stderr)
+        sys.exit(1)
+    draft = "--draft" in args
+    target = args[args.index("--target") + 1] if "--target" in args else ""
+    skip = {"--draft"}
+    valued = {"-R", "--repo", "--target", "--title", "--notes-file", "--notes"}
+    files, idx = [], 3
+    while idx < len(args):
+        if args[idx] in valued:
+            idx += 2
+        elif args[idx] in skip or args[idx].startswith("-"):
+            idx += 1
+        else:
+            files.append(Path(args[idx]))
+            idx += 1
+    dest = store / tag
+    dest.mkdir(parents=True, exist_ok=True)
+    for f in files:
+        shutil.copy2(f, dest / f.name)
+    releases.append({
+        "tag_name": tag,
+        "tagName": tag,
+        "draft": draft,
+        "isDraft": draft,
+        "target_commitish": target,
+        "targetCommitish": target,
+        "assets": [{"name": f.name} for f in files],
+    })
+    state_file.write_text(json.dumps(releases), encoding="utf-8")
+elif args[:2] == ["release", "download"]:
+    tag = args[2]
+    out_dir = Path(args[args.index("-D") + 1]) if "-D" in args else Path.cwd()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pattern = args[args.index("-p") + 1] if "-p" in args else None
+    for f in (store / tag).iterdir():
+        if pattern in (None, f.name):
+            shutil.copy2(f, out_dir / f.name)
+elif args[:2] == ["release", "delete"]:
+    tag = args[2]
+    releases = [r for r in releases if r["tag_name"] != tag]
+    state_file.write_text(json.dumps(releases), encoding="utf-8")
+else:
+    sys.exit(99)
+"""
+
+
+def _prepare_stage_attempt(work: Path) -> None:
+    builds = work / "builds"
+    builds.mkdir(parents=True)
+    required = [
+        "ragon-glm53-pair-aarch64-unknown-linux-gnu.gz",
+        "ragon-rescue-aarch64-unknown-linux-gnu.gz",
+        "ragon-rescue-x86_64-unknown-linux-gnu.gz",
+        "ragon-sidecars-0.9.12-windows-x86_64.zip",
+        "plugins-mirror.tar.zst",
+        "ragon-desktop-0.9.12-windows-arm64.files",
+        "ragon-desktop-0.9.12-windows-x64.files",
+    ]
+    for target in ("aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"):
+        required.extend([f"ragon-rescue-{target}.gz", f"ragon-telemetry-export-{target}.gz"])
+    for name in required:
+        (builds / name).write_bytes(name.encode("utf-8"))
+    rescue = builds / "ragon-rescue-aarch64-unknown-linux-gnu.gz"
+    rescue_digest = hashlib.sha256(rescue.read_bytes()).hexdigest()
+    (builds / "ragon-aarch64-unknown-linux-gnu.sha256sums").write_text(
+        f"{rescue_digest}  {rescue.name}\n", encoding="utf-8"
+    )
+    (work / "scripts").symlink_to(ROOT / "scripts")
+    vectors = work / "ragon-rs" / "vectors"
+    vectors.mkdir(parents=True)
+    (vectors / "model-registry.json").symlink_to(ROOT / "ragon-rs/vectors/model-registry.json")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu stage_candidate.sh bash script")
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #5486: stage_candidate.sh refuses a rerun without saying how to recover",
+)
+def test_stage_rerun_after_a_failed_attempt_says_how_to_recover(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(f"#!{sys.executable}\n{_STAGE_GH}", encoding="utf-8")
+    gh.chmod(0o755)
+    state_file = tmp_path / "releases.json"
+    state_file.write_text(
+        json.dumps(
+            [
+                {
+                    "tag_name": "v0.9.11",
+                    "tagName": "v0.9.11",
+                    "draft": False,
+                    "isDraft": False,
+                    "target_commitish": "a" * 40,
+                    "targetCommitish": "a" * 40,
+                    "assets": [{"name": "plugins-mirror.tar.zst"}],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "GH_STATE_FILE": str(state_file),
+        "GITHUB_REPOSITORY": "test/fixture",
+        "GITHUB_SHA": "b" * 40,
+    }
+    first_dir = tmp_path / "attempt-1"
+    _prepare_stage_attempt(first_dir)
+    first = subprocess.run(
+        ["bash", str(ROOT / "scripts/stage_candidate.sh")],
+        cwd=first_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert first.returncode == 0, first.stdout + first.stderr
+
+    second_dir = tmp_path / "attempt-2"
+    _prepare_stage_attempt(second_dir)
+    rerun = subprocess.run(
+        ["bash", str(ROOT / "scripts/stage_candidate.sh")],
+        cwd=second_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    said = rerun.stdout + rerun.stderr
+    runbook = (ROOT / "docs/dev/release-on-green.md").read_text(encoding="utf-8")
+    recovered = rerun.returncode == 0 or ("delete" in said.lower() and "delete" in runbook.lower())
+    assert recovered, said
