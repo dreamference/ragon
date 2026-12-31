@@ -451,18 +451,20 @@ class AccountsThreadMove:
         """Whether the root has each of the thread's rows that the home still has."""
         for path in cls._databases(home):
             with contextlib.closing(cls._open(path, read_only=True)) as src:
-                for key in cls._thread_tables(src):
-                    mine = cls._table_rows(src, key, thread, root, left)[1]
-                    there = cls._rows_at(root / path.name, key, thread, root, left) if mine else []
-                    if collections.Counter(mine) - collections.Counter(there):
-                        return False
+                keys = cls._thread_tables(src)
+            for key in keys:
+                mine = collections.Counter(cls._rows_at(path, key, thread, root, left))
+                if mine - collections.Counter(
+                    cls._rows_at(root / path.name, key, thread, root, left)
+                ):
+                    return False
         return True
 
     @classmethod
     def _rows_at(
         cls, path: Path, key: tuple[str, str], thread: str, root: Path, item: dict[str, Any]
     ) -> list[tuple[Any, ...]]:
-        """The thread's rows of one table of a database of the root; none when it is missing."""
+        """The thread's rows of one table as they go into the root; none without that database."""
         if not path.exists():
             return []
         with contextlib.closing(cls._open(path, read_only=True)) as db:
