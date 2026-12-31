@@ -166,13 +166,22 @@ pub struct Replaced {
     pub cluster: Option<String>,
 }
 
+/// What a refusal at an address adds: the certificate may cover only the primary's name (#5611). Empty at a name.
+pub(crate) fn by_name_hint(host: &str) -> &'static str {
+    if host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_err() {
+        return "";
+    }
+    " If your primary has a name, reach it by that: ragon login --primary https://<name>:8000"
+}
+
 impl std::fmt::Display for Replaced {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "{} was replaced or set up again: its certificate is not the one this computer remembers. \
-             To use the new one, sign in again: ragon login.",
-            self.host
+             To use the new one, sign in again: ragon login.{}",
+            self.host,
+            by_name_hint(&self.host)
         )
     }
 }

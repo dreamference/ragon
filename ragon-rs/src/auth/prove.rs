@@ -49,7 +49,8 @@ impl Candidate {
             None => crate::proxy::trusting(base(), &pin::trust(machine.as_bytes(), &info.node_id, gate)),
         };
         let client = builder.build()?;
-        let verified = super::fetch_info(&client, gate).await.context("The primary could not prove its authority.")?;
+        let verified = super::fetch_info(&client, gate).await
+            .with_context(|| format!("The primary could not prove its authority.{}", pin::by_name_hint(&super::node_label(gate))))?;
         anyhow::ensure!(verified.node_id == info.node_id && verified.primary_id == info.primary_id, "The primary's identity changed.");
         anyhow::ensure!(verified.node_id == verified.primary_id && verified.follows.is_none(), "This node follows another primary.");
         let previous = store::primary(home)?;

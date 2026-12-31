@@ -5856,6 +5856,11 @@ mod tests {
                 std::fs::write(home.join("intercepted"), "").unwrap();
                 for entry in ["wait", "start", "login"] {
                     assert!(refuses(entry).await && holds("machine.pem") && !at_door.exists(), "{entry}: intercepted");
+                    // At an address the certificate may cover only the name, which is then offered (#5611).
+                    let refused = format!("{:#}", met(entry, "https://127.0.0.1").await.unwrap_err());
+                    assert!(refused.contains("ragon login --primary https://<name>:8000"), "{entry}: {refused}");
+                    let refused = format!("{:#}", met(entry, DOOR).await.unwrap_err());
+                    assert!(!refused.contains("<name>"), "{entry}: {refused}");
                 }
                 std::fs::remove_file(home.join("intercepted")).unwrap();
                 let former = crate::auth::pin::path(&home, "former-id");
