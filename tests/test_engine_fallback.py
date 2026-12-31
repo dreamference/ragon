@@ -39,6 +39,7 @@ class _Harness:
         self.engines = []
         self.first_failure = first_failure
         self.origins = []
+        monkeypatch.setattr(DreamferenceCLIController, "_ensure_node_sidecars", lambda *args: None)
         monkeypatch.setattr(
             controller,
             "create_model_loading_monitor",
@@ -147,11 +148,12 @@ def test_overtaken_fallback_does_not_publish_loading(monkeypatch):
 
     monkeypatch.setattr(NodeAdvertiser, "on_server_starting", record)
     monkeypatch.setattr(DreamferenceCLIController, "_prepare_model_load", staticmethod(overtaken))
-    with pytest.raises(SystemExit, match="stopped or replaced"):
+    with pytest.raises(SystemExit) as raised:
         DreamferenceCLIController.run_cli(["server", "start"])
     assert states == ["loading", "stopped"]
     assert NodeServiceFile.read()["state"] == "stopped"
     assert len(harness.engines) == 1
+    assert "stopped or replaced" in str(raised.value)
 
 
 @pytest.mark.parametrize("docker_state", ["current false 137 false", "current true 1 false"])
