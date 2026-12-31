@@ -40,12 +40,15 @@ Choose `--daily`, `--weekly <day>`, `--days mon,thu`, `--every <N>` (nights) or 
 
 ## Let it find its own work
 
-Autofill is available on Linux nodes only and is off unless you turn it on. Add to `dreamference.toml`:
+Autofill is available on Linux nodes only and is off unless you turn it on. A scheduled night starts
+in your home directory, so add this to your user configuration, `~/.config/dreamference/config.toml`,
+not to a project's `dreamference.toml`:
 
 ```toml
 [night]
 autofill = true
 autofill_max = 5   # 1 to 5 tasks a night
+autofill_repo = "~/code/my-project"   # the repository it fills from
 ```
 
 Each night then starts by queueing small tasks from failing tests in your latest CI run on `main`,

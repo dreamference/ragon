@@ -39,8 +39,9 @@ Every attempt keeps its diff and logs; the report names where.
 
 ## How an attempt is chosen
 
-Each task gets three attempts, one after another. `--best-of N` on a task, or `[night] best_of` in
-`dreamference.toml`, changes that; 1 means a single run. Then:
+Each task gets three attempts, one after another. `--best-of N` on a task changes that; so does
+`[night] best_of` in the `dreamference.toml` committed in the task's repository, or else in your user
+configuration, `~/.config/dreamference/config.toml`. 1 means a single run. Then:
 
 1. Attempts whose tests failed or timed out are dropped (if all failed, all stay).
 2. One survivor is chosen outright.
