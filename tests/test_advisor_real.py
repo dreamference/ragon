@@ -952,6 +952,12 @@ def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> 
     assert ProcessAdvisorEngine._start_identity(2**22 + 12345) is None
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32",
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5123: a Windows Path rejects a POSIX absolute path",
+)
 def test_a_mac_is_asked_for_the_start_of_a_process_whatever_the_path_holds(monkeypatch) -> None:
     """Bug #1855: a Mac has no /proc, and the setup of a session whose PATH has no `ps` was refused."""
     from dreamference.advisor import process_engine

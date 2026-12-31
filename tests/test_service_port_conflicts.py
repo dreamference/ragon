@@ -352,6 +352,12 @@ def occupied_service_port(service):
         yield holder
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32",
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5123: Winsock can refuse this bind with access denied",
+)
 def test_gmail_port_hold_matches_the_listener():
     from dreamference.chat.gmail_search_service import GmailSearchService
     from dreamference.chat.image_search_service import CONTAINER_BIND_HOST
