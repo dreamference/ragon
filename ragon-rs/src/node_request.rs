@@ -60,7 +60,7 @@ impl Options {
 /// Runs the command; None when it is not there: unknown words, or switched off.
 pub fn run(flags: &[String]) -> Option<i32> {
     let options = Options::parse(flags)?;
-    if !options.switched_on && !crate::auth::user_feature("node_pairing_v2") {
+    if !options.switched_on && !crate::auth::node_pairing_v2() {
         return options.installer.then_some(0);
     }
     let account = account();

@@ -126,7 +126,7 @@ def pairing_switch_config(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("command", ["push", "request", "approve"])
 def test_node_pairing_v2_discovery(pairing_switch_config, command, capsys):
-    for setting, visible in [(None, False), ("true", True), ("false", False)]:
+    for setting, visible in [(None, True), ("false", False), ("true", True)]:
         if setting is not None:
             pairing_switch_config.write_text(f"[features]\nnode_pairing_v2 = {setting}\n")
         assert _go(pairing_switch_config.parent, "node", "--help") == 0
@@ -139,14 +139,13 @@ def test_node_pairing_v2_discovery(pairing_switch_config, command, capsys):
             assert "invalid choice" in captured.err
 
 
-@pytest.mark.parametrize("setting", [None, "false"])
+@pytest.mark.parametrize("setting", ['"true"', "false"])
 def test_node_push_off_does_not_dispatch(pairing_switch_config, setting, monkeypatch, capsys):
     from dreamference.node.node_pairing import NodePairing
 
     dispatch = MagicMock()
     monkeypatch.setattr(NodePairing, "push", dispatch)
-    if setting is not None:
-        pairing_switch_config.write_text(f"[features]\nnode_pairing_v2 = {setting}\n")
+    pairing_switch_config.write_text(f"[features]\nnode_pairing_v2 = {setting}\n")
     root = pairing_switch_config.parent
     assert _go(root, "node", "push", "fixture.invalid", "--user", "fixture-user") == 2
     assert "invalid choice" in capsys.readouterr().err
@@ -216,7 +215,7 @@ def legacy_pairing(pairing_switch_config, monkeypatch):
 def test_a_legacy_pairing_command_still_works_and_names_its_replacement(
     legacy_pairing, capsys, argv, replacement
 ):
-    code, calls = legacy_pairing(None, *argv)
+    code, calls = legacy_pairing("false", *argv)
     before = capsys.readouterr()
     assert calls and "0.9.13" not in before.out + before.err
     assert legacy_pairing("false", *argv) == (code, calls)
@@ -246,23 +245,47 @@ def test_the_overlay_network_itself_is_not_deprecated(legacy_pairing, capsys, ar
 
 
 @pytest.mark.parametrize(
-    ("setting", "enabled"),
-    [
-        pytest.param(None, True, marks=pytest.mark.xfail(strict=True, reason="bug #385: default off")),
-        ("true", True),
-        ("false", False),
-        ('"true"', False),
-    ],
+    ("setting", "enabled"), [(None, True), ("true", True), ("false", False), ('"true"', False)]
 )
 def test_node_pairing_v2_owner_inventory(pairing_switch_config, setting, enabled, capsys):
-    # A project may suggest the switch, but only the owner's config can turn it on.
+    # A project may suggest a setting, but only the owner's config can turn the switch off.
     (pairing_switch_config.parent / "dreamference.toml").write_text(
-        "[features]\nnode_pairing_v2 = true\n"
+        "[features]\nnode_pairing_v2 = false\n"
     )
     if setting is not None:
         pairing_switch_config.write_text(f"[features]\nnode_pairing_v2 = {setting}\n")
     DreamferenceCLIController.run_cli(["node", "features"])
     assert json.loads(capsys.readouterr().out).get("node_pairing_v2") is enabled
+
+
+@pytest.mark.parametrize(
+    ("text", "enabled"),
+    [
+        (None, True),
+        ("", True),
+        ("[features]\nother = true\n", True),
+        ("features = { node_pairing_v2 = false }\n", False),
+        ("features.node_pairing_v2 = false\n", False),
+        ("features = 1\n", False),
+        ("[features]\nnode_pairing_v2 = true\n[", False),
+    ],
+)
+def test_node_pairing_v2_is_on_until_the_owner_turns_it_off(pairing_switch_config, text, enabled):
+    from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+
+    if text is not None:
+        pairing_switch_config.write_text(text)
+    assert NodeSettings.features()[NODE_PAIRING_V2] is enabled
+
+
+def test_node_pairing_v2_that_cannot_be_read_stays_off(pairing_switch_config):
+    from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+
+    pairing_switch_config.mkdir()
+    assert not NodeSettings.features()[NODE_PAIRING_V2]
+    pairing_switch_config.rmdir()
+    pairing_switch_config.symlink_to(pairing_switch_config.parent / "nothing")
+    assert not NodeSettings.features()[NODE_PAIRING_V2]
 
 
 def test_node_pairing_v2_switch_off_preserves_pairing(pairing_switch_config, capsys, monkeypatch):

@@ -239,6 +239,22 @@ fn only_primary_beside(node: Option<String>, home: &Path) -> Option<String> {
     }
 }
 
+/// `[features] node_pairing_v2` in the user's configuration file CONFIG: on unless the user turned it
+/// off. No file or no such key is on; a file that is there and cannot be read or parsed may hold the
+/// opt-out and is off, as is any value but `true` (`NodeSettings._on_unless_refused` says the same).
+pub fn node_pairing_v2(config: &Path) -> bool {
+    let text = match ragon_airgapped::read_file(config) {
+        None => return true,
+        Some(Ok(text)) => text,
+        Some(Err(_)) => return false,
+    };
+    toml::from_str::<toml::Table>(&text).is_ok_and(|document| {
+        document.get("features").is_none_or(|features| {
+            features.as_table().is_some_and(|table| table.get("node_pairing_v2").is_none_or(|value| value.as_bool() == Some(true)))
+        })
+    })
+}
+
 /// What an unpaired node says, in the words of `dreamference/node/unpaired_node.py`.
 const WAITS: &str = "This machine is a Ragon node that is not paired with a primary, so it serves no model and accepts no client.";
 const ASK_HERE: &str = "To pair it, run `ragon-admin node request` on this machine and approve the request on the primary.";
@@ -247,12 +263,7 @@ const ADD_THERE: &str = "To pair it, run `ragon-admin node add <this machine's n
 /// The one line an unpaired node answers with: what it is, and the command that pairs it. The
 /// request from the node needs `ragon-admin` here (Linux) and `[features] node_pairing_v2`.
 pub fn unpaired_line(home: &Path) -> String {
-    let asks = cfg!(target_os = "linux")
-        && std::fs::read_to_string(home.join(".config/dreamference/config.toml"))
-            .ok()
-            .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
-            .and_then(|table| table.get("features")?.get("node_pairing_v2")?.as_bool())
-            .unwrap_or(false);
+    let asks = cfg!(target_os = "linux") && node_pairing_v2(&home.join(".config/dreamference/config.toml"));
     format!("{WAITS} {}", if asks { ASK_HERE } else { ADD_THERE })
 }
 

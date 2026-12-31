@@ -511,7 +511,16 @@ function Test-SshConsent {
             return 0
         }
 
-        Check "missing switch defaults off" (Test-NodeSshConsentEnabled $Feature) $false
+        Check "missing switch defaults on" (Test-NodeSshConsentEnabled $Feature) $true
+        foreach ($Unnamed in @("model = 'x'`n", "[features]`nother = true`n", "# node_pairing_v2 = false`n")) {
+            [IO.File]::WriteAllText($Feature, $Unnamed)
+            Check "a file that never sets the switch is on: $Unnamed" (Test-NodeSshConsentEnabled $Feature) $true
+        }
+        foreach ($Refusal in @("[features]`n`"node_pairing_v2`" = false`n", "[`"features`"]`nnode_pairing_v2 = false`n",
+                "features.node_pairing_v2 = false`n", "features = { node_pairing_v2 = false }`n")) {
+            [IO.File]::WriteAllText($Feature, $Refusal)
+            Check "every spelling of the opt-out is off: $Refusal" (Test-NodeSshConsentEnabled $Feature) $false
+        }
         [IO.File]::WriteAllText($Feature, "[features]`nnode_pairing_v2 = false`n")
         $Enabled = Test-NodeSshConsentEnabled $Feature
         Check "explicit false switches off" $Enabled $false
@@ -519,8 +528,8 @@ function Test-SshConsent {
         Check "off never touches the consent adapter" $Events.Count 0
         [IO.File]::WriteAllText($Feature, "[features]`nnode_pairing_v2 = 'true'`n")
         Check "a string does not turn the switch on" (Test-NodeSshConsentEnabled $Feature) $false
-        [IO.File]::WriteAllText($Feature, "prompt = '''`n[features]`nnode_pairing_v2 = true`n'''`n")
-        Check "a multiline string does not turn the switch on" (Test-NodeSshConsentEnabled $Feature) $false
+        [IO.File]::WriteAllText($Feature, "prompt = '''`n[features]`nnode_pairing_v2 = false`n'''`n")
+        Check "a multiline string does not turn the switch off" (Test-NodeSshConsentEnabled $Feature) $true
         [IO.File]::WriteAllText($Feature, "[features]`nnode_pairing_v2 = true # opt in`n")
         $Enabled = Test-NodeSshConsentEnabled $Feature
         Check "boolean true switches on" $Enabled $true
@@ -771,6 +780,7 @@ function Test-PairingRequest {
                 if ($State.Fail) { throw "recorded logon failure" }
                 $Events.Add("run $Name $Password $Program $Words")
             }.GetNewClosure()
+            Paired = { [bool]$State.Paired }.GetNewClosure()
         }
         $ByHand = "tell To ask a primary to pair with this PC: runas /user:RagonJob `"cmd /k ragon node request --switched-on`""
         $Run = "run RagonJob fixture-word C:\r\ragon.exe node request --switched-on"
@@ -783,6 +793,10 @@ function Test-PairingRequest {
         Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
         Check "no console: no pairing offer" ($Events -join "|") ""
         $State.CanAsk = $true
+        $State.Paired = $true
+        Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
+        Check "a paired PC is asked nothing" ($Events -join "|") ""
+        $State.Paired = $false
 
         Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
         Check "yes makes the request as the job account" ($Events -join "|") "ask|$Run"

@@ -103,6 +103,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+from dreamference.config.config_path_resolver import ConfigPathResolver
+config = ConfigPathResolver.user_path()
+config.parent.mkdir(parents=True, exist_ok=True)
+config.write_text("[features]\\nnode_pairing_v2 = false\\n")
 assert not NodeSettings.features()[NODE_PAIRING_V2]
 NodeServe.admin_executable = lambda: __import__("os").environ["TEST_ADMIN"]
 key = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
@@ -366,9 +370,15 @@ def test_approval_requires_live_human_admin_session(service: AccountsOauth) -> N
     )
 
 
-def test_switch_defaults_off_and_denies_writes_after_disable(service: AccountsOauth) -> None:
+def test_a_clean_install_takes_pairing_requests(service: AccountsOauth) -> None:
+    ConfigPathResolver.user_path().unlink(missing_ok=True)
+    assert _request(service, PAIRING_REQUESTS_PATH, _fields(1, _key()))[0] == 201
+
+
+def test_opt_out_denies_writes_until_taken_back(service: AccountsOauth) -> None:
     admin = _signin(service, "fixture-admin")
     fields = _fields(1, _key())
+    _switch(False)
     assert _request(service, PAIRING_REQUESTS_PATH, fields)[0] == 404
     _switch(True)
     assert _request(service, PAIRING_REQUESTS_PATH, fields)[0] == 201
@@ -922,7 +932,7 @@ def test_completion_switch_is_checked_on_both_nodes(completion_pair, monkeypatch
         pytest.fail("The disabled installer adapter contacted the primary.")
 
     with _node_home(monkeypatch, pair.secondary_home):
-        ConfigPathResolver.user_path().unlink()  # The default is off.
+        _switch(False)
         assert not PairingCompletion(pair.primary_id, unexpected_post).complete(
             request_id=pair.fields["id"],
             receipt=pair.fields["receipt"],
@@ -2447,6 +2457,7 @@ def test_messenger_switch_and_comparison_code(service: AccountsOauth, kind: str)
     _signin(service, "fixture-admin")
     authorization = _messenger(service, "fixture-admin", kind, "fixture-sender")
     fields = {"kind": kind, "identity": "fixture-sender"}
+    _switch(False)
     assert _request(service, PAIRING_MESSENGER_PATH, fields, authorization)[0] == 404
     _switch(True)
     status, secondary = _request(service, PAIRING_REQUESTS_PATH, _fields(1, _key()))

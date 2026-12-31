@@ -146,10 +146,8 @@ def primary(tmp_path, monkeypatch):
         yield call, clock, {"authorization": f"Bearer {login['access_token']}"}, calls
 
 
-@pytest.mark.parametrize("configured", [None, False])
-def test_request_switch_off_never_reaches_pairing(configured, monkeypatch, capsys):
-    if configured is not None:
-        _switch(configured)
+def test_request_switch_off_never_reaches_pairing(monkeypatch, capsys):
+    _switch(False)
 
     def unexpected():
         pytest.fail("disabled pairing touched discovery")

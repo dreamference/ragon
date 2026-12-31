@@ -412,10 +412,10 @@ case ",\${FAKE_ADMIN_FAIL:-}," in *",\$1 \$2,"*) echo "ragon-admin \$1 \$2 faile
 [ "\$1 \$2" = "\${FAKE_ADMIN_KILL:-}" ] && kill -KILL \$PPID
 [ "\$1 \$2" = "node id" ] && echo 0123456789abcdef
 if [ "\$1 \$2" = "node features" ]; then
-    if grep -q '^node_pairing_v2 = true' "\$HOME/.config/dreamference/config.toml" 2>/dev/null; then
-        echo '{"node_pairing_v2": true}'
-    else
+    if grep -q '^node_pairing_v2 = false' "\$HOME/.config/dreamference/config.toml" 2>/dev/null; then
         echo '{"node_pairing_v2": false}'
+    else
+        echo '{"node_pairing_v2": true}'
     fi
 fi
 [ "\$1 \$2" = "node request" ] && exit "\${FAKE_REQUEST:-0}"
@@ -1810,8 +1810,7 @@ def test_add_to_my_cluster_requests_pairing_and_serves_nothing(
     assert ("✅ added to the cluster" in out) is paired
     assert ("👉 not paired yet: run `ragon-admin node request`" in out) is not paired
     assert WORDS["grow_note"] not in out
-    config = tmp_path / ".config/dreamference/config.toml"
-    assert config.read_text(encoding="utf-8").strip() == "[features]\nnode_pairing_v2 = true"
+    assert not (tmp_path / ".config/dreamference/config.toml").exists(), "on with no setting"
 
 
 @pytest.mark.parametrize("stop_after_answer", [False, True], ids=["uninterrupted", "stopped"])
@@ -1927,8 +1926,7 @@ def test_a_machine_that_was_set_up_before_is_not_asked(
     assert ("node door --install --yes" in calls) is not waiting
     assert "node request --installer" not in calls
     assert not (folder / "config.toml").exists(), "an update turns no switch on"
-    # `node request` refuses while the switch is off, so the line names the switch first.
-    hint = "👉 not paired yet: set `node_pairing_v2 = true` under [features]"
+    hint = "👉 not paired yet: run `ragon-admin node request` here, in a terminal"
     assert (hint in result.stdout) is waiting
 
 
@@ -1960,10 +1958,10 @@ case "$1 $2" in
 "node id") echo 5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11 | tee "$folder/node-id";;
 "node wait") echo '{"unpaired": true}' > "$folder/node-advertise.json";;
 "node features")
-    if grep -q '^node_pairing_v2 = true' "$folder/config.toml" 2>/dev/null; then
-        echo '{"node_pairing_v2": true}'
-    else
+    if grep -q '^node_pairing_v2 = false' "$folder/config.toml" 2>/dev/null; then
         echo '{"node_pairing_v2": false}'
+    else
+        echo '{"node_pairing_v2": true}'
     fi;;
 "node request")
     [ "${FAKE_REQUEST:-0}" = 0 ] || exit "$FAKE_REQUEST"
@@ -2059,8 +2057,7 @@ def test_a_stopped_add_to_my_cluster_without_a_terminal_names_a_command_that_wor
     result = run_install(tmp_path, server, gpu="NVIDIA GB10", env_extra=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "👉 not paired yet: run `ragon-admin node request` here, in a terminal" in result.stdout
-    config = tmp_path / ".config/dreamference/config.toml"
-    assert "node_pairing_v2 = true" in config.read_text(encoding="utf-8")
+    assert not (tmp_path / ".config/dreamference/config.toml").exists(), "on with no setting"
     assert (tmp_path / ".config/dreamference/joins-cluster").exists()
 
 
@@ -2131,20 +2128,19 @@ def test_the_request_has_the_terminal_when_the_output_goes_to_tee(tmp_path, rele
 
 
 @pytest.mark.parametrize(
-    "before, after",
+    "settings, asks",
     [
-        (
-            "[features]\nother = 1\n[night]\n",
-            "[features]\nnode_pairing_v2 = true\nother = 1\n[night]\n",
-        ),
-        ("model = 'x'\n", "model = 'x'\n\n[features]\nnode_pairing_v2 = true\n"),
-        ("[features]\nnode_pairing_v2 = false\n", None),
+        ("[features]\nother = 1\n[night]\n", True),
+        ("model = 'x'\n", True),
+        ("[features]\nnode_pairing_v2 = false\n", False),
     ],
 )
-def test_the_pairing_switch_keeps_the_rest_of_the_settings(tmp_path, release_server, before, after):
+def test_the_installer_leaves_the_settings_and_honours_the_opt_out(
+    tmp_path, release_server, settings, asks
+):
     folder = tmp_path / ".config/dreamference"
     folder.mkdir(parents=True)
-    (folder / "config.toml").write_text(before, encoding="utf-8")
+    (folder / "config.toml").write_text(settings, encoding="utf-8")
     result = run_install(
         tmp_path,
         release_server(node_release()),
@@ -2153,13 +2149,12 @@ def test_the_pairing_switch_keeps_the_rest_of_the_settings(tmp_path, release_ser
         terminal_input="2\n",
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (folder / "config.toml").read_text(encoding="utf-8") == (after or before)
-    assert ("node request --installer" in admin_calls(tmp_path)) is (after is not None)
-    if after is None:
-        assert "set `node_pairing_v2 = true` under [features]" in result.stdout
+    assert (folder / "config.toml").read_text(encoding="utf-8") == settings
+    assert ("node request --installer" in admin_calls(tmp_path)) is asks
+    assert ("node pairing is off in" in result.stdout) is not asks
 
 
-def test_a_failed_pairing_edit_preserves_the_original_config(tmp_path, release_server):
+def test_pairing_does_not_depend_on_an_installer_config_edit(tmp_path, release_server):
     config = tmp_path / ".config/dreamference/config.toml"
     config.parent.mkdir(parents=True)
     before = b"[features]\nother = 1\n[night]\n"
@@ -2180,8 +2175,7 @@ def test_a_failed_pairing_edit_preserves_the_original_config(tmp_path, release_s
         terminal_input="2\n",
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "set `node_pairing_v2 = true` under [features]" in result.stdout
-    assert "node request --installer" not in admin_calls(tmp_path)
+    assert "node request --installer" in admin_calls(tmp_path)
     assert config.read_bytes() == before
 
 

@@ -1451,8 +1451,8 @@ async fn answers_by_name(gate: &str, pem: &str, home: &Path, node_id: &str) -> a
 }
 
 // This feature uses the user configuration tier shared with node settings.
-fn node_pairing_v2() -> bool {
-    user_feature("node_pairing_v2")
+pub(crate) fn node_pairing_v2() -> bool {
+    ragon_airgapped::user_config_file().is_some_and(|config| ragon_web_server::primary_only::node_pairing_v2(&config))
 }
 
 /// Whether the user's own `config.toml` turns NAME on under `[features]`; a workspace cannot.
@@ -1642,7 +1642,7 @@ mod tests {
     }
 
     #[test]
-    fn client_onboarding_switch_requires_an_explicit_true() {
+    fn client_onboarding_switch_is_on_until_the_user_turns_it_off() {
         let config = ragon_airgapped::user_config_file().unwrap();
         std::fs::create_dir_all(config.parent().unwrap()).unwrap();
         let previous_dir = std::env::current_dir().unwrap();
@@ -1651,22 +1651,35 @@ mod tests {
         let write_setting = |path: &Path, setting| {
             std::fs::write(path, format!("[features]\nnode_pairing_v2 = {setting}\n")).unwrap();
         };
-        write_setting(Path::new("dreamference.toml"), "true");
-        assert!(!node_pairing_v2(), "workspace configuration cannot opt in");
+        let _ = std::fs::remove_file(&config);
+        write_setting(Path::new("dreamference.toml"), "false");
+        assert!(node_pairing_v2(), "on with no user file; a workspace cannot turn it off");
 
         let custom = workspace.path().join("custom.toml");
-        write_setting(&custom, "true");
+        write_setting(&custom, "false");
         // The launcher test macro runs this case in a private process.
         unsafe { std::env::set_var("DREAMFERENCE_CONFIG_PATH", &custom) };
-        assert!(!node_pairing_v2(), "custom configuration cannot opt in");
+        assert!(node_pairing_v2(), "a custom configuration cannot turn it off");
 
-        write_setting(&custom, "false");
-        for (setting, enabled) in [("false", false), ("true", true), (r#""true""#, false)] {
+        for (setting, enabled) in [("false", false), ("true", true), (r#""true""#, false), (r#""false""#, false)] {
             write_setting(&config, setting);
             assert_eq!(node_pairing_v2(), enabled, "{setting}");
         }
-        std::fs::write(&config, "[features]\nnode_pairing_v2 = true\n[").unwrap();
-        assert!(!node_pairing_v2(), "a malformed document cannot opt in");
+        for (text, enabled) in [
+            ("", true),
+            ("[features]\nother = true\n", true),
+            ("features = { node_pairing_v2 = false }\n", false),
+            ("features.node_pairing_v2 = false\n", false),
+            ("features = 1\n", false),
+            ("[features]\nnode_pairing_v2 = true\n[", false),
+        ] {
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(node_pairing_v2(), enabled, "{text:?}");
+        }
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
+        assert!(!node_pairing_v2(), "what cannot be read may hold the opt-out");
+        std::fs::remove_dir(&config).unwrap();
         std::env::set_current_dir(previous_dir).unwrap();
     }
 

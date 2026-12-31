@@ -37,7 +37,7 @@ class ClusterJoin(SecondaryPairing):
 
     command: ClassVar[str] = "ragon-admin node join"
     refused: ClassVar[str] = (
-        REFUSED + " On it, node_pairing_v2 = true has to be under [features] in"
+        REFUSED + " On it, node_pairing_v2 = false must not be under [features] in"
         " ~/.config/dreamference/config.toml."
     )
 

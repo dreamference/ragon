@@ -17147,6 +17147,51 @@
    "action": null
   },
   {
+   "path": "node push",
+   "help": "Deploy and pair a secondary node from this primary",
+   "options": [
+    {
+     "name": "address",
+     "dest": "address",
+     "help": "Secondary hostname or address"
+    },
+    {
+     "name": "--user",
+     "dest": "user",
+     "help": "Secondary SSH user"
+    },
+    {
+     "name": "--ssh-port",
+     "dest": "ssh_port",
+     "help": "SSH port"
+    },
+    {
+     "name": "--identity",
+     "dest": "identity",
+     "help": "Existing SSH private key. Without it, SSH asks for a hidden password."
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node request",
+   "help": "Request pairing with a primary node",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node approve",
+   "help": "List or approve pending node pairing requests",
+   "options": [
+    {
+     "name": "request_id",
+     "dest": "request_id",
+     "help": "Approve this request after comparing its code on both nodes"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node user",
    "help": "Manage the accounts of this primary node",
    "options": [],

@@ -1763,7 +1763,7 @@ fi
 
 
 def write_pairing_switch(home, value):
-    """Set the preview switch in the fixture user's configuration."""
+    """Set the pairing switch in the fixture user's configuration."""
     config = home / ".config" / "dreamference" / "config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(f"[features]\nnode_pairing_v2 = {value}\n")
@@ -1834,7 +1834,7 @@ def test_mac_remote_login_consent_and_undo(tmp_path, release_server, remote_logi
 @pytest.mark.parametrize(
     "scenario",
     [
-        pytest.param((None, "off", "y\n", (), False), id="default-off"),
+        pytest.param((None, "off", "n\n", (), True), id="default-on"),
         pytest.param(("false", "off", "y\n", (), False), id="explicit-off"),
         pytest.param(('"true"', "off", "y\n", (), False), id="wrong-type"),
         pytest.param(("true", "off", "n\n", (), True), id="decline"),
@@ -1937,8 +1937,8 @@ def test_undo_waits_for_no_one_and_keeps_its_receipt_until_off_is_confirmed(
         ),
         pytest.param("[features]\nnode_pairing_v2 = false\n", False, id="off"),
         pytest.param('[features]\nnode_pairing_v2 = "true"\n', False, id="string"),
-        pytest.param("# [features]\n# node_pairing_v2 = true\n", False, id="commented-out"),
-        pytest.param('x = """\n[features]\nnode_pairing_v2 = true\n"""\n', False, id="in-a-string"),
+        pytest.param("# [features]\n# node_pairing_v2 = true\n", True, id="commented-out"),
+        pytest.param('x = """\n[features]\nnode_pairing_v2 = false\n"""\n', True, id="in-a-string"),
         pytest.param("[other]\nnode_pairing_v2 = true\n", False, id="other-table"),
         pytest.param(
             'note = """ends with a quote""""\n[features]\nnode_pairing_v2 = true\n[other]\nlabel = "other"\n',
@@ -1948,6 +1948,9 @@ def test_undo_waits_for_no_one_and_keeps_its_receipt_until_off_is_confirmed(
         # As install.ps1 reads it: other spellings are not the switch, and the rest of the file is not checked.
         pytest.param("features.node_pairing_v2 = true\n", False, id="dotted-key"),
         pytest.param("features = { node_pairing_v2 = true }\n", False, id="inline-table"),
+        pytest.param('["features"]\n"node_pairing_v2" = false\n', False, id="quoted-opt-out"),
+        pytest.param("features.node_pairing_v2 = false\n", False, id="dotted-opt-out"),
+        pytest.param("features = { node_pairing_v2 = false }\n", False, id="inline-opt-out"),
         pytest.param("[features]\nnode_pairing_v2 = true\n[broken\n", True, id="broken-elsewhere"),
     ],
 )
@@ -2206,13 +2209,25 @@ def pairing_calls(home):
     return [call for call in calls if call.startswith(("node request", "answered"))]
 
 
-@pytest.mark.parametrize("code", ["0", "1", "130"])
+@pytest.mark.parametrize(
+    ("settings", "code"),
+    [
+        (None, "0"),
+        ("model = 'x'\n", "0"),
+        ("[features]\nnode_pairing_v2 = true\n", "0"),
+        (None, "1"),
+        (None, "130"),
+    ],
+)
 def test_mac_node_install_offers_the_pairing_request_on_the_terminal(
-    tmp_path, release_server, remote_login, code
+    tmp_path, release_server, remote_login, settings, code
 ):
     state, _ = remote_login
     state.write_text("on\n")
-    write_pairing_switch(tmp_path, "true")
+    if settings is not None:
+        config = tmp_path / ".config" / "dreamference" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(settings)
     set_up_before(tmp_path)
     result = installed(
         tmp_path,
@@ -2233,7 +2248,6 @@ def test_mac_node_install_offers_the_pairing_request_on_the_terminal(
 @pytest.mark.parametrize(
     ("switch", "remote", "answer"),
     [
-        pytest.param(None, "on", "yes\n", id="default-off"),
         pytest.param("false", "on", "yes\n", id="explicit-off"),
         pytest.param("true", "on", None, id="unattended"),
         pytest.param("true", "off", "n\n", id="remote-login-declined"),

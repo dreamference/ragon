@@ -694,17 +694,19 @@ fn an_unpaired_node_serves_nothing_and_says_how_to_pair_until_it_is_paired() {
         let answer = request(node.port, method, path);
         assert_eq!(answer.status, 503, "{method} {path}: {}", answer.body);
         assert_eq!(answer.body.trim().lines().count(), 1, "{}", answer.body);
-        assert!(answer.body.contains("not paired") && answer.body.contains("`ragon-admin node add "), "{}", answer.body);
+        // With no setting, requests from the node are on, and Linux has the command.
+        assert!(answer.body.contains("not paired"), "{}", answer.body);
+        assert_eq!(answer.body.contains("`ragon-admin node request`"), cfg!(target_os = "linux"), "{}", answer.body);
         assert!(answer.header("location").is_none() && answer.header("set-cookie").is_none(), "{method} {path}");
     }
     for command in ["open --print-url", "pair", "status"] {
         let (code, _, err) = node.run(command, &pages);
         assert!(code == 1 && err.contains("not paired"), "{command}: {err}");
     }
-    // With the switch for requests from the node, it names that command (Linux has it).
-    std::fs::write(node.home.join(".config/dreamference/config.toml"), "[features]\nnode_pairing_v2 = true\n").unwrap();
+    // With the user's opt-out, it names the command to run on the primary instead.
+    std::fs::write(node.home.join(".config/dreamference/config.toml"), "[features]\nnode_pairing_v2 = false\n").unwrap();
     let named = request(node.port, "GET", "/").body;
-    assert_eq!(named.contains("`ragon-admin node request`"), cfg!(target_os = "linux"), "{named}");
+    assert!(named.contains("`ragon-admin node add ") && !named.contains("node request"), "{named}");
 
     // Paired: browsers go to the primary at once, without a restart. Its own primary, or a
     // single node again: it serves its page, without a restart too.

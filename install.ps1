@@ -45,8 +45,8 @@ the release when the folder does not (a node's engine zip carries it).
 
 Windows node installs use native components, without WSL.
 
-After "Add to my cluster", or with [features] node_pairing_v2 = true in the user's
-.config\dreamference\config.toml, an interactive node install offers to configure and start an already installed, initialized
+Unless the user's .config\dreamference\config.toml sets [features] node_pairing_v2 = false
+(and always after "Add to my cluster"), an interactive node install offers to configure and start an already installed, initialized
 Windows OpenSSH Server. Run -Role node -UndoSsh from an elevated local console to undo
 that choice. -NoSshd skips the offer.
 
@@ -420,16 +420,20 @@ function Remove-NodeSshdInstalledText([string]$Text, [string]$Installed, [bool]$
     return $Text
 }
 
-# The standalone installer has no TOML runtime. Recognize the literal boolean in the
-# user-level [features] table only. Strip strings and comments before looking for the table,
-# so a multiline prompt or a commented example cannot opt the installer in.
+# Pairing is on unless the user turned it off. The standalone installer has no TOML runtime, so
+# it is on where the user-level file is not there or never names the switch, and where it names
+# it only as the literal `true` in the [features] table. Anything else that names it, or a file
+# that cannot be read, counts as off. Strings and comments are stripped first, so a multiline
+# prompt or a commented example decides nothing; a quoted key keeps its name.
 function Test-NodeSshConsentEnabled([string]$Config) {
+    if (-not (Test-Path -LiteralPath $Config)) { return $true }
     if (-not (Test-Path -LiteralPath $Config -PathType Leaf)) { return $false }
     try { $Text = [IO.File]::ReadAllText($Config) } catch { return $false }
     $StringsAndComments = '(?s)""".*?(?<!\\)"""|\x27{3}.*?\x27{3}|"(?:\\.|[^"\\])*"|\x27[^\x27\r\n]*\x27|\#[^\r\n]*'
     $Text = [regex]::Replace($Text, $StringsAndComments, {
         param($Match)
         if ($Match.Value.StartsWith("#")) { return "" }
+        if ($Match.Value -cmatch '^(["\x27])(features|node_pairing_v2)\1$') { return $Matches[2] }
         return '""'
     })
     $InFeatures = $false
@@ -445,9 +449,11 @@ function Test-NodeSshConsentEnabled([string]$Config) {
         } elseif ($InFeatures -and $Line -cmatch '^\s*node_pairing_v2\s*=') {
             if ($Found -or $Line -cnotmatch '^\s*node_pairing_v2\s*=\s*true\s*$') { return $false }
             $Found = $true
+        } elseif ($Line -cmatch 'node_pairing_v2') {
+            return $false
         }
     }
-    return $Found
+    return $true
 }
 
 # The consent record is separate from the update record, in the administrator-owned install
@@ -567,6 +573,8 @@ function Invoke-NodeSshConsent($Prior, [string]$Config, [string]$Sshd, [string]$
 # in a window of its own while this run knows the password, else with the command the person can run.
 function Invoke-NodePairingRequest([bool]$Enabled, [string]$Record, [string]$Ragon, [string]$Secret, $Control) {
     if (-not $Enabled -or -not (Test-Path -LiteralPath $Record) -or -not (& $Control.CanAsk)) { return }
+    # An update of a PC that follows a primary asks nothing: it stays paired.
+    if (& $Control.Paired) { return }
     $ByHand = "To ask a primary to pair with this PC: runas /user:$NodeJobAccount `"cmd /k ragon node request --switched-on`""
     if (-not $Secret) { & $Control.Tell $ByHand; return }
     try { $Answer = & $Control.Ask "Ask an existing primary to pair with this PC now? Type yes to ask [default: no]" }
@@ -687,7 +695,7 @@ function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Cont
         return "join"
     }
     & $Control.Tell "Until a primary's admin has approved this PC, it is not paired. To ask again: runas /user:$NodeJobAccount `"$Line`""
-    & $Control.Tell "The primary needs node_pairing_v2 = true under [features] in its config.toml."
+    & $Control.Tell "The primary must not set node_pairing_v2 = false under [features] in its config.toml."
     return "join"
 }
 

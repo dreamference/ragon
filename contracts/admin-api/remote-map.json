@@ -115,6 +115,7 @@
    "node.agent-run": "local",
    "node.archive.export": "local",
    "node.archive.list": "local",
+   "node.approve": "local",
    "node.askpass": "bootstrap",
    "node.authorize": "bootstrap",
    "node.balancer.add": "no-cli",
@@ -185,6 +186,7 @@
     "info",
     "start"
    ],
+   "node.push": "bootstrap",
    "node.reboot": "no-cli",
    "node.remove": [
     "wipe",
@@ -192,6 +194,7 @@
     "cluster-leave",
     "unpair"
    ],
+   "node.request": "local",
    "node.run": [
     "git-receive-pack",
     "job-submit",

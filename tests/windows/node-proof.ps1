@@ -109,6 +109,24 @@ function Get-LiveFailureDiagnostic([string]$Output) {
     return [regex]::Match($Flat, '(?i)sshd -t rejected it \(\d+\):.{0,512}?\bTG99InvalidDirective\b').Value
 }
 
+# An install configures sshd by itself only with pairing by request turned off; with it on, as on a
+# clean PC, SSH is set up after consent at a console. The rollback check fails the install at
+# `sshd -t`, so it runs with the opt-out. Returns what Restore-ProofPairingSetting puts back.
+function Set-ProofPairingOptOut([string]$UserHome) {
+    $Config = Join-Path $UserHome ".config\dreamference\config.toml"
+    $Saved = $null
+    if (Test-Path -LiteralPath $Config -PathType Leaf) { $Saved = [IO.File]::ReadAllBytes($Config) }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Config) | Out-Null
+    [IO.File]::WriteAllText($Config, "[features]`nnode_pairing_v2 = false`n")
+    return @{ Config = $Config; Saved = $Saved }
+}
+
+function Restore-ProofPairingSetting($Changed) {
+    if (-not $Changed) { return }
+    if ($null -ne $Changed.Saved) { [IO.File]::WriteAllBytes($Changed.Config, $Changed.Saved) }
+    else { Remove-Item -Force -LiteralPath $Changed.Config }
+}
+
 # Which key an installer trusts: "release" when its key line is the repository's own, else "ephemeral".
 function Get-InstallerSigner([string]$InstallerText, [string]$RepositoryText) {
     $Pattern = '(?m)^\$ReleaseKeys = [^\r\n]*'
@@ -899,6 +917,7 @@ $NodeTools = @{
                 $SshdCfg = Join-Path $PD "ssh\sshd_config"
                 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $SshdCfg) | Out-Null
                 [IO.File]::WriteAllText($SshdCfg, "Port 22`r`nSubsystem sftp sftp-server.exe`r`n")
+                if ($InduceFailOn -in @("sshd", "web-restore")) { Set-ProofPairingOptOut $UHome | Out-Null }
 
                 $HostState = @{
                     ServiceInstalled = $false
@@ -1647,6 +1666,7 @@ if ($MyInvocation.InvocationName -ne ".") {
         $InstallMinutes = if ($Hosted) { 7 } else { 0 }
         $SavedClient = $env:RAGON_INSTALL_DIR
         $SavedFit = $env:RAGON_FIT_FIXTURES
+        $PairingSetting = $null
         try {
             $env:RAGON_INSTALL_DIR = Join-Path $RunWork "client-bin"
             if ($Hosted) {
@@ -1686,6 +1706,7 @@ if ($MyInvocation.InvocationName -ne ".") {
             if ($Removed.ExitCode -ne 0) { Write-Host (Hide-JobPassword $Removed.Output); throw "The positive node uninstall failed (exit $($Removed.ExitCode))" }
             if ($Hosted) { $AfterUninstall = (Get-NodeProofInventory $LiveSpec).preserved_files }
             $env:RAGON_NODE_SSHD_CONFIG = $FailureConfig
+            $PairingSetting = Set-ProofPairingOptOut $env:USERPROFILE
             if (-not $Hosted) {
                 # A hosted run seeded its files before the first install; they are never written again.
                 $SeedWeb = Join-Path $StateRoot "web"
@@ -1703,6 +1724,7 @@ if ($MyInvocation.InvocationName -ne ".") {
             $env:RAGON_INSTALL_DIR = $SavedClient
             $env:RAGON_FIT_FIXTURES = $SavedFit
             Remove-Item Env:\RAGON_NODE_SSHD_CONFIG -ErrorAction SilentlyContinue
+            Restore-ProofPairingSetting $PairingSetting
         }
 
         $FailureDiagnostic = Get-LiveFailureDiagnostic $FailureRun.Output

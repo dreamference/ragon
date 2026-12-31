@@ -135,17 +135,18 @@ the second, it takes the files from the first over their own network. The defaul
 ## Pairing a node: the two new ways {#pairing-by-request}
 
 There are two ways to pair a node: from the primary, or by a request from the new node. Both are
-off by default. The first is for Linux nodes; a [Mac or Windows node](#pairing-request-mac-windows) can
-use the second. To try them, set `node_pairing_v2 = true`
-under `[features]` in `~/.config/dreamference/config.toml` on both nodes:
+on by default. The first is for Linux nodes; a [Mac or Windows node](#pairing-request-mac-windows) can
+use the second. To turn them off, set `node_pairing_v2 = false`
+under `[features]` in `~/.config/dreamference/config.toml`:
 
 ```toml
 [features]
-node_pairing_v2 = true
+node_pairing_v2 = false
 ```
 
 With the switch off, `ragon-admin node push`, `node request` and `node approve` do not exist: pair
-with `ragon-admin node add` or `node provision` as described above.
+with `ragon-admin node add` or `node provision` as described above. Nodes that are already paired
+stay paired whichever way it is set.
 
 ### From the installer on the new machine {#install-one-more}
 
@@ -153,7 +154,7 @@ On a new Linux machine the [installer](../get-started/installation.md#install-no
 the normal install. **Add to my cluster** downloads no model and serves nothing on its own: the machine works for one you
 already have, the **primary**.
 
-1. The primary needs its first account and the switch above. The installer turns the switch on for the new machine.
+1. The primary needs its first account. Neither machine may have the switch above turned off.
 2. The installer lists the primaries on your network. Choose one, or type its address. If it finds none, it offers to
    make this the first machine instead.
 3. An admin compares the code and approves it, as in [By a request from the new node](#by-a-request-from-the-new-node).

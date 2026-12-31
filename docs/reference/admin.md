@@ -592,6 +592,29 @@ Advertise this machine on the local network so clients find it with no address t
 
 List this node's feature switches as JSON.
 
+#### `ragon-admin node push`
+
+Deploy and pair a secondary node from this primary.
+
+| Option | Description |
+|---|---|
+| `address` | Secondary hostname or address. |
+| `--user` | Secondary SSH user. |
+| `--ssh-port` | SSH port. |
+| `--identity` | Existing SSH private key. Without it, SSH asks for a hidden password. |
+
+#### `ragon-admin node request`
+
+Request pairing with a primary node.
+
+#### `ragon-admin node approve`
+
+List or approve pending node pairing requests.
+
+| Option | Description |
+|---|---|
+| `request_id` | Approve this request after comparing its code on both nodes. |
+
 #### `ragon-admin node user`
 
 Manage the accounts of this primary node.

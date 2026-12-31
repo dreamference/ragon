@@ -85,7 +85,7 @@ To put everything back without uninstalling, run `ragon server setup --restore` 
 
 ## SSH for pairing
 
-Node pairing is off by default. To try it, set `node_pairing_v2 = true` under `[features]` in `.config\dreamference\config.toml` in your user folder. The node installer then offers to configure and start Windows OpenSSH Server, if it is already installed and has been started once. It changes nothing unless you type `yes`; `-NoSshd` skips the question.
+Node pairing is on by default. To turn it off, set `node_pairing_v2 = false` under `[features]` in `.config\dreamference\config.toml` in your user folder. Otherwise the node installer offers to configure and start Windows OpenSSH Server, if it is already installed and has been started once. It changes nothing unless you type `yes`; `-NoSshd` skips the question.
 
 To undo it, open an elevated PowerShell at the PC itself, not over SSH, and run:
 

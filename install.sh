@@ -73,9 +73,9 @@
 # First machine, or one more. A new Linux node asks one question at a terminal (specs/
 # DREAMFERENCE_FRONTDOOR.md R2): "First machine", the default, is everything above; "Add to my cluster"
 # opens no door and downloads no model: it lists the primaries on the network, asks the chosen one for
-# pairing (`ragon-admin node request`), and the primary sends its model once an admin approves. It turns
-# `node_pairing_v2` on in this machine's config.toml, which the primary needs too. With no terminal it
-# is a first machine, and a machine that Ragon already set up is never asked again. An install that was
+# pairing (`ragon-admin node request`), and the primary sends its model once an admin approves. Pairing
+# by request is on unless `node_pairing_v2 = false` is in config.toml, here or on the primary. With no
+# terminal it is a first machine, and a machine that Ragon already set up is never asked again. An install that was
 # stopped after "Add to my cluster" goes on with it when it is run again.
 #
 # --no-advertise keeps the node off the local network (`ragon-admin node enable` offers it later).
@@ -455,10 +455,11 @@ mac_remote_login_state() {
 
 mac_pairing_enabled() {
     local config="$HOME/.config/dreamference/config.toml"
+    # On unless the user turned it off. A file that cannot be read may hold the opt-out.
+    if [ ! -e "$config" ] && [ ! -L "$config" ]; then return 0; fi
     [ -f "$config" ] || return 1
-    # A python3 with tomllib reads the file as Ragon does; a malformed one is off. Apple's
-    # python3 (3.9, or 3.8) has none: like install.ps1, read only the literal
-    # `node_pairing_v2 = true` of one [features] table, with strings and comments taken out first.
+    # Python 3.11+ reads the file as Ragon does. With Apple's older Python, recognize
+    # the literal switch in one [features] table after removing strings and comments.
     python3 -I - "$config" 2>/dev/null <<'PYTHON'
 import re
 import sys
@@ -469,14 +470,22 @@ except ImportError:
     tomllib = None
 if tomllib:
     with open(sys.argv[1], "rb") as config:
-        features = tomllib.load(config).get("features")  # a malformed file exits 1
-    sys.exit(0 if isinstance(features, dict) and features.get("node_pairing_v2") is True else 1)
+        features = tomllib.load(config).get("features", {})  # a malformed file exits 1
+    sys.exit(0 if isinstance(features, dict) and features.get("node_pairing_v2", True) is True else 1)
 
 with open(sys.argv[1], encoding="utf-8") as config:
     text = config.read()
 # A multiline string may end in one or two quotes of its own before the closing three.
 strings = r'(?s)"""(?:\\.|(?!""")[^\\])*"{3,5}|\x27{3}(?:(?!\x27{3}).)*\x27{3,5}|"(?:\\.|[^"\\])*"|\x27[^\x27\r\n]*\x27|#[^\r\n]*'
-text = re.sub(strings, lambda found: "" if found[0].startswith("#") else '""', text)
+def remove_value(found):
+    quoted = found[0]
+    if quoted.startswith("#"):
+        return ""
+    if quoted[1:-1] in {"features", "node_pairing_v2"}:
+        return quoted[1:-1]
+    return '""'
+
+text = re.sub(strings, remove_value, text)
 tables = switches = 0
 inside = False
 for line in text.splitlines():
@@ -487,7 +496,9 @@ for line in text.splitlines():
         if not re.fullmatch(r"\s*node_pairing_v2\s*=\s*true\s*", line):
             sys.exit(1)
         switches += 1
-sys.exit(0 if tables == 1 and switches == 1 else 1)
+    elif "node_pairing_v2" in line or re.match(r"\s*features\s*=", line):
+        sys.exit(1)
+sys.exit(0 if tables <= 1 and switches <= 1 else 1)
 PYTHON
 }
 
@@ -557,9 +568,17 @@ mac_host_setup() {
     esac
 }
 
+# Pairing that is on by default is offered until this Mac has answered what it is: one that works alone by
+# its own answer, or follows a primary, is not asked again at every run. A user who names the switch is.
+mac_pairing_open() {
+    mac_pairing_enabled || return 1
+    ! grep -q 'node_pairing_v2' "$NODE_CONFIG/config.toml" 2>/dev/null || return 0
+    [ ! -e "$NODE_CONFIG/install-kind" ] && ! has_role && ! mac_daemon_pinned
+}
+
 mac_offer_remote_login() {
     [ "$HOST_SETUP" = 1 ] || return 0
-    [ "$INSTALL_KIND" = join ] || mac_pairing_enabled || return 0
+    [ "$INSTALL_KIND" = join ] || mac_pairing_open || return 0
     [ "$(mac_remote_login_state)" = off ] || return 0
     if mac_consent \
         "macOS Remote Login (SSH) lets accounts allowed by macOS sign in over the network." \
@@ -580,7 +599,7 @@ mac_offer_remote_login() {
 # into the install log, and whatever comes of it the node stays installed.
 mac_offer_pairing() {
     [ "$HOST_SETUP" = 1 ] || return 0
-    mac_pairing_enabled || return 0
+    mac_pairing_open || return 0
     ( : < /dev/tty ) 2>/dev/null || return 0 # nobody to ask
     if [ "$(mac_remote_login_state)" != on ]; then
         step todo "pairing: a primary reaches this Mac over Remote Login (SSH). To ask one, switch it on in $MAC_SSH_SETTINGS, then run \`ragon node request\`."
@@ -2701,46 +2720,9 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         step off "advertising: --no-advertise (\`ragon-admin node enable\` offers this node later)"
     fi
 
-    # Pairing by request is a switch of its own, off by default (`node_pairing_v2`). "Add to my cluster"
-    # turns it on here. A setting somebody wrote is never changed, and the file goes back as it was when
-    # Ragon does not read the switch from it.
+    # Pairing by request is a switch of its own, on unless config.toml says otherwise
+    # (`node_pairing_v2`). A setting somebody wrote is never changed.
     pairing_on() { admin node features 2>/dev/null | grep -q '"node_pairing_v2": true'; }
-    turn_pairing_on() {
-        local config="$NODE_CONFIG/config.toml" staged had=0
-        pairing_on && return 0
-        mkdir -p "$NODE_CONFIG" || return 1
-        if [ -L "$config" ]; then config="$(realpath -m "$config")" || return 1; fi
-        staged="$(mktemp -d "${config%/*}/.ragon-config.XXXXXX")" || return 1
-        if [ -e "$config" ]; then
-            had=1
-            if ! cp -p "$config" "$staged/before" || ! cp -p "$staged/before" "$staged/after"; then
-                rm -rf "$staged"
-                return 1
-            fi
-        else
-            : > "$staged/before"
-        fi
-        if grep -q 'node_pairing_v2' "$staged/before" || ! awk '
-            { print }
-            !done && /^[[:space:]]*\[[[:space:]]*features[[:space:]]*\][[:space:]]*(#.*)?$/ { print "node_pairing_v2 = true"; done = 1 }
-            END { if (!done) print "\n[features]\nnode_pairing_v2 = true" }
-        ' "$staged/before" > "$WORK/config.after" || ! cat "$WORK/config.after" > "$staged/after" \
-                || ! mv -f "$staged/after" "$config"; then
-            rm -rf "$staged"
-            return 1
-        fi
-        if pairing_on; then
-            rm -rf "$staged"
-            return 0
-        fi
-        if [ "$had" = 1 ]; then
-            mv -f "$staged/before" "$config" || return 1
-        else
-            rm -f "$config"
-        fi
-        rm -rf "$staged"
-        return 1
-    }
 
     # The list of primaries, the request and the wait for the admin's approval. It uses the terminal, also
     # when this script's own input or output is a pipe (`curl … | bash`, `… | tee log`), and keeps the code
@@ -2755,10 +2737,10 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     }
     if [ "$INSTALL_KIND" = join ]; then
         request=1
-        # An update of a machine that waits changes nothing: no switch, no question, no request.
-        if [ "$NEW_MACHINE" = 0 ]; then pairing_on || request=2; else turn_pairing_on || request=2; fi
+        # An update of a machine that waits changes nothing: no question, no request.
+        pairing_on || request=2
         if [ "$request" = 2 ]; then
-            step todo "not paired yet: set \`node_pairing_v2 = true\` under [features] in $NODE_CONFIG/config.toml, then run \`ragon-admin node request\`"
+            step todo "not paired yet: node pairing is off in $NODE_CONFIG/config.toml; set \`node_pairing_v2 = true\` under [features], then run \`ragon-admin node request\`"
         elif [ "$NEW_MACHINE" = 0 ] || ! have_terminal; then
             step todo "not paired yet: run \`ragon-admin node request\` here, in a terminal"
         else
@@ -2768,7 +2750,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             case "$request" in
                 0) PAIRED=1; rm -f "$JOINING"; step done "added to the cluster (\`ragon-admin node status\` shows its primary)" ;;
                 4) INSTALL_KIND="first"; ASKED_JOIN=1; rm -f "$JOINING"; open_door ;;
-                *) step todo "not paired yet: run \`ragon-admin node request\` here; the primary needs \`node_pairing_v2 = true\` under [features] in its config.toml, and an admin there who approves" ;;
+                *) step todo "not paired yet: run \`ragon-admin node request\` here; the primary must not set \`node_pairing_v2 = false\` under [features] in its config.toml, and an admin there who approves" ;;
             esac
         fi
     fi
@@ -2885,7 +2867,7 @@ mac_join_cluster() {
     fi
     case "$request" in
         "no terminal") step todo "not paired yet: run \`$again\` here, in a terminal" ;;
-        *) step todo "not paired yet: run \`$again\` here; the primary needs \`node_pairing_v2 = true\` under [features] in its config.toml, and an admin there who approves" ;;
+        *) step todo "not paired yet: run \`$again\` here; the primary must not set \`node_pairing_v2 = false\` under [features] in its config.toml, and an admin there who approves" ;;
     esac
 }
 

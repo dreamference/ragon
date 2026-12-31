@@ -540,6 +540,8 @@ async fn create_names_the_first_admin_and_a_taken_name_is_refused() {
 #[test]
 async fn the_screen_reads_the_choice_then_the_form() {
     let (stub, home) = (stub(&[]), tempdir("screen"));
+    // The screen with the choices is the one a user who turned pairing off keeps.
+    write_pairing_switch(false);
     let (outcome, out) = run("login", &[], &stub, &home, "1\nann\nright\n").await;
     assert_eq!(outcome.code, 0, "{out}");
     assert!(out.contains("Sign in to box") && out.contains("2. Create an account on main-box"), "{out}");

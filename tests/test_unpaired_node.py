@@ -143,13 +143,13 @@ def place():
 def test_an_unpaired_node_refuses_every_request_and_says_how_to_pair(gate, capsys):
     assert gate.ask("GET", "/v1/models")[0] == 200
     assert admin("node", "wait") == 0
-    assert "ragon-admin node add" in capsys.readouterr().out
+    assert "ragon-admin node request" in capsys.readouterr().out
     for method, path, headers in REQUESTS:
         status, body = gate.ask(method, path, headers)
         assert status == 403, (method, path)
         error = json.loads(body)["error"]
         assert error["code"] == "node_not_paired", (method, path)
-        assert "not paired" in error["message"] and "ragon-admin node add" in error["message"]
+        assert "not paired" in error["message"] and "ragon-admin node request" in error["message"]
     # What it is can still be asked, and it is nobody's primary.
     for path in ("/ragon-gate", "/healthz"):
         assert gate.ask("GET", path)[0] == 200
@@ -301,12 +301,12 @@ def test_the_web_page_of_an_unpaired_node_says_the_same_words():
 
 def test_the_command_it_names_exists_with_the_pairing_switch_on_and_off():
     NodeSettings.set_unpaired()
-    for text in ("", "[features]\nnode_pairing_v2 = true\n"):
+    for text in ("[features]\nnode_pairing_v2 = false\n", ""):
         path = ConfigPathResolver.user_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         commands = [part for part in UnpairedNode.line().split("`") if part.startswith("ragon")]
-        assert len(commands) == 2 and ("request" in commands[0]) is bool(text)
+        assert len(commands) == 2 and ("request" in commands[0]) is not bool(text)
         for command in commands:
             words = shlex.split(command.replace("<this machine's name or address>", "box"))
             assert DreamferenceCLIController.build_parser().parse_args(words[1:])

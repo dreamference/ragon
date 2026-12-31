@@ -414,14 +414,32 @@ class NodeSettings:
 
     @classmethod
     def features(cls) -> dict[str, bool]:
-        """List the node's opt-in features from the user configuration.
+        """List the node's feature switches as the user configuration leaves them.
 
         Every `ragon-admin` command asks while it builds its parser.
         """
         from dreamference.config.config_path_resolver import ConfigPathResolver
 
-        settings = cls._opt_in_table(ConfigPathResolver.user_path())
-        return {NODE_PAIRING_V2: settings.get(NODE_PAIRING_V2) is True}
+        enabled = cls._on_unless_refused(ConfigPathResolver.user_path(), NODE_PAIRING_V2)
+        return {NODE_PAIRING_V2: enabled}
+
+    @classmethod
+    def _on_unless_refused(cls, path: Path, name: str) -> bool:
+        """A `[features]` switch that is on unless the user turned it off.
+
+        On with no file or no such key. A file that is there and cannot be read may hold the
+        opt-out, so it counts as off, as does any value but true.
+        """
+        from dreamference.config.config_path_resolver import ConfigPathResolver
+
+        try:
+            if ConfigPathResolver.is_missing(path):
+                return True
+            with path.open("rb") as handle:
+                table = toml_reader.load(handle).get("features", {})
+        except (OSError, ValueError, RecursionError):
+            return False
+        return isinstance(table, dict) and table.get(name, True) is True
 
     @classmethod
     def _opt_in_table(cls, path: Path) -> dict[str, Any]:
