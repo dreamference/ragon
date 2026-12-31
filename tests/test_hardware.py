@@ -969,7 +969,9 @@ def test_a_recipe_s_nested_values_are_isolated_per_call():
         assert ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, engine) == original
 
 
-def _tensorize_in_docker(tmp_path, monkeypatch, image_ready=True, returncode=0, during=None, removal=None):
+def _tensorize_in_docker(
+    tmp_path, monkeypatch, image_ready=True, returncode=0, during=None, removal=None
+):
     # Runs tensorize_model with docker present and every outside call faked; the fake `docker run`
     # writes what the container would, at the host path of the file it was told to write.
     import re
@@ -1125,7 +1127,10 @@ def test_each_serialization_writes_its_own_staging_file(tmp_path, monkeypatch):
 @pytest.mark.skipif(sys.platform == "win32", reason="signal 0 is not a question on Windows")
 def test_a_dead_serialization_leaves_no_staging_file_behind(tmp_path, monkeypatch):
     # No process has this number: it is above the largest one a kernel hands out.
-    dead, alive = "model.tensors.4194305-aaaaaaaa.partial", f"model.tensors.{os.getpid()}-bbbbbbbb.partial"
+    dead, alive = (
+        "model.tensors.4194305-aaaaaaaa.partial",
+        f"model.tensors.{os.getpid()}-bbbbbbbb.partial",
+    )
     tdir = _tensorize_in_docker(tmp_path, monkeypatch)[0]
     for name in (dead, alive, "model.tensors.partial"):
         (tdir / name).write_bytes(b"half")
@@ -1140,10 +1145,12 @@ def test_a_dead_serialization_leaves_no_staging_file_behind(tmp_path, monkeypatc
 def test_a_failed_container_removal_is_reported_and_keeps_the_interrupt(
     tmp_path, monkeypatch, capsys, answer, warned
 ):
+    import types
+
     def removal():
         if isinstance(answer, OSError):
             raise answer
-        return SimpleNamespace(returncode=1, stdout="", stderr=answer)
+        return types.SimpleNamespace(returncode=1, stdout="", stderr=answer)
 
     def interrupt(_):
         raise KeyboardInterrupt
