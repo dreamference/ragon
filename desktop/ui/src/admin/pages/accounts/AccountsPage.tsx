@@ -868,7 +868,12 @@ export function AccountsPage({
           setProblem(text.failed);
         }
       }}>
-        <label>{text.groupName} <input {...askAnchor("accounts", "node.group.set.group")} value={groupName} required onChange={e => setGroupName(e.target.value)} autoComplete="off" /></label>
+        <label>{text.groupName} <input {...askAnchor("accounts", "node.group.set.group")} value={groupName} required onChange={e => {
+          const next = e.target.value;
+          // Edits belong to the saved group they were made on; another one shows as it was saved.
+          if (snapshot.groups.find(g => g.name === next.trim()) !== savedGroup) setGroupEdits({ ticks: {} });
+          setGroupName(next);
+        }} autoComplete="off" /></label>
         <fieldset {...askAnchor("accounts", "node.group.set.members")}><legend>{text.groupMembers}</legend>
           {usernames.map(name => <label key={name}>
             <input data-ask-part="node.group.set.members" type="checkbox" checked={group.members.includes(name)} onChange={e => {
