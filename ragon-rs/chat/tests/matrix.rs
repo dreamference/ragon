@@ -134,11 +134,15 @@ async fn handle(State(stand): State<Stand>, method: Method, uri: Uri, body: Byte
         raised.store(true, Ordering::SeqCst);
         return (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "Too Many Requests", "retry_after_ms": 300 })));
     }
+    // A part the homeserver refuses for good.
+    if path.contains("/send/") && body["body"].as_str().is_some_and(|text| text.contains("TOOBIG")) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "errcode": "M_TOO_LARGE" })));
+    }
     if path.contains("/send/") {
         let mut unavailable = stand.unavailable.lock().unwrap();
         if *unavailable > 0 {
             *unavailable -= 1;
-            return (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null));
+            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "errcode": "M_SERVER_TIMEOUT" })));
         }
     }
     let answer = if path.ends_with("/sync") {
@@ -1273,6 +1277,123 @@ async fn a_retried_start_still_reads_what_was_sent_since_the_bridge_started() {
     let received = tokio::time::timeout(Duration::from_secs(5), inbound.recv()).await;
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(received.unwrap().unwrap(), Inbound::Text { chat: "matrix:!dm:x".into(), text: "sent between the two tries".into() });
+}
+
+/// A hub with one Matrix chat that gets the automation reports, and one report after the first look.
+async fn report_hub(tag: &str) -> (Stand, String, PathBuf, ragon_chat::hub::Hub, mpsc::UnboundedReceiver<Outbound>) {
+    let (stand, root) = stand_in().await;
+    let (dir, _) = setup(tag, &root);
+    let (agent, mut commands) = ragon_chat::agent::AgentHandle::channel();
+    tokio::spawn(async move {
+        use ragon_chat::agent::AgentCommand;
+        while let Some(command) = commands.recv().await {
+            match command {
+                AgentCommand::Request { method, reply, .. } => {
+                    let _ = reply.send(Ok(match method.as_str() {
+                        "thread/start" => json!({ "thread": { "id": "th1" } }),
+                        _ => json!({ "turn": { "id": "tu1" } }),
+                    }));
+                }
+                AgentCommand::Web { path, reply, .. } => {
+                    let _ = reply.send(Ok(match path.as_str() {
+                        "/api/automations/reports?after=0" => json!({ "reports": [], "latest": 5 }),
+                        "/api/automations/reports?after=5" => json!({ "reports": [{ "cursor": 10, "text": "The nightly check found one failure." }], "latest": 10 }),
+                        _ => json!({ "reports": [], "latest": 10 }),
+                    }));
+                }
+                _ => {}
+            }
+        }
+    });
+    let mut config = ragon_chat::hub::HubConfig::new(dir.clone());
+    config.settings.automation_report_to = vec!["matrix".to_string()];
+    let mut hub = ragon_chat::hub::Hub::new(config, agent, Box::new(|| false));
+    let (to_matrix, mut outbound) = mpsc::unbounded_channel();
+    hub.add_adapter("matrix", to_matrix);
+    hub.on_inbound(Inbound::Text { chat: "matrix:!dm:x".into(), text: "hello".into() }).await;
+    (stand, root, dir, hub, outbound)
+}
+
+fn report_hub_again(dir: &std::path::Path) -> (ragon_chat::hub::Hub, mpsc::UnboundedReceiver<Outbound>) {
+    let (agent, mut commands) = ragon_chat::agent::AgentHandle::channel();
+    tokio::spawn(async move {
+        use ragon_chat::agent::AgentCommand;
+        while let Some(command) = commands.recv().await {
+            if let AgentCommand::Web { reply, .. } = command {
+                let _ = reply.send(Ok(json!({ "reports": [], "latest": 10 })));
+            }
+        }
+    });
+    let mut config = ragon_chat::hub::HubConfig::new(dir.to_path_buf());
+    config.settings.automation_report_to = vec!["matrix".to_string()];
+    let mut hub = ragon_chat::hub::Hub::new(config, agent, Box::new(|| false));
+    let (to_matrix, outbound) = mpsc::unbounded_channel();
+    hub.add_adapter("matrix", to_matrix);
+    (hub, outbound)
+}
+
+/// Renders what the hub has queued and gives the hub what the renderer says back.
+async fn deliver_queued(hub: &mut ragon_chat::hub::Hub, renderer: &ragon_chat::matrix::Renderer, outbound: &mut mpsc::UnboundedReceiver<Outbound>, back: &mut mpsc::UnboundedReceiver<Inbound>) {
+    while let Ok(out) = outbound.try_recv() {
+        renderer.render(out).await;
+    }
+    while let Ok(message) = back.try_recv() {
+        hub.on_inbound(message).await;
+    }
+}
+
+fn warnings(stand: &Stand) -> usize {
+    stand.calls("PUT", "/send/").iter().filter(|(_, body)| body["body"].as_str().is_some_and(|text| text.contains("could not be delivered"))).count()
+}
+
+/// #6388: a report queued but not yet sent when the bridge stops is sent by the next bridge.
+#[tokio::test]
+async fn matrix_report_queued_when_the_bridge_stops_is_sent_after_a_restart() {
+    let (stand, root, dir, mut hub, outbound) = report_hub("report-stopped").await;
+    hub.push_automation_reports().await;
+    hub.push_automation_reports().await;
+    // The bridge stops with the report still on its way to the homeserver.
+    drop(outbound);
+    drop(hub);
+    let (mut hub, mut outbound) = report_hub_again(&dir);
+    hub.on_inbound(Inbound::Text { chat: "matrix:!dm:x".into(), text: "hello".into() }).await;
+    let (to_hub, mut back) = mpsc::unbounded_channel();
+    let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, to_hub);
+    for _ in 0..2 {
+        hub.push_automation_reports().await;
+        deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+    }
+    let sent = stand.calls("PUT", "/send/").iter().filter(|(_, body)| body["body"] == "The nightly check found one failure.").count();
+    assert_eq!(sent, 1, "sent by the bridge that started again, once");
+}
+
+/// #6375: an answer with one part refused for a while and one for good is warned about once.
+#[tokio::test]
+async fn matrix_answer_with_two_refused_parts_is_warned_about_once() {
+    let (stand, root, dir, mut hub, mut outbound) = report_hub("two-refusals").await;
+    let (to_hub, mut back) = mpsc::unbounded_channel();
+    let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, to_hub);
+    deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+    *stand.unavailable.lock().unwrap() = 1;
+    let markdown = format!("{}\n\n{} TOOBIG", "a".repeat(15_000), "b".repeat(15_000));
+    renderer.render(Outbound::Message { chat: "matrix:!dm:x".into(), markdown }).await;
+    deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+    assert_eq!(warnings(&stand), 1);
+}
+
+/// #6375: an answer that says what a report said is still an answer: its refusal is warned about.
+#[tokio::test]
+async fn matrix_answer_worded_like_a_report_is_still_warned_about() {
+    let (stand, root, dir, mut hub, mut outbound) = report_hub("answer-like-report").await;
+    let (to_hub, mut back) = mpsc::unbounded_channel();
+    let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, to_hub);
+    hub.push_automation_reports().await;
+    hub.push_automation_reports().await;
+    deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+    *stand.unavailable.lock().unwrap() = 1;
+    renderer.render(Outbound::Message { chat: "matrix:!dm:x".into(), markdown: "The nightly check found one failure.".into() }).await;
+    deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+    assert_eq!(warnings(&stand), 1);
 }
 
 /// #6388: a report the homeserver refused once is sent on the next poll, and not again after that.
