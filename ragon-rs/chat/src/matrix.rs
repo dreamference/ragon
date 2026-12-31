@@ -220,6 +220,11 @@ impl MatrixApi {
                 return Ok(value);
             }
             let errcode = value.get("errcode").and_then(Value::as_str).unwrap_or("M_UNKNOWN").to_string();
+            // A server error may pass, whatever it calls itself.
+            if status.is_server_error() && errcode != "M_LIMIT_EXCEEDED" {
+                let why = value.get("error").and_then(Value::as_str).unwrap_or_default();
+                return Err(MatrixError { errcode: "M_UNKNOWN".to_string(), error: format!("{errcode} {why}") });
+            }
             if errcode == "M_LIMIT_EXCEEDED" {
                 let wait = value.get("retry_after_ms").and_then(Value::as_u64).unwrap_or(1000).min(60_000);
                 tokio::time::sleep(Duration::from_millis(wait)).await;
@@ -908,6 +913,27 @@ impl Renderer {
         self.api.send(room, content).await
     }
 
+    /// Sends a long text part by part: the parts refused for a reason that may pass, and whether one
+    /// was refused for good.
+    async fn answer_parts(&self, room: &str, markdown: &str) -> (Vec<String>, bool) {
+        let mut unsent = Vec::new();
+        let mut lost = false;
+        for part in render::split(markdown, MESSAGE_LIMIT) {
+            if let Err(err) = self.deliver(room, Self::formatted(&part, "m.text")).await {
+                eprintln!("ragon chat: Matrix refused an answer: {err}");
+                if err.errcode == NOT_PRIVATE {
+                    break;
+                }
+                if matches!(err.errcode.as_str(), "M_UNREACHABLE" | "M_UNKNOWN" | "M_LIMIT_EXCEEDED") {
+                    unsent.push(part.to_string());
+                } else {
+                    lost = true;
+                }
+            }
+        }
+        (unsent, lost)
+    }
+
     /// Fails when `room` is a direct chat that somebody else can read.
     async fn may_send(&self, room: &str) -> Result<(), MatrixError> {
         if !is_group(&self.dir, room) && private_reader(&self.api, &self.dir, &self.user_id, room).await?.is_none() {
@@ -937,29 +963,18 @@ impl Renderer {
                 self.typing.lock().await.last.remove(&room);
                 self.api.typing(&room, &self.user_id, false).await;
             }
-            Outbound::Message { chat, markdown } => {
-                let mut unsent = Vec::new();
-                let mut lost = false;
-                for part in render::split(&markdown, MESSAGE_LIMIT) {
-                    if let Err(err) = self.deliver(&room, Self::formatted(&part, "m.text")).await {
-                        eprintln!("ragon chat: Matrix refused an answer: {err}");
-                        if err.errcode == NOT_PRIVATE {
-                            break;
-                        }
-                        if matches!(err.errcode.as_str(), "M_UNREACHABLE" | "M_UNKNOWN" | "M_LIMIT_EXCEEDED") {
-                            unsent.push(part.to_string());
-                        } else {
-                            lost = true;
-                        }
-                    }
-                }
-                // Refused for good: said here. What may pass is the hub's to send again or to report.
-                if lost {
+            Outbound::Message { markdown, .. } => {
+                let (unsent, lost) = self.answer_parts(&room, &markdown).await;
+                if lost || !unsent.is_empty() {
                     let _ = self.deliver(&room, json!({ "msgtype": "m.notice", "body": crate::hub::INCOMPLETE_ANSWER })).await;
                 }
-                if !unsent.is_empty() {
-                    self.unshown.not_delivered(&chat, markdown.clone(), unsent.join("\n\n"));
+            }
+            Outbound::Report { id, markdown, .. } => {
+                let (unsent, lost) = self.answer_parts(&room, &markdown).await;
+                if lost {
+                    let _ = self.deliver(&room, json!({ "msgtype": "m.notice", "body": crate::hub::INCOMPLETE_REPORT })).await;
                 }
+                self.unshown.report_done(id, (!unsent.is_empty()).then(|| unsent.join("\n\n")));
             }
             Outbound::Notice { text, .. } => {
                 let _ = self.deliver(&room, json!({ "msgtype": "m.notice", "body": text })).await;

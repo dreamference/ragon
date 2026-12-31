@@ -1148,7 +1148,7 @@ impl Renderer {
                 }
             }
             Outbound::Draft { text, .. } => self.draft(&chat, &text).await,
-            Outbound::Message { markdown, .. } => {
+            Outbound::Message { markdown, .. } | Outbound::Report { markdown, .. } => {
                 self.send(&chat, &markdown, ReplyTo::Final, &withheld, None).await;
             }
             Outbound::Notice { text, .. } => {

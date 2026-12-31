@@ -92,8 +92,8 @@ pub enum Inbound {
     GroupAnswer { chat: String, sender: String, approval: String, choice: usize },
     /// The adapter could not show this approval, or not all of it: nobody may answer it here.
     NotShown { chat: String, approval: String },
-    /// The adapter could not send `unsent`, all or part of the message `markdown`.
-    NotDelivered { chat: String, markdown: String, unsent: String },
+    /// The adapter is done with the report `id`; `unsent`: what of it to send again.
+    ReportDone { id: u64, unsent: Option<String> },
     /// A node-pairing approval includes the messenger's authenticated sender.
     NodePairAnswer { chat: String, identity: String, approval: String, choice: usize },
 }
@@ -138,11 +138,11 @@ impl Unshown {
         }
     }
 
-    /// The messenger refused `unsent`, all or part of the message `markdown`, for a reason that may
-    /// pass.
-    pub fn not_delivered(&self, chat: &str, markdown: String, unsent: String) {
+    /// The messenger is done with the report `id`: `unsent` is what it refused for a reason that may
+    /// pass, to send again.
+    pub fn report_done(&self, id: u64, unsent: Option<String>) {
         if let Some(hub) = self.0.as_ref().and_then(tokio::sync::mpsc::WeakUnboundedSender::upgrade) {
-            let _ = hub.send(Inbound::NotDelivered { chat: chat.to_string(), markdown, unsent });
+            let _ = hub.send(Inbound::ReportDone { id, unsent });
         }
     }
 }
@@ -170,6 +170,8 @@ pub enum Outbound {
     Draft { chat: String, text: String },
     /// The final answer, in Markdown.
     Message { chat: String, markdown: String },
+    /// A scheduled report for a messenger that says when it is done with it ([`Inbound::ReportDone`]).
+    Report { chat: String, id: u64, markdown: String },
     /// One line from the bridge itself, plain text.
     Notice { chat: String, text: String },
     /// A fixed-template repository notice for Telegram or Discord (CHAT_REPOS §5.3, §12.2): never
@@ -206,6 +208,7 @@ impl Outbound {
         match self {
             Outbound::Draft { chat, .. }
             | Outbound::Message { chat, .. }
+            | Outbound::Report { chat, .. }
             | Outbound::Notice { chat, .. }
             | Outbound::RepoNotice { chat, .. }
             | Outbound::RepoTypedRefusal { chat, .. }
@@ -297,16 +300,30 @@ fn place(key: String) -> (String, String) {
 }
 
 /// What a chat is told after an answer of which a part did not arrive.
+pub(crate) const INCOMPLETE_REPORT: &str = "Part of a scheduled report could not be delivered.";
 pub(crate) const INCOMPLETE_ANSWER: &str = "Part of the answer above could not be delivered. Ask for it again.";
 
-/// The automation reports a messenger refused, each with its chat, in the bridge's folder.
+/// The automation reports not yet said to be delivered, in the bridge's folder.
 const UNSENT_REPORTS_FILE: &str = "automation-report-unsent.json";
 
-fn keep_unsent(file: &std::path::Path, waiting: &[(String, String)]) {
-    let written = serde_json::to_string(waiting).map_err(std::io::Error::other).and_then(|text| crate::store::write_private(file, &text));
-    if let Err(err) = written {
-        eprintln!("ragon chat: a report to send again could not be written down: {err}");
-    }
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WaitingReport {
+    id: u64,
+    chat: String,
+    text: String,
+}
+
+fn waiting_reports(dir: &std::path::Path) -> Vec<WaitingReport> {
+    std::fs::read_to_string(dir.join(UNSENT_REPORTS_FILE)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+fn keep_waiting(dir: &std::path::Path, waiting: &[WaitingReport]) -> std::io::Result<()> {
+    serde_json::to_string(waiting).map_err(std::io::Error::other).and_then(|text| crate::store::write_private(&dir.join(UNSENT_REPORTS_FILE), &text))
+}
+
+/// Whether a messenger says when it is done with a report, so the report is kept until then.
+fn acknowledges(adapter: &str) -> bool {
+    adapter == "matrix"
 }
 
 /// Where [`Hub::note_unfinished`] keeps its list, in the bridge's folder.
@@ -1181,8 +1198,8 @@ pub struct Hub {
     unsaid: Vec<Unfinished>,
     /// What [`Self::note_unfinished`] last wrote.
     noted: Vec<Unfinished>,
-    /// The latest automation reports sent, so one a messenger refused is sent again.
-    reports_sent: std::collections::VecDeque<String>,
+    /// The waiting reports an adapter has now.
+    reports_out: HashSet<u64>,
     /// Cards whose answer was delivered or refused, for [`Self::run`] to close.
     settled_tx: mpsc::UnboundedSender<Settled>,
     settled: Option<mpsc::UnboundedReceiver<Settled>>,
@@ -1486,7 +1503,7 @@ impl Hub {
             queued: HashMap::new(),
             settled_tx: settled.0,
             settled: Some(settled.1),
-            reports_sent: Default::default(),
+            reports_out: Default::default(),
             unsaid: Vec::new(),
             noted: Vec::new(),
             group_queue: HashMap::new(),
@@ -1824,13 +1841,13 @@ impl Hub {
                 self.log_message(Direction::In, chat, &format!("[approval answer: option {}]", choice.saturating_add(1)));
             }
             // Groups keep their own log, and no logged bridge answers a node pairing.
-            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } | Inbound::NotShown { .. } | Inbound::NotDelivered { .. } | Inbound::NodePairAnswer { .. } => {}
+            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } | Inbound::NotShown { .. } | Inbound::ReportDone { .. } | Inbound::NodePairAnswer { .. } => {}
         }
     }
 
     fn log_outbound(&self, out: &Outbound) {
         let text = match out {
-            Outbound::Message { markdown, .. } => markdown.clone(),
+            Outbound::Message { markdown, .. } | Outbound::Report { markdown, .. } => markdown.clone(),
             Outbound::Notice { text, .. } => text.clone(),
             Outbound::Approval { text, options, .. } => format!("{text}\n[options: {}]", options.join(" | ")),
             Outbound::File { name, bytes, .. } => format!("[file: {name} ({} bytes)]", bytes.len()),
@@ -1989,7 +2006,7 @@ impl Hub {
         // group's key would get a turn with no sender role, so it is dropped here.
         let named = match &message {
             Inbound::WecomText { chat, .. } | Inbound::WecomAnswer { chat, .. } | Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } | Inbound::NodePairAnswer { chat, .. } => Some(chat),
-            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } | Inbound::NotShown { .. } | Inbound::NotDelivered { .. } => None,
+            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } | Inbound::NotShown { .. } | Inbound::ReportDone { .. } => None,
         };
         if let Some(chat) = named
             && (crate::wecom::group_of(chat).is_some() || Groups::load(&self.config.dir).is_allowed(chat))
@@ -2066,7 +2083,7 @@ impl Hub {
                 self.group_message(&chat, &to, &sender, tagged, &text).await;
             }
             Inbound::Group { .. } | Inbound::GroupAnswer { .. } | Inbound::GroupStop { .. } => {}
-            Inbound::NotDelivered { chat, markdown, unsent } => self.not_delivered(chat, &markdown, unsent),
+            Inbound::ReportDone { id, unsent } => self.report_done(id, unsent),
             Inbound::NotShown { chat, approval } => {
                 if self.approvals.get(&approval).is_some_and(|pending| pending.to == chat) {
                     self.resolve(&approval, Reply::Decline);
@@ -3737,64 +3754,68 @@ impl Hub {
             keys.dedup();
             keys
         };
-        let unsent_file = self.config.dir.join(UNSENT_REPORTS_FILE);
-        let unsent: Vec<(String, String)> =
-            std::fs::read_to_string(&unsent_file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        let none = reports.is_empty() && unsent.is_empty();
+        let mut waiting = waiting_reports(&self.config.dir);
+        let none = reports.is_empty() && waiting.is_empty();
         let Some(targets) = self.owner_chats(if none { Vec::new() } else { targets }).await else { return };
         if !self.report_setup_matches(&setup) { return; }
-        // Refused before: again, to the chats that still get reports.
-        let (now, later): (Vec<_>, Vec<_>) = unsent
-            .into_iter()
-            .filter(|(chat, _)| targets.iter().any(|target| target == base_of(chat)))
-            .partition(|(chat, _)| self.adapters.contains_key(adapter_of(chat)) && !(off_node(adapter_of(chat)) && self.airgapped));
-        if !now.is_empty() || (none && unsent_file.exists()) {
-            keep_unsent(&unsent_file, &later);
+        // Only to the chats that still get reports.
+        let kept = waiting.len();
+        if !none {
+            waiting.retain(|one| targets.iter().any(|target| target == base_of(&one.chat)));
         }
-        for (chat, markdown) in now {
-            self.report_sent(&markdown);
-            self.send(Outbound::Message { chat, markdown });
-        }
+        let mut changed = waiting.len() != kept;
+        let mut next_id = waiting.iter().map(|one| one.id).chain(self.reports_out.iter().copied()).max().unwrap_or(0);
         let mut next_seen = after;
+        let mut at_once = Vec::new();
         for report in &reports {
             let Some(markdown) = auto_report_text(report) else { continue };
-            self.report_sent(&markdown);
             for chat in &targets {
                 if off_node(adapter_of(chat)) && self.airgapped {
                     continue;
                 }
-                self.send(Outbound::Message { chat: chat.clone(), markdown: markdown.clone() });
+                if acknowledges(adapter_of(chat)) {
+                    next_id += 1;
+                    waiting.push(WaitingReport { id: next_id, chat: chat.clone(), text: markdown.clone() });
+                    changed = true;
+                } else {
+                    at_once.push(Outbound::Message { chat: chat.clone(), markdown: markdown.clone() });
+                }
             }
             if let Some(stamp) = report.get("cursor").or_else(|| report.get("stamp_ms")).or_else(|| report.get("ended_at_ms")).and_then(Value::as_i64) {
                 next_seen = next_seen.max(stamp);
-                let _ = crate::store::write_private(&seen_file, &next_seen.to_string());
             }
         }
-        if latest > next_seen {
-            let _ = crate::store::write_private(&seen_file, &latest.to_string());
-        }
-    }
-
-    fn report_sent(&mut self, markdown: &str) {
-        self.reports_sent.push_back(markdown.to_string());
-        if self.reports_sent.len() > 64 {
-            self.reports_sent.pop_front();
-        }
-    }
-
-    /// A message a messenger refused: an automation report waits for the next look at the reports, and
-    /// an answer is said to be incomplete.
-    fn not_delivered(&mut self, chat: String, markdown: &str, unsent: String) {
-        if !self.reports_sent.iter().any(|sent| sent == markdown) {
-            self.notice(&chat, INCOMPLETE_ANSWER);
+        // What waits is on disk before the cursor passes it.
+        if changed && let Err(err) = keep_waiting(&self.config.dir, &waiting) {
+            eprintln!("ragon chat: the reports to send could not be written down: {err}");
             return;
         }
-        self.report_sent(&unsent);
-        let file = self.config.dir.join(UNSENT_REPORTS_FILE);
-        let mut waiting: Vec<(String, String)> =
-            std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        waiting.push((chat, unsent));
-        keep_unsent(&file, &waiting);
+        for out in at_once {
+            self.send(out);
+        }
+        for one in waiting {
+            let adapter = adapter_of(&one.chat);
+            if self.adapters.contains_key(adapter) && !(off_node(adapter) && self.airgapped) && self.reports_out.insert(one.id) {
+                self.send(Outbound::Report { chat: one.chat, id: one.id, markdown: one.text });
+            }
+        }
+        if next_seen > after || latest > next_seen {
+            let _ = crate::store::write_private(&seen_file, &latest.max(next_seen).to_string());
+        }
+    }
+
+    /// An adapter is done with a waiting report: it is forgotten, or `unsent` of it waits for the next
+    /// look.
+    fn report_done(&mut self, id: u64, unsent: Option<String>) {
+        self.reports_out.remove(&id);
+        let mut waiting = waiting_reports(&self.config.dir);
+        match unsent {
+            Some(text) => waiting.iter_mut().filter(|one| one.id == id).for_each(|one| one.text = text.clone()),
+            None => waiting.retain(|one| one.id != id),
+        }
+        if let Err(err) = keep_waiting(&self.config.dir, &waiting) {
+            eprintln!("ragon chat: a report to send again could not be written down: {err}");
+        }
     }
 
     /// Sync's notices since the last one passed on (specs/DREAMFERENCE_RAGON_SYNC.md §18.3): a

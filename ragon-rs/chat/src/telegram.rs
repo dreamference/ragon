@@ -1354,7 +1354,7 @@ impl Renderer {
     async fn deliver(&self, out: Outbound, key: &str, chat_id: i64, topic: Option<i64>) -> Option<()> {
         match out {
             Outbound::Draft { text, .. } => self.draft(key, chat_id, topic, &text).await?,
-            Outbound::Message { markdown, .. } => {
+            Outbound::Message { markdown, .. } | Outbound::Report { markdown, .. } => {
                 if let (Some(dir), Some(topic)) = (&self.dir, topic) {
                     store::set_last_topic(dir, chat_id, Some(topic));
                 }

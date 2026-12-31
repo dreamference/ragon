@@ -1212,7 +1212,7 @@ impl Renderer {
                     self.send(&chat, &render(&Line::Working, lang)).await;
                 }
             }
-            Outbound::Message { markdown, .. } => {
+            Outbound::Message { markdown, .. } | Outbound::Report { markdown, .. } => {
                 self.stop_typing(&chat);
                 self.send(&chat, &markdown).await;
             }

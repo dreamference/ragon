@@ -1342,7 +1342,7 @@ impl Renderer {
                 let message = sent.ok().and_then(|sent| sent.get("id").and_then(Value::as_str).map(str::to_string));
                 self.turns.insert(chat.to_string(), TurnStatus { message, started: now, edited: now, typed: now });
             }
-            Outbound::Message { markdown, .. } => {
+            Outbound::Message { markdown, .. } | Outbound::Report { markdown, .. } => {
                 self.end_turn(chat, channel).await;
                 let text = to_discord(&markdown);
                 let mut missed = false;

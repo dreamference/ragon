@@ -689,7 +689,7 @@ impl Kakao {
                 return;
             };
             match out {
-                Outbound::Message { markdown, .. } => unseen.extend(push_text(chat, &flatten(&markdown))),
+                Outbound::Message { markdown, .. } | Outbound::Report { markdown, .. } => unseen.extend(push_text(chat, &flatten(&markdown))),
                 Outbound::Notice { text, .. } => unseen.extend(push_text(chat, &flatten(&text))),
                 Outbound::RepoTypedRefusal { .. } => unseen.extend(push_text(chat, "Repo work happens in the app.")),
                 Outbound::Approval { id, text, options, .. } => {

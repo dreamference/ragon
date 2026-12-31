@@ -318,7 +318,7 @@ async fn the_owners_link_pushes_only_to_chats_bound_to_the_home_account() {
         let mut got = Vec::new();
         let mut auto_got = Vec::new();
         for out in all(&mut rig.matrix) {
-            if let Outbound::Message { chat, markdown } = out {
+            if let Outbound::Message { chat, markdown } | Outbound::Report { chat, markdown, .. } = out {
                 if markdown.contains("Night Shift's report") {
                     got.push(chat);
                 } else if markdown.contains("ragon://automations/run-1") {

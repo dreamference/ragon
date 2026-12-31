@@ -2517,7 +2517,7 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
     hub.push_automation_reports().await;
     let mut mx_msgs = Vec::new();
     while let Ok(out) = mx_rx.try_recv() {
-        if let Outbound::Message { markdown, .. } = out
+        if let Outbound::Report { markdown, .. } = out
             && markdown.contains("ragon://automations/")
         {
             mx_msgs.push(markdown);
