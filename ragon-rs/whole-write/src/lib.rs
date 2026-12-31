@@ -1025,15 +1025,27 @@ mod tests {
         }
     }
 
-    /// A name that leaves no room for the stream's name: the file system refuses the mark's path
-    /// as a volume without streams does (`InvalidFilename`).
-    #[cfg(unix)]
+    /// Where the target's path leaves no room for a stream (`InvalidFilename`, raw error 123 on
+    /// Windows as on FAT32 or exFAT), the copy goes on without the mark.
     #[test]
     fn a_copy_to_a_volume_without_streams_succeeds() {
         let folder = tempfile::tempdir().unwrap();
         let [source, _, _, _] = from_the_internet(folder.path());
-        let target = folder.path().join("t".repeat(250));
-        std::fs::write(&target, OLD).unwrap();
+        #[cfg(windows)]
+        let target = {
+            assert_eq!(
+                io::Error::from_raw_os_error(123).kind(),
+                io::ErrorKind::InvalidFilename
+            );
+            assert!(!no_streams(&io::Error::from_raw_os_error(5)));
+            folder.path().join("target::$DATA")
+        };
+        #[cfg(not(windows))]
+        let target = {
+            let long = folder.path().join("t".repeat(250));
+            std::fs::write(&long, OLD).unwrap();
+            long
+        };
         let refused = std::fs::metadata(mark_of(&target)).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidFilename);
 
