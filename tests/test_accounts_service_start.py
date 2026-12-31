@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +24,7 @@ import pytest
 from dreamference.accounts import accounts_service
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_feedback_store import FEEDBACK_DAYS
+from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_parallel_server import AccountsParallelServer
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_service import AccountsService
@@ -521,3 +523,57 @@ def test_the_listener_serves_while_the_startup_erasure_wipes(tmp_path, monkeypat
     assert served == [True], "the listener waited for the wipe"
     assert released_in_time == [True]
     assert not store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
+
+
+@pytest.fixture
+def maintained(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[AccountsOauth, list[str]]:
+    """A primary's sign-in service whose maintenance steps are only written down, in order."""
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="fixture", audit_sink=[].append)
+    monkeypatch.setattr(
+        accounts_service.AccountsEnterpriseRecheckRunner, "start", lambda self: None
+    )
+    oauth = AccountsService.build(store)
+    assert isinstance(oauth, AccountsOauth)
+    steps: list[str] = []
+    monkeypatch.setattr(oauth.control_watch, "start_sweeper", lambda log: None)
+    monkeypatch.setattr(AccountLifecycle, "sweep", lambda self: steps.append("erase"))
+    monkeypatch.setattr(oauth, "sample_usage", lambda: steps.append("usage"))
+    return oauth, steps
+
+
+def test_maintenance_erases_and_then_samples_usage_at_the_start_and_on_the_hour(
+    maintained: tuple[AccountsOauth, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dreamference.accounts import accounts_parallel_server
+
+    oauth, steps = maintained
+    moment = 100.0
+    seen: list[list[str]] = []
+    monkeypatch.setattr(accounts_parallel_server, "time", SimpleNamespace(monotonic=lambda: moment))
+
+    def serve(server: AccountsParallelServer) -> None:
+        nonlocal moment
+        for later in (0, 3599, 1):
+            moment += later
+            if later:
+                server.service_actions()
+            _join_maintenance(server)
+            seen.append(list(steps))
+
+    monkeypatch.setattr(AccountsParallelServer, "serve_forever", serve)
+    assert AccountsService.serve(oauth, 0) == 0
+    once = ["erase", "usage"]
+    assert seen == [once, once, once * 2]
+
+
+def test_a_plain_listener_of_a_primary_is_maintained_once_before_it_serves(
+    maintained: tuple[AccountsOauth, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    oauth, steps = maintained
+    seen: list[list[str]] = []
+    httpd = HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    monkeypatch.setattr(httpd, "serve_forever", lambda: seen.append(list(steps)))
+    monkeypatch.setattr(AccountsService, "server", lambda oauth, port: httpd)
+    assert AccountsService.serve(oauth, 0) == 0
+    assert seen == [["erase", "usage"]]
+    assert steps == ["erase", "usage"]
