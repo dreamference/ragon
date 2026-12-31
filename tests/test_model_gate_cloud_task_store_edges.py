@@ -575,6 +575,44 @@ def test_a_claim_left_by_a_dead_process_does_not_hold_the_store(
     assert not claim.exists()
 
 
+# A Windows host whose process ends while it gives the store back, before it has written the file
+# that gives it the right to remove its claim. Where there is `fcntl`, a byte lock of the same kind.
+DIES_WHILE_IT_LEAVES = """
+import errno, os, sys
+from types import SimpleNamespace
+from dreamference.vllm_server import model_gate_cloud as mgc
+
+if mgc.fcntl is not None:
+    fcntl = mgc.fcntl
+    def locking(descriptor, mode, _length):
+        fcntl.flock(descriptor, fcntl.LOCK_UN if mode == 0 else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    sys.modules["msvcrt"] = SimpleNamespace(locking=locking, LK_UNLCK=0, LK_NBLCK=2)
+    mgc.fcntl = None
+with mgc.CloudTasks(sys.argv[1]).changing():
+    os.fdopen = lambda *_args, **_kwargs: os._exit(7)
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=BlockingIOError,
+    reason="bug #6657: the right is visible before it is written",
+)
+def test_a_host_that_dies_while_it_leaves_does_not_hold_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    died = subprocess.run(
+        [sys.executable, "-c", DIES_WHILE_IT_LEAVES, str(tmp_path)],
+        cwd=Path(__file__).parents[1],
+        check=False,
+    )
+    assert died.returncode == 7
+    assert (tmp_path / mgc.CLAIM_FILE).read_bytes().startswith(b"windows ")
+    host = mgc if mgc.fcntl is None else _windows_host(monkeypatch)
+    tasks = host.CloudTasks(str(tmp_path))
+    assert tasks.add_environment("acme", REPO) in tasks.load()["environments"]
+
+
 def _files_of_a_change(module, store: Path) -> tuple[list[str], bytes | None, list[str]]:
     """The files of an unused store while `module` changes it, the claim's text, the files after."""
     claim = store / ".cloud-store.claim"
