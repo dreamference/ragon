@@ -47,12 +47,12 @@ from dreamference.remote.remote_box import (
     READY_MARK,
     RemoteBox,
 )
-from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+from dreamference.remote.remote_public_certificate import HTTP_OK, RemotePublicCertificate
 from dreamference.remote.remote_public_record import RemotePublicRecord
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_record import RemoteRecord
 from dreamference.remote.remote_record_error import RemoteRecordError
-from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
+from dreamference.remote.remote_relay_certificate import DNS_LABEL, RemoteRelayCertificate
 from dreamference.remote.remote_settings import (
     BOX_HOOKS_TUNNEL_PORT,
     BOX_PUBLIC_KEYS,
@@ -72,7 +72,16 @@ RECORD_KEY: Final[str] = "hooks_name"
 # `--pem` and `--pfx` bundles.
 LEGO_SUFFIXES: Final[frozenset[str]] = frozenset({"crt", "key", "issuer.crt", "json", "pem", "pfx"})
 SETTINGS_FILE: Final[str] = "hooks.json"
+# What `_cleanup_fault` answers for a cleanup record without a name.
+NAMELESS: Final[str] = ".name"
 RECORD_TYPES: Final[tuple[str, ...]] = ("A", "AAAA", "CAA")  # what a hooks name has in the DNS
+# What confirms that a recorded name is the one `on` opened (`_proof`).
+SAVED: Final[str] = "the saved DNS records"
+SWITCHED: Final[str] = "hooks.json"
+CERTIFIED: Final[str] = "the certificate"
+MARKED: Final[str] = "the marker on a DNS record"
+UNPROVEN: Final[str] = ""
+REFUSED: Final[str] = "A name that nothing here confirms is not taken for closed."
 LOCK_FILE: Final[str] = "hooks.lock"
 SETTINGS_KEYS: Final[frozenset[str]] = frozenset({"enabled", "name", "port"})
 # The ports the native listener accepts in it.
@@ -707,6 +716,37 @@ class RemoteHooks:
         return record.get(RECORD_KEY) or (record.get(JOURNAL) or {}).get("name")
 
     @classmethod
+    def _names(cls, record: dict[str, Any], switch: HooksSwitch) -> tuple[str | None, str | None]:
+        """The names `off` closes: the recorded one, and another that only `hooks.json` has."""
+        name = cls._recorded_name(record)
+        return name, switch.other(name)
+
+    @staticmethod
+    def _shown(name: str) -> str:
+        """A name from a file as it is printed: as it is only when it is a plain DNS name."""
+        plain = all(DNS_LABEL.fullmatch(label) for label in name.split("."))
+        return name if plain else f"{name!a}"
+
+    @classmethod
+    def names_to_close(cls, record: dict[str, Any]) -> list[str]:
+        """What `remote setup` says it closes before another box, in its plan and when it does it.
+
+        Args:
+            record: `remote.json`, the old box's.
+
+        Returns:
+            list[str]: The names, as they are printed; "in hooks.json" for something open that no
+            file names; empty when both files say closed.
+        """
+        if not cls._to_close(record):
+            return []
+        name, other = (
+            (None, None) if cls._record_fault(record) else cls._names(record, cls._switch())
+        )
+        names = ([cls._shown(name)] if name else []) + ([f"{other!a}"] if other else [])
+        return names or [f"in {SETTINGS_FILE}"]
+
+    @classmethod
     def stays_closed(cls, record: dict[str, Any]) -> bool:
         """Whether a recorded name was closed, or half closed, after `on`: only `on` opens it again.
 
@@ -976,16 +1016,18 @@ class RemoteHooks:
     def _off(cls) -> int:
         (record, fault), switch = cls._read(), cls._switch()
         if fault or record is None:
-            return cls._off_without_record(fault, switch)
-        name = cls._recorded_name(record)
+            return cls._off_without_record(record, fault, switch)
+        name, other = cls._names(record, switch)
         if not name and switch.closed:
             _say("The hooks name is not on.")
             return 0
         if cls._open_without_name(record):
             record[RECORD_KEY] = name  # closed like any other, also when `off` is repeated
-        other = switch.other(name)
+        here = cls._proof_here(record, name, switch) if name else None
         # What only the switch says stays in it, closed, until everything below is confirmed.
-        unconfirmed = not switch.closed and (not record.get(RECORD_KEY) or other is not None)
+        unconfirmed = not switch.closed and (
+            not record.get(RECORD_KEY) or other is not None or here == SWITCHED
+        )
         left: list[str] = []
         if unconfirmed and not cls._write_switch_unconfirmed(switch.name):
             left.append("the listener on this machine")
@@ -994,14 +1036,11 @@ class RemoteHooks:
             RemoteSettings.write(record)
         if record.get(RECORD_KEY) or unconfirmed:
             left += cls._close_open_name(record, keep_switch=unconfirmed)
-        if name:
-            left += cls._close_records(record, name)
-        if other and not cls._records_are_gone(record, other):
-            left.append(f"the DNS and CAA records of {other}")
+        left += cls._close_names(record, (name, other), here, closed=not left)
         if left:
             _say(f"❌ Not closed: {', '.join(left)}. Run `ragon-admin remote hooks off` again.")
             return 1
-        return cls._settle(record, name, unconfirmed)
+        return cls._settle(record, name)
 
     @classmethod
     def _close_open_name(cls, record: dict[str, Any], keep_switch: bool) -> list[str]:
@@ -1015,27 +1054,183 @@ class RemoteHooks:
         return left
 
     @classmethod
-    def _close_records(cls, record: dict[str, Any], name: str) -> list[str]:
-        """The step of `off` after the exposure, for the recorded name; what is left of it."""
-        left, journal = [], record.get(JOURNAL)
-        restored = (
-            HooksCertificate.restore(name, journal)
-            if journal
-            else cls._records_are_gone(record, name)
-        )
-        if not restored:
-            left.append("the DNS and CAA records")
-        if not cls.remove_certificate(name):
+    def _close_names(
+        cls,
+        record: dict[str, Any],
+        names: tuple[str | None, str | None],
+        here: str | None,
+        closed: bool,
+    ) -> list[str]:
+        """The steps of `off` after the exposure, for both of `_names`; what is left of them."""
+        name, other = names
+        left = cls._close_records(record, name, here, closed) if name else []
+        if other and not cls._records_are_gone(record, other):
+            left.append(f"the DNS and CAA records of {cls._shown(other)}")
+        # The certificate last: it may be all that confirms the name to a repeated `off`.
+        if name and closed and not left and not cls.remove_certificate(name.lower()):
             left.append("the certificate files")
         return left
 
     @classmethod
-    def _settle(cls, record: dict[str, Any], name: str | None, unconfirmed: bool) -> int:
+    def _close_records(
+        cls, record: dict[str, Any], name: str, here: str | None, closed: bool
+    ) -> list[str]:
+        """The step of `off` after the exposure, for the recorded name; what is left of it.
+
+        Args:
+            record: `remote.json`.
+            name: The recorded name.
+            here: What `_proof_here` found.
+            closed: Whether the box, the tunnel and the listener are closed.
+
+        Returns:
+            list[str]: Empty when its DNS records are gone and it was the confirmed name.
+        """
+        left, journal = ["the DNS and CAA records"], record.get(JOURNAL)
+        proof = cls._proof(record, name, here)
+        if not proof:
+            if proof is not None:
+                cls._say_unproven(name, journal, closed)
+            return left
+        # The marker goes with the records: until all is closed, the switch keeps the name (closed).
+        if proof == MARKED and not cls._switch().name and not cls._write_switch_unconfirmed(name):
+            return left
+        name = name.lower()  # as `on` wrote it
+        if journal:
+            gone = cls._found_zone(name) is not None and HooksCertificate.restore(
+                name, {**journal, "name": journal["name"].lower()}
+            )
+        else:
+            gone = cls._records_are_gone(record, name)
+        return [] if gone else left
+
+    @classmethod
+    def _proof(cls, record: dict[str, Any], name: str, here: str | None) -> str | None:
+        """What confirms that the recorded name is the one `on` opened.
+
+        The one judge for `off`, with and without a cleanup record: a name that a person typed into
+        `remote.json` is a hint, and an empty DNS answer for it says nothing of the real name.
+
+        Args:
+            record: `remote.json`.
+            name: The recorded name.
+            here: What `_proof_here` found, before `off` closed the switch.
+
+        Returns:
+            str | None: `SAVED`, `SWITCHED`, `CERTIFIED` or `MARKED`; `UNPROVEN` when nothing
+            confirms it; None when what could confirm it was not read (it is said).
+        """
+        if here is not None:
+            return here
+        if journal := record.get(JOURNAL):
+            marked = cls._is_marked(name.lower(), journal["marker"])
+            if marked is not False:
+                return MARKED if marked else None
+        _, unread = cls._page_name()
+        if unread is not None:
+            _say(f"❌ {unread}: {name} may be the public page's name.")
+            return None
+        return UNPROVEN
+
+    @classmethod
+    def _proof_here(cls, record: dict[str, Any], name: str, switch: HooksSwitch) -> str | None:
+        """The part of `_proof` that needs no DNS; None when the files here do not decide it."""
+        name, (page, unread) = name.lower(), cls._page_name()
+        taken = (str(record.get("relay_name")).lower(), page)
+        if name in taken or not cls.valid_name(name, record):
+            return UNPROVEN
+        if saved := cls._saved_names(record.get(JOURNAL) or {}):
+            return SAVED if name in saved else UNPROVEN
+        # The page's certificate is in the same folder: it must not pass for the hooks name's.
+        held = (cls.certificate_files(name, staging=stage) for stage in (False, True))
+        if unread is None and any(held):
+            return CERTIFIED  # asked first: hooks.json is kept only as the last evidence here
+        return SWITCHED if (switch.name or "").lower() == name else None
+
+    @staticmethod
+    def _page_name() -> tuple[str, str | None]:
+        """The public page's name ("" without one), and why its record cannot be read, or None."""
+        try:
+            page = RemotePublicRecord.read()
+        except RemoteRecordError as error:
+            return "", str(error)
+        return page.public_name.lower() if page else "", None
+
+    @staticmethod
+    def _saved_names(journal: dict[str, Any]) -> set[str]:
+        """The names of the DNS records that `on` displaced and the cleanup record keeps."""
+        saved = (item.get("name") for item in (journal.get("removed") or {}).values())
+        return {item.lower() for item in saved if isinstance(item, str) and item}
+
+    @classmethod
+    def _is_marked(cls, name: str, marker: str) -> bool | None:
+        """Whether a DNS record of the name has the marker; None when that could not be read."""
+        zone = cls._found_zone(name)
+        if zone is None:
+            # `zone_id` gives None for no zone and for no answer: only the first says anything.
+            parent = ".".join(name.split(".")[-2:])
+            status, _ = HooksCertificate._cloudflare("GET", f"/zones?name={parent}")
+            return False if status == HTTP_OK else None
+        lists = cls._dns_records(zone, name)
+        if any(item.get("comment") == marker for records in lists for item in records or []):
+            return True
+        if None in lists:
+            _say(f"❌ The DNS records of {name} could not be read: the cleanup record stays.")
+            return None
+        return False
+
+    @staticmethod
+    def _dns_records(zone: str, name: str) -> list[list[dict[str, Any]] | None]:
+        """Cloudflare's records of a name for every kind in `RECORD_TYPES`; None for one not read."""
+        return [
+            RemoteRelayCertificate._records(zone, name, kind, HooksCertificate)
+            for kind in RECORD_TYPES
+        ]
+
+    @classmethod
+    def _say_unproven(cls, name: str, journal: dict[str, Any] | None, closed: bool) -> None:
+        """Why `off` does not go by a recorded name that nothing confirms, and the ways out.
+
+        Args:
+            name: The recorded name.
+            journal: The cleanup record, or None.
+            closed: Whether the box, the tunnel and the listener are closed: only then may the
+                name be taken out, as the next `off` does not ask the box without one.
+        """
+        keys = f"`{RECORD_KEY}`" + (f" and `{JOURNAL}{NAMELESS}`" if journal else "")
+        parts = f"`{RECORD_KEY}`" + (f" and `{JOURNAL}`" if journal else "")
+        _say(
+            f"❌ Nothing confirms {cls._shown(name)} as the name that `hooks on` opened: no saved DNS "
+            "record, no certificate, no hooks.json and no marked DNS record. Nothing of it was "
+            "deleted, and remote.json keeps what it says."
+        )
+        if journal and (saved := cls._saved_names(journal)):
+            names = " and ".join(cls._shown(item) for item in sorted(saved))
+            _say(f"   The saved DNS records are those of {names}.")
+        _say(
+            f"   Take the original name from a trusted copy of remote.json, set {keys} to it, and run "
+            "`ragon-admin remote hooks off` again."
+        )
+        look = "   Without such a copy, look at the old DNS records in Cloudflare by hand"
+        _say(
+            f"{look}: those that `hooks on` made have the comment {journal['marker']!a}."
+            if journal
+            else f"{look}: nothing here tells which are ragon's."
+        )
+        _say(
+            f"   When none of ragon's is left there, take {parts} out of remote.json (keep a copy) and "
+            "run `ragon-admin remote hooks off` again: that clears the state."
+            if closed
+            else "   Leave remote.json as it is until the box, the tunnel and the listener are closed."
+        )
+
+    @classmethod
+    def _settle(cls, record: dict[str, Any], name: str | None) -> int:
         """The end of `off`, with everything confirmed: neither file says anything of a name now."""
         if name:
             kept = {k: v for k, v in record.items() if k not in (RECORD_KEY, JOURNAL)}
             RemoteSettings.write(kept)
-        if unconfirmed:
+        if not cls._switch().closed:
             try:
                 cls._write_switch_off()
             except OSError:
@@ -1043,14 +1238,16 @@ class RemoteHooks:
                 return 1
         if name:
             _say(
-                f"✅ {name} is closed: the box, the tunnel, the records and the certificate are gone."
+                f"✅ {cls._shown(name)} is closed: the box, the tunnel, the records and the certificate are gone."
             )
         else:
             _say("✅ The hooks name is closed on this machine, the box and the tunnel.")
         return 0
 
     @classmethod
-    def _off_without_record(cls, fault: str | None, switch: HooksSwitch) -> int:
+    def _off_without_record(
+        cls, record: dict[str, Any] | None, fault: str | None, switch: HooksSwitch
+    ) -> int:
         """`off` when `remote.json` cannot say which box or name it was: the listener alone."""
         if fault is None and switch.closed:
             _say("The hooks name is not on.")
@@ -1059,17 +1256,63 @@ class RemoteHooks:
         _say(f"❌ Not confirmed closed: {fault or 'remote.json is missing'}.")
         _say(f"   The listener on this machine {'is off' if closed else 'could not be closed'}.")
         _say(
-            "   Restore remote.json, then run `ragon-admin remote hooks off` again. If it is gone for "
+            cls._nameless_advice(record, switch)
+            or "   Restore remote.json, then run `ragon-admin remote hooks off` again. If it is gone for "
             "good, check the box's rule and the name's DNS records by hand, then delete hooks.json."
         )
         return 1
 
     @classmethod
+    def _nameless_advice(cls, record: dict[str, Any] | None, switch: HooksSwitch) -> str | None:
+        """How to mend a cleanup record without a name; None when that is not what is wrong.
+
+        Both ways leave a name in `hooks_name`, so the next `off` asks the box. A record that lacks
+        more is taken out, never completed: with a made-up marker `off` would find none of its DNS
+        records and call them gone.
+        """
+        if record is None:
+            return None
+        journal, recorded = record.get(JOURNAL), record.get(RECORD_KEY, "")
+        if not isinstance(journal, dict) or not isinstance(recorded, str):
+            return None
+        if cls._cleanup_fault(journal) != NAMELESS:
+            return None
+        known = "the host in the skill URL"
+        for source, name in ((RECORD_KEY, recorded), (SETTINGS_FILE, switch.name)):
+            if name and cls.valid_name(name, record):
+                known = f"{source} says {name!a}"
+                break
+        if cls._cleanup_fault({**journal, "name": "x"}) is None:
+            return (
+                f"   In remote.json, set `{RECORD_KEY}` and `{JOURNAL}{NAMELESS}` to the hooks name "
+                f"({known}), then run `ragon-admin remote hooks off` again. {REFUSED}"
+            )
+        return (
+            f"   In remote.json, first set `{RECORD_KEY}` to the hooks name ({known}); only then take "
+            f"`{JOURNAL}` out, as it lacks more than the name (keep a copy). Then run `ragon-admin "
+            "remote hooks off` again: it closes the box and, for a confirmed name, lists the DNS "
+            f"records to delete by hand. {REFUSED}"
+        )
+
+    @staticmethod
+    def _found_zone(name: str) -> str | None:
+        """The DNS zone of a name that `off` closes; says so when it is not found."""
+        zone = HooksCertificate.zone_id(name)
+        if zone is None:
+            _say(
+                f"❌ The DNS zone of {name} could not be found with the Cloudflare token on this "
+                "machine, so its DNS and CAA records are not closed."
+            )
+        return zone
+
+    @classmethod
     def _records_are_gone(cls, record: dict[str, Any], name: str) -> bool:
         """Whether no DNS record is left of a name without a cleanup record; lists what is there.
 
-        None is deleted: without a cleanup record nothing proves which are ragon's. A name that `on`
-        would not take (no DNS name, the box's, the relay's, the public page's) has none of ours.
+        None is deleted: without a cleanup record nothing proves which are ragon's. The name itself is
+        confirmed: `_proof` judged the recorded one, and the other is what `hooks.json` says. One of
+        `hooks.json` that `on` would not take (no DNS name, the box's, the relay's, the public
+        page's) has none of ours.
 
         Args:
             record: `remote.json`.
@@ -1079,21 +1322,17 @@ class RemoteHooks:
             bool: True when Cloudflare answered for every kind and holds none.
         """
         name = name.lower()
-        try:
-            page = RemotePublicRecord.read()
-        except RemoteRecordError as error:
-            _say(f"❌ {error}: {name} may be the public page's name.")
+        page, unread = cls._page_name()
+        if unread is not None:
+            _say(f"❌ {unread}: {cls._shown(name)} may be the public page's name.")
             return False
-        taken = {str(record.get("relay_name")).lower(), page.public_name.lower() if page else ""}
+        taken = (str(record.get("relay_name")).lower(), page)
         if name in taken or not cls.valid_name(name, record):
             return True
-        zone = HooksCertificate.zone_id(name)
+        zone = cls._found_zone(name)
         if zone is None:
             return False
-        lists = [
-            RemoteRelayCertificate._records(zone, name, kind, HooksCertificate)
-            for kind in RECORD_TYPES
-        ]
+        lists = cls._dns_records(zone, name)
         held = [item for records in lists for item in records or []]
         if held:
             _say(
@@ -1116,10 +1355,10 @@ class RemoteHooks:
         Returns:
             bool: True when no name was recorded or the old box's is closed.
         """
-        if not cls._to_close(record):
+        names = cls.names_to_close(record)
+        if not names:
             return True
-        name = "" if cls._record_fault(record) else cls._recorded_name(record)
-        name = name or "in hooks.json"
+        name = " and ".join(names)
         old = record["dns_name"]
         _say(f"🔒 The hooks name {name} belongs to {old}: closing it before {dns_name} is set up…")
         if cls._off() == 0:

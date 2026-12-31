@@ -26,16 +26,13 @@
 4867 tests/test_native_service_port_conflicts.py::test_relay_unwinds_on_port_conflict
 4867 tests/test_service_port_conflicts.py::test_occupied_second_port
 4867 tests/test_service_port_conflicts.py::test_occupied_service_port
-4887 tests/test_release_install.py::test_the_dev_extra_does_not_require_macos_13_wheels_on_macos_12
 4901 ragon-rs/sync/tests/sync.rs::remote_delete_and_archive_are_retried_after_a_local_failure
 4909 ragon-rs/sync/tests/cli_commands.rs::enable_moves_existing_pairing_to_new_port
 4912 ragon-rs/sync/tests/live.rs::executed_send_ack_survives_disconnect
-5095 tests/test_remote_hooks_closure.py::test_setup_plan_names_switch_only_hooks
 5108 tests/test_account_lifecycle.py::test_slow_erasure_allows_an_unrelated_account_write
 5220 tests/test_node.py::test_fetch_reports_or_acknowledges_results
 5220 tests/test_node.py::test_fetch_reports_that_a_finished_job_changed_no_files
 5400 ragon-rs/web/src/public_log.rs::restoring_counts_keeps_complete_rows_before_a_cut_last_line
-5455 tests/test_install_ps1.py::test_reads_release_checksums_under_a_literal_bracketed_temp_path
 5461 ragon-web-rs/src/fetch.rs::a_short_page_about_human_checks_is_read
 4428 ragon-rs/web/src/admin/ask.rs::changing_the_model_includes_the_model_name_field_in_the_ask_reference
 4427 ragon-rs/web/src/admin/ask.rs::an_audit_retention_answer_in_other_words_still_cites_the_retention_fact

@@ -223,9 +223,9 @@ class RemoteAccess:
             run["dns_name"], run["overlay_name"], run["ssh_to"], box_only, run["scope"]
         ):
             print(line)
-        existing = run["existing"] or {}
-        if existing.get(HOOKS_RECORD_KEY) and existing["dns_name"] != run["dns_name"]:
-            print(f"  On {existing['dns_name']}: close the hooks name {existing[HOOKS_RECORD_KEY]}")
+        shown = cls._hooks_to_close(run)
+        for name in shown[1]:
+            print(f"  On {shown[0]}: close the hooks name {name}")
         if not yes and not cls._confirm("Go ahead?"):
             print("Nothing changed.")
             return 1
@@ -234,6 +234,14 @@ class RemoteAccess:
             run, code = cls._setup_inputs(dns_name, ssh_to, ca_scope)
             if run is None:
                 return code
+            found = cls._hooks_to_close(run)
+            if found != shown:
+                print("❌ What setup would close is not what its plan showed: nothing was changed.")
+                for when, (old, names) in (("The plan", shown), ("Now", found)):
+                    closes = f"the hooks name {' and '.join(names)}" if names else "no hooks name"
+                    print(f"   {when}: {f'{closes} on {old}' if old else 'no other box'}")
+                print("   To see the new plan, run `ragon-admin remote setup` again.")
+                return 1
             run["yes"] = yes
             run["narrow_ca"] = narrow_ca
             return cls._setup_stages(run, box_only)
@@ -267,6 +275,22 @@ class RemoteAccess:
             return cls._setup_box_only(run)
         stages = (cls._stage_control_plane, cls._stage_box, cls._stage_tunnel, cls._stage_node_peer)
         return 0 if all(stage(run) for stage in stages) else 1
+
+    @staticmethod
+    def _hooks_to_close(run: dict[str, Any]) -> tuple[str | None, list[str]]:
+        """The old box that `setup` leaves, and the hooks names it closes there first.
+
+        Args:
+            run: The facts of `_setup_inputs`.
+
+        Returns:
+            tuple[str | None, list[str]]: The box and the names as they are printed; no box and no
+            name when the setup is the first or stays on its box.
+        """
+        existing = run["existing"]
+        if not existing or existing["dns_name"] == run["dns_name"]:
+            return None, []
+        return existing["dns_name"], RemoteHooks.names_to_close(existing)
 
     @classmethod
     def _setup_inputs(

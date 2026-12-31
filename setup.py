@@ -74,7 +74,10 @@ setup(
             "openpyxl>=3.1.5",
             "python-pptx>=1.0.2",
             "pypdf>=7.2.0",
-            "pypdfium2==5.15.2; sys_platform != 'win32' or platform_machine != 'ARM64'",
+            # 5.15.2 ships wheels for macOS 13 and later; macOS 12 (Darwin 21) takes the Mac pin.
+            "pypdfium2==5.15.2; (sys_platform != 'win32' or platform_machine != 'ARM64')"
+            " and (sys_platform != 'darwin' or '21.' not in platform_release)",
+            "pypdfium2==5.11.0; sys_platform == 'darwin' and '21.' in platform_release",
             "reportlab==5.1.2",
             "markdown>=3.7",
             # The terminal tests of the built `ragon` (tests/test_ragon_node_slash.py and the

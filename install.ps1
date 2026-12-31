@@ -1041,7 +1041,7 @@ function Save-NodeRecord($Paths, [string]$Tag, [string[]]$Created, [int]$Port, [
 # puts them back at once.
 function Invoke-NodeSidecars($Paths, $Tools, $Expect) {
     $Zip = Join-Path $Paths.Root "sidecars.zip"
-    Copy-Item -Force -Path $Expect.SidecarZip -Destination $Zip
+    Copy-Item -Force -LiteralPath $Expect.SidecarZip -Destination $Zip
     try {
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Zip).Hash.ToLower() -ne $Expect.Sidecars) {
             throw "the sidecar archive changed after it was checked; nothing was installed."
@@ -1166,14 +1166,14 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         foreach ($File in $ClientBinaries) {
             $Name = Split-Path -Leaf $File
             $Placed = Join-Path $Paths.Bin $Name
-            Copy-Item -Force -Path $File -Destination $Placed
+            Copy-Item -Force -LiteralPath $File -Destination $Placed
             if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Placed).Hash.ToLower() -ne $Expect.Binaries[$Name]) {
                 throw "$Name changed after it was checked; nothing was installed."
             }
         }
         # The zip is copied where users cannot write and checked again there, then unpacked from it.
         $Zip = Join-Path $Paths.Root "engine.zip"
-        Copy-Item -Force -Path $EngineZip -Destination $Zip
+        Copy-Item -Force -LiteralPath $EngineZip -Destination $Zip
         try {
             if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Zip).Hash.ToLower() -ne $Expect.Engine) {
                 throw "the engine zip changed after it was checked; nothing was installed."
@@ -1981,13 +1981,13 @@ function Test-Signature([string]$Keygen, [string]$Signers, [string]$Namespace, [
         $Process = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) "cmd.exe") `
             -ArgumentList '/d /v:off /s /c "%RAGON_VERIFY%"' -NoNewWindow -Wait -PassThru
     } finally { Remove-Item Env:RAGON_VERIFY }
-    $script:VerifyOutput = (@(Get-Content -Path $Out, $Err) -join " ").Trim()
+    $script:VerifyOutput = (@(Get-Content -LiteralPath $Out, $Err) -join " ").Trim()
     return ($Process.ExitCode -eq 0)
 }
 
 function Read-Sums([string]$Path) {
     $Table = @{}
-    foreach ($Line in (Get-Content -Path $Path)) {
+    foreach ($Line in (Get-Content -LiteralPath $Path)) {
         $Parts = $Line.Trim() -split "\s+"
         if ($Parts.Count -ge 2) { $Table[$Parts[1].TrimStart("*")] = $Parts[0].ToLower() }
     }
@@ -2154,7 +2154,7 @@ try {
                 if (-not (Test-Signature $Keygen $Signers "ragon-release-key" $NewKeySig $NewKey)) {
                     Fail "release $Tag names a new release key that no trusted key has signed; nothing was installed."
                 }
-                $Lines += Get-Signers (Get-Content -Path $NewKey)
+                $Lines += Get-Signers (Get-Content -LiteralPath $NewKey)
             }
             # LF and no byte-order mark, which ssh-keygen reads as it reads a file written on Linux.
             [IO.File]::WriteAllText($Signers, (($Lines -join "`n") + "`n"))
@@ -2455,7 +2455,7 @@ try {
     Lock-File $SumsFile
     if ($null -ne $Signed) {
         if (-not $Signed.ContainsKey($SumsName)) { Fail "SHA256SUMS has no checksum for $SumsName; nothing was installed." }
-        if ((Get-FileHash -Algorithm SHA256 -Path $SumsFile).Hash.ToLower() -ne $Signed[$SumsName]) {
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $SumsFile).Hash.ToLower() -ne $Signed[$SumsName]) {
             Fail "$SumsName does not match its checksum in SHA256SUMS; nothing was installed."
         }
     }
@@ -2488,7 +2488,7 @@ try {
         if (-not $Assets.ContainsKey($ZipName)) { Fail "release $Tag carries no $ZipName; nothing was installed." }
         if (-not $Signed.ContainsKey($ZipName)) { Fail "SHA256SUMS has no checksum for $ZipName; nothing was installed." }
         $ZipFile = Get-Asset $ZipName
-        if ((Get-FileHash -Algorithm SHA256 -Path $ZipFile).Hash.ToLower() -ne $Signed[$ZipName]) {
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $ZipFile).Hash.ToLower() -ne $Signed[$ZipName]) {
             Fail "$ZipName does not match its checksum in SHA256SUMS; nothing was installed."
         }
         if (-not (Test-ZipEntriesSafe $ZipFile (Join-Path $Work "zip-check"))) { Fail "$ZipName has an entry outside its folder; nothing was installed." }
@@ -2496,7 +2496,7 @@ try {
         $NodeExpect.Engine = $Signed[$ZipName]
         # Kept past the clean-up of $Work below: the node is placed after the sandbox step.
         $NodeEngineZip = Join-Path ([IO.Path]::GetTempPath()) ("ragon-engine-" + [Guid]::NewGuid().ToString("N") + ".zip")
-        Move-Item -Force -Path $ZipFile -Destination $NodeEngineZip
+        Move-Item -Force -LiteralPath $ZipFile -Destination $NodeEngineZip
         # The sidecars' signed archive (bar W13), beside the engine zip: every sidecar program and the
         # voice and image models. A release without one installs a node without sidecars.
         $SidecarName = "ragon-sidecars-$($Tag.TrimStart('v'))-windows-x86_64.zip"
@@ -2507,12 +2507,12 @@ try {
         if ($Assets.ContainsKey($SidecarName)) {
             if (-not $Signed.ContainsKey($SidecarName)) { Fail "SHA256SUMS has no checksum for $SidecarName; nothing was installed." }
             $SidecarFile = Get-Asset $SidecarName
-            if ((Get-FileHash -Algorithm SHA256 -Path $SidecarFile).Hash.ToLower() -ne $Signed[$SidecarName]) {
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $SidecarFile).Hash.ToLower() -ne $Signed[$SidecarName]) {
                 Fail "$SidecarName does not match its checksum in SHA256SUMS; nothing was installed."
             }
             $NodeExpect.Sidecars = $Signed[$SidecarName]
             $NodeExpect.SidecarZip = Join-Path ([IO.Path]::GetTempPath()) ("ragon-sidecars-" + [Guid]::NewGuid().ToString("N") + ".zip")
-            Move-Item -Force -Path $SidecarFile -Destination $NodeExpect.SidecarZip
+            Move-Item -Force -LiteralPath $SidecarFile -Destination $NodeExpect.SidecarZip
         } else {
             Say "  release $Tag carries no $SidecarName; the node is installed without sidecars"
         }
@@ -2535,11 +2535,11 @@ try {
             if ($null -eq $AllSums) { $AllSums = Read-Sums (Get-Asset "SHA256SUMS") }
             if (-not $AllSums.ContainsKey($SetupName)) { Fail "SHA256SUMS has no checksum for $SetupName; nothing was installed." }
             $AppSetup = Get-Asset $SetupName
-            $Actual = (Get-FileHash -Algorithm SHA256 -Path $AppSetup).Hash.ToLower()
+            $Actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $AppSetup).Hash.ToLower()
             if ($Actual -ne $AllSums[$SetupName]) { Fail "$SetupName does not match its checksum; nothing was installed." }
             # SmartScreen's first-run check is for files marked as coming from the internet, which
             # browsers mark; make sure this one carries no such mark.
-            Unblock-File -Path $AppSetup
+            Unblock-File -LiteralPath $AppSetup
         }
     }
 
@@ -2560,7 +2560,7 @@ try {
             if ($null -eq $AllSums) { $AllSums = Read-Sums (Get-Asset "SHA256SUMS") }
             if (-not $AllSums.ContainsKey($MirrorName)) { Fail "SHA256SUMS has no checksum for $MirrorName; nothing was installed." }
             $PluginMirror = Get-Asset $MirrorName
-            $Actual = (Get-FileHash -Algorithm SHA256 -Path $PluginMirror).Hash.ToLower()
+            $Actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $PluginMirror).Hash.ToLower()
             if ($Actual -ne $AllSums[$MirrorName]) { Fail "$MirrorName does not match its checksum in SHA256SUMS; nothing was installed." }
         }
     }
@@ -2578,8 +2578,8 @@ try {
         New-Item -ItemType Directory -Force -Path $MirrorParent | Out-Null
         $MirrorStage = Join-Path $MirrorParent ".$MirrorName.new"
         $MirrorDest = Join-Path $MirrorParent $MirrorName
-        Move-Item -Force -Path $PluginMirror -Destination $MirrorStage
-        Move-Item -Force -Path $MirrorStage -Destination $MirrorDest
+        Move-Item -Force -LiteralPath $PluginMirror -Destination $MirrorStage
+        Move-Item -Force -LiteralPath $MirrorStage -Destination $MirrorDest
         $PluginMirrorInstalled = $MirrorDest
     }
 
@@ -2967,8 +2967,8 @@ if ($Role -eq "node") {
         $NodeExpect.PluginMirror = $PluginMirrorInstalled
         $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso $NodeWeb $PairingV2
     } finally {
-        if ($NodeEngineZip) { Remove-Item -Force -Path $NodeEngineZip -ErrorAction SilentlyContinue }
-        if ($NodeExpect.SidecarZip) { Remove-Item -Force -Path $NodeExpect.SidecarZip -ErrorAction SilentlyContinue }
+        if ($NodeEngineZip) { Remove-Item -Force -LiteralPath $NodeEngineZip -ErrorAction SilentlyContinue }
+        if ($NodeExpect.SidecarZip) { Remove-Item -Force -LiteralPath $NodeExpect.SidecarZip -ErrorAction SilentlyContinue }
     }
     # The node's own copy: the firewall opens TCP 3100 for it alone, and the ragon on this shell's
     # PATH is the per-user client copy (the machine PATH reaches only new shells, never with -NoPath).

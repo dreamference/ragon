@@ -8,6 +8,7 @@ import json
 
 import pytest
 
+from dreamference.cli.dreamference_cli_controller import main
 from dreamference.remote import RemoteAccess, RemoteBox, RemoteHooks, RemoteSettings, RemoteTunnel
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
 from tests.test_remote_hooks import BOX, HOOKS, OTHER_BOX, setup_world, world  # noqa: F401 - fixtures
@@ -267,7 +268,6 @@ def test_setup_for_another_box_closes_what_only_the_switch_says(setup_world):  #
     assert _held() == {"enabled": False}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5095: the setup plan omits switch-only hooks closure")
 def test_setup_plan_names_switch_only_hooks(setup_world, monkeypatch, capsys):  # noqa: F811
     _switch(_on())
     assert "hooks_name" not in RemoteSettings.read()
@@ -300,3 +300,463 @@ def test_an_open_name_closes_in_one_run_as_before(world):  # noqa: F811
     assert RemoteHooks.off() == 0
     assert world.events[:4] == ["box:upload", "box:script", "tunnel:plain", "restart-chat"]
     assert _held() == {"enabled": False}
+
+
+# -- what the two commands say of a name they close, or cannot close (#5095) --------------------------
+
+
+def _ragon_admin(*args):
+    """The exit status of `ragon-admin remote …`, through the command line's own parser."""
+    with pytest.raises(SystemExit) as ended:
+        main(["remote", *args])
+    return int(ended.value.code or 0)
+
+
+def _planned(out):
+    """The hooks names in the plan of `remote setup`, in its order."""
+    mark = "close the hooks name "
+    lines = [line for line in out.splitlines() if line.startswith(f"  On {BOX}: {mark}")]
+    return [line.partition(mark)[2] for line in lines]
+
+
+def _plan(monkeypatch, capsys, box=OTHER_BOX):
+    """The names that `remote setup` lists to a person who then answers no."""
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr("builtins.input", lambda *_: "n")
+        assert _ragon_admin("setup", box) == 1
+    out = capsys.readouterr().out
+    assert "Nothing changed." in out
+    return _planned(out)
+
+
+def _without_zone(patch):
+    """Cloudflare answers, and holds no zone for any name."""
+    answers = RemotePublicCertificate._cloudflare.__func__
+
+    def cloudflare(cls, method, path, body=None):
+        if path.startswith("/zones?name="):
+            return 200, {"result": []}
+        return answers(cls, method, path, body)
+
+    patch.setattr(RemotePublicCertificate, "_cloudflare", classmethod(cloudflare))
+
+
+def test_the_setup_plan_lists_a_name_that_only_the_switch_has(
+    setup_world,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    _switch(_on(OTHER))
+    assert _plan(monkeypatch, capsys) == [f"{OTHER!a}"], "the plan leaves out the switch's name"
+    assert _held() == _on(OTHER) and setup_world.uploads == []
+    assert _ragon_admin("setup", OTHER_BOX, "--yes") == 0
+    assert f"The hooks name {OTHER!a} belongs to {BOX}" in capsys.readouterr().out
+    assert _held() == {"enabled": False}
+
+
+def test_the_setup_plan_lists_both_names_when_the_files_differ(
+    setup_world,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    assert _ragon_admin("hooks", "on") == 0
+    _switch(_on(OTHER))
+    planned = _plan(monkeypatch, capsys)
+    assert planned == [HOOKS, f"{OTHER!a}"], "the plan leaves out one of two names"
+    # The closing goes by the same names: a DNS record of either one stops it.
+    _listed(setup_world, OTHER)
+    assert _ragon_admin("setup", OTHER_BOX, "--yes") == 1
+    assert f"The hooks name {' and '.join(planned)} belongs to {BOX}" in capsys.readouterr().out
+    _unlist(setup_world, OTHER)
+    assert _ragon_admin("setup", OTHER_BOX, "--yes") == 0
+    assert _held() == {"enabled": False}
+    assert not [r for r in setup_world.records if r["name"] in (HOOKS, OTHER)]
+
+
+def test_the_setup_plan_lists_a_name_that_only_the_cleanup_record_has(
+    setup_world,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    assert _ragon_admin("hooks", "on") == 0
+    RemoteSettings.write({k: v for k, v in RemoteSettings.read().items() if k != "hooks_name"})
+    RemoteSettings.path(SWITCH).unlink()
+    assert _plan(monkeypatch, capsys) == [HOOKS], "the plan leaves out the cleanup record's name"
+    assert _ragon_admin("setup", OTHER_BOX, "--yes") == 0
+    assert f"{HOOKS} is closed" in capsys.readouterr().out
+
+
+def test_the_setup_plan_lists_an_open_switch_without_a_name(
+    setup_world,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    _switch({"enabled": True, "port": 3110})
+    planned = _plan(monkeypatch, capsys)
+    assert planned == ["in hooks.json"], "the plan leaves out a switch without a name"
+    assert _ragon_admin("setup", OTHER_BOX, "--yes") == 0
+    assert _held() == {"enabled": False}
+
+
+def test_the_setup_plan_lists_no_hooks_name_that_stays_as_it_is(
+    setup_world,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    _switch({"enabled": False, "name": OTHER})
+    assert _plan(monkeypatch, capsys) == [], "both files say closed"
+    _switch(_on())
+    assert _plan(monkeypatch, capsys, BOX) == [], "the same box keeps its name"
+
+
+def test_off_names_the_field_of_a_cleanup_record_without_a_name(world, capsys):  # noqa: F811
+    assert _ragon_admin("hooks", "on") == 0
+    record = RemoteSettings.read()
+    del record["hooks_cleanup"]["name"]
+    RemoteSettings.write(record)
+    capsys.readouterr()
+    assert _ragon_admin("hooks", "off") == 1
+    out = capsys.readouterr().out
+    advice = (
+        f"set `hooks_name` and `hooks_cleanup.name` to the hooks name (hooks_name says {HOOKS!a})"
+    )
+    assert advice in out, "off does not say which field to mend"
+    assert "Restore remote.json" not in out and RemoteSettings.read() == record
+    # Done as told, the refusal ends, and what `on` made is taken back.
+    record["hooks_cleanup"]["name"] = HOOKS
+    RemoteSettings.write(record)
+    world.events.clear()
+    assert _ragon_admin("hooks", "off") == 0
+    assert "box:upload" in world.events and not [r for r in world.records if r["name"] == HOOKS]
+    assert not {"hooks_name", "hooks_cleanup"} & set(RemoteSettings.read())
+
+
+def test_off_says_how_to_go_on_without_a_cleanup_record_that_lacks_more_than_the_name(
+    world,  # noqa: F811
+    capsys,
+):
+    record = {**RemoteSettings.read(), "hooks_cleanup": {"active": True}}
+    RemoteSettings.write(record)
+    _switch(_on())
+    _listed(world, HOOKS)
+    before = list(world.records)
+    assert _ragon_admin("hooks", "off") == 1
+    out = capsys.readouterr().out
+    first = f"first set `hooks_name` to the hooks name (hooks.json says {HOOKS!a})"
+    assert first in out, "off does not say how to go on without the cleanup record"
+    assert out.index(first) < out.index("take `hooks_cleanup` out"), (
+        "the name has to be there first"
+    )
+    # Nothing proves whose DNS records they are: a made-up marker would only hide them.
+    assert "marker" not in out and RemoteSettings.read() == record
+    record["hooks_name"] = HOOKS
+    del record["hooks_cleanup"]
+    RemoteSettings.write(record)
+    assert _ragon_admin("hooks", "off") == 1
+    assert "delete these DNS records in Cloudflare by hand" in capsys.readouterr().out
+    assert world.records == before and RemoteSettings.read() == record
+    _unlist(world, HOOKS)
+    world.events.clear()
+    assert _ragon_admin("hooks", "off") == 0
+    assert "box:upload" in world.events and _held() == {"enabled": False}
+
+
+def test_off_offers_no_name_that_is_not_one_for_a_cleanup_record(world, capsys):  # noqa: F811
+    RemoteSettings.write({**RemoteSettings.read(), "hooks_cleanup": {"active": True}})
+    for switch in ({"enabled": False}, _on("../../x"), _on(BOX)):
+        _switch(switch)
+        assert _ragon_admin("hooks", "off") == 1
+        out = capsys.readouterr().out
+        assert "to the hooks name (the host in the skill URL)" in out, (
+            "off does not say where it is"
+        )
+        assert "../../x" not in out and BOX not in out
+
+
+def test_off_says_that_the_zone_of_the_switchs_name_was_not_found(
+    world,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    _switch(_on())
+    why = f"The DNS zone of {HOOKS} could not be found"
+    with monkeypatch.context() as patch:
+        _without_zone(patch)
+        assert _ragon_admin("hooks", "off") == 1
+        out = capsys.readouterr().out
+        assert why in out, "off does not say why the switch's name is not closed"
+        assert out.index(why) < out.index(f"Not closed: the DNS and CAA records of {HOOKS}")
+        assert _held() == {"enabled": None, "name": HOOKS}, "still to be confirmed"
+    assert _ragon_admin("hooks", "off") == 0
+    assert why not in capsys.readouterr().out and _held() == {"enabled": False}
+
+
+def test_off_says_that_the_zone_of_the_recorded_name_was_not_found(
+    world,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    assert _ragon_admin("hooks", "on") == 0
+    before = list(world.records)
+    capsys.readouterr()
+    why = f"The DNS zone of {HOOKS} could not be found"
+    with monkeypatch.context() as patch:
+        _without_zone(patch)
+        assert _ragon_admin("hooks", "off") == 1
+        out = capsys.readouterr().out
+        assert why in out, "off does not say why the recorded name is not closed"
+        assert "Not closed: the DNS and CAA records" in out
+        assert world.records == before and RemoteSettings.read()["hooks_name"] == HOOKS
+    assert _ragon_admin("hooks", "off") == 0
+    assert not [r for r in world.records if r["name"] == HOOKS]
+
+
+# -- only what was shown is closed, and only a confirmed name is called closed (#5095) ----------------
+
+WRONG = "hook.example.org"  # a DNS name that `on` could have opened here, and did not
+BY_HAND = "delete these DNS records in Cloudflare by hand"
+
+
+def _setup_while(monkeypatch, change, box=OTHER_BOX):
+    """`remote setup` answered with yes, after `change` was made while its question was open."""
+
+    def answer(*_):
+        change()
+        return "y"
+
+    with monkeypatch.context() as patch:
+        patch.setattr("builtins.input", answer)
+        return _ragon_admin("setup", box)
+
+
+def _state():
+    """Both files as they are on the disk; None for one that is not there."""
+    paths = [RemoteSettings.path(name) for name in ("remote.json", SWITCH)]
+    return [path.read_bytes() if path.exists() else None for path in paths]
+
+
+def _recorded_as(name, journal=True):
+    """After `on`: the record names another host than the one it opened, and nothing else tells."""
+    record = RemoteSettings.read()
+    record["hooks_name"] = name
+    if journal:
+        record["hooks_cleanup"]["name"] = name
+    else:
+        del record["hooks_cleanup"]
+    RemoteSettings.write(record)
+    RemoteSettings.path(SWITCH).unlink()
+
+
+def _without_caa(patch):
+    """Cloudflare lists the addresses of a name and fails on its CAA records."""
+    answers = RemotePublicCertificate._cloudflare.__func__
+
+    def cloudflare(cls, method, path, body=None):
+        return (500, {}) if "type=CAA" in path else answers(cls, method, path, body)
+
+    patch.setattr(RemotePublicCertificate, "_cloudflare", classmethod(cloudflare))
+
+
+def test_setup_closes_no_name_that_came_while_it_asked(
+    setup_world,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    assert _ragon_admin("hooks", "on") == 0
+    after = []
+
+    def change():
+        _switch(_on(OTHER))
+        after.extend([_state(), len(setup_world.uploads), list(setup_world.records)])
+
+    capsys.readouterr()
+    status = _setup_while(monkeypatch, change)
+    out = capsys.readouterr().out
+    assert _planned(out) == [HOOKS], "the person was shown the one name"
+    assert [_state(), len(setup_world.uploads), setup_world.records] == after, (
+        "setup closed a name it had not shown"
+    )
+    assert status == 1 and "nothing was changed" in out
+    new = out.partition("nothing was changed")[2]
+    assert f"{OTHER!a}" in new and "run `ragon-admin remote setup` again" in new
+    # Shown the second time, both are closed.
+    assert _plan(monkeypatch, capsys) == [HOOKS, f"{OTHER!a}"]
+    assert _ragon_admin("setup", OTHER_BOX, "--yes") == 0
+    assert _held() == {"enabled": False}
+
+
+def test_setup_closes_nothing_on_a_box_it_did_not_show(
+    setup_world,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    assert _ragon_admin("hooks", "on") == 0
+    third = "third.example.org"
+    after = []
+
+    def change():
+        RemoteSettings.write({**RemoteSettings.read(), "dns_name": third})
+        after.extend([_state(), len(setup_world.uploads), list(setup_world.records)])
+
+    capsys.readouterr()
+    status = _setup_while(monkeypatch, change)
+    out = capsys.readouterr().out
+    assert [_state(), len(setup_world.uploads), setup_world.records] == after, (
+        "setup went on with an old box it had not shown"
+    )
+    assert status == 1 and third in out.partition("nothing was changed")[2]
+
+
+def test_setup_stops_when_a_shown_name_went_while_it_asked(
+    setup_world,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    _switch(_on(OTHER))
+    after = []
+
+    def change():
+        _switch({"enabled": False})
+        after.extend([_state(), len(setup_world.uploads)])
+
+    status = _setup_while(monkeypatch, change)
+    out = capsys.readouterr().out
+    assert [_state(), len(setup_world.uploads)] == after, (
+        "setup went on with a plan that was no longer true"
+    )
+    assert status == 1 and "nothing was changed" in out
+
+
+def test_off_keeps_the_cleanup_record_of_a_name_that_nothing_confirms(
+    world,  # noqa: F811
+    capsys,
+):
+    assert _ragon_admin("hooks", "on") == 0
+    _recorded_as(WRONG)
+    before = list(world.records)
+    marker = RemoteSettings.read()["hooks_cleanup"]["marker"]
+    capsys.readouterr()
+    for _ in range(2):  # a repeated `off` confirms nothing either
+        status = _ragon_admin("hooks", "off")
+        out = capsys.readouterr().out
+        assert status == 1, "off calls a name closed that it only guessed"
+        record = RemoteSettings.read()
+        assert record["hooks_name"] == WRONG and record["hooks_cleanup"]["marker"] == marker
+        assert f"confirms {WRONG}" in out and "trusted copy of remote.json" in out
+        assert marker in out, "by it ragon's records are known in Cloudflare"
+        assert BY_HAND not in out and world.records == before
+    assert world.unit_hooks[-1] is False, "the box and the tunnel are closed all the same"
+    # With the original name, `off` takes back what `on` made.
+    record["hooks_name"] = record["hooks_cleanup"]["name"] = HOOKS
+    RemoteSettings.write(record)
+    assert _ragon_admin("hooks", "off") == 0
+    assert not [r for r in world.records if r["name"] == HOOKS]
+    assert not {"hooks_name", "hooks_cleanup"} & set(RemoteSettings.read())
+
+
+def test_the_step_that_off_names_clears_a_name_that_nothing_confirms(
+    world,  # noqa: F811
+    capsys,
+):
+    assert _ragon_admin("hooks", "on") == 0
+    _recorded_as(WRONG)
+    capsys.readouterr()
+    world.fail.add("box")
+    assert _ragon_admin("hooks", "off") == 1
+    step = "take `hooks_name` and `hooks_cleanup` out of remote.json"
+    assert step not in capsys.readouterr().out, "the box may still be open"
+    world.fail.clear()
+    assert _ragon_admin("hooks", "off") == 1, "a guessed name is closed once the box answers"
+    assert step in capsys.readouterr().out, "off does not name the step that clears the state"
+    record = RemoteSettings.read()
+    RemoteSettings.write(
+        {k: v for k, v in record.items() if k not in ("hooks_name", "hooks_cleanup")}
+    )
+    assert _ragon_admin("hooks", "off") == 0
+    assert RemoteHooks.status() == 0
+
+
+def test_off_tells_nobody_to_delete_the_records_of_a_name_that_nothing_confirms(
+    world,  # noqa: F811
+    capsys,
+):
+    assert _ragon_admin("hooks", "on") == 0
+    _recorded_as(WRONG, journal=False)
+    _listed(world, WRONG)
+    before = list(world.records)
+    capsys.readouterr()
+    assert _ragon_admin("hooks", "off") == 1
+    out = capsys.readouterr().out
+    assert BY_HAND not in out, "off tells a person to delete the records of a guessed name"
+    assert f"confirms {WRONG}" in out and world.records == before
+    # Without records it is no more certain that the name was the one.
+    _unlist(world, WRONG)
+    assert _ragon_admin("hooks", "off") == 1
+    assert RemoteSettings.read()["hooks_name"] == WRONG
+
+
+def test_off_keeps_the_relays_certificate_when_its_name_was_recorded(world):  # noqa: F811
+    assert _ragon_admin("hooks", "on") == 0
+    RemoteSettings.write({**RemoteSettings.read(), "relay_name": OTHER})
+    _recorded_as(OTHER, journal=False)
+    leaf, _ = RemotePublicCertificate.files(OTHER)
+    leaf.write_text("relay", encoding="utf-8")
+    status = _ragon_admin("hooks", "off")
+    assert leaf.exists(), "off deleted the certificate of the relay"
+    assert status == 1 and RemoteSettings.read()["hooks_name"] == OTHER
+
+
+def test_off_keeps_the_state_while_the_dns_cannot_be_read(
+    world,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    """The marker is the only proof here, and a list that failed does not say it is not there."""
+    world.fail.add("lego")
+    assert _ragon_admin("hooks", "on") == 1
+    world.fail.clear()
+    marked = [r for r in world.records if r["name"] == HOOKS]
+    assert marked and "hooks_cleanup" in RemoteSettings.read()
+    for record in marked:
+        record["type"] = "CAA"  # the one list that fails is the one that has it
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        _without_caa(patch)
+        assert _ragon_admin("hooks", "off") == 1
+    out = capsys.readouterr().out
+    assert "hooks_cleanup" in RemoteSettings.read()
+    assert "out of remote.json" not in out, "an unread list is no reason to clear the state"
+    assert _ragon_admin("hooks", "off") == 0
+    assert not [r for r in world.records if r["name"] == HOOKS]
+
+
+def test_a_name_that_only_the_marker_confirmed_stays_confirmed_after_a_failed_off(
+    world,  # noqa: F811
+):
+    world.fail.add("lego")
+    assert _ragon_admin("hooks", "on") == 1
+    RemoteSettings.write({**RemoteSettings.read(), "hooks_name": HOOKS})
+    world.fail.clear()
+    world.fail.add("box")
+    assert _ragon_admin("hooks", "off") == 1
+    assert not [r for r in world.records if r["name"] == HOOKS], "the marked records are gone"
+    world.fail.clear()
+    assert _ragon_admin("hooks", "off") == 0, "the proof went with the first try"
+    assert _held() == {"enabled": False}
+    assert not {"hooks_name", "hooks_cleanup"} & set(RemoteSettings.read())
+
+
+def test_the_plan_and_the_closing_escape_a_recorded_name(
+    setup_world,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    odd = "hooks.example.org\x1b[2K\r"
+    RemoteSettings.write({**RemoteSettings.read(), "hooks_name": odd})
+    planned = _plan(monkeypatch, capsys)
+    assert planned == [f"{odd!a}"], "the plan prints a recorded name as it is"
+    assert _ragon_admin("setup", OTHER_BOX, "--yes") == 1
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\r" not in out
+    assert f"confirms {odd!a}" in out

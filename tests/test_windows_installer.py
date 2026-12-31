@@ -141,7 +141,7 @@ def test_install_ps1_finds_the_installer_windows_yml_names_for_its_own_machine(v
 def test_install_ps1_checks_the_installer_then_runs_it_silently_with_no_mark_of_the_web():
     text = INSTALL_PS1.read_text(encoding="utf-8")
     check = text.index("if ($Actual -ne $AllSums[$SetupName])")
-    unblock = text.index("Unblock-File -Path $AppSetup")
+    unblock = text.index("Unblock-File -LiteralPath $AppSetup")
     run = text.index(
         'Start-Process -FilePath $AppSetup -ArgumentList "/S /D=$AppDir" -PassThru -Wait'
     )

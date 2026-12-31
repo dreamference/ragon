@@ -590,7 +590,7 @@ def test_nothing_is_unpacked_or_run_before_the_signature_is_checked():
     checked = text.index('if ($Assets.ContainsKey("SHA256SUMS.sig"))')
     for step in (
         "Expand-Checked $Archive",
-        "Unblock-File -Path $AppSetup",
+        "Unblock-File -LiteralPath $AppSetup",
         "Start-Process -FilePath $AppSetup",
     ):
         assert checked < text.index(step), step
@@ -604,8 +604,8 @@ def test_the_desktop_app_is_checked_against_the_signed_sha256sums():
     refusal = app.index(
         'if ($Actual -ne $AllSums[$SetupName]) { Fail "$SetupName does not match its checksum;'
     )
-    assert app.index("Get-FileHash -Algorithm SHA256 -Path $AppSetup") < refusal
-    assert refusal < app.index("Unblock-File -Path $AppSetup")
+    assert app.index("Get-FileHash -Algorithm SHA256 -LiteralPath $AppSetup") < refusal
+    assert refusal < app.index("Unblock-File -LiteralPath $AppSetup")
 
 
 @pytest.mark.parametrize("test", ["install-setup-checksum.tests.ps1", "install-refusals.tests.ps1"])
@@ -628,7 +628,6 @@ def ps_function(name: str) -> str:
     return text[start : text.index("\n}\n", start)]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5455: PowerShell expands brackets in checksum paths")
 def test_reads_release_checksums_under_a_literal_bracketed_temp_path(tmp_path: Path) -> None:
     pwsh = shutil.which("pwsh") or shutil.which("powershell")
     if pwsh is None:
@@ -656,6 +655,24 @@ def test_reads_release_checksums_under_a_literal_bracketed_temp_path(tmp_path: P
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == expected
+
+
+def test_no_file_under_temp_is_taken_as_a_wildcard():
+    # TEMP may hold square brackets, which -Path reads as a wildcard: Get-FileHash then answers
+    # nothing, Copy-Item and Move-Item move nothing. The two left are fixed paths outside TEMP.
+    by_path = [
+        line.strip()
+        for line in script().splitlines()
+        if re.search(
+            r"\b(Get-Content|Get-FileHash|Copy-Item|Move-Item|Remove-Item|Unblock-File)\b"
+            r"(?: -(?:Force|Raw|Recurse|Algorithm SHA256))* -Path\b",
+            line,
+        )
+        and "$Paths.NodeId" not in line
+        and "$CodexDir" not in line
+        and '"Env:' not in line
+    ]
+    assert not by_path, "\n".join(by_path)
 
 
 def test_signing_is_required_from_the_cut_over_on_and_for_a_tag_that_is_not_a_version():
@@ -698,7 +715,7 @@ def test_a_new_key_is_trusted_only_when_endorsed_and_beside_the_current_keys():
     refused = transition[missing:].split("\n", 2)[1].strip()
     assert refused.startswith('Fail "release $Tag names a new release key')
     endorsed = transition.index('$Signers "ragon-release-key" $NewKeySig $NewKey')
-    added = transition.index("$Lines += Get-Signers (Get-Content -Path $NewKey)")
+    added = transition.index("$Lines += Get-Signers (Get-Content -LiteralPath $NewKey)")
     assert missing < endorsed < added
     assert "$Lines = Get-Signers (Get-Content" not in block
 
