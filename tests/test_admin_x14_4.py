@@ -6,6 +6,7 @@ import base64
 import contextlib
 import json
 import os
+import threading
 from collections.abc import Iterator, Mapping
 from hashlib import sha256
 from pathlib import Path
@@ -22,6 +23,7 @@ from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
 from dreamference.admin.fleet_file import FleetFile
 from dreamference.admin.local_reads import AdminLocalReads
 from dreamference.admin.runner import AdminRunner
+from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
@@ -561,3 +563,130 @@ def test_a_failed_accounts_copy_leaves_no_empty_database(
     restored = _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})
     assert restored["ok"] is False
     assert not store.exists()
+
+
+def _sealed_upload(upload: dict[str, Any], sections: dict[str, Any]) -> dict[str, Any]:
+    sealed = FleetFile.seal(sections, PASSPHRASE)
+    return {**upload, "size": len(sealed), "data": base64.b64encode(sealed).decode("ascii")}
+
+
+def test_a_refused_import_does_not_undo_an_import_that_succeeded(
+    fleet_accounts_backup: tuple[dict[str, Any], str],
+    fleet_restore_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upload, _ = fleet_accounts_backup
+    one = _sealed_upload(
+        upload, {"nodes": [{"node": "a" * 32, "name": "house-9"}], "placement": {"rules": {}}}
+    )
+    two = _sealed_upload(upload, {"nodes": [{"node": "c" * 32, "name": "house-7"}]})
+    answers: list[dict[str, Any]] = []
+    other = threading.Thread(
+        target=lambda: answers.append(_run("fleet.import", {"file": two, "passphrase": PASSPHRASE}))
+    )
+
+    def fails_while_another_import_arrives(cls, payload, target=None):
+        if target is None:
+            other.start()
+            other.join(timeout=10)  # it has to wait for this one, so this runs out
+            raise OSError("the disk went away")
+
+    monkeypatch.setattr(
+        AdminClusterIndexActions,
+        "_apply_placement",
+        classmethod(fails_while_another_import_arrives),
+    )
+    assert _run("fleet.import", {"file": one, "passphrase": PASSPHRASE})["ok"] is False
+    other.join(timeout=60)
+    assert [answer["ok"] for answer in answers] == [True]
+    assert NodePairing.record_path("c" * 32).is_file()
+    assert not NodePairing.record_path("a" * 32).exists()
+
+
+def test_a_refused_import_keeps_a_setting_another_writer_saved_meanwhile(
+    fleet_accounts_backup: tuple[dict[str, Any], str],
+    fleet_restore_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upload, _ = fleet_accounts_backup
+    changed = _sealed_upload(
+        upload, {"settings": {"nightShift": {"bestOf": 3}}, "placement": {"rules": {}}}
+    )
+    config = ConfigPathResolver.user_path()
+
+    def another_writer_then_fails(cls, payload, target=None):
+        if target is None:
+            config.write_text(config.read_text() + "\n# saved meanwhile\n", encoding="utf-8")
+            raise OSError("the disk went away")
+
+    monkeypatch.setattr(
+        AdminClusterIndexActions, "_apply_placement", classmethod(another_writer_then_fails)
+    )
+    assert _run("fleet.import", {"file": changed, "passphrase": PASSPHRASE})["ok"] is False
+    assert "# saved meanwhile" in config.read_text()
+
+
+def test_a_refused_import_keeps_a_drain_and_the_rules_it_rests_on(
+    fleet_accounts_backup: tuple[dict[str, Any], str],
+    fleet_restore_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upload, _ = fleet_accounts_backup
+    sections = FleetFile.open(base64.b64decode(upload["data"]), PASSPHRASE)
+    sections["placement"] = {"rules": {"a" * 32: {"accepts": False}}}
+    changed = _sealed_upload(upload, sections)
+
+    def drains_then_fails(cls, payload):
+        GateSettings().set_drain("d" * 32, True)
+        raise OSError("the disk went away")
+
+    monkeypatch.setattr(AdminClusterIndexActions, "_apply_accounts", classmethod(drains_then_fails))
+    assert _run("fleet.import", {"file": changed, "passphrase": PASSPHRASE})["ok"] is False
+    nodes = GateSettings().read()["nodes"]
+    assert "d" * 32 in nodes and "a" * 32 in nodes
+    assert (GateSettings().gate_dir / "placement.json").is_file()
+
+
+def test_one_file_that_cannot_be_put_back_does_not_stop_the_rest_of_its_section(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = tmp_path / "node-settings.json", tmp_path / "placement.json"
+    for path in (first, second):
+        path.write_bytes(b"before")
+    put_back = AdminClusterIndexActions._save_files([first, second])
+    for path in (first, second):
+        path.write_bytes(b"imported")
+    real = Path.replace
+
+    def full_for_the_first(source: Path, target: Path) -> Path:
+        if Path(target).name == first.name:
+            raise OSError(28, "No space left on device")
+        return real(source, target)
+
+    monkeypatch.setattr(Path, "replace", full_for_the_first)
+    with pytest.raises(OSError):
+        put_back()
+    assert second.read_bytes() == b"before"
+
+
+def test_a_failed_accounts_copy_keeps_a_database_another_writer_made(
+    fleet_accounts_backup: tuple[dict[str, Any], str],
+    fleet_restore_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dreamference.node.move_primary import MovePrimary
+
+    upload, _ = fleet_accounts_backup
+    store = MovePrimary.paths()["accounts"]
+    store.unlink(missing_ok=True)
+
+    def another_writer_then_fails(cls, payload):
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_bytes(b"made by the accounts service")
+        raise OSError("the disk went away")
+
+    monkeypatch.setattr(
+        AdminClusterIndexActions, "_apply_accounts", classmethod(another_writer_then_fails)
+    )
+    assert _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})["ok"] is False
+    assert store.read_bytes() == b"made by the accounts service"
