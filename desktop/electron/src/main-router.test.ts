@@ -1092,22 +1092,10 @@ const cases = {
     { operation: "use", thread, roots: [home] }, value(expect.any(String)),
   ],
   "worktree/handoff": (f) => {
-    const { checkout, root, commands } = worktreeFixture(f,
-      [["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"], ""],
-      [["status", "--porcelain", "--untracked-files=all"], ""],
-      [["rev-parse", "HEAD"], sha],
-      [["rev-parse", "--absolute-git-dir"], (cwd) => cwd],
-      [["read-tree", "HEAD"], ""], [["add", "-A"], ""],
-      [["write-tree"], sha], [["rev-parse", "HEAD^{tree}"], sha],
-      [["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", sha, "--"], ""],
-      [["symbolic-ref", "--quiet", "--short", "HEAD"], "topic"],
-      [["switch", "--quiet", "--detach"], ""], [["switch", "--quiet", "--no-overwrite-ignore", "topic"], ""],
-    );
-    return [{ direction: "toLocal", worktree: checkout, local: f.home, root, thread }, value({ snapshot: null }, () => {
-      expect(commands.mock.calls.slice(-2)).toEqual([
-        [["switch", "--quiet", "--detach"], checkout], [["switch", "--quiet", "--no-overwrite-ignore", "topic"], f.home],
-      ]);
-    })];
+    const { checkout, root } = worktreeFixture(f);
+    f.prefs.write({ worktreeThreads: { [thread]: { checkout, location: "local" } } });
+    return [{ direction: "toLocal", worktree: checkout, local: f.home, root, thread },
+      refusal("location changed")];
   },
   "handoff/enabled": ({ agent }) => {
     switchOn(agent, "remote_sessions");
@@ -1592,6 +1580,45 @@ it("tells of a cut-off handoff in every window that is opened, until it is dismi
   await expect(handle({ type: "handoff/dismiss", id: "../sessions" }, own)).rejects.toThrow("not a handoff notice");
   await handle({ type: "handoff/dismiss", id: "handoff-b" }, own);
   expect(await told()).toEqual({});
+});
+
+it("publishes the new link in main after copying and before the renderer receives it (#6463)", async () => {
+  const f = fixture();
+  const project = path.join(f.home, "local");
+  const common = path.join(project, ".git");
+  const admin = path.join(common, "worktrees", "fixture");
+  fs.mkdirSync(admin, { recursive: true });
+  const { root, checkout } = worktreeFixture(f,
+    [["rev-parse", "--absolute-git-dir"], cwd => cwd === project ? common : admin],
+    [["rev-parse", "--git-common-dir"], common],
+    [["ls-files", "-z", "--others", "--ignored", "--exclude-standard"], ""],
+    [["ls-files", "--stage", "-z"], ""],
+    [["diff", "--cached", "--no-renames", "--name-only", "--diff-filter=A", "-z", "--ita-visible-in-index"], ""],
+    [["ls-files", "-t", "-z"], ""],
+    [["ls-files", "--others", "--exclude-standard", "-z"], "draft\0"],
+    [["check-attr", "-z", "--stdin", "filter"], "draft\0filter\0unspecified\0"],
+    [["rev-parse", "HEAD"], sha],
+    [["diff", "--name-only", "--no-renames", "-z", sha, "HEAD"], ""],
+    [["status", "--porcelain", "--no-renames", "-z", "--untracked-files=all", "--ignore-submodules=none"], ""],
+    [["diff", "--cached", "--diff-filter=D", "--no-renames", "--name-only", "-z", "HEAD"], ""],
+  );
+  fs.writeFileSync(path.join(admin, "gitdir"), path.join(checkout, ".git"));
+  fs.writeFileSync(path.join(checkout, ".git"), "gitdir: " + admin);
+  fs.writeFileSync(path.join(checkout, "draft"), "working bytes");
+  f.prefs.write({ worktreeThreads: { [thread]: { checkout, location: "worktree" } } });
+  await f.handle({ type: "worktree/handoff", direction: "toLocal", worktree: checkout, local: project, root, thread }, f.own);
+  expect(new Prefs(f.home).read().worktreeThreads).toMatchObject({ [thread]: { checkout, location: "local", handedOff: true } });
+  for (const dir of [project, checkout]) expect(fs.readFileSync(path.join(dir, "draft"), "utf8")).toBe("working bytes");
+});
+
+it("keeps a published handoff when another window saves its older links (#6463)", async () => {
+  const f = fixture();
+  const old = { checkout: path.join(f.home, "checkout"), location: "local" };
+  const copied = { ...old, location: "worktree", handedOff: true };
+  f.prefs.write({ worktreeThreads: { [thread]: copied } });
+  await f.handle({ type: "prefs/write", values: { worktreeThreads: { other: old, [thread]: old } },
+    previousLinks: { [thread]: old } }, f.own);
+  expect(f.prefs.read().worktreeThreads).toEqual({ other: old, [thread]: copied });
 });
 
 it("reserves a move against another window's hand-off and Send on the same checkout (#6311)", async () => {

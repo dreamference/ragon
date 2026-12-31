@@ -319,7 +319,11 @@ describe("App", () => {
         case "git/repos": return [message.cwd];
         case "git/enclosing": return { root: message.cwd, inside: "" };
         case "git/status": return { root: message.root, branch: "main", head: null, upstream: null, ahead: 0, behind: 0, files: [] };
-        case "worktree/handoff": return { snapshot: null };
+        case "worktree/handoff": {
+          const moved = { ...link, location: "local", handedOff: true };
+          stored.worktreeThreads = { "thread-1": moved };
+          return { link: moved };
+        }
         default: return answer(out);
       }
     };
@@ -347,10 +351,7 @@ describe("App", () => {
       { type: "worktree/handoff", direction: "toLocal", worktree: checkout, local: source, root: null, thread: "thread-1" },
     ]);
     // The chat is remembered as a local one, so the next window opens it there.
-    const saved = asked.filter((message) => message.type === "prefs/write")
-      .map((message) => message.values?.worktreeThreads as Record<string, { location: string }> | undefined)
-      .find((threads) => threads?.["thread-1"]?.location === "local");
-    expect(saved?.["thread-1"]).toEqual({ ...link, location: "local" });
+    expect(stored.worktreeThreads).toEqual({ "thread-1": { ...link, location: "local", handedOff: true } });
     expect(textarea.value).toBe("");
     // A command, not a message: nothing is asked of the agent.
     expect(requests.filter((r) => r.method === "turn/start" || r.method === "thread/start")).toEqual([]);
@@ -1222,7 +1223,7 @@ const slashMainProcess = (message: MainMessage): unknown => {
   if (message.type === "git/enclosing") return { root: message.cwd, inside: "" };
   if (message.type === "git/status") return { root: message.root, branch: "main", head: null, upstream: null, ahead: 0, behind: 0, files: [] };
   if (message.type === "worktree/create") return WORKTREE;
-  if (message.type === "worktree/handoff") return { snapshot: null };
+  if (message.type === "worktree/handoff") return { link: { checkout: WORKTREE.root, cwd: WORKTREE.cwd, source: SLASH_FOLDER, sourceCwd: message.local, location: message.direction === "toLocal" ? "local" : "worktree", snapshot: null, handedOff: true } };
   if (message.type === "prefs/write") return message.values;
   return undefined;
 };
@@ -1319,7 +1320,7 @@ describe("Hand off checkout guard (#6264)", () => {
     const asked = await arrange("local", { ...other, cwd: linked ? SLASH_FOLDER : `${cwd}/b` }, checkoutRoots, CHAT, null, otherLink);
     await start(other.id);
     await runSlash("worktree");
-    expect(transfers(asked).map(({ type }) => type)).toEqual(["worktree/create", "worktree/handoff"]);
+    expect(transfers(asked).map(({ type }) => type)).toEqual(["worktree/handoff"]);
     expect(host.querySelector(".chip.location")?.textContent?.trim()).toBe("worktree · main");
   });
 
@@ -1356,12 +1357,12 @@ describe("Hand off checkout guard (#6264)", () => {
     let finish!: (created: typeof WORKTREE) => void;
     const creating = new Promise<typeof WORKTREE>((resolve) => { finish = resolve; });
     const asked = await arrange("local", other, (request) =>
-      request.type === "worktree/create" ? creating : slashMainProcess(request));
+      request.type === "worktree/reservation" && request.operation === "move" ? creating : slashMainProcess(request));
     await runSlash("worktree");
-    expect(transfers(asked).map(({ type }) => type)).toEqual(["worktree/create"]);
+    expect(transfers(asked).map(({ type }) => type)).toEqual([]);
     await start(other.id);
     await act(async () => { finish(WORKTREE); });
-    expect(transfers(asked).map(({ type }) => type)).toEqual(["worktree/create"]);
+    expect(transfers(asked).map(({ type }) => type)).toEqual([]);
     expect(host.querySelector(".toasts")?.textContent).toContain(message);
   });
 
@@ -1373,7 +1374,7 @@ describe("Hand off checkout guard (#6264)", () => {
     const asked = await arrange("local", second);
     if (working) await start(second.id);
     await runSlash("worktree");
-    expect(transfers(asked).map(({ type }) => type)).toEqual(["worktree/create", "worktree/handoff"]);
+    expect(transfers(asked).map(({ type }) => type)).toEqual(["worktree/handoff"]);
     expect(host.querySelector(".chip.location")?.textContent?.trim()).toBe("worktree · main");
   });
 });
@@ -1513,19 +1514,14 @@ describe("slash commands typed into the composer", () => {
     await vi.waitFor(() => expect(host.querySelector(".chip.location")?.textContent ?? "").toContain("worktree · main"));
     expect((await locationChip()).getAttribute("title")).toBe(WORKTREE.root);
     expect(worktreeCalls()).toEqual([
-      { type: "worktree/create", sourceCwd: SLASH_FOLDER, base: null, withChanges: false, root: null },
-      { type: "worktree/bind", checkout: WORKTREE.root, thread: CHAT.id },
-      { type: "worktree/handoff", direction: "toWorktree", worktree: WORKTREE.root, local: SLASH_FOLDER, root: null, thread: CHAT.id },
+      { type: "worktree/handoff", direction: "toWorktree", worktree: null, local: SLASH_FOLDER, root: null, thread: CHAT.id },
     ]);
-    // The chat is remembered as working there.
-    const saved = () => asked.filter((message) => message.type === "prefs/write")
-      .map((message) => (message.values as { worktreeThreads?: Record<string, { location: string }> } | undefined)?.worktreeThreads?.[CHAT.id]);
-    expect(saved()).toContainEqual({ checkout: WORKTREE.root, cwd: WORKTREE.cwd, source: SLASH_FOLDER, sourceCwd: SLASH_FOLDER, location: "worktree", snapshot: null });
+    expect(host.textContent).toContain(WORKTREE.root);
 
     // Again, nothing moves: the chat already works in its worktree.
     await runSlash("worktree");
     await vi.waitFor(() => expect(host.querySelector(".toasts")?.textContent ?? "").toContain("This chat already works in its worktree."));
-    expect(worktreeCalls()).toHaveLength(3);
+    expect(worktreeCalls()).toHaveLength(1);
   });
 
   it("/worktree, with no chat open, says so and asks the main process for nothing (#3356)", async () => {

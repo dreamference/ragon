@@ -6,6 +6,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import crypto, { randomBytes } from "node:crypto";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
+import { Prefs } from "./prefs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -59,12 +61,24 @@ function repo(): { source: string; root: string } {
   return { source, root: path.join(base, "home", ".ragon", "worktrees") };
 }
 
+// These fixtures deliberately include ignored files in both original checkouts. Tests of a
+// successful existing-target handoff make room for the incoming copies, as a user would.
+function makeRoomForIncludes(dir: string) {
+  for (const file of [".env", "AGENTS.override.md"]) fs.rmSync(path.join(dir, file), { force: true });
+}
+
 describe("managed worktrees", () => {
   describe("copy-only Hand off", () => {
     const bytes = (cwd: string) => {
       const dir = run(cwd, "rev-parse", "--absolute-git-dir");
+      const files = (folder: string): unknown[] => fs.readdirSync(folder, { withFileTypes: true })
+        .filter(entry => entry.name !== ".git").map(entry => {
+          const file = path.join(folder, entry.name);
+          return [entry.name, fs.lstatSync(file).mode, entry.isDirectory() ? files(file) : fs.readFileSync(file)];
+        });
       return [fs.readFileSync(path.join(dir, "index")), fs.readFileSync(path.join(dir, "HEAD")),
-        fs.readFileSync(path.join(cwd, "src/main.py")), run(cwd, "rev-parse", "HEAD")];
+        run(cwd, "rev-parse", "HEAD"), files(cwd)];
+
     };
 
     it("flushes the staged and mixed-line-ending working versions before publishing (#6463)", async () => {
@@ -113,11 +127,264 @@ describe("managed worktrees", () => {
       expect(bytes(source)).toEqual(before);
     });
 
+    it.each(["registered", "index prepared", "first file", "files flushed", "index installed", "owner bound", "publish"])(
+      "a stop at %s keeps the files, index, HEAD and saved chat on the original side (#6463, #6440)", async phase => {
+        const { source, root } = repo();
+        const data = path.join(path.dirname(source), "prefs");
+        const prefs = new Prefs(data);
+        prefs.write({ worktreeThreads: {} });
+        const original = bytes(source);
+        const registered = run(source, "worktree", "list", "--porcelain");
+        const stop = (point: string) => {
+          if (point !== phase) return;
+          expect(bytes(source)).toEqual(original);
+          expect(new Prefs(data).read().worktreeThreads).toEqual({});
+          throw Error("stop: " + phase);
+        };
+        const realGit = gitModule.git;
+        const gitSpy = vi.spyOn(gitModule, "git").mockImplementation(async (...args) => {
+          const answer = await realGit(...args);
+          const command = args[1];
+          if (command[0] === "worktree" && command[1] === "add") stop("registered");
+          if (command[0] === "update-index") stop("index prepared");
+          return answer;
+        });
+        const realOpen = fsp.open;
+        const open = vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
+          if (String(args[0]).endsWith(path.sep + "main.py") && args[1] === "wx") stop("first file");
+          return realOpen(...args);
+        });
+        const realRename = fsp.rename;
+        const rename = vi.spyOn(fsp, "rename").mockImplementation(async (old, next) => {
+          if (String(old).endsWith("index.lock")) stop("files flushed");
+          await realRename(old, next);
+          if (String(old).endsWith("index.lock")) stop("index installed");
+        });
+        const realRemove = userFs.removeFile;
+        const remove = vi.spyOn(userFs, "removeFile").mockImplementation(async file => {
+          if (file.endsWith(".pending")) stop("owner bound");
+          return realRemove(file);
+        });
+        try {
+          await expect(worktree.handOff("toWorktree", null, source, root, "t1", link => {
+            stop("publish");
+            prefs.write({ worktreeThreads: { t1: link } });
+          })).rejects.toThrow("stop: " + phase);
+        } finally {
+          gitSpy.mockRestore(); open.mockRestore(); rename.mockRestore(); remove.mockRestore();
+        }
+        expect(new Prefs(data).read().worktreeThreads).toEqual({});
+        expect(run(source, "worktree", "list", "--porcelain")).toBe(registered);
+        expect(bytes(source)).toEqual(original);
+      });
+
+    it.each(["toLocal", "toWorktree"] as const)("never cleans, resets, stashes or switches the old side in %s (#6466)", async direction => {
+      const { source, root } = repo();
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      const from = direction === "toLocal" ? created.root : source;
+      makeRoomForIncludes(direction === "toLocal" ? source : created.root);
+      await worktree.createBranch(created.root, "agent/copy");
+      fs.writeFileSync(path.join(from, "draft"), "copy this");
+      const original = bytes(from);
+      const realGit = gitModule.git;
+      const commands: string[][] = [];
+      const spy = vi.spyOn(gitModule, "git").mockImplementation(async (...args) => {
+        if (args[0] === from) commands.push(args[1]);
+        return realGit(...args);
+      });
+      try { await worktree.handOff(direction, created.root, source, root, "t1"); }
+      finally { spy.mockRestore(); }
+      expect(commands.length).toBeGreaterThan(0);
+      expect(commands.flat().filter(word => ["clean", "reset", "stash", "checkout", "switch", "rm", "restore"].includes(word))).toEqual([]);
+      expect(bytes(from)).toEqual(original);
+    });
+
+    it("refuses even a matching ignored destination file before writing another path (#6497)", async () => {
+      const { source, root } = repo();
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      fs.writeFileSync(path.join(created.root, "draft"), "new");
+      const before = [bytes(source), bytes(created.root)];
+      await expect(worktree.handOff("toLocal", created.root, source, root, "t1")).rejects.toThrow(".env");
+      expect([bytes(source), bytes(created.root)]).toEqual(before);
+    });
+
+    it.each(["toLocal", "toWorktree"] as const)("copies a mixed-ending tracked file into a free path in %s (#6463)", async direction => {
+      const { source, root } = repo();
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      run(source, "config", "core.autocrlf", "true");
+      const [from, to] = direction === "toLocal" ? [created.root, source] : [source, created.root];
+      makeRoomForIncludes(to);
+      const file = "src/main.py";
+      fs.unlinkSync(path.join(to, file));
+      fs.writeFileSync(path.join(from, file), "index version\n");
+      run(from, "add", file);
+      fs.writeFileSync(path.join(from, file), "first\r\nsecond\nlast\r\n");
+      const before = bytes(from);
+      const hash = (dir: string) => crypto.createHash("sha256").update(fs.readFileSync(path.join(dir, file))).digest("hex");
+      await worktree.handOff(direction, created.root, source, root, "t1");
+      expect(hash(to)).toBe(hash(from));
+      expect(run(to, "show", ":" + file)).toBe("index version");
+      expect(bytes(from)).toEqual(before);
+    });
+
+    it.each([
+      ["cache", "cache/keep.txt"],
+      ["cache/data.txt", "cache"],
+    ])("refuses a file/directory collision at %s before touching ignored contents (#6497)", async (incoming, existing) => {
+      const { source, root } = repo();
+      fs.appendFileSync(path.join(source, ".gitignore"), "cache\n");
+      run(source, "commit", "-qam", "ignore cache");
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      makeRoomForIncludes(source);
+      fs.mkdirSync(path.dirname(path.join(created.root, incoming)), { recursive: true });
+      fs.writeFileSync(path.join(created.root, incoming), "copy");
+      run(created.root, "add", "-f", incoming);
+      fs.mkdirSync(path.dirname(path.join(source, existing)), { recursive: true });
+      fs.writeFileSync(path.join(source, existing), "only here");
+      const before = [bytes(source), bytes(created.root)];
+      await expect(worktree.handOff("toLocal", created.root, source, root, "t1")).rejects.toThrow("already contains cache");
+      expect([bytes(source), bytes(created.root)]).toEqual(before);
+    });
+
+    it("keeps edits Git was told to ignore when handoff is refused (#6466)", async () => {
+      const { source, root } = repo();
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      makeRoomForIncludes(source);
+      run(source, "update-index", "--assume-unchanged", "src/main.py");
+      fs.writeFileSync(path.join(source, "src/main.py"), "local only");
+      fs.writeFileSync(path.join(created.root, "draft"), "copy");
+      const before = [bytes(source), bytes(created.root)];
+      await expect(worktree.handOff("toLocal", created.root, source, root, "t1")).rejects.toThrow("src/main.py");
+      expect([bytes(source), bytes(created.root)]).toEqual(before);
+    });
+
+    it("keeps a file that appears at the destination after preflight (#6497)", async () => {
+      const { source, root } = repo();
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      fs.writeFileSync(path.join(created.root, "draft"), "copy");
+      const original = bytes(created.root);
+      const dest = path.join(source, "draft");
+      makeRoomForIncludes(source);
+      const realOpen = fsp.open;
+      const spy = vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
+        if (args[0] === dest && args[1] === "wx") fs.writeFileSync(dest, "arrived after preflight", { flag: "wx" });
+        return realOpen(...args);
+      });
+      try { await expect(worktree.handOff("toLocal", created.root, source, root, "t1")).rejects.toThrow("draft"); }
+      finally { spy.mockRestore(); }
+      expect(fs.readFileSync(dest, "utf8")).toBe("arrived after preflight");
+      expect(bytes(created.root)).toEqual(original);
+    });
+
+    it("keeps later source edits after publishing (#6497)", async () => {
+      const { source, root } = repo();
+      fs.writeFileSync(path.join(source, "draft"), "before");
+      const { link } = await worktree.handOff("toWorktree", null, source, root, "t1", () => {
+        fs.writeFileSync(path.join(source, "draft"), "edited after copying");
+        fs.writeFileSync(path.join(source, "late.txt"), "new after copying");
+      });
+      expect(fs.readFileSync(path.join(link.checkout, "draft"), "utf8")).toBe("before");
+      expect(fs.readFileSync(path.join(source, "draft"), "utf8")).toBe("edited after copying");
+      expect(fs.readFileSync(path.join(source, "late.txt"), "utf8")).toBe("new after copying");
+    });
+
+    it("keeps both branches and hundreds of files when the target index is locked (#6466)", async () => {
+      const { source, root } = repo();
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      await worktree.createBranch(created.root, "agent/copy");
+      const folder = path.join(created.root, "many");
+      fs.mkdirSync(folder);
+      for (let n = 0; n < 400; n++) fs.writeFileSync(path.join(folder, n + "-" + "x".repeat(90)), "copy");
+      const lock = path.join(source, ".git", "index.lock");
+      makeRoomForIncludes(source);
+      fs.writeFileSync(lock, "another operation");
+      const before = bytes(created.root);
+      await expect(worktree.handOff("toLocal", created.root, source, root, "t1")).rejects.toThrow("index.lock");
+      expect(bytes(created.root)).toEqual(before);
+      expect(fs.readFileSync(lock, "utf8")).toBe("another operation");
+      expect(fs.existsSync(path.join(source, "many"))).toBe(false);
+      fs.unlinkSync(lock);
+      const realGit = gitModule.git;
+      const commands: string[][] = [];
+      const spy = vi.spyOn(gitModule, "git").mockImplementation((...args) => { commands.push(args[1]); return realGit(...args); });
+      try { await worktree.handOff("toLocal", created.root, source, root, "t1"); } finally { spy.mockRestore(); }
+      expect(Math.max(...commands.map(args => args.join(" ").length))).toBeLessThan(16000);
+      expect(fs.readdirSync(path.join(source, "many"))).toHaveLength(400);
+      expect(bytes(created.root)).toEqual(before);
+    });
+
+    it.each(["toLocal", "toWorktree"] as const)("a stop partway through %s leaves all source bytes and its link intact (#6466)", async direction => {
+      const { source, root } = repo();
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      const [from, to] = direction === "toLocal" ? [created.root, source] : [source, created.root];
+      makeRoomForIncludes(to);
+      const data = path.join(path.dirname(source), "prefs");
+      const prefs = new Prefs(data);
+      prefs.write({ worktreeThreads: { thread: { checkout: created.root, location: direction === "toLocal" ? "worktree" : "local" } } });
+      const beforeLink = prefs.read().worktreeThreads;
+      for (const name of ["first.txt", "second.txt"]) fs.writeFileSync(path.join(from, name), "work");
+      const original = bytes(from);
+      const realOpen = fsp.open;
+      const spy = vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
+        if (args[0] === path.join(to, "second.txt") && args[1] === "wx") throw Error("stop after first file");
+        return realOpen(...args);
+      });
+      try {
+        await expect(worktree.handOff(direction, created.root, source, root, "thread", link =>
+          prefs.write({ worktreeThreads: { thread: link } }))).rejects.toThrow("stop after first file");
+      } finally { spy.mockRestore(); }
+      expect(fs.readFileSync(path.join(to, "first.txt"), "utf8")).toBe("work");
+      expect(bytes(from)).toEqual(original);
+      expect(new Prefs(data).read().worktreeThreads).toEqual(beforeLink);
+    });
+
+    it("a failed file flush leaves the first checkout active and unregisters the new one (#6463, #6440)", async () => {
+      const { source, root } = repo();
+      const original = bytes(source);
+      const registered = run(source, "worktree", "list", "--porcelain");
+      const publish = vi.fn();
+      const realOpen = fsp.open;
+      const spy = vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        if (String(args[0]).endsWith(path.sep + "main.py") && args[1] === "wx") {
+          vi.spyOn(handle, "sync").mockRejectedValueOnce(Error("could not flush main.py"));
+        }
+        return handle;
+      });
+      try {
+        await expect(worktree.handOff("toWorktree", null, source, root, "t1", publish)).rejects.toThrow("could not flush main.py");
+      } finally { spy.mockRestore(); }
+      expect(publish).not.toHaveBeenCalled();
+      expect(bytes(source)).toEqual(original);
+      expect(run(source, "worktree", "list", "--porcelain")).toBe(registered);
+    });
+
+    it("copies out of a read-only source folder without invoking checkout hooks (#6466)", async () => {
+      const { source, root } = repo();
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      makeRoomForIncludes(source);
+      await worktree.createBranch(created.root, "agent/copy");
+      const locked = path.join(created.root, "locked");
+      fs.mkdirSync(locked);
+      fs.writeFileSync(path.join(locked, "new.txt"), "keep both");
+      const hook = path.join(source, ".git", "hooks", "post-checkout");
+      fs.writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      fs.chmodSync(locked, 0o555);
+      try {
+        const original = bytes(created.root);
+        await worktree.handOff("toLocal", created.root, source, root, "t1");
+        expect(bytes(created.root)).toEqual(original);
+        expect(fs.readFileSync(path.join(source, "locked/new.txt"), "utf8")).toBe("keep both");
+        expect(run(source, "branch", "--show-current")).toBe("main");
+      } finally { fs.chmodSync(locked, 0o755); }
+    });
+
     it("a stop at publication preserves the original checkout and branch (#6466)", async () => {
       const { source, root } = repo();
       const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
       await worktree.createBranch(created.root, "topic");
       fs.writeFileSync(path.join(created.root, "draft"), "keep");
+      makeRoomForIncludes(source);
       const before = bytes(created.root);
       await expect(worktree.handOff("toLocal", created.root, source, root, "t1", () => { throw Error("stop at link"); }))
         .rejects.toThrow("stop at link");
@@ -347,14 +614,16 @@ describe("managed worktrees", () => {
     const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
     const bytes = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]);
     const file = "notes.txt";
+    makeRoomForIncludes(source);
     fs.writeFileSync(path.join(created.root, file), bytes);
-    const { snapshot } = await worktree.handOff("toLocal", created.root, source, root, "thread");
+    await worktree.handOff("toLocal", created.root, source, root, "thread");
+    const snapshot = await worktree.snapshot(created.root, "restore-bytes");
     expect(fs.readFileSync(path.join(source, file))).toEqual(bytes);
-    expect(fs.existsSync(path.join(created.root, file))).toBe(false);
+    expect(fs.readFileSync(path.join(created.root, file))).toEqual(bytes);
     const restored = await worktree.restore(source, snapshot!, root);
     const copied = await worktree.create({ sourceCwd: source, base: null, withChanges: true, worktreeRoot: root });
     for (const checkout of [restored.root, copied.root]) expect(fs.readFileSync(path.join(checkout, file))).toEqual(bytes);
-    await worktree.handOff("toWorktree", created.root, source, root, "thread");
+    await expect(worktree.handOff("toWorktree", created.root, source, root, "thread")).rejects.toThrow(file);
     expect(fs.readFileSync(path.join(created.root, file))).toEqual(bytes);
   }, 30_000);
 
@@ -1043,6 +1312,7 @@ import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`
       await worktree.createBranch(created.root, "topic");
       const [from, to] = direction === "toLocal" ? [created.root, source] : [source, created.root];
       run(from, "commit", "--allow-empty", "-qm", "advance source");
+      makeRoomForIncludes(to);
       const transfer = () => worktree.handOff(direction, created.root, source, root, "thread");
       return { from, to, tracked, transfer };
     }
@@ -1061,7 +1331,7 @@ import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`
       };
     }
 
-    it.each(["restored on disk", "deleted on disk", "new then deleted on disk"])("refuses a staged file %s", async (change) => {
+    it.each(["restored on disk", "deleted on disk", "new then deleted on disk"])("preserves a staged version %s", async (change) => {
       const { from, to, tracked, transfer } = await setup();
       const name = change.startsWith("new") ? "new file.txt" : tracked;
       const file = path.join(from, name);
@@ -1069,21 +1339,26 @@ import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`
       run(from, "add", "--", name);
       if (change === "restored on disk") run(from, "restore", "--source=HEAD", "--worktree", "--", name);
       else fs.unlinkSync(file);
-      fs.writeFileSync(path.join(from, "src", "main.py"), "another edit");
-      const before = [state(from), state(to)];
-      const result = transfer();
-      await expect(result).rejects.toThrow(name);
-      await expect(result).rejects.toThrow(/commit.*staged/i);
-      expect([state(from), state(to)]).toEqual(before);
+      const before = state(from);
+      if (change === "deleted on disk") {
+        await expect(transfer()).rejects.toThrow(name);
+        expect(fs.readFileSync(path.join(to, name), "utf8")).toBe("baseline");
+      } else {
+        await transfer();
+        expect(run(to, "show", ":" + name)).toBe("only staged");
+        if (change === "restored on disk") expect(fs.readFileSync(path.join(to, name), "utf8")).toBe("baseline");
+        else expect(fs.existsSync(path.join(to, name))).toBe(false);
+      }
+      expect(state(from)).toEqual(before);
     });
 
-    it.each(["unstaged", "staged"])("transfers a matching working file (%s)", async (kind) => {
+    it.each(["unstaged", "staged"])("protects the existing destination file (%s)", async (kind) => {
       const { from, to, tracked, transfer } = await setup();
       fs.writeFileSync(path.join(from, tracked), "transfer me");
       if (kind === "staged") run(from, "add", "--", tracked);
-      expect((await transfer()).snapshot).toBeTruthy();
-      expect(fs.readFileSync(path.join(to, tracked), "utf8")).toBe("transfer me");
-      expect(run(from, "status", "--porcelain")).toBe("");
+      const before = [state(from), state(to)];
+      await expect(transfer()).rejects.toThrow(tracked);
+      expect([state(from), state(to)]).toEqual(before);
     });
   });
 
@@ -1144,36 +1419,22 @@ import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`
     });
   });
 
-  it("hand a thread's work to the local checkout and back, with its branch", async () => {
+  it("copies work into a local checkout while the old worktree keeps its branch", async () => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
-    fs.writeFileSync(path.join(created.root, "src", "main.py"), "print('from the worktree')\n");
+    fs.writeFileSync(path.join(created.root, "new.txt"), "from the worktree");
+    makeRoomForIncludes(source);
     await worktree.createBranch(created.root, "agent/fix");
-    expect(run(created.root, "symbolic-ref", "--short", "HEAD")).toBe("agent/fix");
     await expect(worktree.createBranch(created.root, "bad..name")).rejects.toThrow();
-
-    // To Local: the branch and the change move; the worktree is left clean and detached.
-    fs.writeFileSync(path.join(source, "dirty.txt"), "local edit\n");
-    await expect(worktree.handOff("toLocal", created.root, source, root, "t1")).rejects.toThrow("the local checkout has uncommitted changes");
+    fs.writeFileSync(path.join(source, "dirty.txt"), "local edit");
+    await expect(worktree.handOff("toLocal", created.root, source, root, "t1")).rejects.toThrow("dirty.txt");
     fs.rmSync(path.join(source, "dirty.txt"));
-    const toLocal = await worktree.handOff("toLocal", created.root, source, root, "t1");
-    expect(toLocal.snapshot).toMatch(/^[0-9a-f]{40}$/);
-    expect(run(source, "symbolic-ref", "--short", "HEAD")).toBe("agent/fix");
-    expect(fs.readFileSync(path.join(source, "src", "main.py"), "utf8")).toBe("print('from the worktree')\n");
-    expect(run(created.root, "status", "--porcelain")).toBe("");
-    expect(() => run(created.root, "symbolic-ref", "-q", "HEAD")).toThrow();
-    // Ignored files stay where they are.
-    expect(fs.existsSync(path.join(created.root, ".env"))).toBe(true);
-
-    // Back to the worktree: the change moves again and the local checkout is clean.
-    const back = await worktree.handOff("toWorktree", created.root, source, root, "t1");
-    expect(back.snapshot).toMatch(/^[0-9a-f]{40}$/);
-    expect(fs.readFileSync(path.join(created.root, "src", "main.py"), "utf8")).toBe("print('from the worktree')\n");
-    expect(run(source, "status", "--porcelain")).toBe("");
+    await worktree.handOff("toLocal", created.root, source, root, "t1");
+    expect(run(source, "branch", "--show-current")).toBe("main");
+    expect(run(created.root, "branch", "--show-current")).toBe("agent/fix");
+    for (const dir of [source, created.root]) expect(fs.readFileSync(path.join(dir, "new.txt"), "utf8")).toBe("from the worktree");
     await expect(worktree.handOff("toLocal", source, source, root, "t1")).rejects.toThrow("not a managed worktree");
     await expect(worktree.handOff("toLocal", created.root, "relative", root, "t1")).rejects.toThrow("absolute path");
-    await expect(worktree.handOff("toWorktree", created.root, source, root, "t1")).rejects.toThrow("the worktree has uncommitted changes");
-
     expect(worktree.defaultRoot(scratchHome)).toContain("worktrees");
     expect(() => worktree.checkWorktreeRoot("relative")).toThrow("must be an absolute path");
     await expect(worktree.restore(source, root, "not-a-sha")).rejects.toThrow("not a snapshot");

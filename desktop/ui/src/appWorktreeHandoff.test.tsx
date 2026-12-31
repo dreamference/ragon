@@ -11,7 +11,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import * as realGit from "../../electron/src/git";
 import { fixtureGitArgs } from "../../electron/src/test-git";
-import * as worktree from "../../electron/src/worktree";
 import { installMain, settled, sent, type Sent } from "./desktopMain.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -188,15 +187,6 @@ async function open(): Promise<void> {
       if (message.type === "git/origin") return null;
       if (message.type === "project/knowledge-list") return [];
       if (message.type.startsWith("cloud/")) return { enabled: false, environments: [], tasks: [], cursor: null };
-      if (message.type === "worktree/handoff") {
-        return worktree.handOff(
-          message.direction === "toLocal" ? "toLocal" : "toWorktree",
-          String(message.worktree),
-          String(message.local),
-          typeof message.root === "string" && message.root ? worktree.checkWorktreeRoot(message.root) : checkouts,
-          String(message.thread),
-        );
-      }
       if (message.type === "work/send") {
         const request = message.message as Request;
         if (request.id === undefined || !request.method) return undefined;
@@ -283,8 +273,11 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     const linked = linkedOf("thread-0")!.checkout;
     expect(fs.readFileSync(path.join(linked, "a.txt"), "utf8")).toBe("alpha\npending\n");
     expect(fs.readFileSync(path.join(linked, "note.txt"), "utf8")).toBe("draft\n");
-    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha\n");
-    expect(fs.existsSync(path.join(repo, "note.txt"))).toBe(false);
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha\npending\n");
+    expect(fs.readFileSync(path.join(repo, "note.txt"), "utf8")).toBe("draft\n");
+    expect(host.textContent).toContain(linked);
+    expect(host.textContent).toContain(repo);
+    expect(host.textContent).not.toContain("Remove previous worktree");
   });
 
   it("overlapping hand-offs create one move and keep pending edits in the chat's checkout (bug #6311)", async () => {
@@ -302,7 +295,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     let handoffCount = 0;
 
     firstMain = async (message) => {
-      if (message.type === "worktree/create") {
+      if (message.type === "worktree/handoff") {
         await holdCreates;
       }
       if (message.type === "worktree/handoff") {
@@ -322,8 +315,8 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     releaseCreates();
     // Wait until the first move has snapshotted and cleaned the local checkout (or settled if the second was refused).
     await vi.waitFor(() => {
-      const cleaned = fs.readFileSync(path.join(repo, "a.txt"), "utf8") === "alpha\n";
-      expect(cleaned && (handoffCount >= 2 || linkedOf("thread-0")?.location === "worktree")).toBe(true);
+      const preserved = fs.readFileSync(path.join(repo, "a.txt"), "utf8") === "alpha\npending\n";
+      expect(preserved && (handoffCount >= 2 || linkedOf("thread-0")?.location === "worktree")).toBe(true);
     }, { timeout: 15_000 });
 
     releaseSecondHandoff();
@@ -464,44 +457,53 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     }
   });
 
-  it("reuses the bound checkout after Git refuses a move (#6311)", async () => {
-    fs.writeFileSync(path.join(repo, "a.txt"), "staged edit\n");
-    run(repo, "add", "a.txt");
-    fs.writeFileSync(path.join(repo, "a.txt"), "alpha\n");
+  it("a refused first handoff creates no registered worktree (#6440, #6311)", async () => {
+    fs.writeFileSync(path.join(repo, ".git", "MERGE_HEAD"), run(repo, "rev-parse", "HEAD"));
+    const before = run(repo, "worktree", "list", "--porcelain");
     await open();
     await openChat();
-
     await clickHandOffToWorktree();
-    await vi.waitFor(() => expect(host.textContent).toContain("Only the index has the staged version"));
-    expect(grown()).toHaveLength(1);
-    const [checkout] = grown();
-    expect(linkedOf("thread-0")).toMatchObject({ checkout, location: "local" });
-
-    fs.writeFileSync(path.join(repo, "a.txt"), "staged edit\n");
-    await clickHandOffToWorktree();
-    await vi.waitFor(() => expect(linkedOf("thread-0")).toMatchObject({ checkout, location: "worktree" }));
-    expect(grown()).toEqual([checkout]);
-    expect(fs.readFileSync(path.join(checkout, "a.txt"), "utf8")).toBe("staged edit\n");
+    await vi.waitFor(() => expect(host.textContent).toContain("Finish or abort the merge"));
+    expect(run(repo, "worktree", "list", "--porcelain")).toBe(before);
+    expect(linkedOf("thread-0")).toBeUndefined();
   });
 
-  it("sends in the moved checkout when saving its new location fails (#6311)", async () => {
+  it("keeps Send in its original checkout when publishing fails (#6311)", async () => {
     fs.writeFileSync(path.join(repo, "a.txt"), "alpha\npending\n");
-    firstMain = (message) => {
-      const values = message.values as typeof storedPrefs | undefined;
-      const link = (values?.worktreeThreads as Record<string, SavedLink> | undefined)?.["thread-0"];
-      if (message.type === "prefs/write" && link?.location === "worktree") throw new Error("Cannot save the moved location");
-      return undefined;
+    firstMain = message => {
+      if (message.type === "prefs/write" && "worktreeThreads" in (message.values as object)) throw Error("Cannot save the copied location");
     };
     await open();
     await openChat();
-
+    const before = run(repo, "worktree", "list", "--porcelain");
     await clickHandOffToWorktree();
-    await vi.waitFor(() => expect(host.textContent).toContain("Cannot save the moved location"));
-    const [checkout] = grown();
-    await submitComposer("work after the move");
-    await vi.waitFor(() => expect(requests.find((request) => request.method === "turn/start")?.params.cwd).toBe(checkout));
-    expect(fs.readFileSync(path.join(checkout, "a.txt"), "utf8")).toBe("alpha\npending\n");
-    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha\n");
+    await vi.waitFor(() => expect(host.textContent).toContain("Cannot save the copied location"));
+    expect(run(repo, "worktree", "list", "--porcelain")).toBe(before);
+    await submitComposer("work after the refusal");
+    await vi.waitFor(() => {
+      const turn = requests.find(request => request.method === "turn/start");
+      expect(turn).toBeDefined();
+      expect(turn!.params.cwd ?? repo).toBe(repo);
+    });
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha\npending\n");
+  });
+
+  it("shows both paths and removes an old worktree only after a click (#6463)", async () => {
+    await open();
+    await openChat();
+    await clickHandOffToWorktree();
+    await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("worktree"));
+    const checkout = linkedOf("thread-0")!.checkout;
+    fs.writeFileSync(path.join(checkout, "draft"), "keep");
+    await submitComposer("/local");
+    await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("local"));
+    expect(fs.readFileSync(path.join(repo, "draft"), "utf8")).toBe("keep");
+    expect(host.textContent).toContain(checkout);
+    expect(host.textContent).toContain(repo);
+    expect(fs.existsSync(checkout)).toBe(true);
+    await click([...host.querySelectorAll("button")].find(b => b.textContent?.trim() === "Remove previous worktree"));
+    await vi.waitFor(() => expect(fs.existsSync(checkout)).toBe(false));
+    expect(fs.readFileSync(path.join(repo, "draft"), "utf8")).toBe("keep");
   });
 
   it("sending during a hand-off does not write into the old checkout or lose the edit (bug #6311)", async () => {
@@ -527,7 +529,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
         `const hold = ${JSON.stringify(holdAfterSnapshot)};`,
         "const args = process.argv.slice(2);",
         'const result = spawnSync(realGit, args, { stdio: "inherit" });',
-        'if (result.status === 0 && args.includes("update-ref") && args.some((arg) => arg.startsWith("refs/ragon/snapshots/"))) {',
+        'if (result.status === 0 && args.includes("update-index") && args.includes("--index-info")) {',
         '  fs.writeFileSync(ready, "1");',
         "  const deadline = Date.now() + 5000;",
         "  const sleeper = new Int32Array(new SharedArrayBuffer(4));",
