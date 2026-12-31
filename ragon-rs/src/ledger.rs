@@ -427,6 +427,24 @@ mod tests {
         dir
     }
 
+    #[test]
+    #[ignore = "bug #6551"]
+    fn long_paths_do_not_crowd_out_failures_and_the_test_result() {
+        let paths = |kind: &str| (0..40).map(|i| format!("{kind}/{}/file_{i:02}.rs", "d".repeat(70))).collect::<Vec<_>>();
+        let ledger = Ledger {
+            changed: paths("changed"),
+            read: paths("read"),
+            failed: vec![(2, "cargo build -p thing".to_string())],
+            last_test: Some(("1 failed, 3 passed".to_string(), "pytest tests/test_x.py".to_string())),
+        };
+        let text = ledger.render();
+        assert!(text.contains("- exit 2: cargo build -p thing"), "{text}");
+        assert!(text.ends_with("Last test result, from `pytest tests/test_x.py`: 1 failed, 3 passed"), "{text}");
+        assert!(text.len() <= MAX_CHARS + "\n…".len(), "{}", text.len());
+        // The lists gave way, from the start of the text on.
+        assert!(text.contains("\n…\nCommands that failed"), "{text}");
+    }
+
     /// Tracker #2965: a git that hangs is ended after 30 s.
     #[cfg(target_os = "linux")]
     #[test]
