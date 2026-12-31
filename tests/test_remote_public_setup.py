@@ -210,6 +210,64 @@ def test_remove_after_a_failed_setup_cleans_the_box(box, monkeypatch, capsys):
     assert "No public route is set up." in capsys.readouterr().out
 
 
+def _during(box, monkeypatch, when, act):
+    """Runs `act` once, inside the first call to the box for which `when` holds."""
+    ran = []
+
+    def run(argv, input_bytes=None, timeout=600):
+        if not ran and when(input_bytes):
+            ran.append(None)
+            ran[0] = act()
+        return box.run(argv, input_bytes, timeout)
+
+    monkeypatch.setattr(RemoteBox, "_run", staticmethod(run))
+    return ran
+
+
+def test_a_second_setup_is_refused_while_one_is_running(box, monkeypatch, capsys):
+    other = "other.example.org"
+    ran = _during(
+        box,
+        monkeypatch,
+        lambda sent: sent is None,  # the first setup is probing its box
+        lambda: RemotePublicSetup.setup(NAME, box=other, yes=True),
+    )
+    assert RemotePublicSetup.setup(NAME, box=BOX, yes=True) == 0
+    assert ran == [1]
+    assert "is running" in capsys.readouterr().out
+    assert RemotePublicRecord.read().box == BOX
+
+
+def test_remove_waits_for_a_setup_that_is_on_the_box(box, monkeypatch, capsys):
+    _remote()
+    ran = _during(
+        box,
+        monkeypatch,
+        lambda sent: sent is not None,  # the setup is sending its files
+        lambda: RemotePublicSetup.remove(yes=True),
+    )
+    assert RemotePublicSetup.setup(NAME, yes=True) == 0
+    assert ran == [1]
+    assert "is running" in capsys.readouterr().out
+    assert RemotePublicRecord.read() is not None
+
+
+def test_remove_goes_to_the_destination_of_the_latest_attempt(box, monkeypatch):
+    assert RemotePublicSetup.setup(NAME, box=BOX, ssh_to="old-way", yes=True) == 0
+    box.fail = True
+    assert RemotePublicSetup.setup(NAME, box=BOX, ssh_to="new-way", yes=True) == 1
+    box.fail = False
+    sent = []
+
+    def run(argv, input_bytes=None, timeout=600):
+        sent.append(argv)
+        return box.run(argv, input_bytes, timeout)
+
+    monkeypatch.setattr(RemoteBox, "_run", staticmethod(run))
+    assert RemotePublicSetup.remove(yes=True) == 0
+    assert "new-way" in sent[0] and "old-way" not in sent[0]
+
+
 def test_remove_asks_first(box, monkeypatch):
     assert RemotePublicSetup.setup(NAME, box=BOX, yes=True) == 0
     monkeypatch.setattr("builtins.input", lambda prompt="": "n")

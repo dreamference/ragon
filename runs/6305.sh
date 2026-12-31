@@ -8,5 +8,6 @@ prepare_run_python || exit 1
 # The runner's checkout is read only.
 copy_source . || exit 1
 cd "$fixture/source"
-run_pytest 1 tests/test_remote_public_setup.py::test_remove_after_a_failed_setup_cleans_the_box
+run_pytest 4 tests/test_remote_public_setup.py -k 'after_a_failed_setup_cleans or second_setup_is_refused or \
+remove_waits_for_a_setup or destination_of_the_latest_attempt'
 finish_run
