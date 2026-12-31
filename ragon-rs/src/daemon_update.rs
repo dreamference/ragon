@@ -287,7 +287,7 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
     }
     let left_alone = |running: Option<String>, why: String| {
         answer(
-            changed(selected || installed != before || running.is_some() && running != installed),
+            changed(selected || installed != before || running.as_deref().is_some_and(|version| !same_daemon_version(installed.as_deref(), version))),
             running,
             format!("{why}, so the daemon was not restarted. It uses the installed ragon when it is next started."),
         )
@@ -307,7 +307,7 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
             }
             Ok(answer(changed(selected || installed != before), None, "The daemon is not running. Its next start uses the installed ragon.".into()))
         }
-        Daemon::Idle { version } if !selected && installed == before && installed.as_ref() == Some(&version) => {
+        Daemon::Idle { version } if !selected && installed == before && same_daemon_version(installed.as_deref(), &version) => {
             Ok(answer(changed(false), Some(version), "The daemon already runs the installed ragon.".into()))
         }
         Daemon::Idle { .. } => {
@@ -341,6 +341,16 @@ fn elevated() -> std::io::Result<bool> {
         GetTokenInformation(token.as_raw_handle() as _, TokenElevation, (&mut elevation as *mut TOKEN_ELEVATION).cast(), size, &mut written)
     };
     if read == 0 { Err(std::io::Error::last_os_error()) } else { Ok(elevation.TokenIsElevated != 0) }
+}
+
+// The launcher prints its display version, while the daemon reports its Cargo version.
+fn same_daemon_version(installed: Option<&str>, running: &str) -> bool {
+    let Some(installed) = installed else { return false };
+    let installed = crate::update::strip_build_commit(installed);
+    let running = crate::update::strip_build_commit(running);
+    let installed_release = crate::update::release_form(installed);
+    let running_release = crate::update::release_form(running);
+    installed_release.as_deref().unwrap_or(installed) == running_release.as_deref().unwrap_or(running)
 }
 
 /// The last word of `ragon --version`.
@@ -430,6 +440,21 @@ mod tests {
 
     fn words(text: &str) -> Vec<String> {
         text.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn daemon_versions_match_without_the_build_commit() {
+        for (installed, running, same) in [
+            (Some("0.9.12+g26f982993207"), "0.9.12", true),
+            (Some("0.9.12+g26f982993207"), "0.9.11", false),
+            (Some("0.9.9.2"), "0.9.9+2", true),
+            (Some("0.9.12+custom"), "0.9.12", false),
+            (Some("0.9.12+g26f98299320"), "0.9.12", false),
+            (Some("0.9.12+g26f98299320z"), "0.9.12", false),
+            (None, "0.9.12", false),
+        ] {
+            assert_eq!(same_daemon_version(installed, running), same, "{installed:?} vs {running}");
+        }
     }
 
     #[test]

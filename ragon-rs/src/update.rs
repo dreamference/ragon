@@ -81,7 +81,7 @@ pub fn shown_version(cargo: &str) -> &'static str {
 
 /// The release form of Cargo's stamp for a patch release (`0.9.8+1` -> `0.9.8.1`); `None` for
 /// any other version, which is shown as it is.
-fn release_form(cargo: &str) -> Option<String> {
+pub(crate) fn release_form(cargo: &str) -> Option<String> {
     let (release, fourth) = cargo.split_once('+')?;
     let release = semver::Version::parse(release).ok().filter(|v| v.pre.is_empty())?;
     let fourth: u64 = fourth.parse().ok()?;
@@ -2756,13 +2756,18 @@ pub fn parse_launcher_version_output(stdout: &str) -> Option<String> {
     let raw = fields.next()?;
     let display = raw.strip_prefix('v').unwrap_or(raw);
     // Promotion keeps the stable tag while the installed program names its build.
-    let version = display.split_once("+g").and_then(|(base, hash)| {
-        (hash.len() == 12 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(base)
-    }).unwrap_or(display);
+    let version = strip_build_commit(display);
     if fields.next().is_some() || release_order(version).is_none() {
         return None;
     }
     Some(version.to_owned())
+}
+
+/// The release text without the commit stamp appended to a candidate build.
+pub(crate) fn strip_build_commit(version: &str) -> &str {
+    version.split_once("+g").and_then(|(base, hash)| {
+        (hash.len() == 12 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(base)
+    }).unwrap_or(version)
 }
 
 /// How long an installed launcher has to say its version. The caller holds the destination lock meanwhile.
