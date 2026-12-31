@@ -289,7 +289,8 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `fleet.import` | danger | no (danger) | `file`: `upload:json:16777216`; `passphrase`: `secret` |
 
 `node.group.set` changes only the fields it is sent. A field that is left out stays as it is; `null` clears
-`sessions` or `tokensPerDay`, and an empty list clears `members`. No other action takes these empty values.
+`sessions` or `tokensPerDay`, and an empty list clears `members`. `node.user.limits` does the same with a person's `sessions` and
+`tokensPerDay`. No other action takes these empty values.
 
 ## Resources outside the catalogue
 

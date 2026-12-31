@@ -3481,3 +3481,5 @@
 /runs/5232.sh @dreamference/nodes
 /runs/5289.sh                                   @dreamference/quality
 /runs/5695.sh                                   @dreamference/nodes
+/runs/2944.sh @dreamference/desktop
+/runs/6916.sh @dreamference/web

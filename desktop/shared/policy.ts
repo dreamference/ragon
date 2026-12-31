@@ -666,11 +666,11 @@ class AdminVetter {
   }
 }
 
-/** Whether `value` clears this field of a saved group (also in policy.rs and catalogue.py): an empty member
- * list, or null for a limit. Every other optional field is left out, never empty. */
+/** Whether `value` clears this field of a saved group or person (also in policy.rs and catalogue.py): an empty
+ * member list, or null for a limit. Every other optional field is left out, never empty. */
 export function clearsField(owner: string, key: string, value: unknown): boolean {
-  if (owner !== "node.group.set") return false;
-  if (key === "members") return Array.isArray(value) && value.length === 0;
+  if (owner !== "node.group.set" && owner !== "node.user.limits") return false;
+  if (key === "members" && owner === "node.group.set") return Array.isArray(value) && value.length === 0;
   return (key === "sessions" || key === "tokensPerDay") && value === null;
 }
 

@@ -2850,8 +2850,8 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
     let given = inputs.as_object().ok_or_else(Vec::new)?;
     for (name, value) in given {
         let spec = declared.get(name).ok_or_else(Vec::new)?;
-        // A model may fill in inputs nobody named with null or an empty list. In a group edit those
-        // would clear the field, so a clear is made in the page's form, never from the model's words.
+        // A model may fill in inputs nobody named with null or an empty list. In an edit of a group or a
+        // person's limits those would clear the field, so a clear is made in the page's form, never from the model's words.
         if spec.get("pageOnly").and_then(Value::as_bool) == Some(true) || crate::policy::clears_field(action, name, value) {
             return Err(Vec::new());
         }
@@ -4127,6 +4127,15 @@ mod tests {
         assert_eq!(edit(named.clone()), Some(named));
         assert_eq!(edit(json!({ "group": "team-beta", "sessions": 8, "tokensPerDay": null })), None);
         assert_eq!(edit(json!({ "group": "team-beta", "sessions": 8, "members": [] })), None);
+        // Nor for a person's limits (bug #6916).
+        let limit = question("accounts", "Limit the user zeta to 8 sessions.");
+        let edit = |inputs: Value| {
+            let raw = json!({ "answer": "Review it.", "propose": { "action": "node.user.limits", "inputs": inputs } }).to_string();
+            checked(reference, &catalogue, &limit, &raw).proposal.map(|proposal| proposal.inputs)
+        };
+        let named = json!({ "name": "zeta", "sessions": 8 });
+        assert_eq!(edit(named.clone()), Some(named));
+        assert_eq!(edit(json!({ "name": "zeta", "sessions": 8, "tokensPerDay": null })), None);
     }
 
     #[test]

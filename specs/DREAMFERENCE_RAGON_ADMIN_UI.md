@@ -459,7 +459,7 @@ All run on the primary, whatever node is picked; a secondary stores no accounts.
 | `node.user.restore` | `name pick:node.user.removed` | the account back as it was | risky | — | — | — | 1 |
 | `node.user.purge` | `name pick:node.user.removed` | removed with its data now | danger | — | — | — | 1 |
 | `node.user.stop` | `name pick:node.user.list`, one of `device pick:node.user.devices`, `key pick:node.user.keys`, `session pick:node.user.sessions` | signed out, revoked or stopped; the person sees "An admin signed out this device" (answer 53) | risky | — | — | — | 1 |
-| `node.user.limits` | `name pick:node.user.list`, `sessions int:0..64?`, `tokensPerDay int:0..100000000?` (empty: the group or fleet default) | old and new limits (answer 29) | change | — | — | — | 1 |
+| `node.user.limits` | `name pick:node.user.list`, `sessions int:0..64?`, `tokensPerDay int:0..100000000?` (left out: unchanged; `null`: the group or fleet default) | old and new limits (answer 29) | change | — | — | — | 1 |
 | `node.group.list`, `node.group.set`, `node.group.remove` | `group name`, `members` (list of `pick:node.user.list`), `sessions`, `tokensPerDay` | groups (answer 60) | read, change, risky | — | — | — | 1 |
 | `node.user.promote`, `node.user.demote` | `name pick:node.user.list` | old and new role; the last admin is refused | danger (`cuts` when demoting oneself) | — | — | — | 1 |
 | `node.user.key` | `name pick:node.user.list`, `keyName name`, or `revoke pick:node.user.keys` | mint: `once.key` and the snippets of AUTH §13; revoke: revoked | danger (mint), risky (revoke) | — | — | — | 1 |

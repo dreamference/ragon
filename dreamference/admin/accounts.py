@@ -849,12 +849,13 @@ class AdminAccounts:
         self, store: AccountsStore, admin: str, inputs: Mapping[str, Any]
     ) -> dict[str, Any]:
         user = self._active_person(store, str(inputs["name"]))
-        sessions = inputs.get(SESSIONS_FIELD) if SESSIONS_FIELD in inputs else None
-        tokens = inputs.get(TOKENS_FIELD) if TOKENS_FIELD in inputs else None
+        # A limit that is not sent stays as it is; None clears it.
+        sent = {field: inputs[field] for field in (SESSIONS_FIELD, TOKENS_FIELD) if field in inputs}
         groups = AccountsGroups(self.groups_path)
-        changes = groups.set_user_limits(user["username"], sessions=sessions, tokens_per_day=tokens)
+        changes = groups.edit_user_limits(user["username"], sent)
+        new = changes["new"]
         store.audit(
-            f"limits:sessions={sessions}:tokens={tokens}:by={admin}",
+            f"limits:sessions={new['sessions']}:tokens={new['tokensPerDay']}:by={admin}",
             user["username"],
             "admin",
             "ok",
@@ -871,7 +872,7 @@ class AdminAccounts:
             "fields": {
                 "name": user["username"],
                 "old": old,
-                "new": changes["new"],
+                "new": new,
                 "effective": groups.effective_limits(user["username"]),
             },
         }

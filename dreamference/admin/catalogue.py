@@ -34,12 +34,14 @@ _READ: Final[str] = "read"
 _DANGER: Final[str] = "danger"
 _FLEET_KIND: Final[str] = "action:fleet"
 _MINT_ACTIONS_FIELD: Final[tuple[str, str]] = ("admin.key.mint", "actions")
-# A saved group's fields that an edit may clear, each with the value that says so (also in
+# A saved group's or person's fields that an edit may clear, each with the value that says so (also in
 # policy.rs and policy.ts). Every other optional field is left out, never empty.
 _CLEARS: Final[dict[tuple[str, str], object]] = {
     ("node.group.set", "members"): [],
     ("node.group.set", "sessions"): None,
     ("node.group.set", "tokensPerDay"): None,
+    ("node.user.limits", "sessions"): None,
+    ("node.user.limits", "tokensPerDay"): None,
 }
 _SAFE_KIND: Final[str] = "action:safe"
 _UPLOAD_FIELDS: Final[frozenset[str]] = frozenset({"name", "type", "size", "data"})

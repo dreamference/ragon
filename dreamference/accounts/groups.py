@@ -188,11 +188,32 @@ class AccountsGroups:
         Raises:
             AccountsError: On a bad name or limit.
         """
+        return self.edit_user_limits(
+            username, {"sessions": sessions, "tokensPerDay": tokens_per_day}
+        )
+
+    def edit_user_limits(
+        self, username: str, changes: Mapping[str, Any]
+    ) -> dict[str, dict[str, int | None]]:
+        """Changes only the named limits of a user.
+
+        Args:
+            username: The user name.
+            changes: Any of `sessions` and `tokensPerDay`. A limit that is not here stays as it
+                is; None clears it (the group or fleet default).
+
+        Returns:
+            dict[str, dict[str, int | None]]: `old` and `new` limits, for the audit line.
+
+        Raises:
+            AccountsError: On a bad name or limit.
+        """
         self._check_name(username)
-        new = self._limits(sessions, tokens_per_day)
         with exclusive(self._path):
             data = self._load()
             old = data["users"].get(username, self._limits(None, None))
+            merged = {**old, **changes}
+            new = self._limits(merged["sessions"], merged["tokensPerDay"])
             if new == self._limits(None, None):
                 data["users"].pop(username, None)
             else:

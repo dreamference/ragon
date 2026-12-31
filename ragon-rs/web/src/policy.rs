@@ -1367,15 +1367,14 @@ fn is_shard(value: &str) -> bool {
     })
 }
 
-/// Whether `item` clears this field of a saved group (also in policy.ts and catalogue.py): an empty
-/// member list, or null for a limit. Every other optional field is left out, never empty.
+/// Whether `item` clears this field of a saved group or person (also in policy.ts and catalogue.py): an
+/// empty member list, or null for a limit. Every other optional field is left out, never empty.
 pub(crate) fn clears_field(owner: &str, key: &str, item: &Value) -> bool {
-    owner == "node.group.set"
-        && match key {
-            "members" => item.as_array().is_some_and(Vec::is_empty),
-            "sessions" | "tokensPerDay" => item.is_null(),
-            _ => false,
-        }
+    match (owner, key) {
+        ("node.group.set", "members") => item.as_array().is_some_and(Vec::is_empty),
+        ("node.group.set" | "node.user.limits", "sessions" | "tokensPerDay") => item.is_null(),
+        _ => false,
+    }
 }
 
 /// A field counts as given when present, and a bool only when true.

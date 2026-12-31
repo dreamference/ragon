@@ -211,7 +211,7 @@ describe("Admin Accounts page buttons", () => {
     expect((control("accounts.person-max-tokens") as HTMLInputElement).value).toBe("5000");
   });
 
-  it.fails("sends only the person's limits that were changed, and an emptied one as null (bug #6916)", async () => {
+  it("sends only the person's limits that were changed, and an emptied one as null (bug #6916)", async () => {
     const state = { ...fresh(), people: [person("root", "admin"), { ...person("bob"), limits: { sessions: 3, tokensPerDay: 5000 } }] };
     const n = await open(state);
     await select("bob");

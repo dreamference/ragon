@@ -342,19 +342,21 @@ function parseOptionalInt(raw: string, max: number): number | undefined {
   return n;
 }
 
+/** Sends only the limits that were changed: one left out stays as it is, null clears it. */
 export function userLimitsRequest(
   node: string,
   username: string,
   users: readonly string[],
+  saved: LimitPair,
   sessionsRaw: string,
   tokensRaw: string,
 ): Request {
   if (!users.includes(username)) throw new Error("user");
   const inputs: Inputs = { name: username };
-  const sessions = parseOptionalInt(sessionsRaw, 64);
-  const tokens = parseOptionalInt(tokensRaw, 100_000_000);
-  if (sessions !== undefined) inputs.sessions = sessions;
-  if (tokens !== undefined) inputs.tokensPerDay = tokens;
+  const sessions = parseOptionalInt(sessionsRaw, 64) ?? null;
+  const tokens = parseOptionalInt(tokensRaw, 100_000_000) ?? null;
+  if (sessions !== saved.sessions) inputs.sessions = sessions;
+  if (tokens !== saved.tokensPerDay) inputs.tokensPerDay = tokens;
   return { node, action: "node.user.limits", inputs };
 }
 

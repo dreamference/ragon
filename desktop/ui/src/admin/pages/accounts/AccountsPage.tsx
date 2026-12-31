@@ -659,7 +659,7 @@ export function AccountsPage({
           <form onSubmit={event => {
             event.preventDefault();
             try {
-              const req = userLimitsRequest(node.id, selectedAccount.username, usernames, limitsSessions, limitsTokens);
+              const req = userLimitsRequest(node.id, selectedAccount.username, usernames, selectedAccount.limits, limitsSessions, limitsTokens);
               dispatch(find("node.user.limits"), req);
             } catch {
               setProblem(text.failed);
