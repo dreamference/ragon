@@ -5,8 +5,6 @@ import json
 import urllib.error
 import urllib.parse
 
-import pytest
-
 from dreamference.chat.google_workspace_reader import (
     CALENDAR_SCOPE,
     DRIVE_SCOPE,
@@ -152,7 +150,6 @@ def test_drive_search_merges_accounts_newest_first_and_clamps_the_limit(monkeypa
     assert f"pageSize={MAX_RESULTS}" in calls[0]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6344: Drive refuses orderBy with a fullText query")
 def test_drive_search_omits_orderby_with_fulltext_query(monkeypatch):
     def opener(request, timeout):
         sent = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
