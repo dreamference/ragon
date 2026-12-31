@@ -8,6 +8,8 @@ prepare_run_python || exit 1
 # The runner's checkout is read only.
 copy_source . || exit 1
 cd "$fixture/source"
-run_pytest 2 tests/test_admin_backups.py::test_a_second_status_does_not_decrypt_the_backups_again \
-    tests/test_admin_backups.py::test_a_backup_changed_after_it_was_verified_is_verified_again
+run_pytest 4 tests/test_admin_backups.py::test_a_second_status_does_not_decrypt_the_backups_again \
+    tests/test_admin_backups.py::test_a_backup_changed_after_it_was_verified_is_verified_again \
+    tests/test_admin_backups.py::test_a_changed_backup_is_verified_again_where_the_change_time_is_the_creation_time \
+    tests/test_admin_backups.py::test_a_verification_that_another_reader_overwrote_is_done_again_and_no_more
 finish_run
