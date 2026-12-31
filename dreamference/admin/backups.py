@@ -2109,7 +2109,7 @@ class AdminBackups:
 
         file, key = self._folders_entry(data)
         folders = BackupFolders(self.home)
-        folders.check(folder, file, key)
+        folders.check_restore(folder, file, key)
 
         def apply(_data: bytes) -> None:
             kept = folders.restore(folder, file, key)

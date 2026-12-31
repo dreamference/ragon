@@ -713,7 +713,6 @@ def standalone_backups(primary, tmp_path, monkeypatch):  # noqa: F811
     return backups
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6391: linked sessions fail after settings are written")
 def test_linked_session_destination_is_reported_before_any_section_is_written(
     standalone_backups, tmp_path
 ):
