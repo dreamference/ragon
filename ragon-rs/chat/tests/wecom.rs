@@ -1621,6 +1621,8 @@ async fn approvals_are_reported_while_wecom_cannot_be_reached() {
         for id in ["a1", "a2", "a3"] {
             let approval = Outbound::Approval { chat: chat.clone(), id: id.into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] };
             tokio::time::timeout(Duration::from_secs(5), renderer.render(approval)).await.expect("the renderer is held by the queue");
+        }
+        for id in ["a1", "a2", "a3"] {
             let told = tokio::time::timeout(Duration::from_secs(5), inbound.recv()).await.expect("the approval is not reported");
             assert_eq!(told, Some(ragon_chat::hub::Inbound::NotShown { chat: chat.clone(), approval: id.into() }), "{url}");
         }
