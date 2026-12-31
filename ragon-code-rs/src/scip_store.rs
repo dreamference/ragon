@@ -11,6 +11,7 @@
 //! Positions in SCIP are 0-based; everything this module returns is 1-based (spec §7.4 step 5).
 
 use std::collections::{BTreeSet, HashMap};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -547,7 +548,8 @@ fn expected_own_schema() -> Result<Vec<[String; 4]>> {
 
 /// Adds ragon-code's own tables to a freshly converted store: descriptor names and, from the
 /// `.scip` file itself, relationships. Run once, at index time, on the `.new` file before it is
-/// renamed into place.
+/// renamed into place, by the supervisor, which no memory cap holds: symbols go through one at a
+/// time and the `.scip` file one document at a time.
 pub fn postprocess(db: &Path, scip_file: &Path) -> Result<()> {
     let mut conn = Connection::open(db)?;
     let tx = conn.transaction()?;
@@ -558,28 +560,23 @@ pub fn postprocess(db: &Path, scip_file: &Path) -> Result<()> {
     {
         let mut select = tx.prepare("SELECT id, symbol FROM global_symbols")?;
         let mut insert = tx.prepare("INSERT INTO ragon_names (symbol_id, name) VALUES (?1, ?2)")?;
-        let rows: Vec<(i64, String)> = select
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        for (id, symbol) in rows {
+        let mut rows = select.query([])?;
+        while let Some(row) = rows.next()? {
+            let (id, symbol): (i64, String) = (row.get(0)?, row.get(1)?);
             if let Some(name) = scip_symbol::parse(&symbol) {
                 insert.execute(params![id, name.name()])?;
             }
         }
-        let ids: HashMap<String, i64> = {
-            let mut stmt = tx.prepare("SELECT symbol, id FROM global_symbols")?;
-            let pairs = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            pairs.into_iter().collect()
-        };
-        let bytes =
-            std::fs::read(scip_file).with_context(|| format!("reading {}", scip_file.display()))?;
+        let mut find = tx.prepare("SELECT id FROM global_symbols WHERE symbol = ?1")?;
+        let reading = || format!("reading {}", scip_file.display());
+        let file = std::fs::File::open(scip_file).with_context(reading)?;
+        let size = file.metadata().with_context(reading)?.len();
         let mut insert = tx.prepare(
             "INSERT INTO ragon_relationships (symbol_id, target, is_reference, is_implementation, is_type_definition) VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
-        for (symbol, rel) in relationships(&bytes)? {
-            if let Some(id) = ids.get(&symbol) {
+        each_relationship(BufReader::new(file), size, |symbol, rel| {
+            let id: Option<i64> = find.query_row([&symbol], |r| r.get(0)).optional()?;
+            if let Some(id) = id {
                 insert.execute(params![
                     id,
                     rel.symbol,
@@ -588,7 +585,8 @@ pub fn postprocess(db: &Path, scip_file: &Path) -> Result<()> {
                     rel.is_type_definition
                 ])?;
             }
-        }
+            Ok(())
+        })?;
     }
     tx.execute_batch(RAGON_INDEXES)?;
     tx.execute(
@@ -691,22 +689,80 @@ fn decode_occurrence(bytes: &[u8]) -> Result<RawOccurrence> {
 /// `Index.external_symbols[]`.
 pub fn relationships(index: &[u8]) -> Result<Vec<(String, Relationship)>> {
     let mut out = Vec::new();
-    let mut reader = Wire::new(index);
-    while let Some((field, value)) = reader.next()? {
-        match (field, value) {
-            (2, Value::Bytes(document)) => {
-                let mut r = Wire::new(document);
+    each_relationship(index, index.len() as u64, |symbol, rel| {
+        out.push((symbol, rel));
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Calls `found` with each of [`relationships`], reading an index of `size` bytes one document or
+/// external symbol at a time.
+fn each_relationship(
+    index: impl Read,
+    size: u64,
+    mut found: impl FnMut(String, Relationship) -> Result<()>,
+) -> Result<()> {
+    let mut index = index.take(size);
+    let mut message = Vec::new();
+    let mut out = Vec::new();
+    while index.limit() > 0 {
+        let key = read_varint(&mut index)?;
+        let (field, wire_type) = ((key >> 3) as u32, key & 7);
+        let len = match wire_type {
+            0 => {
+                read_varint(&mut index)?;
+                continue;
+            }
+            1 => 8,
+            2 => read_varint(&mut index)?,
+            5 => 4,
+            other => bail!("unsupported wire type {other}"),
+        };
+        // Checked before anything is read: a malformed length must not size a buffer.
+        if len > index.limit() {
+            bail!("truncated field");
+        }
+        let mut value = index.by_ref().take(len);
+        if wire_type != 2 || !matches!(field, 2 | 3) {
+            std::io::copy(&mut value, &mut std::io::sink())?;
+        } else {
+            message.clear();
+            value.read_to_end(&mut message)?;
+        }
+        if value.limit() > 0 {
+            bail!("truncated field"); // the file became shorter
+        }
+        match (wire_type, field) {
+            (2, 2) => {
+                let mut r = Wire::new(&message);
                 while let Some((f, v)) = r.next()? {
                     if let (3, Value::Bytes(info)) = (f, v) {
                         symbol_relationships(info, &mut out)?;
                     }
                 }
             }
-            (3, Value::Bytes(info)) => symbol_relationships(info, &mut out)?,
+            (2, 3) => symbol_relationships(&message, &mut out)?,
             _ => {}
         }
+        for (symbol, rel) in out.drain(..) {
+            found(symbol, rel)?;
+        }
     }
-    Ok(out)
+    Ok(())
+}
+
+fn read_varint(index: &mut impl Read) -> Result<u64> {
+    let mut bytes = [0u8; 10];
+    for n in 0..bytes.len() {
+        index
+            .read_exact(&mut bytes[n..=n])
+            .context("truncated varint")?;
+        if bytes[n] & 0x80 == 0 {
+            return Wire::new(&bytes[..=n]).varint();
+        }
+    }
+    bail!("varint too long")
 }
 
 fn symbol_relationships(info: &[u8], out: &mut Vec<(String, Relationship)>) -> Result<()> {

@@ -52,7 +52,6 @@ fn field(number: u8, bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-#[should_panic(expected = "post-processing held")] // bug #6746
 fn postprocess_does_not_hold_the_index_or_its_symbols_in_memory() {
     let dir = tempfile::tempdir().unwrap();
     let (db, scip) = (dir.path().join("index.db"), dir.path().join("index.scip"));
