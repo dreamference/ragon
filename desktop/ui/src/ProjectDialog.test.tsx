@@ -401,6 +401,26 @@ describe("ProjectDialog", () => {
     expect(props.onSaved).not.toHaveBeenCalled();
   });
 
+  it.fails("refuses to rename a project to another project's name (bug #6504)", async () => {
+    const props = renderDialog({ project: SAMPLE, names: ["Alpha", "Beta"] });
+    type("Name", " beta ");
+    await act(async () => button("Save").click());
+    expect(request).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("You already have a project called beta.");
+    expect(props.onSaved).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["its own unchanged name", "Alpha", ["Alpha", "Beta"]],
+    ["its own name in another case", "ALPHA", ["Alpha", "Beta"]],
+    ["a name another project already shares with it", "Alpha", ["Alpha", "alpha"]],
+  ])("saves an edited project under %s", async (_case, wanted, names) => {
+    renderDialog({ project: SAMPLE, names });
+    type("Name", wanted);
+    await act(async () => button("Save").click());
+    expect(request.mock.calls[0]).toEqual(["project/update", expect.objectContaining({ name: wanted })]);
+  });
+
   it("edits a project's name and instructions and never sends its folders", async () => {
     const props = renderDialog({ project: SAMPLE });
     expect(host.querySelector("h2")?.textContent).toBe("Edit project");
