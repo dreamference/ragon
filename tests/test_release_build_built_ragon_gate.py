@@ -92,7 +92,7 @@ def test_the_advisor_step_counts_the_cases_the_file_has() -> None:
     )
     cases = sum(line.startswith(f"{ADVISOR}::") for line in listed.stdout.splitlines())
     run = _steps()[_index("Advisor words against the built ragon")]["run"]
-    [counted] = re.findall(r"grep -q '\^(\d+) passed in '", run)
+    [counted] = re.findall(r"grep -qE '\^(\d+) passed", run)
     assert cases and int(counted) == cases, f"the file has {cases} cases, the step wants {counted}"
 
 
