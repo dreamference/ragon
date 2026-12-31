@@ -214,7 +214,7 @@ setTimeout(() => {}, 3000);
     }
   });
 
-  it.fails("returns a plain path for a stand-in under a linked temp directory (#6622)", () => {
+  it("returns a plain path for a stand-in under a linked temp directory (#6622)", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-alias-"));
     try {
       const target = path.join(fs.realpathSync.native(dir), "target");
