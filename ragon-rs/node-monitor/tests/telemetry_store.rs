@@ -725,9 +725,17 @@ mod linux_sockets {
     }
 
     pub(super) fn maybe_spawn_python_sender(dir: &Path) -> Option<LiveSender> {
-        let py_mod = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../dreamference/config/telemetry_producer.py");
+        // The export holds no Python: the two Rust senders remain. A checkout named by the variable must hold it.
+        let named = std::env::var_os("RAGON_REPO_ROOT");
+        let required = named.is_some();
+        let root = named.map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(".."),
+            PathBuf::from,
+        );
+        let py_mod = root.join("dreamference/config/telemetry_producer.py");
         if !py_mod.is_file() {
+            assert!(!required, "RAGON_REPO_ROOT holds no {}", py_mod.display());
+            eprintln!("no {}: the Python sender is left out", py_mod.display());
             return None;
         }
         let py_dir = py_mod.parent().unwrap();
