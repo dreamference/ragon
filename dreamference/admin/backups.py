@@ -1662,7 +1662,9 @@ class AdminBackups:
             state[CUSTOM_HISTORY] = str(named)
         return True
 
-    def _collect_primary(self, folder: Path, stamped: datetime) -> tuple[dict[str, bytes], str]:
+    def _collect_primary(
+        self, folder: Path, stamped: datetime, *, scheduled: bool
+    ) -> tuple[dict[str, bytes], str]:
         """Read what only a primary has; the users' folders go into a file of their own.
 
         Returns:
@@ -1690,11 +1692,11 @@ class AdminBackups:
         history = state.get(CUSTOM_HISTORY)
         if history != before:
             self._save_state(state)
-        if not confirmed:
-            notice = "any custom sessions and Ask results; could not confirm the active CODEX_HOME"
+        if not confirmed and (scheduled or history or os.environ.get("CODEX_HOME")):
+            notice = "any custom sessions and Ask results (could not confirm the active CODEX_HOME"
             if history:
-                notice += f" (last seen at {history})"
-            left_out.append(notice)
+                notice += f", last seen at {history}"
+            left_out.append(notice + ")")
         elif history:
             left_out.append(CUSTOM_HISTORY_LEFT_OUT.format(path=history))
         if authority:
@@ -1930,7 +1932,7 @@ class AdminBackups:
             stamped = self.clock().astimezone(UTC).replace(microsecond=0)
             sections = self.collect()
             if self._is_primary():
-                own, left_out = self._collect_primary(folder, stamped)
+                own, left_out = self._collect_primary(folder, stamped, scheduled=scheduled)
                 sections.update(own)
                 if FOLDERS in own:
                     beside = folder / self._folders_entry(own[FOLDERS])[0]
