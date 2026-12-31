@@ -138,8 +138,8 @@ describe("the Backups page buttons (tracker #3478)", () => {
     return { transport, runs, reads };
   }
   const job = (state: string) => ({ id: "j1", state, summary: "" }) as Job;
-  const show = async (transport: AdminTransport, who = session) => {
-    await act(async () => { root.render(<BackupsPage node={nodes[1]} session={who} transport={transport} openJob={() => {}} />); });
+  const show = async (transport: AdminTransport, who = session, openJob: (id: string) => void = () => {}) => {
+    await act(async () => { root.render(<BackupsPage node={nodes[1]} session={who} transport={transport} openJob={openJob} />); });
     await settle();
     // Faked from here on: the page's waits between two reads of the job are set after the click.
     vi.useFakeTimers();
@@ -200,7 +200,8 @@ describe("the Backups page buttons (tracker #3478)", () => {
       const { transport, runs, reads } = jobNode(() => job(state));
       transport.catalogue = () => [{ ...backupNow, id: "backup.restore", label: "Restore", risk: "danger" }];
       transport.stepUp = async () => "proof";
-      await show(transport, { ...session, accounts: false });
+      const opened: string[] = [];
+      await show(transport, { ...session, accounts: false }, id => opened.push(id));
       const select = document.querySelector<HTMLSelectElement>('select[name="backup"]')!;
       select.value = "ragon-backup-20261204T100000Z.bak";
       await act(async () => { select.form!.requestSubmit(); });
@@ -212,6 +213,7 @@ describe("the Backups page buttons (tracker #3478)", () => {
       await act(async () => { name.form!.requestSubmit(); });
       await tick();
       expect(runs.filter(request => request.action === "backup.restore")).toHaveLength(1);
+      expect(opened).toEqual(["j1"]);
       const before = reads();
       const button = () => document.querySelector<HTMLButtonElement>("form.admin-restore button.danger-button")!;
       await tick(3000);
