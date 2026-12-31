@@ -493,7 +493,7 @@ fn swap_stopped(
     let journal = install.root.join(SWAP_RECORD);
     let failed = install.root.join("failed");
     let clear_settled_rollback = || {
-        if !failed.exists() && !ragon_node_package::models::pending(&install.models()) {
+        if failed.try_exists().is_ok_and(|exists| !exists) && !ragon_node_package::models::pending(&install.models()) {
             let _ = std::fs::remove_file(&journal);
         }
     };
@@ -573,14 +573,18 @@ fn swap_stopped(
                     previous.display()
                 );
             }
-            let error = match host.models_back() {
+            let models = host.models_back();
+            let models_restored = models.is_ok();
+            let error = match models {
                 Ok(()) => error,
                 Err(e) => error.context(format!("and the replaced sidecar models could not all be put back: {e}")),
             };
             // Before `failed` goes: a restored tree from before the sidecars has no command that
             // removes the rules the failed one made, so the failed one's ragon does it. When that
             // fails, `failed` stays for the retry the error names.
-            let (error, start) = match host.sidecar_restore() {
+            let rules = host.sidecar_restore();
+            let rules_restored = rules.is_ok();
+            let (error, start) = match rules {
                 Ok(()) => {
                     let _ = std::fs::remove_dir_all(&failed);
                     (error, true)
@@ -598,7 +602,9 @@ fn swap_stopped(
                 }
             };
             let restarted = start && host.start_healthy().is_ok();
-            clear_settled_rollback();
+            if models_restored && rules_restored {
+                clear_settled_rollback();
+            }
             Ok(Outcome::RolledBack { reason: format!("{error:#}"), restarted })
         }
     }
