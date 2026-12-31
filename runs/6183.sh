@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none
-cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD)
-platform=$(uname -s | tr '[:upper:]' '[:lower:]')
-result=FAIL
-status=1
-if (cd desktop/electron && npm test -- src/worktree.test.ts -t '#6183'); then
-  result=PASS
-  status=0
-fi
-printf 'RUN-RESULT issue=6183 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
-exit "$status"
+# est_minutes=4 needs=none platform=linux,spark,mac scope=shared kit=none tools=node,npm
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 6183 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+copy_source desktop ragon-rs/web ragon-rs/vectors || exit 1
+cd "$fixture/source/desktop/electron" || exit 1
+install_js > "$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
+npm test -- src/worktree.test.ts -t '#6183' --reporter=json --outputFile="$RUN_EVIDENCE/tests.json" > "$RUN_EVIDENCE/tests.log" 2>&1 || exit 1
+expect_vitest_passes "$RUN_EVIDENCE/tests.json" 2 '#6183' || exit 1
+finish_run

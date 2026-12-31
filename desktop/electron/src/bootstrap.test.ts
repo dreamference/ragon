@@ -123,6 +123,10 @@ describe("the ragon:// handler on Windows", () => {
     vi.stubEnv("APPDATA", path.join(folder, "AppData"));
     Object.defineProperty(process, "platform", { value: "win32" });
     Object.defineProperty(process, "execPath", { value: path.join(folder, "Ragon.exe"), configurable: true, writable: true });
+    shell.readShortcutLink.mockImplementation(() => {
+      throw new Error("no such shortcut");
+    });
+    installedVersion.mockImplementation(() => null);
   });
   afterEach(() => {
     Object.defineProperty(process, "platform", { value: platform });
@@ -132,6 +136,12 @@ describe("the ragon:// handler on Windows", () => {
 
   it("#6644: a portable copy leaves the installed copy's handler alone", async () => {
     startMenuStarts(path.join(folder, "Programs", "Ragon", "App", "Ragon.exe"));
+    await bootstrap();
+    expect(main).toHaveBeenCalledTimes(1);
+    expect(app.setAsDefaultProtocolClient).not.toHaveBeenCalled();
+  });
+
+  it("#6644: a redirected-APPDATA launch with no Start menu entry leaves the handler alone", async () => {
     await bootstrap();
     expect(main).toHaveBeenCalledTimes(1);
     expect(app.setAsDefaultProtocolClient).not.toHaveBeenCalled();

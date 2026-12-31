@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=5 needs=none platform=linux,mac scope=platform-specific tools=npm
+# est_minutes=5 needs=none platform=linux,mac scope=platform-specific kit=none tools=node,npm
 # covers: the real bootstrap with Windows stood in for: a copy the Start menu entry does not start leaves the
 # ragon:// handler alone, the installed copy (also a version started in its place) takes it, Linux registers as before. No Windows registry is read.
 set -euo pipefail
@@ -12,5 +12,5 @@ cd "$fixture/source/desktop/electron"
 install_js 2>&1 | tee "$RUN_EVIDENCE/npm.log"
 selection='the ragon:// handler on Windows'
 npm test -- src/bootstrap.test.ts -t "$selection" --reporter=json --outputFile="$RUN_EVIDENCE/handler.json"
-expect_vitest_passes "$RUN_EVIDENCE/handler.json" 4 "$selection" || exit 1
+expect_vitest_passes "$RUN_EVIDENCE/handler.json" 5 "$selection" || exit 1
 finish_run
