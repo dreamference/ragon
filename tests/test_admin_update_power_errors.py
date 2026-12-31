@@ -343,7 +343,6 @@ def test_power_refuses_wrong_target_busy_node_and_missing_ticket_key(
     assert "signing key" in res["summary"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6840: a refused power request stays recorded")
 @pytest.mark.parametrize("refusal", ["caller", "helper", "ticket"])
 @pytest.mark.parametrize("action", ["reboot", "shutdown"])
 def test_a_refused_power_request_leaves_no_expected_reboot(

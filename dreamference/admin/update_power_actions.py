@@ -1392,11 +1392,14 @@ class AdminUpdatePowerActions:
                 " Pass force=true to proceed.",
                 code="busy",
             )
-        NodeRebootRecord.record(reason)
+        asked_at = int(time.time())
+        NodeRebootRecord.record(reason, now=asked_at)
         args = [verb_arg, "--force"] if force else [verb_arg]
         node_id = own or target
         if cls.POWER_CALL is not None:
             ok, summary = cls.POWER_CALL(node_id, args, reason)
+            if not ok:
+                NodeRebootRecord.discard(reason, asked_at)
             return {
                 "ok": ok,
                 "summary": summary,
@@ -1405,10 +1408,13 @@ class AdminUpdatePowerActions:
         try:
             ok, detail = cls._call_helper("power", args, f"pwr-{secrets.token_hex(8)}", node_id)
         except RootTicketError:
+            NodeRebootRecord.discard(reason, asked_at)
             return cls._refused(
                 "This node lacks the admin-ticket signing key required for root power commands.",
                 code="ticket",
             )
+        if not ok:
+            NodeRebootRecord.discard(reason, asked_at)
         summary = detail or (f"Node {reason} initiated." if ok else f"Node {reason} refused.")
         return {
             "ok": ok,

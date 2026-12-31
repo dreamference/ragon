@@ -6,7 +6,7 @@ Before Ragon reboots a node (the OS update step of `ragon-admin node provision`,
 ...}]}`. `ragon-node-monitor`'s power probe (`ragon-rs/node-monitor/src/power.rs`) reads it: a boot
 id that changed with a record up to fifteen minutes before the boot is a restart Ragon asked for; any other
 change is "unexpected" (amber). One small writer (`record`, and `remote_line` for a node reached
-over ssh) and one reader (`expected`).
+over ssh), `discard` for a restart that was refused, and one reader (`expected`).
 """
 
 import json
@@ -73,12 +73,30 @@ class NodeRebootRecord:
         if reason not in REASONS:
             raise ValueError(f"unknown reboot reason {reason!r}")
         at = int(time.time() if now is None else now)
-        entries = [*cls.expected(home, at), {"at": at, "reason": reason}][-KEEP_RECORDS:]
+        return cls._write([*cls.expected(home, at), {"at": at, "reason": reason}], home)
+
+    @classmethod
+    def discard(cls, reason: str, at: int, home: Path | None = None) -> None:
+        """Takes back one record of a restart that was refused, so it explains no later one.
+
+        Args:
+            reason: The reason it was recorded with.
+            at: The time it was recorded with.
+            home: The home directory to write under.
+        """
+        entries = cls.expected(home)
+        for index, entry in enumerate(entries):
+            if entry["at"] == at and entry.get("reason") == reason:
+                cls._write(entries[:index] + entries[index + 1 :], home)
+                return
+
+    @classmethod
+    def _write(cls, entries: list[dict], home: Path | None) -> Path:
         target = cls.path(home)
         target.parent.mkdir(parents=True, exist_ok=True)
         handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=".reboots-")
         with os.fdopen(handle, "w", encoding="utf-8") as out:
-            json.dump({"expected": entries}, out)
+            json.dump({"expected": entries[-KEEP_RECORDS:]}, out)
         Path(temporary).replace(target)
         return target
 
