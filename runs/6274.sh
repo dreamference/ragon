@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux,spark scope=shared kit=none tools=python3.11,pytest
+# est_minutes=2 needs=none platform=linux,spark scope=shared kit=none tools=python3.11
 # covers: repairing damaged model blobs, refusing unusable sources, disk preflight and offline reruns.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6274 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 select_run_python || exit 1
+"$RUN_PYTHON" -c 'import huggingface_hub, pytest, requests' 2>/dev/null || prepare_run_python huggingface_hub || exit 1
 cd "$RUN_REPO"
 tests=(
     tests/test_fleet_provision.py::test_a_rerun_fetches_a_partly_copied_model
