@@ -91,6 +91,15 @@ def accounts_service(tmp_path, node):
     return service
 
 
+def make_primary(node, device):
+    """The device syncs only with the primary it is signed in to, over that machine's certificate."""
+    node_id = node / ".config" / "dreamference" / "node-id"
+    node_id.parent.mkdir(parents=True)
+    node_id.write_text("test-node\n")
+    tls = ModelGateTls.ensure(node / TLS_DIR, ["localhost", "127.0.0.1"])
+    bind(device / "codex", "test-node", Path(tls) / "ca.pem", "account")
+
+
 def sign_in(phone, base, url):
     """The browser's way in: nothing before the account sign-in, the thread after it."""
     assert phone.get(url, timeout=5).status_code in (401, 404)
@@ -117,12 +126,7 @@ def test_sync_cli_applies_hub_actions_to_saved_session(claim, tmp_path):
     config.write_text("[sync]\nexec = true\n")
     node = tmp_path / "node"
     node_env = {**environment(node), "DREAMFERENCE_VLLM_HOST": "http://localhost:9"}
-    node_id = node / ".config" / "dreamference" / "node-id"
-    node_id.parent.mkdir(parents=True)
-    node_id.write_text("test-node\n")
-    # The device syncs only with the primary it is signed in to, over that machine's certificate.
-    tls = ModelGateTls.ensure(node / TLS_DIR, ["localhost", "127.0.0.1"])
-    bind(device / "codex", "test-node", Path(tls) / "ca.pem", "account")
+    make_primary(node, device)
     port = str(claim())
     base = f"http://localhost:{port}"
 

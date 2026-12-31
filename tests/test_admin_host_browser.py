@@ -10,6 +10,7 @@ tests/test_accounts_page_browser.py; Linux only, as the root helper is.
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +27,9 @@ from tests.test_accounts_page_browser import (  # noqa: F401 - the gate and the 
 )
 
 DRIVER = Path(__file__).with_name("admin_host_driver.js")
-RESULT = "Applied 1 host fix(es)"
+# One fix, on a machine where nothing else is wrong and on one where steps are left for a person: the
+# page words the two differently.
+RESULT = r"Applied 1 (host )?fix\(es\)[.;]"
 
 # `ragon-admin` with the machine's fixed places in the test's folder: the root helper's file and its
 # owner, and where `sar` is looked for (the machine that runs the test may have a real one).
@@ -138,7 +141,7 @@ def test_host_page_fixes_a_failed_check_and_shows_the_job_and_the_new_result(
     assert seen["jobs"] == 1, seen
     assert "Fix automated checks on box" in seen["drawer"], seen
     assert "Completed" in seen["drawer"], seen
-    assert RESULT in seen["drawer"], seen
+    assert re.search(RESULT, seen["drawer"]), seen
     assert "Setting up sysstat" in seen["drawer"], seen
     assert seen["after"]["state"] == "ok", seen
     assert "sar is installed" in seen["after"]["text"], seen
