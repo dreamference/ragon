@@ -49,6 +49,7 @@ from dreamference.remote import (
     RemoteTunnel,
     remote_settings,
 )
+from dreamference.remote.remote_box import REMOVED_MARK
 from dreamference.remote.remote_settings import CLIENT_ARCHIVES, NODE_PEER_PREFIXES
 from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
@@ -3374,3 +3375,98 @@ def test_a_bundle_carries_the_matrix_ca_and_its_fingerprint(monkeypatch):
         MatrixCertificateAuthority.ca_certificate()
     )
     assert len(bundle["matrix_ca_fingerprint"]) == 64
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux relay box scripts run GNU tools")
+@pytest.mark.parametrize("manager", ["apt-get", "dnf"])
+def test_box_remove_fails_and_keeps_manifest_when_package_purge_fails(manager, tmp_path):
+    """The real removal script, its system folders moved under `tmp_path` and only stubs to call."""
+    root, stubs = tmp_path / "root", tmp_path / "bin"
+    stubs.mkdir()
+    relay_dir = root / "opt/ragon-relay"
+    for folder in (relay_dir, root / "etc/haproxy", root / "etc/systemd/system"):
+        folder.mkdir(parents=True)
+    manifest = relay_dir / "MANIFEST"
+    manifest.write_text("haproxy=installed\n", encoding="utf-8")
+    (relay_dir / "netbird-relay").write_text("binary", encoding="utf-8")
+    for name in ("grep", "mv", "rm", "find"):
+        (stubs / name).symlink_to(shutil.which(name))
+    quiet = ("systemctl", "sshd", "pkill", "userdel", "ufw", "firewall-cmd", manager)
+    for name in quiet:
+        (stubs / name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (stubs / name).chmod(0o755)
+    script = RemoteBox.remove_script()
+    for folder in ("/opt/", "/etc/", "/var/"):
+        script = script.replace(folder, f"{root}{folder}")
+
+    def remove():
+        return subprocess.run(
+            [shutil.which("bash"), "-c", script],
+            env={"PATH": str(stubs)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    (stubs / manager).write_text("#!/bin/sh\nexit 100\n", encoding="utf-8")
+    failed = remove()
+    assert failed.returncode != 0 and REMOVED_MARK not in failed.stdout, failed.stderr
+    assert manifest.read_text(encoding="utf-8") == "haproxy=installed\n"
+    assert [path.name for path in relay_dir.iterdir()] == ["MANIFEST"]
+    (stubs / manager).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    retried = remove()
+    assert retried.returncode == 0 and REMOVED_MARK in retried.stdout, retried.stderr
+    assert not relay_dir.exists()
+
+
+@pytest.mark.parametrize(
+    "tool, body",
+    [("mv", "exit 1"), ("sshd", "exit 1"), ("systemctl", '[ "$1" = reload ] && exit 1; exit 0')],
+    ids=["config-restore", "sshd-check", "sshd-reload"],
+)
+def test_box_remove_keeps_manifest_when_a_restore_or_reload_fails(tmp_path, tool, body):
+    """A box whose own configuration or SSH server is not back as it was is not reported clean."""
+    root, stubs = tmp_path / "root", tmp_path / "bin"
+    stubs.mkdir()
+    relay_dir = root / "opt/ragon-relay"
+    for folder in (relay_dir, root / "etc/haproxy", root / "etc/systemd/system"):
+        folder.mkdir(parents=True)
+    manifest = relay_dir / "MANIFEST"
+    manifest.write_text("haproxy=present\n", encoding="utf-8")
+    saved = root / "etc/haproxy/haproxy.cfg.ragon-orig"
+    saved.write_text("the box's own", encoding="utf-8")
+    for name in ("grep", "mv", "rm", "find"):
+        (stubs / name).symlink_to(shutil.which(name))
+
+    def stub(name, text):
+        (stubs / name).unlink(missing_ok=True)
+        (stubs / name).write_text(f"#!/bin/sh\n{text}\n", encoding="utf-8")
+        (stubs / name).chmod(0o755)
+
+    for name in ("systemctl", "sshd", "pkill", "userdel", "ufw", "firewall-cmd"):
+        stub(name, "exit 0")
+    script = RemoteBox.remove_script()
+    for folder in ("/opt/", "/etc/", "/var/"):
+        script = script.replace(folder, f"{root}{folder}")
+
+    def remove():
+        return subprocess.run(
+            [shutil.which("bash"), "-c", script],
+            env={"PATH": str(stubs)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    stub(tool, body)
+    failed = remove()
+    assert failed.returncode != 0 and REMOVED_MARK not in failed.stdout, failed.stderr
+    assert manifest.is_file()
+    if tool == "mv":
+        (stubs / "mv").unlink()
+        (stubs / "mv").symlink_to(shutil.which("mv"))
+    else:
+        stub(tool, "exit 0")
+    retried = remove()
+    assert retried.returncode == 0 and REMOVED_MARK in retried.stdout, retried.stderr
+    assert not relay_dir.exists() and not saved.exists()

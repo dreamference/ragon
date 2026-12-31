@@ -558,17 +558,66 @@ pub fn key_path(home: &Path) -> PathBuf {
     home.join(".ssh").join(KEY_NAME)
 }
 
-/// Creates the key pair on first use; the public key's text, or None when `ssh-keygen` failed.
+/// Creates the key pair on first use, and a missing `.pub` file from its private key; the public key's text,
+/// or None when `ssh-keygen` failed. A private key that is there is never replaced: every paired node trusts it.
 pub fn ensure_key(key: &Path) -> Option<String> {
+    if let Some(text) = public_text(key) {
+        return Some(text);
+    }
+    let folder = key.parent()?;
+    std::fs::create_dir_all(folder).ok()?;
+    // One caller at a time, `NodePairing.ensure_key` (Python) included, which locks the same file.
+    let held = folder.join(format!(".{KEY_NAME}.lock"));
+    let held = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(held).ok()?;
+    held.lock().ok()?;
+    public_text(key).or_else(|| make_key(key, folder))
+}
+
+/// The text of the `.pub` file beside a private key that is there; None unless its key is whole.
+fn public_text(key: &Path) -> Option<String> {
+    let text = key.is_file().then(|| std::fs::read_to_string(format!("{}.pub", key.display())).ok()).flatten()?;
+    let mut fields = text.split_whitespace();
+    let (kind, data) = (fields.next()?, fields.next()?);
+    whole_key(kind, data).then(|| text.trim().to_string())
+}
+
+/// Whether `data` holds the whole key of type `kind`: an SSH key is a row of strings, each behind its
+/// length, the type first, so a cut one does not add up.
+fn whole_key(kind: &str, data: &str) -> bool {
+    let Ok(data) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data) else { return false };
+    let (mut rest, mut parts) = (data.as_slice(), Vec::new());
+    while let Some((length, more)) = rest.split_first_chunk::<4>() {
+        let Some((part, more)) = more.split_at_checked(u32::from_be_bytes(*length) as usize) else { return false };
+        parts.push(part);
+        rest = more;
+    }
+    rest.is_empty() && parts.len() >= 2 && parts.first() == Some(&kind.as_bytes())
+}
+
+/// Makes what is missing of the pair in a folder of its own and moves it in whole. The caller holds the lock.
+fn make_key(key: &Path, folder: &Path) -> Option<String> {
     let public = PathBuf::from(format!("{}.pub", key.display()));
-    if !key.is_file() || !public.is_file() {
-        std::fs::create_dir_all(key.parent()?).ok()?;
-        for stale in [key, public.as_path()] {
-            let _ = std::fs::remove_file(stale);
+    let made = tempfile::Builder::new().prefix(&format!(".{KEY_NAME}.")).tempdir_in(folder).ok()?;
+    let made_key = made.path().join(KEY_NAME);
+    let made_public = made.path().join(format!("{KEY_NAME}.pub"));
+    if key.is_file() {
+        // An empty passphrase: a key that has one fails here instead of asking for it.
+        let shown = ragon_safegit::programs::start("ssh-keygen").args(["-y", "-P", "", "-f"]).arg(key).output().ok()?;
+        let text = String::from_utf8(shown.stdout).ok()?;
+        let mut fields = text.split_whitespace();
+        let (true, Some(kind), Some(data)) = (shown.status.success(), fields.next(), fields.next()) else {
+            return None;
+        };
+        std::fs::write(&made_public, format!("{kind} {data} {KEY_COMMENT}\n")).ok()?;
+    } else {
+        // An old public file that stays would answer for the new key: then no key is made.
+        match std::fs::remove_file(&public) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return None,
+            _ => {}
         }
         let ok = ragon_safegit::programs::start("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-C", KEY_COMMENT, "-f"])
-            .arg(key)
+            .arg(&made_key)
             .stdout(Stdio::null())
             .status()
             .ok()?
@@ -576,8 +625,10 @@ pub fn ensure_key(key: &Path) -> Option<String> {
         if !ok {
             return None;
         }
+        std::fs::rename(&made_key, key).ok()?;
     }
-    Some(std::fs::read_to_string(public).ok()?.trim().to_string())
+    std::fs::rename(&made_public, &public).ok()?;
+    public_text(key)
 }
 
 /// What the `info` request answered, reduced to the id it reports.
@@ -2181,6 +2232,88 @@ mod tests {
         std::fs::write(&pin, format!("Primary-Node: {primary}\nkey")).unwrap();
         assert_eq!(info_of(id, service())["follows"], primary);
         std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn ensure_key_rebuilds_missing_pub_without_replacing_private_key() {
+        let d = dir("rebuild-pub");
+        let key = key_path(&d);
+        let made = ensure_key(&key).unwrap();
+        let private = std::fs::read(&key).unwrap();
+        let public = PathBuf::from(format!("{}.pub", key.display()));
+        std::fs::remove_file(&public).unwrap();
+        let again = ensure_key(&key);
+        assert!(std::fs::read(&key).unwrap() == private, "the private key that every paired node trusts is gone");
+        assert_eq!(again.as_deref(), Some(made.as_str()));
+        assert_eq!(std::fs::read_to_string(&public).unwrap().trim(), made);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn callers_at_once_get_the_one_key_and_never_a_cut_public_file() {
+        let d = dir("key-at-once");
+        let key = key_path(&d);
+        let public = PathBuf::from(format!("{}.pub", key.display()));
+        let at_once = || -> Vec<Option<String>> {
+            let together = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                let callers: Vec<_> = (0..8)
+                    .map(|_| scope.spawn(|| { together.wait(); ensure_key(&key) }))
+                    .collect();
+                callers.into_iter().map(|caller| caller.join().unwrap()).collect()
+            })
+        };
+        let first = at_once();
+        let made = std::fs::read_to_string(&public).unwrap().trim().to_string();
+        assert!(made.starts_with("ssh-ed25519 "), "{made:?}");
+        assert_eq!(first, vec![Some(made.clone()); 8]);
+        let private = std::fs::read(&key).unwrap();
+        for _ in 0..10 {
+            std::fs::remove_file(&public).unwrap();
+            assert_eq!(at_once(), vec![Some(made.clone()); 8]);
+        }
+        assert!(std::fs::read(&key).unwrap() == private);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_public_key_file_cut_before_its_first_byte_is_made_whole() {
+        let d = dir("cut-pub");
+        let key = key_path(&d);
+        let made = ensure_key(&key).unwrap();
+        let public = PathBuf::from(format!("{}.pub", key.display()));
+        std::fs::write(&public, "").unwrap();
+        assert_eq!(ensure_key(&key).as_deref(), Some(made.as_str()));
+        assert_eq!(std::fs::read_to_string(&public).unwrap().trim(), made);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_public_key_file_with_part_of_a_key_is_made_whole() {
+        let d = dir("part-pub");
+        let key = key_path(&d);
+        let made = ensure_key(&key).unwrap();
+        let public = PathBuf::from(format!("{}.pub", key.display()));
+        let private = std::fs::read(&key).unwrap();
+        let data = made.split_whitespace().nth(1).unwrap();
+        for kept in [20, 40, 67] {
+            std::fs::write(&public, format!("ssh-ed25519 {} ragon-node\n", &data[..kept])).unwrap();
+            assert_eq!(ensure_key(&key).as_deref(), Some(made.as_str()), "{kept}");
+            assert_eq!(std::fs::read_to_string(&public).unwrap().trim(), made, "{kept}");
+        }
+        assert!(std::fs::read(&key).unwrap() == private);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn no_private_key_is_made_beside_a_public_file_that_cannot_be_removed() {
+        let d = dir("stuck-pub");
+        let key = key_path(&d);
+        // A folder stands for a file that is held: neither a removal nor a rename over it works.
+        std::fs::create_dir_all(format!("{}.pub/held", key.display())).unwrap();
+        assert_eq!(ensure_key(&key), None);
+        assert!(!key.exists(), "a private key was published beside a public file of another");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// Runs the forced command a line carries, as sshd would, against a node called `node-b`.

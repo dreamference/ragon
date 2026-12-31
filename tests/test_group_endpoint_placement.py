@@ -301,6 +301,37 @@ def test_a_request_that_must_wait_does_not_block_the_ones_behind_it() -> None:
     assert door.policy.position(long) == 1
 
 
+def test_a_session_held_by_the_user_cap_has_no_place_in_the_queue() -> None:
+    door = Door(user_sessions=1, a=1)
+    door.send(session="s")
+    capped = door.ask(session="t")
+    eligible = door.ask("v", "w")
+    assert (door.policy.position(capped), door.policy.position(eligible)) == (None, 1)
+
+
+def test_a_request_that_waits_for_its_home_has_no_place_in_the_queue() -> None:
+    door = Door(a=1, b=1)
+    door.send(session="s")
+    door.send()
+    again = door.ask(session="s")
+    behind = door.ask("v")
+    assert (door.policy.position(again), door.policy.position(behind)) == (None, 1)
+    door.at(5.0)
+    assert sorted((door.policy.position(again), door.policy.position(behind))) == [1, 2]
+
+
+def test_a_held_request_takes_no_turn_from_its_user() -> None:
+    door = Door(a=1, b=1)
+    door.send("u", session="s")
+    running = door.send("v")[0]
+    held = door.ask("u", session="s")
+    eligible = door.ask("u")
+    behind = door.ask("v")
+    places = [door.policy.position(request) for request in (held, eligible, behind)]
+    assert places == [None, 1, 2]
+    assert door.policy.end(running) == sent((eligible, "b", LEAST_LOADED))
+
+
 def test_the_longest_wait_ends_with_an_expiry_and_a_cancel_leaves_the_queue() -> None:
     door = Door()
     first = door.ask()

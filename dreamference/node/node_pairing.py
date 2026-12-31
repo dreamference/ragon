@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.node.key_accounts import (
     CHECKED,
@@ -271,27 +272,83 @@ class NodePairing:
 
     @classmethod
     def ensure_key(cls) -> str | None:
-        """Creates the key pair on first use.
+        """Creates the key pair on first use, and a missing `.pub` file from its private key.
 
         Returns:
-            Optional[str]: The public key's text, or None if `ssh-keygen` failed.
+            Optional[str]: The public key's text, or None if `ssh-keygen` failed. A private key
+            that is there is never replaced: every paired node trusts it.
         """
         key = cls.key_path()
-        public = Path(str(key) + ".pub")
-        if not key.is_file() or not public.is_file():
-            key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            for stale in (key, public):
-                if stale.exists():
-                    stale.unlink()
+        if text := cls._public_text(key):
+            return text
+        key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # One caller at a time, the launcher's `ensure_key` included, which locks the same file.
+        with key.with_name(f".{KEY_NAME}.lock").open("a", encoding="utf-8") as held:
+            FileLock.lock(held)
+            try:
+                return cls._public_text(key) or cls._make_key(key)
+            finally:
+                FileLock.unlock(held)
+
+    @staticmethod
+    def _public_text(key: Path) -> str | None:
+        """The text of the `.pub` file beside a private key that is there; None unless its key is whole."""
+        try:
+            text = Path(f"{key}.pub").read_text(encoding="utf-8").strip() if key.is_file() else ""
+        except (FileNotFoundError, UnicodeDecodeError):
+            return None
+        return text if NodePairing._whole_key(text.split()) else None
+
+    @staticmethod
+    def _whole_key(fields: list[str]) -> bool:
+        """Whether a public key line names its type and holds the whole key.
+
+        An SSH key is a row of strings, each behind its length, the type first: a cut one does not add up.
+        """
+        if len(fields) < MIN_KEY_FIELDS:
+            return False
+        try:
+            data = base64.b64decode(fields[1], validate=True)
+        except ValueError:
+            return False
+        parts: list[bytes] = []
+        at = 0
+        while at + 4 <= len(data):
+            end = at + 4 + int.from_bytes(data[at : at + 4], "big")
+            parts.append(data[at + 4 : end])
+            at = end
+        return at == len(data) and len(parts) >= MIN_KEY_FIELDS and parts[0] == fields[0].encode()
+
+    @classmethod
+    def _make_key(cls, key: Path) -> str | None:
+        """Makes what is missing of the pair in a folder of its own and moves it in whole. Locked."""
+        public = Path(f"{key}.pub")
+        with tempfile.TemporaryDirectory(prefix=f".{KEY_NAME}.", dir=key.parent) as folder:
+            made = Path(folder) / KEY_NAME
+            made_public = Path(f"{made}.pub")
+            fresh = not key.is_file()
+            # An empty passphrase: a key that has one fails here instead of asking for it.
+            argv = (
+                ["-q", "-t", "ed25519", "-N", "", "-C", KEY_COMMENT, "-f", str(made)]
+                if fresh
+                else ["-y", "-P", "", "-f", str(key)]
+            )
+            if fresh:
+                public.unlink(missing_ok=True)
             result = subprocess.run(
-                ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", KEY_COMMENT, "-f", str(key)],
-                capture_output=True,
-                text=True,
-                check=False,
+                ["ssh-keygen", *argv], capture_output=True, text=True, check=False
             )
             if result.returncode != 0:
                 return None
-        return public.read_text().strip()
+            if fresh:
+                made.replace(key)
+            else:
+                fields = result.stdout.split()
+                if len(fields) < MIN_KEY_FIELDS:
+                    return None
+                made_public.write_text(f"{fields[0]} {fields[1]} {KEY_COMMENT}\n", encoding="utf-8")
+            made_public.replace(public)
+        return cls._public_text(key)
 
     @classmethod
     def host_alias(cls, node_id: str) -> str:

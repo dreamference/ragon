@@ -324,8 +324,20 @@ class Placement:
         return self._queue.next_deadline(self._now)
 
     def position(self, request_id: int) -> int | None:
-        """Return the place of a request in the queue (R28), 1 for the next; None if not waiting."""
-        return self._queue.position(request_id, max(self._now, self._clock()))
+        """Return the place of a request in the queue (R28), 1 for the next.
+
+        Only requests that compete for a seat have a place: None for one that is not waiting, and
+        for one that the user cap or the wait for its home holds back.
+        """
+        now = max(self._now, self._clock())
+
+        def competes(request: PlacementRequest) -> bool:
+            if self._at_user_cap(request):
+                return False
+            waits = request.home_until is not None and now < request.home_until
+            return not (waits and self._home(request) is not None)
+
+        return self._queue.position(request_id, now, competes)
 
     def room(self, node_id: str) -> tuple[int, int] | None:
         """Return the seats and the longest request of a node of the pool, None for any other."""

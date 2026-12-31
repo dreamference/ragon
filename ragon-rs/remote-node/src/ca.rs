@@ -147,17 +147,42 @@ pub fn ensure(dirs: &RemoteDirs, hosts: &[&str]) -> Result<(), CaError> {
 pub fn ensure_at(dirs: &RemoteDirs, hosts: &[&str], now: SystemTime) -> Result<(), CaError> {
     let (certificate, key) = (ca_certificate(dirs), ca_key(dirs));
     if certificate.is_file() && key.is_file() {
-        return recover_ca(dirs);
+        recover_ca(dirs)?;
+        if !left_unfinished(dirs) {
+            return Ok(());
+        }
     }
     private_folder(&dirs.state, &ca_dir(dirs))?;
     let _lock = issue_lock(dirs)?;
-    if certificate.is_file() && key.is_file() {
+    if certificate.is_file() && key.is_file() && !left_unfinished(dirs) {
         return Ok(());
     }
     let (key_pem, certificate_pem) = make_ca(hosts, now)?;
     write_private(&key, key_pem.as_bytes())?;
-    write_public(&certificate, certificate_pem.as_bytes())?;
-    Ok(())
+    // A key without its certificate would not issue: leave neither behind.
+    write_public(&certificate, certificate_pem.as_bytes()).inspect_err(|_| {
+        let _ = fs::remove_file(&key);
+    })
+}
+
+/// Whether the CA is what an interrupted first setup left: its certificate file is read and holds
+/// no whole certificate, and nothing was issued under it, so no client can trust it.
+fn left_unfinished(dirs: &RemoteDirs) -> bool {
+    const END: &[u8] = b"-----END CERTIFICATE-----";
+    let Ok(pem) = fs::read(ca_certificate(dirs)) else { return false };
+    let whole = pem.windows(END.len()).any(|bytes| bytes == END)
+        && pem_der(&pem, "CERTIFICATE").is_some_and(|der| X509Certificate::from_der(&der).is_ok());
+    !whole && issued_nothing(dirs)
+}
+
+/// Whether the folder of the node's certificates holds none; false when it cannot be listed.
+fn issued_nothing(dirs: &RemoteDirs) -> bool {
+    match fs::read_dir(certs_dir(dirs)) {
+        Ok(mut entries) => entries.all(|entry| {
+            entry.is_ok_and(|entry| entry.path().extension().is_none_or(|extension| extension != "crt"))
+        }),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// A new CA's key and certificate (PEM), constrained to `hosts`.
@@ -584,8 +609,19 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CaError> {
     file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|e| io_error("write", path, e))
 }
 
+/// Writes a certificate whole or not at all: synced beside its place, then renamed into it.
 fn write_public(path: &Path, bytes: &[u8]) -> Result<(), CaError> {
-    fs::write(path, bytes).map_err(|e| io_error("write", path, e))
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".tmp");
+    let staging = PathBuf::from(staging);
+    let written = fs::File::create(&staging)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
+        .map_err(|e| io_error("write", path, e))
+        .and_then(|()| replace(&staging, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    written
 }
 
 #[cfg(test)]

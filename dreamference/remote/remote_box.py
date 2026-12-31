@@ -499,7 +499,10 @@ class RemoteBox:
 
         Returns:
             str: The root script that undoes `install_script`, reading its manifest. It carries on
-            past a missing piece, so a half-installed box is cleaned too.
+            past a missing piece, so a half-installed box is cleaned too. When the haproxy package
+            that setup installed cannot be removed, the box's own haproxy configuration cannot be
+            put back or sshd cannot be checked and reloaded, the manifest stays, the script fails,
+            and a later run tries again.
         """
         port_rules = [
             f"{BOX_PUBLIC_PORT}/tcp",
@@ -510,6 +513,7 @@ class RemoteBox:
         return "\n".join(
             [
                 "set -u",
+                "failed=0",
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
                 'has() { grep -qx "$1" "$manifest" 2>/dev/null; }',
                 f"systemctl disable --now {RELAY_UNIT} 2>/dev/null",
@@ -519,11 +523,11 @@ class RemoteBox:
                 cls.remove_start_step(),
                 "fi",
                 f"if [ -f {HAPROXY_CONFIG}.ragon-orig ]; then mv -f {HAPROXY_CONFIG}.ragon-orig "
-                f"{HAPROXY_CONFIG}; fi",
+                f"{HAPROXY_CONFIG} || failed=1; fi",
                 "if has haproxy=installed; then",
                 "  systemctl disable --now haproxy 2>/dev/null",
                 "  if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q haproxy "
-                ">/dev/null; else dnf remove -y -q haproxy >/dev/null; fi",
+                ">/dev/null || failed=1; else dnf remove -y -q haproxy >/dev/null || failed=1; fi",
                 "else systemctl restart haproxy 2>/dev/null; fi",
                 "if has firewall=ufw; then",
                 *[f"  ufw delete allow {rule} >/dev/null 2>&1" for rule in port_rules],
@@ -535,9 +539,14 @@ class RemoteBox:
                 "  firewall-cmd --quiet --reload",
                 "fi",
                 f"rm -f {SSHD_DROP_IN}",
-                "sshd -t && { systemctl reload ssh 2>/dev/null || systemctl reload sshd; }",
+                "sshd -t && { systemctl reload ssh 2>/dev/null || systemctl reload sshd; } || failed=1",
                 f"pkill -u {BOX_TUNNEL_USER} 2>/dev/null; userdel -r {BOX_TUNNEL_USER} 2>/dev/null",
                 f"userdel {RELAY_USER} 2>/dev/null",
+                'if [ "$failed" -ne 0 ]; then',
+                "  echo 'the box is not clean yet; run the removal again' >&2",
+                f"  find {BOX_RELAY_DIR} -mindepth 1 ! -name MANIFEST -exec rm -rf {{}} +",
+                "  exit 1",
+                "fi",
                 f"rm -rf {BOX_RELAY_DIR}",
                 f"echo {REMOVED_MARK}",
                 "",

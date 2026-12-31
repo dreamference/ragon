@@ -123,7 +123,9 @@ class Reference:
 
     # The pseudocode.
 
-    def order(self) -> list[Req]:
+    def order(self, among: list[Req] | None = None) -> list[Req]:
+        """The waiting requests, or those of them in `among`, in the order of leaving."""
+
         def key(r: Req) -> tuple:
             oldest_wait = min(q.a for q in self.waiting if q.u == r.u)
             return (
@@ -133,7 +135,7 @@ class Reference:
                 r.a,
             )
 
-        return sorted(self.waiting, key=key)
+        return sorted(self.waiting if among is None else among, key=key)
 
     def choose(self, r: Req) -> str | None:
         if self.running_sessions(r) >= self.K:
@@ -209,13 +211,21 @@ class Reference:
         self.rules["expired"] += len(over)
         return sorted(r.a for r in over)
 
-    def positions(self) -> dict[int, int]:
-        """The order of leaving if each could be sent when its turn comes."""
+    def positions(self) -> dict[int, int | None]:
+        """The order of leaving if each could be sent when its turn comes (R28).
+
+        A request held back by the user cap or by the wait for its home competes for no seat, has
+        no place and takes no turn of its user.
+        """
         waiting, served, counter = list(self.waiting), dict(self.last_served), self.counter
-        places = {}
-        while self.waiting:
-            r = self.order()[0]
-            places[r.a] = len(places) + 1
+        places = {r.a: None for r in waiting}
+        competing = [
+            r for r in waiting if self.running_sessions(r) < self.K and not self.waits_for_home(r)
+        ]
+        for place in range(1, len(competing) + 1):
+            r = self.order(competing)[0]
+            places[r.a] = place
+            competing.remove(r)
             self.waiting.remove(r)
             self.counter += 1
             self.last_served[r.u] = self.counter

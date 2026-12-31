@@ -532,6 +532,28 @@ def test_a_waiting_client_learns_its_place_and_nothing_else(machines):
         link.close()
 
 
+def test_queue_status_distinguishes_session_cap_from_seat_wait(machines):
+    front, a, b = machines
+    (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 1, "nodes": {}}')
+    body = {"model": "m", "input": "hi", "stream": True}
+    a.engine.free.clear()
+    b.engine.free.clear()
+
+    def running():
+        return a.engine.running + b.engine.running
+
+    with front.send(body, "thread-id: t1"):
+        front.until(lambda: running() == 1)
+        with front.send(body, "thread-id: t2") as waits:
+            time.sleep(0.3)
+            assert running() == 1, "a node has free seats"
+            whole = _raw(front.port, ASK.format("t2").encode())
+            assert json.loads(whole.partition(b"\r\n\r\n")[2]) == {"position": None}
+            a.engine.free.set()
+            b.engine.free.set()
+            assert b"Hello" in b"".join(iter(lambda: waits.recv(65536), b""))
+
+
 def test_a_node_that_is_held_or_gone_costs_no_request(machines):
     front, a, b = machines
     home = front.turn("s1")

@@ -7,7 +7,7 @@ timer: every call that needs the time takes it.
 """
 
 import heapq
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from dreamference.node.group_endpoint.placement_limits import PlacementLimits
 from dreamference.node.group_endpoint.placement_request import (
@@ -79,17 +79,25 @@ class WaitQueue:
             ),
         )
 
-    def position(self, request_id: int, now: float) -> int | None:
+    def position(
+        self,
+        request_id: int,
+        now: float,
+        competes: Callable[[PlacementRequest], bool] = lambda _request: True,
+    ) -> int | None:
         """Return the place of a waiting request, 1 for the next one; None when it is not waiting.
 
         It is the place in which the requests would leave if each could be sent when its turn
         comes, so users take turns in it: a user with many waiting requests does not push the
-        others back by all of them.
+        others back by all of them. Requests for which ``competes`` is false take no turn and have
+        no place.
         """
         if request_id not in self._waiting:
             return None
-        leaving = (r.request_id for r in self._turns(now))
-        return next(place for place, leaver in enumerate(leaving, 1) if leaver == request_id)
+        leaving = (r.request_id for r in self._turns(now, competes))
+        return next(
+            (place for place, leaver in enumerate(leaving, 1) if leaver == request_id), None
+        )
 
     def next_deadline(self, now: float) -> float | None:
         """Return the first time after ``now`` at which a wait ends, or None."""
@@ -102,14 +110,19 @@ class WaitQueue:
                 ends.append(request.home_until)
         return min((end for end in ends if end > now), default=None)
 
-    def _turns(self, now: float) -> Iterator[PlacementRequest]:
-        """Yield the waiting requests as they would leave, one turn of a user at a time."""
+    def _turns(
+        self, now: float, competes: Callable[[PlacementRequest], bool]
+    ) -> Iterator[PlacementRequest]:
+        """Yield the competing requests as they would leave, one turn of a user at a time.
+
+        A user's oldest waiting request orders the users as in :meth:`in_order`, competing or not.
+        """
         oldest = self._oldest()
         served = dict(self._served)
         turn = self._serves
         for urgent in (True, False):
             mine: dict[str, list[PlacementRequest]] = {}
-            for request in sorted(self, key=lambda r: r.request_id, reverse=True):
+            for request in sorted(filter(competes, self), key=lambda r: r.request_id, reverse=True):
                 if self.counts_as_interactive(request, now) == urgent:
                     mine.setdefault(request.user, []).append(request)
             users = [(served.get(user, 0), oldest[user], user) for user in mine]

@@ -281,7 +281,11 @@ PUSH_HOST = "fixture.invalid"
 PUSH_USER = "fixture-user"
 PUSH_PORT = 2222
 PUSH_PRIMARY = "eeeeeeee-2222-4333-8444-555555555555"
-PUSH_PUBLIC_KEY = "ssh-ed25519 AAAAfixture ragon-node"
+# A whole key, as ensure_key takes no other; its 32 bytes say what it is.
+PUSH_PUBLIC_KEY = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGZpeHR1cmUtcHVibGljLWtleS1vZi10aGUtcGFpcmVy ragon-node"
+)
+PUSH_KEY = PUSH_PUBLIC_KEY.split()[1]
 PASSWORD_CANARY = "fixture-password-canary"
 
 
@@ -698,13 +702,13 @@ def test_a_push_whose_key_goes_before_the_node_follows_saves_nothing(push_record
     assert push_recording.roles == []  # the accounts service followed nobody
     push_recording.failure = None
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
-    assert "AAAAfixture" in push_recording.authorized.read_text()
+    assert PUSH_KEY in push_recording.authorized.read_text()
 
 
 def test_a_push_of_an_earlier_primary_names_no_key(push_recording):
     push_recording.failure = "no tag"
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
-    assert "AAAAfixture ragon-node" in push_recording.authorized.read_text()
+    assert f"{PUSH_KEY} ragon-node" in push_recording.authorized.read_text()
 
 
 def test_node_push_refuses_a_secondary_following_another_primary(push_recording):
@@ -968,15 +972,131 @@ def test_pairing_stops_when_ssh_keygen_cannot_make_the_key(monkeypatch, capsys):
     assert "ssh-keygen could not create" in capsys.readouterr().out
 
 
-def test_a_half_written_key_pair_is_replaced_and_a_failing_ssh_keygen_is_reported(monkeypatch):
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+def test_ensure_key_rebuilds_missing_pub_from_private_key():
+    made = NodePairing.ensure_key()
+    key = NodePairing.key_path()
+    public = Path(f"{key}.pub")
+    private = key.read_bytes()
+    public.unlink()
+    again = NodePairing.ensure_key()
+    assert key.read_bytes() == private, "the private key that every paired node trusts is gone"
+    assert again == made
+    assert public.read_text(encoding="utf-8").strip() == made
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+@pytest.mark.parametrize("cut", ["by a full disk", "before its first byte"])
+def test_a_public_key_file_whose_write_was_cut_is_made_whole(cut):
+    made = NodePairing.ensure_key()
+    key = NodePairing.key_path()
+    private, public = key.read_bytes(), Path(f"{key}.pub")
+    if cut == "by a full disk":
+        resource = pytest.importorskip("resource")
+        public.unlink()
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (20, hard))  # the system stops every file there
+        try:
+            with pytest.raises(OSError, match="File too large"):
+                NodePairing.ensure_key()
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        assert not public.exists(), "a cut file is in the place of the whole one"
+    else:
+        public.write_bytes(b"")
+    assert NodePairing.ensure_key() == made
+    assert (key.read_bytes(), public.read_text(encoding="utf-8").strip()) == (private, made)
+    assert [path.name for path in key.parent.iterdir() if path.is_dir()] == []
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+@pytest.mark.parametrize("kept", [20, 40, 67])
+def test_a_public_key_file_that_holds_part_of_a_key_is_made_whole(kept):
+    """A write of an earlier release can have left the type and only the start of the key."""
+    made = NodePairing.ensure_key()
+    key = NodePairing.key_path()
+    private, public = key.read_bytes(), Path(f"{key}.pub")
+    kind, data = made.split()[:2]
+    public.write_text(f"{kind} {data[:kept]} ragon-node\n", encoding="utf-8")
+    assert NodePairing.ensure_key() == made
+    assert (key.read_bytes(), public.read_text(encoding="utf-8").strip()) == (private, made)
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX shell ssh-keygen wrapper")
+@pytest.mark.parametrize("missing", ["both files", "the public file"])
+def test_two_callers_at_once_get_the_one_key(missing, tmp_path, monkeypatch):
+    """The first one's ssh-keygen stops half way, with an empty `.pub`, until the second one had its turn."""
+    if missing == "the public file":
+        NodePairing.ensure_key()
+        Path(f"{NodePairing.key_path()}.pub").unlink()
+    half, go, real = tmp_path / "half", tmp_path / "go", shutil.which("ssh-keygen")
+    tool = tmp_path / "bin/ssh-keygen"
+    tool.parent.mkdir()
+    tool.write_text(
+        f"""#!/bin/sh
+for file; do :; done
+{shlex.quote(real)} "$@" </dev/null || exit 1
+mkdir '{half}' 2>/dev/null || exit 0
+if [ "$1" = -q ]; then mv "$file.pub" "$file.kept"; : >"$file.pub"; fi
+n=0; while [ ! -e '{go}' ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done
+if [ "$1" = -q ]; then mv "$file.kept" "$file.pub"; fi
+""",
+        encoding="utf-8",
+    )
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tool.parent}{os.pathsep}{os.environ['PATH']}")
+    write_text = Path.write_text
+
+    def slow_write(path, *args, **kwargs):
+        if path.name.endswith(".pub"):
+            path.write_bytes(b"")
+            time.sleep(0.5)  # the file is there, its bytes are not
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", slow_write)
+    with ThreadPoolExecutor(3) as pool:
+        first = pool.submit(NodePairing.ensure_key)
+        wait_until = time.monotonic() + 20
+        while not half.exists() and time.monotonic() < wait_until:
+            time.sleep(0.01)
+        assert half.exists(), "the ssh-keygen fixture never reached the pause"
+        second = pool.submit(NodePairing.ensure_key)
+        wait([second], timeout=1)
+        go.touch()
+        time.sleep(0.25)
+        third = pool.submit(NodePairing.ensure_key)
+        answers = [first.result(30), second.result(30), third.result(30)]
+    whole = Path(f"{NodePairing.key_path()}.pub").read_text(encoding="utf-8").strip()
+    assert whole.startswith("ssh-ed25519 ")
+    assert answers == [whole] * 3
+    shown = subprocess.run(
+        [real, "-y", "-f", str(NodePairing.key_path())], capture_output=True, text=True, check=True
+    )
+    assert shown.stdout.split()[1] == whole.split()[1], "the two files are not of one pair"
+
+
+def test_a_private_key_that_ssh_keygen_cannot_read_is_kept_and_reported(monkeypatch):
     key = NodePairing.key_path()
     key.parent.mkdir(parents=True, exist_ok=True)
     key.write_text("private, without its public half", encoding="utf-8")
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **_: calls.append(argv) or answer(1))
     assert NodePairing.ensure_key() is None
-    assert not key.exists()
-    assert calls[0][0] == "ssh-keygen"
+    assert key.read_text(encoding="utf-8") == "private, without its public half"
+    assert not Path(f"{key}.pub").exists()
+    assert [call[:2] for call in calls] == [["ssh-keygen", "-y"]]
+
+
+def test_a_failing_ssh_keygen_is_reported_when_there_is_no_key(monkeypatch):
+    public = Path(f"{NodePairing.key_path()}.pub")
+    public.parent.mkdir(parents=True, exist_ok=True)
+    public.write_text("a public key without its private half", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_: calls.append(argv) or answer(1))
+    assert NodePairing.ensure_key() is None
+    assert not public.exists()
+    assert [call[:2] for call in calls] == [["ssh-keygen", "-q"]]
 
 
 def test_a_login_that_fails_leaves_no_run_folder(monkeypatch, capsys):
@@ -1456,12 +1576,12 @@ def test_a_pushed_primary_removes_the_key_of_the_former_one(push_recording, fail
             assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
         assert not NodePairing.record_path(NODE).exists()
         text = push_recording.authorized.read_text()
-        assert "AAAAformer" in text and "AAAAfixture" not in text
+        assert "AAAAformer" in text and PUSH_KEY not in text
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert NodePairing.record_path(NODE).is_file()
     text = push_recording.authorized.read_text()
     assert "AAAAformer" not in text and text.startswith("ssh-ed25519 AAAAown me\n")
-    assert text.endswith(f" AAAAfixture primary={PUSH_PRIMARY} ragon-node\n")
+    assert text.endswith(f" {PUSH_KEY} primary={PUSH_PRIMARY} ragon-node\n")
 
 
 @pytest.mark.parametrize("failure", ["follow", "record"])
@@ -1500,10 +1620,10 @@ def test_a_push_cut_off_after_its_record_is_finished_by_the_next(push_recording,
         assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert NodePairing.record_path(NODE).is_file()
     text = push_recording.authorized.read_text()
-    assert "AAAAformer" in text and "AAAAfixture" in text
+    assert "AAAAformer" in text and PUSH_KEY in text
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     [line] = push_recording.authorized.read_text().splitlines()
-    assert line.endswith(f" AAAAfixture primary={PUSH_PRIMARY} ragon-node")
+    assert line.endswith(f" {PUSH_KEY} primary={PUSH_PRIMARY} ragon-node")
 
 
 @pytest.mark.parametrize("step", ["_save", "publish"])
@@ -1525,7 +1645,7 @@ def test_a_push_broken_off_while_its_record_is_published_keeps_its_key(
         broken.setattr(NodePairing, step, break_off)
         assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert NodePairing.record_path(NODE).is_file()
-    assert "AAAAfixture" in push_recording.authorized.read_text()
+    assert PUSH_KEY in push_recording.authorized.read_text()
     assert removal.exists() is (step == "_save")
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert not removal.exists()
@@ -1551,7 +1671,7 @@ def test_a_push_to_a_node_that_refuses_the_paired_key_says_how_to_pair_again(
     removed = NodeRemove.remove(NODE, AccountsStore(), local_only=True)
     assert removed["removed"], removed
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
-    assert "AAAAfixture" in push_recording.authorized.read_text()
+    assert PUSH_KEY in push_recording.authorized.read_text()
 
 
 def test_a_push_says_which_key_an_earlier_version_left(push_recording, capsys):
@@ -4815,7 +4935,7 @@ def test_a_push_without_the_nodes_word_leaves_no_key_without_a_record(
 ):
     """#1756: the same for a push; the next one finishes it."""
     _push_without_the_word(push_recording, monkeypatch, revoked)
-    kept, has_key = NodePairing.stored(NODE), "AAAAfixture" in push_recording.authorized.read_text()
+    kept, has_key = NodePairing.stored(NODE), PUSH_KEY in push_recording.authorized.read_text()
     assert (kept is not None) == has_key == (not revoked)
     assert not NodePairing.is_member(NODE)
     # `node remove` asks over the key, so the host key that the login used has to be known.
@@ -5267,7 +5387,7 @@ def test_a_killed_push_leaves_a_host_key_that_node_remove_reaches(
     )
     assert killed.returncode == _KILLED_PUSH_EXIT, killed.stderr
     assert (NodePairing.stored(NODE) or {}).get("unconfirmed") is True
-    assert "AAAAfixture" in push_recording.authorized.read_text()
+    assert PUSH_KEY in push_recording.authorized.read_text()
 
     monkeypatch.setattr(NodeCertificate, "revoke", classmethod(lambda cls, _node_id: None))
     monkeypatch.setattr(NodePoolTimer, "install", classmethod(lambda cls: True))
@@ -5285,7 +5405,7 @@ def test_a_killed_push_leaves_a_host_key_that_node_remove_reaches(
     assert not NodePairing.known_hosts().exists() or (
         NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
     )
-    assert "AAAAfixture" not in push_recording.authorized.read_text()
+    assert PUSH_KEY not in push_recording.authorized.read_text()
     with patch.dict(
         os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
     ):
