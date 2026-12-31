@@ -71,6 +71,7 @@ jobs:
             echo "::error::no version=\"X.Y.Z\" in setup.py"
             exit 1
           fi
+          base=0.9.12  # this trial only: newer than the published 0.9.11.1
           echo "version=$base-dev.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
           echo "version $base-dev.$GITHUB_RUN_NUMBER"
           echo "run=true" >> "$GITHUB_OUTPUT"
