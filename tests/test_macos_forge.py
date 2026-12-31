@@ -431,6 +431,7 @@ def backup_stand_in(tmp_path: Path, dump_exit: int = 0) -> tuple[Path, Path, Pat
     data = tmp_path / "data"
     (data / "data").mkdir(parents=True)
     with sqlite3.connect(data / "data" / "forgejo.db") as db:
+        db.execute("create table user (id integer)")
         db.execute("create table repo (name text)")
         db.execute("insert into repo values ('one')")
     return binary, data, tmp_path / "backups"
