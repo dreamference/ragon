@@ -42,7 +42,7 @@
    "PLR0911": 1,
    "PLR0912": 1,
    "PLR0915": 1,
-   "PLR1702": 2,
+   "PLR1702": 1,
    "RUF001": 1
   },
   "dreamference/night_shift/night_shift_remote.py": {
@@ -151,5 +151,5 @@
   }
  },
  "ruff": "0.16.10",
- "total": 162
+ "total": 161
 }
