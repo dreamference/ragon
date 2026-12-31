@@ -602,6 +602,46 @@ def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
         assert str(port) in capsys.readouterr().out
 
 
+@pytest.mark.skipif(sys.platform != "linux" or not socket.has_ipv6, reason="Linux IPv6 listeners")
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #5485: an IPv6-only listener blocks the IPv4 gate restart",
+    raises=AssertionError,
+)
+def test_gate_restart_allows_disjoint_v6only_listener():
+    """Only the gate owns a listener that overlaps its IPv4 bind."""
+    from dreamference.config.port_claim import PortClaim
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as gate:
+        gate.bind((LOCAL, 0))
+        gate.listen()
+        port = gate.getsockname()[1]
+        owned = PortClaim.inodes(str(Path(f"/proc/self/fd/{gate.fileno()}").readlink()))
+        assert owned
+        assert PortClaim.held_only_by(owned, LOCAL, port)
+
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as other:
+            other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            other.bind(("::", port))
+            other.listen()
+            assert PortClaim.held_only_by(owned, LOCAL, port)
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not socket.has_ipv6, reason="Linux IPv6 listeners")
+def test_a_dual_stack_listener_still_takes_the_ipv4_port():
+    """An IPv6 listener that answers IPv4 too is another program's hold on the port."""
+    from dreamference.config.port_claim import PortClaim
+
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as other:
+        other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        other.bind(("::", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        owned = PortClaim.inodes(str(Path(f"/proc/self/fd/{other.fileno()}").readlink()))
+        assert PortClaim.held_only_by(owned, LOCAL, port)
+        assert not PortClaim.held_only_by({"0"}, LOCAL, port)
+
+
 def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
     """Detached container launch succeeds before its application tries to listen."""
     from dreamference.hardware.model_matrix_registry import (
