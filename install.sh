@@ -993,6 +993,9 @@ mac_lock() {
     mac_folder "$MAC_PREFIX" && mac_root touch "$lock" && mac_root chmod 0644 "$lock" \
         && { exec 8< "$lock"; } 2>> "$LOG" || fail "$MAC_PREFIX could not be made ready for the node, see $LOG. The node on this Mac is as it was."
     lockf -s -t 0 8 2>> "$LOG" || fail "another installer is changing the node on this Mac. Run this again when it is done; the node is as it was."
+    # Uninstall can unlink the lock as its last step. Reject a descriptor opened before that.
+    perl -e 'open(my $file, "<&=", 8) or exit 1; my @held = stat($file) or exit 1; my @there = lstat($ARGV[0]) or exit 1; exit(($held[0] == $there[0] && $held[1] == $there[1]) ? 0 : 1)' "$lock" \
+        || fail "The Mac node's installer lock changed. Run this again; the node is as it was."
     mac_root sh -c '
         prefix=$1 state=$2
         live=$(readlink "$prefix/engine") || live=

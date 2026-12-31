@@ -283,7 +283,6 @@ fn a_second_run_has_nothing_to_do_and_purge_takes_the_model_too() {
 }
 
 #[test]
-#[ignore = "bug #5957: uninstall does not take the installer lock"]
 fn an_uninstall_refuses_while_an_installer_holds_the_lock() {
     let node = node();
     let path = node.mac.prefix.join("install.flock");

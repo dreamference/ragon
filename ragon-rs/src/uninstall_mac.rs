@@ -34,6 +34,7 @@ const ACCOUNT: &str = "_ragon";
 /// `launchctl print` for a service launchd does not know.
 const NOT_FOUND: i32 = 113;
 const RECEIPT: &str = "remote-login-enabled";
+const INSTALL_LOCK: &str = "install.flock";
 /// `ragon_primary_watchdog::service`: `PROGRAM` is this name in the default prefix, and its launchd label.
 pub const WATCHDOG: &str = "ragon-primary-watchdog";
 pub const WATCHDOG_LABEL: &str = "ai.dreamference.ragon-primary-watchdog";
@@ -76,6 +77,23 @@ impl Report {
     fn keep(&mut self, path: &Path, why: &str) {
         self.kept.push(format!("{}{why}", path.display()));
         self.by_hand.push(path.to_path_buf());
+    }
+}
+
+/// The installer's kernel lock and the exact file it was taken on.
+struct InstallLock {
+    path: PathBuf,
+    file: std::fs::File,
+    created: bool,
+    new_folders: Vec<PathBuf>,
+}
+
+impl InstallLock {
+    fn in_place(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+
+        self.file.metadata().ok().zip(std::fs::symlink_metadata(&self.path).ok())
+            .is_some_and(|(held, there)| there.is_file() && held.dev() == there.dev() && held.ino() == there.ino())
     }
 }
 
@@ -203,6 +221,65 @@ impl Mac {
         // `sudo -v` wants a password even where a rule asks none for commands, so that comes first.
         self.root(&["true"]).is_ok()
             || (!yes && self.command(&["sudo"]).and_then(|mut sudo| sudo.arg("-v").status()).is_ok_and(|status| status.success()))
+    }
+
+    fn install_lock(&self) -> Result<InstallLock, String> {
+        use std::fs::TryLockError;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let path = self.prefix.join(INSTALL_LOCK);
+        let mut missing: Vec<_> = self.prefix.ancestors().take_while(|dir| is(dir) == Is::Absent).collect();
+        let mut new_folders = Vec::new();
+        let result = (|| {
+            while let Some(dir) = missing.pop() {
+                self.root(&["mkdir", "-m", "0755", &dir.to_string_lossy()])?;
+                new_folders.push(dir.to_path_buf());
+            }
+            if let Some(why) = self.unsound(&self.prefix, Is::Folder) {
+                return Err(why);
+            }
+            let name = path.to_string_lossy();
+            let created = is(&path) == Is::Absent
+                && self.root(&["sh", "-c", "umask 022; set -C; : > \"$1\"", "sh", &name]).is_ok();
+            if let Some(why) = self.unsound(&path, Is::File) {
+                return Err(why);
+            }
+            let fail = |error| format!("{name}: {error}");
+            let file = std::fs::OpenOptions::new().read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path).map_err(fail)?;
+            if !file.metadata().map_err(fail)?.is_file() {
+                return Err(format!("{name}: the installer lock is not a regular file"));
+            }
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => return Err("another installer is changing the node on this Mac; run this again when it is done".into()),
+                Err(TryLockError::Error(error)) => return Err(fail(error)),
+            }
+            let lock = InstallLock { path: path.clone(), file, created, new_folders: std::mem::take(&mut new_folders) };
+            if !lock.in_place() {
+                return Err(format!("{name}: the installer lock changed; run this again"));
+            }
+            Ok(lock)
+        })();
+        if result.is_err() {
+            self.remove_lock_folders(&new_folders);
+        }
+        result
+    }
+
+    fn remove_lock_folders(&self, folders: &[PathBuf]) {
+        for dir in folders.iter().rev() {
+            let _ = self.root(&["rmdir", &dir.to_string_lossy()]);
+        }
+    }
+
+    fn remove_install_lock(&self, lock: &InstallLock) -> Result<(), String> {
+        if !lock.in_place() {
+            return Err("the installer lock changed; run this again".into());
+        }
+        self.root(&["rm", "-f", &lock.path.to_string_lossy()])?;
+        self.remove_lock_folders(&lock.new_folders);
+        Ok(())
     }
 
     fn plist(&self, label: &str) -> PathBuf {
@@ -549,7 +626,12 @@ impl Mac {
     }
 
     /// Takes the node down. Call only after the plan was agreed to and [`Self::authorised`].
-    pub fn remove(&self, exe: &Path, purge: bool) -> Report {
+    #[cfg(test)]
+    fn remove(&self, exe: &Path, purge: bool) -> Report {
+        self.remove_held(exe, purge, None)
+    }
+
+    fn remove_held(&self, exe: &Path, purge: bool, lock: Option<&InstallLock>) -> Report {
         let mut report = Report { left: self.refusals(), ..Report::default() };
         if !report.left.is_empty() {
             return report;
@@ -566,11 +648,11 @@ impl Mac {
             return report;
         }
         self.remote_login(&mut report);
-        self.files(&made, !older(record.as_ref()), purge, &mut report);
+        self.files(&made, !older(record.as_ref()), purge, lock, &mut report);
         self.account(record.as_ref(), &mut report);
         // Whoever has no other ragon runs the next try with the node's own, so it goes when the rest went.
         if report.left.is_empty() {
-            self.last(record.as_ref(), &made, &mut report);
+            self.last(record.as_ref(), &made, lock, &mut report);
         }
         // Only what is in one of the node's folders is for a command: a folder of a person's choice may be
         // shared, and one above it is the Mac's.
@@ -698,14 +780,15 @@ impl Mac {
 
     /// Removes what the install made and is still as it was; everything else in the node's folders stays
     /// and is named. The node's own `ragon`, the record and their folders go last ([`Self::last`]).
-    fn files(&self, made: &BTreeMap<PathBuf, Made>, recorded: bool, purge: bool, report: &mut Report) {
-        if let Err(why) = self.take(made, recorded, purge, report) {
+    fn files(&self, made: &BTreeMap<PathBuf, Made>, recorded: bool, purge: bool, lock: Option<&InstallLock>, report: &mut Report) {
+        if let Err(why) = self.take(made, recorded, purge, lock, report) {
             report.left.push(format!("the node's files: {why}"));
         }
     }
 
-    fn take(&self, made: &BTreeMap<PathBuf, Made>, recorded: bool, purge: bool, report: &mut Report) -> Result<(), String> {
-        let last = [self.own_ragon(), self.record_path(), self.prefix.join("bin"), self.prefix.clone()];
+    fn take(&self, made: &BTreeMap<PathBuf, Made>, recorded: bool, purge: bool, lock: Option<&InstallLock>, report: &mut Report) -> Result<(), String> {
+        let mut last = vec![self.own_ragon(), self.record_path(), self.prefix.join("bin"), self.prefix.clone()];
+        last.extend(lock.map(|lock| lock.path.clone()));
         let model = |path: &Path| !purge && self.is_weights(path);
         let goes = |path: &PathBuf| !last.contains(path) && !model(path);
 
@@ -794,7 +877,11 @@ impl Mac {
 
     /// The node's own `ragon`, then the record and the two folders. Once that `ragon` is gone nothing can be
     /// run again, so what stays after it is an empty folder or a list, which are named and harm nobody.
-    fn last(&self, record: Option<&Record>, made: &BTreeMap<PathBuf, Made>, report: &mut Report) {
+    fn last(&self, record: Option<&Record>, made: &BTreeMap<PathBuf, Made>, lock: Option<&InstallLock>, report: &mut Report) {
+        if let Some(lock) = lock.filter(|lock| !lock.in_place()) {
+            report.left.push(format!("{}: the installer lock changed; run this again", lock.path.display()));
+            return;
+        }
         let own = self.own_ragon();
         if is(&own) == Is::File {
             let sums = match made.get(&own) {
@@ -836,6 +923,15 @@ impl Mac {
             };
             if let Err(why) = done {
                 report.keep(&path, &format!(": {why}"));
+            }
+        }
+        if let Some(lock) = lock {
+            if lock.created || made.get(&lock.path) == Some(&Made::Data) {
+                if let Err(why) = self.remove_install_lock(lock) {
+                    report.keep(&lock.path, &format!(": {why}"));
+                }
+            } else {
+                report.keep(&lock.path, " (no install record says that it is the node's)");
             }
         }
         for dir in [self.prefix.join("bin"), self.prefix.clone()] {
@@ -983,7 +1079,18 @@ pub fn run(mac: &Mac, options: &Options, exe: &Path, client: Option<&str>) -> Op
         eprintln!("❌ Nothing removed: the node's files are root's and sudo refused. {}", if options.yes { "Run `sudo -v` first, or leave out --yes and sudo asks." } else { "Run it again as an administrator of this Mac." });
         return Some(1);
     }
-    let report = mac.remove(exe, options.purge);
+    let lock = match mac.install_lock() {
+        Ok(lock) => lock,
+        Err(why) => {
+            eprintln!("❌ Nothing removed: {why}.");
+            return Some(1);
+        }
+    };
+    let report = mac.remove_held(exe, options.purge, Some(&lock));
+    if lock.created && !report.left.is_empty() {
+        let _ = mac.remove_install_lock(&lock);
+    }
+    drop(lock);
     for line in &report.kept {
         println!("Kept: {line}");
     }
