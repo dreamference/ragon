@@ -28,7 +28,7 @@ use ragon_chat::hub::OTHER_ACCOUNT;
 use ragon_chat::hub::Outbound;
 use serde_json::Value;
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 /// What one stand-in link saw, and whether the hub dropped it (its command channel closed).
 #[derive(Clone, Default)]
@@ -36,8 +36,15 @@ struct Link {
     requests: Arc<Mutex<Vec<String>>>,
     closed: Arc<Mutex<bool>>,
     next_batch: Arc<AtomicBool>,
+    pause_web: Arc<Mutex<Option<(&'static str, Arc<Pause>)>>>,
     /// The hub's answers to the server's requests on this link: `(request id, result)`.
     responses: Arc<Mutex<Vec<(Value, Value)>>>,
+}
+
+#[derive(Default)]
+struct Pause {
+    entered: Notify,
+    release: Notify,
 }
 
 type Reply = Arc<dyn Fn(&str) -> Result<Value, String> + Send + Sync>;
@@ -54,6 +61,18 @@ fn serve_link(link: &Link, reply: Reply) -> AgentHandle {
                 }
                 AgentCommand::Web { path, reply: to, .. } => {
                     link.requests.lock().unwrap().push(format!("web {path}"));
+                    let paused = {
+                        let mut pending = link.pause_web.lock().unwrap();
+                        if pending.as_ref().is_some_and(|(endpoint, _)| *endpoint == path) {
+                            pending.take().map(|(_, paused)| paused)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(paused) = paused {
+                        paused.entered.notify_one();
+                        paused.release.notified().await;
+                    }
                     let next = link.next_batch.load(Ordering::SeqCst);
                     let answer = if path.starts_with("/api/night/reports") {
                         if path.ends_with("after=") {
@@ -141,6 +160,7 @@ struct Primary {
     revoked: Mutex<Vec<String>>,
     down: std::sync::atomic::AtomicBool,
     asked: std::sync::atomic::AtomicU32,
+    pause_validation: Mutex<Option<Arc<Pause>>>,
 }
 
 /// Waits until `done` holds: a question to the primary has no fixed time.
@@ -162,6 +182,11 @@ fn serve_primary(dir: &std::path::Path) -> Arc<Primary> {
         let said = said.clone();
         async move {
             said.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let paused = said.pause_validation.lock().unwrap().take();
+            if let Some(paused) = paused {
+                paused.entered.notify_one();
+                paused.release.notified().await;
+            }
             let key = headers["authorization"].to_str().unwrap().trim_start_matches("Bearer ").to_string();
             if said.down.load(std::sync::atomic::Ordering::SeqCst) {
                 axum::http::StatusCode::SERVICE_UNAVAILABLE
@@ -927,4 +952,114 @@ async fn a_stopped_bridge_does_not_consume_reports_before_re_pairing() {
     assert!(matrix_out.iter().any(|out| matches!(out, Outbound::Notice { chat, text } if chat == "matrix:!a:x" && text.contains("Laptop finished"))));
     let telegram_out = all(&mut rig.telegram);
     assert!(telegram_out.iter().any(|out| matches!(out, Outbound::RepoNotice { chat, notice } if chat == "telegram:7" && notice.seq == 2)));
+}
+
+
+async fn sign_in_during_report_poll(
+    tag: &str,
+    path: &'static str,
+    cursors: &[(&str, &str)],
+    next_poll: Option<&str>,
+    during_validation: bool,
+) {
+    let bound = [
+        ("matrix:@ada:x", "ada", "key-ada", "matrix:!a:x"),
+        ("telegram:7", "ada", "key-phone", "telegram:7"),
+    ];
+    let mut rig = rig(tag, Some("ada"), &bound, ok_script(), |config| {
+        config.report_interval = Duration::from_millis(100);
+        config.repo_notice_interval = Duration::from_millis(100);
+        config.settings.sync_notices_to = vec!["matrix".into()];
+    });
+    rig.inbound.send(text("matrix:!a:x", "hello")).unwrap();
+    rig.inbound.send(text("telegram:7", "hello")).unwrap();
+    for (file, expected) in [
+        ("night-report-seen", "r1.md"),
+        ("automation-report-seen", "200"),
+        ("sync-notice-seen", "1"),
+        ("repo-notice-seen", "1"),
+    ] {
+        until(file, || std::fs::read_to_string(rig.dir.join(file)).is_ok_and(|seen| seen.trim() == expected)).await;
+    }
+    until("old account link opened", || rig.link("key-ada").is_some()).await;
+    let old_link = rig.link("key-ada").unwrap();
+    let setup = rig.dir.join("primary.json");
+    let mut primary: Value = serde_json::from_slice(&std::fs::read(&setup).unwrap()).unwrap();
+    primary["node_id"] = "first-node".into();
+    std::fs::write(&setup, primary.to_string()).unwrap();
+
+    let paused = Arc::new(Pause::default());
+    *rig.owner_link.pause_web.lock().unwrap() = Some((path, paused.clone()));
+    tokio::time::timeout(Duration::from_secs(5), paused.entered.notified()).await.unwrap();
+    rig.owner_link.next_batch.store(true, Ordering::SeqCst);
+    let paused = if during_validation {
+        let validation = Arc::new(Pause::default());
+        *rig.primary.pause_validation.lock().unwrap() = Some(validation.clone());
+        paused.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), validation.entered.notified()).await.unwrap();
+        validation
+    } else {
+        paused
+    };
+    rig.owner_link.requests.lock().unwrap().clear();
+    all(&mut rig.matrix);
+    all(&mut rig.telegram);
+    std::fs::write(rig.dir.parent().unwrap().join("primary.json"), json!({
+        "primary_id": "second-node",
+        "primary_name": "Second",
+        "authority_sha256": "ab".repeat(32),
+        "kind": null,
+    }).to_string()).unwrap();
+    paused.release.notify_one();
+    until("stopped bridge closed the old account link", || *old_link.closed.lock().unwrap()).await;
+    for &(file, expected) in cursors {
+        let seen = std::fs::read_to_string(rig.dir.join(file)).unwrap();
+        assert_eq!(seen.trim(), expected, "an in-flight poll advanced {file} after sign-in");
+    }
+    if let Some(next) = next_poll {
+        let requests = rig.owner_link.requests.lock().unwrap();
+        assert!(!requests.iter().any(|request| request.starts_with(next)),
+            "the paired poll proceeded after sign-in: {requests:?}");
+    }
+    assert!(all(&mut rig.matrix).iter().all(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("bridge has stopped"))));
+    assert!(all(&mut rig.telegram).iter().all(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("bridge has stopped"))));
+}
+
+#[tokio::test]
+async fn repo_poll_interrupted_by_sign_in_leaves_both_notice_cursors() {
+    sign_in_during_report_poll(
+        "signin-repo", "/api/repos/notices?after=1",
+        &[("repo-notice-seen", "1"), ("sync-notice-seen", "1")],
+        Some("web /api/sync/notices"), false,
+    ).await;
+}
+
+#[tokio::test]
+async fn sync_poll_interrupted_by_sign_in_leaves_its_cursor() {
+    sign_in_during_report_poll(
+        "signin-sync", "/api/sync/notices?after=1", &[("sync-notice-seen", "1")], None, false,
+    ).await;
+}
+
+#[tokio::test]
+async fn night_poll_interrupted_by_sign_in_leaves_its_cursor() {
+    sign_in_during_report_poll(
+        "signin-night", "/api/night/reports?after=r1.md", &[("night-report-seen", "r1.md")],
+        Some("web /api/automations/reports"), false,
+    ).await;
+}
+
+#[tokio::test]
+async fn automation_poll_interrupted_by_sign_in_leaves_its_cursor() {
+    sign_in_during_report_poll(
+        "signin-automation", "/api/automations/reports?after=200", &[("automation-report-seen", "200")], None, false,
+    ).await;
+}
+
+
+#[tokio::test]
+async fn validation_during_poll_interrupted_by_sign_in_leaves_the_sync_cursor() {
+    sign_in_during_report_poll(
+        "signin-validation", "/api/sync/notices?after=1", &[("sync-notice-seen", "1")], None, true,
+    ).await;
 }
