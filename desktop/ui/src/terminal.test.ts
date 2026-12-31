@@ -186,7 +186,7 @@ describe("a terminal on a Windows folder", () => {
     expect(await argv("C:\\work", "pwsh", "npm start")).toEqual(["pwsh", "-NoLogo", "-Command", "npm start"]);
   });
 
-  it("keeps a set Git Bash a login shell, and a POSIX folder as before", async () => {
+  it("keeps a set Git Bash a login shell, and a POSIX folder as before (bug #6339)", async () => {
     const bash = "C:\\Program Files\\Git\\bin\\bash.exe";
     expect(await argv("C:\\work", bash)).toEqual([bash, "-l"]);
     expect(await argv("C:\\work", bash, "npm start")).toEqual([bash, "-l", "-c", "npm start"]);
