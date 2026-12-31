@@ -1476,7 +1476,7 @@ fn removal_credential(instance: &Instance, number: &str) -> Option<crate::migrat
         // bound a bridge to an account, so only a binding file would be a reason to keep the state.
         Err(answer) if answer.lines().any(|line| line.starts_with("Usage: ragon signal ")) => {
             let bound = state_files(instance)?.iter().any(|file| file == "binding.json");
-            return (!bound).then(|| crate::migrate::Credential { bound_to: None, cookie: true, number: number.to_string(), port: 0 });
+            return (!bound).then(|| crate::migrate::Credential { bound_to: None, binding_generation: None, cookie: true, number: number.to_string(), port: 0 });
         }
         Err(_) => return None,
     };
