@@ -6,6 +6,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RAGON_DISPLAY_VERSION: ${{ '0.9.12+gf68e92f19140' }}
+  VERSION: ${{ '0.9.12' }}
 jobs:
   whole:
     name: The main job after the split
@@ -432,6 +435,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -o pipefail
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
