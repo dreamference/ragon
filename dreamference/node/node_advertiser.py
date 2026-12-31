@@ -147,19 +147,9 @@ class NodeAdvertiser:
             "install Avahi, which publishes the advertisement",
             yes=yes,
         ):
-            from dreamference.vllm_server.model_gate_tls import LOOPBACK_NAME, ModelGateTls
-
-            # The certificate has no addresses but loopback; a DNS server can know the plain name.
-            names = ModelGateTls.names()
-            plain = (
-                name for name in names if not name.endswith(".local") and name != LOOPBACK_NAME
-            )
-            origin = f"https://{next(plain, names[0])}:{cls.model_port()}"
             _say(
                 "❌ Avahi is not installed, so this node cannot be advertised: `sudo apt install avahi-daemon`, "
-                "then run this again. Until then sign in to it by name: "
-                f"ragon login --primary {origin}. If that name is not found, give it this machine's "
-                "address in DNS or in the other machine's hosts file."
+                f"then run this again. {cls._avahi_login_hint()}"
             )
             return False
         node_id = NodeIdentity.ensure()
@@ -208,6 +198,41 @@ class NodeAdvertiser:
             "no address typed."
         )
         return True
+
+    @classmethod
+    def _avahi_login_hint(cls) -> str:
+        """Give a manual sign-in origin from the model gate's staged public certificate."""
+        from dreamference.node.node_serve import NodeServe
+        from dreamference.vllm_server.model_gate_tls import LOOPBACK_NAME
+
+        unavailable = "The gate has no staged TLS certificate with a LAN DNS name."
+        pem = NodeServe.model_probe_certificate()
+        if pem is None:
+            return unavailable
+
+        from cryptography import x509
+
+        try:
+            leaf = x509.load_pem_x509_certificate(pem.encode("ascii"))
+            san = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        except (ValueError, x509.ExtensionNotFound, x509.DuplicateExtension):
+            return unavailable
+        names = [
+            name
+            for name in san.value.get_values_for_type(x509.DNSName)
+            if name.lower().rstrip(".") != LOOPBACK_NAME and not name.startswith("*.")
+        ]
+        if not names:
+            return unavailable
+        name = next(
+            (name for name in names if not name.lower().rstrip(".").endswith(".local")), names[0]
+        )
+        origin = f"https://{name}:{cls.model_port()}"
+        return (
+            f"Until then sign in to it by name: ragon login --primary {origin}. "
+            "If that name is not found, give it this machine's address in DNS or in the other "
+            "machine's hosts file."
+        )
 
     @classmethod
     def reach_notices(cls, advertised: bool, web: bool, web_page: bool = True) -> list[str]:

@@ -7,7 +7,7 @@ start_run 5500 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 prepare_run_python || exit 1
 copy_source . || exit 1
 cd "$fixture/source"
-run_pytest 2 \
+run_pytest 3 \
     tests/test_node.py::test_enable_without_avahi_prints_a_certificate_covered_login_origin \
     tests/test_node.py::test_enable_without_avahi_installs_it_or_publishes_nothing
 finish_run
