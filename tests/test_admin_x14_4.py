@@ -15,11 +15,7 @@ from typing import Any
 
 import pytest
 
-from dreamference.accounts.accounts_enterprise_secret_box import (
-    SECRET_KEY_BYTES,
-    SECRET_KEY_FILE,
-    EnterpriseError,
-)
+from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_BYTES, SECRET_KEY_FILE
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
@@ -850,11 +846,6 @@ def _opened_client_secret() -> str:
     return state.client_secret(config)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=EnterpriseError,
-    reason="bug #6706: the fleet file drops the company sign-in key",
-)
 @pytest.mark.parametrize(
     "new_primary_key", [None, os.urandom(SECRET_KEY_BYTES)], ids=["none", "other"]
 )
@@ -878,11 +869,6 @@ def test_fleet_import_carries_the_company_sign_in_key(
     assert "Company sign-in setup was carried over." in imported["summary"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6706: a file without the key is restored without saying so",
-)
 def test_fleet_import_of_a_file_without_the_key_says_to_set_company_sign_in_up_again(
     cluster_home: Path,
 ) -> None:

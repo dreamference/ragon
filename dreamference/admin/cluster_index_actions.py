@@ -85,6 +85,9 @@ MAX_MAINTENANCE_SECONDS: Final[int] = 86400
 PRIVATE_DIR_MODE: Final[int] = 0o700
 PRIVATE_FILE_MODE: Final[int] = 0o600
 FILE_TYPE_JSON: Final[str] = "json"
+ENTERPRISE_KEY: Final[str] = "enterpriseKey"
+COMPANY_CARRIED: Final[str] = "Company sign-in setup was carried over."
+COMPANY_SETUP_AGAIN: Final[str] = "Set up company sign-in again. This file lacks the required key."
 QUIET_FROM_KEY: Final[str] = "quietFrom"
 QUIET_TO_KEY: Final[str] = "quietTo"
 METHOD_GET: Final[str] = "GET"
@@ -833,13 +836,16 @@ class AdminClusterIndexActions:
         return {"rules": settings.rules(), "caps": caps, USER_CAP_KEY: doc["user_cap"]}
 
     @classmethod
-    def _collect_accounts(cls) -> str:
+    def _collect_accounts(cls) -> str | dict[str, str]:
         from dreamference.node.move_primary import MovePrimary
 
         answer = MovePrimary.node_accounts_export({})
         if not answer.get("ok"):
             raise ValueError(str(answer.get("summary") or "Could not export accounts."))
-        return str(answer["accounts"])
+        accounts, key = str(answer["accounts"]), str(answer.get(ENTERPRISE_KEY) or "")
+        # The database holds company credentials sealed with this key: they travel together.
+        # Without one the section stays the bare database, which older releases also read.
+        return {"accounts": accounts, ENTERPRISE_KEY: key} if accounts and key else accounts
 
     @classmethod
     def fleet_export(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -991,28 +997,47 @@ class AdminClusterIndexActions:
         own_id = NodeIdentity.read() or "primary"
         settings.replace(rules, caps, user_cap, own_id, clear_user_cap)
 
+    @staticmethod
+    def _accounts_inputs(payload: object) -> dict[str, str]:
+        """What `node_accounts_take` gets for an accounts section: the database, or it and its key.
+
+        A file without the key leaves this primary's key alone: an absent input, not an empty one.
+        """
+        if isinstance(payload, str):
+            return {"accounts": payload}
+        if isinstance(payload, Mapping):
+            accounts, key = payload.get("accounts"), payload.get(ENTERPRISE_KEY)
+            if isinstance(accounts, str) and isinstance(key, str) and accounts and key:
+                return {"accounts": accounts, ENTERPRISE_KEY: key}
+        raise ValueError("Invalid accounts section in fleet file.")
+
     @classmethod
-    def _apply_accounts(cls, payload: object) -> None:
-        if not isinstance(payload, str):
-            raise ValueError("Invalid accounts section in fleet file.")
-        if not payload:
-            return
+    def _apply_accounts(cls, payload: object) -> list[str]:
+        """Restores the accounts section; returns what the admin has to be told about it."""
+        inputs = cls._accounts_inputs(payload)
+        if not inputs["accounts"]:
+            return []
         from dreamference.node.move_primary import MovePrimary
 
         store = MovePrimary.paths()["accounts"]
-        if not store.exists() and cls._new_accounts(payload, store):
-            return
-        # SQLite's backup into a database that is there leaves it as it was when it fails.
-        ans = MovePrimary.node_accounts_take({"accounts": payload})
+        ans = None if store.exists() else cls._new_accounts(inputs, store)
+        if ans is None:
+            # SQLite's backup into a database that is there leaves it as it was when it fails.
+            ans = MovePrimary.node_accounts_take(inputs)
         if not ans.get("ok"):
             raise ValueError(str(ans.get("summary") or "Could not restore accounts database."))
+        if ans.get("companySignInCarried"):
+            return [COMPANY_CARRIED]
+        if ENTERPRISE_KEY not in inputs and MovePrimary.accounts_have_company_sign_in(store):
+            return [COMPANY_SETUP_AGAIN]
+        return []
 
     @staticmethod
-    def _new_accounts(payload: str, store: Path) -> bool:
+    def _new_accounts(inputs: Mapping[str, str], store: Path) -> Mapping[str, Any] | None:
         """Builds the first accounts database beside its place and links it there when whole.
 
         So a failure leaves nothing to remove, and a database another process made meanwhile is
-        never replaced: False then, as on a disk without links.
+        never replaced: None then, as on a disk without links.
         """
         from dreamference.node.move_primary import MovePrimary
 
@@ -1021,25 +1046,24 @@ class AdminClusterIndexActions:
         os.close(fd)
         staged = Path(name)
         try:
-            MovePrimary.node_accounts_take({"accounts": payload}, staged)
+            answer = MovePrimary.node_accounts_take(inputs, staged)
             with contextlib.suppress(OSError):
                 store.hardlink_to(staged)
-                return True
-            return False
+                return answer
+            return None
         finally:
             staged.unlink(missing_ok=True)
 
     @classmethod
     def _check_accounts(cls, payload: object) -> None:
         """Restores the accounts image into a throwaway file, so an unreadable one writes nothing."""
-        if not isinstance(payload, str):
-            raise ValueError("Invalid accounts section in fleet file.")
-        if not payload:
+        inputs = cls._accounts_inputs(payload)
+        if not inputs["accounts"]:
             return
         from dreamference.node.move_primary import MovePrimary
 
         with tempfile.TemporaryDirectory(prefix="ragon-fleet-") as work:
-            MovePrimary.node_accounts_take({"accounts": payload}, Path(work) / "accounts.db")
+            MovePrimary.node_accounts_take(inputs, Path(work) / "accounts.db")
 
     @classmethod
     def _save_files(cls, paths: list[Path]) -> Callable[[], None]:
@@ -1134,6 +1158,7 @@ class AdminClusterIndexActions:
         blob = cls._extract_upload_bytes(inputs.get("file"))
         if blob is None:
             return cls._refused("This is not a fleet file.")
+        notes: list[str] = []
         try:
             with cls._nobody_else_writes():
                 applied = FleetFile.restore(
@@ -1143,7 +1168,7 @@ class AdminClusterIndexActions:
                         "settings": cls._apply_settings,
                         "nodes": cls._apply_nodes,
                         "placement": cls._apply_placement,
-                        ACCOUNTS: cls._apply_accounts,
+                        ACCOUNTS: lambda payload: notes.extend(cls._apply_accounts(payload) or []),
                     },
                     {
                         "settings": cls._check_settings,
@@ -1166,7 +1191,7 @@ class AdminClusterIndexActions:
             return cls._refused(str(err))
         return {
             "ok": True,
-            "summary": f"Restored {len(applied)} section(s) from fleet file.",
+            "summary": " ".join([f"Restored {len(applied)} section(s) from fleet file.", *notes]),
             "fields": {"sections": applied, "changed": bool(applied)},
         }
 
