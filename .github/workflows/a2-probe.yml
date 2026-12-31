@@ -1,4 +1,4 @@
-name: Release build probe
+name: Release build probe 2
 'on':
   push:
     branches:

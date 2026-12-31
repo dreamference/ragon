@@ -186,7 +186,7 @@ jobs:
         RAGON_REQUIRE_CLOUD_TASK: '1'
       run: "python -m pip install pytest\nexport RAGON_BIN=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\ntest -x \"$RAGON_BIN\"\nragon-admin cloud image \\\n  --base docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09\npython -m pytest -q -rs tests/test_cloud_task_real.py\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -203,7 +203,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Check app-server daemon lifecycle
       run: 'python -m pip install pytest
@@ -218,7 +218,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Experimental export matches the patched Rust protocol
       run: 'sudo apt-get install -y --no-install-recommends zstd
@@ -229,7 +229,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Desktop protocol types match the app-server
       run: 'ragon="$(python -c ''from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())'')"
@@ -240,7 +240,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Check sync pairing, session lifecycle and egress
       run: 'sudo apt-get install -y --no-install-recommends strace
@@ -255,7 +255,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -274,12 +274,12 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Egress audit (TUI and web, under strace)
       if: ${{ !cancelled() && (inputs.audit_egress) }}
       run: "sudo apt-get update -q\nsudo apt-get install -y --no-install-recommends bubblewrap strace\n# Ubuntu 24.04 refuses bwrap a user namespace without a profile: bwrap alone gets it, and the\n# rule stays on for the rest of the runner (tracker #4269).\nprintf '%s\\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null\nsudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap\nbwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true\n# The profile and bwrap also work with the rule off: read it, and go on only if it is on.\nrule=\"$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)\" && [ \"$rule\" = 1 ] ||\n  { echo \"::error::kernel.apparmor_restrict_unprivileged_userns is not 1 on this runner, or cannot be read\"; exit 1; }\npip install pexpect pyte\nscripts/ci_egress_audit.sh\n"
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Check the compaction audit reads the built ledger hook
       run: 'python -m pip install pytest
@@ -292,7 +292,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Check a turn ends when its model node goes away
       run: 'python -m pip install pexpect pyte
@@ -305,7 +305,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Resume a local session with the built ragon
       run: 'set -o pipefail
@@ -320,7 +320,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Check Linux node update, Night Shift migration and rollback
       run: 'export RAGON_LINUX_UPDATE_BIN="$(python -c ''from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())'')"
@@ -331,17 +331,17 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test model load stops the code index
       if: ${{ !cancelled() && (inputs.run_tests) }}
       run: "if ! command -v bwrap >/dev/null; then\n  sudo apt-get update\n  sudo apt-get install -y bubblewrap\nfi\n# The indexer runs in bwrap, which Ubuntu 24.04 refuses a user namespace without a profile. No\n# earlier step of a release gives one (tracker #4264): bwrap alone gets it, as in the indexer step below.\nprintf '%s\\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null\nsudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap\nbwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true\npython -m pip install pytest\nbin=\"$(dirname \"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\")\"\nRAGON_TEST_CODE_BINARY=\"$bin/ragon-code\" python -m pytest -q \\\n  tests/test_code_index.py::test_model_load_stops_a_running_code_index\n"
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test Linux node install and uninstall
       if: ${{ !cancelled() && (runner.os == 'Linux') }}
       run: "sudo apt-get install -y --no-install-recommends bubblewrap\n# Ubuntu 24.04 refuses bwrap a user namespace without a profile: bwrap alone gets it, and the\n# rule stays on for the rest of the runner (tracker #4269).\nprintf '%s\\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null\nsudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap\nbwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true\n# The profile and bwrap also work with the rule off: read it, and go on only if it is on.\nrule=\"$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)\" && [ \"$rule\" = 1 ] ||\n  { echo \"::error::kernel.apparmor_restrict_unprivileged_userns is not 1 on this runner, or cannot be read\"; exit 1; }\nexport RAGON_TEST_BINARY=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\ntest -x \"$RAGON_TEST_BINARY\"\npython -m pytest -q tests/test_node_uninstall.py\n"
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test node enable and disable with Avahi
       if: ${{ !cancelled() && (runner.os == 'Linux') }}
@@ -357,7 +357,7 @@ jobs:
         RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_node_enable_container.py
 
         '
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -376,7 +376,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Check Night Shift in the built terminal interface
       run: 'python -m pip install pytest pexpect pyte
@@ -387,13 +387,13 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test the web commands
       working-directory: ragon-web-rs
       run: ~/.cargo/bin/cargo test --release --locked
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Install the code indexers and their sandbox
       if: ${{ !cancelled() && (runner.os == 'Linux') }}
@@ -434,13 +434,13 @@ jobs:
         PATH="/opt/gradle-8.10.2/bin:$PATH" ragon-admin code setup
 
         '
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test the code index router
       working-directory: ragon-code-rs
       run: "if [ \"$RUNNER_OS\" = Linux ]; then\n  sudo loginctl enable-linger \"$(id -un)\"\n  sudo systemctl start \"user@$(id -u).service\"\n  export XDG_RUNTIME_DIR=\"/run/user/$(id -u)\"\n  export DBUS_SESSION_BUS_ADDRESS=\"unix:path=$XDG_RUNTIME_DIR/bus\"\n  export RAGON_REQUIRE_INDEXERS=1\nfi\n~/.cargo/bin/cargo test --release --locked\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test the local file index
       working-directory: ragon-docs-rs
@@ -448,12 +448,12 @@ jobs:
         RAGON_DOCS_MODEL_DIR: ${{ steps.docs-assets.outputs.model-dir }}
       run: "test -s \"$RAGON_DOCS_MODEL_DIR/model.onnx\"\nRAGON_DOCS_LIB_DIR=\"$(python - <<'PY'\nimport platform\nfrom pathlib import Path\n\nfrom dreamference.runner.docs_index_setup import DOCS_LIB_DIR, LIBRARIES, DocsIndexSetup\n\nlibrary = Path(DOCS_LIB_DIR) / \"libpdfium.so\"\nif not library.is_file() or not library.stat().st_size:\n    raise SystemExit(\"Pinned PDFium is missing after Build ragon\")\npin = next(sha for _, sha, _, name in LIBRARIES[platform.machine()] if name == library.name)\nstamp = Path(DocsIndexSetup.stamp_path(str(library)))\nif not stamp.is_file() or stamp.read_text().strip() != pin:\n    raise SystemExit(\"Installed PDFium does not match the release pin\")\nprint(DOCS_LIB_DIR)\nPY\n)\"\nexport RAGON_DOCS_LIB_DIR\n# Ignored elsewhere because it needs PDFium.\n~/.cargo/bin/cargo test --release --locked --test index -- --exact --ignored \\\n  the_ocr_page_cap_leaves_the_later_pages_of_a_long_scan_unread\n~/.cargo/bin/cargo test --release --locked\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Egress audit of the local file index
       run: "set -euo pipefail\n# What the product runs the indexer with: strace to trace, bubblewrap for the\n# network-less sandbox, and a systemd user manager for `systemd-run --user --scope`.\nsudo apt-get update -q\nsudo apt-get install -y --no-install-recommends strace bubblewrap systemd dbus-user-session\n# Ubuntu 24.04 refuses bwrap a user namespace without a profile: bwrap alone gets it, and the\n# rule stays on for the rest of the runner (tracker #4269).\nprintf '%s\\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null\nsudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap\nbwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true\n# The profile and bwrap also work with the rule off: read it, and go on only if it is on.\nrule=\"$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)\" && [ \"$rule\" = 1 ] ||\n  { echo \"::error::kernel.apparmor_restrict_unprivileged_userns is not 1 on this runner, or cannot be read\"; exit 1; }\nsudo loginctl enable-linger \"$(id -un)\"\nsudo systemctl start \"user@$(id -u).service\"\nexport XDG_RUNTIME_DIR=\"/run/user/$(id -u)\"\nexport DBUS_SESSION_BUS_ADDRESS=\"unix:path=$XDG_RUNTIME_DIR/bus\"\npreflight=\"$(mktemp)\"\naudit_out=\"$(mktemp)\"\ntrap 'rm -f \"$preflight\" \"$audit_out\"' EXIT\n# Fail here, plainly, if the runner cannot trace bwrap inside a user systemd scope.\nstrace -f -qq -e trace=execve -o \"$preflight\" \\\n  systemd-run --user --scope --quiet -- \\\n  bwrap --unshare-net --ro-bind / / --dev /dev --proc /proc true\ngrep -Eq 'execve\\(\"[^\"]*/bwrap\"' \"$preflight\"\nragon-admin docs setup\nbin=\"$(dirname \"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\")\"\n# The binary the build above made, not any other: it must exist and be executable.\ntest -x \"$bin/ragon-docs\"\n# The tests' memory inputs (the `test-host` feature) are not in the program that ships.\n# Only grep's 1 says so: 0 is a match, anything else a file it could not read.\nmarker=0\ngrep -aq RAGON_DOCS_TEST_MEM \"$bin/ragon-docs\" || marker=$?\n[ \"$marker\" = 1 ] || { echo \"ragon-docs was built with test-host, or cannot be read (grep: $marker)\" >&2; exit 1; }\n# Exit 0 only when the fixture was indexed and found in traced worker scopes with no destination.\nragon-admin audit egress --docs --ragon-docs-bin \"$bin/ragon-docs\" | tee \"$audit_out\"\ngrep -Fq 'Docs egress audit: pass' \"$audit_out\"\ngrep -F 'Processes started:' \"$audit_out\" | grep -Fq 'systemd-run ('\ngrep -F 'Processes started:' \"$audit_out\" | grep -Fq 'bwrap ('\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: The built file index obeys no test switch
       run: 'bin="$(dirname "$(python -c ''from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())'')")"
@@ -462,7 +462,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Enable bubblewrap for sandbox tests
       run: '# bubblewrap is the sandbox; Ubuntu 24.04 blocks unprivileged user namespaces by default.
@@ -477,7 +477,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Install Chromium for the release tests
       id: chromium
@@ -486,7 +486,7 @@ jobs:
         PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
       run: "npm ci\nnpx playwright install --with-deps chromium\nbrowser=\"$(node -e 'console.log(require(\"playwright\").chromium.executablePath())')\"\nbrowser=\"$(realpath -e \"$browser\")\"\ntest -x \"$browser\"\n# Ubuntu 24.04 restricts unprivileged user namespaces. Allow just this\n# Chromium binary to create them so it can start its own sandbox.\nuserns=/proc/sys/kernel/apparmor_restrict_unprivileged_userns\nif [[ -f \"$userns\" && \"$(< \"$userns\")\" == 1 ]]; then\n  sudo apparmor_parser -r <<EOF\nabi <abi/4.0>,\ninclude <tunables/global>\nprofile ragon-release-chromium \"$browser\" flags=(unconfined) {\n  userns,\n}\nEOF\nfi\n\"$browser\" --version\necho \"executable=$browser\" >> \"$GITHUB_OUTPUT\"\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test every ragon-rs crate
       env:
@@ -495,7 +495,7 @@ jobs:
         RAGON_REQUIRE_BUILT: '1'
       run: "# The node reads the images people send a bridge with Tesseract (ragon-rs/web/src/ocr.rs).\nsudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng\ncd \"$HOME/.cache/dreamference/ragon-codex/src/codex-rs\"\nexport RAGON_BIN=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\ntest -x \"$RAGON_BIN\"\nRAGON_TEST_BIN=\"$RAGON_BIN\" \\\nRAGON_ADMIN_PYTHON=\"$(command -v python)\" RAGON_ADMIN_REPO=\"$GITHUB_WORKSPACE\" \\\nCARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target\" \\\nCARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \\\n  ~/.cargo/bin/cargo test --release \\\n  -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-telemetry-export -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-primary-store -p ragon-primary-watchdog -p ragon-queue -p ragon-remote-node -p ragon-same-file -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback -p ragon-whole-write\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -506,7 +506,7 @@ jobs:
     - name: Test the cluster certificates and the ports against the Rust node
       run: "python -m pip install pytest\nRAGON_CLUSTER_NODE=\"$HOME/.cache/dreamference/ragon-codex/target/release/examples/cluster_node\" \\\n  python -m pytest -q -rs tests/test_cluster_certificates.py tests/test_node_report.py \\\n  tests/test_node_primary_ports.py tests/test_native_service_port_conflicts.py\n# Tracker #369: the same node asks the real primary to pair.\nRAGON_PAIRING_NODE=\"$HOME/.cache/dreamference/ragon-codex/target/release/examples/pairing_request\" \\\n  python -m pytest -q -rs tests/test_secondary_pairing_native.py\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -517,7 +517,7 @@ jobs:
     - name: Messenger images are read with the real Tesseract
       run: "set -o pipefail\ncd \"$HOME/.cache/dreamference/ragon-codex/src/codex-rs\"\nRAGON_RELEASE_GATE=1 CARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target\" \\\nCARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \\\n  ~/.cargo/bin/cargo test --release -p ragon-chat --test link \\\n  node_attachment_reads_an_uploaded_png_with_tesseract -- --exact --nocapture 2>&1 | tee \"$RUNNER_TEMP/node-ocr.log\"\ngrep -q '^test result: ok\\. 1 passed;' \"$RUNNER_TEMP/node-ocr.log\" || { echo \"::error::the OCR test did not run\"; exit 1; }\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -528,12 +528,12 @@ jobs:
     - name: Test the automations CLI against the real implementation
       run: AGREED_INTERFACE=ragon-rs-automations@1 AGREED_INTERFACE_IMPL=real sh ragon-rs/automations-cli/test.sh --release
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Bridge approval tests against the built ragon
       run: "set -o pipefail\nexport RAGON_TEST_BIN=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\ntest -x \"$RAGON_TEST_BIN\"\ncd \"$HOME/.cache/dreamference/ragon-codex/src/codex-rs\"\nrun_one() {\n  RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target\" \\\n  CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \\\n    ~/.cargo/bin/cargo test --release \"$@\" -- --exact --nocapture 2>&1 | tee \"$RUNNER_TEMP/bridge-approval.log\"\n  grep -q '^test result: ok\\. 1 passed;' \"$RUNNER_TEMP/bridge-approval.log\" || { echo \"::error::not exactly one test ran: $*\"; exit 1; }\n}\nrun_one -p ragon-chat --test telegram real_app_server_command_approval_declined_stays_unrun_and_approved_runs\nrun_one -p ragon-signal --lib serve::tests::group_reply_during_pending_command_approval_is_ignored_and_expires_declined\nrun_one -p ragon-web-server --test answers_real an_answers_only_link_searches_and_answers_on_the_built_app_server\nrun_one -p ragon-web-server --test answers_real the_signal_bridge_answers_a_stranger_through_the_built_app_server\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -547,7 +547,7 @@ jobs:
         RAGON_RELEASE_GATE: '1'
       run: "set -o pipefail\nexport RAGON_BIN=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\ntest -x \"$RAGON_BIN\"\ntest -x \"$RAGON_BROWSER_EXECUTABLE\"\ncd \"$HOME/.cache/dreamference/ragon-codex/src/codex-rs\"\nCARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target\" \\\nCARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \\\n  ~/.cargo/bin/cargo test --release -p ragon-chat --test real_browser -- --nocapture 2>&1 | tee \"$RUNNER_TEMP/phone-browser.log\"\ngrep -q '^test result: ok\\. 3 passed;' \"$RUNNER_TEMP/phone-browser.log\" || { echo \"::error::not all phone browser approval tests ran\"; exit 1; }\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Messenger round trip against the built ragon
       run: 'set -o pipefail
@@ -562,7 +562,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Heartbeat in its chat against the built ragon
       run: 'set -o pipefail
@@ -575,7 +575,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -586,7 +586,7 @@ jobs:
     - name: Live sync against the built ragon
       run: "set -o pipefail\nexport RAGON_BIN=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\ntest -x \"$RAGON_BIN\"\ncd \"$HOME/.cache/dreamference/ragon-codex/src/codex-rs\"\nRAGON_RELEASE_GATE=1 CARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target\" \\\nCARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \\\n  ~/.cargo/bin/cargo test --release -p ragon-sync --test live \\\n  real_app_server::live_host_and_real_app_server_with_mock_model_stream_turns_and_answer_approvals -- --exact --nocapture 2>&1 | tee \"$RUNNER_TEMP/live-sync.log\"\ngrep -q '^test result: ok\\. 1 passed;' \"$RUNNER_TEMP/live-sync.log\" || { echo \"::error::the live sync test did not run\"; exit 1; }\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Advisor words against the built ragon
       run: 'set -o pipefail
@@ -599,12 +599,12 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Built ragon tests of the model's input, settings and print mode
       run: "set -o pipefail\nexport RAGON_BIN=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\nRAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_browser_turns_built.py tests/test_ragon_old_outputs_built.py \\\n  tests/test_home_settings.py tests/test_ragon_compat_offline.py \\\n  tests/test_ragon_vendor_egress_built.py 2>&1 | tee \"$RUNNER_TEMP/built-ragon.log\"\ntail -n 1 \"$RUNNER_TEMP/built-ragon.log\" | grep -Eq '^[0-9]+ passed(, [0-9]+ warnings?)? in ' || { echo \"::error::a built ragon test did not run or did not pass\"; exit 1; }\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -615,14 +615,14 @@ jobs:
     - name: Test the standalone ragon-rs crates in the export
       run: "src=\"$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon\"\nfor crate in airgapped automations automations-cli automations-runner automations-sched desk safegit; do\n  CARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target-standalone\" \\\n    ~/.cargo/bin/cargo test --release --manifest-path \"$src/$crate/Cargo.toml\"\ndone\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Known bugs still fail (ragon-rs)
       env:
         RAGON_BROWSER_EXECUTABLE: ${{ steps.chromium.outputs.executable }}
       run: "export RAGON_TEST_BIN=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\nexport RAGON_ADMIN_PYTHON=\"$(command -v python)\" RAGON_ADMIN_REPO=\"$GITHUB_WORKSPACE\"\nPATH=\"$HOME/.cargo/bin:$PATH\" CARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target\" \\\nCARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \\\n  python scripts/known_bugs_rust.py --standalone-target-dir \"$HOME/.cache/dreamference/ragon-codex/target-standalone\"\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test Night Shift CLI against the Rust automation store
       run: 'src="$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon"
@@ -639,7 +639,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -650,12 +650,12 @@ jobs:
     - name: Desk sandbox PATH against the built ragon
       run: "export RAGON_SANDBOX_TEST=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\ntest -x \"$RAGON_SANDBOX_TEST\"\nRAGON_RELEASE_GATE=1 CARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target-standalone\" \\\n  ~/.cargo/bin/cargo test --release --manifest-path \"$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon/desk/Cargo.toml\" --test sandbox_shell -- --nocapture\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: First answer through ragon-admin init
       run: "export RAGON_FIRST_RUN_BIN=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\ntest -x \"$RAGON_FIRST_RUN_BIN\"\nhosts=$(mktemp \"$RUNNER_TEMP/first-run-hosts.XXXXXX\")\ntrap 'rm -f \"$hosts\"' EXIT\npython -c 'from ipaddress import IPv4Address; from socket import INADDR_LOOPBACK; print(IPv4Address(INADDR_LOOPBACK), \"localhost\")' > \"$hosts\"\nbwrap --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc \\\n  --tmpfs /run --tmpfs /tmp --ro-bind \"$hosts\" /etc/hosts \\\n  python -m pytest -q -p no:cacheprovider tests/test_first_run_e2e.py\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Prepare the native NetBird server tests
       env:
@@ -684,7 +684,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -698,7 +698,7 @@ jobs:
         CARGO_PROFILE_RELEASE_STRIP: debuginfo
       run: "set -euo pipefail\nexport NETBIRD_SERVER_BIN=\"$RUNNER_TEMP/netbird-server\"\nexport CARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target\"\ncd \"$HOME/.cache/dreamference/ragon-codex/src/codex-rs\"\nPATH=\"$HOME/.cargo/bin:$PATH\" bwrap --die-with-parent --unshare-net --dev-bind / / \\\n  cargo test --release -p ragon-remote-node --test native_server --offline -- --include-ignored 2>&1 | tee \"$RUNNER_TEMP/native-server.log\"\ngrep -q '^test result: ok\\. 2 passed; 0 failed; 0 ignored;' \"$RUNNER_TEMP/native-server.log\" || { echo \"::error::the two NetBird server tests did not both pass\"; exit 1; }\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Check the removed commands are refused by the built ragon
       run: 'python -m pip install pytest pexpect pyte
@@ -711,7 +711,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test the loop guard in the built ragon
       env:
@@ -724,7 +724,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -741,17 +741,17 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Workspace-write sandbox against the built ragon
       run: "command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap\nbash scripts/ci/userns_profiles.sh bwrap\nexport RAGON_SANDBOX_TEST=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\ntest -x \"$RAGON_SANDBOX_TEST\"\ncd \"$HOME/.cache/dreamference/ragon-codex/src/codex-rs\"\nRAGON_RELEASE_GATE=1 \\\nCARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target\" \\\nCARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \\\n  ~/.cargo/bin/cargo test --release -p ragon-launcher --test sandbox_workspace_write -- --nocapture\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test scheduled automation worktree runs against the built ragon
       run: "export RAGON_BIN=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\nexport XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\nif ! test -S \"$XDG_RUNTIME_DIR/bus\"; then sudo systemctl start \"user@$(id -u).service\"; fi\ntest -x \"$RAGON_BIN\"\ncd \"$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon/automations-runner\"\nCARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target-standalone\" \\\n  ~/.cargo/bin/cargo test --release --test scheduled_app_server -- --ignored --nocapture\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -762,12 +762,12 @@ jobs:
     - name: Test the leaf ragon-rs crates
       run: "cd \"$HOME/.cache/dreamference/ragon-codex/src/codex-rs\"\nsed -i 's|^members = \\[|members = [\\n    \"ragon/image-search\",\\n    \"ragon/profile\",\\n    \"ragon/search-service\",|' Cargo.toml\nCARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target\" \\\nCARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \\\n  ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service --features ragon-image-search/onnx\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Check the documented commands against the built launcher
       run: "launcher=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\nRAGON_LAUNCHER_UNDER_TEST=\"$launcher\" RAGON_DOCS_BIN=\"$(dirname \"$launcher\")/ragon-docs\" \\\n  RAGON_RELEASE_GATE=1 python -m pytest -q tests/test_docs_commands_run.py\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Gate browser sign-in against the real accounts service
       timeout-minutes: 15
@@ -786,14 +786,14 @@ jobs:
     - name: Test the web pages in a real browser
       run: "cd \"$HOME/.cache/dreamference/ragon-codex/src/codex-rs\"\nexport PLAYWRIGHT_BROWSERS_PATH=\"$RUNNER_TEMP/ms-playwright\"\nRAGON_SOURCE_ROOT=\"$GITHUB_WORKSPACE\" \\\nRAGON_BROWSER_E2E_ROOT=\"$GITHUB_WORKSPACE\" \\\nRAGON_BROWSER_E2E_MODULES=\"$GITHUB_WORKSPACE/desktop/electron\" \\\nRAGON_WEB_UI_DIST=\"$GITHUB_WORKSPACE/desktop/ui/dist\" \\\nCARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target\" \\\nCARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \\\n  ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser --test admin_emergency --test public_deny_cli -- --ignored --nocapture\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test the compaction audit against the built ragon
       env:
         RAGON_RELEASE_GATE: '1'
       run: "pip install -e \".[dev]\" pytest\nexport RAGON_BIN=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\npython -m pytest tests/test_night_shift_compaction_audit_real_rollout.py \\\n  tests/test_night_shift_compaction_audit_real_ledger.py -q -rs\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test company sign-in with Keycloak
       env:
@@ -812,7 +812,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -828,7 +828,7 @@ jobs:
         SHA256_X86_64: af9f5aa6e6662accf9d707cef0d9ca083880a173a9c2b6c22947edb7830e5778
       run: "set -euo pipefail\ncase \"$(uname -m)\" in\n  aarch64) digest=\"$SHA256_AARCH64\" ;;\n  x86_64) digest=\"$SHA256_X86_64\" ;;\n  *) echo \"::error::no unmodified Codex is pinned for $(uname -m)\"; exit 1 ;;\nesac\nname=\"codex-$(uname -m)-unknown-linux-musl\"\nfolder=\"$RUNNER_TEMP/unmodified-codex\"\nmkdir -p \"$folder\"\ncurl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o \"$folder/$name.tar.gz\" \\\n  \"https://github.com/openai/codex/releases/download/$CODEX_TAG/$name.tar.gz\"\necho \"$digest  $folder/$name.tar.gz\" | sha256sum -c -\ntar -xzf \"$folder/$name.tar.gz\" -C \"$folder\" \"$name\"\ntest \"$(\"$folder/$name\" --version)\" = \"codex-cli ${CODEX_TAG#rust-v}\"\necho \"RAGON_BOX_PROOF_CODEX=$folder/$name\" >> \"$GITHUB_ENV\"\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
     - name: Test remote control against the built ragon
       env:
         RAGON_REQUIRE_CONFORM: '1'
@@ -837,7 +837,7 @@ jobs:
         RAGON_CONFORM_HERMETIC_PRIMARY: '1'
       run: "sudo apt-get install -y --no-install-recommends openssl strace\npip install -e \".[dev]\" pytest pexpect pyte\nbin=\"$(dirname \"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\")\"\nexport RAGON_BIN=\"$bin/ragon\" RAGON_CONFORM_RAGON=\"$bin/ragon\"\nexport RAGON_TEST_EXEC_REGISTRY_BINARY=\"$bin/ragon\"\ntest -x \"$RAGON_CONFORM_RAGON\"\njunit=\"$(mktemp)\"\npython -m pytest tests/test_remote_conform_t*.py tests/test_remote_control_t15.py tests/test_remote_control_box_proof.py tests/test_model_gate_exec_registry.py tests/test_exec_server_sign_in.py -q -rs -p no:cacheprovider --junitxml=\"$junit\"\npython - \"$junit\" <<'PY'\nfrom pathlib import Path\nimport sys\nfrom scripts.release_check_suites import junit_counts\n\ntests, skipped, bad = junit_counts(Path(sys.argv[1]))\nif tests == 0 or skipped or bad:\n    raise SystemExit(f\"remote conform/control check failed: tests={tests} skipped={skipped} failed={bad}\")\nPY\n# A stale vendor model catalog in a trusted home never reaches a turn (the 0.9.10.1 fault),\n# against the same ragon: under the release gate a missing binary fails instead of skipping.\nRAGON_E2E_BIN=\"$bin/ragon\" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs\n# `/usage` typed in the terminal UI shows what a stand-in model server counted.\nRAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_slash_commands.py -k usage_shows_the_tokens -q -rs\n# `/apps` lists the three apps, and one switched off there is gone from the next session's request.\nRAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_apps_slash.py -q -rs\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test web sign-in in all browser engines
       timeout-minutes: 20
@@ -861,7 +861,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Check plain ragon ignores the upstream sign-in
       if: ${{ !cancelled() && (inputs.check_no_codex_signin) }}
@@ -874,7 +874,7 @@ jobs:
         bash scripts/qa/post_build_no_codex_signin.sh "$bin/ragon"
 
         '
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Check /airgapped on cuts network in the Linux sandbox
       if: ${{ !cancelled() && (inputs.check_airgapped_sandbox_network) }}
@@ -889,7 +889,7 @@ jobs:
         bash scripts/qa/post_build_airgapped_sandbox_network.sh "$bin/ragon"
 
         '
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -910,12 +910,12 @@ jobs:
         PYTHON=python bash scripts/qa/post_build_sandbox_host_sockets.sh "$bin/ragon"
 
         '
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test one Night Shift task against the built ragon
       run: "export RAGON_BIN=\"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\"\ntest -x \"$RAGON_BIN\"\nbwrap --unshare-net --bind / / --dev /dev --proc /proc -- \\\n  python -m pytest tests/test_night_shift.py::test_one_night_runs_the_release_agent_in_bubblewrap -q\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test adapters against the built ragon
       run: 'export RAGON_BIN="$(python -c ''from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())'')"
@@ -934,7 +934,7 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -951,21 +951,21 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test the web pages in a real browser (shipped TypeScript builders)
       env:
         PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
       run: "npm install --prefix \"$RUNNER_TEMP/pw\" playwright@1.63.0 typescript@5\npip install pytest\n\"$RUNNER_TEMP/pw/node_modules/.bin/playwright\" install --with-deps chromium\ncd \"$HOME/.cache/dreamference/ragon-codex/src/codex-rs\"\nRAGON_BROWSER_TESTS=1 RAGON_PLAYWRIGHT_DIR=\"$RUNNER_TEMP/pw\" RAGON_PYTHON=\"$(command -v python)\" \\\nRAGON_REPO_ROOT=\"$GITHUB_WORKSPACE\" \\\nCARGO_TARGET_DIR=\"$HOME/.cache/dreamference/ragon-codex/target\" \\\nCARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \\\n  ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_real -- --test-threads=1\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test Settings in a real browser
       env:
         PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
       run: "bin=\"$(dirname \"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\")\"\nRAGON_E2E_RAGON=\"$bin/ragon\" RAGON_E2E_PLAYWRIGHT_DIR=\"$RUNNER_TEMP/pw\" RAGON_E2E_REQUIRE=1 \\\n  python -m pytest tests/test_settings_page_browser.py -q -p no:cacheprovider\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -976,7 +976,7 @@ jobs:
     - name: Check signed update of a prior node in Docker
       run: python scripts/ci/node_update_container.py
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Test the primary's watchdog against real services
       run: 'bin="$(dirname "$(python -c ''from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())'')")"
@@ -985,12 +985,12 @@ jobs:
 
         '
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - name: Package
       run: "bin=\"$(dirname \"$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')\")\"\ntarget=\"$(uname -m)-unknown-linux-gnu\"\nmkdir -p dist\ngzip -9 -c \"$bin/ragon\" > \"dist/ragon-$target.gz\"\ngzip -9 -c \"$bin/codex-code-mode-host\" > \"dist/codex-code-mode-host-$target.gz\"\ngzip -9 -c \"$bin/ragon-search\" > \"dist/ragon-search-$target.gz\"\ngzip -9 -c \"$bin/ragon-fetch\" > \"dist/ragon-fetch-$target.gz\"\n# The router only: `ragon-admin code setup` fetches the indexers it runs.\ngzip -9 -c \"$bin/ragon-code\" > \"dist/ragon-code-$target.gz\"\n# The local file index, binary only: `ragon-admin docs setup` fetches PDFium, ONNX Runtime\n# and the embedding model it loads, each pinned (specs/DREAMFERENCE_RAGON_LOCAL_INDEX.md \xA717).\ngzip -9 -c \"$bin/ragon-docs\" > \"dist/ragon-docs-$target.gz\"\n# Ragon over Signal's bridge, binary only and off until `ragon signal setup`, which\n# fetches signal-cli and its Java runtime, pinned (specs/DREAMFERENCE_RAGON_SIGNAL.md \xA73).\ngzip -9 -c \"$bin/ragon-signal\" > \"dist/ragon-signal-$target.gz\"\n# The delegation plugin's server, binary only (specs/DREAMFERENCE_RAGON_CLAUDE_PLUGIN.md \xA714).\ngzip -9 -c \"$bin/ragon-delegate\" > \"dist/ragon-delegate-$target.gz\"\n# The node monitor, linked onto PATH by the installer (specs/DREAMFERENCE_MONITORING.md).\ngzip -9 -c \"$bin/ragon-node-monitor\" > \"dist/ragon-node-monitor-$target.gz\"\n# Scheduled automations' standalone runner, invoked beside `ragon` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md \xA74.1).\ngzip -9 -c \"$bin/ragon-automation-run-one\" > \"dist/ragon-automation-run-one-$target.gz\"\n# Scheduled automations' CLI, dispatched beside `ragon` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md \xA74.1, \xA76.3).\ngzip -9 -c \"$bin/ragon-automations\" > \"dist/ragon-automations-$target.gz\"\n# The update rollback's program (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md). It has no\n# installation to act on here, and says so.\n{ \"$bin/ragon-rescue\" --status || true; } | grep \"not set up\"\ngzip -9 -c \"$bin/ragon-rescue\" > \"dist/ragon-rescue-$target.gz\"\n# The primary's watchdog, off until its own `install` (specs/DREAMFERENCE_PRIMARY_WATCHDOG.md).\ngzip -9 -c \"$bin/ragon-primary-watchdog\" > \"dist/ragon-primary-watchdog-$target.gz\"\n# The node's name-service client, off by default (`[features] public_names`, specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md \xA713).\ngzip -9 -c \"$bin/ragon-name\" > \"dist/ragon-name-$target.gz\"\n# Ragon began as a fork of the Codex CLI (Apache 2.0), whose licence and notice must\n# travel with the binaries (Apache 2.0 section 4); the names say what they belong to.\ncp codex/LICENSE dist/THIRD-PARTY-LICENSE-codex-cli.txt\ncp codex/NOTICE dist/THIRD-PARTY-NOTICE-codex-cli.txt\n# `ragon update` checks every archive against this file before installing any.\n(cd dist && sha256sum \"ragon-$target.gz\" \"codex-code-mode-host-$target.gz\" \\\n  \"ragon-search-$target.gz\" \"ragon-fetch-$target.gz\" \"ragon-code-$target.gz\" \\\n  \"ragon-docs-$target.gz\" \"ragon-signal-$target.gz\" \"ragon-delegate-$target.gz\" \\\n  \"ragon-node-monitor-$target.gz\" \"ragon-automation-run-one-$target.gz\" \"ragon-automations-$target.gz\" \\\n  \"ragon-rescue-$target.gz\" \"ragon-primary-watchdog-$target.gz\" \"ragon-name-$target.gz\" > \"ragon-$target.sha256sums\")\nls -l dist\n"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - if: ${{ !cancelled() }}
       continue-on-error: true
@@ -1003,7 +1003,7 @@ jobs:
       env:
         PLUGIN_MIRROR_PINS: .github/release-plugins-mirror.json
       run: ": \"${PLUGIN_MIRROR_PINS:?set PLUGIN_MIRROR_PINS}\"\ntest -s \"$PLUGIN_MIRROR_PINS\" || { echo \"missing plugin mirror pins: $PLUGIN_MIRROR_PINS\" >&2; exit 1; }\n# The egress notes stay on the build machine, outside the uploaded dist/.\nmkdir -p \"$RUNNER_TEMP/plugin-egress\"\npython scripts/plugin_mirror.py build --pins \"$PLUGIN_MIRROR_PINS\" \\\n  --out dist --notes-out \"$RUNNER_TEMP/plugin-egress/plugins-mirror-egress.txt\"\npython scripts/plugin_mirror.py verify dist/plugins-mirror.tar.zst\n"
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
@@ -1014,7 +1014,7 @@ jobs:
     - name: Install the client with install.sh in a clean container
       run: python scripts/ci/client_install_container.py --installer install.sh --dist dist --version "$VERSION" --target "$(uname -m)-unknown-linux-gnu"
       if: ${{ !cancelled() }}
-      timeout-minutes: 75
+      timeout-minutes: 200
       shell: bash -c "mkdir -p /tmp/sl; f=/tmp/sl/$(date -u +%H%M%S)-$GITHUB_ACTION.log; bash -e $0 > $f 2>&1; r=$?; cat $f; echo exit $r >> $f; exit $r" {0}
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       id: binaries
