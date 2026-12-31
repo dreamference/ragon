@@ -201,7 +201,7 @@ The cap went from 136,180 to 139,040 bytes, allowed by the coordinator on 2026-1
 - `0087-worktree-session-use` (601 bytes; tracker #6229: the terminal's session picker records the worktree it opens, so a prune keeps it);
 - `0088-restored-home-rollouts` (1,121 bytes; tracker #6464: a chat whose saved file moved with the home folder is found again by its id, through `ragon-rs/relocated_rollouts.rs`).
 
-`0089-exec-resume-missing-name` (894 bytes; tracker #5992) and `0090-exec-rejected-image` (1,324 bytes; tracker #6104) have allowances of their own too. `ragon exec resume <name>` with a name no saved session has started a new session and exited 0; it now fails and names it. An image `exec` could not read or decode was replaced by a note to the model alone; `exec` now also warns on stderr.
+`0089-exec-resume-missing-name` (894 bytes; tracker #5992) and `0090-exec-rejected-image` (1,596 bytes; tracker #6104) have allowances of their own too. `ragon exec resume <name>` with a name no saved session has started a new session and exited 0; it now fails and names it. An image `exec` could not read or decode was replaced by a note to the model alone; `exec` now reads each image once, sends that snapshot in the turn, and also warns on stderr about one it cannot attach.
 
 ### V8 is not denoland's
 
