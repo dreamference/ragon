@@ -326,15 +326,19 @@ def sign_in(ragon: Path, env: dict[str, str], user: str, password: str) -> None:
     """Signs the test user in to the scratch home (`ragon login --username U --password-stdin`)."""
     fingerprint = primary_fingerprint(ragon, env)
     confirmation = [] if fingerprint is None else ["--fingerprint", fingerprint]
-    done = subprocess.run(
-        [str(ragon), "login", "--username", user, "--password-stdin", *confirmation],
-        env=user_env(env),
-        input=password + "\n",
-        capture_output=True,
-        text=True,
-        timeout=COMMAND_TIMEOUT_S,
-        check=False,
-    )
+    try:
+        done = subprocess.run(
+            [str(ragon), "login", "--username", user, "--password-stdin", *confirmation],
+            env=user_env(env),
+            input=password + "\n",
+            capture_output=True,
+            text=True,
+            timeout=COMMAND_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:  # its text holds the command, and so the user's name
+        late = f"the test user's sign-in did not end within {COMMAND_TIMEOUT_S} s"
+        raise Unpairable(late) from None
     if done.returncode != 0:
         confirmed = "not shown" if fingerprint is None else "confirmed"
         raise Unpairable(
