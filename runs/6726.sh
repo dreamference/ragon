@@ -7,7 +7,8 @@ start_run 6726 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 # The crate builds alone, outside the Codex workspace.
 copy_source ragon-rs/node-package || exit 1
 cd "$fixture/source/ragon-rs/node-package"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" CARGO_INCREMENTAL=0
+# A target of its own: a shared one can hand back a binary built from another tree.
+export CARGO_TARGET_DIR="$fixture/target" CARGO_INCREMENTAL=0
 cargo test -j 4 models::tests::a_journal_that_cannot_be_read_is_an_error_and_keeps_the_rollback_copies -- --exact 2>&1 | tee "$RUN_EVIDENCE/test.log"
 expect_cargo_pass "$RUN_EVIDENCE/test.log" models::tests::a_journal_that_cannot_be_read_is_an_error_and_keeps_the_rollback_copies || exit 1
 finish_run

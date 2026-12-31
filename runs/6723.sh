@@ -11,7 +11,8 @@ cd "$fixture/source/ragon-rs/whole-write"
 # Its one dependency takes its version from that workspace.
 sed -i.orig 's/^tempfile = { workspace = true }$/tempfile = "3"/' Cargo.toml
 printf '\n[workspace]\n' >> Cargo.toml
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" CARGO_INCREMENTAL=0
+# A target of its own: a shared one can hand back a binary built from another tree.
+export CARGO_TARGET_DIR="$fixture/target" CARGO_INCREMENTAL=0
 cargo test -j 4 tests::a_copy_to_a_volume_without_streams_succeeds -- --exact 2>&1 | tee "$RUN_EVIDENCE/test.log"
 expect_cargo_pass "$RUN_EVIDENCE/test.log" tests::a_copy_to_a_volume_without_streams_succeeds || exit 1
 finish_run
