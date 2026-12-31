@@ -889,6 +889,41 @@ fn whole_sheet_read_requires_exact_name() {
     }
 }
 
+#[test]
+#[ignore = "bug #5779"]
+fn oversized_ods_sheet_is_reported_and_other_sheets_are_indexed() {
+    let odf = r#"<office:document-content
+        xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+        xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+        xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+      <office:body><office:spreadsheet>
+        <table:table table:name="Ledger">
+          <table:table-row table:number-rows-repeated="100002"><table:table-cell office:value-type="string" office:string-value="Entry"/></table:table-row>
+        </table:table>
+        <table:table table:name="Summary">
+          <table:table-row><table:table-cell office:value-type="string" office:string-value="Total"/></table:table-row>
+          <table:table-row><table:table-cell office:value-type="string" office:string-value="175"/></table:table-row>
+        </table:table>
+      </office:spreadsheet></office:body>
+    </office:document-content>"#;
+    let workbook = zip_of(&[
+        ("mimetype", "application/vnd.oasis.opendocument.spreadsheet"),
+        ("content.xml", odf),
+        (
+            "META-INF/manifest.xml",
+            r#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>"#,
+        ),
+    ]);
+    let units = extract::sheets::sheets(&workbook).unwrap();
+    assert_eq!(
+        units.first().map(|unit| unit.text.as_str()),
+        Some("[sheet Ledger is too large to index]")
+    );
+    assert_eq!(units.len(), 2);
+    assert_eq!(units[1].loc, "sheet Summary, rows 1-2");
+    assert_eq!(units[1].text, "Total\nTotal: 175");
+}
+
 fn write_workbook(root: &Path, first: &str, second: &str) {
     let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
