@@ -337,6 +337,23 @@ describe("managed worktrees", () => {
     await expect(worktree.remove(source, path.join(root, "abcd", "app"), root, null)).rejects.toThrow("is not a worktree of");
   }, 45_000);
 
+  async function keepStagedVersion(working: string) {
+    const { source, root } = repo();
+    const checkout = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const relative = "src/main.py";
+    const file = path.join(checkout.root, relative);
+    fs.writeFileSync(file, "print('staged')\n");
+    run(checkout.root, "add", "--", relative);
+    fs.writeFileSync(file, working);
+
+    await expect(worktree.remove(source, checkout.root, root, "staged-thread")).rejects.toThrow("Only the index has the staged version");
+    expect(run(checkout.root, "show", `:${relative}`)).toBe("print('staged')");
+    expect(fs.readFileSync(file, "utf8")).toBe(working);
+  }
+
+  it.fails("keeps the staged version when the worktree file was restored to HEAD (bug #5949)", () => keepStagedVersion("print('hello')\n"), 45_000);
+  it.fails("keeps the staged version when the worktree file was changed again (bug #5949)", () => keepStagedVersion("print('new work')\n"), 45_000);
+
   describe("with another git repository inside (#4773)", () => {
     /** A worktree of `app`, with the submodule `lib` checked out by `git submodule update --init` when `submodule` says which of its commits `app` names. */
     async function nested(submodule: "tip" | "older" | "tagged" | null, ...update: string[]): Promise<{ source: string; root: string; checkout: string; lib: string }> {
