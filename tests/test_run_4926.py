@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in tools are shell scripts")
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the stand-in tools are shell scripts"
+)
 
 SCRIPT = Path(__file__).resolve().parents[1] / "runs" / "4926.sh"
 
@@ -40,13 +42,20 @@ def _run(tmp_path: Path, system: str) -> subprocess.CompletedProcess:
     for name, text in (("uname", uname), ("cargo", CARGO), ("python3", PYTEST)):
         (tools / name).write_text(text)
         (tools / name).chmod(0o755)
-    environment = {"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(tmp_path), "PARTS": "python crates"}
+    environment = {
+        "PATH": f"{tools}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "PARTS": "python crates",
+    }
     environment["PYTHON"] = str(tools / "python3")
     git = ["git", "-C", str(repository), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
     for words in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "fixture"]):
         subprocess.run(git + words, check=True, env=environment)
     return subprocess.run(
-        ["bash", str(repository / "runs" / "4926.sh")], capture_output=True, text=True, env=environment
+        ["bash", str(repository / "runs" / "4926.sh")],
+        capture_output=True,
+        text=True,
+        env=environment,
     )
 
 
