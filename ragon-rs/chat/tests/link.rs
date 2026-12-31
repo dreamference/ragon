@@ -1724,3 +1724,18 @@ async fn the_answers_link_reports_its_lost_connection_and_not_its_sign_in() {
     assert_eq!(lost["method"], "ragon/answers-lost");
     web.stop().await;
 }
+
+/// #6370: an answer to the server that finds the link down is reported back, not dropped in silence.
+#[tokio::test]
+async fn an_answer_sent_while_the_link_is_down_is_reported_lost() {
+    let scratch = scratch("respond-lost");
+    // Nobody has written where `ragon web` listens: the link cannot connect.
+    let state = scratch.dir.join("nowhere");
+    let (agent, commands) = AgentHandle::channel();
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let link = tokio::spawn(ragon_chat::agent::run_link(WebTarget { state, ragon: None, key: None }, commands, events_tx));
+    agent.respond(json!(900), json!({ "decision": "accept" }));
+    let event = tokio::time::timeout(Duration::from_secs(10), events.recv()).await.expect("no event").unwrap();
+    assert_eq!(event, json!({ "method": ragon_chat::agent::RESPOND_LOST, "params": { "link": "own", "id": 900 } }));
+    link.abort();
+}

@@ -303,7 +303,8 @@ const UNFINISHED_FILE: &str = "unfinished.json";
 struct Unfinished {
     to: String,
     group: bool,
-    key: Option<String>,
+    /// Who the chat was paired to.
+    user: Option<String>,
     lost: Lost,
 }
 
@@ -1688,7 +1689,8 @@ impl Hub {
 
     /// Says what a restart cut off, to the chats of `prefix` that are still paired as they were.
     fn tell_unfinished(&mut self, prefix: &str) {
-        if self.stops() || (off_node(prefix) && (self.airgap)()) {
+        // Not `stops()`: that tells each chat once, and the other adapters are not here yet.
+        if (self.factory.is_some() && crate::bindings::set_up_elsewhere(&self.config.dir)) || (off_node(prefix) && (self.airgap)()) {
             return;
         }
         let (told, later): (Vec<Unfinished>, _) = std::mem::take(&mut self.unsaid).into_iter().partition(|one| adapter_of(&one.to) == prefix);
@@ -1702,9 +1704,10 @@ impl Hub {
             let chat = base_of(&one.to);
             let allowed = match one.group {
                 true => self.config.messenger_groups && groups.is_allowed(chat),
-                false => bindings.for_chat(chat).map(|binding| &binding.key) == one.key.as_ref(),
+                false => bindings.for_chat(chat).map(|binding| &binding.username) == one.user.as_ref(),
             };
-            if allowed {
+            // A messenger that takes no message nobody asked for gets none.
+            if allowed && pushable(prefix) {
                 self.notice(&one.to, one.lost.says());
             }
         }
@@ -1714,13 +1717,8 @@ impl Hub {
     /// Writes down the answers under way and the messages waiting for them, so a bridge started after
     /// this one says what it dropped. A group's owed answer is read back instead ([`Self::take_up_owed`]).
     fn note_unfinished(&mut self) {
-        let groups = Groups::load(&self.config.dir);
-        let bindings = crate::bindings::Bindings::load(&self.config.dir);
-        let mut now = self.unsaid.clone();
-        let mut threads: Vec<&String> = self.turns.keys().collect();
-        threads.sort();
-        for thread in threads {
-            let turn = &self.turns[thread];
+        let mut under_way: Vec<(String, String, Lost)> = Vec::new();
+        for (thread, turn) in &self.turns {
             let owed = self.threads.owed.contains_key(thread);
             let waiting = self.queued.contains_key(thread) || self.group_queue.get(thread).is_some_and(|queue| !queue.is_empty());
             let lost = match (owed, waiting) {
@@ -1729,10 +1727,21 @@ impl Hub {
                 (true, true) => Lost::Waiting,
                 (true, false) => continue,
             };
-            let chat = base_of(&turn.chat);
-            let group = groups.is_allowed(chat);
-            let key = bindings.for_chat(chat).map(|binding| binding.key.clone());
-            now.push(Unfinished { to: turn.to.clone(), group, key, lost });
+            under_way.push((turn.to.clone(), turn.chat.clone(), lost));
+        }
+        under_way.sort_by(|one, other| one.0.cmp(&other.0));
+        // Called at every event: the files below are read only when the list changed.
+        let noted = self.noted.iter().skip(self.unsaid.len()).map(|one| (&one.to, one.lost));
+        if self.noted.starts_with(&self.unsaid) && noted.eq(under_way.iter().map(|(to, _, lost)| (to, *lost))) {
+            return;
+        }
+        let groups = Groups::load(&self.config.dir);
+        let bindings = crate::bindings::Bindings::load(&self.config.dir);
+        let mut now = self.unsaid.clone();
+        for (to, chat, lost) in under_way {
+            let chat = base_of(&chat);
+            let user = bindings.for_chat(chat).map(|binding| binding.username.clone());
+            now.push(Unfinished { to, group: groups.is_allowed(chat), user, lost });
         }
         if now == self.noted {
             return;

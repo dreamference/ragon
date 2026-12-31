@@ -53,5 +53,6 @@ run_tests() {
     grep -Fq "test result: ok. $expected passed; 0 failed; 0 ignored;" "$work/results"
 }
 run_tests 1 -p ragon-chat --test link a_disconnected_approval
+run_tests 1 -p ragon-chat --test link an_answer_sent_while_the_link_is_down
 run_tests 1 -p ragon-chat --test hub a_decision_that_did_not_leave
 result=PASS
