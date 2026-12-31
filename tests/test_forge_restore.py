@@ -8,6 +8,7 @@ restore and the stored state are real.
 
 import errno
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -426,8 +427,8 @@ def test_an_update_tells_once_that_the_copy_stopped_and_stays(machine, monkeypat
 # -- a restore that a power cut or a kill breaks off ------------------------------------------------
 
 
-class PowerCut(BaseException):
-    """Ends the restore where it is raised: no `except OSError` of the restore sees it."""
+# The exit code of a process that ends as in a power cut, without any clean-up.
+CUT = 137
 
 
 @pytest.fixture
@@ -457,19 +458,25 @@ def broken_off(machine, repositories, monkeypatch):  # noqa: F811
         def rename(self, target):
             moved = {"data": "before the renames", "data.restoring": "between the renames"}
             if moved.get(self.name.split("-")[0]) == at:
-                raise PowerCut
+                os._exit(CUT)
             return replace(self, target)
 
         def write(cls, name, value):
             if at == "after the renames" and name == "owner-password":
-                raise PowerCut
+                os._exit(CUT)
             return write_secret(name, value)
 
         with monkeypatch.context() as patch:
             patch.setattr(Path, "replace", rename)
             patch.setattr(ForgeSettings, "write_secret", classmethod(write))
-            with pytest.raises(PowerCut):
-                ForgeMove.restore_here(ForgeBackup.received_dir() / NAME, None)
+            # A process of its own: an exception would still run the clean-up of a Ctrl-C.
+            child = os.fork()
+            if not child:
+                try:
+                    ForgeMove.restore_here(ForgeBackup.received_dir() / NAME, None)
+                finally:
+                    os._exit(1)
+            assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == CUT
 
     def start():
         starts = []
