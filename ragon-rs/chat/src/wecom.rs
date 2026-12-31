@@ -1414,6 +1414,58 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #6680"]
+    async fn a_stopped_hub_gives_every_callback_slot_back() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("chat");
+        std::fs::create_dir(&dir).unwrap();
+        WecomConfig {
+            bot_id: "bot".into(), secret: "secret".into(), consented: 1,
+            users: vec![], bot_name: "Ragon".into(),
+        }.save(&dir).unwrap();
+        let group = "wecom:~team";
+        Groups::apply(&dir, &crate::groups::Change::Allow { chat: group, name: "Team" }).unwrap();
+        Groups::apply(&dir, &crate::groups::Change::AddMember { chat: group, user: "member" }).unwrap();
+        // Set up under one primary, the home now names another: the hub is stopped.
+        std::fs::write(dir.join("primary.json"), r#"{"node_id":"first-node"}"#).unwrap();
+        let record = serde_json::json!({ "primary_id": "second-node", "primary_name": "Second", "authority_sha256": "ab".repeat(32), "kind": null });
+        std::fs::write(root.path().join("primary.json"), record.to_string()).unwrap();
+        assert!(crate::bindings::set_up_elsewhere(&dir));
+
+        let (to_hub, mut inbound) = mpsc::unbounded_channel();
+        let (frames, mut sent) = mpsc::channel(8);
+        let shared = SharedRef::default();
+        let timing = Timing::default();
+        let replier = Replier::new(frames, &timing);
+        let mut handler = Handler::new(dir.clone(), to_hub, shared.clone(), replier.clone(), false);
+        let mut renderer = Renderer::new(dir.clone(), shared.clone(), replier, &timing);
+        let mut config = crate::hub::HubConfig::new(dir.clone());
+        config.messenger_groups = true;
+        let mut hub = crate::hub::Hub::new(config, crate::agent::AgentHandle::channel().0, Box::new(|| false))
+            .with_user_links(Box::new(|_| crate::agent::AgentHandle::channel().0));
+        let (out, mut outbound) = mpsc::unbounded_channel();
+        hub.add_adapter("wecom", out);
+
+        for index in 0..QUEUE_LIMIT {
+            handler.handle(Incoming {
+                req_id: format!("r{index}"), msgid: format!("m{index}"), group: Some("team".into()),
+                from: "member".into(), text: "@Ragon hello".into(), unsupported: false,
+            }).await;
+        }
+        assert_eq!(lock(&shared).in_flight, QUEUE_LIMIT);
+        while let Ok(message) = inbound.try_recv() {
+            hub.on_inbound(message).await;
+        }
+        while let Ok(out) = outbound.try_recv() {
+            renderer.render(out).await;
+        }
+        assert_eq!(lock(&shared).in_flight, 0);
+        let said = tokio::time::timeout(std::time::Duration::from_secs(10), sent.recv()).await.unwrap().unwrap();
+        let stopped = crate::bindings::stopped_line("wecom");
+        assert!(said.text().contains(&stopped), "{}", said.text());
+    }
+
+    #[tokio::test]
     async fn callbacks_are_bounded_and_slots_return_after_dispatch_or_a_closed_hub() {
         let dir = tempfile::tempdir().unwrap();
         WecomConfig {
