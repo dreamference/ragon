@@ -334,8 +334,8 @@ pub fn unlock_step(instance: &Instance, arch: &str, number: &str) -> Step {
 }
 
 /// Ends the binding of the bridge's Signal account to this user's Ragon account on the node.
-pub fn unbind_step(number: &str) -> Step {
-    Step::user("End the bridge's binding to your Ragon account", &["ragon", "pair", "signal", "--identity", number, "--remove"])
+pub fn unbind_step(number: &str, owner: &str) -> Step {
+    Step::user("End the bridge's binding to your Ragon account", &["ragon", "pair", "signal", "--identity", number, "--remove", "--owner", owner])
 }
 
 /// `remove` (§6, §18.3) of one instance: stop and disable its unit, take its number off Signal,
@@ -358,7 +358,6 @@ pub fn remove_plan(instance: &Instance, arch: &str, account: Option<&str>, linke
         steps.push(Step { what: format!("Take {account} off Signal (unregister)"), command, root: false, stdin: None });
     }
     steps.push(Step::user("End the bridge's pairing with `ragon web`", &["ragon", "web", "revoke", &instance.device_name()]));
-    steps.extend(account.map(unbind_step));
     steps.push(Step::root("Delete the bridge's data: keys, state, the device cookie", &["rm", "-rf", "--one-file-system", &instance.state_dir()]));
     if instance.is_first() || others.iter().all(Instance::is_first) {
         let what = if instance.is_first() { "Delete the unit" } else { "Delete the unit further bridges run from (this was the last)" };

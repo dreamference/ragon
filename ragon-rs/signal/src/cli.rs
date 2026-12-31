@@ -483,6 +483,10 @@ fn env_pairs(args: &[String]) -> Vec<(String, String)> {
 /// `setup --refresh` (§3, §18.3): the bridge binary and the pinned runtime again, once, then every
 /// instance's settings and unit, restarting each that was running.
 fn run_refresh(args: &[String], invocation: &Invocation) -> i32 {
+    let _lock = match lifecycle_lock(&invocation.host, has(args, "--dry-run")) {
+        Ok(lock) => lock,
+        Err(code) => return code,
+    };
     let mut instances = invocation.host.instances();
     if instances.is_empty() {
         if !has(args, "--dry-run") {
@@ -631,6 +635,19 @@ fn run_credential(args: &[String]) -> i32 {
     match Config::load_with_port_revision(&state_dir) {
         Ok((config, port_revision)) => {
             let bound = state::load_binding_with_revision(&state_dir);
+            if has(args, "--strict") && !bound.as_ref().is_some_and(|(binding, _)| binding.identity == config.account) {
+                match std::fs::symlink_metadata(state_dir.join("binding.json")) {
+                    Ok(_) => {
+                        eprintln!("❌ Could not read a valid bridge binding. Its state was kept.");
+                        return 1;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        eprintln!("❌ Could not inspect the bridge binding: {err}");
+                        return 1;
+                    }
+                }
+            }
             let generation = bound.as_ref().map(|(binding, revision)| {
                 state::binding_generation(&config, port_revision.as_deref(), binding, revision.as_deref())
             });
@@ -965,7 +982,8 @@ fn abandon(instance: &Instance, host: &Host, linked: bool, made: &Made) {
     let mut plan = setup::remove_plan(instance, arch, None, true, &others);
     // Both go after the bridge is stopped and before its state is deleted.
     let unlock = made.lock.as_ref().map(|(number, _)| setup::unlock_step(instance, arch, number));
-    for (at, step) in unlock.iter().cloned().chain(made.bound.as_deref().map(setup::unbind_step)).enumerate() {
+    let unbind = made.bound.as_ref().map(|(number, owner)| setup::unbind_step(number, owner));
+    for (at, step) in unbind.iter().cloned().chain(unlock.iter().cloned()).enumerate() {
         plan.insert(1 + at, step);
     }
     for step in plan {
@@ -977,16 +995,39 @@ fn abandon(instance: &Instance, host: &Host, linked: bool, made: &Made) {
         println!("🔑 {}", step.display());
         if let Err(output) = run_command(&command, None) {
             eprintln!("   ({})", output.trim());
+            if let Some((number, owner)) = &made.bound
+                && unbind.as_ref().is_some_and(|unbind| unbind.command == step.command)
+            {
+                eprintln!("Sign in as {owner} and remove Signal {number} on the Account page under Bindings.");
+            }
             if let Some((number, pin)) = &made.lock
                 && unlock.as_ref().is_some_and(|unlock| unlock.command == step.command)
             {
                 keep_the_pin(number, pin);
+                eprintln!("The bridge state was kept so you can recover the registration.");
+                break;
             }
         }
     }
     if linked {
         eprintln!("If the phone shows a new linked device for this, remove it there too: Signal → Settings → Linked devices.");
     }
+}
+
+/// Setup and removal share the state directory's parent and the installed runtime.
+fn lifecycle_lock(host: &Host, dry_run: bool) -> Result<Option<std::fs::File>, i32> {
+    if dry_run {
+        return Ok(None);
+    }
+    let file = std::fs::File::open(host.path("/var/lib")).map_err(|err| {
+        eprintln!("❌ Could not open the Signal state parent: {err}");
+        1
+    })?;
+    file.try_lock().map_err(|err| {
+        eprintln!("❌ Could not lock Signal state (another Signal setup or removal may be active): {err}");
+        1
+    })?;
+    Ok(Some(file))
 }
 
 fn run_setup(args: &[String], invocation: &Invocation) -> i32 {
@@ -1002,6 +1043,10 @@ fn run_setup(args: &[String], invocation: &Invocation) -> i32 {
         return 2;
     }
     let dry_run = has(args, "--dry-run");
+    let _lock = match lifecycle_lock(host, dry_run) {
+        Ok(lock) => lock,
+        Err(code) => return code,
+    };
     let instance = match setup_instance(args, host) {
         Ok(instance) => instance,
         Err(code) => return code,
@@ -1141,7 +1186,7 @@ struct Made {
     /// The registered number and the PIN of the registration lock set on it.
     lock: Option<(String, String)>,
     /// The Signal account the node now binds to the user.
-    bound: Option<String>,
+    bound: Option<(String, String)>,
 }
 
 /// The lock is still on the number and its PIN is about to be deleted with the bridge's state.
@@ -1185,7 +1230,15 @@ fn finish_setup(instance: &Instance, host: &Host, args: &[String], number: Optio
         Ok(binding) => binding,
         Err(()) => return Err(Abandon { linked_device: linked }),
     };
-    made.bound = Some(account.clone());
+    let Some(owner) = serde_json::from_str::<serde_json::Value>(&binding).ok()
+        .and_then(|value| state::AccountBinding::from_json(&value))
+        .filter(|binding| binding.identity == account)
+        .map(|binding| binding.username)
+    else {
+        eprintln!("❌ The binding response was invalid. Check the original Ragon account under Bindings.");
+        return Err(Abandon { linked_device: linked });
+    };
+    made.bound = Some((account.clone(), owner));
     let bridge_bin = unit::BRIDGE_PATH.to_string();
     let state_dir = instance.state_dir();
     let mut init = vec![
@@ -1315,6 +1368,11 @@ fn register(instance: &Instance, arch: &str, number: &str, voice: bool, lock: &m
         return false;
     }
     let pin = format!("{:08}", rand::random_range(0..100_000_000u32));
+    let pin_path = format!("{}/pin", instance.state_dir());
+    if let Err(output) = run_command(&setup::as_bridge(instance, &["sh".to_string(), "-c".to_string(), format!("umask 077; cat > {pin_path}")]), Some(&pin)) {
+        eprintln!("❌ Could not save the registration lock PIN: {output}");
+        return false;
+    }
     // Noted before `setPin`: a call that reports a failure may still have set the lock.
     *lock = Some((number.to_string(), pin.clone()));
     for (what, args) in [
@@ -1326,8 +1384,6 @@ fn register(instance: &Instance, arch: &str, number: &str, voice: bool, lock: &m
             eprintln!("⚠️  Could not set the {what}: {output}");
         }
     }
-    let pin_path = format!("{}/pin", instance.state_dir());
-    let _ = run_command(&setup::as_bridge(instance, &["sh".to_string(), "-c".to_string(), format!("umask 077; cat > {pin_path}")]), Some(&pin));
     true
 }
 
@@ -1399,24 +1455,59 @@ fn bridge_account_of(instance: &Instance) -> Option<setup::BridgeAccount> {
 }
 
 fn run_remove(args: &[String], host: &Host) -> i32 {
+    let dry_run = has(args, "--dry-run");
+    let _lock = match lifecycle_lock(host, dry_run) {
+        Ok(lock) => lock,
+        Err(code) => return code,
+    };
     let instance = match chosen_present(args, host, true) {
         Ok(instance) => instance,
         Err(code) => return code,
     };
     let others: Vec<Instance> = host.instances().into_iter().filter(|other| *other != instance).collect();
     let arch = std::env::consts::ARCH;
-    // A dry run starts nothing as root: the number is looked up only for a real removal.
-    let dry_run = has(args, "--dry-run");
-    let found = if dry_run { None } else { bridge_account_of(&instance) };
-    if let Some(found) = &found
-        && let Err(err) = setup::may_act(&instance, found.user.as_deref(), &current_user())
-    {
-        eprintln!("❌ {err}");
-        return 1;
+    let state_dir = instance.state_dir();
+    let mut found = None;
+    let mut credential = None;
+    if !dry_run {
+        match std::fs::symlink_metadata(host.path(&state_dir)) {
+            Ok(_) => {
+                let Some(account) = bridge_account_of(&instance) else {
+                    eprintln!("❌ Could not read the bridge settings. Its state was kept.");
+                    return 1;
+                };
+                if let Err(err) = setup::may_act(&instance, account.user.as_deref(), &current_user()) {
+                    eprintln!("❌ {err}");
+                    return 1;
+                }
+                let command = setup::as_bridge(&instance, &[unit::BRIDGE_PATH.into(), "credential".into(), "--state".into(), state_dir]);
+                credential = run_command(&command, None).ok().as_deref().and_then(crate::migrate::Credential::parse)
+                    .filter(|credential| credential.number == account.number);
+                if credential.is_none() {
+                    eprintln!("❌ Could not read the bridge credential. Its state was kept.");
+                    return 1;
+                }
+                found = Some(account);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+            Err(err) => {
+                eprintln!("❌ Could not inspect the bridge state: {err}");
+                return 1;
+            }
+        }
     }
-    // Unknown (a dry run, or no state): treated as linked, so `unregister` is never run on a guess.
     let linked = found.as_ref().is_none_or(|found| found.linked);
-    let plan = setup::remove_plan(&instance, arch, found.as_ref().map(|found| found.number.as_str()), linked, &others);
+    let account = found.as_ref().map(|found| found.number.as_str());
+    let unlock = account.filter(|_| !linked).map(|account| setup::unlock_step(&instance, arch, account));
+    let unbind = credential.as_ref().and_then(|credential| credential.bound_to.as_ref().map(|owner| setup::unbind_step(&credential.number, owner)));
+    let mut plan = setup::remove_plan(&instance, arch, account, linked, &others);
+    if let Some(step) = &unbind {
+        if credential.as_ref().is_some_and(|credential| !credential.cookie) {
+            plan.retain(|step| !step.command.starts_with(&["ragon", "web", "revoke"].map(String::from)));
+        }
+        // Check the binding owner before changing the Signal registration.
+        plan.insert(1, step.clone());
+    }
     let which = if instance.is_first() && others.is_empty() { String::new() } else { format!(" (the bridge `{instance}`)") };
     println!("This removes Ragon over Signal{which} from this machine. Your Ask threads stay. It runs:\n");
     for step in &plan {
@@ -1442,7 +1533,7 @@ fn run_remove(args: &[String], host: &Host) -> i32 {
         return 1;
     }
     let mut failed = false;
-    for step in &plan {
+    for (index, step) in plan.iter().enumerate() {
         let mut command = step.command.clone();
         if step.root {
             command.insert(0, "sudo".to_string());
@@ -1454,11 +1545,20 @@ fn run_remove(args: &[String], host: &Host) -> i32 {
             }
             eprintln!("⚠️  {} failed:\n{output}", step.display());
             failed = true;
-            if let Some(found) = found.as_ref().filter(|found| setup::unlock_step(&instance, arch, &found.number).command == step.command) {
+            if unlock.as_ref().is_some_and(|unlock| unlock.command == step.command) {
                 let pin = [String::from("cat"), format!("{}/pin", instance.state_dir())];
-                if let Ok(pin) = run_command(&setup::as_bridge(&instance, &pin), None) {
-                    keep_the_pin(&found.number, pin.trim());
+                if let Some(number) = account
+                    && let Ok(pin) = run_command(&setup::as_bridge(&instance, &pin), None)
+                    && !pin.trim().is_empty()
+                {
+                    keep_the_pin(number, pin.trim());
                 }
+                eprintln!("The bridge state was kept so you can recover the registration.");
+                return 1;
+            }
+            if index == 0 || unbind.as_ref().is_some_and(|unbind| unbind.command == step.command) {
+                eprintln!("The bridge state was kept. Resolve the error and retry removal.");
+                return 1;
             }
         }
     }
