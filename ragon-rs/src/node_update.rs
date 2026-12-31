@@ -1526,6 +1526,25 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_recovery_restarts_a_running_advisor_when_the_old_service_stays_down() {
+        let install = node("interrupted-unhealthy-old-version-advisor");
+        let mut updating = host(&install, 0, &[]);
+        updating.advisor.set(Some("running"));
+        updating.interrupt_after_rename = Some(2);
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| swap(&install, &updating, "v0.9.10")));
+        assert_eq!(interrupted.unwrap_err().downcast_ref::<&str>(), Some(&"fixture interrupted the swap"));
+
+        let retry = host(&install, 0, &[1]);
+        retry.advisor.set(Some("stopped"));
+        retry.advisor_next.borrow_mut().extend([Some("stopped")]);
+        let error = format!("{:#}", preflight_node(&install, &retry).unwrap_err());
+        assert!(error.contains("not healthy"), "{error}");
+        assert!(error.contains("the Advisor"), "nothing says what became of the Advisor: {error}");
+        assert!(retry.calls.borrow().iter().any(|call| call == "advisor from old"), "{:?}", retry.calls.borrow());
+        assert!(!install.root.join(SWAP_RECORD).exists(), "swap journal still present");
+    }
+
+    #[test]
     fn retry_recovers_interrupted_swap_before_refuse_busy() {
         let cases = [("interrupted-first-rename", 1), ("interrupted-publication", 2)];
         let receipts: Vec<_> = cases.into_iter().map(|(name, cut)| {

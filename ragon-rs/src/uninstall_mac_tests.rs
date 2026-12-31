@@ -275,6 +275,10 @@ fn uninstall_removes_an_interrupted_engine_update_journal() {
     let previous = node.mac.prefix.join("bin/ragon.previous");
     write(&journal, r#"{"previous":"0.9.9","target":"0.9.10","moved":{}}"#);
     write(&previous, "previous node launcher");
+    // As the installer makes them, whatever the umask of who runs the test.
+    for (path, mode) in [(&journal, 0o644), (&previous, 0o755)] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
 
     let report = node.remove();
     assert!(report.left.is_empty(), "{report:?}");

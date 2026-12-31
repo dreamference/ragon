@@ -747,11 +747,13 @@ pub(crate) mod tests {
         failing_starts: Vec<usize>,
         failing_install: bool,
         failing_stop: bool,
+        /// The mode of the pending-update journal while the new version is installed.
+        journal_mode: std::cell::Cell<Option<u32>>,
     }
 
     impl<'a> Fake<'a> {
         fn new(node: &'a MacNode) -> Self {
-            Fake { node, jobs: 0, calls: RefCell::new(Vec::new()), failing_starts: Vec::new(), failing_install: false, failing_stop: false }
+            Fake { node, jobs: 0, calls: RefCell::new(Vec::new()), failing_starts: Vec::new(), failing_install: false, failing_stop: false, journal_mode: Default::default() }
         }
     }
 
@@ -774,6 +776,9 @@ pub(crate) mod tests {
             if self.failing_starts.contains(&number) { bail!("not healthy") } else { Ok(()) }
         }
         fn engine_installed(&self, engine: &Path) -> anyhow::Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            let journal = std::fs::metadata(self.node.prefix.join(PENDING_UPDATE));
+            self.journal_mode.set(journal.ok().map(|meta| meta.permissions().mode() & 0o7777));
             self.calls.borrow_mut().push(format!("install {}", engine.file_name().unwrap().to_string_lossy()));
             if self.failing_install { bail!("sidecars") } else { Ok(()) }
         }
@@ -891,6 +896,20 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_link(node.engine_link()).unwrap(), Path::new("engine-0.9.11"));
         assert!(node.engine_dir("0.9.10").join("bin/ragon-serve").is_file(), "the old engine is the rollback");
         assert_eq!(node_at(&node.prefix).unwrap().version, "0.9.11");
+    }
+
+    /// The uninstaller refuses a journal that others can write, so no umask may make it one (#6612).
+    #[test]
+    fn the_update_journal_is_not_writable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, node) = node("mac-journal-mode");
+        // What a umask of 0002 left behind: a rewrite that keeps or takes such a mode is refused too.
+        let journal = node.prefix.join(PENDING_UPDATE);
+        std::fs::write(&journal, "{}").unwrap();
+        std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(0o664)).unwrap();
+        let host = Fake::new(&node);
+        assert_eq!(swap(&node, &host, "0.9.11").unwrap(), Outcome::Updated);
+        assert_eq!(host.journal_mode.get(), Some(0o644));
     }
 
     #[test]
