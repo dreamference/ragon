@@ -13,6 +13,7 @@ if fixture=$(mktemp -d); then
         tests/test_codex_test_runner.py::test_the_overlay_copies_a_snapshot_whose_source_path_is_long_on_windows \
         tests/test_codex_test_runner.py::test_an_overlay_folder_that_is_long_on_windows_is_not_taken_for_empty \
         tests/test_codex_test_runner.py::test_snapshots_with_long_windows_paths_are_hashed_and_accepted \
+        tests/test_codex_test_runner.py::test_an_overlay_on_a_network_share_is_found_under_its_extended_name \
         tests/test_codex_branded_builder.py::test_the_snapshot_scan_reads_long_windows_paths; then
         result=PASS
     fi
