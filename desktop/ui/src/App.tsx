@@ -2697,6 +2697,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       throw error;
     }
   };
+  /** A cloud task's message is between its Enter and the server's answer: `sending` says so only once the page has drawn it. */
+  const startingCloudTask = useRef(false);
   const send = async (text: string, mode: "default" | "steer" | "queue") => {
     const message = text.trim();
     const threadId = selected?.thread.id ?? null;
@@ -2728,15 +2730,24 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     } else if (shell || message || pending.length) {
       if (!threadId && startingThread.current?.holds()) return;
       if (threadId && [...submittingWork.current].some((activity) => activity.thread === threadId)) return;
-      const front = destination.watch();
-      const claim = await reserveUse(threadId, startingInCloud ? null : workFolder).catch((error) => { notice(error); return null; });
-      if (!claim) return;
+      const cloudTask = startingInCloud && !shell;
+      if (cloudTask) {
+        if (startingCloudTask.current) return;
+        startingCloudTask.current = true;
+      }
       try {
-        if (!front.holds()) return;
-        if (shell) await runShell(shell, claim);
-        else await sendWork(message, mode, claim);
+        const front = destination.watch();
+        const claim = await reserveUse(threadId, startingInCloud ? null : workFolder).catch((error) => { notice(error); return null; });
+        if (!claim) return;
+        try {
+          if (!front.holds()) return;
+          if (shell) await runShell(shell, claim);
+          else await sendWork(message, mode, claim);
+        } finally {
+          await claim.release();
+        }
       } finally {
-        await claim.release();
+        if (cloudTask) startingCloudTask.current = false;
       }
     }
   };

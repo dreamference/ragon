@@ -5025,7 +5025,7 @@ describe("a cloud task being started from a new chat", { timeout: 120_000 }, () 
     expect(count(), host.textContent?.slice(0, 600)).toBe(before + 1);
   }
 
-  it.fails("is one task when Enter comes again before the window shows that it is being sent (bug #6702)", async () => {
+  it("is one task when Enter comes again before the window shows that it is being sent (bug #6702)", async () => {
     const enter = await writtenInCloud();
     mainAnswers["cloud/create"] = () => {
       // Pressed from inside the first creation: the page has not yet drawn that it is sending, as on a quick second Enter.
