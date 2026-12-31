@@ -1443,10 +1443,12 @@ pub fn index_file(
         )));
     }
     // One builder per entry across sessions: a second one waits for the first to have the text.
-    let lock = std::fs::File::create(dir.join(format!("{name}.lock")))?;
     let started = Instant::now();
     let patience = Duration::from_secs(env.settings.extract_timeout_s + 60);
-    while host::flock(&lock, false).is_err() {
+    let lock = loop {
+        if let Some(lock) = crate::pdf_search::try_entry_lock(&dir, name)? {
+            break lock;
+        }
         if single_document(&db)?.is_some_and(|(_, status, _)| status == "ok") {
             return Ok(FileIndexed::Ready(None)); // another session embeds it: search what is there
         }
@@ -1456,7 +1458,7 @@ pub fn index_file(
             )));
         }
         std::thread::sleep(env.poll);
-    }
+    };
     let existing = single_document(&db)?;
     if let Some((_, status, 0)) = &existing {
         if status == "ok" {

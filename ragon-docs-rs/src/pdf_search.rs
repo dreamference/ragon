@@ -403,16 +403,14 @@ pub fn evict(max_mb: u64, days: u64, keep: &[String]) -> usize {
     let mut total: u64 = list.iter().map(|(_, size, _)| size).sum();
     let mut removed = 0;
     for (name, size, used) in list {
-        // Named by the caller, or being built or embedded by a session now (its lock is held).
-        if keep.contains(&name) || in_use(&name) {
+        if keep.contains(&name) {
             continue;
         }
         let stale = now
             .duration_since(used)
             .map(|age| age > Duration::from_secs(days * 86400))
             .unwrap_or(false);
-        if stale || total > max_mb << 20 {
-            remove_entry(&name);
+        if (stale || total > max_mb << 20) && remove_entry(&dir, &name) {
             total = total.saturating_sub(size);
             removed += 1;
         }
@@ -420,21 +418,49 @@ pub fn evict(max_mb: u64, days: u64, keep: &[String]) -> usize {
     removed
 }
 
-/// Whether a process holds the entry's lock (it is indexing or embedding it).
-fn in_use(name: &str) -> bool {
-    let path = config::pdf_cache_dir().join(format!("{name}.lock"));
-    match std::fs::File::open(&path) {
-        Ok(file) => crate::host::flock(&file, false).is_err(),
-        Err(_) => false,
-    }
+/// Serializes opening and locking an entry with removing its lock file.
+fn lock_entries(dir: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("entries.lock"))
 }
 
-fn remove_entry(name: &str) {
-    let db = config::db_path(name);
-    for suffix in ["", "-journal"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+fn open_entry_lock(dir: &Path, name: &str) -> std::io::Result<std::fs::File> {
+    std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(format!("{name}.lock")))
+}
+
+pub(crate) fn try_entry_lock(dir: &Path, name: &str) -> Result<Option<std::fs::File>> {
+    let gate = lock_entries(dir)?;
+    crate::host::flock(&gate, true)?;
+    let lock = open_entry_lock(dir, name)?;
+    Ok(crate::host::flock(&lock, false).ok().map(|()| lock))
+}
+
+fn remove_entry(dir: &Path, name: &str) -> bool {
+    let Ok(gate) = lock_entries(dir) else { return false };
+    if crate::host::flock(&gate, false).is_err() {
+        return false;
     }
-    let _ = std::fs::remove_file(config::pdf_cache_dir().join(format!("{name}.lock")));
+    let Ok(lock) = open_entry_lock(dir, name) else { return false };
+    if crate::host::flock(&lock, false).is_err() {
+        return false;
+    }
+    let db = config::db_path(name);
+    if std::fs::remove_file(&db).is_err() {
+        return false;
+    }
+    let _ = std::fs::remove_file(db.with_extension("db-journal"));
+    drop(lock);
+    let _ = std::fs::remove_file(dir.join(format!("{name}.lock")));
+    true
 }
 
 /// A title for a source before the PDF names its own: the file name without `.pdf`.

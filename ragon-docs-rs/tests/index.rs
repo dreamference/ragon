@@ -3983,7 +3983,6 @@ os.execv({real:?}, [{real:?}] + sys.argv[1:])
 }
 
 #[test]
-#[ignore = "bug #6493: eviction can remove an entry during lock acquisition"]
 fn eviction_holds_the_entry_lock_while_removing() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, _home) = scratch_home();
