@@ -16,18 +16,26 @@ pin=$(git ls-tree HEAD codex | awk '{ print $3 }')
 codex=${CODEX:-$PWD/codex}
 python=${PYTHON:-python3}
 parts=${PARTS:-crates docker launcher}
-temporary=$(mktemp -d) || exit 1
-own=ragon-4924-${temporary##*.}
+temporary=
 inner=0
+result=FAIL
 finish() {
+    local status=$?
     if [ "$inner" = 1 ]; then
-        docker rm -f "$own-test" "$own-docker"
-        docker volume rm "$own-data" "$own-run"
-    fi > /dev/null 2>&1
-    rm -rf "$temporary"
+        {
+            docker rm -f "$own-test" "$own-docker"
+            docker volume rm "$own-data" "$own-run"
+        } > /dev/null 2>&1
+    fi
+    [ -z "$temporary" ] || rm -rf "$temporary"
+    [ "$status" = 0 ] || result=FAIL
+    printf 'RUN-RESULT issue=4924 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s)-$(uname -m)" "$head"
+    [ "$result" = PASS ] || exit 1
 }
 trap finish EXIT
 trap 'exit 1' INT TERM HUP
+temporary=$(mktemp -d) || exit 1
+own=ragon-4924-${temporary##*.}
 work=${WORK:-$temporary/work}
 tree=$work/tree
 export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
@@ -191,5 +199,4 @@ for part in crates docker launcher; do
     [[ " $parts " == *" $part "* ]] || fail "the part $part did not run; the others are above"
 done
 
-printf 'RUN-RESULT issue=4924 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s)-$(uname -m)" "$head"
 [ "$result" = PASS ]
