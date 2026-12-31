@@ -227,7 +227,7 @@ def test_a_runtime_file_that_is_not_the_recorded_one_is_refused(
     _record_runtime(runtime)
     (runtime / "msvcp140.dll").write_bytes(b"changed")
     monkeypatch.setenv("RAGON_DESK_WINDOWS_CRT", str(runtime))
-    with pytest.raises(B.GateError, match="msvcp140.dll does not match"):
+    with pytest.raises(B.GateError, match=r"msvcp140\.dll does not match"):
         B.ship_windows_crt(node, B.Source(None, tmp_path / "cache"))
 
 
