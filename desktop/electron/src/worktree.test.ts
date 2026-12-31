@@ -140,11 +140,12 @@ describe("managed worktrees", () => {
     expect(run(checkout, "rev-parse", "HEAD")).toBe(head);
   }, 30_000);
 
-  it("restores the intact snapshot after an interrupted worktree removal (#6188)", async () => {
+  async function restoreInterruptedRemoval(staged: boolean) {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
     const tracked = path.join(checkout, "src", "main.py");
     fs.writeFileSync(tracked, "kept edit\n");
+    if (staged) run(checkout, "add", "--", "src/main.py");
     fs.writeFileSync(path.join(checkout, "new.txt"), "kept addition\n");
 
     const realGit = gitProgram();
@@ -171,12 +172,26 @@ describe("managed worktrees", () => {
     }
     expect(fs.existsSync(tracked)).toBe(false);
     const first = run(source, "rev-parse", "refs/ragon/snapshots/thread-1");
+    if (staged) {
+      // The old staged version is in the saved snapshot. A newer index-only addition is not.
+      const later = path.join(checkout, "later.txt");
+      fs.writeFileSync(later, "later staged work\n");
+      run(checkout, "add", "--", "later.txt");
+      fs.unlinkSync(later);
+      await expect(worktree.remove(source, checkout, root, "thread-1"))
+        .rejects.toThrow('Only the index has the staged version of "later.txt".');
+      expect(run(checkout, "show", ":later.txt")).toBe("later staged work");
+      run(checkout, "reset", "--", "later.txt");
+    }
     const retry = await worktree.remove(source, checkout, root, "thread-1");
     expect(retry).toBe(first);
     const restored = await worktree.restore(source, retry!, root);
     expect(fs.readFileSync(path.join(restored.root, "src", "main.py"), "utf8")).toBe("kept edit\n");
     expect(fs.readFileSync(path.join(restored.root, "new.txt"), "utf8")).toBe("kept addition\n");
-  }, 30_000);
+  }
+
+  it("restores the intact snapshot after an interrupted worktree removal (#6188)", () => restoreInterruptedRemoval(false), 30_000);
+  it("retries removal with staged work already in the saved snapshot and refuses later index-only work (#5949)", () => restoreInterruptedRemoval(true), 30_000);
 
   it("identifies a checkout interrupted after Git registered it (#5989)", async () => {
     const { source, root } = repo();
