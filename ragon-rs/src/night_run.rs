@@ -1018,6 +1018,15 @@ fn ratings(answer: &str) -> Option<(f64, f64)> {
     Some((a?, b?))
 }
 
+/// Whether a sign-in or a key binds this process to a primary, and if so the server of `url` proven
+/// as it. None when neither can be told.
+async fn judge_peer(home: &Path, url: &str) -> Option<(bool, Option<crate::auth::prove::Proven>)> {
+    let at = reqwest::Url::parse(url).ok()?.origin().ascii_serialization();
+    let bound = crate::auth::store::primary(home).ok()?.is_some() || crate::auth::prove::environment_key().ok()?.is_some();
+    let peer = if bound { crate::auth::prove::prove(home, &at).await.ok() } else { None };
+    Some((bound, peer))
+}
+
 /// The judge on the model server at `host`, its answers appended to `logs/<id>.judge.jsonl`'s
 /// sibling `logs/judge.jsonl`; None when the server names no model.
 pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
@@ -1025,8 +1034,27 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
     let model = on_runtime({
         let host = host.clone();
         async move {
-            let client = crate::proxy::direct_client(Duration::from_secs(10)).ok()?;
-            let reply = judge_reply(client.get(format!("{host}/v1/models")).send().await.ok()?).await?;
+            // A fresh process does not trust a primary's own CA yet: the bound primary is proven first.
+            let home = crate::auth::ragon_home();
+            let peer = match &home {
+                Some(home) => judge_peer(home, &format!("{host}/v1/models")).await.and_then(|(_, peer)| peer.map(|peer| (home, peer))),
+                None => None,
+            };
+            let response = match peer {
+                Some((home, peer)) => {
+                    let mut request = peer.request(reqwest::Method::GET, "/v1/models").ok()?.timeout(Duration::from_secs(10));
+                    if peer.info().accounts {
+                        request = request.bearer_auth(peer.bearer(home)?);
+                    }
+                    request.send().await.ok()?
+                }
+                // No binding, or a server that is not the bound primary: asked plainly, with no credential.
+                None => {
+                    let client = crate::proxy::direct_client(Duration::from_secs(10)).ok()?;
+                    client.get(format!("{host}/v1/models")).send().await.ok()?
+                }
+            };
+            let reply = judge_reply(response).await?;
             crate::served_card(&reply)?.get("id")?.as_str().map(str::to_string)
         }
     })?;
@@ -1047,15 +1075,9 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
         // A node with accounts refuses a model request without its bearer, and serves HTTPS signed
         // by its own CA: the client trusts that CA and carries the service key (AUTH §6, §13).
         let answer = on_runtime(async move {
-            let at = reqwest::Url::parse(&url).ok()?.origin().ascii_serialization();
             let home = crate::auth::ragon_home()?;
-            let bound = crate::auth::store::primary(&home).ok()?.is_some() || crate::auth::prove::environment_key().ok()?.is_some();
             // With a sign-in or a key only the proven primary is asked. A plain server binds nothing.
-            let peer = if bound {
-                crate::auth::prove::prove(&home, &at).await.ok()
-            } else {
-                None
-            };
+            let (bound, peer) = judge_peer(&home, &url).await?;
             let response = match peer {
                 Some(peer) => {
                     let mut request = peer.request(reqwest::Method::POST, "/v1/chat/completions").ok()?

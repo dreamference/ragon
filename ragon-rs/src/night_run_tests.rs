@@ -460,7 +460,6 @@ fn with_a_sign_in_only_its_proven_primary_is_asked_to_judge() {
 }
 
 #[test]
-#[ignore = "bug #5459"]
 fn private_ca_primary_judges_without_preloaded_trust() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
