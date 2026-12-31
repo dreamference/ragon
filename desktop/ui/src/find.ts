@@ -51,17 +51,37 @@ function position(run: Text[], at: number): [Text, number] {
   return [run[index], at];
 }
 
+const COLLAPSIBLE_SPACE = /[ \t\n\r\f]+/g;
+
 /** Up to FIND_MATCH_LIMIT matches under `root`, in document order. */
 export function findRanges(root: Element, query: string): Range[] {
   const ranges: Range[] = [];
   if (!query.trim()) return ranges;
   for (const run of textRuns(root)) {
-    const text = run.map((node) => node.data).join("");
-    for (const at of occurrences(text, query, FIND_MATCH_LIMIT - ranges.length)) {
+    const source = run.map((node) => node.data).join("");
+    // Paragraphs collapse HTML whitespace. Keep the original offsets for the DOM Range,
+    // including any whitespace that spans more than one text node.
+    const paragraph = run[0].parentElement?.closest("p");
+    const gaps: { at: number; extra: number }[] = [];
+    let removed = 0;
+    const text = paragraph ? source.replace(COLLAPSIBLE_SPACE, (space: string, offset: number) => {
+      const extra = space.length - 1;
+      if (extra) gaps.push({ at: offset - removed, extra });
+      removed += extra;
+      return " ";
+    }) : source;
+    const needle = paragraph ? query.replace(COLLAPSIBLE_SPACE, " ") : query;
+    let gap = 0;
+    let extra = 0;
+    const sourceBoundary = (offset: number) => {
+      while (gap < gaps.length && gaps[gap].at < offset) extra += gaps[gap++].extra;
+      return offset + extra;
+    };
+    for (const at of occurrences(text, needle, FIND_MATCH_LIMIT - ranges.length)) {
       const range = document.createRange();
-      range.setStart(...position(run, at));
+      range.setStart(...position(run, sourceBoundary(at)));
       // The end is after the match's last character, in the node that holds it.
-      const [end, offset] = position(run, at + query.length - 1);
+      const [end, offset] = position(run, sourceBoundary(at + needle.length) - 1);
       range.setEnd(end, offset + 1);
       ranges.push(range);
     }
