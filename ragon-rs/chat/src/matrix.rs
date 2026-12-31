@@ -105,6 +105,9 @@ pub struct MatrixApi {
     base: String,
     token: String,
     http: reqwest::Client,
+    /// Random for each client: the homeserver drops a send whose transaction id the token has used,
+    /// and a rebound or restarted bridge counts from zero again.
+    instance: String,
     txn: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -183,7 +186,7 @@ impl MatrixApi {
             client = client.tls_built_in_root_certs(false).add_root_certificate(cert);
         }
         let http = client.build().map_err(|err| refuse(err.without_url().to_string()))?;
-        Ok(MatrixApi { base, token: token.to_string(), http, txn: Arc::default() })
+        Ok(MatrixApi { base, token: token.to_string(), http, instance: ragon_web_server::auth::random_hex(8), txn: Arc::default() })
     }
 
     /// One request; `M_LIMIT_EXCEEDED` is waited out and retried, up to three times.
@@ -263,7 +266,7 @@ impl MatrixApi {
     }
 
     pub async fn send(&self, room: &str, content: Value) -> Result<String, MatrixError> {
-        let txn = format!("lc{}-{}", std::process::id(), self.txn.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let txn = format!("lc{}-{}", self.instance, self.txn.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let path = format!("/_matrix/client/v3/rooms/{}/send/m.room.message/{txn}", encode(room));
         let answer = self.request(reqwest::Method::PUT, &path, Some(content), Self::short()).await?;
         Ok(answer.get("event_id").and_then(Value::as_str).unwrap_or_default().to_string())
@@ -1013,6 +1016,27 @@ pub fn pair_for_tests(api: MatrixApi, dir: PathBuf, user_id: &str, hub: mpsc::Un
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rebind makes a new client for the same token in the same process: the homeserver must not
+    /// take its first message for one it already has.
+    #[tokio::test]
+    async fn a_new_client_of_the_same_token_uses_a_new_send_transaction_id() {
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let record = seen.clone();
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            record.lock().unwrap().push(uri.path().to_string());
+            async { axum::Json(serde_json::json!({ "event_id": "$e" })) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for body in ["before the rebind", "after it"] {
+            MatrixApi::new(&root, "bot-token").send("!room:x", serde_json::json!({ "body": body })).await.unwrap();
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert_ne!(seen[0], seen[1], "the second message reused the first one's transaction id");
+    }
 
     #[test]
     fn plain_http_is_for_this_machine_only() {

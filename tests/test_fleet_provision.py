@@ -8,6 +8,7 @@ import fnmatch
 import gzip
 import hashlib
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -20,7 +21,7 @@ from dreamference.node import fleet_session as fleet_session_module
 from dreamference.node.fleet_askpass import FleetAskpass
 from dreamference.node.fleet_model_plan import FleetModelPlan
 from dreamference.node.fleet_probe import FleetProbe
-from dreamference.node.fleet_session import FleetSession
+from dreamference.node.fleet_session import REMOTE_ADMIN, FleetSession
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_prepare import FORBIDDEN, NodePrepare
@@ -493,7 +494,7 @@ class StandIn:
             "hub": "/home/user/.cache/huggingface/hub",
             "node_id": "feedface1234",
         }
-        self.prepare_fails = False
+        self.prepare_fails = self.stop_fails = False
         self.copied = self.pulled = False
         if ready:
             self.become_ready()
@@ -590,7 +591,10 @@ class FakeSession:
         return subprocess.CompletedProcess(script, 0, "", "")
 
     def run_admin(self, arguments, timeout=None, docker=False):
-        return self.run("ragon-admin " + " ".join(arguments))
+        ran = self.run("ragon-admin " + " ".join(arguments))
+        if arguments == ["server", "stop"] and self.machine.stop_fails:
+            return subprocess.CompletedProcess(arguments, 1, "", "refused")
+        return ran
 
     def sudo(self, line, password):
         self.machine.commands.append(f"sudo {line}")
@@ -1894,3 +1898,40 @@ def test_hf_mode_downloads_a_model_this_machine_lacks_and_says_it_was_not_compar
     assert provision(["spark-1"], no_start=True, model_source="hf") == 0
     assert any("snapshot_download" in script and " org/m main " in script for script in scripts)
     assert "not compared" in capsys.readouterr().out
+
+
+def test_a_failed_os_update_does_not_leave_the_server_stopped_silently(fleet, capsys):
+    machine = StandIn()
+    machine.state["admin"] = "1"
+    machine.prepare_fails = True
+    FakeSession.machines = {"spark-1": machine}
+    assert provision(["spark-1"], os_update=True) == 1
+    out = capsys.readouterr().out
+    assert "server was stopped" in out
+    # A non-interactive ssh has neither ~/.local/bin on PATH nor the docker group yet.
+    command = out.split("start it with `")[1].split("`")[0]
+    ssh, target, remote = shlex.split(command)
+    assert (ssh, target.split("@")[-1]) == ("ssh", "spark-1")
+    assert remote == FleetSession.with_docker_group(f"{REMOTE_ADMIN} server start")
+
+
+def test_a_refused_server_stop_is_not_reported_as_stopped(fleet, capsys):
+    machine = StandIn()
+    machine.state["admin"] = "1"
+    machine.prepare_fails = machine.stop_fails = True
+    FakeSession.machines = {"spark-1": machine}
+    assert provision(["spark-1"], os_update=True) == 1
+    out = capsys.readouterr().out
+    assert "server was stopped" not in out
+    assert "stopping the model server failed" in out
+
+
+def test_the_recovery_command_goes_to_the_address_the_update_logged_in_to(fleet, capsys):
+    # A logical host whose connection address differs: the name may reach nothing, or another box.
+    machine = StandIn()
+    machine.state["admin"] = "1"
+    machine.prepare_fails = True
+    FakeSession.machines = {"spark-1-direct": machine}
+    assert provision(["spark-1"], os_update=True, via="spark-1-direct") == 1
+    command = capsys.readouterr().out.split("start it with `")[1].split("`")[0]
+    assert shlex.split(command)[1].split("@")[-1] == "spark-1-direct"

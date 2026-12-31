@@ -418,8 +418,8 @@ class NodeProvisioner:
         if not self.options.get("os_update"):
             return True
         password = self.passwords.get(session.host)
-        if self._state(host).get("admin") == FLAG_SET:
-            session.run_admin(["server", "stop"], docker=True)
+        stopped = self._state(host).get("admin") == FLAG_SET
+        refused = stopped and session.run_admin(["server", "stop"], docker=True).returncode != 0
         _say(f"⬆️  {host}: NVIDIA's OS and firmware update, then a reboot (§10.3).")
         update = session.sudo(
             "sh -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y dist-upgrade "
@@ -427,10 +427,23 @@ class NodeProvisioner:
             password,
         )
         if update.returncode != 0:
+            # Whether it was serving before is not known, so nothing is started here.
+            note = ""
+            if stopped:
+                # The remote path and group as `run_admin` has them: a non-interactive SSH
+                # command has neither `ragon-admin` on PATH nor the new docker group.
+                start = FleetSession.with_docker_group(f"{REMOTE_ADMIN} server start")
+                said = (
+                    "stopping the model server failed, so it may still run; if it does not,"
+                    if refused
+                    else "the model server was stopped for it:"
+                )
+                command = f"ssh {self._user(host)}@{session.host} {shlex.quote(start)}"
+                note = f"; {said} start it with `{command}`"
             return self._fail(
                 host,
                 "OS update",
-                "the update failed",
+                f"the update failed{note}",
                 f"ragon-admin node provision {host} --os-update",
             )
         # Best effort: the monitor calls a restart without a record unexpected (FLEET_MONITORING §5.7).

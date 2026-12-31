@@ -1324,6 +1324,10 @@ impl Bridge {
                 if std::mem::take(&mut self.down_notified) && !self.airgapped() {
                     actions.push(Action::Notice("Ragon's web server is answering again.".to_string()));
                 }
+                // Back before the notice that the server is down, which would have said it.
+                if std::mem::take(&mut self.lost_answer) && !self.airgapped() {
+                    actions.push(Action::Notice("The connection to Ragon's web server dropped and the answer in progress was lost; send the question again.".to_string()));
+                }
                 actions.extend(self.next(now));
             }
             AgentEvent::Disconnected => {
@@ -2950,6 +2954,20 @@ mod tests {
         assert!(notices(&back)[0].contains("answering again"));
         // The thread must be resumed on the new connection before the queued question runs.
         assert!(back.contains(&Action::ResumeThread("t1".to_string())), "{back:?}");
+    }
+
+    #[test]
+    fn a_quick_reconnect_reports_the_lost_answer_once() {
+        let mut b = connected();
+        b.on_message(msg("q", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::Disconnected, 1_000);
+        let back = notices(&b.on_agent(AgentEvent::Connected, 2_000));
+        assert_eq!(back.iter().filter(|n| n.contains("was lost")).count(), 1, "{back:?}");
+        // A later outage with nothing running loses nothing.
+        b.on_agent(AgentEvent::Disconnected, 60_000);
+        let later = notices(&b.on_tick(75_000));
+        assert!(later.len() == 1 && later[0].contains("isn't answering") && !later[0].contains("was lost"), "{later:?}");
     }
 
     #[test]

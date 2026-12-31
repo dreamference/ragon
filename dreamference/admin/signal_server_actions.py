@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
+import shlex
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -36,6 +38,10 @@ SIGNAL_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9-]{0,11}$")
 SIGNAL_QR_RE: Final[re.Pattern[str]] = re.compile(r"sgnl://linkdevice\?[^\s]+")
 SIGNAL_OUTPUT_LIMIT: Final[int] = 64 * 1024
 SIGNAL_TIMEOUT_S: Final[int] = 60
+# `sudo` (and sudo-rs) with no terminal to ask for a password at.
+SIGNAL_SUDO_REFUSED_RE: Final[re.Pattern[str]] = re.compile(
+    r"sudo(-rs)?: .*(terminal|password|authentication|askpass)"
+)
 SERVER_START_ACTION: Final[str] = "server.start"
 SERVER_ENGINES_LIST: Final[str] = "server.engines"
 SERVER_IMAGES_LIST: Final[str] = "server.images"
@@ -354,6 +360,8 @@ class AdminSignalServerActions:
                 input=stdin_text.encode("utf-8") if stdin_text is not None else None,
                 stdin=None if stdin_text is not None else subprocess.DEVNULL,
                 capture_output=True,
+                # `sudo`'s refusal is recognised by its English words.
+                env={**os.environ, "LC_ALL": "C.UTF-8"},
                 timeout=SIGNAL_TIMEOUT_S,
                 check=False,
             )
@@ -366,6 +374,12 @@ class AdminSignalServerActions:
         )
         lines = [line.strip() for line in combined.splitlines() if line.strip()]
         summary = lines[-1] if lines else ("Done." if proc.returncode == 0 else "Failed.")
+        if proc.returncode != 0 and any(SIGNAL_SUDO_REFUSED_RE.match(line) for line in lines):
+            typed = shlex.join(["ragon", "signal", *args])
+            summary = (
+                "This needs sudo, which asks for a password on this node:"
+                f" run `{typed}` in a terminal on the node."
+            )
         return proc.returncode == 0, summary, combined
 
     @staticmethod

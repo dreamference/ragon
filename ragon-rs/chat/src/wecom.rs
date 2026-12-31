@@ -1105,6 +1105,10 @@ impl Renderer {
                 }
                 let request = Callback::new(&chat, request, self.accounts, &self.shared);
                 if let Some(route) = self.requests.get_mut(&chat) {
+                    // The revoked turn is over, so a member who is allowed again may be asked things.
+                    if route.access == TurnAccess::RevokedEnded && request.allowed(&self.dir, WecomConfig::load(&self.dir).as_ref()) {
+                        route.access = TurnAccess::Open;
+                    }
                     route.latest = Some(request);
                 } else if self.requests.len() < MAX_CHATS {
                     self.requests.insert(chat, Route { latest: Some(request), access: TurnAccess::Open });
@@ -1255,6 +1259,31 @@ pub fn start_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `/night add` asks for approval without starting a model turn.
+    #[tokio::test]
+    async fn a_new_callback_after_a_revocation_can_show_an_approval() {
+        let chat = chat_key("member");
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = WecomConfig { bot_id: "bot".into(), secret: "secret".into(), consented: 1, users: vec!["member".into()], bot_name: String::new() };
+        cfg.save(dir.path()).unwrap();
+        let (tx, mut frames) = mpsc::channel(8);
+        let timing = Timing::default();
+        let mut renderer = Renderer::new(dir.path().into(), SharedRef::default(), Replier::new(tx, &timing), &timing);
+        let callback = |id: &str| Outbound::WecomCallback { chat: chat.clone(), request: WecomRequest { id: id.into(), member: "member".into() } };
+        renderer.render(callback("before")).await;
+        cfg.users.clear();
+        cfg.save(dir.path()).unwrap();
+        renderer.render(Outbound::Notice { chat: chat.clone(), text: "revoked".into() }).await;
+        assert!(frames.try_recv().is_err());
+        cfg.users = vec!["member".into()];
+        cfg.save(dir.path()).unwrap();
+        renderer.render(callback("after")).await;
+        renderer.render(Outbound::Approval { chat: chat.clone(), id: "night".into(), text: "queue it?".into(), options: vec!["yes".into(), "no".into()] }).await;
+        let shown = frames.try_recv().expect("the approval is not shown");
+        assert!(shown.text().contains("queue it?"), "{}", shown.text());
+        assert!(shown.body.to_string().contains("after") && !shown.body.to_string().contains("before"), "{}", shown.body);
+    }
 
     #[tokio::test]
     async fn revoked_turns_discard_state_before_each_kind_of_output() {

@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import subprocess
 import sys
 import uuid
@@ -5276,3 +5277,124 @@ def test_received_file_count_uses_final_extracted_names(tmp_path, monkeypatch, l
         patch.setattr(Path, "is_file", inside_fixture)
         assert NodeJobSender._read_out(stream, target) == (2 if layout == "link-first" else 1)
     assert (target / "model").read_bytes() == b"x"
+
+
+def test_receive_removes_the_staging_folder_of_a_dead_process(tmp_path, monkeypatch):
+    from dreamference.config.file_lock import FileLock
+
+    hub = tmp_path / "hub"
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    dead, live = hub / f".ragon-sync-{child.pid}", hub / ".ragon-sync-999999998"
+    for folder in (dead, live):
+        folder.mkdir(parents=True)
+        (folder / "part").write_bytes(b"left")
+    with (hub / f"{live.name}.lock").open("a") as held:
+        FileLock.lock(held)  # what a running receive holds
+        receive(monkeypatch, hub, [])
+    assert not dead.exists()
+    assert (live / "part").is_file()
+
+
+def test_receive_keeps_the_folder_of_a_running_receive_of_the_old_layout(tmp_path, monkeypatch):
+    # The previous release holds no lock file: only the pid in the folder's name says it runs.
+    hub = tmp_path / "hub"
+    old = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    try:
+        staging = hub / f".ragon-sync-{old.pid}"
+        staging.mkdir(parents=True)
+        (staging / "part").write_bytes(b"arriving")
+        receive(monkeypatch, hub, [])
+        assert (staging / "part").is_file()
+    finally:
+        old.communicate(b"\n")
+    receive(monkeypatch, hub, [])
+    assert not staging.exists()
+
+
+def test_a_sweep_leaves_the_folder_a_receive_with_the_same_pid_just_made(tmp_path, monkeypatch):
+    # A sweep that has opened a dead folder's lock file must not remove the folder of a receive
+    # that reused the pid before the sweep got the lock.
+    from dreamference.config.file_lock import FileLock
+    from dreamference.node import NodeModelSync
+
+    hub = tmp_path / "hub"
+    staging = hub / ".ragon-sync-999999999"
+    staging.mkdir(parents=True)
+    lock_file = hub / f"{staging.name}.lock"
+    lock_file.touch()
+    real = FileLock.lock
+    # A real receive under the dead folder's pid, stopped while its folder is in use.
+    code = """
+import os, shutil, sys, types
+from dreamference.node import NodeModelSync
+
+shutil.disk_usage = lambda path: types.SimpleNamespace(free=2 << 40)
+os.getpid = lambda: 999999999
+
+def unpack(cls, *args):
+    print("made", flush=True)
+    input()
+    return "stopped by the test"
+
+NodeModelSync._unpack = classmethod(unpack)
+NodeModelSync.receive(sys.argv[1], 0)
+"""
+    other: list = []
+
+    def reused_meanwhile(handle, wait=True):
+        if not other and Path(handle.name) == lock_file:
+            lock_file.unlink()  # the earlier holder of this pid has just ended
+            child = subprocess.Popen(
+                [sys.executable, "-c", code, SYNC_KEY],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                env={**os.environ, "HF_HUB_CACHE": str(hub)},
+            )
+            other.append(child)
+            # The new receive has made its folder, or is waiting for the sweep to finish.
+            select.select([child.stdout], [], [], 15)
+        real(handle, wait=wait)
+
+    monkeypatch.setattr(FileLock, "lock", reused_meanwhile)
+    try:
+        NodeModelSync._sweep_staging(hub)
+        assert other[0].stdout.readline().strip() == b"made"
+        assert staging.is_dir()
+    finally:
+        for child in other:
+            child.communicate(b"\n", timeout=60)
+
+
+def test_receive_on_windows_keeps_an_unmarked_folder_without_signalling(tmp_path, monkeypatch):
+    # On Windows signal 0 is a console control event, not a passive question.
+    from dreamference.node import NodeModelSync
+
+    hub = tmp_path / "hub"
+    staging = hub / ".ragon-sync-999999999"
+    staging.mkdir(parents=True)
+    signalled: list = []
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "win32")
+        patch.setattr(os, "kill", lambda pid, number: signalled.append((pid, number)))
+        NodeModelSync._sweep_staging(hub)
+    assert signalled == []
+    assert staging.is_dir()
+
+
+def test_receive_goes_on_when_another_folders_lock_cannot_be_opened(tmp_path, monkeypatch):
+    hub = tmp_path / "hub"
+    foreign, dead = hub / ".ragon-sync-999999997", hub / ".ragon-sync-999999999"
+    for folder in (foreign, dead):
+        folder.mkdir(parents=True)
+    real = Path.open
+
+    def not_ours(path, *args, **kwargs):
+        if path.name == f"{foreign.name}.lock":
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", not_ours)
+    receive(monkeypatch, hub, [])
+    assert foreign.is_dir()
+    assert not dead.exists()
