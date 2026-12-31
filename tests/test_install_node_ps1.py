@@ -635,29 +635,67 @@ def test_the_host_setup_is_the_last_step_of_a_node_install() -> None:
     assert '$HostSetup -and ($Role -ne "node" -or $UndoSsh)' in INSTALL
 
 
-posix_node_tool = pytest.mark.xfail(
-    os.name == "nt",
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5123: PowerShell cannot run the shell script as a Windows executable",
-)
+@pytest.fixture(scope="module")
+def windows_setup_tool(tmp_path_factory: pytest.TempPathFactory) -> Path | None:
+    """A real PE stand-in for the Windows setup and memory-restore invocations."""
+    if os.name != "nt":
+        return None
+    work = tmp_path_factory.mktemp("node-setup-tool")
+    program, source = work / "ragon.exe", work / "setup.cs"
+    source.write_text(
+        """using System;
+using System.IO;
+
+class NodeSetup {
+    static int Main(string[] args) {
+        if (args.Length > 1 && args[1] == "--help") {
+            Console.WriteLine("usage: server run" + Environment.GetEnvironmentVariable("KNOWS"));
+            return 0;
+        }
+        var log = Environment.GetEnvironmentVariable("RAGON_TEST_SETUP_LOG");
+        File.AppendAllText(log, String.Join(" ", args) + Environment.NewLine);
+        var record = Environment.GetEnvironmentVariable("RAGON_TEST_RESTORE_RECORD");
+        if (String.IsNullOrEmpty(record)) return 4;
+        if (Array.IndexOf(args, "--yes") >= 0) File.Delete(record);
+        return 3;
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    compiler = Path(os.environ["SYSTEMROOT"]) / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
+    subprocess.run(
+        [str(compiler), "/nologo", f"/out:{program}", str(source)],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return program
+
+
+@pytest.fixture
+def node_setup_case(tmp_path: Path, windows_setup_tool: Path | None) -> tuple[Path, Path | None]:
+    return tmp_path, windows_setup_tool
 
 
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
 @pytest.mark.parametrize(
     ("record", "yes", "can_ask", "words", "said"),
     [
-        pytest.param("memory.json", "$false", "$true", "server setup --restore", "The old values stay in", marks=posix_node_tool),
-        pytest.param("memory.json", "$false", "$false", "server setup --restore --plan", "To put them back", marks=posix_node_tool),
-        pytest.param("memory.json", "$true", "$false", "server setup --restore --yes", "", marks=posix_node_tool),
+        ("memory.json", "$false", "$true", "server setup --restore", "The old values stay in"),
+        ("memory.json", "$false", "$false", "server setup --restore --plan", "To put them back"),
+        ("memory.json", "$true", "$false", "server setup --restore --yes", ""),
         ("host.json", "$true", "$true", "", "Not every setting of this PC could be put back"),
         ("", "$true", "$true", "", ""),
     ],
 )
 def test_an_uninstall_offers_the_old_memory_last(
-    tmp_path: Path, record: str, yes: str, can_ask: str, words: str, said: str
+    node_setup_case: tuple[Path, Path | None], record: str, yes: str, can_ask: str, words: str, said: str
 ) -> None:
     """Tracker #4443: with the node's folder gone, the kept ragon puts the old values back."""
+    tmp_path, windows_setup_tool = node_setup_case
     pwsh = _find_pwsh()
     assert pwsh is not None
     node, settings = tmp_path / "node", tmp_path / "settings"
@@ -667,13 +705,16 @@ def test_an_uninstall_offers_the_old_memory_last(
     if record:
         (settings / record).write_text("{}")
     ragon = node / "bin/ragon.exe"
-    ragon.write_text(
-        "#!/bin/sh\n"
-        'if [ "$2" = --help ]; then echo "server setup --restore [--plan]"; exit 0; fi\n'
-        f'echo "$*" >> "{tmp_path}/calls"\n'
-        f'case "$*" in *--yes) rm "{settings}/memory.json";; esac\nexit 3\n'
-    )
-    ragon.chmod(0o755)
+    if windows_setup_tool is not None:
+        shutil.copyfile(windows_setup_tool, ragon)
+    else:
+        ragon.write_text(
+            "#!/bin/sh\n"
+            'if [ "$2" = --help ]; then echo "server setup --restore [--plan]"; exit 0; fi\n'
+            f'echo "$*" >> "{tmp_path}/calls"\n'
+            f'case "$*" in *--yes) rm "{settings}/memory.json";; esac\nexit 3\n'
+        )
+        ragon.chmod(0o755)
     (node / "engine/ragon-graphics-memory.exe").write_text("graphics")
     script = tmp_path / "run.ps1"
     script.write_text(
@@ -694,7 +735,14 @@ Remove-Item -Recurse -Force "{node}"
         capture_output=True,
         text=True,
         timeout=120,
-        env=dict(os.environ, HOME=str(tmp_path), DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1"),
+        env=dict(
+            os.environ,
+            HOME=str(tmp_path),
+            DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1",
+            KNOWS=" server setup --restore [--plan]",
+            RAGON_TEST_SETUP_LOG=str(tmp_path / "calls"),
+            RAGON_TEST_RESTORE_RECORD=str(settings / "memory.json"),
+        ),
     )
     assert f"code:{3 if words else ''}\n" in done.stdout, done.stdout + done.stderr
     calls = tmp_path / "calls"
@@ -740,18 +788,22 @@ def test_the_way_back_is_the_last_step_of_an_uninstall() -> None:
 
 
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
-@posix_node_tool
-def test_the_node_install_hands_the_host_setup_to_the_placed_ragon(tmp_path: Path) -> None:
+def test_the_node_install_hands_the_host_setup_to_the_placed_ragon(
+    tmp_path: Path, windows_setup_tool: Path | None
+) -> None:
     """The installer's own functions, run against a ragon that records what it was asked."""
     pwsh = _find_pwsh()
     assert pwsh is not None
-    ragon = tmp_path / "ragon"
-    ragon.write_text(
-        "#!/bin/sh\n"
-        'if [ "$2" = --help ]; then echo "usage: server run$KNOWS"; exit 0; fi\n'
-        f'echo "$*" >> "{tmp_path}/calls"\nexit 4\n'
-    )
-    ragon.chmod(0o755)
+    ragon = tmp_path / ("ragon.exe" if windows_setup_tool else "ragon")
+    if windows_setup_tool is not None:
+        shutil.copyfile(windows_setup_tool, ragon)
+    else:
+        ragon.write_text(
+            "#!/bin/sh\n"
+            'if [ "$2" = --help ]; then echo "usage: server run$KNOWS"; exit 0; fi\n'
+            f'echo "$*" >> "{tmp_path}/calls"\nexit 4\n'
+        )
+        ragon.chmod(0o755)
     script = tmp_path / "run.ps1"
     script.write_text(
         f"""
@@ -773,7 +825,14 @@ $env:KNOWS = " server memory [--plan] server setup [--plan | --yes]"
         capture_output=True,
         text=True,
         timeout=120,
-        env=dict(os.environ, HOME=str(tmp_path), DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1"),
+        env=dict(
+            os.environ,
+            HOME=str(tmp_path),
+            DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1",
+            KNOWS="",
+            RAGON_TEST_SETUP_LOG=str(tmp_path / "calls"),
+            RAGON_TEST_RESTORE_RECORD="",
+        ),
     )
     assert done.stdout.split() == ["old:", "console:4", "nobody:4", "switch:4"], done.stderr
     assert (tmp_path / "calls").read_text().splitlines() == [
