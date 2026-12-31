@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=35 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo
+# est_minutes=35 needs=none platform=linux,spark,mac scope=platform-specific kit=none tools=cargo
 # covers: `ragon node remote tunnel` dials again ten seconds after each ssh exit, past the five exits after which the supervisor would hold the sidecar.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1

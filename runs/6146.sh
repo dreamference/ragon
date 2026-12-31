@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=35 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo
+# est_minutes=35 needs=none platform=linux,spark,mac scope=platform-specific kit=none tools=cargo
 # covers: `ragon node remote trust-ca` for Windows against a stand-in that answers as certutil.exe does (SHA-1 only, the label in the system's language): the import is seen, a second run imports nothing, another certificate is refused.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
