@@ -1447,12 +1447,14 @@ it("serializes desktop config and pin saves against automatic worktree cleanup (
 async function cleanupFixture(names: string[], keep: number) {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   const env = { ...process.env };
+  // By its place: Windows would run the fixture's empty `git.exe`, which lies in the working folder, for the bare name.
+  const realGit = programOnPath("git")!;
   const f = fixture();
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
   vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(f.home, "gitconfig"));
   desktop.execFile.mockImplementation((_file, args, options, reply) =>
-    actual.execFile("git", args, { ...options, env: { ...options.env, PATH: env.PATH } }, reply));
-  const run = (...args: string[]) => actual.execFileSync("git", args, {
+    actual.execFile(realGit, args, { ...options, env: { ...options.env, PATH: env.PATH } }, reply));
+  const run = (...args: string[]) => actual.execFileSync(realGit, args, {
     cwd: f.home, env: { ...process.env, PATH: env.PATH }, encoding: "utf8",
   }).trim();
   run("init", "-q");

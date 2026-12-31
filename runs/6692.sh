@@ -9,6 +9,7 @@ export RUN_HEAD="${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}"
 export RUN_EVIDENCE="${RUN_EVIDENCE:-$(mktemp -d)}"
 source "$RUN_REPO/runs/common.bash"
 start_run 6692 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+[[ $(uname -s) != Darwin ]] || require_mac_session || block_run "no signed-in session on this Mac"
 copy_source desktop ragon-rs/web
 unset GIT_CONFIG_GLOBAL XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
 cd "$fixture/source/desktop/ui"
