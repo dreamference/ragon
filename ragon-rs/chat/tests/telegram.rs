@@ -25,6 +25,22 @@ use tokio::sync::mpsc;
 
 const TOKEN: &str = "123456:SECRET-token";
 
+#[test]
+#[ignore = "bug #4832"]
+fn draft_interval_accepts_toml_digit_separators() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    for (literal, expected_ms) in [("2500", 2500), ("2_500", 2500), ("100", 250), ("1_00", 250)] {
+        std::fs::write(
+            &config_file,
+            format!("[chat]\ntelegram_draft_interval_ms = {literal}\n"),
+        )
+        .unwrap();
+        let config = ragon_chat::cli::hub_config_in(&config_file, dir.path());
+        assert_eq!(config.draft_interval, Duration::from_millis(expected_ms), "{literal}");
+    }
+}
+
 type Answer = Arc<dyn Fn(&str, &Value, usize) -> (StatusCode, Value) + Send + Sync>;
 
 #[derive(Clone)]
