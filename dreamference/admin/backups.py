@@ -1646,20 +1646,21 @@ class AdminBackups:
             raise BackupError(MESSAGES["backup.unknown"])
         return folder
 
-    def _note_history(self, state: dict[str, Any]) -> str:
-        """Note in `state` where this environment keeps history when not in the Ragon folder.
-
-        Returns:
-            The folder noted now or by an earlier command, "" when there is none.
-        """
+    def _note_history(self, state: dict[str, Any]) -> bool:
+        """Note the current custom history folder and return whether it could be identified."""
         raw = os.environ.get("CODEX_HOME", "").strip()
-        if raw:
+        if not raw:
+            return False
+        try:
             named = Path(raw).resolve()
-            if named == (self.home / ".ragon").resolve():
-                state.pop(CUSTOM_HISTORY, None)
-            else:
-                state[CUSTOM_HISTORY] = str(named)
-        return str(state.get(CUSTOM_HISTORY) or "")
+            default = (self.home / ".ragon").resolve()
+        except (OSError, RuntimeError, ValueError):
+            return False
+        if named == default:
+            state.pop(CUSTOM_HISTORY, None)
+        else:
+            state[CUSTOM_HISTORY] = str(named)
+        return True
 
     def _collect_primary(self, folder: Path, stamped: datetime) -> tuple[dict[str, bytes], str]:
         """Read what only a primary has; the users' folders go into a file of their own.
@@ -1685,16 +1686,16 @@ class AdminBackups:
             left_out.append(OTHER_HOMES_LEFT_OUT.format(count=others))
         state = self._state()
         before = state.get(CUSTOM_HISTORY)
-        history = self._note_history(state)
-        if state.get(CUSTOM_HISTORY) != before:
+        confirmed = self._note_history(state)
+        history = state.get(CUSTOM_HISTORY)
+        if history != before:
             self._save_state(state)
-        elsewhere = BackupFolders(self.home)
-        elsewhere.root = Path(history)
-        held = bool(history)
-        if held:
-            with contextlib.suppress(OSError):  # unreadable: named, not a failed backup
-                held = elsewhere.size() > 0
-        if held:
+        if not confirmed:
+            notice = "any custom sessions and Ask results; could not confirm the active CODEX_HOME"
+            if history:
+                notice += f" (last seen at {history})"
+            left_out.append(notice)
+        elif history:
             left_out.append(CUSTOM_HISTORY_LEFT_OUT.format(path=history))
         if authority:
             sections[AUTHORITY] = authority
