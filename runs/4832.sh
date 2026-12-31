@@ -17,10 +17,8 @@ if [[ -z $platform ]]; then
         *) platform=linux ;;
     esac
 fi
-head=${RUN_HEAD:-}
-if [[ -z $head ]]; then
-    head=$(git -C "$repo" rev-parse HEAD 2>/dev/null || cat "$repo/.ragon-commit" 2>/dev/null || echo unknown)
-fi
+source_head=$(git -C "$repo" rev-parse HEAD 2>/dev/null || cat "$repo/.ragon-commit" 2>/dev/null || echo unknown)
+head=${RUN_HEAD:-$source_head}
 
 finish() {
     local rc=1
@@ -42,8 +40,8 @@ if [[ -n ${RUN_ISSUE:-} && $RUN_ISSUE != 4832 ]]; then
     echo "Expected RUN_ISSUE=4832, got $RUN_ISSUE" >&2
     exit 1
 fi
-if [[ ! $head =~ ^[0-9a-f]{40}$ ]]; then
-    echo "Expected 40-char commit head, got $head" >&2
+if [[ $source_head != "$head" || ! $head =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Expected source at $head, found $source_head" >&2
     exit 1
 fi
 
@@ -70,7 +68,7 @@ if (cd "$repo" && tar --exclude=target -cf - ragon-rs tests/fixtures codex-patch
             -p ragon-chat --test telegram &&
         TMPDIR="$work" cargo test --release -j "${CARGO_BUILD_JOBS:-4}" \
             --target-dir "${CARGO_TARGET_DIR:-$work/target}" \
-            -p ragon-chat --test telegram -- draft_interval_accepts_toml_digit_separators
+            -p ragon-chat --test telegram -- --exact draft_interval_accepts_toml_digit_separators
     ) > "$work/log" 2>&1 &&
         [[ $(awk '/^test result: ok\./ { passed += $4; ignored += $8 } END { print passed + 0, ignored + 0 }' "$work/log") == "1 0" ]]; then
         result=PASS
