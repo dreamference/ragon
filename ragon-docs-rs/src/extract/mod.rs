@@ -39,7 +39,8 @@ pub fn extractor_version(kind: Kind) -> String {
         Kind::Pdf => 1,
         Kind::Docx | Kind::Odt | Kind::Html => 1,
         Kind::Eml | Kind::Mbox => 2,
-        Kind::Xlsx | Kind::Xls | Kind::Ods => 1,
+        Kind::Xlsx | Kind::Xls => 1,
+        Kind::Ods => 2,
         Kind::Pptx | Kind::Odp => 1,
         Kind::Image => 1,
     };

@@ -11,6 +11,9 @@
 
 use std::io::Cursor;
 
+#[path = "sheets_ods.rs"]
+mod ods;
+
 use anyhow::{anyhow, Result};
 use calamine::{Data, Reader, SheetType};
 
@@ -50,7 +53,11 @@ fn cell(data: &Data) -> String {
 
 /// A workbook's worksheets as located units.
 pub fn sheets(bytes: &[u8]) -> Result<Vec<Unit>> {
-    let mut workbook = calamine::open_workbook_auto_from_rs(Cursor::new(bytes))
+    let bounded_ods = ods::without_oversized_sheets(bytes)?;
+    let source = bounded_ods
+        .as_ref()
+        .map_or(bytes, |(zip, _)| zip.as_slice());
+    let mut workbook = calamine::open_workbook_auto_from_rs(Cursor::new(source))
         .map_err(|e| anyhow!("not a readable spreadsheet: {e}"))?;
     let names: Vec<String> = workbook
         .sheets_metadata()
@@ -63,18 +70,26 @@ pub fn sheets(bytes: &[u8]) -> Result<Vec<Unit>> {
     let mut read = 0usize;
     for (number, name) in names.into_iter().enumerate() {
         let group = number as u32 + 1;
+        if bounded_ods
+            .as_ref()
+            .is_some_and(|(_, oversized)| oversized.contains(&name))
+        {
+            units.push(sheet_notice(
+                &name,
+                group,
+                &mut line,
+                "is too large to index",
+            ));
+            continue;
+        }
         let Ok(range) = workbook.worksheet_range(&name) else {
             // Said in the index, not left out unseen while the other sheets are read.
-            units.push(Unit {
-                loc: format!("sheet {name}"),
-                page: None,
-                line_first: Some(line),
-                line_last: Some(line),
-                heading: name.clone(),
-                group: Some(group),
-                text: format!("[sheet {name} could not be read, so it is not indexed]"),
-            });
-            line += 1;
+            units.push(sheet_notice(
+                &name,
+                group,
+                &mut line,
+                "could not be read, so it is not indexed",
+            ));
             continue;
         };
         let Some((first_row, _)) = range.start() else {
@@ -142,6 +157,20 @@ pub fn sheets(bytes: &[u8]) -> Result<Vec<Unit>> {
         }
     }
     Ok(units)
+}
+
+fn sheet_notice(sheet: &str, group: u32, line: &mut u32, notice: &str) -> Unit {
+    let unit = Unit {
+        loc: format!("sheet {sheet}"),
+        page: None,
+        line_first: Some(*line),
+        line_last: Some(*line),
+        heading: sheet.to_string(),
+        group: Some(group),
+        text: format!("[sheet {sheet} {notice}]"),
+    };
+    *line += 1;
+    unit
 }
 
 fn unit(

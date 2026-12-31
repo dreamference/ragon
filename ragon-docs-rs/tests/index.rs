@@ -890,7 +890,6 @@ fn whole_sheet_read_requires_exact_name() {
 }
 
 #[test]
-#[ignore = "bug #5779"]
 fn oversized_ods_sheet_is_reported_and_other_sheets_are_indexed() {
     let odf = r#"<office:document-content
         xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
