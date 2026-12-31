@@ -397,10 +397,8 @@ def _unlike_merge(kind):
 
 
 _UNLIKE_MERGES = ("old-parallel", "old-standard", "named", "of-merges")
-_LABEL_BUG = "bug #5427: a label on the grading overrides a merge of unlike shards"
 
 
-@pytest.mark.xfail(strict=True, reason=_LABEL_BUG)
 @pytest.mark.parametrize("kind", _UNLIKE_MERGES)
 def test_verdict_refuses_an_unlike_merge_whose_grading_is_labelled(tmp_path, kind):
     manifest, label = _unlike_merge(kind)
@@ -412,7 +410,6 @@ def test_verdict_refuses_an_unlike_merge_whose_grading_is_labelled(tmp_path, kin
     assert "benchmark form unknown" in result.stderr
 
 
-@pytest.mark.xfail(strict=True, reason=_LABEL_BUG)
 @pytest.mark.parametrize("kind", _UNLIKE_MERGES)
 def test_compare_refuses_an_unlike_merge_whose_grading_is_labelled(compare_inputs, tmp_path, kind):
     ids = (tmp_path / "subset.txt").read_text(encoding="utf-8").split()

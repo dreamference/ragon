@@ -44,6 +44,9 @@ class SweBenchForm:
         run = cls._of_manifest(manifest)
         if FORM_KEY not in record:
             return run
+        # A merge of no one form stays so: a label cannot settle what its shards did not.
+        if run == UNKNOWN and _SHARDS_KEY in manifest:
+            return UNKNOWN
         named = cls._named(record[FORM_KEY])
         return named if run in (UNKNOWN, named) else UNKNOWN
 
