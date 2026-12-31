@@ -161,6 +161,11 @@ class ForgeBackup:
         Returns:
             Path | None: The set's folder, or None when the dump failed.
         """
+        with ForgeStorage.dump_lock():
+            return cls._take_locked()
+
+    @classmethod
+    def _take_locked(cls) -> Path | None:
         name = time.strftime("forge-%Y%m%d-%H%M%S", time.gmtime())
         data = ForgeSettings.data_dir()
         (data / "dumps").mkdir(parents=True, exist_ok=True)

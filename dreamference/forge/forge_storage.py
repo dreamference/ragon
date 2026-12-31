@@ -11,9 +11,12 @@ set are never pruned.
 import shutil
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.forge.forge_settings import (
     BUDGET_GB,
     PRUNE_MARGIN_GB,
@@ -24,8 +27,7 @@ from dreamference.forge.forge_settings import (
 GB: Final[int] = 1000**3
 # What may be pruned, in order, relative to the data folder (the container's /var/lib/gitea).
 PRUNABLE: Final[tuple] = ("data/actions_artifacts", "data/actions_log", "log", "dumps")
-# Where `forgejo dump` writes, relative to the data folder. A file there written within this long
-# may be a dump in progress (`ForgeBackup.take` gives one an hour) and is not pruned.
+# Keep the existing grace period before reclaiming files left in staging.
 DUMP_STAGING: Final[str] = "dumps"
 DUMP_ACTIVE_S: Final[int] = 3600
 
@@ -115,9 +117,33 @@ class ForgeStorage:
             path = path.parent
         return shutil.disk_usage(path).free / GB
 
+    @staticmethod
+    @contextmanager
+    def dump_lock(*, wait: bool = True) -> Iterator[None]:
+        """Serialize local dump staging and publication with deletion of dump candidates."""
+        directory = ForgeSettings.secrets_dir()
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (directory / "dump-prune.lock").open("a+b") as handle:
+            FileLock.lock(handle, wait=wait)
+            yield
+
     @classmethod
-    def candidates(cls) -> list[Path]:
+    @contextmanager
+    def _prune_candidates(cls) -> Iterator[list[Path]]:
+        with ExitStack() as guard:
+            try:
+                guard.enter_context(cls.dump_lock(wait=False))
+            except OSError:
+                yield cls.candidates(include_dumps=False)
+            else:
+                yield cls.candidates()
+
+    @classmethod
+    def candidates(cls, *, include_dumps: bool = True) -> list[Path]:
         """List what may be pruned, in pruning order.
+
+        Args:
+            include_dumps: Include local staging files and backup sets.
 
         Returns:
             list[Path]: Prunable files and whole backup sets, in pruning order: by kind (artefacts,
@@ -125,7 +151,7 @@ class ForgeStorage:
         """
         found: list[Path] = []
         recent = time.time() - DUMP_ACTIVE_S
-        for part in PRUNABLE:
+        for part in PRUNABLE if include_dumps else PRUNABLE[:-1]:
             folder = ForgeSettings.data_dir() / part
             files = (
                 [item for item in folder.rglob("*") if item.is_file()] if folder.is_dir() else []
@@ -134,7 +160,7 @@ class ForgeStorage:
                 files = [item for item in files if cls.modified(item) < recent]
             found += sorted(files, key=cls.modified)
         dumps = ForgeSettings.share_dir() / "dumps"
-        if dumps.is_dir():
+        if include_dumps and dumps.is_dir():
             found += sorted(cls._old_dumps(dumps), key=cls.modified)
         return found
 
@@ -146,19 +172,19 @@ class ForgeStorage:
             dumps: The folder of this node's own sets.
 
         Returns:
-            list[Path]: Loose files, and the folders of sets older than the newest whole one. A
-            newer set without a manifest is being written.
+            list[Path]: Loose files, and complete sets older than the newest complete one.
         """
         from dreamference.forge.forge_backup import SET_NAME, ForgeBackup
 
         sets = [item for item in dumps.iterdir() if item.is_dir() and SET_NAME.fullmatch(item.name)]
-        newest = max((item.name for item in sets if ForgeBackup.is_complete(item)), default="")
+        complete = [item for item in sets if ForgeBackup.is_complete(item)]
+        newest = max((item.name for item in complete), default="")
         loose = [
             item
             for item in dumps.rglob("*")
             if item.is_file() and not any(folder in item.parents for folder in sets)
         ]
-        return [*loose, *(item for item in sets if item.name < newest)]
+        return [*loose, *(item for item in complete if item.name < newest)]
 
     @classmethod
     def modified(cls, item: Path) -> float:
@@ -194,9 +220,21 @@ class ForgeStorage:
         lines = [
             f"⚠️  {free:.1f} GB free, below the floor of {floor:.0f} GB plus {PRUNE_MARGIN_GB:.0f} GB: pruning."
         ]
+        with cls._prune_candidates() as candidates:
+            removed = cls._reclaim(candidates, wanted - free)
+        free += removed / GB
+        lines.append(f"🧹 Removed {removed / GB:.2f} GB of artefacts, logs and local dumps.")
+        if free < wanted:
+            lines.append(
+                "❌ Still below the floor. The newest backup is kept. Free space on this node."
+            )
+        return lines
+
+    @classmethod
+    def _reclaim(cls, candidates: list[Path], needed_gb: float) -> int:
         removed = 0
-        for item in cls.candidates():
-            if free >= wanted:
+        for item in candidates:
+            if removed / GB >= needed_gb:
                 break
             try:
                 size = cls.size(item)
@@ -206,15 +244,8 @@ class ForgeStorage:
                     item.unlink()
             except OSError:
                 continue
-            free += size / GB
             removed += size
-        lines.append(f"🧹 Removed {removed / GB:.2f} GB of artefacts, logs and local dumps.")
-        if free < wanted:
-            lines.append(
-                "❌ Still below the floor: nothing prunable is left, and the newest backup is kept. "
-                "Free space on this node."
-            )
-        return lines
+        return removed
 
     @classmethod
     def warnings(cls, usage: dict[str, int]) -> list[str]:
