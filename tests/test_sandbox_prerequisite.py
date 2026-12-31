@@ -62,6 +62,8 @@ def machine(monkeypatch, tmp_path):
             lambda args: state["systemctl"].append(args) or subprocess.CompletedProcess(args, 0)
         ),
     )
+    # The timer is Linux's; the question is the same on every test machine.
+    monkeypatch.setattr(NightShiftScheduler, "_uses_automations", classmethod(lambda _cls: True))
     return state
 
 

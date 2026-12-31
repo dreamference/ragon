@@ -243,7 +243,7 @@ def prepare(home, **env):
         "RAGON_MAC_STATE": str(Path(home) / "mac/state-root"),
         "RAGON_MAC_PREFIX": str(Path(home) / "mac/lib"),
         # The stand-ins, where the installer looks for the system's own tools.
-        "RAGON_MAC_PATH": f"{bin_dir}:/usr/bin:/bin",
+        "RAGON_MAC_PATH": f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin",
         **env,
     }
 
