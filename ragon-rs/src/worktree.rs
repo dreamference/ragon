@@ -2658,6 +2658,27 @@ mod tests {
         assert!(written["applied_commit"].is_null(), "a commit that was not applied is recorded as applied: {written}");
     }
 
+    #[test]
+    fn the_next_start_removes_a_session_whose_folder_is_there_and_whose_commits_were_applied() {
+        let fixture = Fixture::new("there-applied");
+        let (session, commit) = session_with_a_commit(&fixture);
+        let (home, branch) = (session.home.clone(), format!("refs/heads/{}", session.branch));
+        apply_by_id(&fixture, &session);
+        let lines = next_start(&fixture);
+        assert!(!home.exists() && !refs_with(&fixture, &commit).contains(&branch), "{lines:?}");
+    }
+
+    #[test]
+    fn the_next_start_removes_a_session_whose_folder_is_there_and_whose_commits_were_merged() {
+        let fixture = Fixture::new("there-merged");
+        let (session, commit) = session_with_a_commit(&fixture);
+        run_git(&session.checkout, &["revert", "--no-edit", "HEAD"]);
+        run_git(&fixture.repo(), &["merge", "-q", "--ff-only", &session.branch]);
+        let lines = next_start(&fixture);
+        assert!(!session.home.exists(), "{lines:?}");
+        assert!(!refs_with(&fixture, &commit).is_empty());
+    }
+
     fn snapshot_of(session: &Session) -> String {
         format!("{SNAPSHOTS}/{}", session.id)
     }
