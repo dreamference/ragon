@@ -2,6 +2,10 @@
 
 > **Status:** implemented. The owner's decision: a slash command chooses whether a session edits the user's checkout in place or works in an isolated git worktree, and the default is Codex's, in place. Code: `ragon-rs/src/worktree.rs`, `ragon-rs/src/night.rs` (`/night apply`), `dreamference/night_shift/night_shift_report.py`, `desktop/ui/src/worktrees.ts`. Developer notes: [docs/dev/launcher.md](../docs/dev/launcher.md#where-edits-land-worktree), [docs/dev/night-shift.md](../docs/dev/night-shift.md).
 
+## Desktop Hand off (0.9.13)
+
+Hand off copies work between Local and the chat's managed Worktree. It carries tracked edits and deletions, the staged version separately from the working file, untracked files, ignored files selected by `.worktreeinclude`, and `AGENTS.override.md`. Working files keep their on-disk bytes. The source files, index, HEAD and branch stay as they were. A busy checkout, unfinished Git operation, unsupported file, or destination path that would overwrite existing work refuses the copy before publication. A refusal names the conflicting path when applicable and leaves no new registered worktree. The chat stays on its original side until the copied files are flushed. It then displays the active and previous paths. The old worktree has an explicit guarded removal action. The local checkout always stays.
+
 ## 1. Why
 
 A draft paper said that "in Ragon's autonomous sessions (Work mode and Night Shift), all execution occurs in isolated, ephemeral Git worktrees", and that users assume the run failed because the edits never reach their branch. The complaint behind it is real for one surface and false for the others: "the agent said it edited `auth.py`, but my editor didn't change" happens when a session works in a worktree and nothing says so. §2 records what each surface does; §3 is the design that makes the choice explicit, visible and reversible.
