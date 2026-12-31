@@ -199,7 +199,7 @@ it.each(["Quick Entry", "pet"] as const)("quits after the last full window close
   expect(desktop.stop).toHaveBeenCalledOnce();
 });
 
-it.fails("stays running while a popped-out chat window is open and quits when it closes last (bug #6605)", async () => {
+it("stays running while a popped-out chat window is open and quits when it closes last (bug #6605)", async () => {
   const full = windowFixture(1);
   const popout = windowFixture(2);
   desktop.openWork.mockReturnValueOnce(full).mockReturnValueOnce(popout);
