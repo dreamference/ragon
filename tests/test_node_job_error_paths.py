@@ -267,7 +267,7 @@ def _row(job_id: str, prune_after: timedelta | None) -> dict:
     return {"id": job_id, "status": status, "command": ["true"], "prune_after": when}
 
 
-def test_the_nodes_own_keep_time_decides_what_is_offered(monkeypatch):
+def test_what_the_node_lists_is_offered_whatever_this_machines_clock_says(monkeypatch):
     short = _sent_job(timedelta(hours=2), "aaa")
     # By its id this one looks long expired; the node, which holds it, says otherwise.
     old_but_kept = _sent_job(timedelta(days=40), "bbb")
@@ -283,7 +283,8 @@ def test_the_nodes_own_keep_time_decides_what_is_offered(monkeypatch):
 
     assert NodeJobSender.jobs() == 0
 
-    assert sorted(NodeJobSender.sent_ids()) == sorted([old_but_kept, running])
+    # `short`'s stamp is past by this clock, which may run ahead of the node's: the node holds it.
+    assert sorted(NodeJobSender.sent_ids()) == sorted([short, old_but_kept, running])
 
 
 def test_a_job_never_heard_of_is_not_dropped_by_this_machines_clock(monkeypatch):
@@ -351,6 +352,60 @@ def test_the_picker_keeps_the_jobs_of_a_node_that_does_not_answer(monkeypatch):
     assert NodeJobSender.sent_ids() == [old]
     assert [request for request, _ in asked] == ["job-list"]
     assert 0 < asked[0][1] <= 10  # a picker does not wait for a node that is off
+
+
+def test_the_only_job_of_a_node_is_asked_for_again_after_its_stamp(monkeypatch):
+    job_id = _sent_job(timedelta(days=3))
+    _node_lists(monkeypatch, [_row(job_id, timedelta(days=-1))])
+
+    assert NodeJobSender.sent_ids() == [job_id]
+    assert NodeJobSender.sent_ids() == [job_id]
+
+
+def test_a_record_that_goes_away_while_the_picker_reads_does_not_end_it(monkeypatch):
+    job_id = _sent_job(timedelta(days=3))
+    _node_lists(monkeypatch, [], code=255)
+    read = NodeJobSender._sent.__func__
+
+    def read_then_gone(cls, one):
+        sent = read(cls, one)
+        (cls.sent_dir() / f"{one}.json").unlink(missing_ok=True)
+        return sent
+
+    monkeypatch.setattr(NodeJobSender, "_sent", classmethod(read_then_gone))
+
+    assert NodeJobSender.sent_ids() in ([], [job_id])
+
+
+def test_many_silent_nodes_are_asked_at_the_same_time(monkeypatch):
+    peers = [{"node": f"n{number}"} for number in range(6)]
+    for number, peer in enumerate(peers):
+        NodeJobSender._remember(f"20261201-1200-{number:03}", peer, "/repo", "repo")
+
+    def silent(cls, record, request, **kwargs):
+        time.sleep(0.5)
+        return subprocess.CompletedProcess(request, 255, "", "timed out")
+
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: peers))
+    monkeypatch.setattr(NodePairing, "run", classmethod(silent))
+    started = time.monotonic()
+
+    assert len(NodeJobSender.sent_ids()) == len(peers)
+    assert time.monotonic() - started < 2  # six waits in turn take 3 s
+
+
+def test_the_picker_bounds_the_search_for_a_node_too(monkeypatch):
+    job_id = _sent_job(timedelta(days=3))
+    searched = []
+
+    def absent(cls, record, *, store=True, wait_s=None):
+        searched.append(wait_s)
+
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: [{"node": "n1"}]))
+    monkeypatch.setattr(NodePairing, "resolve", classmethod(absent))
+
+    assert NodeJobSender.sent_ids() == [job_id]
+    assert len(searched) == 1 and searched[0] is not None and 0 < searched[0] <= 10
 
 
 def _answer(rows: list[dict]) -> subprocess.CompletedProcess:
