@@ -3647,13 +3647,19 @@ class AdminRunner:
             return {"ok": False, "summary": f"{name}: node key is unavailable.", "fields": {}}
         path = f"/api/admin/v1/nodes/{quote(target_id, safe='')}/server"
         try:
-            code, body = NodeApiRoute.send(
+            code, raw = NodeApiRoute.send(
                 held, "GET", path, None, {}, timeout=NodeApiCommand.COMMAND_TIMEOUT_S
             )
         except OSError:
             return {"ok": False, "summary": f"{name}: node API unreachable.", "fields": {}}
-        if code != http.client.OK or not isinstance(body, Mapping):
+        if code != http.client.OK:
             return {"ok": False, "summary": f"{name}: HTTP {code}.", "fields": {}}
+        try:
+            body = json.loads(raw)
+        except (ValueError, RecursionError):
+            body = None
+        if not isinstance(body, Mapping):
+            return {"ok": False, "summary": f"{name}: unreadable node API reply.", "fields": {}}
         row = {
             "id": target_id,
             "name": target_name,

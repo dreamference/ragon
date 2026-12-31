@@ -14,18 +14,29 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => server?.close());
 
-async function openWork(page: Page, { width, height, work = false, prefs = {} }: {
-  width: number; height: number; work?: boolean; prefs?: Record<string, unknown>;
+async function openWork(page: Page, { width, height, work = false, prefs = {}, messageCount = 0 }: {
+  width: number; height: number; work?: boolean; prefs?: Record<string, unknown>; messageCount?: number;
 }) {
   await page.setViewportSize({ width, height });
   await page.route("**/ragon/v1/setup", (route) => route.fulfill({ json: { accounts: false, local: true } }));
-  await page.addInitScript(({ work, prefs }) => {
+  await page.addInitScript(({ work, prefs, messageCount }) => {
     localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true, ...prefs }));
     const folder = "/work/project";
+    const thread = messageCount ? {
+      id: "long-chat", preview: "Long chat", cwd: folder, createdAt: 1, updatedAt: 1,
+      name: null, status: { type: "idle" }, modelProvider: "ragon", source: "vscode",
+      turns: Array.from({ length: messageCount }, (_, index) => ({
+        id: `turn-${index}`, status: "completed", error: null, items: [
+          { type: "userMessage", id: `user-${index}`, content: [{ type: "text", text: `Question ${index + 1}`, text_elements: [] }] },
+          { type: "agentMessage", id: `agent-${index}`, text: `Answer ${index + 1}` },
+        ],
+      })),
+    } : null;
     const replies: Record<string, unknown> = {
       "config/read": { config: {} },
       "configRequirements/read": { requirements: null },
-      "thread/list": { data: [], nextCursor: null },
+      "thread/list": { data: thread ? [{ ...thread, turns: [] }] : [], nextCursor: null },
+      "thread/resume": { thread },
       "model/list": { data: [] },
       "permissionProfile/list": { data: [] },
       "fs/readDirectory": { entries: [] },
@@ -35,7 +46,7 @@ async function openWork(page: Page, { width, height, work = false, prefs = {} }:
     Object.defineProperty(window, "electronBridge", { value: {
       async sendMessageFromView({ type, message }: { type: string; message?: { id?: number; method?: string } }) {
         if (type === "work/start") return { started: true, served_model: "test-model", ask_root: "/work/ask" };
-        if (type === "work/target") return { cwd: work ? folder : null, thread: null };
+        if (type === "work/target") return { cwd: work ? folder : null, thread: thread?.id ?? null };
         if (type === "work/airgapped") return { level: "off", source: "fixture" };
         if (type === "editors/list") return [];
         if (type !== "work/send" || message?.id === undefined || !message.method) return null;
@@ -48,7 +59,7 @@ async function openWork(page: Page, { width, height, work = false, prefs = {} }:
         return undefined;
       },
     } });
-  }, { work, prefs });
+  }, { work, prefs, messageCount });
   await page.goto(`${origin}/${work ? "#work" : ""}`);
   await expect(page.locator(work ? ".work.view-work" : ".work.view-ask")).toBeVisible();
   await expect(page.locator(".composer")).toBeVisible();
@@ -133,4 +144,35 @@ test("uses a visible Web terminal for a saved Bottom panel preference (#6402)", 
   await expect(page.getByRole("application", { name: "Terminal" })).toBeVisible();
   expect(options).toEqual(["tabs"]);
   expect(selected).toBe("tabs");
+});
+
+test("the last chat tick stays visible after shrinking the window (#6566)", async ({ page }) => {
+  const count = 400;
+  await openWork(page, {
+    width: 1200, height: 800, work: true, messageCount: count, prefs: { summarizeThreads: false },
+  });
+  const rail = page.getByRole("navigation", { name: "Chat position" });
+  await expect(rail.getByRole("button")).toHaveCount(count);
+  const lastTick = rail.getByRole("button", { name: `Jump to user message ${count}` });
+  const chat = page.locator(".turns");
+  const lastMessage = chat.getByText(`Question ${count}`, { exact: true });
+  await chat.evaluate((element) => { element.scrollTop = 0; });
+  await expect(lastMessage).not.toBeInViewport();
+
+  await rail.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect(lastTick).toBeInViewport({ ratio: 1 });
+  await lastTick.click();
+  await expect(lastMessage).toBeInViewport({ ratio: 1 });
+  await expect(lastTick).toHaveAttribute("aria-current", "true");
+  await expect.poll(() => chat.evaluate((element) =>
+    element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThanOrEqual(2);
+  const chatTop = await chat.evaluate((element) => element.scrollTop);
+  const railHeight = await rail.evaluate((element) => element.clientHeight);
+
+  await page.setViewportSize({ width: 1200, height: 520 });
+  await expect.poll(() => rail.evaluate((element) => element.clientHeight)).toBeLessThan(railHeight);
+  await expect(lastTick).toBeInViewport({ ratio: 1 });
+  await expect(lastTick).toHaveAttribute("aria-current", "true");
+  expect(await chat.evaluate((element) => element.scrollTop)).toBe(chatTop);
+  expect(await page.locator(".work").evaluate((element) => element.scrollTop)).toBe(0);
 });

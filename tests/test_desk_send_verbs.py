@@ -36,7 +36,7 @@ class Response(io.BytesIO):
 def connect(monkeypatch, scopes):
     account = {"email": "me@x.co", "access_token": "t", "scopes": scopes}
     monkeypatch.setattr(
-        GmailSearchService, "credentials", classmethod(lambda cls, d=None: [account])
+        GmailSearchService, "credentials", classmethod(lambda cls, d=None, **kwargs: [account])
     )
     sent = []
 

@@ -456,23 +456,47 @@ class GmailSearchService:
         return stored
 
     @classmethod
-    def credentials(cls, directory: str | None = None) -> list[dict[str, str]]:
-        """Returns all valid accounts."""
+    def credentials(
+        cls, directory: str | None = None, *, include_unavailable: bool = False
+    ) -> list[dict[str, Any]]:
+        """Returns valid accounts and, on request, unavailable accounts in their original order."""
         stored = cls._raw(directory)
-        valid = []
+        accounts = []
         for address, acc in stored.get("accounts", {}).items():
             sealed = acc.get("access_token")
             if not sealed:
                 continue
-            if float(acc.get("expires_at", 0)) - time.time() < TOKEN_REFRESH_MARGIN_SECONDS:
-                token = cls._refreshed_token(address, acc, directory)
-            else:
-                token = cls._unseal(sealed, directory)
+            expired = float(acc.get("expires_at", 0)) - time.time() < TOKEN_REFRESH_MARGIN_SECONDS
+            token = (
+                cls._refreshed_token(address, acc, directory)
+                if expired
+                else cls._unseal(sealed, directory)
+            )
+            account = {"email": address, "scopes": cls.account_scopes(acc)}
             if token:
-                valid.append(
-                    {"email": address, "access_token": token, "scopes": cls.account_scopes(acc)}
+                accounts.append({**account, "access_token": token})
+            elif include_unavailable:
+                error = (
+                    "Could not refresh the Google connection."
+                    if expired
+                    else ("Could not read the Google credential.")
                 )
-        return valid
+                accounts.append({**account, "error": error})
+        return accounts
+
+    @classmethod
+    def _refresh_errors(cls, accounts: list[dict[str, Any]], scope: str) -> list[dict[str, str]]:
+        """Returns credential errors for accounts granted the requested scope."""
+        return [
+            {"account": account["email"], "error": account["error"]}
+            for account in GoogleWorkspaceReader.holding(accounts, scope)
+            if KEY_ERROR in account
+        ]
+
+    @staticmethod
+    def _account_error_text(failures: list[dict[str, str]]) -> str:
+        """Names each unavailable account when there are no results to accompany the errors."""
+        return " ".join(f"{failure['account']}: {failure['error']}" for failure in failures)
 
     @classmethod
     def _refreshed_token(
@@ -788,16 +812,18 @@ class GmailSearchService:
             The open connections by address, an error when none could be opened, and one
             `{"account", "error"}` entry per account that failed.
         """
-        # An account connected for Drive or Calendar alone cannot log in to IMAP.
+        accounts = cls.credentials(include_unavailable=True)
+        failures = cls._refresh_errors(accounts, GMAIL_SCOPE)
         stored = [
             cred
-            for cred in cls.credentials()
-            if GMAIL_SCOPE in (cred.get("scopes") or [GMAIL_SCOPE])
+            for cred in GoogleWorkspaceReader.holding(accounts, GMAIL_SCOPE)
+            if KEY_ACCESS_TOKEN in cred
         ]
         if not stored:
+            if failures:
+                return {}, cls._account_error_text(failures), failures
             return {}, NOT_CONNECTED_MESSAGE, []
         connections = {}
-        failures: list[dict[str, str]] = []
         for cred in stored:
             conn = None
             try:
@@ -932,17 +958,18 @@ class GmailSearchService:
             address (str): The account it is for.
 
         Returns:
-            str | None: None when stored; otherwise the message naming the box to tick.
+            str | None: None when stored; otherwise the reason the connection failed.
         """
         if not cls.grants_scope(token_response, APP_SCOPES.get(app, GMAIL_SCOPE)):
             return cls.missing_scope_message(app, address)
-        cls.save_token(
+        if not cls.save_token(
             address,
             token_response["access_token"],
             token_response.get("expires_in", TOKEN_LIFETIME_SECONDS),
             refresh_token=token_response.get("refresh_token"),
             scopes=cls.granted_scopes(token_response),
-        )
+        ):
+            return "The connection could not be saved. Check disk space and folder permissions."
         return None
 
     @classmethod
@@ -1048,21 +1075,17 @@ class GmailSearchService:
         Returns:
             List[bytes]: Matching UIDs.
         """
-        try:
-            connection.literal = query.encode("utf-8")  # type: ignore[assignment]  # imaplib sends bytes literals as given
-            status, data = connection.uid("SEARCH", "CHARSET", "UTF-8", "X-GM-RAW")
-        except (imaplib.IMAP4.error, OSError):
-            status, data = "NO", None
-        if status != IMAP_OK and query.isascii() and not LINE_BREAK.search(query):
+        connection.literal = query.encode("utf-8")  # type: ignore[assignment]  # imaplib sends bytes literals as given
+        status, data = connection.uid("SEARCH", "CHARSET", "UTF-8", "X-GM-RAW")
+        if status in ("NO", "BAD") and query.isascii() and not LINE_BREAK.search(query):
             # Some servers reject CHARSET on a non-standard search key. An ASCII query can be sent
             # the ordinary quoted way, so it is worth one retry before giving up; not one with a
             # line break, which would end the quoted string's line and start a command of its own.
-            try:
-                escaped = query.replace("\\", "\\\\").replace('"', '\\"')
-                status, data = connection.uid("SEARCH", "X-GM-RAW", f'"{escaped}"')
-            except (imaplib.IMAP4.error, OSError):
-                return []
-        if status != IMAP_OK or not data or not data[0]:
+            escaped = query.replace("\\", "\\\\").replace('"', '\\"')
+            status, data = connection.uid("SEARCH", "X-GM-RAW", f'"{escaped}"')
+        if status != IMAP_OK:
+            raise imaplib.IMAP4.error(f"IMAP search failed ({status}).")
+        if not data or not data[0]:
             return []
         return data[0].split()
 
@@ -1158,15 +1181,14 @@ class GmailSearchService:
         """
         results: list[dict[str, str]] = []
         for uid in uids:
-            try:
-                status, data = connection.uid(
-                    "FETCH",
-                    uid.decode("ascii"),
-                    "(X-GM-MSGID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])",
-                )
-            except (imaplib.IMAP4.error, OSError):
-                continue
-            if status != IMAP_OK or not data:
+            status, data = connection.uid(
+                "FETCH",
+                uid.decode("ascii"),
+                "(X-GM-MSGID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])",
+            )
+            if status != IMAP_OK:
+                raise imaplib.IMAP4.error(f"IMAP header fetch failed ({status}).")
+            if not data:
                 continue
             prefix, headers = b"", b""
             for item in data:
@@ -1330,10 +1352,14 @@ class GmailSearchService:
             too_big = "The file is larger than 25 MiB."
         if too_big:
             return {"error": too_big}
-        holders = [a for a in cls.credentials() if GMAIL_SCOPE in (a.get("scopes") or [])]
-        if not holders:
-            return {"error": NOT_CONNECTED_MESSAGE}
-        account = holders[0]
+        holders = GoogleWorkspaceReader.holding(
+            cls.credentials(include_unavailable=True), GMAIL_SCOPE
+        )
+        account = holders[0] if holders else {KEY_ERROR: NOT_CONNECTED_MESSAGE}
+        if KEY_ERROR in account:
+            error = account[KEY_ERROR]
+            address = account.get("email")
+            return {"error": f"{address}: {error}" if address else error}
         message = EmailMessage()
         message["To"] = ", ".join(recipients)
         message["From"] = account["email"]
@@ -1401,11 +1427,14 @@ class GmailSearchService:
             return {"error": "The file needs a plain one-line name."}
         if len(data) > MAX_UPLOAD_BYTES:
             return {"error": "The file is larger than 50 MiB."}
-        accounts = cls.credentials()
-        if not accounts:
+        accounts = cls.credentials(include_unavailable=True)
+        holders = GoogleWorkspaceReader.holding(accounts, DRIVE_SCOPE)
+        if holders and KEY_ERROR in holders[0]:
+            return {"error": f"{holders[0]['email']}: {holders[0]['error']}"}
+        if not any(KEY_ACCESS_TOKEN in account for account in accounts):
             return {"error": NOT_CONNECTED_MESSAGE}
         return GoogleDriveUpload.upload(
-            accounts, name, cls.safe_content_type(meta.get("type")), data
+            holders[:1], name, cls.safe_content_type(meta.get("type")), data
         )
 
     @classmethod
@@ -1422,6 +1451,36 @@ class GmailSearchService:
         Returns:
             Dict[str, Any]: The reader's answer, or `error`.
         """
+        if path in (DRIVE_SEARCH_PATH, CALENDAR_EVENTS_PATH):
+            return cls._workspace_search(path, query)
+
+        accounts = cls.credentials()
+        if not accounts:
+            return {"error": NOT_CONNECTED_MESSAGE}
+        segments = [urllib.parse.unquote(part) for part in path.split("/")[2:]]
+        if (
+            path.startswith(("/drive/file/", "/drive/save/"))
+            and len(segments) == DRIVE_FILE_SEGMENT_COUNT
+        ):
+            if segments[0] == DRIVE_SAVE_SEGMENT:
+                export_format = (query.get("format") or [""])[0]
+                return GoogleWorkspaceReader.drive_save(accounts, segments[1], export_format)
+            return GoogleWorkspaceReader.drive_read(accounts, segments[1])
+        if path.startswith("/calendar/event/") and len(segments) == CALENDAR_EVENT_SEGMENT_COUNT:
+            return GoogleWorkspaceReader.calendar_event(accounts, segments[1], segments[2])
+        return {"error": "not found"}
+
+    @classmethod
+    def _workspace_search(cls, path: str, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Lists Drive files or Calendar events and reports unavailable scoped accounts."""
+        accounts = cls.credentials(include_unavailable=True)
+        scope = DRIVE_SCOPE if path == DRIVE_SEARCH_PATH else CALENDAR_SCOPE
+        failures = cls._refresh_errors(accounts, scope)
+        accounts = [account for account in accounts if KEY_ACCESS_TOKEN in account]
+        if failures and not GoogleWorkspaceReader.holding(accounts, scope):
+            return {"error": cls._account_error_text(failures), "errors": failures}
+        if not accounts:
+            return {"error": NOT_CONNECTED_MESSAGE}
 
         def arg(name: str, default: str = "") -> str:
             return (query.get(name) or [default])[0]
@@ -1432,31 +1491,16 @@ class GmailSearchService:
             except ValueError:
                 return default
 
-        accounts = cls.credentials()
-        if not accounts:
-            return {"error": NOT_CONNECTED_MESSAGE}
-        segments = [urllib.parse.unquote(part) for part in path.split("/")[2:]]
         if path == DRIVE_SEARCH_PATH:
             terms = arg("q")
-            return (
-                GoogleWorkspaceReader.drive_search(accounts, terms, number("limit", 10))
-                if terms
-                else {"error": "q is required"}
-            )
-        if (
-            path.startswith(("/drive/file/", "/drive/save/"))
-            and len(segments) == DRIVE_FILE_SEGMENT_COUNT
-        ):
-            return (
-                GoogleWorkspaceReader.drive_save(accounts, segments[1], arg("format"))
-                if segments[0] == DRIVE_SAVE_SEGMENT
-                else GoogleWorkspaceReader.drive_read(accounts, segments[1])
-            )
-        if path == CALENDAR_EVENTS_PATH:
+            if not terms:
+                return {"error": "q is required"}
+            answer = GoogleWorkspaceReader.drive_search(accounts, terms, number("limit", 10))
+        else:
             now = time.time()
             start = arg("from") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
             end = arg("to") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 7 * 86400))
-            return GoogleWorkspaceReader.calendar_events(
+            answer = GoogleWorkspaceReader.calendar_events(
                 accounts,
                 start,
                 end,
@@ -1464,9 +1508,9 @@ class GmailSearchService:
                 arg("q"),
                 number("limit", 25),
             )
-        if path.startswith("/calendar/event/") and len(segments) == CALENDAR_EVENT_SEGMENT_COUNT:
-            return GoogleWorkspaceReader.calendar_event(accounts, segments[1], segments[2])
-        return {"error": "not found"}
+        if failures:
+            answer.setdefault("errors", []).extend(failures)
+        return answer
 
     @classmethod
     def message(cls, message_id: str, attachment: int | None = None) -> dict[str, Any]:

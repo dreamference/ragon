@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 // Unit tests for PositionRail rendered states, scroll tracking, and jump callbacks.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,12 +10,9 @@ import { PositionRail } from "./PositionRail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type ScrollSpy = ReturnType<typeof vi.fn<(options?: boolean | ScrollIntoViewOptions) => void>>;
-
 interface MockScroller {
   ref: RefObject<HTMLElement | null>;
   element: HTMLDivElement;
-  spies: ScrollSpy[];
   setScrollTop: (value: number) => void;
 }
 
@@ -34,16 +33,13 @@ function makeScroller(offsets: number[], containerTop = 120): MockScroller {
   assistant.className = "item assistant";
   element.appendChild(assistant);
 
-  const spies = offsets.map((offset) => {
+  for (const offset of offsets) {
     const node = document.createElement("div");
     node.className = "item user";
     node.getBoundingClientRect = () => makeRect(containerTop + offset - currentScroll);
-    const spy: ScrollSpy = vi.fn();
-    node.scrollIntoView = spy;
     element.appendChild(node);
-    return spy;
-  });
-  return { ref: { current: element }, element, spies, setScrollTop: (v: number) => { currentScroll = v; } };
+  }
+  return { ref: { current: element }, element, setScrollTop: (v: number) => { currentScroll = v; } };
 }
 
 let host: HTMLDivElement;
@@ -116,9 +112,47 @@ describe("PositionRail", () => {
     act(() => root.render(<PositionRail container={scroller.ref} count={4} chat="chat-2" />));
     expect(activeIndex()).toBe(2);
 
+    const jump = vi.spyOn(scroller.element, "scrollTo").mockImplementation(() => {});
     act(() => ticks()[1]!.click());
-    expect(scroller.spies[1]).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
-    expect(scroller.spies[0]).not.toHaveBeenCalled();
-    expect(() => act(() => ticks()[3]!.click())).not.toThrow();
+    expect(jump).toHaveBeenCalledWith({ top: 500, behavior: "smooth" });
+    act(() => ticks()[3]!.click());
+    expect(jump).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a rail longer than its cap", () => {
+  const rule = (selector: string) => readFileSync(join(__dirname, "styles/p21-pages.css"), "utf8").split("\n").find((line) => line.startsWith(`${selector} {`)) ?? "";
+
+  it("can be scrolled to its later ticks (bug #6566)", () => {
+    expect(rule(".position-rail")).toContain("overflow-y: auto");
+    expect(rule(".position-tick")).toContain("flex: none");
+  });
+
+  it("scrolls itself, not the chat, so that the current tick is in view (bug #6566)", () => {
+    const offsets = Array.from({ length: 100 }, (_, index) => index * 100);
+    const scroller = makeScroller(offsets);
+    // Ticks of 8 px, 2 px apart, in a rail 200 px high.
+    const top = vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("position-tick") ? [...this.parentElement!.children].indexOf(this) * 10 : 0;
+    });
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(8);
+    const client = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
+    try {
+      act(() => root.render(<PositionRail container={scroller.ref} count={100} chat="c1" />));
+      const rail = host.querySelector<HTMLElement>("nav.position-rail")!;
+      const scroll = (to: number) => act(() => { scroller.setScrollTop(to); scroller.element.dispatchEvent(new Event("scroll")); });
+      scroll(9_000);
+      const at = [...rail.children].findIndex((tick) => tick.getAttribute("aria-current") === "true");
+      expect(at).toBeGreaterThan(20);
+      expect(rail.scrollTop).toBe(at * 10 + 8 - 200);
+      // Back at the top the second message is the current one; its tick starts 10 px down.
+      scroll(0);
+      expect(rail.scrollTop).toBe(10);
+      expect(scroller.element.scrollTop).toBe(0);
+    } finally {
+      top.mockRestore();
+      height.mockRestore();
+      client.mockRestore();
+    }
   });
 });

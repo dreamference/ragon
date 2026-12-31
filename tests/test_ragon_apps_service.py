@@ -466,7 +466,9 @@ def test_the_reader_has_no_way_to_write():
 
 def test_the_endpoints_dispatch_to_the_reader(monkeypatch, google):
     monkeypatch.setattr(
-        GmailSearchService, "credentials", classmethod(lambda cls, directory=None: ACCOUNTS)
+        GmailSearchService,
+        "credentials",
+        classmethod(lambda cls, directory=None, **kwargs: ACCOUNTS),
     )
     google(
         {
@@ -482,7 +484,7 @@ def test_the_endpoints_dispatch_to_the_reader(monkeypatch, google):
 
 def test_the_endpoints_say_when_nothing_is_connected(monkeypatch):
     monkeypatch.setattr(
-        GmailSearchService, "credentials", classmethod(lambda cls, directory=None: [])
+        GmailSearchService, "credentials", classmethod(lambda cls, directory=None, **kwargs: [])
     )
     assert "not connected" in GmailSearchService.workspace("/drive/search", {"q": ["x"]})["error"]
 

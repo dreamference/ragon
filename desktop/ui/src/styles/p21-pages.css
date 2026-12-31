@@ -2,8 +2,9 @@
 
 /* The position rail (R36): ticks at the left of the message column, the one on screen bright. */
 .thread-pane { position: relative; }
-.position-rail { position: absolute; z-index: 2; left: max(6px, calc(50% - var(--column) / 2 - 36px)); top: 50%; transform: translateY(-50%); max-height: 60%; overflow: hidden; display: flex; flex-direction: column; align-items: center; gap: 2px; }
-.position-tick { width: 18px; height: 8px; padding: 0; border: none; background: none; display: flex; align-items: center; cursor: pointer; }
+.position-rail { position: absolute; z-index: 2; left: max(6px, calc(50% - var(--column) / 2 - 36px)); top: 50%; transform: translateY(-50%); max-height: 60%; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.position-rail::-webkit-scrollbar { display: none; }
+.position-tick { flex: none; width: 18px; height: 8px; padding: 0; border: none; background: none; display: flex; align-items: center; cursor: pointer; }
 .position-tick::after { content: ""; display: block; width: 10px; height: 2px; border-radius: 1px; background: var(--line-strong); }
 .position-tick:hover::after, .position-tick[aria-current="true"]::after { background: var(--text, currentColor); width: 14px; }
 @container thread (max-width: 700px) { .position-rail { display: none; } }

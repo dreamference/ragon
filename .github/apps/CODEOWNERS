@@ -2945,3 +2945,9 @@
 /runs/6330.sh @dreamference/quality
 /runs/5992.sh @dreamference/agent
 /runs/6104.sh @dreamference/agent
+
+/runs/6338.sh @dreamference/web
+/runs/6340.sh @dreamference/web
+/runs/6349.sh @dreamference/web
+/runs/6371.sh                                    @dreamference/web
+/runs/6566.sh                                    @dreamference/desktop

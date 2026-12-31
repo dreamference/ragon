@@ -133,6 +133,34 @@ def test_a_pasted_grant_without_the_apps_scope_is_refused_and_not_stored(
     assert saved == []
 
 
+@pytest.mark.parametrize("completion", ["pasted", "redirect"])
+def test_failed_grant_storage_refuses_oauth_completion(
+    service_port, monkeypatch, tmp_path, completion
+):
+    monkeypatch.setattr(svc_mod, "CONFIG_DIR", str(tmp_path))
+    grant = {"access_token": "fixture", "scope": svc_mod.GMAIL_SCOPE}
+    _google(monkeypatch, grant, {"email": "account@example.com"})
+    original_replace = svc_mod.pathlib.Path.replace
+
+    def replace(path, target):
+        if target == tmp_path / CREDENTIALS_NAME:
+            raise OSError("fixture: credentials cannot be written")
+        return original_replace(path, target)
+
+    monkeypatch.setattr(svc_mod.pathlib.Path, "replace", replace)
+    callback = _state(f"st-storage-{completion}", "gmail")
+    if completion == "pasted":
+        status, body = _call(
+            service_port, "/api/google/oauth/complete", {"url": "http://localhost:8767" + callback}
+        )
+        assert status == 400
+        assert "could not be saved" in json.loads(body)["error"]
+    else:
+        _, body = _call(service_port, callback)
+        assert "could not be saved" in html.unescape(body)
+    assert not (tmp_path / CREDENTIALS_NAME).exists()
+
+
 def test_a_pasted_grant_with_no_account_address_is_refused_and_not_stored(
     service_port, saved, monkeypatch
 ):
@@ -231,6 +259,102 @@ def test_a_refresh_that_returns_no_access_token_drops_the_account(tmp_path, monk
     assert (tmp_path / CREDENTIALS_NAME).read_text(encoding="utf-8") == before
 
 
+@pytest.fixture
+def failed_primary(monkeypatch, tmp_path):
+    monkeypatch.setattr(svc_mod, "CONFIG_DIR", str(tmp_path))
+    primary = "primary@example.com"
+    scopes = [svc_mod.GMAIL_SCOPE, DRIVE_SCOPE, svc_mod.CALENDAR_SCOPE]
+    assert GmailSearchService.save_token(primary, "old", 0, refresh_token="refresh", scopes=scopes)
+
+    def refresh(cls, grant):
+        raise urllib.error.URLError("timed out")
+
+    monkeypatch.setattr(GmailSearchService, "_token_reply", classmethod(refresh))
+    return primary
+
+
+@pytest.mark.parametrize(
+    "operation", [GmailSearchService.send_file, GmailSearchService.upload_file]
+)
+def test_writes_refuse_an_unavailable_first_account(monkeypatch, failed_primary, operation):
+    assert GmailSearchService.save_token(
+        "secondary@example.com", "current", 3600, scopes=[svc_mod.GMAIL_SCOPE, DRIVE_SCOPE]
+    )
+    attempted = []
+
+    def provider(request, timeout):
+        attempted.append(request)
+        return _Response(b'{"id":"fixture","name":"report.txt"}')
+
+    monkeypatch.setattr(svc_mod.GoogleWorkspaceReader, "opener", staticmethod(provider))
+    answer = operation({"to": ["recipient@example.com"], "name": "report.txt"}, b"fixture")
+    assert not attempted
+    assert failed_primary in answer["error"]
+    assert "refresh" in answer["error"].lower()
+
+
+class _EmptyMailbox:
+    literal = None
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def authenticate(self, *args):
+        pass
+
+    def list(self):
+        return "OK", []
+
+    def select(self, *args, **kwargs):
+        return "OK", []
+
+    def uid(self, *args):
+        return "OK", [b""]
+
+    def logout(self):
+        pass
+
+
+@pytest.mark.parametrize("app", ["gmail", "drive", "calendar"])
+@pytest.mark.parametrize("with_secondary", [True, False], ids=["partial", "none-available"])
+def test_search_reports_account_with_failed_refresh(
+    monkeypatch, failed_primary, app, with_secondary
+):
+    scopes = [svc_mod.GMAIL_SCOPE, DRIVE_SCOPE, svc_mod.CALENDAR_SCOPE]
+    if with_secondary:
+        assert GmailSearchService.save_token(
+            "secondary@example.com", "current", 3600, scopes=scopes
+        )
+
+    class EmptyReply(_Response):
+        status = 200
+
+    monkeypatch.setattr(svc_mod.imaplib, "IMAP4_SSL", _EmptyMailbox)
+    monkeypatch.setattr(
+        svc_mod.GoogleWorkspaceReader,
+        "opener",
+        staticmethod(lambda request, timeout: EmptyReply(b"{}")),
+    )
+
+    if app == "gmail":
+        answer = GmailSearchService.search("invoice", 5)
+    elif app == "drive":
+        answer = GmailSearchService.workspace("/drive/search", {"q": ["invoice"]})
+    else:
+        answer = GmailSearchService.workspace("/calendar/events", {})
+
+    assert [failure["account"] for failure in answer.get("errors", [])] == [failed_primary]
+    assert "refresh" in answer["errors"][0]["error"].lower()
+    if with_secondary:
+        assert set(answer) == {
+            {"gmail": "messages", "drive": "files", "calendar": "events"}[app],
+            "errors",
+        }
+    else:
+        assert failed_primary in answer["error"]
+        assert "refresh" in answer["error"].lower()
+
+
 def test_a_current_token_that_does_not_unseal_is_not_handed_out(tmp_path, monkeypatch):
     directory = str(tmp_path)
     good = GmailSearchService._seal("tok-good", directory)
@@ -322,6 +446,28 @@ class _OneMail:
 
     def logout(self):
         pass
+
+
+@pytest.mark.parametrize("failure", ["search-timeout", "search-no", "fetch-timeout", "fetch-no"])
+def test_search_reports_imap_failure_alongside_other_accounts(monkeypatch, failure):
+    class BrokenMail(_OneMail):
+        def uid(self, command, *args):
+            if command.lower() != failure.split("-")[0]:
+                return super().uid(command, *args)
+            if failure.endswith("-timeout"):
+                raise TimeoutError("mailbox timed out")
+            return "NO", [b"mailbox unavailable"]
+
+    connections = {
+        "failed@example.com": BrokenMail(b"Subject: failed\r\n\r\n"),
+        "available@example.com": _OneMail(b"Subject: available\r\n\r\n"),
+    }
+    monkeypatch.setattr(
+        GmailSearchService, "_open_mailboxes", classmethod(lambda cls: (connections, None, []))
+    )
+    answer = GmailSearchService.search("invoice", 5)
+    assert [message["subject"] for message in answer["messages"]] == ["available"]
+    assert [failure["account"] for failure in answer.get("errors", [])] == ["failed@example.com"]
 
 
 @pytest.mark.parametrize("subject", ["=?no-such-charset?Q?x?=", "=?utf-8?B?a?="])
