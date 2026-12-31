@@ -762,6 +762,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6724"]
+    fn a_put_back_failure_keeps_no_more_than_the_limit() {
+        // Writing over the start fails, and putting it back fails too.
+        let mut disk = Disk::new(OLD, 3, 2);
+        let failure = disk.copy("tiny", 4).unwrap_err();
+        assert!(matches!(failure.state, State::Damaged(None)));
+        // The rest of the old text, behind what was written, was not read.
+        assert!(disk.text.position() < OLD.len() as u64);
+    }
+
+    #[test]
     fn a_long_file_is_copied_whole_over_a_shorter_and_a_longer_one_and_over_itself() {
         let folder = tempfile::tempdir().unwrap();
         let source = folder.path().join("source");
