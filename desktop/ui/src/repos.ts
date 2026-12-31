@@ -718,7 +718,7 @@ export async function executeGitAction(
  * Opens a repository via `POST /api/repos/open` and starts or resumes a Work thread in its `cwd`
  * with prompt `chat-work` (§10 G4).
  */
-export async function openRepoForWork<TThread extends { id: string; cwd: string }>(
+export async function openRepoForWork<TThread extends { id: string; cwd: string; ephemeral?: boolean; parentThreadId?: string | null }>(
   repo: string,
   options: {
     api?: ChatReposApi;
@@ -731,7 +731,10 @@ export async function openRepoForWork<TThread extends { id: string; cwd: string 
   const api = options.api ?? chatRepos();
   const opened = await api.open(repo, options.chat ?? browserChatId());
   setActiveChatRepoCwd(opened.cwd);
-  const existing = (options.existingThreads ?? []).find((entry) => slashes(entry.cwd) === slashes(opened.cwd));
+  // A side chat (ephemeral, read-only) and a subagent thread share the folder; neither is the Work chat.
+  const existing = (options.existingThreads ?? []).find(
+    (entry) => !entry.ephemeral && !entry.parentThreadId && slashes(entry.cwd) === slashes(opened.cwd),
+  );
   if (existing) {
     const resumed = await options.request("thread/resume", {
       threadId: existing.id,

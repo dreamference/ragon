@@ -1069,15 +1069,15 @@ describe("#6802: opening a repository passes over side chats and subagent thread
     return calls;
   };
 
-  it.fails("#6802 starts a new chat when only an ephemeral side chat is in the checkout", async () => {
+  it("#6802 starts a new chat when only an ephemeral side chat is in the checkout", async () => {
     expect(await open([{ id: "side-1", cwd, ephemeral: true }])).toEqual([["thread/start", undefined]]);
   });
 
-  it.fails("#6802 starts a new chat when only a subagent thread is in the checkout", async () => {
+  it("#6802 starts a new chat when only a subagent thread is in the checkout", async () => {
     expect(await open([{ id: "child-1", cwd, parentThreadId: "main-1" }])).toEqual([["thread/start", undefined]]);
   });
 
-  it.fails("#6802 resumes the Work chat listed after a side chat and a subagent thread", async () => {
+  it("#6802 resumes the Work chat listed after a side chat and a subagent thread", async () => {
     const threads = [
       { id: "side-1", cwd, ephemeral: true },
       { id: "child-1", cwd, parentThreadId: "main-1" },
