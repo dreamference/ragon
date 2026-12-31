@@ -122,7 +122,7 @@ def _resume(site: Path, cwd: Path) -> dict[str, Any]:
         cwd=cwd,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,  # longer than the product waits for a member (60 s), so that its answer is read
         check=False,
     )
     assert done.returncode == 0, done.stderr[-2000:]
@@ -155,11 +155,6 @@ def test_a_member_with_a_closed_port_is_reported_as_unreachable(
     assert answer["log"] == [f"{MEMBER}: failed: The node is not reachable."]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=subprocess.TimeoutExpired,
-    reason="bug #6813: the helper gives up as soon as the product's own wait for a member ends",
-)
 def test_a_member_that_drops_the_connection_is_reported_as_unreachable(
     installed: Path, member: dict[str, Any], tmp_path: Path
 ) -> None:
