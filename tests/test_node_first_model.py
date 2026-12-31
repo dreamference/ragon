@@ -3,7 +3,6 @@
 import json
 import socket
 import subprocess
-import sys
 
 import pytest
 
@@ -44,10 +43,19 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(
         NodeServe, "run_admin", classmethod(lambda cls, words: made.ran.append(words) or made.code)
     )
+    connect = socket.create_connection
     with socket.socket() as reserved:
-        # A bound socket reserves the port without accepting connections.
         reserved.bind(("127.0.0.1", 0))
-        made.port = reserved.getsockname()[1]
+        address = reserved.getsockname()
+        made.port = address[1]
+
+        def connect_to_model(target, *args, **kwargs):
+            # A reserved, non-listening port can time out on macOS.
+            if target == address:
+                raise ConnectionRefusedError
+            return connect(target, *args, **kwargs)
+
+        monkeypatch.setattr(socket, "create_connection", connect_to_model)
         yield made
 
 
@@ -56,12 +64,6 @@ def in_use(capsys):
     return json.loads(capsys.readouterr().out.splitlines()[-1])["in_use"]
 
 
-@pytest.mark.xfail(
-    sys.platform == "darwin",
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6628: a reserved port on macOS times out instead of refusing the connection",
-)
 def test_a_free_node_starts_its_first_model_and_then_keeps_it(host, capsys):
     assert in_use(capsys) == ""
     assert NodeServe.serve(f"first-model {KEY}") == 0
@@ -85,7 +87,15 @@ def test_a_server_that_does_not_answer_yet_is_left_alone(host, capsys):
     """It takes connections and says nothing: loading, or slow."""
     with socket.create_server(("127.0.0.1", 0)) as server:
         host.port = server.getsockname()[1]
-        refused(host, capsys, "model port")
+        refused(host, capsys, "a server runs on its model port")
+
+
+def test_a_model_port_that_times_out_is_left_alone(host, capsys, monkeypatch):
+    def time_out(*_args, **_kwargs):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "create_connection", time_out)
+    refused(host, capsys, "its model port could not be looked at: timed out")
 
 
 @pytest.mark.parametrize(
