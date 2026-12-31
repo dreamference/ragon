@@ -1037,15 +1037,29 @@ def _record_host_loads(monkeypatch):
     return loads
 
 
+TENSORIZE_IMAGE = "dreamference-vllm-tensorizer:26.07-py3"
+OUTSIDE = "the model or its tensorize folder is outside the folders a container sees"
+
+
+def _assert_one_skip_line(out, said):
+    # Every printed line counts, except the two that say what is being done.
+    lines = [
+        line
+        for line in out.splitlines()
+        if not line.startswith(("⚡ Converting", f"   Using {TENSORIZE_IMAGE}"))
+    ]
+    assert lines == [f"⚠️  Tensorize skipped: {said} (normal download will be used)."]
+
+
 @pytest.mark.parametrize(
     ("cause", "said"),
     [
-        ("container fails", "exit 1: CUDA is not there"),
-        ("container writes nothing", "wrote no file"),
-        ("snapshot outside", "outside the folders"),
-        ("tensors outside", "outside the folders"),
-        ("no image", "is not available"),
-        ("image refused", "air-gapped"),
+        ("container fails", "the container ended with exit 1"),
+        ("container writes nothing", "the container wrote no usable file"),
+        ("snapshot outside", OUTSIDE),
+        ("tensors outside", OUTSIDE),
+        ("no image", f"the image {TENSORIZE_IMAGE} is not available"),
+        ("image refused", f"this node is air-gapped and has no image {TENSORIZE_IMAGE}"),
         ("no docker", "Docker is not installed"),
     ],
 )
@@ -1090,9 +1104,168 @@ def test_tensorize_failure_cannot_fall_back_to_unbounded_host_load(
     assert result is False
     assert len(docker_runs) == int(cause.startswith("container"))
     assert not list(tmp_path.rglob("model.tensors*"))
-    skipped = [line for line in capsys.readouterr().out.splitlines() if "skipped" in line]
-    assert len(skipped) == 1
-    assert said in skipped[0] and "normal download will be used" in skipped[0]
+    _assert_one_skip_line(capsys.readouterr().out, said)
+
+
+GENERAL = "the conversion could not be run"
+MARKER = "inert-marker-6029"
+
+
+@pytest.mark.parametrize(
+    ("source", "said"),
+    [
+        ("container stderr", "the container ended with exit 1"),
+        ("container start", GENERAL),
+        ("image preparation", GENERAL),
+        ("air-gap refusal", f"this node is air-gapped and has no image {TENSORIZE_IMAGE}"),
+    ],
+)
+def test_a_skipped_tensorize_prints_no_raw_diagnostics(tmp_path, monkeypatch, capsys, source, said):
+    # What docker or a library says can hold a token or a password.
+    import types
+
+    from dreamference.config.airgap_refusal_error import AirgapRefusalError
+    from dreamference.hardware import ModelDownloader
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    model_key = _fake_docker_tensorize(tmp_path, monkeypatch)[0]
+    run = subprocess.run
+
+    def speak(argv, *args, **kwargs):
+        if argv[:2] == ["docker", "run"]:
+            if source == "container start":
+                raise OSError(MARKER)
+            return types.SimpleNamespace(returncode=1, stdout=MARKER, stderr=f"a\n{MARKER}\n")
+        return run(argv, *args, **kwargs)
+
+    def fail(self, image=None):
+        raise (AirgapRefusalError if source == "air-gap refusal" else RuntimeError)(MARKER)
+
+    monkeypatch.setattr("subprocess.run", speak)
+    if source in ("image preparation", "air-gap refusal"):
+        monkeypatch.setattr(VLLMServerManager, "ensure_docker_image", fail)
+
+    assert ModelDownloader.tensorize_model(model_key, force=True) is False
+    printed = capsys.readouterr()
+    assert MARKER not in printed.out + printed.err
+    _assert_one_skip_line(printed.out, said)
+
+
+def test_a_container_that_cannot_be_removed_is_named_without_raw_diagnostics(
+    tmp_path, monkeypatch, capsys
+):
+    import types
+
+    def fail(_):
+        raise OSError(MARKER)
+
+    for number, removal in enumerate(
+        (
+            lambda: types.SimpleNamespace(returncode=1, stdout="", stderr=MARKER),
+            lambda: fail(None),
+        )
+    ):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        _tensorize_in_docker(folder, monkeypatch, during=fail, removal=removal)
+        printed = capsys.readouterr()
+        assert MARKER not in printed.out + printed.err
+        assert "Could not remove the serializer container" in printed.out
+
+
+def _real_image_path(monkeypatch, cause):
+    # The real ensure_docker_image without the image; a build is a real child that writes to the
+    # real output, as docker does.
+    from dreamference.node.node_job import NodeJob
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    is_file, real_run = Path.is_file, subprocess.run
+
+    def run(argv, *args, **kwargs):
+        if argv[:3] == ["docker", "image", "inspect"]:
+            raise subprocess.TimeoutExpired(argv, 1)
+        assert argv[:2] == ["docker", "build"], argv
+        speak = (
+            f"import os; os.write(1, b'{MARKER}'); os.write(2, b'{MARKER}'); raise SystemExit(1)"
+        )
+        return real_run([sys.executable, "-c", speak], *args, **kwargs)
+
+    monkeypatch.setattr(
+        Path,
+        "is_file",
+        lambda self, **kw: cause != "release" if self.name == "Dockerfile" else is_file(self, **kw),
+    )
+    if cause != "docker silent":
+        monkeypatch.setattr(VLLMServerManager, "is_image_present", lambda self, image: False)
+    level = "on" if cause == "air gap" else "off"
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: level))
+    return run
+
+
+@pytest.mark.parametrize("cause", ["release", "build fails", "docker silent", "air gap"])
+def test_a_missing_image_is_one_line_on_the_real_image_path(tmp_path, monkeypatch, capfd, cause):
+    from dreamference.hardware import ModelDownloader
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    ensure, run = VLLMServerManager.ensure_docker_image, _real_image_path(monkeypatch, cause)
+    model_key = _fake_docker_tensorize(tmp_path, monkeypatch)[0]
+    monkeypatch.setattr(VLLMServerManager, "ensure_docker_image", ensure)
+    monkeypatch.setattr("subprocess.run", run)
+
+    assert ModelDownloader.tensorize_model(model_key, force=True) is False
+    printed = capfd.readouterr()
+    assert printed.err == ""
+    refused = f"this node is air-gapped and has no image {TENSORIZE_IMAGE}"
+    missing = f"the image {TENSORIZE_IMAGE} is not available"
+    _assert_one_skip_line(printed.out, refused if cause == "air gap" else missing)
+
+
+@pytest.mark.parametrize(
+    ("cause", "said"),
+    [
+        ("release", ["which a release install does not have", "Clone the repository"]),
+        ("build fails", ["Building from", MARKER, "Failed to build", "could not be built"]),
+        ("docker silent", ["Docker did not answer within"]),
+    ],
+)
+def test_other_callers_still_see_why_an_image_is_missing(monkeypatch, capfd, cause, said):
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("subprocess.run", _real_image_path(monkeypatch, cause))
+    assert VLLMServerManager().ensure_docker_image(TENSORIZE_IMAGE) is False
+    printed = capfd.readouterr()
+    assert all(text in printed.out for text in said)
+    assert printed.err == (MARKER if cause == "build fails" else "")
+
+
+@pytest.mark.parametrize("kind", ["empty file", "folder", "link", "dangling link"])
+def test_a_container_that_writes_no_usable_file_is_a_failure(tmp_path, monkeypatch, capsys, kind):
+    from dreamference.hardware import ModelDownloader
+
+    target = tmp_path / "target"
+    if kind == "link":
+        target.write_bytes(b"kept")
+
+    def spoil(_):
+        (staging,) = tmp_path.rglob("*.partial")
+        staging.unlink()
+        if kind == "empty file":
+            staging.touch()
+        elif kind == "folder":
+            staging.mkdir()
+            (staging / "part").write_bytes(b"x")
+        else:
+            try:
+                staging.symlink_to(target)
+            except OSError:
+                pytest.skip("this account cannot make links")
+
+    model_key = _fake_docker_tensorize(tmp_path, monkeypatch, during=spoil)[0]
+    assert ModelDownloader.tensorize_model(model_key, force=True) is False
+    assert not list(ModelDownloader.get_tensorized_dir(model_key).iterdir())
+    assert target.exists() is (kind == "link")
+    _assert_one_skip_line(capsys.readouterr().out, "the container wrote no usable file")
 
 
 def test_a_container_that_succeeds_gives_the_tensors_and_only_the_metadata(tmp_path, monkeypatch):
