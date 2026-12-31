@@ -89,10 +89,10 @@
      "searxng": {"results": [{"repeat": 10, "img_src": "{searxng}/full/{i}.png", "thumbnail_src": "/image_proxy?i={i}"}]},
      "embedder": "error",
      "expect": {"status": 200, "answer": "empty", "thumbnails": 10, "full_requests": 0}},
-    {"name": "a failing SearXNG gives the empty answer, not an error",
+    {"name": "a SearXNG that fails every query is an error, not an empty answer",
      "body": {"queries": ["anything", "else"]},
      "searxng": "error",
-     "expect": {"status": 200, "answer": "empty", "searxng_queries": ["anything", "else"], "thumbnails": 0}}
+     "expect": {"status": 502, "shape": {"error": "str"}, "searxng_queries": ["anything", "else"], "thumbnails": 0}}
   ],
   "live": [
     {"name": "a real search", "body": {"queries": ["a red bicycle"], "count": 2}}
