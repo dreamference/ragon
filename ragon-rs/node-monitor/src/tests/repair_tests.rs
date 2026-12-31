@@ -1241,6 +1241,66 @@ fn units_that_cannot_be_read_are_unknown() {
     assert!(states.values().all(|state| *state == UnitState::Unknown));
 }
 
+/// A round in which the bridges cannot be listed says nothing about them: an open incident of one
+/// stays as it is, and is not told a second time.
+#[test]
+#[ignore = "bug #6795"]
+fn a_failed_bridge_listing_neither_ends_nor_repeats_a_bridge_incident() {
+    let office = "ragon-signal@office.service";
+    let listed = format!("{office} loaded failed failed Ragon\n");
+    let shown = format!(
+        "{}\nId={office}\nLoadState=loaded\nActiveState=failed\nUnitFileState=enabled\n",
+        unit(ServiceKey::Signal, "active", &[])
+    );
+    let host = || {
+        machine(&[], "active").command(LIST, &listed).command(
+            &format!("systemctl show --all -p {PROPERTIES} -- ragon-signal.service {office}"),
+            &shown,
+        )
+    };
+    let timed_out = {
+        let mut host = host();
+        host.commands.remove(LIST);
+        host
+    };
+    let exited_non_zero = {
+        let mut host = host();
+        host.commands.get_mut(LIST).unwrap().success = false;
+        host.commands.get_mut(LIST).unwrap().stdout.clear();
+        host
+    };
+
+    for broken in [timed_out, exited_non_zero] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("monitor.sqlite")).unwrap();
+        let ledger = Ledger::new(dir.path());
+        let mut round = |host: &FakeHost, now: i64| {
+            tick(
+                &|| true,
+                &|| now,
+                &Systemd::new(host, 1000),
+                &ledger,
+                Some(Told {
+                    store: &mut store,
+                    node: "node-a",
+                    quiet: false,
+                }),
+            )
+            .unwrap();
+            let bridge = item(dir.path(), "repair:signal@office", now).unwrap();
+            let alerts = told(dir.path())
+                .into_iter()
+                .filter(|t| t.1 == "signal@office")
+                .count();
+            (bridge.state, bridge.values["generation"].as_i64(), alerts)
+        };
+        let open = (State::Down, Some(1000), 1);
+        assert_eq!(round(&host(), 1000), open);
+        assert_eq!(round(&broken, 1010), open, "the listing failed");
+        assert_eq!(round(&host(), 1020), open, "the listing works again");
+    }
+}
+
 /// The watchdog's side of the shared tries, on real unit readings: it waits like everybody else,
 /// says one word, and restarts a service that hangs, which no other watcher may touch.
 #[test]
