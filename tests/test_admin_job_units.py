@@ -962,3 +962,51 @@ def test_a_member_jobs_definition_is_whole_or_absent(member, monkeypatch):
     assert AdminJobs.systemctl(["start", UNIT]).returncode == 1
     assert process["stopped"][-1][:2] == (4242, 777)
     assert sorted(path.name for path in definition.parent.iterdir()) == before  # nothing left over
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6764: sweep of a start")
+@pytest.mark.parametrize(("platform", "name"), [("darwin", "launchd.plist"), ("win32", "task.xml")])
+def test_a_second_start_keeps_the_definition_of_a_start_in_flight(
+    monkeypatch, manager, platform, name
+):
+    """The manager has not heard of the first job yet: its definition is not a leftover."""
+    calls, _ = manager
+    second = "fedcba9876543210"
+    registered: set[str] = set()
+    others: list[threading.Thread] = []
+    started: dict[str, int] = {}
+    definition = AdminJobs.job_dir(JOB) / name
+
+    def start(job):
+        unit = f"ragon-admin-job@{job}.service"
+        started[job] = AdminJobs.systemctl(["start", unit]).returncode
+
+    def run(cls, command):
+        calls.append(list(command))
+        key, line = _key(command), " ".join(command)
+        code, output = 0, ""
+        if key == "whoami":
+            output = SERVICE
+        elif key in ("/Create", "bootstrap"):
+            if JOB in line and not others:
+                others.append(threading.Thread(target=start, args=(second,)))
+                others[0].start()
+                others[0].join(0.5)  # it may finish here, or wait for this start
+            registered.update(job for job in (JOB, second) if job in line)
+        elif key == "powershell":
+            known = any(job in line for job in registered)
+            output = "4 267009" if known else "Absent"
+        elif key == "print" and command[2].count("/") > 1:
+            known = any(job in line for job in registered)
+            code, output = (0, "\tstate = running\n") if known else (113, "")
+        elif key in ("/Delete", "bootout"):
+            code = 0 if any(job in line for job in registered) else 1
+        return subprocess.CompletedProcess(command, code, output, "")
+
+    monkeypatch.setattr(NativeJobUnits, "run", classmethod(run))
+    _on(monkeypatch, platform)
+    AdminJobs.job_dir(second).mkdir(parents=True, exist_ok=True)
+    start(JOB)
+    others[0].join(30)
+    assert started == {JOB: 0, second: 0}
+    assert definition.is_file()
