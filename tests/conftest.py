@@ -395,6 +395,28 @@ def _no_real_advisor_machine_folder(tmp_path_factory, monkeypatch):
     return original
 
 
+# Modules that run a whole server start and do not care whether this box has the Advisor service.
+_SERVER_START_MODULES = frozenset(
+    {
+        "test_docs_privacy_facts",
+        "test_flash_next_recipe",
+        "test_server_start_refusals",
+        "test_sglang_served_context",
+        "test_vllm_server_start_env",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_advisor_service(request, monkeypatch):
+    """On Windows a start asks `sc.exe` for the RagonAdvisor service, which these tests do not answer."""
+    if sys.platform != "win32" or request.path.stem not in _SERVER_START_MODULES:
+        return
+    from dreamference.advisor.windows_service_manager import WindowsServiceManager
+
+    monkeypatch.setattr(WindowsServiceManager, "exists", lambda self: False)
+
+
 @pytest.fixture(autouse=True)
 def _skip_sandbox_gate(monkeypatch):
     monkeypatch.setattr(

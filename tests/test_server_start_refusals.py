@@ -1,7 +1,6 @@
 """What `start_server` refuses before a load, and what it takes down when a launch is given up."""
 
 import pathlib
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -309,7 +308,6 @@ def test_a_gate_that_cannot_be_reached_does_not_hide_the_launchs_own_error(monke
     mgr._abandon_launch(18001)
 
 
-@pytest.mark.xfail(sys.platform == "win32", strict=True, reason="bug #6735: red on Windows")
 @pytest.mark.parametrize("runs", [[], ["dreamference-vllm-18001"], None])
 def test_a_stop_disarms_the_watchdog_once_the_container_is_gone(monkeypatch, runs):
     """Not while it still runs, nor when docker does not say so (None)."""

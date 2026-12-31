@@ -203,7 +203,8 @@ def _inaccessible(kind):
         folder.chmod(0o500)
     else:  # The record's own place is a folder, which no unlink removes.
         (folder / f"{NAME}.cid" / "x").mkdir(parents=True)
-        (folder / f"{NAME}.cid.old").write_text("in the way")
+        # Not empty, so that nothing can be moved over it: Windows lets a folder replace a file.
+        (folder / f"{NAME}.cid.old" / "x").mkdir(parents=True)
 
 
 KINDS = ["a file in the way", "a link", "a folder as record"]
