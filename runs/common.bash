@@ -158,7 +158,7 @@ copy_source() {
 # export_codex: the patched codex workspace with the launcher crate in $fixture/src/codex-rs, and the pinned V8 in the
 # environment. The checkout of a run has no codex source, so the release tag it names is fetched into a copy.
 export_codex() {
-    copy_source . || return 1
+    copy_source --exclude=./codex . || return 1
     local codex=$fixture/source/codex tag url
     tag=$(cd "$fixture/source" && python3 -c \
         'from dreamference.runner.codex_branded_builder import CODEX_RELEASE_TAG as t; print(t)') || return 1

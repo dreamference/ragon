@@ -14,7 +14,6 @@ COMMON = Path(__file__).resolve().parents[1] / "runs" / "common.bash"
     os.name == "nt" or shutil.which("bash") is None or shutil.which("git") is None,
     reason="the export helper needs Bash, Git and a directory symlink",
 )
-@pytest.mark.xfail(strict=True, reason="bug #6596: the copied codex symlink blocks git init")
 def test_export_codex_uses_its_own_checkout_when_source_is_linked(tmp_path: Path) -> None:
     upstream = tmp_path / "upstream"
     upstream.mkdir()
