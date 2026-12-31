@@ -102,6 +102,9 @@ fn two_writes_at_one_stamp_keep_both_results() {
     };
     let first = write(1);
     let second = write(2);
+    let trace_first = ragon_profile::trace::write(&root, &result(1)).unwrap();
+    let trace_second = ragon_profile::trace::write(&root, &result(2)).unwrap();
+    assert_ne!(trace_first, trace_second, "both trace writes selected the same directory");
     assert_ne!(first, second, "both run writes selected the same directory");
     for (path, value) in [(first, 1), (second, 2)] {
         let saved: serde_json::Value =
