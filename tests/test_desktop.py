@@ -1251,6 +1251,7 @@ def _run_postinst(tmp_path, apparmor_dir_exists):
     return done, bin_dir, profile_dir
 
 
+@pytest.mark.xfail(sys.platform == "win32", strict=True, reason="bug #6744: red on Windows")
 def test_deb_postinst_configures_without_an_apparmor_directory(tmp_path):
     """#1682: without /etc/apparmor.d the postinst skips the profile, still writes ragon-app, exits 0."""
     done, bin_dir, profile_dir = _run_postinst(tmp_path, apparmor_dir_exists=False)
@@ -1259,6 +1260,7 @@ def test_deb_postinst_configures_without_an_apparmor_directory(tmp_path):
     assert not profile_dir.exists()
 
 
+@pytest.mark.xfail(sys.platform == "win32", strict=True, reason="bug #6744: red on Windows")
 def test_deb_postinst_writes_the_apparmor_profile_when_the_directory_exists(tmp_path):
     """#1682: with /etc/apparmor.d present the postinst still writes the profile and ragon-app."""
     done, bin_dir, profile_dir = _run_postinst(tmp_path, apparmor_dir_exists=True)

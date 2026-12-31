@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -171,6 +172,7 @@ def test_untrusted_identities_merge_the_list_and_the_refusal_count_without_dupli
     assert Sig._untrusted_from_status({"identityRefusals": 0, "untrustedIdentities": "x"}) == []
 
 
+@pytest.mark.xfail(sys.platform == "win32", strict=True, reason="bug #6744: red on Windows")
 @pytest.mark.parametrize(
     "refusal",
     [

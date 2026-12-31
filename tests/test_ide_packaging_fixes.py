@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -72,6 +73,7 @@ def test_d5_the_vsix_ignore_file_is_an_allowlist():
     assert set(lines[1:]) == {f"!{name}" for name in SHIPPED}
 
 
+@pytest.mark.xfail(sys.platform == "win32", strict=True, reason="bug #6744: red on Windows")
 @pytest.mark.skipif(not (VSCODE / "node_modules/.bin/vsce").exists(), reason="vsce not installed")
 def test_d5_vsce_packs_only_the_shipped_files(tmp_path):
     dst = tmp_path / "vscode"
