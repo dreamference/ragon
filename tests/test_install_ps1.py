@@ -939,3 +939,69 @@ def test_a_desktop_app_that_is_installed_deferred_or_absent_is_no_failure(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Done. Ragon v9.9.9 is in bin." in result.stdout
+
+
+def app_setup_check(tmp_path: Path, log: str = "") -> subprocess.CompletedProcess[str]:
+    """Assert-SetupRan of tests/windows/signed-release.ps1 after install.ps1's own lines that start the app's Setup.
+
+    The Setup is a shell script that writes the line the Windows stand-in writes. `log` is PowerShell
+    that changes that log before it is checked.
+    """
+    pwsh = shutil.which("pwsh")
+    if pwsh is None or sys.platform == "win32":
+        pytest.skip("needs PowerShell and a shell script as the Setup; Windows runs the real tests")
+
+    setup = tmp_path / "Ragon-Setup-9.9.9-x64.exe"
+    setup.write_text('#!/bin/sh\nprintf \'%s %s\\n\' "${0##*/}" "$*" >> "$RAGON_TEST_SETUP_RAN"\n', encoding="ascii")
+    setup.chmod(0o755)
+    helpers = (ROOT / "tests" / "windows" / "signed-release.ps1").read_text(encoding="utf-8")
+    functions = ""
+    for name in ("Assert-True", "Assert-SetupRan"):
+        start = helpers.index(f"function {name}")
+        functions += helpers[start : helpers.index("\n}\n", start) + 3]
+    text = script()
+    start = text.index("$Process = Start-Process -FilePath $AppSetup")
+    end = "\n                }\n"
+    started = text[start : text.index(end, text.index('if ($AppResult -eq "ok")', start)) + len(end)]
+    harness = tmp_path / "check.ps1"
+    harness.write_text(
+        '$ErrorActionPreference = "Stop"\n'
+        f"$Prefix = '{tmp_path / 'prefix'}'\n"
+        f"$Ran = '{tmp_path / 'setup-ran.txt'}'\n"
+        f"$AppSetup = '{setup}'\n"
+        f"$SetupName = '{setup.name}'\n"
+        "$env:RAGON_TEST_SETUP_RAN = $Ran\n"
+        '$Record = Join-Path $Prefix "desktop-app"\n'
+        "$AppDir = Join-Path $Prefix 'Ragon App'\n"
+        '$Tag = "v9.9.9"\n'
+        "New-Item -ItemType Directory -Path $Prefix | Out-Null\n" + functions + started + log + "Assert-SetupRan\n",
+        encoding="utf-8",
+    )
+    return subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(harness)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6917: the Windows tests expect /S without /D=")
+def test_the_windows_tests_accept_the_setup_started_as_install_ps1_starts_it(tmp_path: Path) -> None:
+    result = app_setup_check(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        pytest.param("Add-Content -LiteralPath $Ran -Value (Get-Content -LiteralPath $Ran)\n", id="twice"),
+        pytest.param('(Get-Content -Raw $Ran).Replace(" /S ", " ") | Set-Content -NoNewline $Ran\n', id="not-silent"),
+        pytest.param('(Get-Content -Raw $Ran).Replace("Ragon App", "Other") | Set-Content -NoNewline $Ran\n', id="elsewhere"),
+        pytest.param("Remove-Item -LiteralPath $Ran\n", id="never"),
+    ],
+)
+def test_the_windows_tests_still_refuse_another_start_of_the_setup(tmp_path: Path, log: str) -> None:
+    result = app_setup_check(tmp_path, log)
+    assert result.returncode != 0
+    assert "FAILED: the Setup exe ran once, silently" in result.stdout + result.stderr
