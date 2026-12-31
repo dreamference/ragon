@@ -328,11 +328,12 @@ function Get-NodeSshdBlockText([string]$User, [bool]$Disable) {
     return ($Lines -join "`r`n") + "`r`n"
 }
 
-# A rollback publishes the prior bytes, even if the daemon could not reload the edit.
-function Set-NodeSshdConfig([string]$Config, [byte[]]$Bytes, [string]$Sshd, [switch]$Restore) {
-    if (-not $Restore -and (-not $Sshd -or -not (Test-Path -LiteralPath $Sshd -PathType Leaf))) {
-        return "sshd.exe was not found to check it"
-    }
+# A rollback publishes the prior bytes, even if the daemon could not reload the edit. -Remove takes
+# the installer's block out: without sshd.exe, or where the live file fails sshd -t already, there is
+# nothing to hold the result to, and undo and uninstall go on.
+function Set-NodeSshdConfig([string]$Config, [byte[]]$Bytes, [string]$Sshd, [switch]$Restore, [switch]$Remove) {
+    $CanCheck = $Sshd -and (Test-Path -LiteralPath $Sshd -PathType Leaf)
+    if (-not $Restore -and -not $Remove -and -not $CanCheck) { return "sshd.exe was not found to check it" }
     $Candidate = "$Config.$([Guid]::NewGuid().ToString('N')).tmp"
     $File = if ($env:OS -eq "Windows_NT") {
         # Create with the live file's DACL from the first open.
@@ -353,9 +354,12 @@ function Set-NodeSshdConfig([string]$Config, [byte[]]$Bytes, [string]$Sshd, [swi
             $File.Write($Bytes, 0, $Bytes.Length)
             $File.Flush($true)
         } finally { $File.Dispose() }
-        if (-not $Restore) {
+        if (-not $Restore -and $CanCheck) {
             $Code = Invoke-NodeNative $Sshd @("-t", "-f", $Candidate)
-            if ($Code -ne 0) { return "sshd -t rejected it ($Code): $($script:NodeNativeOutput -join ' ')" }
+            if ($Code -ne 0) {
+                $Why = "sshd -t rejected it ($Code): $($script:NodeNativeOutput -join ' ')"
+                if (-not $Remove -or (Invoke-NodeNative $Sshd @("-t", "-f", $Config)) -eq 0) { return $Why }
+            }
         }
         [IO.File]::Replace($Candidate, $Config, [NullString]::Value)
     } finally { [IO.File]::Delete($Candidate) }
@@ -393,7 +397,7 @@ function Remove-NodeSshdBlock([string]$Config, [string]$Sshd) {
     if (-not (Test-Path $Config)) { return }
     $Text = [IO.File]::ReadAllText($Config)
     if ($Text.Contains($NodeSshdBegin)) {
-        $Why = Set-NodeSshdConfig $Config ([Text.Encoding]::UTF8.GetBytes((Remove-NodeSshdText $Text))) $Sshd
+        $Why = Set-NodeSshdConfig $Config ([Text.Encoding]::UTF8.GetBytes((Remove-NodeSshdText $Text))) $Sshd -Remove
         if ($Why) { throw "the ssh daemon's configuration $Config was not changed: $Why." }
     }
 }
@@ -482,7 +486,7 @@ function Remove-NodeSshConsent([string]$Record, $Control, [string]$Sshd) {
             $Kept = if ($Installed.Count -eq 1) { "was changed after the installer wrote it" } else { "may have been changed: the install was cut short before it was recorded" }
         }
         if ($Left -cne $Text) {
-            $Why = Set-NodeSshdConfig $Prior.Config ([Text.Encoding]::UTF8.GetBytes($Left)) $Sshd
+            $Why = Set-NodeSshdConfig $Prior.Config ([Text.Encoding]::UTF8.GetBytes($Left)) $Sshd -Remove
             if ($Why) { throw "the ssh daemon's configuration $($Prior.Config) was not changed: $Why." }
         }
         if ($Left -cne $Text -and $Current -and -not $Prior.Started -and $Current.Status -eq "Running") {
