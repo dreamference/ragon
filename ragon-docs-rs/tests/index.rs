@@ -1174,6 +1174,102 @@ fn spreadsheet_budget_xls_counts_retained_sheets_together() {
     assert_eq!(units[1].text, "[sheet Summary is too large to index]");
 }
 
+// `xls_workbook` keeps its Workbook stream at byte 1536: the globals' EOF record at 57, the
+// sheets at 61 and 121, each a BOF, then DIMENSIONS (+20), one NUMBER (+38) and EOF (+56).
+const XLS_BOOK: usize = 1536;
+
+fn put(file: &mut [u8], offset: usize, bytes: &[u8]) {
+    file[offset..offset + bytes.len()].copy_from_slice(bytes);
+}
+
+/// The texts of a workbook the spreadsheet reader itself opens.
+fn xls_texts_the_reader_opens(file: &[u8]) -> Vec<String> {
+    calamine::open_workbook_auto_from_rs(std::io::Cursor::new(file))
+        .expect("the reader opens this workbook");
+    extract::sheets::sheets(file)
+        .expect("the size check refuses a workbook the reader opens")
+        .into_iter()
+        .map(|unit| unit.text)
+        .collect()
+}
+
+#[test]
+fn spreadsheet_budget_xls_short_last_sector_is_indexed() {
+    for cut in [100, 512, 600] {
+        let mut file = xls_workbook(1, 1);
+        file.truncate(file.len() - cut);
+        assert_eq!(
+            xls_texts_the_reader_opens(&file),
+            ["42", "175"],
+            "cut {cut}"
+        );
+    }
+    let mut file = xls_workbook(5000, 1);
+    file.truncate(file.len() - 100);
+    assert_eq!(
+        xls_texts_the_reader_opens(&file),
+        ["[sheet Ledger is too large to index]", "175"]
+    );
+}
+
+#[test]
+fn spreadsheet_budget_xls_sheet_without_eof_is_indexed() {
+    let mut file = xls_workbook(1, 1);
+    // One unknown record in place of the last EOF, ending where the stream ends.
+    let eof = XLS_BOOK + 121 + 56;
+    let rest = u16::try_from(file.len() - eof - 4).unwrap();
+    put(&mut file, eof, &0x1234_u16.to_le_bytes());
+    put(&mut file, eof + 2, &rest.to_le_bytes());
+    assert_eq!(xls_texts_the_reader_opens(&file), ["42", "175"]);
+}
+
+#[test]
+fn spreadsheet_budget_xls_sheet_pointer_into_the_metadata_is_read() {
+    let mut file = xls_workbook(1, 1);
+    put(&mut file, XLS_BOOK + 24, &57_u32.to_le_bytes());
+    assert_eq!(xls_texts_the_reader_opens(&file), ["175"]);
+}
+
+#[test]
+fn spreadsheet_budget_xls_wrong_sector_count_is_indexed() {
+    let mut file = xls_workbook(1, 1);
+    put(&mut file, 44, &2_u32.to_le_bytes());
+    assert_eq!(xls_texts_the_reader_opens(&file), ["42", "175"]);
+}
+
+#[test]
+fn spreadsheet_budget_xls_isolates_a_sheet_it_cannot_measure() {
+    let ledger = XLS_BOOK + 61;
+    let damage: [(&str, usize, &[u8]); 4] = [
+        // Rows 5 to 2.
+        ("reversed rows", ledger + 24, &[5, 0, 0, 0, 2, 0, 0, 0]),
+        ("odd dimensions record", ledger + 22, &[12, 0]),
+        ("short cell record", ledger + 40, &[2, 0]),
+        ("pointer past the stream", XLS_BOOK + 24, &[0, 0, 1, 0]),
+    ];
+    for (case, offset, bytes) in damage {
+        let mut file = xls_workbook(1, 1);
+        put(&mut file, offset, bytes);
+        let units = extract::sheets::sheets(&file).unwrap_or_else(|e| panic!("{case}: {e:#}"));
+        let texts: Vec<_> = units.iter().map(|u| u.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "[sheet Ledger could not be read, so it is not indexed]",
+                "175"
+            ],
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn spreadsheet_budget_workbooks_are_read_again() {
+    for kind in [Kind::Xlsx, Kind::Xls, Kind::Ods] {
+        assert_eq!(extract::extractor_version(kind), "2", "{kind:?}");
+    }
+}
+
 fn xlsb_workbook() -> Vec<u8> {
     fn record(out: &mut Vec<u8>, id: u16, data: &[u8]) {
         if id < 128 {

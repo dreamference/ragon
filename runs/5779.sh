@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=6 needs=none platform=linux,mac scope=shared tools=cargo
+# est_minutes=6 needs=none platform=linux,mac scope=shared kit=none tools=cargo
 set -euo pipefail
 
 platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
@@ -32,7 +32,13 @@ for case in \
     xml_stops_reading_after_the_retained_prefix \
     xls_counts_retained_sheets_together \
     xls_reports_oversized_sheet_and_preserves_summary \
-    xlsb_stops_reading_after_the_retained_prefix
+    xlsb_stops_reading_after_the_retained_prefix \
+    xls_short_last_sector_is_indexed \
+    xls_sheet_without_eof_is_indexed \
+    xls_sheet_pointer_into_the_metadata_is_read \
+    xls_wrong_sector_count_is_indexed \
+    xls_isolates_a_sheet_it_cannot_measure \
+    workbooks_are_read_again
 do
     grep -Fxq "test spreadsheet_budget_$case ... ok" "$log"
 done
