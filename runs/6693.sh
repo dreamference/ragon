@@ -15,7 +15,7 @@ name=sync::tests::remembered_lan_ip_reaches_the_pinned_hub_and_no_other
 cargo test --release -j "${RAGON_RUN_JOBS:-6}" -p ragon-launcher --lib "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/cargo.log"
 if [[ $(uname -s) == Darwin ]]; then
     # A Mac has no second loopback address: the case says that it is skipped, and why.
-    grep -q "^test $name \.\.\. ignored, bug #6693" "$RUN_EVIDENCE/cargo.log"
+    grep -q "^test $name \.\.\. ignored, a Mac has no second IPv4 loopback address" "$RUN_EVIDENCE/cargo.log"
 else
     expect_cargo_pass "$RUN_EVIDENCE/cargo.log" "$name"
 fi
