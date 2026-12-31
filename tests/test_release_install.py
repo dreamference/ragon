@@ -2625,19 +2625,16 @@ def test_the_dev_extra_does_not_require_macos_13_wheels_on_macos_12(tmp_path):
 
     assert selected(macos_12_dev) == ["==5.11.0"]
     assert selected({**macos_12_dev, "platform_release": "22.0.0"}) == ["==5.15.2"]
-    assert (
-        selected(
-            {
-                "extra": "dev",
-                "os_name": "posix",
-                "platform_machine": "aarch64",
-                "platform_release": "6.21.0",
-                "platform_system": "Linux",
-                "sys_platform": "linux",
-            }
-        )
-        == ["==5.15.2"]
-    )
+    assert selected(
+        {
+            "extra": "dev",
+            "os_name": "posix",
+            "platform_machine": "aarch64",
+            "platform_release": "6.21.0",
+            "platform_system": "Linux",
+            "sys_platform": "linux",
+        }
+    ) == ["==5.15.2"]
 
 
 def _installed_satisfies(metadata, requirement):
