@@ -1,0 +1,114 @@
+--- a/codex-rs/codex-api/src/api_bridge.rs
++++ b/codex-rs/codex-api/src/api_bridge.rs
+@@ -89,6 +89,7 @@ fn map_api_error_details(err: ApiError)
+         ApiError::Transport(transport) => match transport {
+             TransportError::Http {
+                 status,
++                retry_after,
+                 url,
+                 headers,
+                 body,
+@@ -226,9 +227,20 @@ fn map_api_error_details(err: ApiError)
+                         }
+                     }
+ 
++                    // The server only asks to wait: the turn's own retry honours that wait.
++                    if retry_after
++                        .is_some_and(|advice| advice.remaining_delay() <= LONGEST_RETRY_AFTER)
++                    {
++                        return CodexErr::new(CodexErrorDetails::RateLimitExceeded(
++                            api_error_user_message(status, &body_text)
++                                .unwrap_or_else(|| status.to_string()),
++                        ));
++                    }
++
+                     CodexErr::RetryLimit(RetryLimitReachedError {
+                         status,
+                         request_id: extract_request_tracking_id(headers.as_ref()),
++                        retry_after: retry_after.map(|advice| advice.remaining_delay()),
+                     })
+                 } else {
+                     CodexErr::UnexpectedStatus(UnexpectedResponseError {
+@@ -249,6 +261,7 @@ fn map_api_error_details(err: ApiError)
+             TransportError::RetryLimit => CodexErr::RetryLimit(RetryLimitReachedError {
+                 status: http::StatusCode::INTERNAL_SERVER_ERROR,
+                 request_id: None,
++                retry_after: None,
+             }),
+             TransportError::Timeout => CodexErr::RequestTimeout,
+             TransportError::Policy(denied) => CodexErr::Fatal(denied.to_string()),
+@@ -264,6 +277,8 @@ fn map_api_error_details(err: ApiError)
+     }
+ }
+ 
++/// A 429 that asks for a longer wait than this ends the turn.
++const LONGEST_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+ const ACTIVE_LIMIT_HEADER: &str = "x-codex-active-limit";
+ const REQUEST_ID_HEADER: &str = "x-request-id";
+ const OAI_REQUEST_ID_HEADER: &str = "x-oai-request-id";
+--- a/codex-rs/protocol/src/error.rs
++++ b/codex-rs/protocol/src/error.rs
+@@ -656,17 +656,22 @@ fn truncate_text(content: &str, policy:
+ pub struct RetryLimitReachedError {
+     pub status: StatusCode,
+     pub request_id: Option<String>,
++    /// The wait the server asked for, when the turn does not sit it out.
++    pub retry_after: Option<Duration>,
+ }
+ 
+ impl std::fmt::Display for RetryLimitReachedError {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         write!(
+             f,
+-            "exceeded retry limit, last status: {}{}",
++            "exceeded retry limit, last status: {}{}{}",
+             self.status,
+             self.request_id
+                 .as_ref()
+                 .map(|id| format!(", request id: {id}"))
++                .unwrap_or_default(),
++            self.retry_after
++                .map(|wait| format!(", try again in {} seconds", wait.as_secs_f64().ceil()))
+                 .unwrap_or_default()
+         )
+     }
+--- a/codex-rs/core/src/responses_retry.rs
++++ b/codex-rs/core/src/responses_retry.rs
+@@ -95,7 +95,6 @@ pub(crate) async fn handle_response_stre
+         return Ok(());
+     }
+ 
+-    // TODO(anp): Respect server retry advice before issuing the fallback HTTP request.
+     if retry_state.retries >= max_retries
+         && client_session.try_switch_fallback_transport(
+             &turn_context.session_telemetry,
+@@ -110,6 +109,10 @@ pub(crate) async fn handle_response_stre
+         )
+         .await;
+         retry_state.retries = 0;
++        // The fallback is another request: the server's advice holds for it too.
++        if let Some(advice) = retry_after {
++            tokio::time::sleep_until(advice.deadline()).await;
++        }
+         return Ok(());
+     }
+ 
+@@ -147,6 +150,18 @@ pub(crate) async fn handle_response_stre
+             turn_id: turn_context.sub_id.clone(),
+             retry_at: retry_after.map(RetryAfter::deadline),
+         });
++    // No retry is left, so tell the user the wait that the server still asks for.
++    if let (CodexErrorDetails::RateLimitExceeded(message), Some(advice)) =
++        (err.details(), retry_after)
++        && !advice.remaining_delay().is_zero()
++        && !message.contains("try again in")
++    {
++        let wait = advice.remaining_delay().as_secs_f64().ceil();
++        let message = format!("{message}, try again in {wait} seconds");
++        return Err(
++            CodexErr::new(CodexErrorDetails::RateLimitExceeded(message)).with_retry_after(advice)
++        );
++    }
+     Err(err)
+ }
+ 

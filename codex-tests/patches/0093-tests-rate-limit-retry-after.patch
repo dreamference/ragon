@@ -1,0 +1,213 @@
+--- a/codex-rs/codex-api/src/api_bridge_tests.rs
++++ b/codex-rs/codex-api/src/api_bridge_tests.rs
+@@ -661,3 +661,33 @@ fn map_api_error_extracts_identity_auth_
+     );
+     assert_eq!(err.identity_error_code.as_deref(), Some("token_expired"));
+ }
++
++/// Tracker #6432: a 429 that only asks to wait is retried after that wait, within a bound. A used-up
++/// quota and a long wait end the turn as before.
++#[tokio::test(start_paused = true)]
++async fn ordinary_429_honors_retry_after() {
++    let too_many = |body: &str, seconds: u64| {
++        map_api_error(ApiError::Transport(TransportError::Http {
++            status: http::StatusCode::TOO_MANY_REQUESTS,
++            url: None,
++            headers: None,
++            body: Some(body.to_string()),
++            retry_after: RetryAfter::from_delay(std::time::Duration::from_secs(seconds)),
++        }))
++    };
++    let busy = r#"{"error":{"message":"slow down","type":"rate_limit_error"}}"#;
++    for seconds in [2, 60] {
++        assert_eq!(
++            too_many(busy, seconds).retry_delay(/*retry_count*/ 1),
++            Some(std::time::Duration::from_secs(seconds)),
++        );
++    }
++    assert_eq!(too_many(busy, 61).retry_delay(/*retry_count*/ 1), None);
++    let said = too_many(busy, 61).to_string();
++    assert!(said.ends_with(", try again in 61 seconds"), "{said}");
++    let quota = r#"{"error":{"type":"insufficient_quota"}}"#;
++    assert!(matches!(
++        too_many(quota, 2).details(),
++        CodexErrorDetails::QuotaExceeded
++    ));
++}
+--- a/codex-rs/protocol/src/error_tests.rs
++++ b/codex-rs/protocol/src/error_tests.rs
+@@ -48,6 +48,7 @@ fn retryability_preserves_error_details_
+             CodexErr::RetryLimit(RetryLimitReachedError {
+                 status: StatusCode::TOO_MANY_REQUESTS,
+                 request_id: None,
++                retry_after: None,
+             }),
+             false,
+         ),
+--- a/codex-rs/core/src/responses_retry_tests.rs
++++ b/codex-rs/core/src/responses_retry_tests.rs
+@@ -95,3 +95,27 @@ async fn stream_retry_preserves_deadline
+         "retry resumed at {resumed_at:?}, expected {advice:?}"
+     );
+ }
++
++/// Tracker #6432: switching the transport is another request, so it waits for the server's advice too.
++#[tokio::test]
++async fn transport_fallback_waits_for_the_server_advice() {
++    let (session, turn_context) = make_session_and_context().await;
++    let mut client_session = session.services.model_client.new_session();
++    let mut retry_state = ResponsesStreamRetryState::default();
++
++    tokio::time::pause();
++    let advice = RetryAfter::from_delay(Duration::from_secs(10)).expect("retry deadline");
++    let retry = handle_response_stream_error(
++        &mut retry_state,
++        /*max_retries*/ 0,
++        CodexErr::InternalServerError.with_retry_after(advice),
++        &mut client_session,
++        &session,
++        &turn_context,
++        ResponsesStreamRequest::Sampling,
++    );
++    tokio::pin!(retry);
++    assert!(futures::poll!(&mut retry).is_pending(), "retried at once");
++    retry.await.expect("the fallback transport is tried");
++    assert!(Instant::now() >= advice.deadline());
++}
+--- a/codex-rs/core/tests/suite/retry_after.rs
++++ b/codex-rs/core/tests/suite/retry_after.rs
+@@ -2040,3 +2040,134 @@ async fn websocket_overload_without_retr
+ 
+     Ok(())
+ }
++
++/// One turn against a server that answers 429 once and would complete the next request. Returns the
++/// requests it got, the turn's error and how long the turn took.
++async fn rate_limited_turn(
++    retry_after: Option<&str>,
++    error: serde_json::Value,
++) -> Result<(usize, Option<String>, Duration)> {
++    let server = responses::start_mock_server().await;
++    let mut limited = ResponseTemplate::new(429).set_body_json(json!({ "error": error }));
++    if let Some(seconds) = retry_after {
++        limited = limited.insert_header("Retry-After", seconds);
++    }
++    let first = responses::mount_response_once(&server, limited).await;
++    let second = responses::mount_response_once(
++        &server,
++        responses::sse_response(responses::sse(vec![
++            responses::ev_response_created("recovered"),
++            responses::ev_completed("recovered"),
++        ])),
++    )
++    .await;
++    let test = test_codex()
++        .with_config(|config| {
++            config.model_provider.request_max_retries = Some(1);
++            config.model_provider.stream_max_retries = Some(1);
++        })
++        .build_with_auto_env(&server)
++        .await?;
++
++    let started = Instant::now();
++    submit_user_input(&test, "wait for the rate limit").await?;
++    let EventMsg::TurnComplete(completed) = wait_for_event(&test.codex, |event| {
++        matches!(event, EventMsg::TurnComplete(_))
++    })
++    .await
++    else {
++        unreachable!("predicate guarantees a turn complete event");
++    };
++    Ok((
++        first.requests().len() + second.requests().len(),
++        completed.error.map(|error| error.message),
++        started.elapsed(),
++    ))
++}
++
++fn busy() -> serde_json::Value {
++    json!({ "type": "rate_limit_error", "message": "slow down" })
++}
++
++/// Tracker #6432: the turn waits as long as a 429 asks, then completes.
++#[tokio::test(flavor = "current_thread")]
++async fn rate_limit_is_retried_after_the_advised_wait() -> Result<()> {
++    skip_if_no_network!(Ok(()));
++
++    let (requests, error, took) = rate_limited_turn(Some("1"), busy()).await?;
++    assert_eq!((requests, error), (2, None));
++    assert!(took >= Duration::from_secs(1), "{took:?}");
++    Ok(())
++}
++
++/// A wait that will not be attempted is told to the user; without advice nothing is made up, and a
++/// used-up quota stays a quota error.
++#[tokio::test(flavor = "current_thread")]
++async fn rate_limit_that_is_not_retried_ends_the_turn() -> Result<()> {
++    skip_if_no_network!(Ok(()));
++
++    let (requests, error, _) = rate_limited_turn(Some("3600"), busy()).await?;
++    let error = error.unwrap_or_default();
++    assert_eq!(requests, 1);
++    assert!(error.contains("try again in 3600 seconds"), "{error}");
++
++    let (requests, error, _) = rate_limited_turn(/*retry_after*/ None, busy()).await?;
++    let error = error.unwrap_or_default();
++    assert_eq!(requests, 1);
++    assert!(
++        error.contains("429") && !error.contains("try again"),
++        "{error}"
++    );
++
++    let quota = json!({ "type": "insufficient_quota" });
++    let (requests, error, _) = rate_limited_turn(Some("1"), quota).await?;
++    let error = error.unwrap_or_default();
++    assert_eq!(requests, 1);
++    assert!(error.contains("Quota exceeded"), "{error}");
++    Ok(())
++}
++
++/// Tracker #6432: when every attempt is answered with a short wait and no retry is left, the turn's
++/// error tells that wait.
++#[tokio::test(flavor = "current_thread")]
++async fn rate_limit_with_no_retry_left_tells_the_wait() -> Result<()> {
++    skip_if_no_network!(Ok(()));
++
++    for retries in [0, 1] {
++        let server = responses::start_mock_server().await;
++        let limited = ResponseTemplate::new(429)
++            .insert_header("Retry-After", "2")
++            .set_body_json(json!({ "error": busy() }));
++        let mut attempts = Vec::new();
++        for _ in 0..=retries {
++            attempts.push(responses::mount_response_once(&server, limited.clone()).await);
++        }
++        let test = test_codex()
++            .with_config(move |config| {
++                config.model_provider.request_max_retries = Some(0);
++                config.model_provider.stream_max_retries = Some(retries);
++            })
++            .build_with_auto_env(&server)
++            .await?;
++
++        submit_user_input(&test, "wait for the rate limit").await?;
++        let EventMsg::TurnComplete(completed) = wait_for_event(&test.codex, |event| {
++            matches!(event, EventMsg::TurnComplete(_))
++        })
++        .await
++        else {
++            unreachable!("predicate guarantees a turn complete event");
++        };
++        let requests: usize = attempts.iter().map(|mock| mock.requests().len()).sum();
++        assert_eq!(requests as u64, retries + 1);
++        let error = completed
++            .error
++            .map(|error| error.message)
++            .unwrap_or_default();
++        assert!(
++            error.contains("try again in 2 seconds"),
++            "{retries}: {error}"
++        );
++    }
++    Ok(())
++}
