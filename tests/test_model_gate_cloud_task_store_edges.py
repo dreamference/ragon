@@ -593,11 +593,6 @@ with mgc.CloudTasks(sys.argv[1]).changing():
 """
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=BlockingIOError,
-    reason="bug #6657: the right is visible before it is written",
-)
 def test_a_host_that_dies_while_it_leaves_does_not_hold_the_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -611,6 +606,21 @@ def test_a_host_that_dies_while_it_leaves_does_not_hold_the_store(
     host = mgc if mgc.fcntl is None else _windows_host(monkeypatch)
     tasks = host.CloudTasks(str(tmp_path))
     assert tasks.add_environment("acme", REPO) in tasks.load()["environments"]
+
+
+def test_a_windows_host_shares_a_store_on_a_disk_without_hard_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args, **_kwargs):
+        raise OSError(errno.EINVAL, "Incorrect function")
+
+    monkeypatch.setattr(os, "link", refuse)
+    host = mgc if mgc.fcntl is None else _windows_host(monkeypatch)
+    first, second = host.CloudTasks(str(tmp_path)), host.CloudTasks(str(tmp_path))
+    with first.changing(), pytest.raises(BlockingIOError), second.changing(wait=0.05):
+        pass
+    assert second.add_environment("acme", REPO) in second.load()["environments"]
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [mgc.LOCK_FILE, mgc.STATE_FILE]
 
 
 def _files_of_a_change(module, store: Path) -> tuple[list[str], bytes | None, list[str]]:

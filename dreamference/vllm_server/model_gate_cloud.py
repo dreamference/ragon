@@ -1366,12 +1366,30 @@ class CloudTasks:
         """Create a claim that no other one equals; None when there is one already."""
         mine = cls._side() + b" " + secrets.token_hex(16).encode()
         try:
-            descriptor = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            if fcntl is None:
+                # A process that dies between creating a file and writing it leaves an empty one,
+                # which looks like a claim that the other side writes just now: link a written one.
+                made = claim.with_name(f"{CLAIM_FILE}.{secrets.token_hex(8)}.new")
+                cls._write_new(made, mine)
+                try:
+                    os.link(made, claim)
+                    return mine
+                except (FileExistsError, PermissionError):
+                    raise
+                except OSError:
+                    pass  # a disk without hard links: write it in its place, as the other side does
+                finally:
+                    cls._unlink_claim(made)
+            cls._write_new(claim, mine)
         except (FileExistsError, PermissionError):  # Windows: a file being removed
             return None
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(mine)
         return mine
+
+    @staticmethod
+    def _write_new(path: Path, data: bytes) -> None:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
 
     @classmethod
     def _claim(cls, claim: Path, end: float) -> bytes | None:
