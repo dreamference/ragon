@@ -235,7 +235,7 @@ describe("desktop automations bridge", () => {
       return { codexHome, cleanup, request, bytes: () => files.map((file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null)) };
     }
 
-    it.fails.each([
+    it.each([
       ["broken syntax", broken, /TOML parse error/],
       ["a value that is not allowed", "max_minutes = 500\n", /max_minutes must be 1\.\.90/],
     ])("lists it as invalid with the reason: %s", (_what, sidecar, reason) => {
@@ -250,7 +250,7 @@ describe("desktop automations bridge", () => {
       }
     });
 
-    it.fails.each([
+    it.each([
       ["edit", "PATCH" as const, { name: "Renamed", sidecar: { run_in: "worktree", notify: "findings", max_minutes: 30 } }],
       ["resume", "PATCH" as const, { status: "ACTIVE" }],
       ["delete", "DELETE" as const, undefined],

@@ -603,20 +603,35 @@ interface LoadedItem {
   file: JsonObject | null;
   rawToml: string | null;
   sidecar: JsonObject;
+  /** Why `ragon.toml` cannot be read: the owner and the settings are then unknown, and nothing is written. */
+  sidecarError: string | null;
   /** The file names this machine by its host name; `sidecar` has the name the scheduler knows. */
   renamed: boolean;
   valid: boolean;
   validation_error: string | null;
 }
 
-function loadSidecar(codexHome: string, id: string): JsonObject {
+/** The sidecar, or why it cannot be read. A missing file means the defaults. */
+function loadSidecar(codexHome: string, id: string): { sidecar: JsonObject; error: string | null } {
   const file = path.join(codexHome, "ragon-automations", id, "ragon.toml");
+  let raw: string;
   try {
-    const parsed = parseToml(fs.readFileSync(file, "utf8"));
-    return isObject(parsed) ? (parsed as JsonObject) : {};
-  } catch {
-    return {};
+    raw = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { sidecar: {}, error: null };
+    return { sidecar: {}, error: (err as Error).message };
   }
+  try {
+    const sidecar = parseToml(raw) as JsonObject;
+    const error = validateSidecar(sidecar);
+    return error ? { sidecar: {}, error } : { sidecar, error: null };
+  } catch (err) {
+    return { sidecar: {}, error: `TOML parse error: ${(err as Error).message}` };
+  }
+}
+
+function refuseBrokenSidecar(item: LoadedItem): void {
+  if (item.sidecarError) throw new HttpStatusError(409, `ragon.toml is invalid; fix the file first: ${item.sidecarError}`);
 }
 
 function sanitizeSidecarInput(raw: JsonObject): { sidecar: JsonObject; error: string | null } {
@@ -727,7 +742,7 @@ function loadOne(codexHome: string, id: string, formerName: string | null = null
   const tomlPath = path.join(codexHome, "automations", id, "automation.toml");
   if (!fs.existsSync(tomlPath)) return null;
   const raw = fs.readFileSync(tomlPath, "utf8");
-  const sidecar = loadSidecar(codexHome, id);
+  const { sidecar, error: sidecarError } = loadSidecar(codexHome, id);
   const renamed = formerName !== null && sidecar.node === formerName;
   if (renamed) sidecar.node = UNNAMED_MACHINE;
   const { file, error } = parseAutomationToml(id, raw);
@@ -736,9 +751,10 @@ function loadOne(codexHome: string, id: string, formerName: string | null = null
     file,
     rawToml: raw,
     sidecar,
+    sidecarError,
     renamed,
-    valid: file !== null && error === null,
-    validation_error: error,
+    valid: file !== null && error === null && sidecarError === null,
+    validation_error: error ?? (sidecarError && `ragon.toml: ${sidecarError}`),
   };
 }
 
@@ -946,6 +962,7 @@ export function localAutomationsRequest(
       return withStoreLock(codexHome, alreadyLocked, () => {
         const current = loadOne(codexHome, id, formerName);
         if (!current) throw new HttpStatusError(404, `not found: ${id}`);
+        refuseBrokenSidecar(current);
         const owner = typeof current.sidecar.node === "string" && current.sidecar.node ? current.sidecar.node : machine;
         if (owner !== machine) throw new HttpStatusError(409, `owned by ${owner}`);
         if (!current.file || current.rawToml === null) {
@@ -1030,6 +1047,7 @@ export function localAutomationsRequest(
       return withStoreLock(codexHome, alreadyLocked, () => {
         const current = loadOne(codexHome, id, formerName);
         if (!current) throw new HttpStatusError(404, `not found: ${id}`);
+        refuseBrokenSidecar(current);
         const owner = typeof current.sidecar.node === "string" && current.sidecar.node ? current.sidecar.node : machine;
         if (owner !== machine) throw new HttpStatusError(409, `owned by ${owner}`);
 
