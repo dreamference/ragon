@@ -176,7 +176,9 @@ def test_a_path_is_long_by_what_windows_counts(desk_check, tmp_path, monkeypatch
     assert opened == [PREFIX + str(file)]
 
 
-def test_a_long_unicode_pdf_path_is_rendered_by_the_worker(desk_check, tmp_path, monkeypatch, capsys):
+def test_a_long_unicode_pdf_path_is_rendered_by_the_worker(
+    desk_check, tmp_path, monkeypatch, capsys
+):
     """No stand-in: the worker reads and renders the file. Only on Windows is its path too long."""
     pytest.importorskip("pypdfium2")
     canvas = pytest.importorskip("reportlab.pdfgen.canvas")
