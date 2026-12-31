@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux scope=shared kit=none tools=pytest
-set -u
-result=FAIL
-if cd "${RUN_REPO:-$(dirname "$0")/..}"; then
-    head=${RUN_HEAD:-$(git rev-parse HEAD)}
-    if "${RUN_PYTHON:-python3}" -m pytest -q -p no:cacheprovider --runxfail \
-        tests/test_model_gate_claude.py::test_a_duplicate_tool_result_is_rejected_before_forwarding; then
-        result=PASS
-    fi
-fi
-printf 'RUN-RESULT issue=5901 result=%s platform=%s head=%s needs=none\n' \
-    "$result" "${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}" "${head:-unknown}"
-[ "$result" = PASS ]
+# est_minutes=3 needs=none platform=linux scope=shared kit=none tools=python3.11
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 5901 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+require_linux
+copy_source dreamference tests ragon-rs/tests/fixtures/node_key_lines.json
+prepare_run_python Pillow 'tzlocal>=5.0'
+cd "$fixture/source"
+run_pytest 2 --runxfail \
+    tests/test_model_gate_claude.py::test_a_duplicate_tool_result_is_rejected_before_forwarding
+finish_run
