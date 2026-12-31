@@ -30,6 +30,25 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
 
+/// Without `RAGON_E2E_MESSENGERS=1` these tests are skipped and report ok. In a release-gate run
+/// (`RAGON_RELEASE_GATE=1`) that is a failure: a test that did not run proves nothing.
+#[test]
+#[ignore = "bug #6868"]
+fn a_release_gate_run_fails_instead_of_skipping() {
+    let run = |gate: &str| {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["a_bound_chats_message_becomes_a_turn_on_the_account_it_is_bound_to", "--exact"])
+            .env_remove("RAGON_E2E_MESSENGERS")
+            .env("RAGON_RELEASE_GATE", gate)
+            .output()
+            .unwrap()
+    };
+    let (gated, plain) = (run("1"), run("0"));
+    let said = String::from_utf8_lossy(&gated.stdout);
+    assert!(!gated.status.success() && said.contains("0 passed; 1 failed"), "{said}");
+    assert!(plain.status.success(), "a plain cargo test skips it: {plain:?}");
+}
+
 /// The bridge's other calls open to a binding key of the account that owns the home, and to nothing
 /// else: a made-up key is refused.
 #[tokio::test(flavor = "multi_thread")]
