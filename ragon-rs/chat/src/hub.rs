@@ -272,6 +272,35 @@ fn place(key: String) -> (String, String) {
     (base_of(&key).to_string(), key)
 }
 
+/// Where [`Hub::note_unfinished`] keeps its list, in the bridge's folder.
+const UNFINISHED_FILE: &str = "unfinished.json";
+
+/// An answer under way: where it goes, how that chat was let in, and what a restart would drop.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Unfinished {
+    to: String,
+    group: bool,
+    key: Option<String>,
+    lost: Lost,
+}
+
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+enum Lost {
+    Answer,
+    Waiting,
+    Both,
+}
+
+impl Lost {
+    fn says(self) -> &'static str {
+        match self {
+            Lost::Answer => "The bridge restarted: the answer under way will not arrive here. Ask again.",
+            Lost::Waiting => "The bridge restarted: the messages waiting for the current answer were dropped. Send them again.",
+            Lost::Both => "The bridge restarted: the answer under way will not arrive here, and the messages waiting for it were dropped. Send them again.",
+        }
+    }
+}
+
 /// Matches Stop after the adapter removes its native bot mention.
 pub(crate) fn is_group_stop(text: &str) -> bool {
     text.split_whitespace().next().is_some_and(|word| word.eq_ignore_ascii_case("/stop"))
@@ -1112,6 +1141,10 @@ pub struct Hub {
     queued: HashMap<String, Vec<Value>>,
     /// The links whose connection closed and has not come back.
     down: Vec<LinkId>,
+    /// The answers a bridge before this one left under way, each told once its adapter is here.
+    unsaid: Vec<Unfinished>,
+    /// What [`Self::note_unfinished`] last wrote.
+    noted: Vec<Unfinished>,
     /// The latest decisions handed to a link: the request, the link and the chat.
     claimed: std::collections::VecDeque<(Value, LinkId, String)>,
     /// A group thread's messages that arrived during a turn, as (chat, where it was asked, sender, input): they never
@@ -1413,6 +1446,8 @@ impl Hub {
             queued: HashMap::new(),
             down: Vec::new(),
             claimed: Default::default(),
+            unsaid: Vec::new(),
+            noted: Vec::new(),
             group_queue: HashMap::new(),
             limiter: crate::grouplog::Limiter::default(),
             retention: crate::grouplog::Retention::default(),
@@ -1442,6 +1477,11 @@ impl Hub {
             accepted: None,
         };
         hub.take_up_owed();
+        hub.unsaid = std::fs::read_to_string(hub.config.dir.join(UNFINISHED_FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        hub.noted = hub.unsaid.clone();
         hub
     }
 
@@ -1617,6 +1657,70 @@ impl Hub {
     /// Routes chats whose key starts with `<prefix>:` to `sender`.
     pub fn add_adapter(&mut self, prefix: &str, sender: mpsc::UnboundedSender<Outbound>) {
         self.adapters.insert(prefix.to_string(), sender);
+        self.tell_unfinished(prefix);
+    }
+
+    /// Says what a restart cut off, to the chats of `prefix` that are still paired as they were.
+    fn tell_unfinished(&mut self, prefix: &str) {
+        if self.stops() || (off_node(prefix) && (self.airgap)()) {
+            return;
+        }
+        let (told, later): (Vec<Unfinished>, _) = std::mem::take(&mut self.unsaid).into_iter().partition(|one| adapter_of(&one.to) == prefix);
+        self.unsaid = later;
+        if told.is_empty() {
+            return;
+        }
+        let bindings = crate::bindings::Bindings::load(&self.config.dir);
+        let groups = Groups::load(&self.config.dir);
+        for one in told {
+            let chat = base_of(&one.to);
+            let allowed = match one.group {
+                true => self.config.messenger_groups && groups.is_allowed(chat),
+                false => bindings.for_chat(chat).map(|binding| &binding.key) == one.key.as_ref(),
+            };
+            if allowed {
+                self.notice(&one.to, one.lost.says());
+            }
+        }
+        self.note_unfinished();
+    }
+
+    /// Writes down the answers under way and the messages waiting for them, so a bridge started after
+    /// this one says what it dropped. A group's owed answer is read back instead ([`Self::take_up_owed`]).
+    fn note_unfinished(&mut self) {
+        let groups = Groups::load(&self.config.dir);
+        let bindings = crate::bindings::Bindings::load(&self.config.dir);
+        let mut now = self.unsaid.clone();
+        let mut threads: Vec<&String> = self.turns.keys().collect();
+        threads.sort();
+        for thread in threads {
+            let turn = &self.turns[thread];
+            let owed = self.threads.owed.contains_key(thread);
+            let waiting = self.queued.contains_key(thread) || self.group_queue.get(thread).is_some_and(|queue| !queue.is_empty());
+            let lost = match (owed, waiting) {
+                (false, false) => Lost::Answer,
+                (false, true) => Lost::Both,
+                (true, true) => Lost::Waiting,
+                (true, false) => continue,
+            };
+            let chat = base_of(&turn.chat);
+            let group = groups.is_allowed(chat);
+            let key = bindings.for_chat(chat).map(|binding| binding.key.clone());
+            now.push(Unfinished { to: turn.to.clone(), group, key, lost });
+        }
+        if now == self.noted {
+            return;
+        }
+        let file = self.config.dir.join(UNFINISHED_FILE);
+        let written = if now.is_empty() {
+            std::fs::remove_file(&file).or_else(|err| if err.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(err) })
+        } else {
+            serde_json::to_string(&now).map_err(std::io::Error::other).and_then(|text| crate::store::write_private(&file, &text))
+        };
+        match written {
+            Ok(()) => self.noted = now,
+            Err(err) => eprintln!("ragon chat: the answers under way could not be written down: {err}"),
+        }
     }
 
     /// Keeps one private message of a logged bridge while `[features] message_log` is on (KW-6).
@@ -1761,6 +1865,7 @@ impl Hub {
                     self.push_automation_reports().await;
                 }
             }
+            self.note_unfinished();
         }
     }
 
@@ -1785,6 +1890,11 @@ impl Hub {
     }
 
     pub async fn on_inbound(&mut self, message: Inbound) {
+        self.take_message(message).await;
+        self.note_unfinished();
+    }
+
+    async fn take_message(&mut self, message: Inbound) {
         // CHAT §3: read every minute and at every message. `airgap_read` stays the tick's clock.
         self.airgapped = (self.airgap)();
         if self.stops() {
@@ -2018,6 +2128,7 @@ impl Hub {
                 return;
             }
             waiting.push_back((chat.to_string(), to.to_string(), sender.to_string(), input));
+            self.note_unfinished();
             self.notice(to, "Noted: this goes in as soon as the current answer is done.");
             return;
         }
@@ -2895,6 +3006,7 @@ impl Hub {
             };
             if !steered {
                 self.queued.entry(thread.to_string()).or_default().push(input);
+                self.note_unfinished();
                 self.notice(chat, "Noted: this goes in as soon as the current answer is done.");
             }
             return;
@@ -2943,6 +3055,7 @@ impl Hub {
         let mut turn = Turn::new(chat.to_string(), to.to_string(), agent.id());
         turn.role = strangers.then_some(Role::AnswersOnly);
         self.turns.insert(thread.to_string(), turn);
+        self.note_unfinished();
         self.send(Outbound::Draft { chat: to.to_string(), text: String::new() });
         // A message that waited for another answer is timed from here, where its turn starts.
         let component = if adapter_of(chat) == "matrix" { "matrix" } else { "chat" };
@@ -2967,6 +3080,11 @@ impl Hub {
     }
 
     pub async fn on_event(&mut self, event: Value) {
+        self.take_event(event).await;
+        self.note_unfinished();
+    }
+
+    async fn take_event(&mut self, event: Value) {
         let method = event.get("method").and_then(Value::as_str).unwrap_or_default().to_string();
         let params = event.get("params").cloned().unwrap_or(Value::Null);
         if method == CONNECTED {

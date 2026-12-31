@@ -3306,6 +3306,8 @@ async fn a_reply_to_a_card_from_before_the_restart_is_not_a_prompt() {
     while !matches!(next(&mut before.matrix).await, Outbound::Approval { .. }) {}
     let dir = before.dir.clone();
     let mut after = rig("card-restarted", default_script(), false, |config| config.dir = dir);
+    let Outbound::Notice { text: cut_off, .. } = next(&mut after.matrix).await else { panic!("no notice") };
+    assert!(cut_off.contains("restarted"), "{cut_off}");
     after.inbound.send(text(room, "2")).unwrap();
     let Outbound::Notice { text: line, .. } = next_settled(&mut after.matrix).await else { panic!("no notice") };
     assert!(line.contains("expired"), "{line}");
@@ -3351,7 +3353,6 @@ async fn said_after_a_restart(dir: &std::path::Path) -> Option<Outbound> {
 /// #6361: a follow-up that was accepted and the answer under way are not lost without a word when the
 /// bridge is started again.
 #[tokio::test]
-#[ignore = "bug #6361"]
 async fn restart_recovers_or_reports_accepted_followups() {
     let base = default_script();
     let refuse_steer: Script =
@@ -3374,4 +3375,15 @@ async fn restart_recovers_or_reports_accepted_followups() {
             text: "The bridge restarted: the answer under way will not arrive here, and the messages waiting for it were dropped. Send them again.".into()
         })
     );
+}
+
+/// #6361: nothing is said after a restart when every answer had arrived.
+#[tokio::test]
+async fn a_restart_after_a_finished_answer_says_nothing() {
+    let rig = rig("restart-idle", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "write a poem")).unwrap();
+    settle().await;
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    settle().await;
+    assert_eq!(said_after_a_restart(&rig.dir).await, None);
 }
