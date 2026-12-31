@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux scope=shared kit=none
+# est_minutes=2 needs=none platform=linux scope=shared kit=none tools=cargo,python3.11
 set -euo pipefail
 export RUN_REPO=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd -P)}
 export RUN_ISSUE=${RUN_ISSUE:-6089}
