@@ -2292,3 +2292,73 @@ fn accepted_run_now_survives_restart_before_first_tick() {
     rig.tick(T0 + 4 * MIN);
     assert_eq!(rig.machine.started.len(), 1);
 }
+
+/// Answers a Run now through the API the way another process on the same store does, with its own
+/// `Control`, and returns the run id of the 202.
+fn run_now_from_the_api(rig: &Rig, now_ms: i64) -> String {
+    let api = ragon_automations_sched::Api::new(rig.store.clone(), "box-a", std::sync::Arc::new(Control::default()), std::sync::Arc::new(|| {}), std::sync::Arc::new(|| false));
+    let answer = api.handle("POST", "/api/automations/watch/run", &Default::default(), b"", now_ms).unwrap();
+    assert_eq!(answer.status, 202);
+    answer.body["run_id"].as_str().unwrap().to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn accepted_run_now_survives_a_first_tick_that_could_not_read_the_store() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + MIN);
+    let run_id = run_now_from_the_api(&rig, T0 + 2 * MIN);
+    rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    let automations = rig.store.automation_dir("watch").parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&automations, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let failed = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + 3 * MIN);
+    std::fs::set_permissions(&automations, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(failed.is_err(), "the store was readable: run this test as a user that file modes apply to");
+    rig.tick(T0 + 4 * MIN);
+    assert_eq!(rig.machine.started, vec![run_id]);
+}
+
+#[test]
+fn a_run_now_accepted_by_another_process_runs_on_the_loop_that_has_booted() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + MIN);
+    let run_id = run_now_from_the_api(&rig, T0 + 2 * MIN);
+    rig.tick(T0 + 3 * MIN);
+    assert_eq!(rig.machine.started, vec![run_id]);
+}
+
+#[test]
+fn a_dropped_run_now_is_kept_until_its_record_can_be_written() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + MIN);
+    let run_id = run_now_from_the_api(&rig, T0 + 2 * MIN);
+    // It moves to another machine before a tick takes it, and its record cannot be written: a
+    // folder is where the file goes.
+    rig.store.save_sidecar("watch", &Sidecar { node: Some("box-b".to_string()), ..Sidecar::default() }).unwrap();
+    let record = rig.store.run_record_path("watch", &run_id);
+    std::fs::create_dir_all(&record).unwrap();
+    rig.tick(T0 + 3 * MIN);
+    assert!(rig.machine.started.is_empty());
+    std::fs::remove_dir(&record).unwrap();
+    rig.tick(T0 + 4 * MIN);
+    assert_eq!(rig.store.find_run(&run_id).unwrap().state, RunState::Skipped);
+}
+
+#[test]
+fn a_run_now_that_waits_for_a_slot_is_queued_once() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + MIN);
+    let run_id = run_now_from_the_api(&rig, T0 + 2 * MIN);
+    rig.machine.running = 3;
+    rig.machine.active_automation = Some("other");
+    rig.tick(T0 + 3 * MIN);
+    rig.tick(T0 + 4 * MIN);
+    assert!(rig.machine.started.is_empty());
+    assert!(rig.records().is_empty());
+    rig.machine.running = 0;
+    rig.tick(T0 + 5 * MIN);
+    rig.tick(T0 + 6 * MIN);
+    assert_eq!(rig.machine.started, vec![run_id]);
+    assert_eq!(rig.records().len(), 1);
+}
