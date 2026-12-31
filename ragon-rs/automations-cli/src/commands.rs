@@ -1185,6 +1185,14 @@ fn cmd_import(env: &Environment, store: &AutomationStore, from: Option<&str>, js
         );
     }
 
+    // Only the default source may be absent; a folder the user named must hold the automations.
+    if from.is_some() && !src_root.is_dir() {
+        return Output::err(
+            1,
+            format!("ragon automations import: no automations folder at `{}`\n", src_root.display()),
+        );
+    }
+
     let mut has_symlink_entry = false;
     if let Ok(entries) = std::fs::read_dir(&src_root) {
         for entry in entries.flatten() {

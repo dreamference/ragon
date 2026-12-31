@@ -554,7 +554,6 @@ fn reported_upstream_bugs_stay_fixed_and_failed_edits_leave_disk_untouched() {
 
 /// Tracker #6728: a folder the user named and that holds no automations folder is an error.
 #[test]
-#[ignore = "bug #6728"]
 fn import_from_a_missing_folder_fails() {
     let h = Harness::new();
     let missing = h.env.home.join("no-such-folder");
