@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tracker #6725: a sync agent stopped while its `ragon archive` command runs tries the deletion again, and keeps a
-# conversation that changed meanwhile. A hub on loopback and a stand-in `ragon`; no model or GPU.
+# conversation that changed meanwhile; a family still finishes offline or after failures, and compression is no
+# change. A hub on loopback and a stand-in `ragon`; no model or GPU.
 # est_minutes=10 needs=none platform=linux scope=shared kit=none tools=cargo
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
@@ -9,7 +10,9 @@ copy_source ragon-rs
 # The parent launcher manifest inherits its settings from the exported workspace.
 rm "$fixture/source/ragon-rs/Cargo.toml"
 for name in an_archive_that_never_ran_is_retried a_family_archived_only_in_part_is_finished \
-    a_turn_after_an_interrupted_archive_keeps_the_conversation; do
+    a_turn_after_an_interrupted_archive_keeps_the_conversation a_family_archive_survives_an_offline_first_cycle \
+    an_interrupted_archive_is_finished_without_the_hub a_family_archive_that_failed_is_finished_later \
+    a_rollout_compressed_after_its_archive_is_deleted_after_the_grace; do
     cargo test --manifest-path "$fixture/source/ragon-rs/sync/Cargo.toml" --test sync \
         "$name" -- --exact --nocapture 2>&1 | tee "$RUN_EVIDENCE/$name.log"
     expect_cargo_pass "$RUN_EVIDENCE/$name.log" "$name"

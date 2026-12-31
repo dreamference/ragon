@@ -688,8 +688,7 @@ impl Agent {
                 self.forget_thread(thread);
                 return Ok(());
             }
-            let name = local.path.file_name().and_then(|name| name.to_str()).ok_or("could not record rollout name")?;
-            files.insert(name.to_owned(), fingerprint);
+            files.insert(local.file.clone(), fingerprint);
         }
         if !locals.iter().any(|local| local.thread == thread) {
             return Err(format!("could not locate {thread} to archive; sync will retry"));
@@ -698,22 +697,56 @@ impl Agent {
         // Record the evidence before the command. Recovery verifies the archive before starting a fresh grace period.
         self.state.archives.insert(thread.to_owned(), ArchivedFamily { archived_at: None, files });
         self.save().map_err(|err| format!("could not record archive intent for {thread}: {err}"))?;
-        if let Err(err) = self.archive_live_members(thread, &family, locals).await {
-            self.state.archives.remove(thread);
-            return Err(err);
-        }
+        // The intent stays when a command fails: `check_archive` tries again every cycle (§5.4).
+        self.archive_live_members(thread, &family, locals).await?;
         let now = now();
-        self.suppress_family(thread, &family);
-        self.state.archives.get_mut(thread).expect("recorded archive intent").archived_at = Some(now);
-        self.forget_thread(thread);
-        report.applied.push(format!("archived {thread}"));
+        self.archived(thread, &family, now, report);
         // A writer could have finished between the hash check and Codex taking its locks.
         self.check_archive(thread, now, report).await;
         Ok(())
     }
 
+    fn archived(&mut self, thread: &str, family: &BTreeSet<String>, now: u64, report: &mut Report) {
+        self.suppress_family(thread, family);
+        self.state.archives.get_mut(thread).expect("recorded archive intent").archived_at = Some(now);
+        self.forget_thread(thread);
+        report.applied.push(format!("archived {thread}"));
+    }
+
+    /// Carries out an archive that was interrupted or failed, without the hub. True when the family
+    /// is archived now; otherwise the intent waits, or went because a file has changed since.
+    async fn finish_archive(&mut self, thread: &str, now: u64, report: &mut Report) -> bool {
+        match self.archive_matches(thread, &self.state.archives[thread], true) {
+            Ok(true) => {}
+            Ok(false) => {
+                self.keep(thread, "its archive changed", report);
+                self.state.archives.remove(thread);
+                return false;
+            }
+            Err(err) => {
+                report.errors.push(format!("could not verify archive {thread}: {err}"));
+                return false;
+            }
+        }
+        let done = match self.family_files(thread) {
+            Ok((family, locals)) => self.archive_live_members(thread, &family, locals).await.map(|()| family),
+            Err(err) => Err(err),
+        };
+        match done {
+            Ok(family) => {
+                self.archived(thread, &family, now, report);
+                true
+            }
+            Err(err) => {
+                report.errors.push(err);
+                false
+            }
+        }
+    }
+
     /// Whether the family's files are the recorded ones, unchanged, all of them archived; with
-    /// `or_live`, a file still under `sessions/` counts too.
+    /// `or_live`, a file still under `sessions/` counts too. Names are compared without `.zst`, which
+    /// Codex may add at any time (§5.2).
     fn archive_matches(&self, thread: &str, archive: &ArchivedFamily, or_live: bool) -> Result<bool, String> {
         let (_, locals) = self.family_files(thread)?;
         if locals.len() != archive.files.len() {
@@ -721,13 +754,9 @@ impl Agent {
         }
         let root = self.codex_home.join("archived_sessions");
         for local in locals {
-            // A recorded name is a file's name alone; live files sit in dated folders.
-            let path = if or_live && !local.archived {
-                local.path.file_name().and_then(|name| name.to_str())
-            } else {
-                local.path.strip_prefix(&root).ok().and_then(Path::to_str)
-            };
-            let Some(expected) = path.and_then(|name| archive.files.get(name)) else {
+            // A recorded name is a file's name alone; live files sit in dated folders, archived ones do not.
+            let in_place = (or_live && !local.archived) || local.path.parent() == Some(root.as_path());
+            let Some(expected) = archive.files.get(&local.file).filter(|_| in_place) else {
                 return Ok(false);
             };
             let chain = chain_of(&local, u64::MAX).map_err(|err| format!("could not verify {}: {err}", local.file))?;
@@ -739,29 +768,25 @@ impl Agent {
     }
 
     async fn check_archive(&mut self, thread: &str, now: u64, report: &mut Report) {
+        if self.state.archives[thread].archived_at.is_none() && !self.finish_archive(thread, now, report).await {
+            return;
+        }
         let archive = &self.state.archives[thread];
-        match (archive.archived_at, self.archive_matches(thread, archive, false)) {
-            (Some(start), Ok(true)) if now.saturating_sub(start) < REMOTE_DELETE_GRACE_SECONDS => return,
-            (Some(_), Ok(true)) => match self.codex(&["delete", "--force", thread]).await {
+        let Some(start) = archive.archived_at else { return };
+        match self.archive_matches(thread, archive, false) {
+            Ok(true) if now.saturating_sub(start) < REMOTE_DELETE_GRACE_SECONDS => return,
+            Ok(true) => match self.codex(&["delete", "--force", thread]).await {
                 Ok(()) => report.applied.push(format!("deleted {thread}")),
                 Err(err) => {
                     report.errors.push(format!("could not delete {thread} here: {err}"));
                     return;
                 }
             },
-            (None, Ok(true)) => {
-                self.state.archives.get_mut(thread).expect("recorded archive intent").archived_at = Some(now);
-                self.forget_thread(thread);
-                return;
-            }
-            (_, Err(err)) => {
+            Err(err) => {
                 report.errors.push(format!("could not verify archive {thread}: {err}"));
                 return;
             }
-            // The agent stopped before the command was through and no file has changed since: only
-            // the intent goes, and the tombstone, still past the cursor, archives the rest (§5.4).
-            (None, Ok(false)) if matches!(self.archive_matches(thread, archive, true), Ok(true)) => {}
-            (_, Ok(false)) => self.keep(thread, "its archive changed", report),
+            Ok(false) => self.keep(thread, "its archive changed", report),
         }
         self.state.archives.remove(thread);
     }
