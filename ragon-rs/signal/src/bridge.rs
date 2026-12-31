@@ -3721,4 +3721,19 @@ mod tests {
         let asked = connected().on_agent(AgentEvent::NightRepos { task: "tidy".into(), repos }, 0);
         assert!(notices(&asked)[0].contains("1. site (/a/site)\n2. site (/b/site)"), "{asked:?}");
     }
+
+    /// The part of a long Night Shift task that is shown ends at a whole character, emoji included (#4229).
+    #[test]
+    #[ignore = "bug #4229"]
+    fn bug_4229_a_long_night_task_is_not_cut_inside_an_emoji() {
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+        let task = format!("{}{family}{}", "a".repeat(398), "b".repeat(100));
+        let repos = vec![("/r/one".to_string(), "one".to_string())];
+        let asked = notices(&connected().on_agent(AgentEvent::NightRepos { task, repos }, 0));
+        let card = asked.iter().find(|text| text.contains("Queue this")).expect("the question");
+        for part in ['\u{1f468}', '\u{1f469}', '\u{1f467}', '\u{1f466}'] {
+            assert!(!card.contains(part), "half an emoji is shown: {card}");
+        }
+        assert!(card.contains(&"a".repeat(398)) && card.contains("The last 107 characters"), "{card}");
+    }
 }

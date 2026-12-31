@@ -1688,4 +1688,20 @@ mod tests {
             assert!(create(good, None).is_ok(), "schedule {good:?} refused");
         }
     }
+
+    /// What is shown of a long prompt ends and starts at a whole character, emoji included (#4229).
+    #[test]
+    #[ignore = "bug #4229"]
+    fn bug_4229_a_long_prompt_is_not_cut_inside_an_emoji() {
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+        // One family lies across the end of the shown head, one across the start of the shown tail.
+        let prompt = format!("{}{family}{}{family}{}", "a".repeat(998), "b".repeat(1000), "c".repeat(397));
+        let shown = prompt_for_confirmation(&prompt);
+        for part in ['\u{1f468}', '\u{1f469}', '\u{1f467}', '\u{1f466}'] {
+            assert!(!shown.contains(part), "half an emoji is shown: {shown}");
+        }
+        assert!(shown.contains(&"a".repeat(998)) && shown.contains(&"c".repeat(397)), "{shown}");
+        let total = prompt.chars().count();
+        assert!(shown.contains(&format!("{} chars omitted of {total}", total - 998 - 397)), "{shown}");
+    }
 }
