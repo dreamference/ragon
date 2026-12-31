@@ -1367,6 +1367,59 @@ async fn a_browser_and_the_app_server_that_refresh_in_turn_stay_signed_in() {
     }
 }
 
+/// `ragon web` started anew on the same home, with the same accounts service.
+async fn started_anew(server: Arc<Server>, dir: &Scratch) -> Arc<Server> {
+    let accounts_addr = server.config.accounts_addr.clone();
+    drop(server);
+    Server::new(Config { accounts_addr, ..Config::for_test(&dir.0, dir.0.join("home"), 3100) }).unwrap()
+}
+
+/// The app-server renews the session twice, the second time long after the first.
+async fn renewed_twice(server: &Arc<Server>, rotation: &Rotation) {
+    for n in [2, 3] {
+        assert_eq!(server.login.refresh_answer(json!(n)).await["result"]["accessToken"], format!("at{n}"));
+        rotation.now.fetch_add(31, Ordering::Relaxed);
+    }
+}
+
+/// The app-server renewed the session past the token the browser holds, then `ragon web` was started
+/// anew: the browser still renews, and its session works.
+#[tokio::test]
+#[ignore = "bug #6347: the hand-over is kept in memory only"]
+async fn handed_over_browser_can_renew_after_web_restart() {
+    for (tag, uri, request) in refresh_routes("rt1") {
+        let (server, rotation, cookie, dir) = handed_over_with_cookie(&format!("anew-{tag}"), "/api/auth/session").await;
+        renewed_twice(&server, &rotation).await;
+        let server = started_anew(server, &dir).await;
+        let (status, body) = call(&server, from_browser(uri, &cookie, request)).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(refresh_token(&body), "rt4", "{uri}");
+        assert_eq!(rotation.sent(), ["rt1", "rt2", "rt3"], "{uri}");
+        assert_eq!(hand_over(&server, "/api/auth/session", "at4", &cookie).await.0, StatusCode::OK, "{uri}");
+        assert!(server.login.has_session(), "{uri}");
+    }
+}
+
+/// The same account signs in from another browser: the first one still renews, and the app-server stays
+/// with the later sign-in.
+#[tokio::test]
+#[ignore = "bug #6347: a hand-over replaces the one of every other browser"]
+async fn handed_over_browser_can_renew_after_another_browsers_sign_in() {
+    for (tag, uri, request) in refresh_routes("rt1") {
+        let (server, rotation, cookie, _dir) = handed_over_with_cookie(&format!("second-{tag}"), "/api/auth/session").await;
+        renewed_twice(&server, &rotation).await;
+        let second = post_json("/api/auth/session", Some("at9"), json!({ "refresh_token": "second" }));
+        assert_eq!(call(&server, second).await.0, StatusCode::OK, "{uri}");
+        let (status, body) = call(&server, from_browser(uri, &cookie, request)).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(refresh_token(&body), "rt4", "{uri}");
+        let (tx, mut told) = tokio::sync::mpsc::unbounded_channel();
+        server.login.register(1, tx);
+        let told: Value = serde_json::from_str(told.try_recv().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(told["params"]["accessToken"], "at9", "{uri}");
+    }
+}
+
 /// The answer to a browser's refresh is lost on its way: it asks again with the token it has, also
 /// long after, and more than once.
 #[tokio::test]
