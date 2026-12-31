@@ -140,7 +140,7 @@ describe("Admin translation rows (T18)", () => {
     };
     for (const [each, beside] of Object.entries(apart)) {
       const refusals = (text: string) => checkShippedRow("ru", { ...ru, [each]: text }, shared.ru as AdminMessage[]).filter((issue) => issue.key === each);
-      expect(refusals(ru[each]), each).toEqual([]);
+      expect(refusals(ru[each] as string), each).toEqual([]);
       expect(refusals(beside), each).toContainEqual({ key: each, issue: "placeholders" });
     }
     const key = "admin.keys.keysText.showingKeys.2";
