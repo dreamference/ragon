@@ -1779,6 +1779,11 @@ fn monthly_dates(year: i32, month: u32, default_day: u32, rule: &ParsedRrule) ->
     let dim = days_in_month(year, month);
     let mut dates = Vec::new();
 
+    let weekdays = (!rule.by_day.is_empty()).then(|| {
+        let days: Vec<NaiveDate> = (1..=dim).filter_map(|d| NaiveDate::from_ymd_opt(year, month, d)).collect();
+        picked_weekdays(&days, rule)
+    });
+
     if !rule.by_month_day.is_empty() {
         for &md in &rule.by_month_day {
             let resolved = if md > 0 {
@@ -1796,53 +1801,65 @@ fn monthly_dates(year: i32, month: u32, default_day: u32, rule: &ParsedRrule) ->
         }
         dates.sort_unstable();
         dates.dedup();
-        if !rule.by_day.is_empty() {
-            dates.retain(|d| {
-                rule.by_day
-                    .iter()
-                    .any(|b| to_chrono_weekday(b.weekday) == d.weekday())
-            });
+        if let Some(weekdays) = weekdays {
+            dates.retain(|d| weekdays.contains(d));
         }
         return dates;
     }
 
-    if !rule.by_day.is_empty() {
-        for b in &rule.by_day {
-            let matching: Vec<NaiveDate> = (1..=dim)
-                .filter_map(|d| NaiveDate::from_ymd_opt(year, month, d))
-                .filter(|d| d.weekday() == to_chrono_weekday(b.weekday))
-                .collect();
-            match b.ordinal {
-                None => dates.extend(matching),
-                Some(ord) if ord > 0 => {
-                    if let Ok(idx) = usize::try_from(ord - 1)
-                        && let Some(&picked) = matching.get(idx)
-                    {
-                        dates.push(picked);
-                    }
-                }
-                Some(ord) => {
-                    let rev = usize::try_from(-ord).unwrap_or(0);
-                    if rev >= 1
-                        && rev <= matching.len()
-                        && let Some(&picked) = matching.get(matching.len() - rev)
-                    {
-                        dates.push(picked);
-                    }
-                }
-            }
-        }
-        dates.sort_unstable();
-        dates.dedup();
-        return dates;
+    if let Some(weekdays) = weekdays {
+        return weekdays;
     }
-
     if default_day <= dim
         && let Some(nd) = NaiveDate::from_ymd_opt(year, month, default_day)
     {
         dates.push(nd);
     }
     dates
+}
+
+/// The `BYDAY` days of one period (a month or a year) given by its days in order: every such
+/// weekday, or with a number the one counted from the start or the end of that period.
+fn picked_weekdays(period: &[NaiveDate], rule: &ParsedRrule) -> Vec<NaiveDate> {
+    let mut dates = Vec::new();
+    for b in &rule.by_day {
+        let matching: Vec<NaiveDate> = period
+            .iter()
+            .copied()
+            .filter(|d| d.weekday() == to_chrono_weekday(b.weekday))
+            .collect();
+        match b.ordinal {
+            None => dates.extend(matching),
+            Some(ord) if ord > 0 => {
+                if let Ok(idx) = usize::try_from(ord - 1)
+                    && let Some(&picked) = matching.get(idx)
+                {
+                    dates.push(picked);
+                }
+            }
+            Some(ord) => {
+                let rev = usize::try_from(-ord).unwrap_or(0);
+                if rev >= 1
+                    && rev <= matching.len()
+                    && let Some(&picked) = matching.get(matching.len() - rev)
+                {
+                    dates.push(picked);
+                }
+            }
+        }
+    }
+    dates.sort_unstable();
+    dates.dedup();
+    dates
+}
+
+/// Every day of the year, in order.
+fn year_days(year: i32) -> Vec<NaiveDate> {
+    let Some(jan1) = NaiveDate::from_ymd_opt(year, 1, 1) else {
+        return Vec::new();
+    };
+    let days_in_year: u32 = if days_in_month(year, 2) == 29 { 366 } else { 365 };
+    (0..days_in_year).map(|off| jan1 + Duration::days(i64::from(off))).collect()
 }
 
 fn yearly_dates(
@@ -1861,53 +1878,23 @@ fn yearly_dates(
         return dates;
     }
     if !rule.by_month_day.is_empty() {
-        // RFC 5545: BYMONTHDAY without BYMONTH expands over every month of the year.
+        // RFC 5545: BYMONTHDAY without BYMONTH expands over every month of the year, and a
+        // numbered weekday then counts within the year.
+        let month_days = ParsedRrule { by_day: Vec::new(), ..rule.clone() };
         let mut dates = Vec::new();
         for mo in 1..=12 {
-            dates.extend(monthly_dates(year, mo, default_day, rule));
+            dates.extend(monthly_dates(year, mo, default_day, &month_days));
         }
         dates.sort_unstable();
         dates.dedup();
+        if !rule.by_day.is_empty() {
+            let weekdays = picked_weekdays(&year_days(year), rule);
+            dates.retain(|d| weekdays.contains(d));
+        }
         return dates;
     }
     if !rule.by_day.is_empty() {
-        let Some(jan1) = NaiveDate::from_ymd_opt(year, 1, 1) else {
-            return Vec::new();
-        };
-        let days_in_year: u32 = if days_in_month(year, 2) == 29 {
-            366
-        } else {
-            365
-        };
-        let mut dates = Vec::new();
-        for b in &rule.by_day {
-            let matching: Vec<NaiveDate> = (0..days_in_year)
-                .map(|off| jan1 + Duration::days(i64::from(off)))
-                .filter(|d| d.weekday() == to_chrono_weekday(b.weekday))
-                .collect();
-            match b.ordinal {
-                None => dates.extend(matching),
-                Some(ord) if ord > 0 => {
-                    if let Ok(idx) = usize::try_from(ord - 1)
-                        && let Some(&picked) = matching.get(idx)
-                    {
-                        dates.push(picked);
-                    }
-                }
-                Some(ord) => {
-                    let rev = usize::try_from(-ord).unwrap_or(0);
-                    if rev >= 1
-                        && rev <= matching.len()
-                        && let Some(&picked) = matching.get(matching.len() - rev)
-                    {
-                        dates.push(picked);
-                    }
-                }
-            }
-        }
-        dates.sort_unstable();
-        dates.dedup();
-        return dates;
+        return picked_weekdays(&year_days(year), rule);
     }
     NaiveDate::from_ymd_opt(year, default_month, default_day)
         .into_iter()

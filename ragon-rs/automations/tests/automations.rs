@@ -1420,7 +1420,6 @@ fn a_second_process_waits_for_the_lock_and_a_killed_holder_leaves_none() {
 }
 
 #[test]
-#[ignore = "bug #6550"]
 fn monthly_ordinal_weekday_intersects_negative_month_days() {
     let ms = |y, mo, d, h| Utc.with_ymd_and_hms(y, mo, d, h, 0, 0).unwrap().timestamp_millis();
     let anchor = ms(2025, 1, 1, 0);
