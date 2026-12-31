@@ -292,7 +292,8 @@ supervisor's journal, a sidecar's in its log, an indexer's in `code-index.log`, 
 that of an engine started without a container (macOS, Windows). What a tab shows of
 the app-server's output is not stored and stays. A support bundle takes from a component's log the
 lines that pass the same check and counts the others, so logs from before the switch leak nothing
-through it; it leaves out structured files and files and folders with other names. The shared cases
+through it; it leaves out structured files and files and folders with other names. The stored
+records under `logs/telemetry/` are never in a bundle, also when the switch is off again. The shared cases
 are in [content-free.json](../ragon-rs/vectors/logging/content-free.json). A process reads the switch
 when it starts. Off, the default, all of this is as before.
 
