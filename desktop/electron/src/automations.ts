@@ -1588,8 +1588,9 @@ export async function automationsRequest(
   let why = notRunHere(platform, codexHome);
   const webState = path.join(codexHome, "web");
   // A Mac Web scheduler can leave a recent tick behind when it stops.
-  // Homes without Web state can still use a standalone scheduler's tick.
-  if (why === null && platform === "darwin" && fs.existsSync(path.join(webState, "token")) &&
+  // Homes without Web state, or with the standalone scheduler installed, can still use its tick.
+  const standalone = path.join(homeDir, "Library", "LaunchAgents", "ai.dreamference.ragon-automations.plist");
+  if (why === null && platform === "darwin" && !fs.existsSync(standalone) && fs.existsSync(path.join(webState, "token")) &&
       (!fs.existsSync(path.join(webState, "server.json")) || await listenerAbsent(runningWebEndpoint(codexHome).port))) {
     why = nothingRunsHere(platform);
   }

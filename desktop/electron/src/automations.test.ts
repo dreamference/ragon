@@ -564,7 +564,7 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it.fails("saves and resumes on a Mac whose own scheduler ticks beside a stopped Web's token (bug #6780)", async () => {
+  it("saves and resumes on a Mac whose own scheduler ticks beside a stopped Web's token (bug #6780)", async () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
       const webDir = privateWebDir(codexHome);
