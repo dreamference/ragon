@@ -17,6 +17,7 @@ use serde_json::json;
 use crate::command;
 use crate::command::Input;
 use crate::envelope::Attachment;
+use unicode_segmentation::UnicodeSegmentation;
 use crate::format;
 use crate::format::Reply;
 use crate::gate::OwnerMessage;
@@ -1547,8 +1548,11 @@ impl Bridge {
                     return actions;
                 }
                 const SHOWN: usize = 400;
-                let left = task.chars().count().saturating_sub(SHOWN);
-                let mut preview = marked(&task.chars().take(SHOWN).collect::<String>());
+                // Between whole characters, emoji and accents included.
+                let limit = task.char_indices().nth(SHOWN).map_or(task.len(), |(at, _)| at);
+                let end = task.grapheme_indices(true).map(|(at, one)| at + one.len()).take_while(|end| *end <= limit).last().unwrap_or(0);
+                let left = task[end..].chars().count();
+                let mut preview = marked(&task[..end]);
                 if left > 0 {
                     preview = format!("⚠️ The last {left} characters of the task are not shown.\n{preview}");
                 }
@@ -3735,7 +3739,6 @@ mod tests {
 
     /// The part of a long Night Shift task that is shown ends at a whole character, emoji included (#4229).
     #[test]
-    #[ignore = "bug #4229"]
     fn bug_4229_a_long_night_task_is_not_cut_inside_an_emoji() {
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
         let task = format!("{}{family}{}", "a".repeat(398), "b".repeat(100));

@@ -5,6 +5,7 @@
 //! `ragon-rs/web/src/automation_tool.rs`) so `cargo test` in a standalone copy of this crate works
 //! without compiling `ragon-web-server`.
 use ragon_log::shown::{field, marked};
+use unicode_segmentation::UnicodeSegmentation;
 use serde_json::{Map, Value, json};
 
 pub const TOOL_NAMESPACE: &str = "codex_app";
@@ -937,9 +938,13 @@ fn prompt_for_confirmation(text: &str) -> String {
     if total <= WHOLE {
         return marked(text);
     }
-    let head: String = text.chars().take(HEAD).collect();
-    let tail: String = text.chars().skip(total - TAIL).collect();
-    format!("{}\n[… {} chars omitted of {total} …]\n{}", marked(&head), total - HEAD - TAIL, marked(&tail))
+    let head_limit = text.char_indices().nth(HEAD).map_or(text.len(), |(at, _)| at);
+    let tail_limit = text.char_indices().nth(total - TAIL).map_or(text.len(), |(at, _)| at);
+    // Between whole characters, emoji and accents included.
+    let head_end = text.grapheme_indices(true).map(|(at, one)| at + one.len()).take_while(|end| *end <= head_limit).last().unwrap_or(0);
+    let tail_start = text.grapheme_indices(true).map(|(at, _)| at).find(|at| *at >= tail_limit).unwrap_or(text.len());
+    let omitted = text[head_end..tail_start].chars().count();
+    format!("{}\n[… {omitted} chars omitted of {total} …]\n{}", marked(&text[..head_end]), marked(&text[tail_start..]))
 }
 
 /// Every field that a confirmed create or update sends, one line for each value: what is approved is
@@ -1691,7 +1696,6 @@ mod tests {
 
     /// What is shown of a long prompt ends and starts at a whole character, emoji included (#4229).
     #[test]
-    #[ignore = "bug #4229"]
     fn bug_4229_a_long_prompt_is_not_cut_inside_an_emoji() {
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
         // One family lies across the end of the shown head, one across the start of the shown tail.

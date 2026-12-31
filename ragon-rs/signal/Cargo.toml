@@ -38,6 +38,8 @@ serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
+# A long text is cut between whole characters; the version of the chat crate.
+unicode-segmentation = "1.12.0"
 
 [target.'cfg(windows)'.dependencies]
 qrcodegen = "1.8"
