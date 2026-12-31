@@ -320,6 +320,18 @@ def test_a_request_that_waits_for_its_home_has_no_place_in_the_queue() -> None:
     assert sorted((door.policy.position(again), door.policy.position(behind))) == [1, 2]
 
 
+def test_a_held_request_takes_no_turn_from_its_user() -> None:
+    door = Door(a=1, b=1)
+    door.send("u", session="s")
+    running = door.send("v")[0]
+    held = door.ask("u", session="s")
+    eligible = door.ask("u")
+    behind = door.ask("v")
+    places = [door.policy.position(request) for request in (held, eligible, behind)]
+    assert places == [None, 1, 2]
+    assert door.policy.end(running) == sent((eligible, "b", LEAST_LOADED))
+
+
 def test_the_longest_wait_ends_with_an_expiry_and_a_cancel_leaves_the_queue() -> None:
     door = Door()
     first = door.ask()
