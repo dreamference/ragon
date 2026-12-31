@@ -847,6 +847,53 @@ fn rrule_parsing_validation_and_due_times() {
     );
 }
 
+/// The owner and the settings are in the sidecar: unread, nothing is written or moved.
+#[test]
+#[ignore = "bug #6145"]
+fn an_unreadable_sidecar_refuses_every_change_and_the_removal() {
+    let tmp = TempDir::new().expect("tempdir");
+    let store = AutomationStore::new(tmp.path());
+    let id = "hand-edited-000001";
+    let (toml, sidecar) = (store.automation_toml_path(id), store.sidecar_toml_path(id));
+    fs::create_dir_all(toml.parent().unwrap()).expect("mkdir automation");
+    fs::create_dir_all(sidecar.parent().unwrap()).expect("mkdir sidecar");
+    fs::write(
+        &toml,
+        "version = 1\nid = \"hand-edited-000001\"\nkind = \"cron\"\nname = \"Hand edited\"\nprompt = \"hi\"\nstatus = \"ACTIVE\"\nrrule = \"FREQ=DAILY;BYHOUR=7;BYMINUTE=0\"\ncwds = [\"/x\"]\ncreated_at = 1000\nupdated_at = 1000\n",
+    )
+    .expect("write automation");
+    fs::write(
+        &sidecar,
+        "node = \"node-b\"\nmax_minutes = 45\nnotify = \"always\n",
+    )
+    .expect("write broken sidecar");
+    let bytes = || (fs::read(&toml).ok(), fs::read(&sidecar).ok());
+    let before = bytes();
+
+    let loaded = store.load(id).expect("load");
+    assert!(!loaded.is_valid());
+    let mut file = loaded.file.expect("the automation file is good");
+    file.name = "Renamed".to_owned();
+    let pause = AutomationPatch {
+        status: Some(AutomationStatus::Paused),
+        ..AutomationPatch::default()
+    };
+    let refusals = [
+        ("save_file", store.save_file(&file).err()),
+        (
+            "save_sidecar",
+            store.save_sidecar(id, &Sidecar::default()).err(),
+        ),
+        ("update", store.update(id, &pause, None, 2_000).err()),
+        ("remove_to_trash", store.remove_to_trash(id, 2_000).err()),
+    ];
+    for (change, refused) in refusals {
+        let why = refused.map(|err| err.to_string()).unwrap_or_default();
+        assert!(why.contains("ragon.toml is invalid"), "{change}: {why:?}");
+    }
+    assert_eq!(bytes(), before);
+}
+
 #[test]
 fn sidecar_defaults_invalid_files_import_runs_and_trash() {
     let tmp = TempDir::new().expect("tempdir");

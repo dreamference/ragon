@@ -155,6 +155,30 @@ fn a_foreign_automation_is_shown_and_not_edited() {
     }
 }
 
+/// The owner and the settings are in the sidecar: unread, nothing is changed or moved.
+#[test]
+#[ignore = "bug #6145"]
+fn an_unreadable_sidecar_refuses_a_patch_and_a_delete_and_keeps_both_files() {
+    let rig = rig();
+    call(&rig, "POST", "/api/automations", &[], standalone("daily-check"));
+    let (file, sidecar) = (rig.store.automation_toml_path("daily-check"), rig.store.sidecar_toml_path("daily-check"));
+    std::fs::write(&sidecar, "node = \"box-b\"\nmax_minutes = 45\nnotify = \"always\n").unwrap();
+    let before = [std::fs::read(&file).unwrap(), std::fs::read(&sidecar).unwrap()];
+
+    let listed = call(&rig, "GET", "/api/automations", &[], Value::Null);
+    assert_eq!(listed.body["automations"][0]["valid"], json!(false));
+    for (method, body) in [
+        ("PATCH", json!({"name": "Renamed", "sidecar": {"notify": "findings"}})),
+        ("PATCH", json!({"status": "PAUSED"})),
+        ("DELETE", Value::Null),
+    ] {
+        let refused = call(&rig, method, "/api/automations/daily-check", &[], body);
+        assert_eq!(refused.status, 409, "{method}: {:?}", refused.body);
+        assert!(refused.body["error"].as_str().unwrap().contains("ragon.toml"), "{:?}", refused.body);
+        assert_eq!([std::fs::read(&file).unwrap(), std::fs::read(&sidecar).unwrap()], before, "{method}");
+    }
+}
+
 #[test]
 fn run_now_queues_a_manual_run_and_wakes_the_loop() {
     let rig = rig();
