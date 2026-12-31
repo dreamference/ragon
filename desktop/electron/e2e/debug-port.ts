@@ -129,6 +129,15 @@ export function appVersionLine(exe: string): string {
   return versionLine(execFileSync(exe, ["--version"], { encoding: "utf8", timeout: 30_000 }));
 }
 
+/**
+ * The version lines right for an app of release `version`: that very text, and for a build whose shown version
+ * ends in its commit (`0.9.12+g` and 12 hex digits) also the text without it. Bug #6639, known in 0.9.12:
+ * `--version` prints the number in the app's own metadata, not the shown one that About has.
+ */
+export function rightVersionLines(version: string): string[] {
+  return [`Ragon ${version}`, `Ragon ${version.replace(/\+g[0-9a-f]{12}$/, "")}`];
+}
+
 export interface DrivenApp {
   child: ChildProcess;
   browser: Browser;

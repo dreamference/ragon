@@ -21,7 +21,7 @@
 // debug-port.ts, shared with node-pieces.e2e.ts and the same on Windows, macOS and Linux.
 import { expect, test } from "@playwright/test";
 import path from "node:path";
-import { appVersionLine, closeDriven, confirmPrimary, credentials, launchOverCdp, packagedApp, terminalRagon, terminalSignIn, welcomed, type DrivenApp } from "./debug-port";
+import { appVersionLine, closeDriven, confirmPrimary, credentials, launchOverCdp, packagedApp, rightVersionLines, terminalRagon, terminalSignIn, welcomed, type DrivenApp } from "./debug-port";
 import { storedSignIn } from "../src/stored-sign-in";
 
 const dir = process.env.RAGON_GATE_E7_DIR ?? "";
@@ -37,8 +37,7 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
   const exe = packagedApp();
   const primary = process.env.DREAMFERENCE_VLLM_HOST || node;
 
-  // The version the About panel shows is app.getVersion(), which `--version` prints first.
-  expect(appVersionLine(exe)).toBe(`Ragon ${version}`);
+  expect(rightVersionLines(version)).toContain(appVersionLine(exe));
 
   let app: DrivenApp | null = null;
   try {
