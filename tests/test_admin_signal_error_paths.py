@@ -184,7 +184,15 @@ def test_a_sudo_refusal_says_to_run_the_command_in_a_terminal(
     ragon.chmod(0o755)
     monkeypatch.setattr(Sig, "_ragon_executable", staticmethod(lambda: str(ragon)))
 
-    ok, summary, _ = Sig._run_signal_cli(["delivery", "edit", "--name", "work"])
-
-    assert not ok
-    assert "run `ragon signal delivery edit --name work` in a terminal" in summary
+    monkeypatch.setattr(
+        Sig, "untrusted_identities", staticmethod(lambda _name: ["pending-identity"])
+    )
+    cases = (
+        (Sig.signal_delivery, {"name": "work", "mode": "edit"}, "delivery edit --name work"),
+        (Sig.signal_trust, {"name": "work", "identity": "pending-identity"}, "trust --name work"),
+    )
+    for handler, inputs, command in cases:
+        result = handler(inputs)
+        assert not result["ok"]
+        assert not result["fields"]["changed"]
+        assert f"run `ragon signal {command}` in a terminal" in result["summary"]
