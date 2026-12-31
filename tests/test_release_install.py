@@ -1454,6 +1454,7 @@ def test_a_dmg_with_no_sha256sums_to_check_it_against_is_left_out(tmp_path, rele
     assert (tmp_path / ".local/bin/ragon").is_symlink() and not (tmp_path / "Applications").exists()
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6619: client ignores failed desktop steps")
 def test_a_dmg_that_does_not_mount_leaves_the_terminal_agent_installed(tmp_path, release_server):
     result = run_install(
         tmp_path,
@@ -1462,7 +1463,8 @@ def test_a_dmg_that_does_not_mount_leaves_the_terminal_agent_installed(tmp_path,
         uname_m="arm64",
         env_extra={"FAKE_HDIUTIL_FAIL": "1"},
     )
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "🎉 Done." not in result.stdout
     assert "the desktop app was not installed" in result.stdout
     assert (tmp_path / ".local/bin/ragon").is_symlink()
     assert not (tmp_path / "Applications/Ragon.app").exists()
@@ -4147,17 +4149,39 @@ def test_a_deb_that_does_not_match_its_checksum_installs_nothing(tmp_path, relea
     assert nothing_installed(tmp_path)
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6619: client ignores failed desktop steps")
 def test_a_deb_that_will_not_unpack_leaves_the_client_installed_and_the_step_failed(
     tmp_path, release_server
 ):
     result = run_install(
         tmp_path, release_server(linux_release()), env_extra={"FAKE_DPKG_FAIL": "1"}
     )
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "🎉 Done." not in result.stdout
     assert "the desktop app was not installed" in result.stdout
     assert (tmp_path / ".local/bin/ragon").is_symlink()
     assert not (tmp_path / ".local/bin/ragon-app").exists()
     assert not (tmp_path / ".local/share/dreamference/ragon/desktop-app").exists()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6619: client ignores failed desktop steps")
+def test_client_app_swap_failure_reports_error_and_exits_nonzero(tmp_path, release_server):
+    fake_bin = tmp_path / "fakebin"
+    fake_bin.mkdir()
+    mv = fake_bin / "mv"
+    mv.write_text(
+        '#!/bin/sh\ncase "$1" in */.Ragon.app.new) exit 1 ;; esac\nexec /bin/mv "$@"\n',
+        encoding="utf-8",
+    )
+    mv.chmod(0o755)
+    result = run_install(
+        tmp_path, release_server(mac_release()), uname_s="Darwin", uname_m="arm64"
+    )
+    assert (tmp_path / ".local/bin/ragon").is_symlink()
+    assert not (tmp_path / "Applications/Ragon.app").exists()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "desktop app: could not put" in result.stdout
+    assert "🎉 Done." not in result.stdout
 
 
 @pytest.mark.parametrize("mac", [False, True], ids=["linux", "mac"])
