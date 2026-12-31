@@ -13,7 +13,10 @@ import pytest
 
 from dreamference.accounts import accounts_secondary
 from dreamference.accounts.accounts_secondary import CACHE_LIMIT, UNREACHABLE, AccountsSecondary
+from dreamference.accounts.accounts_service import AccountsService
 from dreamference.node.join_transport import PAIRING_MESSENGER_PATH
+from dreamference.node.node_browser import NodeBrowser
+from dreamference.node.node_settings import NodeSettings
 
 
 @pytest.mark.parametrize(
@@ -446,3 +449,29 @@ def test_the_gate_reads_its_role_from_its_own_state_folder_only(tmp_path, monkey
         assert gate.forwarding() is expected
     (tmp_path / "node.json").write_text("{", encoding="utf-8")
     assert gate.forwarding() is False
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6383: the primary's first address is kept for good")
+def test_secondary_recovers_when_its_pinned_primary_moves_address(monkeypatch, tmp_path, clock):
+    advertised, sent = ["before.invalid"], []
+    monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda cls: "node-p"))
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        classmethod(lambda cls: [{"node": "node-p", "address": advertised[0], "port": "8000"}]),
+    )
+    secondary = AccountsService.build_secondary(ca_file=tmp_path / "ca.pem")
+
+    def transport(method, url, headers, body):
+        sent.append((method, url))
+        if advertised[0] not in url:
+            raise OSError(UNREACHABLE)
+        return 200, {"ok": True}
+
+    secondary.transport, secondary.clock = transport, clock
+    assert secondary.handle("POST", "/oauth/token", {}, b"")[0] == 200
+    advertised[0] = "after.invalid"
+    secondary.handle("POST", "/oauth/token", {}, b"")
+    assert secondary.handle("POST", "/oauth/token", {}, b"")[0] == 200
+    # A change is never sent twice: the old address got it once, then the new one.
+    assert [url.split("/")[2] for _, url in sent[1:]] == ["before.invalid:8000", "after.invalid:8000"]
