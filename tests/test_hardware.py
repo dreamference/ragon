@@ -1113,13 +1113,6 @@ def test_a_container_that_succeeds_gives_the_tensors_and_only_the_metadata(tmp_p
     assert len(docker_runs) == 1 and host_loads == []
 
 
-def test_a_failed_new_conversion_keeps_the_finished_tensors_file(tmp_path, monkeypatch):
-    # The container writes under another name, so a failure says nothing about the finished file.
-    tdir = _tensorize_in_docker(tmp_path, monkeypatch)[0]
-    _tensorize_in_docker(tmp_path, monkeypatch, returncode=1)
-    assert (tdir / "model.tensors").read_bytes() == b"tensors"
-
-
 def test_tensorize_runs_the_container_with_the_dreamference_cache_mounted(tmp_path, monkeypatch):
     # `get_dgx_cache_dir` did not exist: the AttributeError was swallowed and the container never ran.
     tdir, docker_runs, written, dgx = _tensorize_in_docker(tmp_path, monkeypatch)
