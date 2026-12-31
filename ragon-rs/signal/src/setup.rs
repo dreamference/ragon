@@ -919,16 +919,25 @@ mod tests {
     }
 
     /// `ragon pair signal` refuses a node nobody is signed in on, so nothing is linked before it (#1147).
-    #[cfg(unix)]
     #[test]
     fn bug_1147_setup_stops_before_linking_when_nobody_is_signed_in() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("ragon-signal-signed-{:032x}", rand::random::<u128>()));
         std::fs::create_dir_all(&dir).unwrap();
         let asked = |name: &str, status: &str| {
-            let ragon = dir.join(name);
-            std::fs::write(&ragon, format!("#!/bin/sh\necho '{status}'\n")).unwrap();
-            std::fs::set_permissions(&ragon, std::fs::Permissions::from_mode(0o755)).unwrap();
+            #[cfg(unix)]
+            let ragon = {
+                use std::os::unix::fs::PermissionsExt;
+                let path = dir.join(name);
+                std::fs::write(&path, format!("#!/bin/sh\necho '{status}'\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                path
+            };
+            #[cfg(windows)]
+            let ragon = {
+                let path = dir.join(format!("{name}.cmd"));
+                std::fs::write(&path, format!("@echo off\r\necho {status}\r\n")).unwrap();
+                path
+            };
             require_account(&ragon)
         };
         let node = r#""reachable":true,"accounts":true,"setup":false"#;
