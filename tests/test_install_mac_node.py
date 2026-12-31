@@ -1562,6 +1562,34 @@ def test_the_node_id_is_written_once_where_the_daemon_reads_it(tmp_path, release
     assert 'self.home.join(".config/dreamference/node-id")' in supervisor
 
 
+REFUSING_LAUNCHER = b"""#!/bin/sh
+if [ "$1 $2" = "server install" ]; then
+    echo "ragon server: the service was not installed" >&2
+    exit 1
+fi
+"""
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5258: advertised without a node service")
+@pytest.mark.parametrize("model", [False, True], ids=["no-model", "a-model-from-before"])
+def test_a_node_without_its_service_is_not_called_advertised(tmp_path, release_server, model):
+    """Tracker #5258: the service announces the node, so without it nothing is advertised."""
+    if model:
+        (tmp_path / "mac/state-root/node/model").mkdir(parents=True)
+    result = installed(
+        tmp_path, release_server, "--no-model", release=mac_release(launcher=REFUSING_LAUNCHER)
+    )
+    out = result.stdout + result.stderr
+    assert result.returncode != 0, out
+    assert "❌ node daemon: " in result.stdout, out
+    assert "advertised on the local network" not in out
+    # The id stays for the run that installs the service.
+    assert (tmp_path / "mac/state-root/.config/dreamference/node-id").is_file()
+    missing = "there is no model yet" in result.stdout and "without --no-model" in result.stdout
+    assert missing is not model, out
+    assert ("may not have it" in result.stdout) is model, out
+
+
 def test_the_node_id_follows_no_link_of_the_role_accounts(tmp_path, release_server):
     theirs = tmp_path / "theirs"
     theirs.mkdir()
