@@ -114,6 +114,33 @@ test("activation registers the panel view and the editor-tab command", () => {
   expect(() => deactivate()).not.toThrow();
 });
 
+test("new editor threads start in the active file's workspace folder (#6076)", async () => {
+  const { options } = createHarness();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-workspace-"));
+  const first = Uri.file(path.join(root, "first"));
+  const second = Uri.file(path.join(root, "second"));
+  fs.mkdirSync(first.fsPath);
+  fs.mkdirSync(second.fsPath);
+  registered.workspaceFolders = [{ uri: first }, { uri: second }];
+  const editor = new TextEditor(Uri.joinPath(second, "edit.txt"), "fixture");
+  const active = vi.spyOn(window, "activeTextEditor", "get").mockReturnValue(editor);
+  const owning = vi.spyOn(workspace, "getWorkspaceFolder").mockReturnValue({ uri: second });
+  const socket = vi.spyOn(ContextSocket.prototype, "start").mockResolvedValue();
+  try {
+    activate(context, { ...options, workspaceFolder: undefined });
+    registered.commands.get(OPEN_TAB_COMMAND)!();
+    const { bridge } = connectPreload(registered.panels[0].webview);
+    expect(await bridge.sendMessageFromView({ type: "work/target" })).toEqual({ cwd: second.fsPath, thread: null });
+    expect(owning).toHaveBeenCalledWith(editor.document.uri);
+  } finally {
+    for (const sub of subscriptions) sub.dispose();
+    active.mockRestore();
+    owning.mockRestore();
+    socket.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the side-bar view and the editor tab get the same page, with scripts only from media/", () => {
   activate(context, { env: {}, dirExists: () => false });
   const view = { webview: new FakeWebview() };
@@ -453,6 +480,61 @@ test("the panel shows and attaches only selected editor context", async () => {
   });
   expect(attached).not.toEqual(expect.objectContaining({ text: expect.stringContaining("leave this out") }));
   expect(await request({ cwd: root, text: "Read this", enabled: false })).toMatchObject({ text: "Read this", file: null });
+});
+
+test("the editor context follows a turn into the second workspace folder and stays with its folder (#6076)", async () => {
+  const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-context-folders-")));
+  const [first, second] = ["first", "second"].map((name) => path.join(temp, name));
+  const nested = path.join(second, "nested");
+  for (const folder of [first, nested]) fs.mkdirSync(folder, { recursive: true });
+  // The editor assigns a file to the innermost open folder.
+  const owning = vi.spyOn(workspace, "getWorkspaceFolder").mockImplementation((file) => registered.workspaceFolders
+    ?.filter(({ uri }) => file.fsPath.startsWith(uri.fsPath + path.sep)).sort((a, b) => b.uri.fsPath.length - a.uri.fsPath.length)[0]);
+  onTestFinished(() => { owning.mockRestore(); fs.rmSync(temp, { recursive: true, force: true }); });
+  registered.workspaceFolders = [first, second, nested].map((folder) => ({ uri: Uri.file(folder) }));
+  const show = (file: string, text: string) => {
+    const selection = { start: { line: 0, character: 0 }, end: { line: 0, character: text.length } };
+    registered.contextEditor = {
+      document: { uri: Uri.file(file), getText: () => text, offsetAt: (position) => position.character },
+      selection,
+      selections: [selection],
+    };
+  };
+  show(path.join(first, "one.txt"), "text of the first");
+  activate(context, { ...createHarness().options, workspaceFolder: undefined });
+  const { bridge } = connectPreload(openSidebarView().webview);
+  type Input = { text: string; file: { path: string } | null; revision: number | null };
+  const chip = (cwd: string) => bridge.sendMessageFromView({ type: "work/editor-context", cwd });
+  const input = (cwd: string) => bridge.sendMessageFromView({ type: "work/editor-context", cwd, text: "Read this", enabled: true }) as Promise<Input>;
+  expect((await input(first)).text).toContain("text of the first");
+
+  // The window stays attached to the first folder; the thread shown now works in the second.
+  const two = path.join(second, "two.txt");
+  show(two, "text of the second");
+  expect(await chip(second)).toMatchObject({ activeFile: two, selectionLines: 1 });
+  expect((await input(second)).text).toContain("text of the second");
+
+  // A resumed terminal thread names its working directory inside the second folder.
+  const resumedCwd = path.join(second, "project");
+  fs.mkdirSync(resumedCwd);
+  expect(await chip(resumedCwd)).toMatchObject({ activeFile: two, selectionLines: 1 });
+  expect((await input(resumedCwd)).text).toContain("text of the second");
+  for (const other of [first, nested, temp, path.join(temp, "elsewhere"), ""]) {
+    expect(await chip(other)).toBeNull();
+    expect(await input(other)).toEqual({ text: "Read this", file: null, revision: null });
+  }
+
+  // What the user adds belongs to the folder of the thread on screen, and to no thread of another one.
+  await chip(nested);
+  const inner = path.join(nested, "inner.txt");
+  show(inner, "text of the nested");
+  for (const command of ["ragon.addFileToThread", "ragon.addSelection"]) await registered.commands.get(command)!();
+  registered.contextEditor = undefined;
+  for (const other of [second, first]) expect(await input(other)).toEqual({ text: "Read this", file: null, revision: null });
+  const added = await input(nested);
+  expect(added).toMatchObject({ text: expect.stringContaining("text of the nested"), file: { path: inner }, revision: expect.any(Number) });
+  await bridge.sendMessageFromView({ type: "work/editor-context", used: added.revision });
+  expect(await input(nested)).toEqual({ text: "Read this", file: null, revision: null });
 });
 
 describe("I8-W: panel account router in extension.ts", () => {
@@ -2542,6 +2624,35 @@ describe("native IDE diffs and undo", () => {
     }
   });
 
+  test("a thread in the second folder has a native diff and undo (#6076)", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      const second = path.join(fixture.temp, "second");
+      fs.mkdirSync(second);
+      fs.writeFileSync(path.join(second, ".git"), "");
+      registered.workspaceFolders!.push({ uri: Uri.file(second) });
+      const file = path.join(second, "edit.txt");
+      fs.writeFileSync(file, "after\n");
+      const editor = new TextEditor(Uri.file(file), "after\n");
+      registered.editors.push(editor);
+      fixture.start("second-thread", "second-turn", second);
+      fixture.item([update("edit.txt")], true, "second-thread", "second-turn");
+      fixture.finish("completed", "second-thread", "second-turn");
+
+      await registered.commands.get(OPEN_DIFF_COMMAND)?.();
+      const opened = registered.executions.find(({ id }) => id === "vscode.diff");
+      expect(opened).toBeDefined();
+      const [left, right] = opened!.args as Uri[];
+      expect(registered.providers.get(BEFORE_SCHEME)?.provideTextDocumentContent(left)).toBe("before\n");
+      expect(registered.providers.get(PROPOSED_SCHEME)?.provideTextDocumentContent(right)).toBe("after\n");
+      registered.confirm = true;
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(editor.document.getText()).toBe("before\n");
+    } finally {
+      fixture.dispose();
+    }
+  });
+
   test("undo restores unopened and background files and reports distinct skips", async () => {
     const fixture = withSurface(enabled);
     try {
@@ -2870,6 +2981,21 @@ describe("native IDE diffs and undo", () => {
       fixture.finish();
       await registered.commands.get(UNDO_TURN_COMMAND)!();
       expect(editor.document.getText()).toBe("before\n");
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("a thread named by the real path of an aliased workspace folder keeps its native diff (#5631, #6076)", async () => {
+    const fixture = withSurface(enabled, undefined, undefined, undefined, true);
+    try {
+      const real = fs.realpathSync(fixture.root);
+      expect(real).not.toBe(fixture.root);
+      fs.writeFileSync(path.join(real, "file.txt"), "before\n");
+      fixture.start("thread", "turn", real);
+      fixture.item([update("file.txt")], false);
+      await registered.commands.get(OPEN_DIFF_COMMAND)!();
+      expect(registered.executions.map(({ id }) => id)).toContain("vscode.diff");
     } finally {
       fixture.dispose();
     }

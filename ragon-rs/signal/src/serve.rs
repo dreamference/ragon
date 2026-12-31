@@ -745,9 +745,9 @@ impl Daemon {
                     Held::Tagged { timestamp, .. } if now_ms().saturating_sub(timestamp) > crate::gate::STALE_MS => {}
                     Held::Tagged { group, sender, role: groups::Role::AnswersOnly, text, .. } => self.on_stranger(&group, &sender, &text).await,
                     // Who is no longer named gets nothing for a tag that was held as a member's.
-                    Held::Tagged { group, sender, role: groups::Role::Member, text, .. } => {
+                    Held::Tagged { group, sender, role: groups::Role::Member, text, timestamp } => {
                         if self.group_authorized(&group, &sender) {
-                            let todo = self.group_turns.message(&group, &sender, &text);
+                            let todo = self.group_turns.message(&group, &sender, &text, timestamp);
                             self.carry_out_groups(todo).await;
                         }
                     }
@@ -867,10 +867,20 @@ impl Daemon {
     }
 
     fn group_authorized(&self, group: &str, sender: &str) -> bool {
-        self.linked() && !self.bridge.airgapped()
-            && self.config.own_uuid.as_deref().is_some_and(|own| {
-                groups::Groups::load(&self.state_dir).group(group).is_some_and(|g| sender == own || g.members.contains(sender))
-            })
+        self.group_member_number(group, sender).is_some()
+    }
+
+    /// The position in this group's named roster. The owner has the next number if unlisted.
+    fn group_member_number(&self, group: &str, sender: &str) -> Option<usize> {
+        if !self.linked() || self.bridge.airgapped() {
+            return None;
+        }
+        let owner = self.config.own_uuid.as_deref()?;
+        let groups = groups::Groups::load(&self.state_dir);
+        let members = &groups.group(group)?.members;
+        members.iter().position(|member| member == sender)
+            .or_else(|| (sender == owner).then_some(members.len()))
+            .map(|index| index + 1)
     }
 
     /// One message of a group (GR7, §6.1). The bridge has read it; `groups::decide` says whether it
@@ -896,8 +906,8 @@ impl Daemon {
                 self.on_stranger(&group, &sender, &text).await;
                 return;
             }
-            let todo = self.group_turns.message(&group, &sender, &text);
-            if !todo.is_empty() {
+            let todo = self.group_turns.message(&group, &sender, &text, envelope.timestamp);
+            if todo.iter().any(|action| matches!(action, Do::OpenThread { .. } | Do::StartTurn { .. })) {
                 self.accepted.insert(Some(group), Instant::now());
             }
             self.carry_out_groups(todo).await;
@@ -975,15 +985,15 @@ impl Daemon {
             {
                 return;
             }
-            if !self.answers_allowed(group) || !self.send_group_part(group, &part).await {
+            if !self.answers_allowed(group) || !self.send_group_part(group, &part, None).await {
                 return;
             }
         }
     }
 
     /// Sends one part into a group and remembers it as the bridge's; whether it went.
-    async fn send_group_part(&mut self, group: &str, part: &Styled) -> bool {
-        match self.signal.call("send", rpc::group_send_params(group, part)).await {
+    async fn send_group_part(&mut self, group: &str, part: &Styled, reply_to: Option<(&str, u64)>) -> bool {
+        match self.signal.call("send", rpc::group_send_params(group, part, reply_to)).await {
             Ok(result) => {
                 self.group_memory.note_sent(group, rpc::sent_timestamp(&result).unwrap_or_else(now_ms));
                 true
@@ -1013,24 +1023,28 @@ impl Daemon {
                         self.group_turns.give_up(&group);
                         continue;
                     }
-                    if !self.group_authorized(&group, &sender) {
+                    let Some(member) = self.group_member_number(&group, &sender) else {
                         todo.extend(self.group_turns.next(&group));
                         continue;
-                    }
-                    let input = agent::turn_input(&text, &[]);
+                    };
+                    let label = format!("Member {member}: ");
+                    let limit = crate::group_turns::INPUT_KEEP.saturating_sub(label.len());
+                    let attributed: String = label.chars().chain(text.chars().take(limit)).collect();
+                    let input = agent::turn_input(&attributed, &[]);
                     self.start_turn(Some(group), thread, input).await;
                 }
                 Do::Interrupt { thread, turn } => {
                     self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other).await;
                 }
-                Do::Send { group, sender, parts } => {
+                Do::Send { group, sender, parts, mut reply_to } => {
                     for part in parts {
                         if let Some(thread) = self.group_turns.thread(&group)
                             && agent::thread_airgap(self.config.port, &self.cookie, thread).await != Ok(false) {
                             break;
                         }
                         if !self.group_authorized(&group, &sender) { break; }
-                        if !self.send_group_part(&group, &part).await { break; }
+                        let quote = reply_to.take().map(|timestamp| (sender.as_str(), timestamp));
+                        if !self.send_group_part(&group, &part, quote).await { break; }
                     }
                 }
                 Do::Refused { group, user, kind } => {
@@ -1756,7 +1770,7 @@ mod tests {
         let state = daemon.state_dir.clone();
         let mut todo = Vec::new();
         for n in 0..=crate::group_turns::WAITING + 1 {
-            todo = daemon.group_turns.message("room", "member", &format!("m{n}"));
+            todo = daemon.group_turns.message("room", "member", &format!("m{n}"), 1 + n as u64);
         }
         daemon.carry_out_groups(todo).await;
         let log = std::fs::read_to_string(state.join("group-admin.log")).unwrap_or_default();
@@ -1772,7 +1786,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("signal-idle-refusals-{:032x}", rand::random::<u128>()));
         let (mut daemon, _, _) = tagged_by_a_stranger(&dir);
         let state = daemon.state_dir.clone();
-        daemon.group_turns.message("room", "member", "question");
+        daemon.group_turns.message("room", "member", "question", 1);
         daemon.group_turns.opened("room", Ok("t-room".into()));
         // The turn ends with nothing waiting; the thread stays the group's.
         let done = AgentEvent::TurnCompleted { thread: "t-room".into(), error: None };

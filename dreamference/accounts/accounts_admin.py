@@ -445,7 +445,7 @@ class AccountsAdmin:
         if args.restore:
             record = json.loads(args.restore.read_text(encoding="utf-8"))
             tops = [Path(record["home"]), Path(record["root"])]
-            with cls._handing_back(tops[0], tops[1:]):
+            with cls._handing_back(tops[0], tops[1:]), AccountsThreadMove.locked(*tops):
                 after = AccountsThreadMove.restore(record)
             restored = {"restored": list(record["moved"]), "owner_threads": len(after["threads"])}
             sys.stdout.write(json.dumps(restored) + "\n")
@@ -460,23 +460,36 @@ class AccountsAdmin:
         cls._need_access(args.home, root, write=not args.dry_run)
         take = AccountsThreadMove.conversation_threads(args.take)
         keep = [t for path in args.keep for t in AccountsThreadMove.conversation_threads(path)]
-        with cls._handing_back(args.home, [root, backup, manifest]):
+        # A dry run changes nothing, so it takes no lock.
+        held = (
+            contextlib.nullcontext()
+            if args.dry_run
+            else AccountsThreadMove.locked(args.home, root, create_root=root)
+        )
+        with cls._handing_back(args.home, [root, backup, manifest]), held:
             plan = AccountsThreadMove.plan(args.home, root, take, keep)
             if not args.dry_run:
                 AccountsThreadMove.prepare_root(args.home, root, user_id)
+                AccountsThreadMove.finish(args.home, root, plan["finish"])
             result = AccountsThreadMove.move(
-                args.home, root, plan["move"], backup, dry_run=args.dry_run
+                args.home,
+                root,
+                plan["move"],
+                backup,
+                dry_run=args.dry_run,
+                copied=lambda so_far: AccountsThreadMove.write_manifest(
+                    manifest, {**so_far, "plan": plan}
+                ),
             )
-            manifest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            text = json.dumps({**result, "plan": plan}, indent=1) + "\n"
-            manifest.write_text(text, encoding="utf-8")
-            manifest.chmod(0o600)
+            AccountsThreadMove.write_manifest(manifest, {**result, "plan": plan})
         before, after = result["before"], result["after"]
         summary = {
             "dry_run": args.dry_run,
             "root": str(root),
             "moved": plan["move"],
-            "already": plan["already"],
+            # A finished thread is in their root and gone from the owner's home, as an earlier one is.
+            "already": plan["already"] + ([] if args.dry_run else plan["finish"]),
+            "finish": plan["finish"],
             "uncertain": plan["uncertain"],
             "owner_threads": [len(before["home"]["threads"]), len(after["home"]["threads"])],
             "root_threads": [len(before["root"]["threads"]), len(after["root"]["threads"])],

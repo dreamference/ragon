@@ -48,6 +48,29 @@ export function imageFile(store: string, pathname: string): string | null {
   return match ? path.join(store, match[1]) : null;
 }
 
+const IMAGE_HEADERS = { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=604800, immutable" };
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+
+/** The native Mac daemon owns a store outside the desktop user's home. */
+async function macSidecarImage(pathname: string): Promise<Response | null> {
+  if (os.platform() !== "darwin") return null;
+  try {
+    const response = await fetch(`http://127.0.0.1:8768${pathname}`, {
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    const length = Number(response.headers.get("content-length"));
+    if (response.status === 200 && response.headers.get("content-type") === "image/jpeg" &&
+        !response.headers.has("content-encoding") && length > 0 && length <= MAX_IMAGE_BYTES) {
+      return new Response(response.body, { headers: IMAGE_HEADERS });
+    }
+    await response.body?.cancel();
+  } catch {
+    // The local daemon may be stopped or loading.
+  }
+  return null;
+}
+
 /** Must run before `app.whenReady()`. */
 export function registerScheme(): void {
   protocol.registerSchemesAsPrivileged([
@@ -65,11 +88,13 @@ export function serve(root: string): void {
       // Read-only, by the only names the service writes; a link is not followed out of the store.
       const image = imageFile(IMAGE_STORE, url.pathname);
       const stat = image ? await fs.lstat(image).catch(() => null) : null;
-      if (!image || !stat?.isFile()) return new Response("not found", { status: 404 });
-      return new Response(Readable.toWeb(createReadStream(image)) as ReadableStream, {
-        status: 200,
-        headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=604800, immutable" },
-      });
+      if (image && stat?.isFile()) {
+        return new Response(Readable.toWeb(createReadStream(image)) as ReadableStream, {
+          headers: IMAGE_HEADERS,
+        });
+      }
+      const sidecar = image ? await macSidecarImage(url.pathname) : null;
+      return sidecar ?? new Response("not found", { status: 404 });
     }
     let relative: string;
     try {

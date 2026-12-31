@@ -10,6 +10,7 @@ import json
 import os
 import re
 import select
+import socket
 import subprocess
 import sys
 import uuid
@@ -4378,7 +4379,18 @@ def test_a_copy_cannot_carry_more_than_it_declared(tmp_path, monkeypatch, capsys
     assert receive(monkeypatch, hub, members, size=len(good)) == 0
 
 
-def test_enable_without_avahi_installs_it_or_publishes_nothing(machine, monkeypatch, capsys):
+def test_enable_without_avahi_installs_it_or_publishes_nothing(
+    machine, monkeypatch, capsys, tmp_path
+):
+    from dreamference.vllm_server import model_gate
+    from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+    # A saved certificate is not available to a gate that could not stage TLS.
+    monkeypatch.setattr(socket, "gethostname", lambda: "node-before")
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate")
+    source = ModelGateTls.ensure(tmp_path / "saved-tls", names=["node-before"])
+    monkeypatch.setattr(ModelGateTls, "directory", classmethod(lambda cls: source))
+
     # A GB10 reinstalled as Ubuntu Server has no Avahi; DGX OS has it.
     monkeypatch.setattr(NodeAdvertiser, "avahi_installed", classmethod(lambda cls: False))
     asked = []
@@ -4389,8 +4401,47 @@ def test_enable_without_avahi_installs_it_or_publishes_nothing(machine, monkeypa
     )
     assert NodeAdvertiser.enable() is False
     assert asked == [["apt-get", "install", "-y", "avahi-daemon"]]
-    assert "ragon login --primary https://" in capsys.readouterr().out
+    notice = " ".join(capsys.readouterr().out.split())
+    assert "ragon login --primary" not in notice
+    assert "no staged TLS certificate" in notice
     assert not NodeServiceFile.service_path.exists()
+
+
+@pytest.mark.parametrize("renamed", [False, True], ids=["current-name", "renamed-node"])
+def test_enable_without_avahi_prints_a_certificate_covered_login_origin(
+    machine, monkeypatch, capsys, tmp_path, renamed
+):
+    """The manual login advice uses a model port and a name from the gate certificate."""
+    from urllib.parse import urlsplit
+
+    from cryptography import x509
+
+    from dreamference.vllm_server import model_gate
+    from dreamference.vllm_server.model_gate_tls import SERVER_CERT, STAGED_DIR, ModelGateTls
+
+    monkeypatch.setattr(NodeAdvertiser, "avahi_installed", classmethod(lambda cls: False))
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(lambda cls, *a, **k: False))
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", "http://localhost:8123")
+    gate_dir = tmp_path / "gate"
+    monkeypatch.setattr(model_gate, "GATE_DIR", gate_dir)
+    monkeypatch.setattr(socket, "gethostname", lambda: "node-before")
+    folder = ModelGateTls.ensure(tmp_path / "gate-tls")
+    assert ModelGateTls.stage(folder, gate_dir)
+    if renamed:
+        monkeypatch.setattr(socket, "gethostname", lambda: "node-after")
+    certificate = x509.load_pem_x509_certificate((gate_dir / STAGED_DIR / SERVER_CERT).read_bytes())
+    names = certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+    assert NodeAdvertiser.model_port() == 8123
+
+    assert NodeAdvertiser.enable() is False
+
+    notice = " ".join(capsys.readouterr().out.split())
+    command = re.search(r"ragon login --primary (https://.+?):(\d+)", notice)
+    assert command is not None, notice
+    origin = urlsplit(f"{command[1]}:{command[2]}")
+    assert origin.hostname in names.value.get_values_for_type(x509.DNSName), notice
+    assert origin.port == 8123, notice
+    assert re.search(r"\b(?:DNS|hosts)\b", notice, re.IGNORECASE), notice
 
 
 # -- a paired node is reached where it is now, never at a remembered address -----------------------

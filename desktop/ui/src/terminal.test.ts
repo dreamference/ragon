@@ -60,6 +60,13 @@ describe("a terminal tab", () => {
     expect(shellCommand(null, "npm start")).toEqual(["/bin/sh", "-c", 'exec "${SHELL:-/bin/bash}" -l -c "$0"', "npm start"]);
   });
 
+  it("opens WSL and runs actions through its Linux shell (#6621)", () => {
+    expect(shellCommand("wsl.exe")).toEqual(["wsl.exe"]);
+    const shell = "C:\\Windows\\System32\\WSL.EXE";
+    const script = 'printf "%s\\n" "$PWD"';
+    expect(shellCommand(shell, script)).toEqual([shell, "-e", "sh", "-lc", script]);
+  });
+
   it("starts at a usual size when no pane shows it, and never later by itself (#5904)", async () => {
     vi.useFakeTimers();
     try {

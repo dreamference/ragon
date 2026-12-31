@@ -1859,14 +1859,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // A second send while the first one's thread is still starting starts no second thread, unless another place or chat was chosen since.
   const startingThread = useRef<Front | null>(null);
   /** The new chat's thread: its first message goes to it, whether or not it is what the user still looks at. `message` learns its mode, and what is gone. */
-  const startThread = async (browserUse = false, message: Composed | null = null): Promise<Thread | null> => {
+  const startThread = async (browserUse = false, message: Composed | null = null, followed: Promise<string | null> | null = null): Promise<Thread | null> => {
     if (startingThread.current?.holds()) return null;
     const held = heldBecause();
     if (held) {
       notice(held);
       return null;
     }
-    const cwd = newCwd;
+    let cwd = newCwd;
     if (startingProject && !primaryFolder(startingProject)) {
       notice(`The project ${startingProject.name} has no folder: add one in Edit project, or ask in Ask.`);
       return null;
@@ -1885,6 +1885,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         notice(`${message.gone} ${USE_HERE}`);
         return null;
       }
+      // Read again here: the file may have been focused after New chat. A message sent again stays where it was written for.
+      if (!message?.again) cwd = (await (followed ?? followEditor())) ?? cwd;
       const choice = await settledChoice(cwd);
       if (message) message.choice = choice;
       if (choice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, choice, front, browserUse, message);
@@ -2040,12 +2042,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setDrawer(false);
   };
 
+  /** In the editor panel, until a place is chosen, a new chat is in the folder of the file that is active now (#6076). */
+  const followEditor = async (): Promise<string | null> => {
+    if (!IN_EDITOR || destination.current.turn !== AT_START.turn) return null;
+    const folder = (await bridge.workTarget())?.cwd ?? null;
+    // A place chosen while the editor was asked declines the answer, for a message already sent as well.
+    if (destination.current.turn !== AT_START.turn) return null;
+    if (folder) destination.relaunch(folder);
+    return folder;
+  };
+
   // New thread, like Ctrl+N, only clears the selection: the thread starts with its first message
   // (`sendWork`), so a click never leaves an empty "(new thread)" behind.
   const newThread = (front: Front) => {
     showCloudTask(front, null);
     select(front, null);
     setDrawer(false);
+    void followEditor().catch(notice);
   };
 
   /** A folder chosen as where to work: a new chat there, so nothing goes on to a chat or a project left behind (#3874). */
@@ -2403,16 +2416,26 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // Words and files are taken before anything is waited for: a message sent from another place meanwhile must not find them (#3795).
     const files = takeFiles(from);
     const composed = asComposed("work", message, files);
-    const editorInput = IN_EDITOR && editorContext && includeEditorContext && composeRoot
-      ? bridge.editorContextInput(composeRoot, files.length ? messageForSend(message) : message).then(
-        (input) => ({ input }), (error: unknown) => ({ error }),
-      )
-      : null;
+    // A new chat's folder is settled once: its context and its start get the same one (#6076).
+    const followed = !selected && IN_EDITOR && !composed.again ? followEditor() : null;
+    followed?.catch(() => undefined);
+    // The chip speaks for the folder before the editor was asked: when the chat starts elsewhere, that one is asked whatever it shows.
+    let editorInput: Promise<{ input: bridge.EditorContextInput | null } | { error: unknown }> | null = null;
+    if (IN_EDITOR && includeEditorContext && composeRoot && (editorContext || followed)) {
+      const text = files.length ? messageForSend(message) : message;
+      const asked = followed
+        ? followed.then((folder) => {
+          const root = folder ?? composeRoot;
+          return editorContext || root !== composeRoot ? bridge.editorContextInput(root, text) : null;
+        })
+        : bridge.editorContextInput(composeRoot, text);
+      editorInput = asked.then((input) => ({ input }), (error: unknown) => ({ error }));
+    }
     sentFrom(from, draft);
     const starting = !selected;
     if (starting) setOpened(null);
     // `@Browser` in a new chat turns browser use on for that chat when only the user's own settings had it off (§10.3).
-    const started = selected ? null : startThread(browserSwitchable && browserMentioned(message), composed);
+    const started = selected ? null : startThread(browserSwitchable && browserMentioned(message), composed, followed);
     // Counted from after the start's own choice of its chat, so that it lapses with the user's next one only.
     const waits = sameSince(destination.watch());
     const target = selected?.thread ?? (await started);
@@ -3442,7 +3465,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const threadCommands: Record<string, () => void> = {
-    newChat: () => (view === "ask" ? newQuestion(destination.asks()) : select(destination.asks(), null)),
+    newChat: () => {
+      if (view === "ask") return newQuestion(destination.asks());
+      select(destination.asks(), null);
+      void followEditor().catch(notice);
+    },
     standaloneChat: () => void standaloneThread(),
     quickChat: () => { const front = destination.asks(); showView(front, "ask"); newQuestion(front); },
     // File > New Temporary Chat (Codex's Ctrl+Shift+N): an Ask question that is never saved, where the app can keep one so.

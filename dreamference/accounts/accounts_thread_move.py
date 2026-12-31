@@ -12,10 +12,12 @@ Nothing is lost on the way: the tool copies first (rollout, Ask folder, shell sn
 database row keyed by the thread, its lines in `session_index.jsonl` and `history.jsonl`),
 compares the copies byte for byte and row for row, backs up what it changes in the owner's home,
 and only then removes the threads there. Any failure restores the owner's home from that backup
-and removes the partial copy. The manifest it writes holds the sha256 of every file under the
+and removes the partial copy. The manifest is written before the removal starts, so a move that is
+killed there can be undone from it. It holds the sha256 of every file under the
 owner's `ask/` and `sessions/` before and after, the moved items, and the uncertain list.
 """
 
+import collections
 import contextlib
 import ctypes
 import datetime
@@ -25,12 +27,14 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
 
 from dreamference.accounts.accounts_store import AccountsError
+from dreamference.config.file_lock import FileLock
 
 SIGNAL_ORIGINATORS: Final[frozenset[str]] = frozenset({"ragon-signal", "ling-signal"})
 DATABASES: Final[tuple[str, ...]] = (
@@ -53,6 +57,14 @@ EDGES_TABLE: Final[str] = "thread_spawn_edges"
 MIGRATIONS_TABLE: Final[str] = "_sqlx_migrations"
 SESSION_META: Final[str] = "session_meta"
 ALREADY: Final[str] = "already"
+# A stopped removal whose leftovers are all in the root: the next run finishes it.
+FINISH: Final[str] = "finish"
+# One move or restore at a time holds this in each home it changes.
+LOCK_FILE: Final[str] = ".move-threads.lock"
+PARTLY: Final[str] = (
+    "an earlier move of it was stopped during the removal: undo that move with --restore and its"
+    " manifest, then run this again"
+)
 LINK: Final[str] = "-> "
 SESSIONS_MARK: Final[str] = "/sessions/"
 PARENT_SEGMENT: Final[str] = ".."
@@ -141,7 +153,8 @@ class AccountsThreadMove:
             keep: Thread ids the owner's bridge names.
 
         Returns:
-            dict[str, Any]: `move` (ids), `already` (ids), `uncertain` (id, reason, created).
+            dict[str, Any]: `move` (ids), `already` (ids), `finish` (ids whose stopped removal
+            `finish` completes), `uncertain` (id, reason, created).
         """
         facts: dict[str, Any] = {
             "signal": cls._signal_threads(home),
@@ -152,10 +165,13 @@ class AccountsThreadMove:
         move: list[str] = []
         already: list[str] = []
         uncertain: list[dict[str, str]] = []
+        finish: list[str] = []
         for thread in take:
             reason = cls._refusal(home, root, thread, facts)
             if reason == ALREADY:
                 already.append(thread)
+            elif reason == FINISH:
+                finish.append(thread)
             elif reason:
                 uncertain.append(cls._uncertain(facts, thread, reason))
             else:
@@ -163,11 +179,87 @@ class AccountsThreadMove:
         for thread in sorted(set(facts["signal"]) - set(take) - set(keep)):
             reason = "started by a Signal bridge but named by neither bridge"
             uncertain.append(cls._uncertain(facts, thread, reason))
-        return {"move": move, "already": already, "uncertain": uncertain}
+        return {"move": move, "already": already, "finish": finish, "uncertain": uncertain}
+
+    @classmethod
+    @contextlib.contextmanager
+    def locked(cls, *homes: Path, create_root: Path | None = None) -> Iterator[None]:
+        """Holds the homes for one move or restore; a second one is refused.
+
+        Args:
+            *homes: The homes it changes.
+            create_root: The destination of a move, which must be locked even on its first use.
+
+        Raises:
+            AccountsError: Another move or restore holds one of them, or something other than a
+                plain file has the lock's name.
+        """
+        if create_root is not None:
+            try:
+                create_root.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
+            except OSError as error:
+                raise AccountsError(
+                    f"{create_root} cannot be prepared for the move: {error}"
+                ) from error
+        with contextlib.ExitStack() as held:
+            for home in sorted({home.resolve() for home in homes if home.is_dir()}):
+                handle = held.enter_context(cls._lock_file(home / LOCK_FILE))
+                try:
+                    FileLock.lock(handle, wait=False)
+                except BlockingIOError:
+                    raise AccountsError(
+                        f"another move-threads or --restore is running on {home}: run this again"
+                        " when it has finished"
+                    ) from None
+                held.callback(FileLock.unlock, handle)
+            yield
+
+    @classmethod
+    def _lock_file(cls, path: Path) -> BinaryIO:
+        """Opens a lock file without following a link: under sudo a home is another user's."""
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        flags |= getattr(os, "O_NONBLOCK", 0)
+        try:
+            if path.is_symlink():  # where there is no O_NOFOLLOW
+                raise OSError("it is a link")
+            descriptor = os.open(path, flags, PRIVATE_FILE)
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                os.close(descriptor)
+                raise OSError("it is not a plain file")
+        except OSError as error:
+            raise AccountsError(f"{path} cannot be the move's lock: {error}") from error
+        return os.fdopen(descriptor, "r+b")
+
+    @classmethod
+    def finish(cls, home: Path, root: Path, threads: list[str]) -> None:
+        """Completes a stopped removal: takes from the owner's home what is left of each thread.
+
+        Args:
+            home: The owner's Ragon home.
+            root: The person's root.
+            threads: The ids `plan` put in `finish`.
+
+        Raises:
+            AccountsError: A database is open, or the root does not hold all that is left.
+        """
+        if threads:
+            cls._refuse_open(home, root)
+        for thread in threads:
+            item = cls._left_to_remove(home, root, thread)
+            if item is None:
+                raise AccountsError(f"thread {thread}: {PARTLY}")
+            cls._remove(home, {thread: item})
 
     @classmethod
     def move(
-        cls, home: Path, root: Path, threads: list[str], backup: Path, *, dry_run: bool = False
+        cls,
+        home: Path,
+        root: Path,
+        threads: list[str],
+        backup: Path,
+        *,
+        dry_run: bool = False,
+        copied: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Moves the planned threads, verifying each step; any failure restores the owner's home.
 
@@ -177,6 +269,8 @@ class AccountsThreadMove:
             threads: The ids `plan` put in `move`.
             backup: A new folder for the backup of what changes in the owner's home.
             dry_run: Only measure: what would be copied, nothing written.
+            copied: Called with the result so far (no `after` yet) when every copy is verified and
+                before anything is removed; what it keeps is enough for `restore`.
 
         Returns:
             dict[str, Any]: `before`/`after` manifests of both homes and the moved items.
@@ -204,15 +298,29 @@ class AccountsThreadMove:
             for thread, item in items.items():
                 cls._copy(home, root, thread, item)
             cls._verify_copies(root, items)
+            if copied is not None:
+                copied(result)
             cls._remove(home, items)
             after = {"home": cls.manifest(home), "root": cls.manifest(root)}
             cls._verify_after(before, after, items)
-        except Exception as error:
+        except BaseException as error:  # Ctrl-C too: the threads must not stay half moved
             cls._restore(home, root, backup, items)
+            if not isinstance(error, Exception):
+                raise
             message = f"the move did not verify ({error}); the owner's home was restored"
             raise AccountsError(message) from error
         result["after"] = after
         return result
+
+    @classmethod
+    def write_manifest(cls, path: Path, record: dict[str, Any]) -> None:
+        """Writes a move's manifest, 0600; it is on the disk when this returns.
+
+        Args:
+            path: The manifest.
+            record: What `move` returned or handed to `copied`.
+        """
+        cls._write_private(path, json.dumps(record, indent=1) + "\n")
 
     @classmethod
     def restore(cls, record: dict[str, Any]) -> dict[str, Any]:
@@ -294,8 +402,14 @@ class AccountsThreadMove:
     @classmethod
     def _refusal(cls, home: Path, root: Path, thread: str, facts: dict[str, Any]) -> str:
         """Why a named thread does not move (ALREADY when it moved before), or "" when it does."""
-        if thread not in facts["signal"] and cls._row(root, thread) and not cls._row(home, thread):
-            return ALREADY
+        if cls._row(root, thread) and not cls._row(home, thread):
+            if not cls._leftovers(home, root, thread):
+                return ALREADY
+            if thread in facts["keep"] or thread in facts["chat_map"]:
+                return PARTLY
+            if cls._spawn_edges(home, thread):
+                return PARTLY
+            return FINISH if cls._left_to_remove(home, root, thread) else PARTLY
         link = home / "ask" / thread
         checks = (
             (lambda: thread in facts["keep"], "named by both bridges"),
@@ -317,6 +431,79 @@ class AccountsThreadMove:
             ),
         )
         return next((reason for failed, reason in checks if failed()), "")
+
+    @classmethod
+    def _leftovers(cls, home: Path, root: Path, thread: str) -> bool:
+        """Whether the home still holds anything of a thread whose row is only in the root."""
+        row = cls._row(root, thread) or {}
+        left = cls._items(home, thread, recorded=str(row.get(ROLLOUT_COLUMN) or ""))
+        folder = cls._folder(root, thread)  # its link in the home may be gone already
+        return bool(
+            left["files"]
+            or left["rows"]
+            or any(left["lines"].values())
+            or (folder and (home / "ask" / folder).exists())
+        )
+
+    @classmethod
+    def _left_to_remove(cls, home: Path, root: Path, thread: str) -> dict[str, Any] | None:
+        """What a stopped removal left in the home, when the root holds every bit of it; else None.
+
+        The thread's row is gone from the home, so the move had verified its copy. The leftovers are
+        checked against that copy again: a file, a row or an index line the root does not have,
+        or an Ask folder another thread links to, keeps everything where it is.
+        """
+        row = cls._row(root, thread) or {}
+        recorded = str(row.get(ROLLOUT_COLUMN) or "")
+        rollout = cls._rollout_rel(root, thread, recorded) if row else ""
+        meta = cls._session_meta(root / rollout) if rollout else {}
+        if meta.get("id") != thread or meta.get("originator") not in SIGNAL_ORIGINATORS:
+            return None
+        item = cls._items(home, thread, recorded=recorded)
+        folder = item["folder"] or cls._folder(root, thread)
+        files = dict(item["files"])
+        ask = home / "ask" / folder
+        if folder and set(cls._ask_folders(home).get(folder, [])) - {thread}:
+            return None
+        if folder and ask.is_dir() and not ask.is_symlink():  # its link may be gone already
+            files.update(cls._tree(home, ask))
+        cls._check_rollout_targets({thread: {"files": files}}, home, root)
+        for rel, digest in files.items():
+            copy = root / rel
+            if not (copy.is_symlink() or copy.is_file()) or cls._digest(copy) != digest:
+                return None
+        left = {"files": files, "folder": folder}
+        if not cls._rows_in_root(home, root, thread, left):
+            return None
+        for name, key in INDEX_FILES:
+            mine = cls._index_lines(cls._read(home / name), key, thread)[0]
+            if set(mine) - set(cls._read(root / name).splitlines()):
+                return None
+        return left
+
+    @classmethod
+    def _rows_in_root(cls, home: Path, root: Path, thread: str, left: dict[str, Any]) -> bool:
+        """Whether the root has each of the thread's rows that the home still has."""
+        for path in cls._databases(home):
+            with contextlib.closing(cls._open(path, read_only=True)) as src:
+                keys = cls._thread_tables(src)
+            for key in keys:
+                mine = collections.Counter(cls._rows_at(path, key, thread, root, left))
+                if mine - collections.Counter(
+                    cls._rows_at(root / path.name, key, thread, root, left)
+                ):
+                    return False
+        return True
+
+    @classmethod
+    def _rows_at(
+        cls, path: Path, key: tuple[str, str], thread: str, root: Path, item: dict[str, Any]
+    ) -> list[tuple[Any, ...]]:
+        """The thread's rows of one table as they go into the root; none without that database."""
+        if not path.exists():
+            return []
+        with contextlib.closing(cls._open(path, read_only=True)) as db:
+            return cls._table_rows(db, key, thread, root, item)[1]
 
     @classmethod
     def _uncertain(cls, facts: dict[str, Any], thread: str, reason: str) -> dict[str, str]:
@@ -360,11 +547,11 @@ class AccountsThreadMove:
     # ------------------------------------------------------------------ moving
 
     @classmethod
-    def _items(cls, home: Path, thread: str) -> dict[str, Any]:
+    def _items(cls, home: Path, thread: str, *, recorded: str = "") -> dict[str, Any]:
         """What belongs to one thread in a home: files (path -> digest), rows and index lines."""
         row = cls._row(home, thread) or {}
         files: dict[str, str] = {}
-        rollout = cls._rollout_rel(home, thread, str(row.get(ROLLOUT_COLUMN) or ""))
+        rollout = cls._rollout_rel(home, thread, str(row.get(ROLLOUT_COLUMN) or recorded))
         if rollout:
             files[rollout] = cls._digest(home / rollout)
         folder = cls._folder(home, thread)
@@ -586,6 +773,7 @@ class AccountsThreadMove:
     @classmethod
     def _backup(cls, home: Path, backup: Path, items: dict[str, dict[str, Any]]) -> None:
         """Backs up every database and index file of the home and every file that will move."""
+        made = cls._to_be_made(backup.parent)
         backup.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=False)
         for path in cls._databases(home):
             cls._copy_database(path, backup / path.name)
@@ -597,6 +785,12 @@ class AccountsThreadMove:
         for path in [backup, *backup.rglob("*")]:
             if not path.is_symlink():
                 path.chmod(PRIVATE_DIR if path.is_dir() else PRIVATE_FILE)
+                if path.is_file():
+                    cls._sync(path)  # on the disk before the originals go
+        # So are the names: every folder of the backup, then the ones that lead to it.
+        folders = [p for p in backup.rglob("*") if p.is_dir() and not p.is_symlink()]
+        for folder in [*sorted(folders, key=lambda p: len(p.parts), reverse=True), backup, *made]:
+            cls._sync(folder)
 
     @classmethod
     def _restore(
@@ -962,11 +1156,37 @@ class AccountsThreadMove:
 
     @classmethod
     def _write_private(cls, path: Path, text: str) -> None:
+        made = cls._to_be_made(path.parent)
         path.parent.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
         temporary = path.with_name(path.name + ".tmp")
         temporary.write_text(text, encoding="utf-8")
         temporary.chmod(PRIVATE_FILE)
+        cls._sync(temporary)
         temporary.replace(path)
+        for folder in made:  # the new name, and the folders made for it
+            cls._sync(folder)
+
+    @classmethod
+    def _to_be_made(cls, folder: Path) -> list[Path]:
+        """`folder`, and above it each one to sync once it is made: up to the first that exists."""
+        found = [folder]
+        while not found[-1].exists() and found[-1].parent != found[-1]:
+            found.append(found[-1].parent)
+        return found
+
+    @classmethod
+    def _sync(cls, path: Path) -> None:
+        if not path.is_dir():
+            with path.open("r+b") as stream:
+                os.fsync(stream.fileno())
+            return
+        if cls._is_windows():  # a folder cannot be opened there
+            return
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
     @classmethod
     def owned_by_root(cls, top: Path) -> frozenset[str]:

@@ -364,6 +364,272 @@ def test_restore_puts_the_owners_home_back_exactly_and_empties_their_root(tmp_pa
     assert "needs --home and --take" in capsys.readouterr().out
 
 
+def _move_command(tmp_path: Path, home: Path) -> tuple[AccountsStore, list[str]]:
+    """A store with the person's account, and the move of one of their threads."""
+    store = AccountsStore(tmp_path / "a.db", primary_name="box", audit_sink=[].append)
+    store.create_user("root", "pw")
+    store.create_user("erin", "pw")
+    take = _conversation(tmp_path / "theirs.json", THEIR_SIGNAL)
+    return store, [
+        "user", "move-threads", "erin", "--home", str(home), "--take", str(take),
+        "--root", str(tmp_path / "root"),
+    ]  # fmt: skip
+
+
+def _admin(store: AccountsStore, args: list[str]) -> int:
+    parser = argparse.ArgumentParser()
+    AccountsAdmin.add_parser(parser.add_subparsers(dest="node_command"))
+    return AccountsAdmin.run(parser.parse_args(args), store)
+
+
+def test_ctrl_c_during_the_removal_restores_the_owners_home(tmp_path, capsys):
+    home = _home(tmp_path)
+    store, move = _move_command(tmp_path, home)
+    before = AccountsThreadMove.manifest(home)
+    unlink = AccountsThreadMove._unlink
+    calls = []
+
+    def interrupted(where, items):
+        calls.append(where)
+        if len(calls) == 1:  # the thread's rows and index lines are gone, its files are not
+            raise KeyboardInterrupt
+        unlink(where, items)
+
+    first = ["--manifest", str(tmp_path / "m1.json"), "--backup", str(tmp_path / "b1")]
+    with (
+        patch.object(AccountsThreadMove, "_unlink", side_effect=interrupted),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        _admin(store, [*move, *first])
+    assert calls[0] == home
+    assert AccountsThreadMove.manifest(home) == before
+    assert AccountsThreadMove.manifest(tmp_path / "root")["threads"] == []
+    again = ["--manifest", str(tmp_path / "m2.json"), "--backup", str(tmp_path / "b2")]
+    assert _admin(store, [*move, *again]) == 0
+    assert json.loads(capsys.readouterr().out)["moved"] == [THEIR_SIGNAL]
+
+
+# Runs the command in a process that dies in the removal, as a kill or a power cut ends it.
+KILLED_MOVE = """
+import argparse, os, sys
+from pathlib import Path
+from dreamference.accounts import AccountsAdmin, AccountsStore
+from dreamference.accounts.accounts_thread_move import AccountsThreadMove
+
+def die(home, items):
+    files = [home / rel for item in items.values() for rel in item["files"]]
+    for path in files[: int(sys.argv[2])]:
+        path.unlink()
+    os._exit(9)
+
+AccountsThreadMove._unlink = die
+store = AccountsStore(Path(sys.argv[1]), primary_name="box", audit_sink=[].append)
+parser = argparse.ArgumentParser()
+AccountsAdmin.add_parser(parser.add_subparsers(dest="node_command"))
+AccountsAdmin.run(parser.parse_args(sys.argv[3:]), store)
+"""
+
+
+def _killed_move(tmp_path, unlinked, *, older_rollout=False):
+    """A move whose process dies in the removal: rows and index lines are gone, files are not."""
+    home = _home(tmp_path)
+    store, move = _move_command(tmp_path, home)
+    if older_rollout:
+        rollout = next((home / "sessions").rglob(f"rollout-*-{THEIR_SIGNAL}.jsonl"))
+        older = rollout.with_name("rollout-legacy.jsonl")
+        rollout.rename(older)
+        with contextlib.closing(sqlite3.connect(home / "state_5.sqlite")) as db, db:
+            db.execute("UPDATE threads SET rollout_path=? WHERE id=?", (str(older), THEIR_SIGNAL))
+    manifest = tmp_path / "m1.json"
+    before = AccountsThreadMove.manifest(home)
+    args = [*move, "--manifest", str(manifest), "--backup", str(tmp_path / "b1")]
+    killed = subprocess.run(
+        [sys.executable, "-c", KILLED_MOVE, str(tmp_path / "a.db"), str(unlinked), *args],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert killed.returncode == 9, killed.stderr
+    assert AccountsThreadMove.manifest(home) != before
+    restore = ["user", "move-threads", "erin", "--restore", str(manifest)]
+    again = [*move, "--manifest", str(tmp_path / "m2.json"), "--backup", str(tmp_path / "b2")]
+    return home, store, before, again, restore
+
+
+@pytest.mark.parametrize("unlinked", [0, 1])
+def test_a_move_killed_during_the_removal_is_finished_by_a_second_run(tmp_path, capsys, unlinked):
+    home, store, before, again, restore = _killed_move(tmp_path, unlinked)
+    root = tmp_path / "root"
+    copy = AccountsThreadMove.manifest(root)
+    left = AccountsThreadMove.manifest(home)
+    assert _admin(store, [*again, "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["finish"] == [THEIR_SIGNAL]
+    assert AccountsThreadMove.manifest(home) == left
+    assert _admin(store, again) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["finish"] == summary["already"] == [THEIR_SIGNAL]
+    assert summary["moved"] == []
+    assert THEIR_SIGNAL not in {u["id"] for u in summary["uncertain"]}
+    assert AccountsThreadMove.manifest(root) == copy
+    assert not AccountsThreadMove._leftovers(home, root, THEIR_SIGNAL)
+    # The first move's manifest still undoes all of it.
+    assert _admin(store, restore) == 0
+    assert AccountsThreadMove.manifest(home) == before
+    assert AccountsThreadMove.manifest(root)["threads"] == []
+
+
+def test_a_second_run_removes_an_older_recorded_rollout(tmp_path, capsys):
+    home, store, _, again, _ = _killed_move(tmp_path, 0, older_rollout=True)
+    leftover = next((home / "sessions").rglob("rollout-legacy.jsonl"))
+    copy = tmp_path / "root" / leftover.relative_to(home)
+    assert copy.read_bytes() == leftover.read_bytes()
+    assert _admin(store, again) == 0
+    assert json.loads(capsys.readouterr().out)["finish"] == [THEIR_SIGNAL]
+    assert not leftover.exists()
+    assert copy.is_file()
+
+
+@pytest.mark.parametrize("claim", ["chat", "shared", "fork", "keep", "origin"])
+def test_a_second_run_preserves_leftovers_claimed_by_the_owner(tmp_path, capsys, claim):
+    home, store, _, again, _ = _killed_move(tmp_path, 0)
+    if claim == "chat":
+        (home / "chat/threads.json").write_text(json.dumps({"thread": THEIR_SIGNAL}))
+    elif claim == "shared":
+        link = home / "ask" / OWNER_SIGNAL
+        link.unlink()
+        link.symlink_to((home / "ask" / THEIR_SIGNAL).readlink())
+    elif claim == "fork":
+        for path in (home, tmp_path / "root"):
+            with contextlib.closing(sqlite3.connect(path / "state_5.sqlite")) as db, db:
+                db.execute(
+                    "INSERT INTO thread_spawn_edges VALUES (?, ?)", (THEIR_SIGNAL, OWNER_SIGNAL)
+                )
+    elif claim == "origin":
+        for path in (home, tmp_path / "root"):
+            rollout = next((path / "sessions").rglob(f"rollout-*-{THEIR_SIGNAL}.jsonl"))
+            rollout.write_text(rollout.read_text().replace("ragon-signal", "ragon-desktop"))
+    else:
+        again += ["--keep", str(_conversation(tmp_path / "keep.json", THEIR_SIGNAL))]
+    left = AccountsThreadMove.manifest(home)
+    assert _admin(store, again) == 0
+    assert json.loads(capsys.readouterr().out)["finish"] == []
+    assert AccountsThreadMove.manifest(home) == left
+
+
+def test_a_second_run_keeps_what_the_root_does_not_hold(tmp_path, capsys):
+    home, store, before, again, restore = _killed_move(tmp_path, 0)
+    changed = next((home / "sessions").rglob(f"rollout-*-{THEIR_SIGNAL}.jsonl"))
+    changed.write_text(changed.read_text(encoding="utf-8") + "{}\n", encoding="utf-8")
+    left = AccountsThreadMove.manifest(home)
+    assert _admin(store, again) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["finish"] == summary["moved"] == summary["already"] == []
+    assert "--restore" in {u["id"]: u["reason"] for u in summary["uncertain"]}[THEIR_SIGNAL]
+    assert AccountsThreadMove.manifest(home) == left
+    assert _admin(store, restore) == 0
+    assert AccountsThreadMove.manifest(home) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a folder cannot be opened to be synced on Windows")
+def test_the_backup_and_the_manifest_are_on_the_disk_before_anything_is_removed(tmp_path):
+    home = _home(tmp_path)
+    store, move = _move_command(tmp_path, home)
+    backup, manifest = tmp_path / "kept" / "b", tmp_path / "records" / "m.json"
+    sync, remove = AccountsThreadMove._sync, AccountsThreadMove._remove
+    synced, at_removal = [], []
+
+    def recorded(path):
+        synced.append((path, manifest.exists()))
+        sync(path)
+
+    def removing(where, items):
+        at_removal.extend(synced)
+        remove(where, items)
+
+    with (
+        patch.object(AccountsThreadMove, "_sync", side_effect=recorded),
+        patch.object(AccountsThreadMove, "_remove", side_effect=removing),
+    ):
+        assert _admin(store, [*move, "--backup", str(backup), "--manifest", str(manifest)]) == 0
+    folders = [p for p in backup.rglob("*") if p.is_dir() and not p.is_symlink()]
+    assert folders
+    paths = {path for path, _ in at_removal}
+    assert {*folders, backup, backup.parent, tmp_path} <= paths
+    assert (manifest.parent, True) in at_removal  # the rename to the manifest's name
+
+
+@pytest.mark.parametrize("first", ["move", "restore"])
+def test_a_move_and_a_restore_of_the_same_homes_run_one_at_a_time(tmp_path, capsys, first):
+    home = _home(tmp_path)
+    store, move = _move_command(tmp_path, home)
+    manifest = tmp_path / "m1.json"
+    command = [*move, "--manifest", str(manifest), "--backup", str(tmp_path / "b1")]
+    restore = ["user", "move-threads", "erin", "--restore", str(manifest)]
+    other = [*move, "--manifest", str(tmp_path / "m2.json"), "--backup", str(tmp_path / "b2")]
+    name = "_remove" if first == "move" else "_restore"
+    if first == "restore":
+        assert _admin(store, command) == 0
+        command, other = restore, other
+    else:
+        other = restore
+    step = getattr(AccountsThreadMove, name)
+    nested = []
+
+    def meanwhile(*args):
+        if not nested:
+            nested.append(None)
+            nested[0] = _admin(store, other)
+        step(*args)
+
+    with patch.object(AccountsThreadMove, name, side_effect=meanwhile):
+        assert _admin(store, command) == 0
+    assert nested == [1]
+    assert "is running" in "".join(capsys.readouterr())
+
+
+def test_two_sources_cannot_prepare_the_same_missing_destination(tmp_path):
+    home = _home(tmp_path)
+    other = _home(tmp_path / "other")
+    store, move = _move_command(tmp_path, home)
+    root = tmp_path / "root"
+    assert not root.exists()
+    take = _conversation(tmp_path / "other.json", THEIR_OLDER)
+    again = [
+        "user", "move-threads", "erin", "--home", str(other), "--root", str(root),
+        "--take", str(take), "--manifest", str(tmp_path / "m2.json"),
+        "--backup", str(tmp_path / "b2"),
+    ]  # fmt: skip
+    plan = AccountsThreadMove.plan
+    nested = []
+
+    def meanwhile(source, *args):
+        if source == home:
+            nested.append(_admin(store, again))
+        return plan(source, *args)
+
+    with patch.object(AccountsThreadMove, "plan", side_effect=meanwhile):
+        paths = ["--manifest", str(tmp_path / "m1.json"), "--backup", str(tmp_path / "b1")]
+        assert _admin(store, [*move, *paths]) == 0
+    assert nested == [1]
+    assert AccountsThreadMove.manifest(root)["threads"] == [THEIR_SIGNAL]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
+def test_a_move_and_a_restore_refuse_a_link_at_the_locks_name(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    store, move = _move_command(tmp_path, home)
+    root.mkdir()
+    planted, target = root / ".move-threads.lock", tmp_path / "elsewhere"
+    planted.symlink_to(target)
+    before = AccountsThreadMove.manifest(home)
+    paths = ["--manifest", str(tmp_path / "m.json"), "--backup", str(tmp_path / "b")]
+    assert _admin(store, [*move, *paths]) != 0
+    assert not target.exists()
+    assert AccountsThreadMove.manifest(home) == before
+
+
 @pytest.mark.skipif(
     not hasattr(os, "geteuid") or os.geteuid() == 0,
     reason="Unix multi-user 0700 home permission check (root and Windows bypass chmod 0000)",

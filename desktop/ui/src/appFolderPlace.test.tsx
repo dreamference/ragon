@@ -84,7 +84,7 @@ const thread = (id: string, cwd: string, turns: unknown[] = []) => ({ id, previe
 type Chat = ReturnType<typeof thread>;
 
 /** The window with these chats; `main` answers a message before the real code does. */
-async function open({ chats, target = null, desktop = {}, main = () => undefined }: { chats: Chat[]; target?: Chat | null; desktop?: Record<string, unknown>; main?: Main }) {
+async function open({ chats, target = null, desktop = {}, main = () => undefined, kind }: { chats: Chat[]; target?: Chat | null; desktop?: Record<string, unknown>; main?: Main; kind?: "ide" }) {
   const answers = (method: string, params: Record<string, unknown>): unknown => {
     switch (method) {
       case "thread/list": return { data: chats, nextCursor: null };
@@ -123,6 +123,7 @@ async function open({ chats, target = null, desktop = {}, main = () => undefined
     }
     return null;
   }, main);
+  if (kind) window.ragonWindowType = kind;
   window.location.hash = "#work";
   vi.resetModules();
   const { App } = await import("./App");
@@ -398,5 +399,145 @@ describe("the view saved for a Windows folder (#2803, #2808)", { timeout: 60_000
 
   it("is this folder's when it is named with the verbatim prefix", async () => {
     expect(await shown("\\\\?\\C:\\w\\App", "C:\\w\\App", false)).toBe(true);
+  });
+});
+
+describe("The editor panel's new chat, in the folder of the active file (#6076)", { timeout: 60_000 }, () => {
+  /** A panel opened while the active file is in `alpha`; `move` focuses a file of another folder. */
+  async function panel() {
+    const alpha = path.join(dir, "alpha");
+    const beta = path.join(dir, "beta");
+    fs.mkdirSync(alpha);
+    fs.mkdirSync(beta);
+    let active = alpha;
+    let late: Array<() => void> | null = null;
+    const asked: string[] = [];
+    await open({
+      chats: [thread("thread-1", alpha)], kind: "ide",
+      main: (message) => {
+        if (message.type === "work/target") {
+          if (!late) return { cwd: active, thread: null };
+          return new Promise((resolve) => late!.push(() => resolve({ cwd: active, thread: null })));
+        }
+        if (message.type !== "work/editor-context") return undefined;
+        // As the extension answers: the context is the active file's, and only for its own folder.
+        const own = message.cwd === active;
+        if (typeof message.text === "string") {
+          asked.push(String(message.cwd));
+          return { text: own ? `context of ${path.basename(active)}\n${message.text}` : message.text, file: null, revision: null };
+        }
+        return own ? { activeFile: "a.txt", selectionLines: 0, selectionRanges: 0, openTabs: 1, diagnostics: 0, file: null } : null;
+      },
+    });
+    return {
+      alpha, beta, asked, move: (folder: string) => { active = folder; },
+      /** From here the editor answers "which folder?" only when `answer` is called. */
+      hold: () => { late = []; return () => { const waiting = late!; late = null; waiting.forEach((answer) => answer()); }; },
+    };
+  }
+  /** What the message of the turn started last says. */
+  const turnText = async () => {
+    const id = `new-${started.length}`;
+    const turn = () => requests.find((request) => request.method === "turn/start" && request.params.threadId === id);
+    await until(turn, "the turn is started");
+    return (turn()!.params.input as { text: string }[])[0].text;
+  };
+  async function press(text: string) {
+    const area = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(host.querySelector('.composer button[aria-label="Send"]'), "Send");
+  }
+  const chip = () => host.querySelector(".editor-context-chip");
+  async function send(text: string) {
+    const area = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const before = started.length;
+    await click(host.querySelector('.composer button[aria-label="Send"]'), "Send");
+    await until(() => started.length > before, "a thread is started");
+    return started[before];
+  }
+
+  it("starts there after New chat in the panel that is already open", async () => {
+    const { alpha, beta, move } = await panel();
+    await click(host.querySelector(".new-thread-button"), "New chat");
+    expect(await send("first")).toBe(alpha);
+    move(beta);
+    await click(host.querySelector(".new-thread-button"), "New chat");
+    expect(await send("second")).toBe(beta);
+  });
+
+  it("starts there when the file is focused after New chat", async () => {
+    const { beta, move } = await panel();
+    await click(host.querySelector(".new-thread-button"), "New chat");
+    move(beta);
+    expect(await send("first")).toBe(beta);
+  });
+
+  it("sends the context of the folder it starts in when the file is focused after New chat (#6076)", async () => {
+    const { beta, asked, move } = await panel();
+    await click(host.querySelector(".new-thread-button"), "New chat");
+    await until(chip, "the context of the first folder is offered");
+    move(beta);
+    expect(await send("first")).toBe(beta);
+    expect(await turnText()).toBe("context of beta\nfirst");
+    expect(asked).toEqual([beta]);
+  });
+
+  it("sends that context when the old folder had none left to offer (#6076)", async () => {
+    const { beta, asked, move } = await panel();
+    await click(host.querySelector(".new-thread-button"), "New chat");
+    await until(chip, "the context of the first folder is offered");
+    move(beta);
+    await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://editor-context", payload: {} } })); });
+    await until(() => !chip(), "nothing is offered for the first folder");
+    expect(await send("first")).toBe(beta);
+    expect(await turnText()).toBe("context of beta\nfirst");
+    expect(asked).toEqual([beta]);
+  });
+
+  it("asks for the context only once the editor has said which folder (#6076)", async () => {
+    const { beta, asked, move, hold } = await panel();
+    await click(host.querySelector(".new-thread-button"), "New chat");
+    await until(chip, "the context of the first folder is offered");
+    move(beta);
+    const answer = hold();
+    await press("first");
+    await settled();
+    expect([asked, started]).toEqual([[], []]);
+    await act(async () => answer());
+    await until(() => started.length > 0, "a thread is started");
+    expect(started).toEqual([beta]);
+    expect(await turnText()).toBe("context of beta\nfirst");
+    expect(asked).toEqual([beta]);
+  });
+
+  it("does not move a sent message to a folder that was declined while the editor was asked (#6076)", async () => {
+    const { alpha, beta, asked, move, hold } = await panel();
+    await click(host.querySelector(".new-thread-button"), "New chat");
+    await until(chip, "the context of the first folder is offered");
+    await until(() => titled(".project h2", alpha), "the folder is listed");
+    move(beta);
+    const answer = hold();
+    await press("first");
+    await click(titled(".project h2", alpha), "the folder, chosen by hand meanwhile");
+    await act(async () => answer());
+    await until(() => started.length > 0, "a thread is started");
+    expect(started).toEqual([alpha]);
+    expect(await turnText()).toBe("first");
+    expect(asked).toEqual([alpha]);
+  });
+
+  it("keeps a folder that was chosen by hand", async () => {
+    const { alpha, beta, move } = await panel();
+    await until(() => titled(".project h2", alpha), "the folder is listed");
+    await click(titled(".project h2", alpha), "the folder");
+    move(beta);
+    expect(await send("first")).toBe(alpha);
   });
 });

@@ -3127,7 +3127,8 @@ class VLLMServerManager:
         if local_start:
             self._startup_credential = launch["api_key"]
         ModelGate.remove(port)
-        ModelGate.stop_web()  # One left from a launch with the gate.
+        if not self._another_gate_runs(port):
+            ModelGate.stop_web()  # One left from a launch with the gate.
         return cmd
 
     @staticmethod
@@ -3346,7 +3347,8 @@ class VLLMServerManager:
         """Takes down what start_server set up around an engine that did not start.
 
         That is the watchdog, unless the engine runs all the same, and the gate, which alone would
-        hold the public port and answer every request 502.
+        hold the public port and answer every request 502. The accounts and web services serve
+        every gate of the node, so they stay while the gate of another port runs.
 
         Args:
             port: The public port of the launch.
@@ -3357,8 +3359,38 @@ class VLLMServerManager:
         # No docker means no gate; the launch's own error is the one to report.
         with contextlib.suppress(OSError):
             ModelGate.stop(port)
-        ModelGate.stop_accounts()
-        ModelGate.stop_web()
+        if not self._another_gate_runs(port):
+            ModelGate.stop_accounts()
+            ModelGate.stop_web()
+
+    @staticmethod
+    def _another_gate_runs(port: int) -> bool:
+        """Whether a gate of another port runs, or docker does not say.
+
+        Args:
+            port: The public port whose own gate does not count.
+
+        Returns:
+            bool: False without docker, and when docker lists no other gate.
+        """
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        try:
+            listed = subprocess.run(
+                ["docker", "ps", "--format", "{{.Names}}"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except FileNotFoundError:
+            return False
+        except (OSError, subprocess.SubprocessError):
+            return True
+        any_gate = re.escape(ModelGate.container_name(0).removesuffix("0")) + r"\d+"
+        own = ModelGate.container_name(port)
+        return listed.returncode != 0 or any(
+            name != own and re.fullmatch(any_gate, name) for name in listed.stdout.split()
+        )
 
     @staticmethod
     def _end_gate(port: int, end: Callable[[int], object]) -> None:

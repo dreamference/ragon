@@ -94,7 +94,7 @@ def printed(said: str, code: int) -> tuple[str, int]:
         check=False,
     )
     assert not done.stderr
-    return done.stdout.decode(), done.returncode
+    return done.stdout.decode().replace("\r\n", "\n"), done.returncode
 
 
 def test_a_credential_mismatch_and_a_refused_profile_are_told_without_the_accounts():
@@ -145,6 +145,19 @@ def test_the_two_account_step_is_green_for_exactly_its_four_tests():
     for count in ("40 passed; 0 failed; 0 ignored;", "4 passed; 0 failed; 1 ignored;"):
         assert printed(good.replace("4 passed; 0 failed; 0 ignored;", count), 0)[1] == 1
     assert printed(good, 101)[1] == 101  # cargo's own error is never turned into a pass
+
+
+def test_printed_normalizes_windows_stdout(tmp_path, monkeypatch):
+    script = tmp_path / "windows_stdout.py"
+    script.write_text(
+        "import runpy, sys\n"
+        "sys.stdout.reconfigure(newline='\\r\\n')\n"
+        f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(globals(), "SCRIPT", script)
+
+    assert printed(cargo_says({}), 0) == ("".join(f"{test}: passed\n" for test in TESTS), 0)
 
 
 def test_the_script_knows_the_sources_tests_and_texts():

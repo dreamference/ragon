@@ -3,8 +3,15 @@
 The box is the one of `remote setup` when remote access is set up, else the one `--box` names. The
 commands remember the route on this node (`RemotePublicRecord`), so a later `remote setup` or
 `remote hooks` keeps it. `setup` works only with `[features] public_web` on; `remove` always works.
+One of the two runs at a time: a second one is refused.
 """
 
+import functools
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any, Final
+
+from dreamference.config.file_lock import FileLock
 from dreamference.node.node_settings import NodeSettings
 from dreamference.remote.remote_access import RemoteAccess
 from dreamference.remote.remote_box import RemoteBox
@@ -27,9 +34,46 @@ SWITCH_OFF = (
 
 HAS_ROOT = "yes"
 
+# Held from the check of the saved route until the box and the record agree again.
+LOCK_FILE: Final[str] = "public-route.lock"
+
 
 class RemotePublicSetup:
     """The two commands around `RemotePublicRoute`."""
+
+    @staticmethod
+    @contextmanager
+    def _only_one() -> Iterator[bool]:
+        """True while this process alone sets the route up or takes it off."""
+        path = RemoteSettings.path(LOCK_FILE)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with path.open("a+b") as handle:
+            try:
+                FileLock.lock(handle, wait=False)
+            except BlockingIOError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                FileLock.unlock(handle)
+
+    @staticmethod
+    def _alone(command: Callable[..., int]) -> Callable[..., int]:
+        """Refuses a `setup` or `remove` while another one runs on this node."""
+
+        @functools.wraps(command)
+        def run(*args: Any, **kwargs: Any) -> int:  # noqa: ANN401
+            with RemotePublicSetup._only_one() as ours:
+                if ours:
+                    return command(*args, **kwargs)
+            print(
+                "❌ Another `ragon-admin web public setup` or `remove` is running on this node: "
+                "run this again when it has finished."
+            )
+            return 1
+
+        return run
 
     @staticmethod
     def _target(box: str | None, ssh_to: str | None) -> tuple[str, str | None] | None:
@@ -53,13 +97,21 @@ class RemotePublicSetup:
             RemotePublicRoute.names(control, public_name)
         except PublicRouteError as error:
             return str(error)
-        saved = RemotePublicRecord.read()
-        if saved is not None and saved.box != control:
-            return f"The public route is on {saved.box}: run `ragon-admin web public remove` first."
+        for saved in (RemotePublicRecord.read(), RemotePublicRecord.read(pending=True)):
+            if saved is None:
+                continue
+            if saved.box != control:
+                return f"The public route is on {saved.box}: run `ragon-admin web public remove` first."
+            if (saved.ssh or saved.box) != (destination or control):
+                return (
+                    "The public route has a different SSH destination: run "
+                    "`ragon-admin web public remove` first."
+                )
         return RemoteAccess.ssh_destination_problem(destination) if destination else None
 
     @classmethod
     @RemoteRecordError.said
+    @_alone
     def setup(
         cls,
         public_name: str,
@@ -95,11 +147,20 @@ class RemotePublicSetup:
         if problem:
             print(f"❌ {problem}")
             return 1
-        if RemotePublicRoute.setup_command(control, public_name, destination, box_log, yes):
+        route = PublicRouteRecord(control, public_name, box_log, destination)
+        if RemotePublicRoute.setup_command(
+            control,
+            public_name,
+            destination,
+            box_log,
+            yes,
+            # A setup that fails leaves the box changed: `remove` needs to know which box.
+            before_box=lambda: RemotePublicRecord.write(route, pending=True),
+        ):
             return 1
         if host_key:
             RemoteTunnel.write_known_host(control, host_key)
-        RemotePublicRecord.write(PublicRouteRecord(control, public_name, box_log, destination))
+        RemotePublicRecord.write(route)
         return 0
 
     @staticmethod
@@ -117,6 +178,7 @@ class RemotePublicSetup:
 
     @classmethod
     @RemoteRecordError.said
+    @_alone
     def remove(cls, yes: bool = False, box_gone: bool = False) -> int:
         """Takes the route off the box and forgets it.
 
@@ -128,9 +190,11 @@ class RemotePublicSetup:
             int: The exit status: 0 when nothing is left.
         """
         try:
-            route = RemotePublicRecord.read()
+            pending = RemotePublicRecord.read(pending=True)
+            active = RemotePublicRecord.read()
         except RemoteRecordError as error:
             return cls._remove_unusable(error, yes, box_gone)
+        route = pending or active
         if route is None:
             print("No public route is set up.")
             return 0
@@ -140,14 +204,21 @@ class RemotePublicSetup:
         # First: its tunnel would ask the box for ports it no longer allows, again and again.
         if not cls._page_closed():
             return 1
-        if not box_gone and not RemotePublicRoute.remove(route.box, route.ssh):
-            print(
-                f"❌ {route.box} did not report the public route removed. Run this again; when the "
-                "box no longer exists, add --box-gone."
-            )
-            return 1
+        routes = [route]
+        if active is not None and (
+            (active.box, active.ssh or active.box) != (route.box, route.ssh or route.box)
+        ):
+            routes.append(active)
+        if not box_gone:
+            for recorded in routes:
+                if not RemotePublicRoute.remove(recorded.box, recorded.ssh):
+                    print(
+                        f"❌ {recorded.box} did not report the public route removed. Run this again; "
+                        "when the box no longer exists, add --box-gone."
+                    )
+                    return 1
         cls._forget()
-        restored = box_gone or cls._remote_access_restored(route)
+        restored = box_gone or cls._remote_access_restored(active or route)
         if restored:
             print(f"✅ The public route is off {route.box}.")
         return 0 if restored else 1

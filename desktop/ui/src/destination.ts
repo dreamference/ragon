@@ -165,6 +165,11 @@ export class Destination {
     this.settle(AT_START.turn, (start) => ("folder" in answer ? { ...start, folder: answer.folder, held: null } : { ...start, held: `${answer.failed} ${CHOOSE}` }));
   }
 
+  /** The editor's active file moved: a chat still in the folder the window was opened for goes to that file's folder (#6076). */
+  relaunch(folder: string): void {
+    if (this.current.turn === AT_START.turn && this.current.held === null && this.current.folder !== folder) this.put({ ...this.current, folder });
+  }
+
   /** A link that names no folder: the folder an earlier link named is not for its prompt, so the place before that one counts again. */
   withoutLink(front: Front): void {
     if (front.take() && this.current.held !== null && this.current.before) this.put(this.current.before);

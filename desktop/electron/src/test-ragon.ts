@@ -10,13 +10,14 @@ const WINDOWS = path.sep === "\\";
 
 /** Writes `source` (JavaScript for Node) as the runnable `name` in `dir`; returns what to run. */
 export function nodeScript(dir: string, name: string, source: string): string {
+  const realDir = fs.realpathSync.native(dir);
   if (WINDOWS) {
-    fs.writeFileSync(path.join(dir, `${name}.js`), source);
-    const runner = path.join(dir, `${name}.cmd`);
+    fs.writeFileSync(path.join(realDir, `${name}.js`), source);
+    const runner = path.join(realDir, `${name}.cmd`);
     fs.writeFileSync(runner, `@"${process.execPath}" "%~dp0${name}.js" %*\r\n`);
     return runner;
   }
-  const file = path.join(dir, name);
+  const file = path.join(realDir, name);
   fs.writeFileSync(file, `#!/usr/bin/env node\n${source}`);
   fs.chmodSync(file, 0o755);
   return file;

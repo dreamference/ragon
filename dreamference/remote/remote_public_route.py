@@ -30,6 +30,7 @@ import shlex
 import struct
 import tempfile
 import textwrap
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Final
@@ -695,6 +696,7 @@ echo {PUBLIC_REMOVED_MARK}
         ssh_to: str | None = None,
         box_log: bool = True,
         yes: bool = False,
+        before_box: Callable[[], None] | None = None,
     ) -> int:
         """`ragon-admin web public setup`: the box half of the second route (PW-11).
 
@@ -707,6 +709,7 @@ echo {PUBLIC_REMOVED_MARK}
             ssh_to: The user's SSH destination for the box, when not its name.
             box_log: False for `--no-box-log` (PW-48).
             yes: Do not ask before starting.
+            before_box: Called after the user confirmed, before anything is sent to the box.
 
         Returns:
             int: The exit status: 0 when the box reported the route ready.
@@ -743,6 +746,8 @@ echo {PUBLIC_REMOVED_MARK}
         if key is None:
             print("❌ Could not make the tunnel key.")
             return 1
+        if before_box:
+            before_box()
         if not cls.setup(control, public, key, ssh_to, box_log):
             return 1
         print(

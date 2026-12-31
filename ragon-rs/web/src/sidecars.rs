@@ -3,6 +3,7 @@
 //! audio, passed to the speech-to-text service for text. Both services are started by `ragon-admin
 //! images start` and `ragon-admin voice start`; neither is reached anywhere but on loopback.
 
+use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -39,17 +40,39 @@ pub fn image_name_ok(name: &str) -> bool {
         .is_some_and(|stem| stem.len() == 16 && stem.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
 }
 
-/// Reads a stored image. A link is refused: the store holds only files the service wrote.
-pub async fn read_image(store: &Path, name: &str) -> Option<Vec<u8>> {
+/// Reads a stored image. A Mac node can fall back to the daemon's private store over loopback.
+pub async fn read_image(store: &Path, name: &str, sidecar: Option<SocketAddr>) -> Option<Vec<u8>> {
     if !image_name_ok(name) {
         return None;
     }
     let path = store.join(name);
-    let metadata = tokio::fs::symlink_metadata(&path).await.ok()?;
-    if !metadata.is_file() {
+    // A link is refused: the local store holds only files the service wrote.
+    if tokio::fs::symlink_metadata(&path).await.is_ok_and(|metadata| metadata.is_file()) {
+        return tokio::fs::read(path).await.ok();
+    }
+    tokio::time::timeout(CONNECT_TIMEOUT, read_sidecar_image(sidecar?, name)).await.ok()?
+}
+
+async fn read_sidecar_image(addr: SocketAddr, name: &str) -> Option<Vec<u8>> {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode, header};
+    use hyper_util::rt::TokioIo;
+
+    let stream = TcpStream::connect(addr).await.ok()?;
+    let (mut client, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.ok()?;
+    tokio::spawn(connection);
+    let request = Request::get(format!("/images/{name}"))
+        .header(header::HOST, addr.to_string())
+        .header(header::CONNECTION, "close")
+        .body(Body::empty()).ok()?;
+    let response = client.send_request(request).await.ok()?;
+    if response.status() != StatusCode::OK
+        || response.headers().get(header::CONTENT_TYPE)?.as_bytes() != b"image/jpeg"
+    {
         return None;
     }
-    tokio::fs::read(&path).await.ok()
+    // Same upper bound as the image search service's full-size download.
+    to_bytes(Body::new(response.into_body()), 15 * 1024 * 1024).await.ok().map(|bytes| bytes.to_vec())
 }
 
 /// The media type of a recording, without parameters, when it is audio.
@@ -419,6 +442,27 @@ pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mac_sidecar_image_is_served_with_an_empty_local_store() {
+        use axum::{Router, routing::get};
+
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let jpeg = [0xff, 0xd8, 0xff, 0xd9];
+        let name = "0123456789abcdef.jpg";
+        let app = Router::new().route(
+            "/images/0123456789abcdef.jpg",
+            get(move || async move { ([(axum::http::header::CONTENT_TYPE, "image/jpeg")], jpeg.to_vec()) }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let store = tempfile::tempdir().unwrap();
+
+        assert_eq!(read_image(store.path(), name, Some(addr)).await.as_deref(), Some(jpeg.as_slice()));
+        assert!(read_image(store.path(), name, None).await.is_none());
+        assert!(read_image(store.path(), "../0123456789abcdef.jpg", Some(addr)).await.is_none());
+        server.abort();
+    }
 
     #[test]
     fn only_the_names_the_service_writes_are_images() {

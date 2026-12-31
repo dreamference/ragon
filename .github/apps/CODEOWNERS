@@ -2951,3 +2951,14 @@
 /runs/6349.sh @dreamference/web
 /runs/6371.sh                                    @dreamference/web
 /runs/6566.sh                                    @dreamference/desktop
+/runs/6333.sh @dreamference/desktop
+/runs/6305.sh                                           @dreamference/nodes
+/runs/6621.sh @dreamference/desktop
+/runs/6622.sh @dreamference/desktop
+/runs/6604.sh @dreamference/release
+/runs/5926.sh                                      @dreamference/messengers
+/runs/6076.sh                                    @dreamference/desktop
+/runs/6292.sh                                   @dreamference/quality
+/runs/6564.sh                                    @dreamference/desktop
+/runs/5479.sh @dreamference/models
+/runs/5500.sh @dreamference/nodes
