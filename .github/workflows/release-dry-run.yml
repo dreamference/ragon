@@ -58,6 +58,7 @@ jobs:
     outputs:
       run: ${{ steps.check.outputs.run }}
       version: ${{ steps.check.outputs.version }}
+      display: ${{ steps.check.outputs.display }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -71,7 +72,9 @@ jobs:
             echo "::error::no version=\"X.Y.Z\" in setup.py"
             exit 1
           fi
+          base=0.9.12  # this trial only: newer than the published 0.9.11.1
           echo "version=$base-dev.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "display=$base-dev.$GITHUB_RUN_NUMBER+g${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
           echo "version $base-dev.$GITHUB_RUN_NUMBER"
           echo "run=true" >> "$GITHUB_OUTPUT"
 
@@ -84,6 +87,8 @@ jobs:
     uses: ./.github/workflows/release-build.yml
     with:
       version: ${{ needs.gate.outputs.version }}
+      display_version: ${{ needs.gate.outputs.display }}
+      run_tests: false  # the suite runs in the run beside this one, on the same files
       # Everything a release can build, the clients, the Mac dmgs and the editor extension included
       # (a release dispatch leaves build_clients and build_ide_extension off by default); the rest at
       # the release's defaults.
@@ -228,7 +233,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/release-check-suites.yml
     with:
-      version: ${{ needs.gate.outputs.version }}
+      version: ${{ needs.gate.outputs.display }}
 
   # One issue for a failing dry run, found by its exact title: opened on the first failure, its body
   # replaced (and a comment added, so watchers hear of it) on each failure after, closed by the
