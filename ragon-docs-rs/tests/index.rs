@@ -1441,7 +1441,6 @@ os.execv(real, [real] + sys.argv[1:])
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #6705"]
 fn an_ocr_scope_stopped_from_outside_leaves_the_scan_waiting() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home) = scratch_home();

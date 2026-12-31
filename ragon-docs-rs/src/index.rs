@@ -1108,8 +1108,9 @@ fn run_phase(
         if remaining.is_empty() {
             break;
         }
-        // The worker stopped with files left: the one it was reading is the cause.
-        match current {
+        // The worker stopped with files left: the one it was reading is the cause, unless the
+        // stop came from outside.
+        match current.filter(|_| status != Stop::Outside) {
             Some((id, why)) => {
                 append_event(events, &(phase.failed)(id, why))?;
                 remaining.retain(|j| j.0 != id);
@@ -1142,9 +1143,6 @@ fn run_phase(
                     )),
                 }));
             }
-        }
-        if matches!(status, Stop::Outside) {
-            return Ok(Err(Outcome::Deferred("stopped (a model load?)".into())));
         }
     }
     Ok(Ok((peak_max, cap_used)))
