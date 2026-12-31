@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "টোকেন",
   "admin.usage.usageText.key": "নাম",
   "admin.usage.usageText.total": "মোট",
+  "admin.usage.usageText.ungrouped": "দল ছাড়া",
   "admin.palette.palette.title": "কমান্ড প্যালেট",
   "admin.palette.palette.input": "কমান্ড লিখুন",
   "admin.palette.palette.list": "কমান্ড",

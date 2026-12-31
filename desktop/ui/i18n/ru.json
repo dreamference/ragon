@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "Токены",
   "admin.usage.usageText.key": "Имя",
   "admin.usage.usageText.total": "Итого",
+  "admin.usage.usageText.ungrouped": "Без группы",
   "admin.palette.palette.title": "Палитра команд",
   "admin.palette.palette.input": "Введите команду",
   "admin.palette.palette.list": "Команды",

@@ -2772,6 +2772,10 @@
 /runs/6000.sh @dreamference/agent
 /runs/6476.sh @dreamference/desktop
 /runs/6500.sh @dreamference/desktop
+/runs/6569.sh @dreamference/desktop
+/runs/6567.sh @dreamference/desktop
+/runs/6565.sh @dreamference/desktop
+/runs/6563.sh @dreamference/desktop
 /runs/6446.sh @dreamference/desktop
 /runs/5964.sh @dreamference/web
 /runs/6438.sh @dreamference/desktop
@@ -2871,3 +2875,9 @@
 /runs/6256.sh                                      @dreamference/security
 /runs/6280.sh                                      @dreamference/release
 /runs/6283.sh                                      @dreamference/release
+
+/runs/6093.sh @dreamference/desktop
+/runs/6443.sh @dreamference/desktop
+/runs/6444.sh @dreamference/web
+/runs/6392.sh @dreamference/web
+/runs/6496.sh @dreamference/web

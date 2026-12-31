@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "Toki",
   "admin.usage.usageText.key": "Jina",
   "admin.usage.usageText.total": "Jumla",
+  "admin.usage.usageText.ungrouped": "Bila kikundi",
   "admin.palette.palette.title": "Reta ya amri",
   "admin.palette.palette.input": "Andika amri",
   "admin.palette.palette.list": "Amri",

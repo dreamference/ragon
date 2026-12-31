@@ -87,13 +87,6 @@ VIA_PHONE: Final[str] = "phone"
 ALLOWED_VIAS: Final[frozenset[str]] = frozenset({VIA_PAGE, VIA_KEY, VIA_PHONE, "cli"})
 ALLOWED_RESULTS: Final[frozenset[str]] = frozenset({"ok", "failed", "refused", "cancelled"})
 
-ALERT_FIELD_TO_KIND: Final[dict[str, str]] = {
-    "nodeDown": "node-down",
-    "diskFull": "disk-full",
-    "memoryPressure": "memory-pressure",
-    "backupFailed": "backup-failed",
-    "updateFailed": "update-failed",
-}
 PROBLEM_FIX_ACTIONS: Final[dict[str, str]] = {
     "disk-full": STORAGE_CLEAN,
     "backup-failed": "backup.now",
@@ -773,18 +766,13 @@ class AdminLocalReads:
     def alerts_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`alerts.list`: active alerts projected from live node health problems."""
         del inputs
+        from dreamference.admin.cluster_index_actions import alert_channels
         from dreamference.admin.runner import AdminRunner
         from dreamference.node.node_identity import NodeIdentity
 
         node_id = NodeIdentity.read() or ""
         stored_alerts = _read_json_dict(_state_dir() / "admin-alerts.json")
-        channels = dict.fromkeys(ALERT_FIELD_TO_KIND.values(), "dashboard")
-        raw_channels = stored_alerts.get("channels")
-        if isinstance(raw_channels, Mapping):
-            for kind in channels:
-                val = raw_channels.get(kind)
-                if val in ("dashboard", "dashboardAndPhone"):
-                    channels[kind] = str(val)
+        channels = alert_channels(stored_alerts)
         quiet_from = (
             str(stored_alerts["quietFrom"])
             if isinstance(stored_alerts.get("quietFrom"), str) and stored_alerts["quietFrom"]

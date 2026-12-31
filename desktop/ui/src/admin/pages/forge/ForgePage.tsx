@@ -101,10 +101,11 @@ export function ForgeCardView({ node, status, storage, onOpenLink }: {
       <dd>
         {!status
           ? text.unavailable
-          : !status.running && !status.repositoriesReadable
-            ? text.repositoriesNone
-            : !status.repositoriesReadable
-              ? text.repositoriesUnreadable
+          : !status.repositoriesReadable
+            // A list that was not read is "None" only where no Forge was ever set up.
+            ? !status.running && status.role === null && !(storage && storage.usage.repositories > 0)
+              ? text.repositoriesNone
+              : text.repositoriesUnreadable
               : status.repositories.length === 0
                 ? text.repositoriesNone
                 : status.repositories

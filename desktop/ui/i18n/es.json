@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "Fichas",
   "admin.usage.usageText.key": "Nombre",
   "admin.usage.usageText.total": "Total",
+  "admin.usage.usageText.ungrouped": "Sin grupo",
   "admin.palette.palette.title": "Paleta de comandos",
   "admin.palette.palette.input": "Escribe un comando",
   "admin.palette.palette.list": "Comandos",

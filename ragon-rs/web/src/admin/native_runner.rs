@@ -23,6 +23,8 @@ use crate::policy::{AdminCatalogue, AdminLists, POLICY_JSON, Policy};
 use super::job_runner::{self, Ending, Files};
 use super::{ask_actions, job_process, telemetry_export};
 
+static NODE_VERSION: OnceLock<&'static str> = OnceLock::new();
+
 const MAX_REQUEST_BYTES: usize = 1_048_576;
 const READ_WORKER_GREETING: &str = "{\"ready\":true,\"mode\":\"read-only\"}\n";
 const BAD_REQUEST_MSG: &str = "The request is not one JSON object with an action.";
@@ -308,6 +310,12 @@ fn is_developer_action(action: &str) -> bool {
 
 fn has_source_tree(home: &Path) -> bool {
     home.join("codex").is_dir() || home.join("desktop").is_dir()
+}
+
+/// Start the native runner with the version displayed by the launcher.
+pub fn run_cli_with_version(args: &[String], node_version: &'static str) -> i32 {
+    NODE_VERSION.get_or_init(|| node_version);
+    run_cli(args)
 }
 
 /// CLI entry point for `ragon admin-exec [--read-worker | --job <id>]`.
@@ -1142,7 +1150,9 @@ fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
         json!({
             "nodeId": node_id,
             "up": true,
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": NODE_VERSION.get().copied()
+                .or_else(|| option_env!("RAGON_VERSION").filter(|version| !version.is_empty()))
+                .unwrap_or(env!("CARGO_PKG_VERSION")),
             "platform": platform_code(),
             "hasSource": has_src,
             "sources": { "codex": has_src, "desktop": has_src },
@@ -1906,17 +1916,24 @@ fn action_audit(home: &Path, action: &str, inputs: &Value) -> Value {
     }
 }
 
+fn alert_channels(settings: &Value) -> Map<String, Value> {
+    let nested = settings.get("channels");
+    ALERT_KINDS.iter().map(|(_, kind)| {
+        // The notice filter gives legacy flat values priority when both layouts are present.
+        let value = settings.get(*kind).or_else(|| nested.and_then(|channels| channels.get(*kind)));
+        let channel = match value.and_then(Value::as_str) {
+            Some("dashboard and phone") => "dashboardAndPhone",
+            Some(value) => value,
+            None => "dashboard",
+        };
+        ((*kind).to_string(), json!(channel))
+    }).collect()
+}
+
 fn action_alerts_list(home: &Path) -> Value {
     let settings = read_json_file(&state_dir(home).join("admin-alerts.json"))
         .unwrap_or_else(|| json!({}));
-    let mut channels = Map::new();
-    for (_, kind) in ALERT_KINDS {
-        let val = settings
-            .get(*kind)
-            .and_then(Value::as_str)
-            .unwrap_or("dashboard");
-        channels.insert((*kind).to_string(), json!(val));
-    }
+    let channels = alert_channels(&settings);
     let (free, total) = host_disk_bytes(home);
     let alerts: Vec<_> = disk_problem(free, total)
         .into_iter()
@@ -1955,11 +1972,15 @@ fn action_alerts_set(home: &Path, inputs: &Value) -> Value {
     let Some(mut stored) = state_object_to_change(&path) else {
         return refused("Could not read alert settings.", "config_unwritable");
     };
+    let mut channels = stored.remove("channels").and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
     for (field, kind) in ALERT_KINDS {
-        if let Some(val) = inputs.get(*field).and_then(Value::as_str) {
-            stored.insert((*kind).to_string(), json!(val));
+        let legacy = stored.remove(*kind);
+        if let Some(val) = inputs.get(*field).and_then(Value::as_str).map(|val| json!(val)).or(legacy) {
+            channels.insert((*kind).to_string(), val);
         }
     }
+    stored.insert("channels".into(), Value::Object(channels));
     if let (Some(f), Some(t)) = (q_from, q_to) {
         stored.insert("quietFrom".into(), json!(f));
         stored.insert("quietTo".into(), json!(t));
@@ -1967,6 +1988,8 @@ fn action_alerts_set(home: &Path, inputs: &Value) -> Value {
     if atomic_write_json(&path, &Value::Object(stored.clone())).is_err() {
         return refused("Could not update alert settings.", "config_unwritable");
     }
+    let channels = alert_channels(&Value::Object(stored.clone()));
+    stored.insert("channels".into(), Value::Object(channels));
     stored.insert("changed".into(), json!(true));
     ok_answer("Alert settings updated.", Value::Object(stored))
 }
@@ -2956,6 +2979,43 @@ mod tests {
         assert_eq!(alert["detail"], "4 GB free");
         assert_eq!(alert["fixAction"], "storage.clean");
         assert_eq!(low["fields"]["items"], low["fields"]["alerts"]);
+    }
+
+    #[test]
+    fn native_alert_settings_round_trip_nested_and_legacy_channels() {
+        let home = tempfile::tempdir().unwrap();
+        let state = super::state_dir(home.path());
+        std::fs::create_dir_all(&state).unwrap();
+        let path = state.join("admin-alerts.json");
+        std::fs::write(&path, r#"{"channels":{"disk-full":"dashboardAndPhone","node-down":"dashboard"},"node-down":"dashboardAndPhone"}"#).unwrap();
+        let list = || super::run_one(home.path(), &serde_json::json!({"action": "alerts.list"}));
+        let before = list();
+        assert_eq!(before["fields"]["channels"]["disk-full"], "dashboardAndPhone");
+        assert_eq!(before["fields"]["channels"]["node-down"], "dashboardAndPhone");
+
+        let saved = super::run_one(home.path(), &serde_json::json!({
+            "action": "alerts.set", "inputs": {"nodeDown": "dashboard"}
+        }));
+        assert_eq!(saved["ok"], true, "{saved}");
+        let stored = super::read_json_file(&path).unwrap();
+        assert!(stored.get("node-down").is_none());
+        assert_eq!(stored["channels"]["node-down"], "dashboard");
+        assert_eq!(stored["channels"]["disk-full"], "dashboardAndPhone");
+        assert_eq!(list()["fields"]["channels"], saved["fields"]["channels"]);
+    }
+
+    #[test]
+    fn native_dashboard_reports_the_release_version() {
+        let Some(version) = option_env!("RAGON_VERSION").filter(|version| !version.is_empty()) else {
+            return;
+        };
+        let home = tempfile::tempdir().unwrap();
+        let config = super::config_dir(home.path());
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("node-advertise.json"), r#"{"port":0}"#).unwrap();
+
+        let answer = super::run_one(home.path(), &serde_json::json!({"action": "dashboard.summary"}));
+        assert_eq!(answer["fields"]["version"], version);
     }
 
     /// The card that Admin asks for names the chip of this machine: a Mac's own, and none elsewhere.

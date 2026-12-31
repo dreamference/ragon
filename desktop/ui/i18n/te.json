@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "టోకెన్లు",
   "admin.usage.usageText.key": "పేరు",
   "admin.usage.usageText.total": "మొత్తం",
+  "admin.usage.usageText.ungrouped": "సమూహం లేనివారు",
   "admin.palette.palette.title": "కమాండ్ ప్యాలెట్",
   "admin.palette.palette.input": "కమాండ్ టైప్ చేయండి",
   "admin.palette.palette.list": "కమాండ్లు",

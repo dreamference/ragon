@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "टोकन",
   "admin.usage.usageText.key": "नाम",
   "admin.usage.usageText.total": "कुल",
+  "admin.usage.usageText.ungrouped": "बिना समूह",
   "admin.palette.palette.title": "कमांड पालेट",
   "admin.palette.palette.input": "कमांड टाइप करें",
   "admin.palette.palette.list": "कमांड",

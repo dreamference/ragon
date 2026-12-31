@@ -46,9 +46,9 @@ export async function setRule(
 /** Drain waits for sessions, so it only runs after the admin confirmed it. */
 export async function setDrain(
   transport: PlacementTransport, node: string, drain: boolean, confirm: (line: string) => Promise<boolean>,
-): Promise<boolean | string> {
+): Promise<boolean | string | undefined> {
   const line = drain ? t["admin.placement.drainConfirm"](node) : t["admin.placement.undrainConfirm"](node);
-  if (!(await confirm(line))) return false;
+  if (!(await confirm(line))) return undefined;
   try {
     const reply = await transport.run(drain ? "node.drain" : "node.undrain", { name: node }) as { job?: string } | undefined;
     return reply?.job || true;

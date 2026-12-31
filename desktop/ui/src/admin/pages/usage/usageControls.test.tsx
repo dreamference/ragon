@@ -26,6 +26,7 @@ let asked: Record<string, unknown>[];
 let answers: boolean;
 let transport: Awaited<ReturnType<typeof connectAdmin>>;
 let saved: [string, string][];
+let groupRows: object[];
 
 const control = <E extends HTMLElement>(id: string) => host.querySelector<E>(`[data-admin-control="usage.${id}"]`)!;
 async function change(id: string, value: string): Promise<void> {
@@ -48,11 +49,12 @@ beforeEach(async () => {
   asked = [];
   answers = true;
   saved = [];
+  groupRows = reports.group;
   const fake = fakeNode({
     risks: { "node.user.usage": "read" },
     read(_, inputs) {
       asked.push(inputs);
-      return answers ? { rows: reports[String(inputs.by)], since: null } : undefined;
+      return answers ? { rows: inputs.by === "group" ? groupRows : reports[String(inputs.by)], since: null } : undefined;
     },
     act: () => { throw new Error("a report changes nothing"); },
   });
@@ -115,6 +117,30 @@ describe("the Usage page", () => {
     await press("export");
     expect(saved).toEqual([["usage-2026-12-21-2026-12-21-group.csv",
       "Group,Signed-in devices,Running sessions,Tokens,API keys\r\nlab,3,4,1234,2\r\n"]]);
+  });
+
+  it("labels ungrouped usage in the report and the CSV", async () => {
+    groupRows = [row("", 0, 0, 14, 0), row("lab", 3, 4, 1234, 2)];
+    await group("Group");
+    await press("show");
+    await group("Day");
+    await press("export");
+
+    expect.soft(drawn("tbody")).toEqual(["Ungrouped 0 0 14 0", "lab 3 4 1,234 2"]);
+    expect(drawn("tfoot")).toEqual(["Total 3 4 1,248 2"]);
+    expect.soft(saved).toEqual([["usage-2026-12-21-2026-12-21-group.csv",
+      "Group,Signed-in devices,Running sessions,Tokens,API keys\r\nUngrouped,0,0,14,0\r\nlab,3,4,1234,2\r\n"]]);
+  });
+
+  it("labels the Python node's ungrouped key the same way", async () => {
+    groupRows = [row("(ungrouped)", 0, 0, 14, 0)];
+    await group("Group");
+    await press("show");
+    await press("export");
+
+    expect.soft(drawn("tbody")).toEqual(["Ungrouped 0 0 14 0"]);
+    expect(saved).toEqual([["usage-2026-12-21-2026-12-21-group.csv",
+      "Group,Signed-in devices,Running sessions,Tokens,API keys\r\nUngrouped,0,0,14,0\r\n"]]);
   });
 
   it("hands the report to the browser as a file, on the page as the app draws it", async () => {

@@ -2131,5 +2131,6 @@
   "admin.forge.forgeText.backupDestinationWarnings.same_disk": "The backup folder is on the same disk as the forge. It does not protect against a disk failure.",
   "admin.forge.forgeText.backupDestinationWarnings.unavailable": "The selected backup destination is unavailable.",
   "admin.forge.forgeText.backupIncompleteCopies": "Backup did not reach its destination.",
-  "admin.backups.backupsText.jobUnread": "The progress of this job cannot be read. See Jobs for how it ended."
+  "admin.backups.backupsText.jobUnread": "The progress of this job cannot be read. See Jobs for how it ended.",
+  "admin.usage.usageText.ungrouped": "Ungrouped"
 }

@@ -243,6 +243,27 @@ def test_storage_clean_unused_images_checks_docker_exit_status(monkeypatch, tmp_
     assert prune_ok["fields"]["changed"] is True
 
 
+def test_alert_channels_keep_legacy_delivery_on_read_and_save(monkeypatch, tmp_path: Path) -> None:
+    _seed_home(monkeypatch, tmp_path)
+    path = tmp_path / "home/.local/state/dreamference/admin-alerts.json"
+    path.write_text(
+        json.dumps({"channels": {"disk-full": "dashboard"}, "disk-full": "dashboardAndPhone"}),
+        encoding="utf-8",
+    )
+    request = {"action": "alerts.list", "inputs": {}}
+    listed = AdminRunner.run(request, platform="linux")
+    assert listed["fields"]["channels"]["disk-full"] == "dashboardAndPhone"
+
+    saved = AdminRunner.run(
+        {"action": "alerts.set", "inputs": {"nodeDown": "dashboardAndPhone"}}, platform="linux"
+    )
+    assert saved["ok"] is True
+    assert "disk-full" not in json.loads(path.read_text(encoding="utf-8"))
+    listed = AdminRunner.run(request, platform="linux")
+    assert listed["fields"]["channels"]["disk-full"] == "dashboardAndPhone"
+    assert listed["fields"]["channels"]["node-down"] == "dashboardAndPhone"
+
+
 def test_alerts_placement_nodes_and_choices(monkeypatch, tmp_path: Path) -> None:
     node_id = _seed_home(monkeypatch, tmp_path)
     state = Path(tmp_path / "home/.local/state/dreamference")
