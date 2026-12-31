@@ -40,6 +40,7 @@ use base64::Engine as _;
 use chrono::DateTime;
 use chrono::Local;
 use chrono::NaiveTime;
+use chrono::TimeZone;
 use ragon_node_locator::NodeRole;
 use ragon_supervisor::night_service::Handed;
 use serde_json::Value;
@@ -592,10 +593,32 @@ fn run_once(places: &Places, ragon: &Path, node: &Handed, level: &dyn Fn() -> Re
     if node.airgapped {
         return vec![ragon_supervisor::night_service::AIRGAPPED.to_string()];
     }
+    let (start, end, _) = window(places);
+    let sample = Instant::now();
+    let now = Local::now();
+    if !inside(now.time(), start, end) {
+        return Vec::new();
+    }
+    let remaining = end.signed_duration_since(now.time());
+    let remaining = if remaining < chrono::TimeDelta::zero() {
+        remaining + chrono::TimeDelta::days(1)
+    } else {
+        remaining
+    };
+    let end_local = now.naive_local() + remaining;
+    // Use the real local endpoint when it exists, including either side of a repeated hour.
+    let localized = Local.from_local_datetime(&end_local);
+    let remaining = [localized.earliest(), localized.latest()]
+        .into_iter()
+        .flatten()
+        .find(|at| *at > now)
+        .map_or(remaining, |at| at.signed_duration_since(now));
+    let deadline = sample + remaining.to_std().unwrap_or_default();
     let host = node.host.as_str();
     let mut options = night_run::Options::new(ragon.to_path_buf());
     options.remote = Some(night_run::Remote { airgapped: node.airgapped, ..remote(places, host) });
-    options.judge = night_run::server_judge(host, &places.queue.join("logs"));
+    options.window_deadline = Some(deadline);
+    options.judge = night_run::server_judge(host, &places.queue.join("logs"), options.window_deadline);
     if options.judge.is_none() {
         return vec![format!("the model server at {host} does not answer; the tasks wait for it")];
     }

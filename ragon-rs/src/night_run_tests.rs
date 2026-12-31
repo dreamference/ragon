@@ -430,7 +430,7 @@ fn a_model_list_over_the_byte_limit_gives_no_judge() {
     let logs = scratch("model-list-limit");
     for (size, expected) in [(limit, Some((3.0, 8.0))), (limit + 1, None)] {
         let (host, handle) = model_server_stub(size);
-        let judge = server_judge(&host, &logs);
+        let judge = server_judge(&host, &logs, None);
         assert_eq!(judge.is_some(), expected.is_some(), "model list of {size} bytes");
         assert_eq!(judge.and_then(|judge| judge("issue", "a", "b")), expected, "model list of {size} bytes");
         let mut stop = std::net::TcpStream::connect(host.trim_start_matches("http://")).unwrap();
@@ -452,7 +452,7 @@ fn with_a_sign_in_only_its_proven_primary_is_asked_to_judge() {
     };
     crate::auth::store::bind(&home, None, record, false).unwrap();
     let (host, handle) = model_server_stub(4096);
-    let judge = server_judge(&host, &logs).unwrap();
+    let judge = server_judge(&host, &logs, None).unwrap();
     assert_eq!(judge("issue", "a", "b"), None);
     let mut stop = std::net::TcpStream::connect(host.trim_start_matches("http://")).unwrap();
     stop.write_all(b"GET /stop HTTP/1.1\r\n\r\n").unwrap();
@@ -513,7 +513,7 @@ fn the_primary_signed_in_to_judges_and_gets_its_own_bearer() {
     crate::auth::test_sign_in::sign_in(&home, "p1", &gate.ca_pem, Some(&entry));
     crate::proxy::trust_node_ca(gate.ca_pem.as_bytes(), Some("p1"), &gate.gate);
     let logs = scratch("judge-proven");
-    let judge = server_judge(&gate.gate, &logs).unwrap();
+    let judge = server_judge(&gate.gate, &logs, None).unwrap();
     assert_eq!(judge("issue", "a", "b"), Some((3.0, 8.0)));
 
     // A key of the run binds as a sign-in does: a server that proves nothing gets no question.

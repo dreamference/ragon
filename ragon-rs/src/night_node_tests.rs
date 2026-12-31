@@ -369,6 +369,10 @@ fn a_remote_run_works_the_task_in_the_sandboxes_folder_and_leaves_the_branch_the
 #[test]
 fn an_air_gapped_node_starts_no_task_and_works_it_once_the_gap_is_off() {
     let (_root, places, base) = node("airgap");
+    let now = Local::now();
+    let start = (now - chrono::TimeDelta::minutes(5)).format("%H:%M").to_string();
+    let end = (now + chrono::TimeDelta::minutes(5)).format("%H:%M").to_string();
+    std::fs::write(&places.config, format!("[night]\nwindow = \"{start}-{end}\"\n")).unwrap();
     assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "Add a line to hello.txt"))).0, 0);
     import(&places);
     let root = places.jobs.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
@@ -397,7 +401,6 @@ fn an_air_gapped_node_starts_no_task_and_works_it_once_the_gap_is_off() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #6275"]
 fn no_task_starts_after_the_window_closes() {
     use chrono::Timelike as _;
     use std::io::{BufRead, BufReader};
@@ -498,7 +501,7 @@ fn no_task_starts_after_the_window_closes() {
     assert!(!inside(Local::now().time(), win_start, win_end), "window should be closed now");
     let first_status = night::text(&ask(&places, "night-status", ID).1, "status");
     let second_status = night::text(&ask(&places, "night-status", second).1, "status");
-    assert_eq!(first_status, "done", "first task should finish: {said:?}");
+    assert_eq!(first_status, "interrupted", "running task should stop at the window end: {said:?}");
     assert_eq!(
         second_status,
         "queued",

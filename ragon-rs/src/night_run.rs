@@ -16,7 +16,7 @@
 //!
 //! Left to the Python runner: tasks for another node (`on`), resumed sessions and kept worktrees,
 //! refine, the commit inside the sandbox with the repository's hooks (here the commit runs with no
-//! hook, through `ragon_safegit`), and the window and the scheduling of parallel tasks.
+//! hook, through `ragon_safegit`), and the scheduling of parallel tasks.
 //!
 //! Tasks from other machines (`remote`) are worked by the Windows node's `ragon night node`
 //! (night_node.rs), with [`Remote`] set: only those tasks, each attempt's worktree in a folder the
@@ -109,6 +109,8 @@ pub struct Options {
     /// Set for a run of the tasks other machines handed over (`ragon night node`); None works this
     /// user's own tasks.
     pub remote: Option<Remote>,
+    /// End of the current unattended window. Explicit runs have no window deadline.
+    pub(crate) window_deadline: Option<Instant>,
 }
 
 /// How a run of tasks from other machines differs from a run of the user's own.
@@ -137,7 +139,16 @@ impl Options {
             judge: None,
             host: None,
             remote: None,
+            window_deadline: None,
         }
+    }
+
+    fn window_closed(&self) -> bool {
+        self.window_deadline.is_some_and(|end| Instant::now() >= end)
+    }
+
+    fn limit(&self, deadline: Instant) -> Instant {
+        self.window_deadline.map_or(deadline, |end| end.min(deadline))
     }
 }
 
@@ -195,7 +206,7 @@ pub fn run_cli(dir: &Path, args: &[String]) -> i32 {
             return 1;
         }
     };
-    options.judge = server_judge(&host, &dir.join("logs"));
+    options.judge = server_judge(&host, &dir.join("logs"), None);
     options.host = Some(host);
     let outcome = run(dir, &options);
     for line in &outcome.lines {
@@ -304,6 +315,9 @@ pub(crate) fn run_with_level(dir: &Path, options: &Options, level: &dyn Fn() -> 
     }
     let mut ended = Vec::new();
     for task in tasks {
+        if options.window_closed() {
+            break;
+        }
         let id = night::text(&task, "id");
         match level() {
             Ok(false) => {}
@@ -315,6 +329,9 @@ pub(crate) fn run_with_level(dir: &Path, options: &Options, level: &dyn Fn() -> 
                 lines.push(ragon_supervisor::job_service::level_unknown(&why));
                 break;
             }
+        }
+        if options.window_closed() {
+            break;
         }
         let record = run_task(dir, &task, options);
         lines.push(format!("{id}: {}", night::text(&record, "status")));
@@ -450,7 +467,7 @@ fn run_task(dir: &Path, task: &Value, options: &Options) -> Value {
     let _ = std::fs::create_dir_all(worktrees(dir, options.remote.as_ref()));
     let mut attempts = Vec::new();
     for k in 1..=n {
-        if cancel_requested(dir, &id) {
+        if cancel_requested(dir, &id) || options.window_closed() {
             break;
         }
         attempts.push(run_attempt(dir, task, k, options));
@@ -462,8 +479,10 @@ fn run_task(dir: &Path, task: &Value, options: &Options) -> Value {
         return transition(dir, &id, "cancelled", |_| {});
     }
     let candidates: Vec<&Attempt> = attempts.iter().filter(|a| a.status == "candidate").collect();
+    let cut_short = attempts.iter().any(|attempt| attempt.status == "interrupted")
+        || ((attempts.len() as u32) < n && options.window_closed());
     if candidates.is_empty() {
-        return no_candidate(dir, task, n, &attempts);
+        return no_candidate(dir, task, n, &attempts, cut_short);
     }
     let choice = choose(task, &candidates, options);
     let chosen = candidates
@@ -479,7 +498,7 @@ fn run_task(dir: &Path, task: &Value, options: &Options) -> Value {
             let repo = PathBuf::from(night::text(task, "repo"));
             let range = format!("{}..{branch}", night::text(task, "base"));
             let diff_stat = git(&repo, &["diff", "--stat", &range]).unwrap_or_default();
-            let best = best_of_record(dir, task, n, &attempts, Some(&choice));
+            let best = best_of_record(dir, task, n, &attempts, Some(&choice), cut_short);
             let mut result = attempt_result(chosen);
             result["branch"] = json!(branch);
             result["diff_stat"] = json!(diff_stat);
@@ -492,7 +511,7 @@ fn run_task(dir: &Path, task: &Value, options: &Options) -> Value {
             transition(dir, &id, "done", |task| task["result"] = result)
         }
         Err(error) => {
-            let best = best_of_record(dir, task, n, &attempts, Some(&choice));
+            let best = best_of_record(dir, task, n, &attempts, Some(&choice), cut_short);
             let result = json!({"last_message": format!("the chosen attempt could not be committed: {error}"), "best_of": best});
             transition(dir, &id, "failed", |task| task["result"] = result)
         }
@@ -580,7 +599,7 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
         .replace("{branch}", &format!("night/{id}"))
         .replace("{test_line}", &test_line)
         .replace("{task}", &night::text(task, "task"));
-    let deadline = started + options.task_timeout;
+    let deadline = options.limit(started + options.task_timeout);
     let env = task_env(dir, &id, options);
     let mut end = exec(options, &env, &worktree, &last, &attempt.log, &prompt, None, deadline);
     let mut session = thread_id(&attempt.log);
@@ -595,6 +614,10 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
         session = thread_id(&attempt.log).or(session);
     }
     attempt.last_message = read(&last);
+    if options.window_closed() {
+        interrupt_attempt(&repo, &mut attempt, started);
+        return attempt;
+    }
     attempt.timed_out = end == End::TimedOut;
     let changed = has_changes(&worktree);
     if !changed {
@@ -628,6 +651,10 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
         attempt.test_log = Some(test_log);
         // A test run may leave files behind; what is staged is the agent's change.
     }
+    if options.window_closed() {
+        interrupt_attempt(&repo, &mut attempt, started);
+        return attempt;
+    }
     let diff_path = logs.join(format!("{tag}.diff"));
     let diff = git_bytes(&worktree, &["diff", "--cached", "--binary"]).unwrap_or_default();
     let _ = std::fs::write(&diff_path, diff);
@@ -636,6 +663,12 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
     attempt.status = "candidate".to_string();
     attempt.wall_s = started.elapsed().as_secs();
     attempt
+}
+
+fn interrupt_attempt(repo: &Path, attempt: &mut Attempt, started: Instant) {
+    attempt.status = "interrupted".to_string();
+    attempt.wall_s = started.elapsed().as_secs();
+    remove_worktree(repo, &attempt.worktree, &attempt.branch);
 }
 
 /// How a child ended.
@@ -719,6 +752,9 @@ fn exec(
 /// Runs `command` in a Job Object (memory cap, the tree killed with it) until it exits or the
 /// deadline passes.
 fn capped_run(mut command: Command, memory: u64, deadline: Instant) -> End {
+    if Instant::now() >= deadline {
+        return End::TimedOut;
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return End::Spawn(error.to_string()),
@@ -733,7 +769,7 @@ fn capped_run(mut command: Command, memory: u64, deadline: Instant) -> End {
                 let _ = child.wait();
                 return End::TimedOut;
             }
-            Ok(None) => std::thread::sleep(POLL),
+            Ok(None) => std::thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now()))),
             Err(error) => return End::Spawn(error.to_string()),
         }
     }
@@ -773,7 +809,7 @@ fn run_tests(options: &Options, env: &[(&str, String)], worktree: &Path, test: &
         return ("untested".to_string(), String::new());
     };
     command.stdout(out).stderr(err);
-    let end = capped_run(command, options.task_memory, Instant::now() + options.test_timeout);
+    let end = capped_run(command, options.task_memory, options.limit(Instant::now() + options.test_timeout));
     let output = read(log);
     let lines: Vec<&str> = output.lines().collect();
     let tail = lines[lines.len().saturating_sub(TEST_TAIL_LINES)..].join("\n");
@@ -1029,9 +1065,9 @@ async fn judge_peer(home: &Path, url: &str) -> Option<(bool, Option<crate::auth:
 
 /// The judge on the model server at `host`, its answers appended to `logs/<id>.judge.jsonl`'s
 /// sibling `logs/judge.jsonl`; None when the server names no model.
-pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
+pub(crate) fn server_judge(host: &str, logs: &Path, deadline: Option<Instant>) -> Option<Box<Judge>> {
     let host = host.trim_end_matches('/').to_string();
-    let model = on_runtime({
+    let model = on_runtime(until_window(deadline, {
         let host = host.clone();
         async move {
             // A fresh process does not trust a primary's own CA yet: the bound primary is proven first.
@@ -1057,9 +1093,12 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
             let reply = judge_reply(response).await?;
             crate::served_card(&reply)?.get("id")?.as_str().map(str::to_string)
         }
-    })?;
+    }))?;
     let log = logs.join("judge.jsonl");
     Some(Box::new(move |issue: &str, a: &str, b: &str| {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return None;
+        }
         let user = format!(
             "<issue>\n{issue}\n</issue>\n\n<solution_A>\n{a}\n</solution_A>\n\n<solution_B>\n{b}\n</solution_B>\n\nRate the correctness of each solution from 1 (wrong) to 10 (certainly correct). End your answer with exactly these two lines:\nRATING_A: <1-10>\nRATING_B: <1-10>"
         );
@@ -1074,7 +1113,7 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
         let url = format!("{host}/v1/chat/completions");
         // A node with accounts refuses a model request without its bearer, and serves HTTPS signed
         // by its own CA: the client trusts that CA and carries the service key (AUTH §6, §13).
-        let answer = on_runtime(async move {
+        let answer = on_runtime(until_window(deadline, async move {
             let home = crate::auth::ragon_home()?;
             // With a sign-in or a key only the proven primary is asked. A plain server binds nothing.
             let (bound, peer) = judge_peer(&home, &url).await?;
@@ -1095,7 +1134,7 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
                 }
             };
             judge_reply(response).await?["choices"][0]["message"]["content"].as_str().map(str::to_owned)
-        });
+        }));
         let rated = answer.as_deref().and_then(ratings);
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log) {
             let entry = json!({"answer": answer, "ratings": rated.map(|(a, b)| [a, b])});
@@ -1163,6 +1202,13 @@ async fn judge_reply(response: reqwest::Response) -> Option<Value> {
     serde_json::from_slice(&body).ok()
 }
 
+async fn until_window<T>(deadline: Option<Instant>, future: impl std::future::Future<Output = Option<T>>) -> Option<T> {
+    match deadline {
+        Some(end) => tokio::time::timeout_at(end.into(), future).await.ok().flatten(),
+        None => future.await,
+    }
+}
+
 /// Runs a future to its end on a runtime of its own, in a thread of its own: `ragon` itself
 /// already runs on one, which cannot be blocked on from inside.
 fn on_runtime<T: Send + 'static>(future: impl std::future::Future<Output = Option<T>> + Send + 'static) -> Option<T> {
@@ -1218,9 +1264,11 @@ fn remove_worktree(repo: &Path, worktree: &Path, branch: &str) {
 
 /// A task none of whose attempts left a change: stalled, then no-change (a time-out counts as
 /// one), then failed.
-fn no_candidate(dir: &Path, task: &Value, n: u32, attempts: &[Attempt]) -> Value {
+fn no_candidate(dir: &Path, task: &Value, n: u32, attempts: &[Attempt], cut_short: bool) -> Value {
     let has = |status: &str| attempts.iter().any(|a| a.status == status);
-    let status = if has("stalled") {
+    let status = if cut_short {
+        "interrupted"
+    } else if has("stalled") {
         "stalled"
     } else if has("no-change") || has("timed-out") {
         "no-change"
@@ -1228,7 +1276,7 @@ fn no_candidate(dir: &Path, task: &Value, n: u32, attempts: &[Attempt]) -> Value
         "failed"
     };
     let last = attempts.iter().rev().find(|a| !a.last_message.is_empty());
-    let best = best_of_record(dir, task, n, attempts, None);
+    let best = best_of_record(dir, task, n, attempts, None, cut_short);
     let result = json!({
         "attempts": attempts.len(),
         "nudges": attempts.iter().map(|a| a.nudges).sum::<u32>(),
@@ -1259,7 +1307,7 @@ fn attempt_result(attempt: &Attempt) -> Value {
 }
 
 /// `result.best_of`, as `NightShiftBestOfN._record` writes it.
-fn best_of_record(dir: &Path, task: &Value, n: u32, attempts: &[Attempt], choice: Option<&Choice>) -> Value {
+fn best_of_record(dir: &Path, task: &Value, n: u32, attempts: &[Attempt], choice: Option<&Choice>, cut_short: bool) -> Value {
     let entries: Vec<Value> = attempts
         .iter()
         .map(|a| {
@@ -1302,7 +1350,9 @@ fn best_of_record(dir: &Path, task: &Value, n: u32, attempts: &[Attempt], choice
     if choice.is_some_and(|c| c.judge_calls > 0) {
         record["judge_log"] = json!(dir.join("logs").join("judge.jsonl").to_string_lossy());
     }
-    if (attempts.len() as u32) < n {
+    if cut_short {
+        record["why"] = json!("the node's Night Shift window closed");
+    } else if (attempts.len() as u32) < n {
         record["why"] = json!("the task was cancelled");
     }
     if let Some(choice) = choice {
