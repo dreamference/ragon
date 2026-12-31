@@ -192,6 +192,12 @@ def test_the_command_that_said_it_hands_over_without_the_old_name(
     assert [env.get("DREAMFERENCE_AGENT") for env in handed] == ["codex"]
 
 
+@pytest.mark.xfail(
+    os.name == "nt",
+    strict=True,
+    raises=IndexError,
+    reason="bug #5123: the autouse fixture replaces the native command",
+)
 def test_the_advisor_asks_the_native_server_without_the_old_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -275,6 +281,12 @@ def admin_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         ("diffusion-model.set", "Outcome", {"name": DEFAULT_DIFFUSION_MODEL}),
         ("adapter.list", "Report", {"available": False}),
     ],
+)
+@pytest.mark.xfail(
+    os.name == "nt",
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5123: the Admin actions in this fixture require a Linux node",
 )
 def test_admin_says_it_once_and_keeps_the_choice(
     action: str,
