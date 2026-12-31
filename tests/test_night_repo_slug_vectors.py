@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_job import NodeJob
 from dreamference.node.node_job_sender import NodeJobSender
+from dreamference.node.node_serve import GIT_PATH
 
 VECTORS = Path(__file__).resolve().parent.parent / "ragon-rs" / "vectors" / "night-repo-slugs.json"
 CASES = json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]
@@ -26,3 +28,11 @@ def test_the_vector_covers_an_empty_sender_a_long_name_and_a_name_with_nothing_l
     assert any(case["sender"] == "" for case in CASES)
     assert any(len(case["slug"]) == 80 for case in CASES)
     assert any(case["slug"].startswith("repo-") for case in CASES)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6808: the node takes ASCII repository names only")
+@pytest.mark.parametrize("folder", ["naïve repo", "Résumé", "日本", "é_x"])
+def test_the_node_accepts_the_name_of_a_checkout_with_a_non_ascii_folder(folder):
+    slug = NodeJobSender.repo_slug(f"/srv/ragon-vectors/{folder}")
+    assert GIT_PATH.fullmatch(f"/jobs/{slug}.git"), slug
+    assert NodeJob.repo_path(slug).name == f"{slug}.git"

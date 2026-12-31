@@ -138,6 +138,16 @@ fn a_repository_is_named_as_the_python_sender_names_it() {
 }
 
 #[test]
+#[ignore = "bug #6808"]
+fn the_node_accepts_the_name_of_a_checkout_with_a_non_ascii_folder() {
+    for folder in ["naïve repo", "Résumé", "日本", "é_x"] {
+        let slug = repo_slug(SENDER, &format!("/srv/ragon-vectors/{folder}"));
+        let path = format!("/jobs/{slug}.git");
+        assert_eq!(ragon_supervisor::job_cli::job_repo_slug(&path), Some(slug.as_str()), "{folder}");
+    }
+}
+
+#[test]
 fn the_request_has_the_keys_the_python_sender_sends_and_the_node_accepts_it() {
     let slug = repo_slug(SENDER, "/work/demo");
     let root = scratch("check");
