@@ -65,6 +65,15 @@ _MODEL = "qwen3.8-27b-nvfp4-dflash2"
 
 
 @pytest.fixture(autouse=True)
+def _no_advisor_service(monkeypatch):
+    """These tests start a normal server on a machine without an Advisor service."""
+    if sys.platform == "win32":
+        from dreamference.advisor.windows_service_manager import WindowsServiceManager
+
+        monkeypatch.setattr(WindowsServiceManager, "exists", lambda self: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_model_list(monkeypatch):
     """No server runs behind these starts, so none lists the context it holds."""
     monkeypatch.setattr(VLLMServerManager, "served_context", lambda self: None, raising=False)
@@ -443,10 +452,6 @@ def test_server_start_serves_the_model_that_init_saved(launched_after_init):
     assert "--speculative-config" not in cmd
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32", strict=True, raises=AssertionError,
-    reason="bug #6590: the fixture records the Windows Advisor service query",
-)
 def test_server_start_gives_the_engine_the_drafter_that_init_saved(launched_after_init):
     speculative = json.loads(_value(launched_after_init(), "--speculative-config") or "{}")
     assert speculative.get("model") == resolve_model_hf_repo("qwen2.5-coder-1.5b")
