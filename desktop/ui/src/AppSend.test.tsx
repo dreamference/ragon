@@ -1537,7 +1537,7 @@ describe("slash commands typed into the composer", () => {
 });
 
 describe("Shortcuts of the whole window", () => {
-  it.fails("Copy last code block ignores later command output (bug #6554)", async () => {
+  it("Copy last code block ignores later command output (bug #6554)", async () => {
     const writeText = fakeClipboard();
     const command = {
       type: "commandExecution", id: "later", source: "userShell", command: "ls", cwd: "/project", processId: null, status: "completed",

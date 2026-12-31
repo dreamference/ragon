@@ -3447,9 +3447,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     quickChat: () => { const front = destination.asks(); showView(front, "ask"); newQuestion(front); },
     // File > New Temporary Chat (Codex's Ctrl+Shift+N): an Ask question that is never saved, where the app can keep one so.
     temporaryChat: () => { const front = destination.asks(); showView(front, "ask"); newQuestion(front); setOpened(null); if (bridge.incognito.available()) { incognitoSwitches.current++; setIncognitoNext(true); } },
-    // The last fenced block of the chat on screen, copied as plain text.
+    // The last fenced block of an answer on screen, copied as plain text: command output is a `pre` too.
     copyLastCodeBlock: () => {
-      const blocks = document.querySelectorAll<HTMLElement>(".thread-pane .turns pre");
+      const blocks = document.querySelectorAll<HTMLElement>(".thread-pane .turns .item.agent .markdown pre");
       const text = blocks.length ? (blocks[blocks.length - 1].innerText ?? "") : "";
       if (text) void copyText(text.replace(/\n$/, "")).then((copied) => notice(desktopText(copied ? "codeBlockCopied" : "copyFailed")));
     },
