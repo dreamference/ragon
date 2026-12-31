@@ -64,7 +64,7 @@ impl<'a> Terminal<'a> {
     /// would ask for the whole text again. After an error nothing more is started.
     pub fn put(&self, text: &str) -> io::Result<()> {
         // Without a time limit of the user, an answer that came in time is still written.
-        if let Some(error) = self.over(self.env.deadline) {
+        if let Some(error) = self.over(self.env.time_limit()) {
             self.given_up.store(true, Ordering::Relaxed);
             return Err(error);
         }
@@ -74,7 +74,7 @@ impl<'a> Terminal<'a> {
             let reply = result.recv_timeout(TICK);
             self.line_open.store(matches!(reply, Ok(Ok(()))), Ordering::Relaxed);
             // `until` ends the wait for room. A text that is written is late only by the user's limit.
-            let until = if reply.is_ok() { self.env.deadline } else { Some(self.until) };
+            let until = if reply.is_ok() { self.env.time_limit() } else { Some(self.env.until(self.until)) };
             if let Some(error) = self.over(until) {
                 break error;
             }

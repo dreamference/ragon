@@ -13,10 +13,17 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ChildStdout;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 const TIME_LIMIT: Duration = Duration::from_secs(90);
+/// With the time limit on: how long a model that is loaded for each question may take to load, from the
+/// question. The time to answer starts once it has loaded (#4844).
+const LOAD_LIMIT: Duration = Duration::from_secs(180);
+/// How often a front that loads for a question is asked how far it is.
+const LOAD_POLL: Duration = Duration::from_millis(200);
+const LOADING: &str = "The advisor is loading its model";
 /// How long the start of a session waits for git, for all it asks together.
 const START_LIMIT: Duration = Duration::from_secs(2);
 const DISCOVERY_RETRY_MS: u64 = 10_000;
@@ -79,6 +86,9 @@ pub struct Env {
     /// The wait limit: 3 minutes interactive, 20 minutes for a background task (rulings 76, 77).
     pub wait: Duration,
     pub(crate) deadline: Option<Instant>,
+    /// The longest a load may take under the time limit: [`LOAD_LIMIT`].
+    pub load_limit: Duration,
+    load: Arc<Load>,
     /// When a hook's wait limit ends, with or without the time limit: git, the probe and the answer share it.
     collect_by: Option<Instant>,
     /// The advisor is the chain of Macs: a consult that fails is always said (`Setup::chain`).
@@ -125,6 +135,8 @@ impl Env {
             door: false,
             wait: Duration::from_secs(180),
             deadline: None,
+            load_limit: LOAD_LIMIT,
+            load: Arc::default(),
             collect_by: None,
             chain: false,
             queue_wait: Duration::from_secs(60),
@@ -231,6 +243,7 @@ impl Env {
     pub fn set_time_limit(&mut self, settings: &toml::Table, started: Instant) {
         let enabled = settings.get("features").and_then(|f| f.get("advisor_time_limit")).and_then(toml::Value::as_bool) == Some(true);
         self.deadline = enabled.then(|| started + self.wait.min(TIME_LIMIT));
+        self.load = Arc::new(Load { began: Some(started), ..Load::default() });
         // Inside the hook's own timeout, which would end it with nothing said.
         self.collect_by = Some(self.deadline.unwrap_or(started + self.wait));
     }
@@ -240,13 +253,34 @@ impl Env {
         self.collect_by
     }
 
+    /// `deadline`, or what stands in its place once the front has said that it loads.
+    pub(crate) fn until(&self, deadline: Instant) -> Instant {
+        self.load.until.lock().unwrap_or_else(PoisonError::into_inner).unwrap_or(deadline)
+    }
+
+    /// When the time limit ends, as far as it is known now.
+    pub(crate) fn time_limit(&self) -> Option<Instant> {
+        self.deadline.map(|deadline| self.until(deadline))
+    }
+
+    /// Says once, when the front has said so, that the model is loading.
+    pub(crate) fn say_loading(&self, display: &mut impl FnMut(&str) -> io::Result<()>) {
+        if self.load.unsaid.load(Ordering::Relaxed)
+            && display(&format!("{LOADING} (at most {} s).\n", self.load_limit.as_secs())).is_ok()
+        {
+            self.load.unsaid.store(false, Ordering::Relaxed);
+        }
+    }
+
     fn wait_limit(&self) -> Duration {
         if self.deadline.is_some() { self.wait.min(TIME_LIMIT) } else { self.wait }
     }
 
     /// The hook's `timeout_sec`: the wait limit plus the probe and the slack of ADV-T1.
     pub fn hook_timeout_secs(&self) -> u64 {
-        self.wait_limit().as_secs() + 30
+        // A load has a limit of its own in front of the time to answer.
+        let load = if self.deadline.is_some() { self.load_limit } else { Duration::ZERO };
+        (load + self.wait_limit()).as_secs() + 30
     }
 }
 
@@ -275,6 +309,62 @@ pub fn press_skip(file: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(folder)?;
     }
     std::fs::write(file, "skip\n")
+}
+
+/// Whether a text shown during a question is the loading line, which belongs to no answer.
+pub fn is_loading_notice(text: &str) -> bool {
+    text.starts_with(LOADING)
+}
+
+/// What a front that loads its model for each question has said of the question in progress.
+#[derive(Debug, Default)]
+struct Load {
+    /// When the time limit's clock started.
+    began: Option<Instant>,
+    /// The front says how far its load is.
+    reported: AtomicBool,
+    /// In place of the time limit's deadline.
+    until: Mutex<Option<Instant>>,
+    /// The loading line has yet to be shown.
+    unsaid: AtomicBool,
+}
+
+impl Load {
+    fn set_until(&self, until: Instant) {
+        *self.until.lock().unwrap_or_else(PoisonError::into_inner) = Some(until);
+    }
+}
+
+/// Asks the front how far its load is until it has loaded or the question has ended: while it loads the
+/// wait ends at the load limit, and once it has loaded the time to answer starts.
+fn watch_load(load: Arc<Load>, ep: Endpoint, probe_timeout: Duration, load_limit: Duration, answer: Duration, ended: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let mut loading = false;
+        while !ended.load(Ordering::Relaxed) {
+            match client::probe_load(&ep, probe_timeout).1.as_deref() {
+                Some("loading") if !loading => {
+                    loading = true;
+                    load.set_until(load.began.unwrap_or_else(Instant::now) + load_limit);
+                    load.unsaid.store(true, Ordering::Relaxed);
+                }
+                Some("loaded") => {
+                    load.set_until(Instant::now() + answer);
+                    return;
+                }
+                _ => {}
+            }
+            std::thread::sleep(LOAD_POLL);
+        }
+    });
+}
+
+/// Ends the watch of a load with the question.
+struct Ends(Arc<AtomicBool>);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// How a consult ended when it gave no answer.
@@ -354,19 +444,32 @@ fn consult(
         return Err(skipped_by_user());
     }
     let limit = env.deadline;
-    let remaining = move || match limit {
+    let ends = Ends(Arc::default());
+    let (load, load_limit, answer_limit) = (env.load.clone(), env.load_limit, env.wait.min(TIME_LIMIT));
+    let (watched, watch_over) = (load.clone(), ends.0.clone());
+    // The request's own limit: with a front that loads for a question, the longest both may take.
+    let remaining = move || match limit.map(|end| match load.began.filter(|_| load.reported.load(Ordering::Relaxed)) {
+        Some(began) => end.max(began + load_limit + answer_limit),
+        None => end,
+    }) {
         Some(end) => end.checked_duration_since(Instant::now()).filter(|t| !t.is_zero()).map(Some)
             .ok_or_else(|| ended("timeout", "advisor wait limit reached")),
         None => Ok(None),
     };
     let timeout = env.probe_timeout.min(remaining()?.unwrap_or(env.probe_timeout));
-    let probe = client::consult_probe(&endpoint, timeout, || env.skip_pressed()).ok_or_else(skipped_by_user)?;
+    let (probe, reported) = client::consult_probe(&endpoint, timeout, || env.skip_pressed()).ok_or_else(skipped_by_user)?;
     if env.skip_pressed() {
         return Err(skipped_by_user());
     }
     remaining()?;
     let model = match probe {
-        Probe::Ready(model) => model,
+        Probe::Ready(model) => {
+            if limit.is_some() && reported.is_some() {
+                watched.reported.store(true, Ordering::Relaxed);
+                watch_load(watched, endpoint.clone(), timeout, load_limit, answer_limit, watch_over);
+            }
+            model
+        },
         Probe::NotReady(state) => return Err(ended("skipped", format!("advisor model not ready ({state})"))),
         Probe::Down(why) => return Err(ended("skipped", format!("advisor not answering the probe: {why}"))),
     };
@@ -418,7 +521,10 @@ fn consult(
         }
     };
     std::thread::spawn(move || { let _ = tx.send(work()); });
-    wait_for_answer(deadline, env, Instant::now, |wait| rx.recv_timeout(wait))
+    wait_for_answer(deadline, env, Instant::now, |wait| {
+        env.say_loading(display);
+        rx.recv_timeout(wait)
+    })
 }
 
 fn wait_for_answer<T>(
@@ -431,7 +537,7 @@ fn wait_for_answer<T>(
     loop {
         let poll = Duration::from_millis(25);
         let wait = if env.deadline.is_some() {
-            let left = deadline.saturating_duration_since(now());
+            let left = env.until(deadline).saturating_duration_since(now());
             if left.is_zero() {
                 return Err(timeout());
             }
@@ -440,7 +546,7 @@ fn wait_for_answer<T>(
             poll
         };
         match receive(wait) {
-            Ok(_) if env.deadline.is_some() && now() >= deadline => return Err(timeout()),
+            Ok(_) if env.deadline.is_some() && now() >= env.until(deadline) => return Err(timeout()),
             Ok(result) => return result,
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(ended("error", "consult worker ended without an answer")),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -448,7 +554,7 @@ fn wait_for_answer<T>(
         if env.skip_pressed() {
             return Err(skipped_by_user());
         }
-        if now() >= deadline {
+        if now() >= env.until(deadline) {
             return Err(timeout());
         }
     }

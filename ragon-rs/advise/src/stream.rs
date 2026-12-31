@@ -251,14 +251,18 @@ pub(crate) fn consult(
                     tokio::select! {
                         biased;
                         _ = async { while !cancelled(env) && !gone.load(Ordering::Relaxed) { sleep(TICK).await; } } => Err(Error::Cancelled),
-                        _ = sleep_until(deadline.into()) => Err(Error::Timeout),
+                        // The deadline moves while a model is loaded for the question.
+                        _ = async { while std::time::Instant::now() < env.until(deadline) { sleep_until(Instant::from_std(env.until(deadline)).min(Instant::now() + TICK)).await; } } => Err(Error::Timeout),
                         result = response => result,
                     }
                 })
             });
-        let open = || !cancelled(env) && std::time::Instant::now() < deadline;
+        let open = || !cancelled(env) && std::time::Instant::now() < env.until(deadline);
         let mut waiting = String::new();
         loop {
+            if open() {
+                env.say_loading(display);
+            }
             let ended = match shown.recv_timeout(TICK) {
                 Ok(text) => {
                     waiting.push_str(&text);
@@ -288,7 +292,7 @@ pub(crate) fn consult(
         if gone.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if std::time::Instant::now() >= deadline {
+        if std::time::Instant::now() >= env.until(deadline) {
             return Err(Error::Timeout);
         }
         Ok(answer)

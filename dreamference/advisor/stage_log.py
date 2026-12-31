@@ -7,6 +7,8 @@ from typing import Final
 
 TAIL_BYTES: Final[int] = 64 * 1024  # only read the end of this start's log
 IN_LOG: Final[str] = "the reason is in the log"
+# The line with which a stage says that its load is over; its wait for the next one starts there.
+LOADED: Final[re.Pattern[bytes]] = re.compile(rb"^stage \d+: .* loaded in ", re.MULTILINE)
 NO_MEMORY: Final[str] = "not enough free memory"
 CLOSE_OTHERS: Final[str] = "Close other programs and try again"
 PROGRAM: Final[str] = r"ragon-(?:mac-stage|glm53-pair): "

@@ -250,7 +250,7 @@ fn parse_response(raw: &[u8]) -> Result<Response, String> {
 }
 
 pub fn probe(ep: &Endpoint, timeout: Duration) -> Probe {
-    model_from_reply(request(ep, "GET", "/v1/models", None, Some(timeout)))
+    model_from_reply(request(ep, "GET", "/v1/models", None, Some(timeout))).0
 }
 
 /// A probe owned by the consultation. The runtime drops the in-flight response on a skip,
@@ -259,12 +259,12 @@ pub(crate) fn consult_probe(
     ep: &Endpoint,
     timeout: Duration,
     skipped: impl Fn() -> bool + Send,
-) -> Option<Probe> {
+) -> Option<(Probe, Option<String>)> {
     std::thread::scope(|scope| {
         scope.spawn(move || {
             let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(runtime) => runtime,
-                Err(error) => return Some(Probe::Down(error.to_string())),
+                Err(error) => return Some((Probe::Down(error.to_string()), None)),
             };
             runtime.block_on(async {
                 tokio::select! {
@@ -279,7 +279,7 @@ pub(crate) fn consult_probe(
                     )),
                 }
             })
-        }).join().unwrap_or_else(|_| Some(Probe::Down("advisor probe worker ended".into())))
+        }).join().unwrap_or_else(|_| Some((Probe::Down("advisor probe worker ended".into()), None)))
     })
 }
 
@@ -323,20 +323,28 @@ async fn model_reply(ep: &Endpoint) -> Result<Response, String> {
     Ok(Response { status, body: String::from_utf8_lossy(body).into_owned() })
 }
 
-fn model_from_reply(reply: Result<Response, String>) -> Probe {
-    match reply {
+fn model_from_reply(reply: Result<Response, String>) -> (Probe, Option<String>) {
+    let mut load = None;
+    let probe = match reply {
         Err(e) => Probe::Down(e),
         Ok(r) if r.status != 200 => Probe::Down(format!("status {}", r.status)),
         Ok(r) => {
             let value: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
             let model = &value["data"][0];
-            let Some(id) = model["id"].as_str() else { return Probe::Down("no model listed".into()) };
-            match model["state"].as_str() {
-                None | Some("ready") => Probe::Ready(id.to_string()),
-                Some(state) => Probe::NotReady(state.to_string()),
+            load = model["load"].as_str().map(str::to_owned);
+            match (model["id"].as_str(), model["state"].as_str()) {
+                (None, _) => Probe::Down("no model listed".into()),
+                (Some(id), None | Some("ready")) => Probe::Ready(id.to_string()),
+                (Some(_), Some(state)) => Probe::NotReady(state.to_string()),
             }
         }
-    }
+    };
+    (probe, load)
+}
+
+/// Read the load signal from the front while the completion is in progress.
+pub(crate) fn probe_load(ep: &Endpoint, timeout: Duration) -> (Probe, Option<String>) {
+    model_from_reply(request(ep, "GET", "/v1/models", None, Some(timeout)))
 }
 
 /// One completion; blocks until the server answers (the caller owns the deadline).

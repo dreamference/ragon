@@ -26,7 +26,7 @@ from dreamference.advisor.pair_settings import OLD_PROGRAM as NO_EIGHT_BIT
 from dreamference.advisor.pair_settings import WEIGHTS, PairSettings
 from dreamference.advisor.released_program import ReleasedProgram
 from dreamference.advisor.stage_hello import StageHello
-from dreamference.advisor.stage_log import NO_MEMORY, StageLog
+from dreamference.advisor.stage_log import LOADED, NO_MEMORY, StageLog
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.start_memory import StartMemory
 from dreamference.advisor.state import AdvisorState
@@ -41,8 +41,6 @@ START_WAIT_S: Final[float] = 900.0  # a stage listens only once its weights are 
 NEXT_WAIT_S: Final[int] = 300  # how long a stage of a chain waits for the next one, after its load
 # What setup waits beyond that: a stage that gave up says why, and then frees tens of GB of weights.
 GIVE_UP_S: Final[float] = 60.0
-# The line with which a stage says that its load is over; its wait for the next one starts there.
-LOADED: Final[re.Pattern[bytes]] = re.compile(rb"^stage \d+: .* loaded in ", re.MULTILINE)
 POLL_S: Final[float] = 0.1
 ZOMBIE: Final[str] = "Z"
 LINK_BIND: Final[str] = "0.0.0.0"  # as the front binds the port for its primary

@@ -710,9 +710,28 @@ fn ask_a_loading_front(loading: Duration, answering: Duration) -> (bool, Duratio
 }
 
 #[test]
-#[ignore = "bug #4844"]
 fn the_time_to_answer_starts_once_the_pair_has_loaded() {
     let (answered, took, shown) = ask_a_loading_front(ms(3500), ms(300));
     assert!(answered, "a load of 3.5 s and an answer of 0.3 s under a limit of 2 s to answer: ended after {took:?}");
     assert!(shown.contains("loading"), "the load is not said: {shown:?}");
+}
+
+#[test]
+fn a_load_that_outlasts_its_limit_ends_the_question() {
+    let home = tempfile::tempdir().unwrap();
+    let mut env = env(home.path(), &loading_front(LONG, ms(100)), ms(1000), true);
+    env.load_limit = ms(2500);
+    env.stream = false;
+    let began = Instant::now();
+    assert!(ask_answer(&env, "q", home.path(), |_| Ok(())).is_err());
+    let took = began.elapsed();
+    assert!(took >= ms(2000) && took < ms(2500) + SOON, "{took:?}");
+    // The hook's own timeout holds the load and the answer behind it.
+    assert_eq!(env.hook_timeout_secs(), 33);
+}
+
+#[test]
+fn an_answer_that_outlasts_its_limit_after_the_load_ends_the_question() {
+    let (answered, took, _) = ask_a_loading_front(ms(1000), LONG);
+    assert!(!answered && took >= ms(2000) && took < ms(3000) + SOON, "{took:?}");
 }

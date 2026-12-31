@@ -5,7 +5,6 @@ import sys
 import time
 from pathlib import Path
 
-import pytest
 
 from dreamference.advisor.stage_generator import StageGenerator
 
@@ -41,7 +40,6 @@ def _seen(generator: StageGenerator, run, until: float = 10.0) -> list[str]:
     return [*states, generator.load]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4844: the front does not say how far the load is")
 def test_the_front_says_loading_then_loaded(tmp_path: Path) -> None:
     generator = StageGenerator(
         [sys.executable, "-c", STAGE], tmp_path, decode=lambda *_: "x"

@@ -243,6 +243,11 @@ fn manual(env: &ragon_advise::Env, question: &str, cwd: &Path, out: impl Write +
     let terminal = ragon_advise::terminal::Terminal::new(env, out);
     let mut failed = None;
     let answer = ragon_advise::hook::ask_answer(env, question, cwd, |text| {
+        // The loading line is not part of the answer, which follows on stdout.
+        if ragon_advise::hook::is_loading_notice(text) {
+            eprint!("{text}");
+            return Ok(());
+        }
         terminal.put(text).inspect_err(|error| failed = Some(error.to_string()))
     });
     let shown = terminal.line_is_open();

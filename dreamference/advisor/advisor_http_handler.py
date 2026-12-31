@@ -39,6 +39,9 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         state = "ready" if self.server.ready() else "loading"  # type: ignore[attr-defined]
         model = self.server.model  # type: ignore[attr-defined]
         answer: dict = {"data": [{"id": model, "object": "model", "state": state}]}
+        # A stage that is loaded for each question: how far the one in progress is.
+        if isinstance(load := getattr(self.server.generator, "load", None), str):  # type: ignore[attr-defined]
+            answer["data"][0]["load"] = load
         if peer := getattr(self.server, "peer", ""):  # at the port of the cluster's primary
             answer["peer"] = peer
         if peers := getattr(self.server, "peers", []):  # the other stages of a chain
