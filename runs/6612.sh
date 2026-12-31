@@ -4,6 +4,7 @@ set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 source "$RUN_REPO/runs/common.bash"
 start_run 6612 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+cd "$RUN_REPO"
 prepare_run_python
 run_pytest 3 tests/test_install_mac_node.py::test_reinstall_clears_interrupted_update_journal \
     tests/test_install_mac_node.py::test_a_reinstall_that_replaced_ragon_and_then_failed_clears_the_update_journal
