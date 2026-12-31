@@ -487,7 +487,7 @@ describe("window-side git", () => {
     expect(branch.diff).toContain("+++ b/new.txt");
   });
 
-  it.fails("pushes only the current upstream with push.default=matching (#5942)", async () => {
+  it("pushes only the current upstream with push.default=matching (#5942)", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-push-"));
     const root = path.join(dir, "local");
     const remote = path.join(dir, "remote.git");
@@ -529,7 +529,7 @@ describe("window-side git", () => {
     return { dir, root, origin, fork, refs: (remote) => run(remote, "for-each-ref", "--format=%(refname) %(objectname)") };
   }
 
-  it.fails.each([false, true])("does not push a branch onto an upstream of another name, force %s (#5942)", async (force) => {
+  it.each([false, true])("does not push a branch onto an upstream of another name, force %s (#5942)", async (force) => {
     const { dir, root, origin, refs } = featureTrackingMain();
     try {
       const before = refs(origin);
@@ -570,7 +570,7 @@ describe("window-side git", () => {
     }
   });
 
-  it.fails("a Force push replaces the current branch and no other branch or tag (#5942)", async () => {
+  it("a Force push replaces the current branch and no other branch or tag (#5942)", async () => {
     const { dir, root, origin, refs } = featureTrackingMain();
     try {
       run(root, "push", "-q", "origin", "feature");
@@ -618,7 +618,7 @@ describe("window-side git", () => {
     }
   }
 
-  it.fails.each<[string, string, (root: string) => void]>([
+  it.each<[string, string, (root: string) => void]>([
     ["push.default=matching and an upstream of another name", "push.default is matching", (root) => {
       run(root, "push", "-q", "origin", "feature");
       run(root, "commit", "-qm", "more", "--allow-empty");
@@ -667,7 +667,7 @@ describe("window-side git", () => {
     }
   });
 
-  it.fails("does not bring back an upstream branch deleted since the last fetch (#5942)", async () => {
+  it("does not bring back an upstream branch deleted since the last fetch (#5942)", async () => {
     const { dir, root, origin, refs } = featureTrackingMain();
     try {
       run(root, "push", "-q", "-u", "origin", "feature");
@@ -698,7 +698,7 @@ describe("window-side git", () => {
     }
   });
 
-  it.fails("makes the first push to the one remote, whatever its name (#5942)", async () => {
+  it("makes the first push to the one remote, whatever its name (#5942)", async () => {
     const { dir, root, fork, refs } = featureTrackingMain();
     try {
       run(root, "remote", "remove", "origin");

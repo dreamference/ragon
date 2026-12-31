@@ -958,7 +958,18 @@ const cases = {
     })];
   },
   "git/push": (f) => {
-    stubGit(f, [[gitStatusArgs, gitStatus], [["push", "--porcelain"], "pushed"]]);
+    const topic = "refs/heads/topic";
+    stubGit(f, [
+      [gitStatusArgs, gitStatus],
+      [["for-each-ref", "--format=%(push:remotename)%00%(push:remoteref)%00%(upstream:track)", topic], `origin\0${topic}\0\n`],
+      [["remote"], "origin\n"],
+      [["config", "--null", "--get-all", "branch.topic.remote"], "origin\0"],
+      [["config", "--null", "--get-all", "branch.topic.merge"], `${topic}\0`],
+      [["config", "--null", "--get-all", "push.default"], ""],
+      [["config", "--null", "--get-all", "remote.origin.push"], ""],
+      [["ls-remote", "--exit-code", "--", "origin", topic], `${sha}\t${topic}\n`],
+      [["push", "--porcelain", "--no-follow-tags", "--", "origin", `${topic}:${topic}`], "pushed"],
+    ]);
     return [{ root: f.home, thread, force: false }, value("pushed", () => {
       expect(f.offline).toHaveBeenCalledExactlyOnceWith(thread, "a push", f.home);
     })];

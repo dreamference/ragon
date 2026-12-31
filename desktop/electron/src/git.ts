@@ -731,15 +731,78 @@ export async function commit(root: string, message: unknown, all: boolean): Prom
   return (await git(root, ["rev-parse", "HEAD"])).trim();
 }
 
-/** Pushes the current branch, setting its upstream the first time; a click runs it, never a timer. */
+/** Every value git has for a setting, in its order. */
+async function configured(root: string, key: string): Promise<string[]> {
+  try {
+    return (await git(root, ["config", "--null", "--get-all", key])).split("\0").slice(0, -1);
+  } catch (error) {
+    if (error instanceof GitError && error.exitCode === 1) return [];
+    throw error;
+  }
+}
+
+/**
+ * Where Push sends `branch`: to its upstream, or to its own name on the push remote when that is another remote or there is
+ * no upstream yet. Settings that say anything else are refused, never followed: naming the target goes round git's own refusals.
+ */
+async function pushTarget(root: string, branch: string): Promise<{ remote: string; ref: string; first: boolean }> {
+  const own = `refs/heads/${branch}`;
+  const fields = "%(push:remotename)%00%(push:remoteref)%00%(upstream:track)";
+  const [named, ruled, track] = (await git(root, ["for-each-ref", `--format=${fields}`, own])).trimEnd().split("\0");
+  const followed = (await configured(root, `branch.${branch}.remote`)).at(-1);
+  const remotes = (await git(root, ["remote"])).split("\n").filter(Boolean);
+  const remote = named || (remotes.length === 1 ? remotes[0] : "origin");
+  const apart = followed !== undefined && remote !== followed;
+  const merges = apart ? [] : await configured(root, `branch.${branch}.merge`);
+  const deleted = () => new GitError(`the upstream branch ${merges[0]} no longer exists on ${remote}: choose another upstream, or push from a terminal to create it again`);
+  let upstream = merges.join(" and ");
+  if (upstream && track === "[gone]") {
+    // A clone of an empty repository names an upstream that never was: nothing of that remote is known then.
+    if (await git(root, ["for-each-ref", "--count=1", `refs/remotes/${remote}/`])) throw deleted();
+    upstream = "";
+  }
+
+  const mode = (await configured(root, "push.default")).at(-1) ?? "simple";
+  const follows = mode === "upstream" || mode === "tracking";
+  if (mode === "nothing") throw new GitError("push.default is nothing, so git pushes only what is named: push from a terminal, or change push.default");
+  if (mode === "matching" && upstream !== own) {
+    throw new GitError(`push.default is matching, but ${own} has no upstream of the same name on ${remote}: push from a terminal, or change push.default`);
+  }
+  if (follows && apart) {
+    throw new GitError(`push.default is ${mode}, but ${own} goes to ${remote} and its upstream is on ${followed}: push from a terminal, or change push.default`);
+  }
+  if (upstream && upstream !== own && !(follows && merges.length === 1)) {
+    // A branch started from origin/main must not land on main.
+    throw new GitError(`${own} tracks ${remote} ${upstream}, not a branch of its own name: change its upstream, or push from a terminal`);
+  }
+  const ref = upstream || own;
+  const rules = await configured(root, `remote.${remote}.push`);
+  if (rules.length > 1 || (rules.length === 1 && ruled !== ref)) {
+    throw new GitError(`the push rules of ${remote} (remote.${remote}.push) do not simply send ${own} to ${ref}: push from a terminal`);
+  }
+
+  // The branch may be deleted there since the last fetch; the push would create it again.
+  if (upstream) {
+    await git(root, ["ls-remote", "--exit-code", "--", remote, ref]).catch((error) => {
+      throw error instanceof GitError && error.exitCode === 2 ? deleted() : error;
+    });
+  }
+  return { remote, ref, first: !upstream && !apart };
+}
+
+/**
+ * Pushes the current branch and nothing else, setting its upstream the first time; Force replaces that one branch, only while
+ * it is as last seen. A click runs it, never a timer.
+ */
 export async function push(root: string, force: boolean): Promise<string> {
   const current = await status(root);
   if (!current.branch) throw new GitError("HEAD is detached: create a branch before pushing");
   if (!current.head) throw new GitError("Make an initial commit first");
-  const args = ["push", "--porcelain"];
-  if (force) args.push("--force-with-lease");
-  if (!current.upstream) args.push("--set-upstream", "origin", current.branch);
-  return (await git(root, args, undefined, 300_000)).trim();
+  const { remote, ref, first } = await pushTarget(root, current.branch);
+  const args = ["push", "--porcelain", "--no-follow-tags"];
+  if (force) args.push(`--force-with-lease=${ref}`);
+  if (first) args.push("--set-upstream");
+  return (await git(root, [...args, "--", remote, `refs/heads/${current.branch}:${ref}`], undefined, 300_000)).trim();
 }
 
 /**
