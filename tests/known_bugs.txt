@@ -31,3 +31,4 @@
 5892 ide/vscode/src/extension.test.ts::open/editor shows a project folder in this window's Explorer (bug #5892)
 5004 tests/test_install_node_ps1.py::test_an_install_settles_kept_models_and_leaves_the_environment_alone
 5258 tests/test_install_mac_node.py::test_a_node_without_its_service_is_not_called_advertised
+5255 ragon-rs/src/node_job_macos.rs::a_primarys_status_start_and_stop_are_requests_a_mac_knows

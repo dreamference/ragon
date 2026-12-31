@@ -692,6 +692,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Tracker #5255: the refusal names the three, and the other platforms' route table has them.
+    #[test]
+    #[ignore = "bug #5255"]
+    fn a_primarys_status_start_and_stop_are_requests_a_mac_knows() {
+        for op in ["status", "start", "stop"] {
+            assert_ne!(parse_operation(op), Operation::Refused, "{op}");
+            for more in [format!("{op} --name other"), format!("{op} x"), format!("{op};id")] {
+                assert_eq!(parse_operation(&more), Operation::Refused, "{more}");
+            }
+        }
+        assert_eq!(parse_operation("install"), Operation::Refused);
+    }
+
     #[test]
     fn other_operations_get_linuxs_refusal() {
         let paths = Paths { jobs_dir: "/nonexistent".into(), socket: "/nonexistent/s".into(), authorized_keys: None, node_files: None };
