@@ -3374,3 +3374,26 @@ def test_a_bundle_carries_the_matrix_ca_and_its_fingerprint(monkeypatch):
         MatrixCertificateAuthority.ca_certificate()
     )
     assert len(bundle["matrix_ca_fingerprint"]) == 64
+
+
+def test_status_gives_the_days_of_the_relay_certificate_it_names(monkeypatch, capsys):
+    _public_set_up()
+    now = datetime.datetime.now(datetime.UTC)
+    days = {"relay.crt": 12, "control-plane.crt": 800}
+    monkeypatch.setattr(
+        RemoteCertificateAuthority,
+        "expiry",
+        classmethod(lambda cls, c: now + datetime.timedelta(days=days[c.name], hours=1)),
+    )
+    monkeypatch.setattr(RemoteBox, "unit_states", classmethod(lambda cls, d, ssh_to=None: None))
+    monkeypatch.setattr(
+        RemoteBox,
+        "check_public_port",
+        classmethod(lambda cls, d, ca: {"own": "verified", "other": "closed"}),
+    )
+    monkeypatch.setattr(
+        RemotePublicCertificate, "describe", classmethod(lambda cls, c: {"issuer": "x", "days": 63})
+    )
+    RemoteAccess.status()
+    line = next(x for x in capsys.readouterr().out.splitlines() if "(the relay's)" in x)
+    assert "valid 12 more days" in line and "remote setup` to reissue" in line, line
