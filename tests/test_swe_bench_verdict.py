@@ -384,6 +384,59 @@ def test_compare_refuses_an_old_merge_of_unlike_shards(compare_inputs, tmp_path)
     assert "unknown" in result.stderr.lower()
 
 
+def _unlike_merge(kind):
+    """A manifest of a run merged from shards of different forms, with the label to put on it."""
+    if kind == "old-parallel":
+        return _old_merge(1, 3), "parallel 3"
+    if kind == "old-standard":
+        return _old_merge(1, 3), "standard"
+    if kind == "named":
+        return {**_old_merge(1, 3), "benchmark_form": "unknown"}, "parallel 3"
+    # A merge of merges: the shards' counts look alike, only the written form remembers.
+    return {**_old_merge(3, 3), "benchmark_form": "unknown"}, "parallel 3"
+
+
+_UNLIKE_MERGES = ("old-parallel", "old-standard", "named", "of-merges")
+_LABEL_BUG = "bug #5427: a label on the grading overrides a merge of unlike shards"
+
+
+@pytest.mark.xfail(strict=True, reason=_LABEL_BUG)
+@pytest.mark.parametrize("kind", _UNLIKE_MERGES)
+def test_verdict_refuses_an_unlike_merge_whose_grading_is_labelled(tmp_path, kind):
+    manifest, label = _unlike_merge(kind)
+    grading = {"benchmark_form": label}
+    merged = _form_report(tmp_path / "merged", IDS, manifest=manifest, grading=grading)
+    other = _form_report(tmp_path / "other", IDS, grading=grading)
+    result = _verdict_cli(tmp_path, [merged], [other])
+    assert result.returncode != 0, result.stdout
+    assert "benchmark form unknown" in result.stderr
+
+
+@pytest.mark.xfail(strict=True, reason=_LABEL_BUG)
+@pytest.mark.parametrize("kind", _UNLIKE_MERGES)
+def test_compare_refuses_an_unlike_merge_whose_grading_is_labelled(compare_inputs, tmp_path, kind):
+    ids = (tmp_path / "subset.txt").read_text(encoding="utf-8").split()
+    manifest, label = _unlike_merge(kind)
+    _form_report(tmp_path / "merged", ids, manifest=manifest, grading={"benchmark_form": label})
+    other = "triple" if label == "parallel 3" else "single"
+    result = subprocess.run(
+        [*compare_inputs, "--run", "merged", "--run", other],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2, result.stderr
+    assert "unknown" in result.stderr.lower()
+
+
+def test_verdict_takes_the_label_of_a_merge_of_equal_shards(tmp_path):
+    grading = {"benchmark_form": "parallel 3"}
+    merged = _form_report(tmp_path / "merged", IDS, manifest=_old_merge(3, 3), grading=grading)
+    result = _verdict_cli(tmp_path, [merged], [merged], "--json")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["baseline_forms"] == ["parallel 3"]
+
+
 @pytest.mark.parametrize(("count", "form"), [(1, "standard"), (3, "parallel 3")])
 def test_verdict_keeps_the_form_of_an_old_merge_of_equal_shards(tmp_path, count, form):
     merged = _form_report(tmp_path / "merged", IDS, manifest=_old_merge(count, count))
