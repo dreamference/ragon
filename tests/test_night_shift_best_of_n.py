@@ -26,6 +26,7 @@ from test_night_shift import (  # noqa: F401 - fixtures
     write_ragon_standin,
 )
 
+from dreamference.config import config_path_resolver
 from dreamference.night_shift import (
     ChooserCandidate,
     NightShiftBestOfN,
@@ -37,6 +38,7 @@ from dreamference.night_shift import (
     NightShiftTaskRun,
     StrategyHints,
 )
+from dreamference.night_shift.night_shift_autofill import NightShiftAutofill
 from dreamference.night_shift.night_shift_task_run import PREAMBLE
 from dreamference.night_shift.strategy_hints import DEFAULT_HINTS, HINT_INTRO
 from dreamference.node.group_endpoint.door_request import DoorRequest
@@ -1280,3 +1282,42 @@ def test_a_missing_git_identity_refuses_before_any_attempt(bon, monkeypatch, bes
     assert "user.name and user.email" in record["result"]["last_message"]
     assert list(bon["night"].glob("logs/*")) == []
     assert branches(bon["repo"]) == []
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6199: the repository's [night] best_of is not read")
+def test_scheduled_run_from_home_reads_repo_best_of_and_user_autofill(bon, fake_host, monkeypatch):  # noqa: F811 - the imported fixture
+    """A scheduled window starts in HOME: autofill is the user's, best_of the task repository's."""
+    user = config_path_resolver.GLOBAL_DREAMFERENCE_CONFIG_PATH
+    user.parent.mkdir(parents=True, exist_ok=True)
+    user.write_text("[night]\nautofill = true\nautofill_max = 2\nbest_of = 3\n", encoding="utf-8")
+    monkeypatch.delenv("DREAMFERENCE_CONFIG_PATH", raising=False)
+    home = Path.home()
+    assert not (home / "dreamference.toml").exists()
+    monkeypatch.chdir(home)
+    filled = []
+    monkeypatch.setattr(
+        NightShiftAutofill,
+        "fill",
+        classmethod(lambda cls, night, repo, ragon, today, limit: filled.append(limit) or []),
+    )
+    repo = bon["repo"]
+    (repo / "dreamference.toml").write_text("[night]\nbest_of = 2\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "two attempts")
+    # An uncommitted edit does not count: the value is the one of the task's base commit.
+    (repo / "dreamference.toml").write_text("[night]\nbest_of = 4\n", encoding="utf-8")
+    monkeypatch.setenv("FAKE_BON_PLAN", json.dumps(["bad", "GOOD", "fine", "fine"]))
+    record = queue(bon["night"], repo, test=TEST)
+
+    status = NightShiftRunner.run(
+        minutes=5,
+        idle_minutes=0,
+        night_dir=bon["night"],
+        ragon_bin=bon["ragon"],
+        vllm_host="http://x",
+    )
+
+    assert status == 0
+    assert filled == [2]
+    best = NightShiftQueue.read(bon["night"], record["id"])["result"]["best_of"]
+    assert (best["n"], best["ran"]) == (2, 2)
