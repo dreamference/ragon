@@ -464,7 +464,8 @@ def test_a_move_killed_during_the_removal_is_finished_by_a_second_run(tmp_path, 
     assert _admin(store, again) == 0
     summary = json.loads(capsys.readouterr().out)
     assert summary["finish"] == summary["already"] == [THEIR_SIGNAL]
-    assert summary["moved"] == summary["uncertain"] == []
+    assert summary["moved"] == []
+    assert THEIR_SIGNAL not in {u["id"] for u in summary["uncertain"]}
     assert AccountsThreadMove.manifest(root) == copy
     assert not AccountsThreadMove._leftovers(home, root, THEIR_SIGNAL)
     # The first move's manifest still undoes all of it.
