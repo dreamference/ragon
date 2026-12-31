@@ -4,7 +4,7 @@
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 6533 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
-copy_source desktop/electron desktop/shared ragon-rs/web
+copy_source desktop/electron desktop/shared desktop/ui ragon-rs/web
 mkdir "$fixture/real-temp"
 ln -s "$fixture/real-temp" "$fixture/temp"
 export TMPDIR="$fixture/temp"
