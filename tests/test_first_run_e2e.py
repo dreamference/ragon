@@ -22,13 +22,27 @@ pytestmark = pytest.mark.installed_binary
 
 
 class ModelServer(ThreadingHTTPServer):
-    """Loopback endpoint that stays unavailable until the launch step activates it."""
+    """Loopback endpoint that listens only once the launch step has started the server.
+
+    `server start` refuses a port another program listens on; until then this one is only kept.
+    """
 
     def __init__(self, home: Path, answer: str):
-        super().__init__(("localhost", 0), ModelHandler)
+        super().__init__(("localhost", 0), ModelHandler, bind_and_activate=False)
+        self.server_bind()
         self.home = home
         self.answer = answer
         self.requests: list[dict] = []
+        self.over = threading.Event()
+        self.listening = False
+
+    def serve_once_started(self) -> None:
+        while not (self.home / "serving").is_file():
+            if self.over.wait(0.02):
+                return
+        self.listening = True
+        self.server_activate()
+        self.serve_forever()
 
 
 class ModelHandler(BaseHTTPRequestHandler):
@@ -124,12 +138,14 @@ def first_run_fixture(tmp_path: Path, candidate: Path, request) -> Iterator[Firs
         encoding="utf-8",
     )
     with ModelServer(tmp_path, "" if scenario == "empty-answer" else ANSWER) as server:
-        thread = threading.Thread(target=server.serve_forever)
+        thread = threading.Thread(target=server.serve_once_started)
         thread.start()
         try:
             yield FirstRunFixture(tmp_path, bin_dir, server, scenario)
         finally:
-            server.shutdown()
+            server.over.set()
+            if server.listening:
+                server.shutdown()
             thread.join()
 
 

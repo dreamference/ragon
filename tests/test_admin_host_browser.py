@@ -20,12 +20,13 @@ from tests.test_accounts_page_browser import (  # noqa: F401 - the gate and the 
     NODE,
     PASSWORD,
     PLAYWRIGHT_DIR,
+    RAGON,
     pytestmark,
     stack,
 )
 
 DRIVER = Path(__file__).with_name("admin_host_driver.js")
-RESULT = "Applied 1 fix(es)"
+RESULT = "Applied 1 host fix(es)"
 
 # `ragon-admin` with the machine's fixed places in the test's folder: the root helper's file and its
 # owner, and where `sar` is looked for (the machine that runs the test may have a real one).
@@ -107,7 +108,13 @@ def test_host_page_fixes_a_failed_check_and_shows_the_job_and_the_new_result(
     machine,
     stack,  # noqa: F811
 ) -> None:
-    config = stack["store"].path.parent / "home" / ".config" / "dreamference"
+    home = stack["store"].path.parent / "home"
+    # Asked for the air-gap level, the node runs the installed `ragon`; none reads as on, and an
+    # air-gapped node downloads no package.
+    installed = home / ".local" / "share" / "dreamference" / "ragon" / "bin" / "ragon"
+    installed.parent.mkdir(parents=True)
+    installed.symlink_to(RAGON)
+    config = home / ".config" / "dreamference"
     config.mkdir(parents=True)
     (config / "node-id").write_text("00000000-0000-4000-8000-000000000001\n")
     (config / "node-advertise.json").write_text(json.dumps({"name": "box", "auth": "primary"}))

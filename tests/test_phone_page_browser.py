@@ -15,11 +15,13 @@ Gated like tests/test_accounts_page_browser.py.
 import asyncio
 import base64
 import datetime
+import hashlib
 import json
 import os
 import re
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import tempfile
@@ -37,6 +39,7 @@ import pytest
 
 from dreamference.vllm_server import model_gate_cloud as cloud
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_tls import LOOPBACK_NAME, ModelGateTls
 from tests import test_stale_model_e2e as agents
 from tests.test_accounts_page_browser import (  # noqa: F401 - the gate and the shared helpers
     NODE,
@@ -163,10 +166,22 @@ def switch(home: Path, *words: str) -> None:
     )
 
 
+def own_primary(home: Path) -> Path:
+    """Makes the machine of `home` the primary whose tokens `stack` signs: its id and its certificate."""
+    settings = home / ".config" / "dreamference"
+    settings.mkdir(parents=True, exist_ok=True)
+    (settings / "node-id").write_text("node-1\n", encoding="utf-8")
+    folder = home / ".local" / "share" / "dreamference" / "tls"
+    return Path(ModelGateTls.ensure(folder, [LOOPBACK_NAME, "127.0.0.1"]))
+
+
 def sign_in_node(home: Path, gate: int) -> None:
     """`ragon login` on the node, at the primary's gate: a cloud task goes out as this sign-in."""
-    env = {**os.environ, "HOME": str(home), "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{gate}"}
-    words = [RAGON, "login", "--username", "alice", "--password-stdin"]
+    origin = f"https://{LOOPBACK_NAME}:{gate}"
+    env = {**os.environ, "HOME": str(home), "DREAMFERENCE_VLLM_HOST": origin}
+    authority = ssl.PEM_cert_to_DER_cert((own_primary(home) / "ca.pem").read_text())
+    confirmed = ["--fingerprint", hashlib.sha256(authority).hexdigest()]
+    words = [RAGON, "login", "--username", "alice", "--password-stdin", *confirmed]
     done = subprocess.run(
         words, input=PASSWORD + "\n", env=env, capture_output=True, text=True, timeout=90
     )
@@ -325,6 +340,7 @@ def test_the_page_is_off_until_it_is_switched_on_and_off_again_after(
     assert answers() == [404] * 4
     assert phone("go", to="/phone") == 404
     phone("go", to="/")
+    own_primary(tmp_path / "home")
     switch(tmp_path / "home", "on")
     assert answers() == [200, 200, 200, 400]  # the last: an empty form
     phone.attach()
@@ -335,10 +351,12 @@ def test_the_page_is_off_until_it_is_switched_on_and_off_again_after(
 
 @contextmanager
 def primary(
-    accounts: str, state: Path, model_server: ThreadingHTTPServer
+    accounts: str, state: Path, model_server: ThreadingHTTPServer, home: Path
 ) -> Iterator[tuple[int, str]]:
     """The primary's gate with cloud tasks on and one environment: its port and the environment's id."""
     state.mkdir()
+    node = {"node_id": "node-1", "name": "box", "accounts": True}
+    (state / "node.json").write_text(json.dumps(node), encoding="utf-8")
     (state / cloud.CLOUD_FILE).write_text(json.dumps({"enabled": True, "host": "linux"}))
     environment = cloud.CloudTasks(str(state)).add_environment(
         "acme", "https://forge.example/acme/repo.git"
@@ -351,6 +369,7 @@ def primary(
         ("127.0.0.1", model_server.server_address[1]),
         str(state),
         accounts=(host, int(port)),
+        tls_dir=str(own_primary(home)),
     )
     listening = loop.run_until_complete(gate.start())
     running = threading.Thread(target=loop.run_forever, daemon=True)
@@ -368,13 +387,14 @@ def tasks(state: Path) -> dict[str, dict[str, Any]]:
     return cloud.CloudTasks(str(state)).load()["tasks"]
 
 
-def unsigned(port: int) -> int:
+def unsigned(port: int, home: Path) -> int:
     """The gate's answer to a create without a credential."""
     request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/backend-api/wham/tasks", data=b"{}", method="POST"
+        f"https://{LOOPBACK_NAME}:{port}/backend-api/wham/tasks", data=b"{}", method="POST"
     )
+    trusted = ssl.create_default_context(cafile=str(own_primary(home) / "ca.pem"))
     with pytest.raises(urllib.error.HTTPError) as refused:
-        urllib.request.urlopen(request, timeout=10)
+        urllib.request.urlopen(request, timeout=10, context=trusted)
     return refused.value.code
 
 
@@ -385,8 +405,8 @@ def test_the_cloud_form_starts_a_task_of_the_signed_in_account_at_the_primary(
     tmp_path: Path,
 ) -> None:
     state = tmp_path / "gate"
-    with primary(stack["accounts"], state, model) as (port, environment):
-        assert unsigned(port) == 401
+    with primary(stack["accounts"], state, model, tmp_path / "home") as (port, environment):
+        assert unsigned(port, tmp_path / "home") == 401
         assert tasks(state) == {}
         switch(tmp_path / "home", "on", "--primary", f"127.0.0.1:{port}")
         assert phone("go", to="/phone") == 200
@@ -560,7 +580,7 @@ def test_the_cloud_form_starts_a_task_on_the_public_front(
 ) -> None:
     opened, home = outside
     state = tmp_path / "gate"
-    with primary(stack["accounts"], state, model) as (port, environment):
+    with primary(stack["accounts"], state, model, home) as (port, environment):
         switch(home, "on", "--primary", f"127.0.0.1:{port}")
         sign_in_node(home, port)
         opened("fill", at="#env", text=environment)

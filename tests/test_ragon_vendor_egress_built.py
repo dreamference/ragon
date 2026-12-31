@@ -11,6 +11,7 @@ primary.
 import json
 import os
 import queue
+import ssl
 import subprocess
 import sys
 import threading
@@ -20,9 +21,10 @@ from pathlib import Path
 
 import pytest
 from remote_conform import environment
-from test_remote_conform_t11 import StandInServer, VendorProxy, sign_in
+from test_remote_conform_t11 import PRIMARY, StandInServer, VendorProxy, sign_in
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, SERVER_KEY, ModelGateTls
 from tests.built_ragon import built_here
 
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
@@ -47,8 +49,18 @@ class Primary(StandInServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Handler)
         self.paths: list[str] = []
+        self.turns_signed: list[bool] = []
+        self.ca: Path | None = None
         self.url = f"http://127.0.0.1:{self.server_address[1]}"
         threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def prove(self, folder: Path) -> None:
+        """Proves itself over TLS from here on, as `ragon` asks of the primary it is signed in to."""
+        files = Path(ModelGateTls.ensure(folder, ["localhost"]))
+        self.ca = files / CA_CERT
+        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.tls.load_cert_chain(files / SERVER_CERT, files / SERVER_KEY)
+        self.url = f"https://localhost:{self.server_address[1]}"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -70,6 +82,12 @@ class Handler(BaseHTTPRequestHandler):
             model = {"id": "stand-in", "object": "model", "max_model_len": 32768}
             listing = {"object": "list", "data": [model]}
             self.answer(200, "application/json", json.dumps(listing).encode())
+        elif self.server.ca and self.path == "/ragon/v1/info":
+            who = dict.fromkeys(("node_id", "node_name", "primary_id", "primary_name"), PRIMARY)
+            info = {**who, "accounts": True, "follows": None}
+            self.answer(200, "application/json", json.dumps(info).encode())
+        elif self.server.ca and self.path == "/ragon/v1/ca.pem":
+            self.answer(200, "application/x-pem-file", self.server.ca.read_bytes())
         else:
             self.answer(404, "application/json", b"{}")
 
@@ -79,6 +97,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/v1/responses":
             self.answer(404, "application/json", b"{}")
             return
+        self.server.turns_signed.append("authorization" in self.headers)
         said = {"type": "output_text", "text": "hi"}
         item = {"type": "message", "role": "assistant", "id": "m1", "content": [said]}
         events = [
@@ -168,7 +187,7 @@ def recorders():
 def start_env(home: Path, primary: Primary, proxy: VendorProxy) -> dict:
     through = f"http://127.0.0.1:{proxy.port}"
     env = environment(home)
-    env.update(HTTPS_PROXY=through, HTTP_PROXY=through, NO_PROXY="127.0.0.1")
+    env.update(HTTPS_PROXY=through, HTTP_PROXY=through, NO_PROXY="127.0.0.1,localhost")
     env["DREAMFERENCE_VLLM_HOST"] = primary.url
     return env
 
@@ -179,11 +198,14 @@ def test_a_session_reaches_no_vendor_and_reports_no_usage(tmp_path, recorders, s
     primary, proxy = recorders
     home, work = tmp_path / "home", tmp_path / "work"
     work.mkdir()
+    if signed_in:
+        primary.prove(tmp_path / "tls")
     env = start_env(home, primary, proxy)
     if signed_in:
-        sign_in(home)
+        sign_in(home, primary)
     turn(env, work)
     assert "/v1/responses" in primary.paths, primary.paths
+    assert set(primary.turns_signed) == {signed_in}  # the account's turn, or nobody's
     assert [path for path in primary.paths if "analytics" in path] == []
     assert proxy.lines == []
 
