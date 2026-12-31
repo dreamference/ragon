@@ -28,7 +28,13 @@ work=$(mktemp -d) || exit 1
 (cd "$repo" && tar -cf - --exclude=target ragon-rs) | tar -xf - -C "$work" || exit 1
 rm -f "$work/ragon-rs/Cargo.toml"
 manifest=$work/ragon-rs/watchdog/Cargo.toml
-CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target} cargo test --manifest-path "$manifest" \
-    --lib linux::tests:: 2>&1 | tee "$work/log" || exit 1
-# A name that matches no test would pass as well.
-grep -q '^test result: ok\. [1-9]' "$work/log" && result=PASS
+tests=(
+    linux::tests::a_lock_on_another_device_is_not_the_updates_and_a_missed_read_is_repeated
+    linux::tests::a_look_does_not_disturb_the_update_and_sees_its_lock
+)
+for test in "${tests[@]}"; do
+    CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target} cargo test --manifest-path "$manifest" \
+        --lib "$test" -- --exact 2>&1 | tee "$work/log" || exit 1
+    grep -q '^test result: ok\. 1 passed;' "$work/log" || exit 1
+done
+result=PASS
