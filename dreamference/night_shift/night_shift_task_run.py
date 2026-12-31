@@ -270,9 +270,7 @@ class NightShiftTaskRun:
             problem = (
                 None if self.remote or self.author else self.identity_problem(self._git, self.repo)
             )
-            if problem:
-                return self._finish("failed", note=problem)
-            return self._run()
+            return self._finish("failed", note=problem) if problem else self._run()
         except Exception as error:  # A runner bug must not leave the task `running` forever.
             return self._finish("failed", note=f"night run error: {error}")
 

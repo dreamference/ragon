@@ -34,6 +34,9 @@ from dreamference.runner.safe_git import SafeGit
 # How often a waiting run asks the nodes about the tasks it sent.
 POLL_S: Final[float] = 120.0
 
+# What git says when the other side takes no history from a shallow clone.
+SHALLOW_REFUSED: Final[str] = "shallow update not allowed"
+
 # The most a task's text may be, as sent to a node.
 MAX_TASK_CHARS: Final[int] = 20_000
 
@@ -159,7 +162,7 @@ class NightShiftRemote:
             pushed = cls._git_with(record, slug, "push", ref, repo)
             if pushed.returncode != 0:
                 why = f"could not reach {record['name']} ({pushed.stderr.strip()[-200:]})"
-                if "shallow update not allowed" in pushed.stderr:
+                if SHALLOW_REFUSED in pushed.stderr:
                     why = (
                         f"{record['name']} cannot take the history of a shallow clone "
                         "(run `git fetch --unshallow` in this repository)"
