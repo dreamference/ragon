@@ -192,9 +192,6 @@ async fn lists_for_slashes(server: &Server, node: &str, action: &str, inputs_val
     let parts = server.admin.parts();
     let mut lists = AdminLists::new();
     let (Some(entry), Some(inputs)) = (catalogue.actions().get(action), inputs_value.as_object()) else { return Ok(lists) };
-    if !parts.fleet.nodes().iter().any(|known| known.id == node) {
-        return Ok(lists);
-    }
     let mut sources = std::collections::BTreeSet::new();
     for (field, value) in inputs {
         let slashed = |item: &Value| item.as_str().is_some_and(|text| text.contains('/'));
@@ -212,6 +209,12 @@ async fn lists_for_slashes(server: &Server, node: &str, action: &str, inputs_val
     if !sources.is_empty() && caller.key.is_some() {
         let effective = resolve(server, caller, action, inputs_value);
         key_confirmation(server, caller, headers, named_route, action, inputs_value, &effective).ok_or(())?;
+    }
+    // After the grant: an answer before it must not depend on which nodes are paired.
+    if !parts.fleet.nodes().iter().any(|known| known.id == node) {
+        return Ok(lists);
+    }
+    if !sources.is_empty() && caller.key.is_some() {
         let record = live_key_record(&parts, caller).ok_or(())?;
         let primary = authoritative_primary(parts.fleet.as_ref());
         let visible = |op: &registry::Operation| discovery::permitted(server, caller, Some(&record), op, node, primary.as_deref());

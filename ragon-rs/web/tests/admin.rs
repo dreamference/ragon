@@ -693,7 +693,6 @@ async fn an_admin_key_passes_only_for_its_actions() {
 
 /// Tracker #4403: a key without the grant learns nothing about which nodes are paired.
 #[tokio::test]
-#[should_panic(expected = "bug #4403")]
 async fn a_key_without_the_grant_is_answered_alike_for_a_paired_and_an_unknown_node() {
     let env = env("t4403-key", true, &[]).await;
     key_user(&env, "admin", json!({}));
