@@ -4442,6 +4442,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const frontTab = paneActive;
     // The keys below run no command of the table; a pop-out has no dialog to stop them.
     const refused = refusal.current();
+    // The composer and its Stop key are out of sight while the account is not known; stopping a turn needs no account.
+    if (!known && composerHere && selected?.activeTurnId && matches(event, keyAction("stopTurn"))
+        && !document.querySelector('[aria-modal="true"], [role="menu"]')) {
+      event.preventDefault();
+      stop();
+      return;
+    }
     if (refused) {
       if (!editableFocus() && threadRequests.length && (matches(event, keyAction("approve")) || matches(event, keyAction("decline")))) {
         event.preventDefault();
@@ -5446,6 +5453,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <div className="composer-mirror" role="status">
             <span>{ACCOUNT_HIDDEN}</span>
             <span className="spacer" />
+            {composerHere && selected?.activeTurnId ? <button className="link-button" onClick={stop}>{sharedText("admin.sidecars.sidecarsText.stop")}</button> : null}
             <button className="link-button" onClick={() => void readAccount(true)}>Try again</button>
           </div>
         )}

@@ -842,7 +842,7 @@ describe("#6120 Work attachment refusal", () => {
 });
 
 describe("a turn that runs while it cannot be read who is signed in (#6600)", () => {
-  it.fails("is still stopped by the button and by Escape (bug #6600)", async () => {
+  it("is still stopped by the button and by Escape (bug #6600)", async () => {
     account = ANN;
     await open();
     await openChat();
