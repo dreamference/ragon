@@ -237,7 +237,7 @@ mod bound_record {
         install_remote(state.path(), codex.path());
         for start in [1, 2] {
             assert_eq!(searches_of(test, codex.path(), ""), 0, "start {start} with the advisor of another machine");
-            assert_eq!(hooks(), 3);
+            assert_eq!(hooks(), 4);
         }
         assert!(std::fs::read_to_string(&config).unwrap().starts_with(users.trim_end()), "the user's own hook stays");
     }
@@ -306,7 +306,7 @@ mod bound_record {
         let file = ragon_airgapped::user_config_file().unwrap();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let config = codex.path().join("config.toml");
-        for (level, hooks, consults) in [("off", 0, 0), ("verdict", 3, 0), ("auto", 3, 1)] {
+        for (level, hooks, consults) in [("off", 0, 0), ("verdict", 4, 0), ("auto", 4, 1)] {
             std::fs::write(&file, format!("[advisor]\nlevel = \"{level}\"\n")).unwrap();
             export_setup_env_for(Some("exec"));
             register(codex.path(), false);
