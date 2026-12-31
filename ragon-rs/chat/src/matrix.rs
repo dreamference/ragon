@@ -1060,7 +1060,7 @@ mod tests {
             record.lock().unwrap().push(uri.path().to_string());
             async { axum::Json(serde_json::json!({ "event_id": "$e" })) }
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let root = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         for body in ["before the rebind", "after it"] {
