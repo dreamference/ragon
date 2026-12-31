@@ -382,6 +382,13 @@ function attachSurface(
         const inner = watchImpl(folder, (name) => {
           listener(name);
           if (name !== null && name !== AUTH_FILE && path.basename(name) === selfName) {
+            // The folder itself was touched, and this watch may be dead. A folder made again within a
+            // tick has the old one's inode and time of birth, so its identity does not tell (#6634).
+            if (authWatch && authWatch.handle === handle) {
+              authWatch.handle.close();
+              authWatch = null;
+              authUnseen = true;
+            }
             ensureAuthWatch();
           }
         }, () => {

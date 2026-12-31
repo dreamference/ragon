@@ -952,7 +952,7 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
     }
   });
 
-  test.fails("bug #6634: a CODEX_HOME replaced under an unchanged directory identity is watched again", async () => {
+  test("a CODEX_HOME replaced under an unchanged directory identity is watched again", async () => {
     let status: unknown = SIGNED_IN_ADA;
     // The folder stays what it is to stat, as ext4 has it for a folder made again within a tick.
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-tick-"));
