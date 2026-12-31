@@ -627,6 +627,33 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  it.fails("keeps an automation whole when its second folder cannot be moved to the trash (bug #6782)", () => {
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      const daily = { id: "kept", kind: "cron", name: "Daily", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] };
+      localAutomationsRequest(codexHome, home, "POST", "/api/automations", daily);
+      const toml = path.join(codexHome, "automations", "kept", "automation.toml");
+      const before = fs.readFileSync(toml, "utf8");
+      const remove = () => localAutomationsRequest(codexHome, home, "DELETE", "/api/automations/kept");
+      const rename = fs.renameSync;
+      const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (path.basename(String(to)) === "sidecar") throw Object.assign(new Error("EBUSY: fixture"), { code: "EBUSY" });
+        rename(from, to);
+      });
+      try {
+        expect(remove).toThrow("EBUSY: fixture");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(fs.readFileSync(toml, "utf8")).toBe(before);
+      expect(fs.existsSync(path.join(codexHome, "ragon-automations", "kept", "ragon.toml"))).toBe(true);
+      expect(fs.readdirSync(path.join(codexHome, "automations-trash"))).toEqual([]);
+      expect(remove()).toEqual({ deleted: "kept" });
+    } finally {
+      cleanup();
+    }
+  });
+
   // Bug #3879: as `ragon web` says it (automations-sched/src/api.rs).
   it("says that a requirements file cannot be read where `ragon web` does not answer", async () => {
     const { home, codexHome, cleanup } = tempHome();
