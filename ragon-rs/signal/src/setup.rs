@@ -913,4 +913,26 @@ mod tests {
         assert!(!memory_allows(2 * gib + 1, 1), "2 GB above one existing instance's 768 MB cap");
         assert!(memory_allows(2 * gib + unit::MEMORY_MAX_BYTES * 3, 3));
     }
+
+    /// `ragon pair signal` refuses a node nobody is signed in on, so nothing is linked before it (#1147).
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #1147"]
+    fn bug_1147_setup_stops_before_linking_when_nobody_is_signed_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ragon-signal-signed-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let asked = |name: &str, status: &str| {
+            let ragon = dir.join(name);
+            std::fs::write(&ragon, format!("#!/bin/sh\necho '{status}'\n")).unwrap();
+            std::fs::set_permissions(&ragon, std::fs::Permissions::from_mode(0o755)).unwrap();
+            require_account(&ragon)
+        };
+        let node = r#""reachable":true,"accounts":true,"setup":false"#;
+        let nobody = asked("nobody", &format!(r#"{{{node},"signedIn":false,"apiKey":false}}"#));
+        assert!(nobody.is_err_and(|why| why.contains("ragon login")), "{nobody:?}");
+        assert_eq!(asked("session", &format!(r#"{{{node},"signedIn":true}}"#)), Ok(()));
+        assert_eq!(asked("key", &format!(r#"{{{node},"signedIn":false,"apiKey":true}}"#)), Ok(()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
