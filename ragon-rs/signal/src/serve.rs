@@ -2771,6 +2771,25 @@ done
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Bug #5397: the text of a refusal is the app-server's own and may name a private file or hold
+    /// control characters. Log and status have a fixed sentence instead, for the owner and a group.
+    #[tokio::test]
+    async fn a_refusals_own_words_never_reach_the_log_or_the_status() {
+        let dir = std::env::temp_dir().join(format!("signal-free-text-{:032x}", rand::random::<u128>()));
+        let mut daemon = fake_daemon(&dir, 1);
+        daemon.runtime_dir = Some(dir.join("run"));
+        let refusal = |id: u64| Incoming::Message(json!({ "id": id, "error": { "code": -32600, "message": "cannot read \"divorce papers.pdf\"\u{1b}[2J\u{202e}\u{7}" } }));
+        for (id, pending, said) in [(1, Pending::OpenThread, "no thread was opened"), (2, Pending::OpenGroupThread { group: "g1".to_string() }, "no thread was opened for a Signal group")] {
+            daemon.translator.expect(&json!(id), pending);
+            daemon.on_incoming(refusal(id)).await;
+            assert_eq!(daemon.last_error.as_deref(), Some(format!("{said}: another reason, which this log leaves out").as_str()));
+        }
+        daemon.write_status(true);
+        let status = std::fs::read_to_string(dir.join("run/status.json")).unwrap();
+        assert!(status.contains("which this log leaves out") && !status.contains("divorce"), "{status}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn dropped_notifications_are_told_to_the_owner_once_and_counted_in_the_status() {
         let dir = exclusive_dir();

@@ -1035,6 +1035,67 @@ fn a_refused_thread_leaves_its_reason_in_the_bridges_log() {
     }
 }
 
+/// Runs one test of this file again in a child process, whose standard error it returns.
+fn log_of_child(test: &str, child: &str) -> String {
+    let output = std::process::Command::new(std::env::current_exe().unwrap()).args([test, "--exact", "--nocapture", "--include-ignored"]).env(child, "1").output().unwrap();
+    let log = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "{log}");
+    log
+}
+
+/// What another program says in a refusal nobody foresaw: a file's name, a terminal's control characters.
+const FREE_TEXT: &str = "cannot read \"divorce papers.pdf\"\u{1b}[2J\u{202e}\u{7}";
+
+/// Bug #5397: the text of a refusal is the app-server's own and may name a private file or hold
+/// control characters. The log has a fixed sentence for a reason it knows, and one for all others.
+#[test]
+fn a_refusals_own_words_never_reach_the_bridges_log() {
+    const CHILD: &str = "RAGON_FREE_TEXT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let mut rig = rig("free-text", Arc::new(|_, _| Err(FREE_TEXT.into())), false, |_| {});
+            rig.inbound.send(text(CHAT, "a private question")).unwrap();
+            let notice = next(&mut rig.telegram).await;
+            assert!(matches!(notice, Outbound::Notice { ref text, .. } if text.contains("divorce papers.pdf")), "the chat is told the whole reason: {notice:?}");
+        });
+        return;
+    }
+    let log = log_of_child("a_refusals_own_words_never_reach_the_bridges_log", CHILD);
+    assert!(log.lines().any(|line| line == "ragon chat: telegram: no thread was opened: another reason, which this log leaves out"), "{log:?}");
+    for private in ["divorce", "papers", "\u{1b}[2J", "\u{202e}", "\u{7}"] {
+        assert!(!log.contains(private), "{private:?} is in the log: {log:?}");
+    }
+}
+
+/// Bug #5397: after a reconnection a refused `thread/resume` was dropped without a word.
+#[test]
+fn a_refused_resume_after_a_reconnection_leaves_its_reason_in_the_bridges_log() {
+    const CHILD: &str = "RAGON_REFUSED_RESUME_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            for refusal in ["Server is draining; retry after reconnecting", FREE_TEXT] {
+                let base = default_script();
+                let script: Script = Arc::new(move |method, params| if method == "thread/resume" { Err(refusal.into()) } else { base(method, params) });
+                let rig = rig("refused-resume", script, false, |_| {});
+                rig.inbound.send(text(CHAT, "a private question")).unwrap();
+                settle().await;
+                rig.events.send(json!({ "method": CONNECTED })).unwrap();
+                settle().await;
+                assert_eq!(rig.log.params("thread/resume").len(), 1);
+            }
+        });
+        return;
+    }
+    let log = log_of_child("a_refused_resume_after_a_reconnection_leaves_its_reason_in_the_bridges_log", CHILD);
+    for reason in ["the server is draining", "another reason, which this log leaves out"] {
+        let line = format!("ragon chat: telegram: the thread of a running answer was not resumed: {reason}");
+        assert_eq!(log.lines().filter(|said| *said == line).count(), 1, "{reason}: {log:?}");
+    }
+    for private in ["divorce", "\u{1b}[2J", "\u{202e}", "th1", "private question"] {
+        assert!(!log.contains(private), "{private:?} is in the log: {log:?}");
+    }
+}
+
 async fn refused_threads() {
     let refuse: Script = Arc::new(|method, _| match method {
         "thread/start" => Err("thread/start.dynamicTools requires experimentalApi capability\nAuthorization: Bearer sk-ragon-hunter2hunter2hunter2".into()),
