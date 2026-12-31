@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { gitEnv } from "./git";
 import { dismiss, enabled, interrupted, receive, send } from "./handoff";
 import { insights } from "./insights";
+import { fixtureGitArgs } from "./test-git";
 
 // What git is asked, in order: each question is a program to start.
 const runs = vi.hoisted(() => [] as string[][]);
@@ -32,12 +33,11 @@ vi.mock("./git", async (original) => {
 });
 
 const cleanup: string[] = [];
-const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: gitEnv() }).trim();
+const run = (cwd: string, ...args: string[]) => execFileSync("git", fixtureGitArgs(args), { cwd, encoding: "utf8", env: gitEnv() }).trim();
 const write = (dir: string, name: string, data: string | Buffer) => fs.writeFileSync(path.join(dir, name), data);
 
 afterEach(() => {
-  // macOS can still be writing under .git when the test ends: try again instead of failing on it.
-  for (const root of cleanup.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  for (const root of cleanup.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
 function setup() {
@@ -610,6 +610,11 @@ describe("cross-computer chat handoff", () => {
     { shape: "a new branch with pending changes", fresh: true },
     { shape: "commits only, on the branch both have", fresh: false },
   ])("when the resume fails after importing $shape", ({ fresh }) => {
+    // Refusal and timeout each run a complete Git fixture. Give each its own test budget.
+    const failures = [
+      { outcome: "resume refused", timeLimit: false },
+      { outcome: "resume timed out", timeLimit: true },
+    ];
     /** A handoff received by a server that refuses the chat after `meanwhile`; the checkout, and how it ended. */
     async function failed(meanwhile: (b: string) => void, timeLimit = false, start: (b: string) => void = () => undefined) {
       const { root, a, b, subA, subB, file } = setup();
@@ -658,8 +663,8 @@ describe("cross-computer chat handoff", () => {
         status: "AM other/note.txt", saved: { "other/note.txt": "B\n" }, staged: { "other/note.txt": "A" } },
       { work: "a file removed", meanwhile: (b: string) => { run(b, "rm", "-q", "other/code.txt"); },
         status: "D  other/code.txt", saved: {}, staged: {} },
-    ])("keeps $work, and takes the import out", async ({ meanwhile, status, saved, staged }) => {
-      for (const timeLimit of [false, true]) {
+    ].flatMap((work) => failures.map((failure) => ({ ...work, ...failure }))))(
+      "keeps $work, and takes the import out ($outcome)", async ({ meanwhile, status, saved, staged, timeLimit }) => {
         const { b, before, error } = await failed(meanwhile, timeLimit);
         expect(error).toBe(timeLimit ? "Synthetic time limit" : "Synthetic resume failure");
         expect(run(b, "branch", "--show-current")).toBe("main");
@@ -669,8 +674,7 @@ describe("cross-computer chat handoff", () => {
         for (const [name, content] of Object.entries(saved)) expect(text(b, name)).toBe(content);
         for (const [name, content] of Object.entries(staged)) expect(run(b, "show", ":" + name)).toBe(content);
         expect([fromGit(b, "app/code.txt"), fromGit(b, "app/gone.txt"), fs.existsSync(path.join(b, "app/new.txt"))]).toEqual(["original\n", "to be removed\n", false]);
-      }
-    }, 30_000);
+      }, 30_000);
 
     it.each([
       { work: "saved again", meanwhile: (b: string) => write(b, "app/code.txt", "B\n"), saved: { "app/code.txt": "B\n" }, staged: {} },
@@ -691,8 +695,8 @@ describe("cross-computer chat handoff", () => {
         saved: { "app/code.txt": null, ...(fresh ? { "app/new.txt": null } : {}) }, staged: {} },
       ...(fresh ? [{ work: "staged with everything else", meanwhile: (b: string) => { run(b, "add", "."); }, saved: {}, staged: { "app/code.txt": "pending on the source" } }] : []),
       ...(fresh ? [{ work: "new and saved again", meanwhile: (b: string) => write(b, "app/new.txt", "B\n"), saved: { "app/new.txt": "B\n" }, staged: {} }] : []),
-    ])("takes nothing out when a handed-off file was $work", async ({ meanwhile, saved, staged }) => {
-      for (const timeLimit of [false, true]) {
+    ].flatMap((work) => failures.map((failure) => ({ ...work, ...failure }))))(
+      "takes nothing out when a handed-off file was $work ($outcome)", async ({ meanwhile, saved, staged, timeLimit }) => {
         const { b, sent, error } = await failed(meanwhile, timeLimit);
         expect(error).toContain("without losing work saved there meanwhile");
         const imported = fresh ? { "app/code.txt": "pending on the source\n", "app/new.txt": "untracked on the source\n" } : { "app/code.txt": "committed on the source\n" };
@@ -703,8 +707,7 @@ describe("cross-computer chat handoff", () => {
         for (const [name, content] of Object.entries(staged)) expect(run(b, "show", ":" + name)).toBe(content);
         expect(run(b, "rev-parse", "HEAD")).toBe(sent);
         expect(run(b, "branch", "--show-current")).toBe(fresh ? "incoming" : "main");
-      }
-    }, 30_000);
+      }, 30_000);
 
     it("takes nothing out when a handed-off file was saved in the second of the import, with the same size", async () => {
       const saved = fresh ? "PENDING on the source\n" : "COMMITTED on the source\n";

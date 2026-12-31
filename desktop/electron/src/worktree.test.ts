@@ -21,6 +21,7 @@ import * as userFs from "./userfs";
 import * as worktree from "./worktree";
 import { skipWithoutLinks } from "./symlink-support";
 import { nodeScript } from "./test-ragon";
+import { fixtureGitArgs } from "./test-git";
 
 const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-wt-home-"));
 const saved = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
@@ -38,7 +39,7 @@ afterAll(() => {
   }
 });
 
-const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: gitEnv() }).trim();
+const run = (cwd: string, ...args: string[]) => execFileSync("git", fixtureGitArgs(args), { cwd, encoding: "utf8", env: gitEnv() }).trim();
 
 /** A repository `app` with a committed file, an ignored .env, a .worktreeinclude naming it, and a subfolder. */
 function repo(): { source: string; root: string } {
@@ -1036,7 +1037,7 @@ import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`
       const [from, to] = direction === "toLocal" ? [created.root, source] : [source, created.root];
       fs.writeFileSync(path.join(from, tracked), "current commit\n");
       run(from, "commit", "-qam", "current side");
-      const stopped = spawnSync("git", [...args, "conflict"], { cwd: from, encoding: "utf8", env: gitEnv() });
+      const stopped = spawnSync("git", fixtureGitArgs([...args, "conflict"]), { cwd: from, encoding: "utf8", env: gitEnv() });
       expect(stopped.status, stopped.stderr).toBe(1);
       expect(run(from, "ls-files", "--unmerged")).toContain("src/main.py");
       const gitDir = run(from, "rev-parse", "--absolute-git-dir");

@@ -10,6 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as realGit from "../../electron/src/git";
+import { fixtureGitArgs } from "../../electron/src/test-git";
 import * as worktree from "../../electron/src/worktree";
 import { installMain, settled, sent, type Sent } from "./desktopMain.testkit";
 
@@ -43,7 +44,7 @@ afterAll(() => {
 });
 
 const run = (cwd: string, ...args: string[]) =>
-  execFileSync("git", args, { cwd, encoding: "utf8", env: realGit.gitEnv() });
+  execFileSync("git", fixtureGitArgs(args), { cwd, encoding: "utf8", env: realGit.gitEnv() });
 
 const titled = (host: HTMLElement, selector: string, title: string) =>
   [...host.querySelectorAll(selector)].find((element) => element.getAttribute("title") === title) ?? null;
