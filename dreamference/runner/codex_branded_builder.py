@@ -767,9 +767,9 @@ class CodexBrandedBuilder:
 
     @staticmethod
     def _long_path(path: str) -> str:
-        """Adds the Win32 extended-length prefix when running on a Windows kernel.
+        r"""Adds the Win32 extended-length prefix when running on a Windows kernel.
 
-        A network share keeps its own spelling behind the prefix: `UNC\\server\\share`.
+        A network share keeps its own spelling behind the prefix: `UNC\server\share`.
         """
         if os.name != WINDOWS_OS_NAME or path.startswith(WINDOWS_LONG_PATH_PREFIX):
             return path

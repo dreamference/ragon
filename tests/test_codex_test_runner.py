@@ -1339,7 +1339,7 @@ def test_the_typed_command_exits_non_zero_when_one_codex_test_fails(
 def test_an_overlay_on_a_network_share_is_found_under_its_extended_name(
     tmp_path, monkeypatch
 ):
-    """Win32 spells the long form of `\\\\server\\share` as `\\\\?\\UNC\\server\\share`."""
+    r"""Win32 spells the long form of `\\server\share` as `\\?\UNC\server\share`."""
     monkeypatch.chdir(tmp_path)
     # A name that only holds backslashes is a plain directory on Linux, so the share is stood in for.
     snapshots = tmp_path / r"\\?\UNC\server\share\overlay" / "tui"
