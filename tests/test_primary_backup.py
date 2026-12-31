@@ -6,6 +6,7 @@ The node is another process with its own home, and nothing in it changes between
 """
 
 import base64
+import errno
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ import sqlite3
 import stat
 import sys
 import tarfile
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -226,6 +228,61 @@ def test_restore_rolls_back_the_company_key_if_the_account_copy_fails(first, sec
             second.backups.restore(name, PASS, destination="nas")
     if key_path.read_bytes() != old_key:
         pytest.fail("The failed account copy left the replacement key installed.")
+    target.restart()
+    try:
+        assert_company_sign_in(target, user)
+    finally:
+        target.store.db.close()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5789: the old company key cannot be put back on a full disk",
+)
+def test_a_failed_restore_puts_the_company_key_back_on_a_full_disk(first, second, monkeypatch):
+    # The incoming key still fits; the account copy fills the disk, and nothing new fits then.
+    source = Node(first.backups.accounts_path)
+    source.pass_test()
+    source.store.db.close()
+    name, _ = back_up(first)
+
+    second.use()
+    target = Node(second.backups.accounts_path)
+    target.pass_test()
+    user = target.link()
+    target.store.db.close()
+    key_path = target.path.with_name(SECRET_KEY_FILE)
+    old_key = key_path.read_bytes()
+    names = sorted(path.name for path in key_path.parent.iterdir())
+    connect = sqlite3.connect
+    replaced = []
+
+    def fills_the_disk(path, *args, **kwargs):
+        if path == target.path:
+            replaced.append(key_path.read_bytes() != old_key)
+            raise sqlite3.OperationalError("database or disk is full")
+        return connect(path, *args, **kwargs)
+
+    def no_room(make):
+        def makes(*args, **kwargs):
+            if replaced and Path(kwargs.get("dir") or tempfile.gettempdir()) == key_path.parent:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            return make(*args, **kwargs)
+
+        return makes
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", fills_the_disk)
+        patch.setattr(tempfile, "mkstemp", no_room(tempfile.mkstemp))
+        patch.setattr(tempfile, "mkdtemp", no_room(tempfile.mkdtemp))
+        with pytest.raises((BackupError, OSError)):
+            second.backups.restore(name, PASS, destination="nas")
+
+    assert replaced == [True]
+    kept = key_path.read_bytes() == old_key  # a failure prints no key
+    assert kept, "the old company key is gone"
+    assert sorted(path.name for path in key_path.parent.iterdir()) == names
     target.restart()
     try:
         assert_company_sign_in(target, user)

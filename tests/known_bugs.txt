@@ -29,3 +29,4 @@
 5892 ide/vscode/src/extension.test.ts::open/url opens the address in the browser and answers it (bug #5892)
 5892 ide/vscode/src/extension.test.ts::editor/open opens a project file in this window (bug #5892)
 5892 ide/vscode/src/extension.test.ts::open/editor shows a project folder in this window's Explorer (bug #5892)
+5789 tests/test_primary_backup.py::test_a_failed_restore_puts_the_company_key_back_on_a_full_disk
