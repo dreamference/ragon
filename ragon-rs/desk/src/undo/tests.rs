@@ -1305,7 +1305,8 @@ fn cli_list_json_empty_dirs_readonly_and_special_filenames() {
     assert!(!ro_file.exists());
 }
 
-#[cfg(unix)]
+// Linux only: macOS refuses a name that is not UTF-8.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_empty_folder_with_a_non_utf8_name_does_not_stop_snapshots() {
     use std::os::unix::ffi::OsStrExt;
@@ -1329,7 +1330,8 @@ fn an_empty_folder_with_a_non_utf8_name_does_not_stop_snapshots() {
     assert_eq!(fs::read(&doc).unwrap(), b"before");
 }
 
-#[cfg(unix)]
+// Linux only: macOS refuses a name that is not UTF-8.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_too_large_file_with_a_non_utf8_name_does_not_stop_snapshots() {
     use std::os::unix::ffi::OsStrExt;
