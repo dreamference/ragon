@@ -49,7 +49,6 @@ from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseSt
 from dreamference.admin.backup_error import BackupError
 from dreamference.config.file_lock import FileLock
 from dreamference.config.unit_log_directives import UnitLogDirectives
-from dreamference.node.service_key import set_windows_acl
 
 if TYPE_CHECKING:
     from dreamference.admin.fleet_transport import FleetTransport
@@ -984,8 +983,6 @@ class AdminBackups:
             if hasattr(os, "fchmod"):
                 os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as handle:
-                if path.name == SECRET_KEY_FILE:
-                    set_windows_acl(Path(name), private=True)
                 handle.write(data)
             Path(name).chmod(0o600)
             Path(name).replace(path)
