@@ -115,6 +115,17 @@ def _home(base: Path) -> Path:
     return home
 
 
+def _archive(home: Path, thread: str) -> str:
+    """Archives a thread as the app does: its rollout goes flat into `archived_sessions/`."""
+    rollout = next((home / "sessions").rglob(f"rollout-*-{thread}.jsonl"))
+    archived = home / "archived_sessions" / rollout.name
+    archived.parent.mkdir(exist_ok=True)
+    rollout.rename(archived)
+    with contextlib.closing(sqlite3.connect(home / "state_5.sqlite")) as db, db:
+        db.execute("UPDATE threads SET rollout_path=? WHERE id=?", (str(archived), thread))
+    return archived.relative_to(home).as_posix()
+
+
 def _conversation(path: Path, current: str, *recent: str) -> Path:
     path.write_text(
         json.dumps({"current": current, "recent": [{"id": r, "title": "t"} for r in recent]}),
@@ -1148,3 +1159,35 @@ def test_an_undone_move_takes_its_index_lines_out_of_the_root(tmp_path, undone, 
             AccountsThreadMove.move(home, root, threads, tmp_path / "bk")
     assert AccountsThreadMove.manifest(root)["lines"] == before
     assert {name: (root / name).read_bytes() for name in names if (root / name).exists()} == kept
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6773: a move does not see archived_sessions")
+def test_archived_signal_threads_move_or_are_listed_as_uncertain(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    theirs, _ = _archive(home, THEIR_SIGNAL), _archive(home, UNNAMED_SIGNAL)
+    before = AccountsThreadMove.manifest(home)
+    plan = AccountsThreadMove.plan(home, root, [THEIR_SIGNAL], [OWNER_SIGNAL])
+    assert plan["move"] == [THEIR_SIGNAL]
+    assert UNNAMED_SIGNAL in {u["id"] for u in plan["uncertain"]}
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    assert not (home / theirs).exists()
+    assert record["after"]["root"]["files"][theirs] == before["files"][theirs]
+    row = AccountsThreadMove._row(root, THEIR_SIGNAL)
+    assert row is not None and Path(row["rollout_path"]) == root / theirs
+    assert AccountsThreadMove.restore(record) == before
+    assert (home / theirs).is_file() and not (root / theirs).exists()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6773: a move does not see archived_sessions")
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
+def test_move_refuses_a_redirected_archive_in_the_root(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    _archive(home, THEIR_SIGNAL)
+    AccountsThreadMove.prepare_root(home, root, "7")
+    other = tmp_path / "other"
+    other.mkdir()
+    (root / "archived_sessions").symlink_to(other, target_is_directory=True)
+    with pytest.raises(AccountsError, match="rollout path"):
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    assert list(other.iterdir()) == [] and not (tmp_path / "bk").exists()
