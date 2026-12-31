@@ -454,7 +454,8 @@ def test_secondary_recovers_when_its_pinned_primary_moves_address(monkeypatch, t
     from dreamference.node.node_browser import NodeBrowser
     from dreamference.node.node_settings import NodeSettings
 
-    advertised, sent = ["before.invalid"], []
+    old, new = "before.invalid", "after.invalid"
+    advertised, sent = [old], []
     monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda cls: "node-p"))
     monkeypatch.setattr(
         NodeBrowser,
@@ -471,8 +472,8 @@ def test_secondary_recovers_when_its_pinned_primary_moves_address(monkeypatch, t
 
     secondary.transport, secondary.clock = transport, clock
     assert secondary.handle("POST", "/oauth/token", {}, b"")[0] == 200
-    advertised[0] = "after.invalid"
-    secondary.handle("POST", "/oauth/token", {}, b"")
+    advertised[0] = new
+    assert secondary.handle("POST", "/oauth/token", {}, b"")[0] == 503
     assert secondary.handle("POST", "/oauth/token", {}, b"")[0] == 200
     # A change is never sent twice: the old address got it once, then the new one.
-    assert [url.split("/")[2] for _, url in sent[1:]] == ["before.invalid:8000", "after.invalid:8000"]
+    assert [url.split("/")[2] for _, url in sent[1:]] == [f"{old}:8000", f"{new}:8000"]
