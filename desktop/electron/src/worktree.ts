@@ -223,7 +223,7 @@ export async function create(options: CreateOptions): Promise<Created> {
   const sourceRoot = await top(sourceCwd);
   const relative = path.relative(sourceRoot, sourceCwd);
   if (relative.startsWith("..")) throw new GitError("the working directory is outside the repository root");
-  const base = options.base && /^[\w./@^~-]+$/.test(options.base) && !options.base.startsWith("-") ? options.base : "HEAD";
+  const base = options.base && !options.base.startsWith("-") ? options.base : "HEAD";
   const headSha = (await git(sourceRoot, ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`])).trim();
   const root = await allocate(worktreeRoot, path.basename(sourceRoot));
   try {

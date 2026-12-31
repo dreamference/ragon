@@ -851,7 +851,7 @@ describe("managed worktrees", () => {
     await expect(worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: "relative" })).rejects.toThrow("absolute");
   }, 45_000);
 
-  it.fails.each(["feature/über", "issue#42", "a+b(c),d=e"])("start from the chosen branch %s (bug #6715)", async (branch) => {
+  it.each(["feature/über", "issue#42", "a+b(c),d=e"])("start from the chosen branch %s (bug #6715)", async (branch) => {
     const { source, root } = repo();
     run(source, "checkout", "-q", "-b", branch);
     fs.writeFileSync(path.join(source, "src", "main.py"), "print('chosen')\n");
