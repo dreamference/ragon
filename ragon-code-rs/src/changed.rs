@@ -45,6 +45,7 @@ pub struct GitView<'a> {
     /// their files are listed, and their changes found, by asking git inside each of them.
     included: Vec<String>,
     status: Option<BTreeSet<String>>,
+    status_failed: bool,
     diffs: HashMap<String, Option<BTreeSet<String>>>,
     all: Option<BTreeSet<String>>,
 }
@@ -63,6 +64,7 @@ impl<'a> GitView<'a> {
             repo,
             included,
             status: None,
+            status_failed: false,
             diffs: HashMap::new(),
             all: None,
         }
@@ -159,22 +161,35 @@ impl<'a> GitView<'a> {
         }
     }
 
+    /// [`GitView::status`], or `None` when git could not report the superproject or an included
+    /// submodule: the paths it did report are then not all there is.
+    pub fn complete_status(&mut self) -> Option<&BTreeSet<String>> {
+        self.status();
+        if self.status_failed {
+            return None;
+        }
+        self.status.as_ref()
+    }
+
     /// Paths `git status` reports: modified, staged, deleted, renamed (both sides) and untracked.
     pub fn status(&mut self) -> &BTreeSet<String> {
         if self.status.is_none() {
             let mut paths = BTreeSet::new();
             if self.repo.is_git {
-                paths.extend(status_paths(&self.repo.root));
+                match status_paths(&self.repo.root) {
+                    Some(found) => paths.extend(found),
+                    None => self.status_failed = true,
+                }
                 // A checkout moved off the commit its parent records, and each submodule's own
                 // dirt: the superproject reports both as one entry, or (with `ignore = dirty`)
                 // not at all, so each included submodule is asked itself.
                 self.expand_submodules(&mut paths, "HEAD");
                 for submodule in &self.included {
-                    paths.extend(
-                        status_paths(&self.repo.root.join(submodule))
-                            .into_iter()
-                            .map(|path| format!("{submodule}/{path}")),
-                    );
+                    match status_paths(&self.repo.root.join(submodule)) {
+                        Some(found) => paths
+                            .extend(found.into_iter().map(|path| format!("{submodule}/{path}"))),
+                        None => self.status_failed = true,
+                    }
                 }
                 for submodule in &self.included {
                     paths.remove(submodule);
@@ -241,26 +256,25 @@ impl<'a> GitView<'a> {
 }
 
 /// The paths `git status` reports in `dir`: modified, staged, deleted, renamed (both sides) and
-/// untracked.
-fn status_paths(dir: &Path) -> BTreeSet<String> {
+/// untracked. `None` when git fails.
+fn status_paths(dir: &Path) -> Option<BTreeSet<String>> {
     let mut paths = BTreeSet::new();
-    if let Ok(entries) = git_z(dir, &["status", "--porcelain", "-z", "-uall"]) {
-        let mut iter = entries.into_iter();
-        while let Some(entry) = iter.next() {
-            if entry.len() < 4 {
-                continue;
-            }
-            let code = &entry[..2];
-            paths.insert(entry[3..].to_string());
-            // A rename or copy is followed by its source path.
-            if code.contains('R') || code.contains('C') {
-                if let Some(source) = iter.next() {
-                    paths.insert(source);
-                }
+    let entries = git_z(dir, &["status", "--porcelain", "-z", "-uall"]).ok()?;
+    let mut iter = entries.into_iter();
+    while let Some(entry) = iter.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let code = &entry[..2];
+        paths.insert(entry[3..].to_string());
+        // A rename or copy is followed by its source path.
+        if code.contains('R') || code.contains('C') {
+            if let Some(source) = iter.next() {
+                paths.insert(source);
             }
         }
     }
-    paths
+    Some(paths)
 }
 
 /// Whether `path` is `prefix` itself or lies under it, at a directory boundary (`src` holds
@@ -291,10 +305,14 @@ pub fn layer_changes(
     exclude: &dyn Fn(&str) -> bool,
 ) -> ChangeSet {
     let mut candidates: BTreeSet<String> = BTreeSet::new();
-    let method = match commit.and_then(|c| git.diff(c).cloned()) {
-        Some(diff) => {
+    // Git answers only when it can tell both what was committed since and what is uncommitted.
+    let told = commit
+        .and_then(|c| git.diff(c).cloned())
+        .and_then(|diff| Some((diff, git.complete_status()?.clone())));
+    let method = match told {
+        Some((diff, status)) => {
             candidates.extend(diff);
-            candidates.extend(git.status().iter().cloned());
+            candidates.extend(status);
             candidates.extend(dirty.iter().cloned());
             Method::Git
         }
@@ -556,7 +574,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6757")]
     fn failed_git_status_falls_back_to_stat_and_detects_working_tree_edit() {
         let dir = tempfile::tempdir().unwrap();
         let succeeds = |args: &[&str]| {
