@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none
+# est_minutes=3 needs=none platform=linux scope=shared kit=none tools=git,node,npm
 set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 export RUN_ISSUE="${RUN_ISSUE:-6446}"
