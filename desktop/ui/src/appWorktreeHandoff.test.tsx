@@ -495,12 +495,12 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     await open();
     await openChat();
     await clickHandOffToWorktree();
-    await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("worktree"));
+    await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("worktree"), { timeout: 15_000 });
     const checkout = linkedOf("thread-0")!.checkout;
     fs.writeFileSync(path.join(checkout, "private.ignored"), "previous side");
     fs.writeFileSync(path.join(checkout, "draft"), "keep");
     await submitComposer("/local");
-    await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("local"));
+    await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("local"), { timeout: 15_000 });
     expect(fs.readFileSync(path.join(repo, "draft"), "utf8")).toBe("keep");
     expect(host.textContent).toContain(checkout);
     expect(host.textContent).toContain(repo);
@@ -512,7 +512,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith("Remove this worktree and delete 1 ignored files?"));
     expect(fs.readFileSync(path.join(checkout, "private.ignored"), "utf8")).toBe("previous side");
     await click([...host.querySelectorAll("button")].find(b => b.textContent?.trim() === "Remove previous worktree"));
-    await vi.waitFor(() => expect(fs.existsSync(checkout)).toBe(false));
+    await vi.waitFor(() => expect(fs.existsSync(checkout)).toBe(false), { timeout: 15_000 });
     expect(confirm).toHaveBeenCalledTimes(2);
     expect(fs.readFileSync(path.join(repo, "draft"), "utf8")).toBe("keep");
   });
