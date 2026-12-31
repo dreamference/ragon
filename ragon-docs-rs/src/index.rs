@@ -2062,6 +2062,15 @@ mod tests {
         assert_eq!((status.as_str(), missing), ("ok", 0));
     }
 
+    #[test]
+    fn reading_a_one_document_index_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("docs/c.db");
+        store::tests::interrupted_index(&db);
+        assert!(single_document(&db).is_err());
+        assert!(db.with_extension("db-journal").is_file());
+    }
+
     const LOCK_LINE: &str = "1: FLOCK  ADVISORY  WRITE 1234 fd:01:5678 0 EOF\n";
 
     /// Feeds `lock_held_in` a read that shows the lock only from read number `from` (1-based).

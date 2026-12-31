@@ -4555,3 +4555,192 @@ os._exit(0)
     let broken = search(&["--collection", "downloads"]);
     assert!(broken.contains("interrupted"), "{broken}");
 }
+
+/// Runs `sql` in a process that dies before it commits: a hot journal stays beside `db`.
+#[cfg(target_os = "linux")]
+fn die_in_mid_write(db: &Path, sql: &str) {
+    let writer = Command::new("python3")
+        .args([
+            "-c",
+            "import os, sqlite3, sys\nconn = sqlite3.connect(sys.argv[1])\n\
+             conn.executescript('PRAGMA cache_size=2; BEGIN IMMEDIATE;' + sys.argv[2])\nos._exit(0)",
+        ])
+        .arg(db)
+        .arg(sql)
+        .status()
+        .unwrap();
+    assert!(writer.success());
+    assert!(db.with_extension("db-journal").is_file());
+}
+
+/// A `pdf_search` cache entry holding one document of `status`, then an interrupted write.
+#[cfg(target_os = "linux")]
+fn interrupted_entry(name: &str, status: &str) -> PathBuf {
+    let db = ragon_docs::config::db_path(name);
+    let conn = ragon_docs::store::open_rw(&db).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO documents(path, kind, size, mtime_ns, status, title) VALUES ('a.pdf', 'pdf', 1, 0, '{status}', 'a')"
+    ))
+    .unwrap();
+    drop(conn);
+    die_in_mid_write(
+        &db,
+        "UPDATE documents SET title='b'; CREATE TABLE scratch(payload BLOB); \
+         INSERT INTO scratch VALUES(zeroblob(1048576));",
+    );
+    db
+}
+
+/// Only the holder of the entry's lock rolls a hot journal back; a waiter polls.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_waiter_leaves_an_interrupted_pdf_index_to_the_lock_holder() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let name = "pdf-0123456789ab";
+    let db = interrupted_entry(name, "ok");
+    let journal = db.with_extension("db-journal");
+    let holder = std::fs::File::create(db.with_extension("lock")).unwrap();
+    ragon_docs::host::flock(&holder, false).unwrap();
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            let host = LocalHost {
+                dir: home.join("locks"),
+                started: Mutex::new(Vec::new()),
+            };
+            let env = env(&host, &home, exe());
+            index::index_file(&env, name, "a.pdf", "a", &home.join("none"), None, Duration::ZERO)
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        let kept = journal.is_file();
+        let waiting = !waiter.is_finished();
+        drop(holder);
+        let indexed = waiter.join().unwrap().unwrap();
+        assert!(kept, "the waiter rolled the journal back without the lock");
+        assert!(waiting, "the waiter did not wait for the lock");
+        assert!(matches!(indexed, index::FileIndexed::Ready(None)));
+    });
+    assert!(!journal.exists(), "the lock holder recovers the entry");
+}
+
+/// The rolled-back entry has no text and there is no copy: the answer says what to do.
+#[test]
+#[cfg(target_os = "linux")]
+fn an_interrupted_entry_without_text_or_copy_asks_for_the_pdf_again() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let name = "pdf-0123456789ab";
+    interrupted_entry(name, "pending");
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let env = env(&host, &home, exe());
+    let indexed = index::index_file(
+        &env,
+        name,
+        "a.pdf",
+        "a",
+        Path::new("/nonexistent"),
+        None,
+        Duration::ZERO,
+    )
+    .unwrap();
+    match indexed {
+        index::FileIndexed::Stopped(Outcome::Failed(why)) => {
+            assert!(why.contains("ask again"), "{why}")
+        }
+        _ => panic!("not stopped with the reason"),
+    }
+}
+
+/// A long-lived searcher sees a journal that changed neither the size nor the time of the file.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_kept_searcher_notes_a_collection_interrupted_since_it_was_opened() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home, mut docs, host) = one_note();
+    std::fs::create_dir_all(home.join("Downloads")).unwrap();
+    std::fs::write(home.join("Downloads/list.md"), "The ladder is green.\n").unwrap();
+    docs.ensure_defaults(&home);
+    let env = env(&host, &home, exe());
+    for (name, outcome) in index::run(&env, &docs, None, false).unwrap() {
+        assert_eq!(outcome, Outcome::Ok, "{name}");
+    }
+    let db = ragon_docs::config::db_path("downloads");
+    let conn = ragon_docs::store::open_rw(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE filler(payload BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
+         INSERT INTO filler SELECT zeroblob(3000) FROM n;",
+    )
+    .unwrap();
+    drop(conn);
+    let collections = docs.enabled().cloned().collect::<Vec<_>>();
+    let mut searcher = Searcher::default();
+    searcher.refresh(&collections).unwrap();
+    let before = std::fs::metadata(&db).unwrap();
+    die_in_mid_write(&db, "UPDATE filler SET payload = randomblob(3000);");
+    std::fs::File::options()
+        .write(true)
+        .open(&db)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    assert_eq!(std::fs::metadata(&db).unwrap().len(), before.len());
+    searcher.refresh(&collections).unwrap();
+    let answer = searcher
+        .search("kettle", 5, &Filters::default(), None, 1.0)
+        .expect("the other collection is still searched");
+    assert!(!answer.hits.is_empty());
+    assert!(
+        answer.notes.iter().any(|n| n.contains("interrupted")),
+        "{:?}",
+        answer.notes
+    );
+}
+
+/// A database put in another's place, with the same size and time, is opened anew.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_kept_searcher_reopens_a_replaced_database() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home, docs, host) = one_note();
+    let env = env(&host, &home, exe());
+    for (name, outcome) in index::run(&env, &docs, None, false).unwrap() {
+        assert_eq!(outcome, Outcome::Ok, "{name}");
+    }
+    let db = ragon_docs::config::db_path("documents");
+    let set = |path: &Path, value: &str| {
+        let conn = ragon_docs::store::open_rw(path).unwrap();
+        ragon_docs::store::set_meta(&conn, "probe", value).unwrap();
+    };
+    set(&db, "old");
+    let collections = docs.enabled().cloned().collect::<Vec<_>>();
+    let mut searcher = Searcher::default();
+    searcher.refresh(&collections).unwrap();
+    let before = std::fs::metadata(&db).unwrap();
+    let other = db.with_extension("new");
+    std::fs::copy(&db, &other).unwrap();
+    set(&other, "new");
+    std::fs::File::options()
+        .write(true)
+        .open(&other)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    assert_eq!(std::fs::metadata(&other).unwrap().len(), before.len());
+    std::fs::rename(&other, &db).unwrap();
+    searcher.refresh(&collections).unwrap();
+    let opened = searcher
+        .opened()
+        .iter()
+        .find(|o| o.collection.name == "documents")
+        .unwrap();
+    assert_eq!(
+        ragon_docs::store::get_meta(&opened.conn, "probe")
+            .unwrap()
+            .as_deref(),
+        Some("new")
+    );
+}

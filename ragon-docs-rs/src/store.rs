@@ -634,6 +634,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_file_that_is_no_database_is_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.db");
+        std::fs::write(&path, "not a database ".repeat(100)).unwrap();
+        assert!(open_ro(&path).is_err());
+    }
+
+    #[test]
     fn a_document_round_trips_and_its_search_rows_go_with_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("docs/c.db");
