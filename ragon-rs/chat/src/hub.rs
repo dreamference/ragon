@@ -2030,8 +2030,14 @@ impl Hub {
         // CHAT §3: read every minute and at every message. `airgap_read` stays the tick's clock.
         self.airgapped = (self.airgap)();
         if self.stops() {
-            if let Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Group { chat, .. } = &message {
-                self.tell_stopped(chat);
+            match message {
+                Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Group { chat, .. } => self.tell_stopped(&chat),
+                // WeCom's renderer holds a slot for each message until its callback comes back.
+                Inbound::WecomText { chat, request, .. } | Inbound::WecomAnswer { chat, request, .. } | Inbound::WecomGroup { chat, request, .. } => {
+                    self.send(Outbound::WecomCallback { chat: chat.clone(), request });
+                    self.tell_stopped(&chat);
+                }
+                _ => {}
             }
             return;
         }

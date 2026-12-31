@@ -1414,7 +1414,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #6680"]
     async fn a_stopped_hub_gives_every_callback_slot_back() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("chat");
