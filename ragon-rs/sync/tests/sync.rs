@@ -939,7 +939,6 @@ async fn a_thread_deleted_here_that_the_hub_does_not_know_is_let_go() {
 }
 
 #[tokio::test]
-#[ignore = "bug #6672"]
 async fn a_thread_deleted_while_the_hub_is_off_is_deleted_once_it_is_back() {
     let scratch = scratch("delete-hub-off");
     let hub = hub(&scratch.dir, true).await;

@@ -114,8 +114,11 @@ impl HubEndpoint {
 async fn refusal(response: reqwest::Response) -> String {
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
-    let said = serde_json::from_str::<Value>(&text).ok().and_then(|value| value.get("error").and_then(Value::as_str).map(str::to_string));
-    format!("the hub answered {status}: {}", said.unwrap_or_else(|| text.trim().to_string()))
+    format!("the hub answered {status}: {}", json_error(&text).unwrap_or_else(|| text.trim().to_string()))
+}
+
+fn json_error(text: &str) -> Option<String> {
+    serde_json::from_str::<Value>(text).ok()?.get("error")?.as_str().map(str::to_string)
 }
 
 /// Pairs a device with a direct loopback hub.
@@ -256,9 +259,20 @@ impl HubClient {
         self.post(&format!("/api/sync/threads/{thread}/meta"), body).await
     }
 
-    /// Deletes a thread everywhere.
-    pub async fn delete(&self, thread: &str) -> Result<Value, String> {
-        self.post(&format!("/api/sync/threads/{thread}/delete"), json!({})).await
+    /// Deletes a thread everywhere; `false` when the hub says it has no such thread. A hub that is
+    /// off, or no longer knows this device, answers 404 too, but in plain text: that is an error.
+    pub async fn delete(&self, thread: &str) -> Result<bool, String> {
+        let path = format!("/api/sync/threads/{thread}/delete");
+        let response = self.send(self.request(reqwest::Method::POST, &path).json(&json!({}))).await?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(true);
+        }
+        let text = response.text().await.unwrap_or_default();
+        match json_error(&text) {
+            Some(said) if status == reqwest::StatusCode::NOT_FOUND && said == "no such thread" => Ok(false),
+            said => Err(format!("the hub answered {status}: {}", said.unwrap_or_else(|| text.trim().to_string()))),
+        }
     }
 
     /// Takes this device's thread off the hub, without deleting it anywhere (`[sync] exclude`).

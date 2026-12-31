@@ -584,11 +584,12 @@ impl Agent {
             }
             let hub_thread = state.hub_thread.clone();
             match hub.delete(&hub_thread).await {
-                Ok(_) => {
-                    report.deleted_on_hub.push(hub_thread);
+                Ok(held) => {
+                    if held {
+                        report.deleted_on_hub.push(hub_thread);
+                    }
                     self.forget_thread(&thread);
                 }
-                Err(err) if err.contains("404") => self.forget_thread(&thread),
                 Err(err) => report.errors.push(err),
             }
         }
