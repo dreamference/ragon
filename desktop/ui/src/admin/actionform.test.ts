@@ -26,7 +26,7 @@ describe("F15a shared action form field", () => {
       if (message.type === "admin/run" && message.action === "codex.test") {
         if (refuse) return { status: 403, body: { error: "Refused by the node." } };
         accepted.push(String((message.inputs as Record<string, unknown>).filter));
-        throw new TypeError("Connection closed before the reply arrived");
+        return { status: 0, body: null, lost: true };
       }
       return { status: 200, body: {} };
     }, true);
@@ -56,6 +56,41 @@ describe("F15a shared action form field", () => {
       expect(filter.value).toBe("test_parser");
       expect(host.textContent).toContain("The action may have run. Check Jobs before submitting again.");
       expect(host.textContent).not.toContain("Not done");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      environment.IS_REACT_ACT_ENVIRONMENT = previous;
+    }
+  });
+
+  it("says an action the app never sent was not done, with its reason (bug #6336)", async () => {
+    const reason = "The app is not connected to a primary.";
+    const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") {
+        return { status: 200, body: { primary: "primary", nodes: [{ id: "primary", name: "Primary", state: "online", hasSource: true, sources: { codex: true, desktop: false } }] } };
+      }
+      if (message.type === "admin/catalogue") {
+        return { status: 200, body: { actions: { "codex.test": { risk: "change" } } } };
+      }
+      // What the bridge throws for a refusal in the main process: a plain Error with its words.
+      if (message.type === "admin/run") throw new Error(reason);
+      return { status: 200, body: {} };
+    }, true);
+    const node = transport.nodes[0];
+    const action = transport.catalogue(node.id).find(entry => entry.id === "codex.test")!;
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const previous = environment.IS_REACT_ACT_ENVIRONMENT;
+    environment.IS_REACT_ACT_ENVIRONMENT = true;
+    try {
+      await act(async () => root.render(h(ActionForm, { action, node, session, transport, openJob: noop })));
+      await act(async () => {
+        host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      expect(host.textContent).toContain(reason);
+      expect(host.textContent).toContain("Not done");
+      expect(host.textContent).not.toContain("may have run");
     } finally {
       await act(async () => root.unmount());
       host.remove();

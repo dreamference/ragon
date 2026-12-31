@@ -957,6 +957,25 @@ describe("the session and the trust root", () => {
   });
 });
 
+describe("what became of an action after its answer arrived (bug #6336)", () => {
+  const run = { type: "admin/run", node: NODE, action: "airgap.set", inputs: { level: "off" }, nonce: NONCE, stepUp: "step-tok", nodeName: "studio" };
+
+  it("is unknown when an accepted answer cannot be read, and refused when the node refused it (bug #6336)", async () => {
+    await expect(recorder(200, "not json").forwarder.forward(run)).resolves.toEqual({ status: 0, body: null, lost: true });
+    await expect(recorder(403, "not json").forwarder.forward(run)).rejects.toThrow(/./);
+    await expect(recorder(403).forwarder.forward(run)).resolves.toEqual({ status: 403, body: {} });
+  });
+
+  it("is unknown when the sign-in changes while the answer is on its way (bug #6336)", async () => {
+    let current: AdminTarget = TARGET;
+    const forwarder = new AdminForwarder(async () => current, async () => {
+      current = { ...TARGET, token: "replacement.sample.session" };
+      return { status: 200, body: "{}" };
+    }, async () => CA);
+    await expect(forwarder.forward(run)).resolves.toEqual({ status: 0, body: null, lost: true });
+  });
+});
+
 describe("the transport (a loopback server with its own certificate)", () => {
   let openssl = true;
   try {
@@ -1030,6 +1049,39 @@ describe("the transport (a loopback server with its own certificate)", () => {
         await expect(pinnedHttps({ method: "GET", url, ca: good.cert, node: null, headers, body: null })).rejects.toThrow(/did not answer/);
       } finally {
         resetting.close();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!openssl)("answers that the reply was lost only when an action was written (bug #6336)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "admin-tls-"));
+    try {
+      const good = certificate(dir, "lost", "/CN=localhost", "IP:127.0.0.1");
+      const other = certificate(dir, "unpinned", "/CN=localhost", "IP:127.0.0.1");
+      const written: string[] = [];
+      const server = https.createServer({ key: good.key, cert: good.cert }, (request) => {
+        request.resume();
+        request.on("end", () => {
+          written.push(`${request.method} ${request.url}`);
+          request.socket.destroy();
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const target = { ...TARGET, url: `https://127.0.0.1:${(server.address() as AddressInfo).port}` };
+      const run = { type: "admin/run", node: NODE, action: "airgap.set", inputs: { level: "off" }, nonce: NONCE, stepUp: "step-tok", nodeName: "studio" };
+      try {
+        const pinned = new AdminForwarder(async () => target, pinnedHttps, async () => good.cert);
+        await expect(pinned.forward(run)).resolves.toEqual({ status: 0, body: null, lost: true });
+        expect(written).toEqual(["POST /api/admin/run"]);
+        // A read that got no answer ran nothing, and keeps its own reason.
+        await expect(pinned.forward({ type: "admin/nodes" })).rejects.toThrow(/did not answer/);
+        const unpinned = new AdminForwarder(async () => target, pinnedHttps, async () => other.cert);
+        await expect(unpinned.forward(run)).rejects.toThrow(/pinned CA/);
+        expect(written).toHaveLength(2);
+      } finally {
+        server.close();
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
