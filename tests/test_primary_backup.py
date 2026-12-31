@@ -10,6 +10,7 @@ import os
 import shutil
 import sqlite3
 import stat
+import tarfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -774,6 +775,30 @@ def test_an_import_that_was_cut_off_is_finished_by_the_next_call(first, second, 
     # The authority this machine had is set aside, not deleted.
     (aside,) = second.root.ca.glob("replaced.*")
     assert (aside / "ca.key").is_file()
+
+
+def test_folders_backup_round_trips_with_python_311_tar_stream_options(tmp_path, monkeypatch):
+    open_tar = tarfile.open
+
+    def open_as_on_python_311(*, mode, **kwargs):
+        if mode.startswith("w|") and "compresslevel" in kwargs:
+            raise TypeError("tarfile stream writes cannot take compresslevel on Python 3.11")
+        return open_tar(mode=mode, **kwargs)
+
+    monkeypatch.setattr(tarfile, "open", open_as_on_python_311)
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    backup = tmp_path / "backup"
+    backup.mkdir()
+    relative = Path(".ragon") / SESSION
+    session = source / relative
+    session.parent.mkdir(parents=True)
+    data = b'{"type":"session_meta"}\n'
+    session.write_bytes(data)
+    key = os.urandom(32)
+    assert BackupFolders(source).write(backup, "one.folders", key) == ""
+    BackupFolders(target).restore(backup, "one.folders", key)
+    assert (target / relative).read_bytes() == data
 
 
 def test_the_folders_file_is_read_only_whole_and_under_its_own_name(tmp_path, monkeypatch):
