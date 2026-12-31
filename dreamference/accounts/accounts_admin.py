@@ -445,7 +445,7 @@ class AccountsAdmin:
         if args.restore:
             record = json.loads(args.restore.read_text(encoding="utf-8"))
             tops = [Path(record["home"]), Path(record["root"])]
-            with cls._handing_back(tops[0], tops[1:]), AccountsThreadMove.locked(*tops):
+            with cls._handing_back(tops[0], tops[1:]):  # `restore` takes the lock
                 after = AccountsThreadMove.restore(record)
             restored = {"restored": list(record["moved"]), "owner_threads": len(after["threads"])}
             sys.stdout.write(json.dumps(restored) + "\n")

@@ -157,7 +157,7 @@ class GoogleWorkspaceReader:
                 "corpora": "allDrives",
                 "includeItemsFromAllDrives": "true",
                 "supportsAllDrives": "true",
-                "orderBy": "modifiedTime desc",
+                # No `orderBy`: Drive refuses it with a `fullText` query and answers by relevance.
             }
         )
         files: list[dict[str, Any]] = []
@@ -183,7 +183,7 @@ class GoogleWorkspaceReader:
                         "shared_drive": item.get("driveId", ""),
                     }
                 )
-        # Each account answers newest first; across accounts the newest of all of them win.
+        # Each account answers with its most relevant; of all of them the newest come first and win.
         files.sort(key=lambda found: found["modified"], reverse=True)
         answer: dict[str, Any] = {"files": files[:limit]}
         if errors:

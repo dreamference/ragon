@@ -3,6 +3,7 @@
 import io
 import json
 import urllib.error
+import urllib.parse
 
 from dreamference.chat.google_workspace_reader import (
     CALENDAR_SCOPE,
@@ -147,6 +148,22 @@ def test_drive_search_merges_accounts_newest_first_and_clamps_the_limit(monkeypa
     assert answer["files"][1]["owner"] == "o1, o2"
     assert "errors" not in answer
     assert f"pageSize={MAX_RESULTS}" in calls[0]
+
+
+def test_drive_search_omits_orderby_with_fulltext_query(monkeypatch):
+    def opener(request, timeout):
+        sent = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        # Drive v3 `files.list`: results of a `fullText` query come by relevance and cannot be sorted.
+        if "fullText" in sent["q"][0] and "orderBy" in sent:
+            message = "Sorting is not supported for queries with fullText terms."
+            body = json.dumps({"error": {"code": 400, "message": message}}).encode()
+            raise http_error(400, body)
+        return FakeResponse(json.dumps({"files": [{"id": "f1", "name": "plan"}]}).encode())
+
+    monkeypatch.setattr(GoogleWorkspaceReader, "opener", staticmethod(opener))
+    answer = GoogleWorkspaceReader.drive_search([account("a@example.com")], "plan", 5)
+    assert "errors" not in answer
+    assert [found["id"] for found in answer["files"]] == ["a@example.com|f1"]
 
 
 def test_drive_search_truncates_to_the_limit_and_reports_failing_accounts(monkeypatch):

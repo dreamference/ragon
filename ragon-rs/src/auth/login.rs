@@ -140,6 +140,8 @@ impl Login {
             let setup = primary.setup().await;
             doc["accounts"] = json!(info.accounts);
             doc["passwordLogin"] = json!(setup.as_ref().is_some_and(|s| s.password_login));
+            // The first account is made on the primary itself: whether that is this computer is the primary's answer.
+            doc["local"] = json!(setup.as_ref().is_some_and(|s| s.local));
             doc["setup"] = json!(setup.is_some_and(|s| s.open));
             doc["current"] = json!(
                 primary

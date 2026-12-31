@@ -295,6 +295,13 @@ fn squatter_lines(peers: &[Peer], record: &Record, node_id: &str) -> Vec<String>
     lines
 }
 
+/// The days left of the node CA's certificate that `status` names: the relay's alone once the
+/// control plane serves a public one.
+fn node_ca_days(dirs: &RemoteDirs, public: bool, now: std::time::SystemTime) -> Option<i64> {
+    let label = if public { "relay" } else { "control-plane" };
+    ragon_remote_node::public_cert::describe(&ragon_remote_node::ca::leaf_files(dirs, label).0, now).map(|d| d.days)
+}
+
 /// `remote status`: the box, port 443, the certificates, the sidecars and the peers (the Linux
 /// `RemoteAccess.status`). Exit 0 when everything answers, 1 when something does not.
 fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
@@ -353,7 +360,7 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
         units,
         own,
         other,
-        ca_days: days(&ca::leaf_files(dirs, "control-plane").0).map(|(_, d)| d),
+        ca_days: node_ca_days(dirs, record.public_certificate, now),
         public,
         relay,
         box_only: record.box_only,
@@ -833,6 +840,18 @@ mod tests {
         let dirs = RemoteDirs::unix(home.path());
         std::fs::create_dir_all(&dirs.state).unwrap();
         (home, dirs)
+    }
+
+    #[test]
+    fn status_gives_the_days_of_the_relay_certificate_it_names() {
+        let (_home, dirs) = machine();
+        let now = std::time::SystemTime::now();
+        let day = std::time::Duration::from_secs(86_400);
+        ragon_remote_node::ca::ensure(&dirs, &["box.example.org"]).unwrap();
+        ragon_remote_node::ca::issue_at(&dirs, "relay", &["box.example.org"], now - day * 800).unwrap();
+        ragon_remote_node::ca::issue(&dirs, "control-plane", &["box.example.org"]).unwrap();
+        let days = node_ca_days(&dirs, true, now).unwrap();
+        assert!(days < 30, "the line names the relay's certificate, which has about 25 days, not {days}");
     }
 
     fn commands() -> [Command; 5] {

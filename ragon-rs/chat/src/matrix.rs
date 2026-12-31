@@ -502,7 +502,17 @@ pub struct Syncer {
     /// `[features] messenger_groups` and `[chat] matrix_groups`, both true: the bot stays in rooms
     /// with more than one person and answers in those the owner allowed (default: it leaves them).
     groups: bool,
+    /// When this bridge started: what was sent before it is not acted on (RAGON_CHAT §5.4).
+    since_ms: u64,
 }
+
+/// Whether the homeserver took the event before `since_ms`; one without a time is not held back.
+fn sent_before(event: &Value, since_ms: u64) -> bool {
+    event.get("origin_server_ts").and_then(Value::as_u64).is_some_and(|sent| sent < since_ms)
+}
+
+/// The bridge's start: taken at this process's first try to start Matrix, and kept by the retries.
+static STARTED_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
 /// A room message's own words without the bot's name, when it addresses the bot (MESSENGER_GROUPS
 /// GR-3): its `m.mentions` names the bot (a reply to the bot names it too), or, from a client that
@@ -599,6 +609,9 @@ impl Syncer {
     /// message, no edit and no file.
     async fn group_events(&self, config: &MatrixConfig, room: &str, timeline: &[Value]) {
         for event in timeline {
+            if sent_before(event, self.since_ms) {
+                continue;
+            }
             let Some(sender) = event.get("sender").and_then(Value::as_str).filter(|sender| *sender != config.user_id) else { continue };
             let (chat, sender) = (chat_key(room), sender.to_string());
             let content = &event["content"];
@@ -759,6 +772,9 @@ impl Syncer {
                 }
             };
             for event in timeline {
+                if sent_before(event, self.since_ms) {
+                    continue;
+                }
                 let sender = event.get("sender").and_then(Value::as_str).unwrap_or_default();
                 if sender != person || !config.allowed.iter().any(|user| user == sender) {
                     continue;
@@ -1012,6 +1028,7 @@ pub(crate) async fn start_client(
     accounts: bool,
     groups: bool,
 ) -> Result<tokio::task::JoinHandle<()>, MatrixError> {
+    let since_ms = *STARTED_MS.get_or_init(crate::hub::now_ms);
     let identity = api.request(reqwest::Method::GET, "/_matrix/client/v3/account/whoami", None, Duration::from_secs(30)).await?;
     if identity["user_id"].as_str() != Some(config.user_id.as_str()) {
         return Err(MatrixError { errcode: "M_FORBIDDEN".into(), error: "Matrix bot identity differs from its configuration".into() });
@@ -1019,14 +1036,14 @@ pub(crate) async fn start_client(
     let posted: Posted = Arc::default();
     let renderer = Renderer { api: api.clone(), user_id: config.user_id.clone(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default(), unshown: crate::hub::Unshown::to(&hub) };
     tokio::spawn(renderer.run(outbound));
-    Ok(tokio::spawn(Syncer { api, dir, hub, posted, accounts, groups }.run()))
+    Ok(tokio::spawn(Syncer { api, dir, hub, posted, accounts, groups, since_ms }.run()))
 }
 
 /// For tests: a syncer and a renderer sharing their approval map.
 pub fn pair_for_tests(api: MatrixApi, dir: PathBuf, user_id: &str, hub: mpsc::UnboundedSender<Inbound>) -> (Syncer, Renderer) {
     let posted: Posted = Arc::default();
     let renderer = Renderer { api: api.clone(), user_id: user_id.to_string(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default(), unshown: crate::hub::Unshown::to(&hub) };
-    (Syncer { api, dir, hub, posted, accounts: true, groups: false }, renderer)
+    (Syncer { api, dir, hub, posted, accounts: true, groups: false, since_ms: crate::hub::now_ms() }, renderer)
 }
 
 #[cfg(test)]
@@ -1043,7 +1060,7 @@ mod tests {
             record.lock().unwrap().push(uri.path().to_string());
             async { axum::Json(serde_json::json!({ "event_id": "$e" })) }
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let root = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         for body in ["before the rebind", "after it"] {

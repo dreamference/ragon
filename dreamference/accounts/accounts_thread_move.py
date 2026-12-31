@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, BinaryIO, Final
 
+from dreamference.accounts.accounts_remote_io import read_json_strict, write_json
 from dreamference.accounts.accounts_store import AccountsError
 from dreamference.config.file_lock import FileLock
 
@@ -56,6 +57,7 @@ LOGS_TABLE: Final[str] = "logs"
 EDGES_TABLE: Final[str] = "thread_spawn_edges"
 MIGRATIONS_TABLE: Final[str] = "_sqlx_migrations"
 SESSION_META: Final[str] = "session_meta"
+AFTER_CONTENT: Final[str] = "afterContent"
 ALREADY: Final[str] = "already"
 # A stopped removal whose leftovers are all in the root: the next run finishes it.
 FINISH: Final[str] = "finish"
@@ -65,6 +67,7 @@ PARTLY: Final[str] = (
     "an earlier move of it was stopped during the removal: undo that move with --restore and its"
     " manifest, then run this again"
 )
+RESTORE_STARTED: Final[str] = "restore-started"  # in the backup folder while a restore writes
 LINK: Final[str] = "-> "
 SESSIONS_MARK: Final[str] = "/sessions/"
 PARENT_SEGMENT: Final[str] = ".."
@@ -263,6 +266,8 @@ class AccountsThreadMove:
     ) -> dict[str, Any]:
         """Moves the planned threads, verifying each step; any failure restores the owner's home.
 
+        The caller holds both homes with `locked`, from its plan until the manifest is written.
+
         Args:
             home: The owner's Ragon home.
             root: The person's root (made by `prepare_root`).
@@ -303,6 +308,7 @@ class AccountsThreadMove:
             cls._remove(home, items)
             after = {"home": cls.manifest(home), "root": cls.manifest(root)}
             cls._verify_after(before, after, items)
+            after_content = cls._restore_state(home, root)
         except BaseException as error:  # Ctrl-C too: the threads must not stay half moved
             cls._restore(home, root, backup, items)
             if not isinstance(error, Exception):
@@ -310,6 +316,7 @@ class AccountsThreadMove:
             message = f"the move did not verify ({error}); the owner's home was restored"
             raise AccountsError(message) from error
         result["after"] = after
+        result[AFTER_CONTENT] = after_content
         return result
 
     @classmethod
@@ -326,9 +333,10 @@ class AccountsThreadMove:
     def restore(cls, record: dict[str, Any]) -> dict[str, Any]:
         """Undoes a move from its manifest: the owner's home as it was before, the root's copy gone.
 
-        Only sound while nothing has used the owner's home since the move (the owner script keeps
-        its `ragon web` stopped until the bridge's switch succeeded): the databases come back from
-        the backup. Checked against the manifest's `before`.
+        Only sound while nothing has used the owner's home or the person's root since the move:
+        the databases come back from the backup. Both are compared with the manifest's `after`
+        before anything is written, and the result with its `before`. A restore that was stopped
+        half way may only resume at a recorded checkpoint with neither home changed.
 
         Args:
             record: The manifest `move` wrote (`home`, `root`, `backup`, `moved`, `before`).
@@ -337,19 +345,71 @@ class AccountsThreadMove:
             dict[str, Any]: The owner's home's manifest after the restore.
 
         Raises:
-            AccountsError: A database is open, or the home differs from its manifest afterwards.
+            AccountsError: A database is open, the home or root was used since the move, or the
+                home differs from its manifest afterwards.
         """
         home, root, backup = Path(record["home"]), Path(record["root"]), Path(record["backup"])
         if not backup.is_dir():
             raise AccountsError(f"no backup at {backup}: this manifest records no move")
         files = cls._checked_rollout_path(backup, "files")
         cls._check_rollout_targets(record["moved"], home, root, files)
+        with cls.locked(home, root):
+            return cls._restore_locked(record, home, root, backup)
+
+    @classmethod
+    def _restore_locked(
+        cls, record: dict[str, Any], home: Path, root: Path, backup: Path
+    ) -> dict[str, Any]:
         cls._refuse_open(home, root)
-        cls._restore(home, root, backup, record["moved"])
+        started = backup / RESTORE_STARTED
+        state = cls._restore_state(home, root)
+        if started.exists() or started.is_symlink():
+            try:
+                checkpoint = read_json_strict(started)
+            except AccountsError as error:
+                raise AccountsError(
+                    "The interrupted restore has no verified checkpoint."
+                ) from error
+            if checkpoint != state:
+                raise AccountsError("One of the homes changed since the restore checkpoint.")
+        else:
+            cls._verify_restore_start(record, home, root, state)
+            write_json(started, state)
+
+        def checkpoint_after_write() -> None:
+            write_json(started, cls._restore_state(home, root))
+
+        cls._restore(home, root, backup, record["moved"], checkpoint=checkpoint_after_write)
         now = cls.manifest(home)
         if now != record["before"]["home"]:
             raise AccountsError("after the restore the owner's home differs from its manifest")
+        started.unlink()
         return now
+
+    @classmethod
+    def _verify_restore_start(
+        cls, record: dict[str, Any], home: Path, root: Path, state: dict[str, str]
+    ) -> None:
+        if record.get("after"):
+            for top, key in ((home, "home"), (root, "root")):
+                if cls.manifest(top) != record["after"][key]:
+                    raise AccountsError(f"{top} was used since the move; nothing was restored")
+        if AFTER_CONTENT in record and state != record[AFTER_CONTENT]:
+            raise AccountsError("One of the homes was used since the move; nothing was restored.")
+
+    @classmethod
+    def _restore_state(cls, home: Path, root: Path) -> dict[str, str]:
+        """Checks the contents a restore can overwrite, including same-count edits."""
+        index_names = tuple(name for name, _ in INDEX_FILES)
+        database_names = tuple(
+            name + suffix for name in DATABASES for suffix in ("", "-wal", "-journal")
+        )
+        result = {}
+        for key, top in (("home", home), ("root", root)):
+            files = cls._manifest_files(top)
+            files.update({name: cls._digest(top / name) for name in database_names + index_names})
+            result[key] = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+        return result
 
     @classmethod
     def manifest(cls, home: Path) -> dict[str, Any]:
@@ -362,12 +422,7 @@ class AccountsThreadMove:
             dict[str, Any]: `threads` (sorted ids), `files` (relative path -> sha256 or link
             target), `rows` (database/table -> count) and `lines` (index file -> line count).
         """
-        files: dict[str, str] = {}
-        files.update(cls._tree(home, home / "ask"))
-        for path in cls._session_paths(home, "*"):
-            if path.is_file():
-                files[path.relative_to(home).as_posix()] = cls._digest(path)
-        files.update(cls._tree(home, home / "shell_snapshots"))
+        files = cls._manifest_files(home)
         rows: dict[str, int] = {}
         threads: list[str] = []
         for path in cls._databases(home):
@@ -377,12 +432,23 @@ class AccountsThreadMove:
                     rows[f"{path.name}/{table}"] = count
                 if path.name == THREADS_DB:
                     threads = sorted(r[0] for r in db.execute("SELECT id FROM threads"))
+        # Manifests predate the JSONL parser. Keep their persisted counts compatible.
         lines = {
             name: len(cls._read(home / name).splitlines())
             for name, _ in INDEX_FILES
             if (home / name).exists()
         }
         return {"threads": threads, "files": files, "rows": rows, "lines": lines}
+
+    @classmethod
+    def _manifest_files(cls, home: Path) -> dict[str, str]:
+        files: dict[str, str] = {}
+        files.update(cls._tree(home, home / "ask"))
+        for path in cls._session_paths(home, "*"):
+            if path.is_file():
+                files[path.relative_to(home).as_posix()] = cls._digest(path)
+        files.update(cls._tree(home, home / "shell_snapshots"))
+        return files
 
     # ------------------------------------------------------------------ planning
 
@@ -477,7 +543,7 @@ class AccountsThreadMove:
             return None
         for name, key in INDEX_FILES:
             mine = cls._index_lines(cls._read(home / name), key, thread)[0]
-            if set(mine) - set(cls._read(root / name).splitlines()):
+            if set(mine) - set(cls._lines(cls._read(root / name))):
                 return None
         return left
 
@@ -648,7 +714,7 @@ class AccountsThreadMove:
         for name, key in INDEX_FILES:
             if (home / name).exists():
                 mine, _ = cls._index_lines(cls._read(home / name), key, thread)
-                present = cls._read(root / name).splitlines()
+                present = cls._lines(cls._read(root / name))
                 missing = [line for line in mine if line not in present]
                 if missing:
                     cls._write_private(
@@ -736,7 +802,7 @@ class AccountsThreadMove:
         cls._delete_rows(home, list(items))
         for name, key in INDEX_FILES:
             if (home / name).exists():
-                text = cls._read(home / name).splitlines()
+                text = cls._lines(cls._read(home / name))
                 for thread in items:
                     text = cls._index_lines("\n".join(text), key, thread)[1]
                 cls._write_private(home / name, "".join(f"{line}\n" for line in text))
@@ -794,7 +860,13 @@ class AccountsThreadMove:
 
     @classmethod
     def _restore(
-        cls, home: Path, root: Path, backup: Path, items: dict[str, dict[str, Any]]
+        cls,
+        home: Path,
+        root: Path,
+        backup: Path,
+        items: dict[str, dict[str, Any]],
+        *,
+        checkpoint: Callable[[], None] | None = None,
     ) -> None:
         """Puts the owner's home back from the backup and removes the partial copy in the root."""
         for name in DATABASES:
@@ -807,8 +879,14 @@ class AccountsThreadMove:
             saved = backup / "files" / rel
             if saved.is_symlink() or saved.exists():
                 cls._put(saved, home / rel)
+        if checkpoint is not None:
+            checkpoint()
         cls._unlink(root, items)
+        if checkpoint is not None:
+            checkpoint()
         cls._delete_rows(root, list(items))
+        if checkpoint is not None:
+            checkpoint()
 
     # ------------------------------------------------------------------ helpers
 
@@ -1081,11 +1159,20 @@ class AccountsThreadMove:
         return sqlite3.connect(path)
 
     @classmethod
+    def _lines(cls, text: str) -> list[str]:
+        """The lines of a JSONL index, which only a newline ends.
+
+        `splitlines` also splits at U+2028, U+2029 and U+0085, which a JSON string may hold
+        unescaped.
+        """
+        return text.removesuffix("\n").split("\n") if text else []
+
+    @classmethod
     def _index_lines(cls, text: str, key: str, thread: str) -> tuple[list[str], list[str]]:
         """(the lines of a JSONL index that belong to the thread, the other lines)."""
         mine: list[str] = []
         rest: list[str] = []
-        for line in text.splitlines():
+        for line in cls._lines(text):
             try:
                 owner = json.loads(line).get(key)
             except (ValueError, AttributeError):

@@ -31,6 +31,8 @@ from dreamference.node.node_pairing import NodePairing
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_claude_keys import GROUP_FILE, KEYS_FILE, ThinkingKeys
+from dreamference.vllm_server.model_gate_key_usage import FILE as KEY_USAGE_FILE
+from dreamference.vllm_server.model_gate_key_usage import ModelGateKeyUsage
 from dreamference.vllm_server.model_gate_nodes import ModelGateNodes
 from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
@@ -1833,6 +1835,63 @@ def signed_in(chatting):
         return front, {"token": token, "key": front.key}
 
     return start
+
+
+def test_cancelled_unplaced_request_records_zero_model_tokens(signed_in):
+    """A cancelled queue entry is diagnostic only; a placed cancellation still uses tokens."""
+    front, credentials = signed_in("nodes", True)
+    machines = (front, *front.others)
+    (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 9, "nodes": {}}')
+    auth = f"Authorization: Bearer {credentials['key']}"
+    body = {
+        "model": "m",
+        "input": "A request with enough words to estimate its prompt.",
+        "stream": True,
+    }
+
+    def running():
+        return sum(machine.engine.running for machine in machines)
+
+    def position():
+        query = ASK.format("queued").replace("\r\n\r\n", f"\r\n{auth}\r\n\r\n")
+        response = _raw(front.port, query.encode())
+        head, _, answer = response.partition(b"\r\n\r\n")
+        assert b" 200 " in head.splitlines()[0]
+        return json.loads(answer)["position"]
+
+    def account_cancellations():
+        return [row for row in counted_for_accounts(front)[0] if row["outcome"] == "client-gone"]
+
+    def key_usage():
+        days = ModelGateKeyUsage.read(front.folder / "runtime" / KEY_USAGE_FILE)
+        return days.get(ModelGateKeyUsage.day(), {}).get(front.reference, {})
+
+    for machine in machines:
+        machine.engine.free.clear()
+    with contextlib.ExitStack() as seats:
+        occupied = [
+            seats.enter_context(front.send(body, f"thread-id: busy-{number}"))
+            for number in range(6)
+        ]
+        front.until(lambda: running() == 6)
+        with front.send(body, auth, "thread-id: queued"):
+            front.until(lambda: position() == 1)
+        front.until(lambda: len(account_cancellations()) == 1)
+        front.until(lambda: key_usage().get("requests") == 1)
+        (queued,) = account_cancellations()
+        assert queued["node"] is None
+        assert (queued["tokens_in"] or 0, queued["tokens_out"] or 0) == (0, 0)
+        assert (key_usage()["input_tokens"], key_usage()["output_tokens"]) == (0, 0)
+
+        occupied.pop().close()
+        front.until(lambda: running() == 5)
+        with front.send(body, auth, "thread-id: placed"):
+            front.until(lambda: running() == 6)
+        front.until(lambda: len(account_cancellations()) == 2)
+        front.until(lambda: key_usage().get("requests") == 2)
+        _, placed = account_cancellations()
+        assert placed["node"] and placed["tokens_in"] > 0
+        assert key_usage()["input_tokens"] == placed["tokens_in"]
 
 
 @pytest.mark.parametrize(

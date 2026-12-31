@@ -812,3 +812,134 @@ def test_windows_open_database_guard_refuses_holder_and_allows_closed(tmp_path):
     ):
         AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
     assert AccountsThreadMove.manifest(home) == before
+
+
+@pytest.mark.parametrize("used", ["home", "root"])
+def test_restore_refuses_without_writing_when_home_or_root_changed_since_move(tmp_path, used):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    if used == "home":
+        with contextlib.closing(sqlite3.connect(home / "state_5.sqlite")) as db, db:
+            db.execute("INSERT INTO threads VALUES ('new', '', '', 'since the move')")
+        with (home / "history.jsonl").open("a", encoding="utf-8") as history:
+            history.write(json.dumps({"session_id": "new", "ts": 9, "text": "x"}) + "\n")
+    else:
+        rollout = next(root.glob(f"sessions/**/*{THEIR_SIGNAL}.jsonl"))
+        with rollout.open("a", encoding="utf-8") as turns:
+            turns.write('{"type": "event_msg", "payload": {"text": "since the move"}}\n')
+    used_since = (AccountsThreadMove.manifest(home), AccountsThreadMove.manifest(root))
+    with contextlib.suppress(AccountsError):
+        AccountsThreadMove.restore(record)
+    assert (AccountsThreadMove.manifest(home), AccountsThreadMove.manifest(root)) == used_since
+    with pytest.raises(AccountsError, match="used since the move"):
+        AccountsThreadMove.restore(record)
+
+
+def test_a_stopped_restore_and_a_record_without_after_can_still_be_restored(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    with (
+        patch.object(AccountsThreadMove, "_delete_rows", side_effect=OSError("stopped")),
+        pytest.raises(OSError, match="stopped"),
+    ):
+        AccountsThreadMove.restore(record)
+    assert AccountsThreadMove.restore(record) == record["before"]["home"]
+    again = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk2")
+    del again["after"]
+    assert AccountsThreadMove.restore(again) == again["before"]["home"]
+
+
+def test_move_preserves_unicode_line_separators_in_index_files(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    text = "a\u2028b\u2029c\u0085d"
+    added = [
+        json.dumps({"session_id": thread, "ts": 9, "text": text}, ensure_ascii=False)
+        for thread in (THEIR_SIGNAL, OWNER_SIGNAL)
+    ]
+    with (home / "history.jsonl").open("a", encoding="utf-8") as history:
+        history.write("".join(f"{line}\n" for line in added))
+    AccountsThreadMove.prepare_root(home, root, "7")
+    AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    for top, line in ((root, added[0]), (home, added[1])):
+        lines = (top / "history.jsonl").read_text(encoding="utf-8").split("\n")[:-1]
+        assert line in lines
+        assert all(json.loads(one)["session_id"] for one in lines)
+
+
+@pytest.mark.parametrize("with_after", [True, False])
+def test_restore_accepts_legacy_unicode_index_counts(tmp_path, with_after):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    indices = ((home, "history.jsonl"), (root, "session_index.jsonl"))
+    for top, name in indices:
+        with (top / name).open("a", encoding="utf-8") as index:
+            index.write(json.dumps({"text": "a\u2028b"}, ensure_ascii=False) + "\n")
+
+    def legacy_lines(top, state):
+        return {
+            **state,
+            "lines": {
+                name: len((top / name).read_text(encoding="utf-8").splitlines())
+                for name in state["lines"]
+            },
+        }
+
+    before = legacy_lines(home, AccountsThreadMove.manifest(home))
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    record["before"]["home"] = before
+    record.pop("afterContent", None)
+    if with_after:
+        for key, top in (("home", home), ("root", root)):
+            record["after"][key] = legacy_lines(top, record["after"][key])
+    else:
+        del record["after"]
+    assert AccountsThreadMove.restore(record) == before
+
+
+@pytest.mark.parametrize("changed", ["db", "index"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_restore_preserves_same_count_edits(tmp_path, changed, interrupted):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    if interrupted:
+        with (
+            patch.object(AccountsThreadMove, "_delete_rows", side_effect=OSError("stopped")),
+            pytest.raises(OSError, match="stopped"),
+        ):
+            AccountsThreadMove.restore(record)
+    if changed == "db":
+        db_path = home / "state_5.sqlite"
+        with contextlib.closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("UPDATE threads SET title = ? WHERE id = ?", ("later edit", OWNER_SIGNAL))
+        before = db_path.read_bytes()
+    else:
+        db_path = home / "history.jsonl"
+        before = db_path.read_bytes().replace(b'"ts":', b'"updated":')
+        assert before != db_path.read_bytes()
+        db_path.write_bytes(before)
+    root_before = AccountsThreadMove.manifest(root)
+
+    with pytest.raises(AccountsError, match=r"used since|changed since"):
+        AccountsThreadMove.restore(record)
+    assert db_path.read_bytes() == before
+    assert AccountsThreadMove.manifest(root) == root_before
+
+
+def test_restore_refuses_second_restore_while_first_is_writing(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    restore = AccountsThreadMove._restore
+
+    def during_restore(*args, **kwargs):
+        with patch.object(AccountsThreadMove, "_restore", wraps=restore) as second:
+            with pytest.raises(AccountsError, match="another move-threads or --restore"):
+                AccountsThreadMove.restore(record)
+            second.assert_not_called()
+        return restore(*args, **kwargs)
+
+    with patch.object(AccountsThreadMove, "_restore", side_effect=during_restore):
+        assert AccountsThreadMove.restore(record) == record["before"]["home"]

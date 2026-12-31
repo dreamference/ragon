@@ -304,7 +304,8 @@ export async function main(options: MainOptions): Promise<void> {
       appWindows.delete(id);
       hub.close(key);
       sendWindows();
-      if (opening.kind === "full" && !quitting && options.audit === null && !recent(["full"])) {
+      // A popped-out chat keeps the app: it quits with the last window that shows a chat.
+      if (!quitting && options.audit === null && !recent(["full", "popout"])) {
         tasks.stopAll();
         app.quit();
       }

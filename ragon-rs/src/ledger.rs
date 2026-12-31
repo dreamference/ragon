@@ -162,22 +162,26 @@ impl Ledger {
             lines.push("Other files the commands read, most recent first:".to_string());
             push_capped(&mut lines, &self.read, MAX_READ);
         }
+        // What failed always fits: it is built apart and the path lists are cut to what it leaves.
+        let mut tail = String::new();
         if !self.failed.is_empty() {
-            lines.push("Commands that failed since the previous compaction:".to_string());
-            lines.extend(self.failed.iter().map(|(code, command)| format!("- exit {code}: {command}")));
+            tail.push_str("\nCommands that failed since the previous compaction:");
+            tail.extend(self.failed.iter().map(|(code, command)| format!("\n- exit {code}: {command}")));
         }
         if let Some((summary, command)) = &self.last_test {
-            lines.push(format!("Last test result, from `{command}`: {summary}"));
+            tail.push_str(&format!("\nLast test result, from `{command}`: {}", first_line(summary)));
         }
         let mut text = lines.join("\n");
-        if text.len() > MAX_CHARS {
-            let mut end = MAX_CHARS;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
+        const CUT: &str = "\n…";
+        let limit = MAX_CHARS.saturating_sub(tail.len());
+        if text.len() > limit {
+            // Whole rows only, with room for the mark that says some are missing.
+            let room = limit.saturating_sub(CUT.len());
+            let end = text.as_bytes()[..=room].iter().rposition(|&byte| byte == b'\n').unwrap_or(0);
             text.truncate(end);
-            text.push_str("\n…");
+            text.push_str(CUT);
         }
+        text.push_str(&tail);
         text
     }
 
@@ -425,6 +429,26 @@ mod tests {
             }
         });
         dir
+    }
+
+    #[test]
+    fn long_paths_do_not_crowd_out_failures_and_the_test_result() {
+        let paths = |kind: &str| (0..40).map(|i| format!("{kind}/{}/file_{i:02}.rs", "d".repeat(70))).collect::<Vec<_>>();
+        let ledger = Ledger {
+            changed: paths("changed"),
+            read: paths("read"),
+            failed: vec![(2, "cargo build -p thing".to_string())],
+            last_test: Some(("1 failed, 3 passed".to_string(), "pytest tests/test_x.py".to_string())),
+        };
+        let text = ledger.render();
+        assert!(text.contains("- exit 2: cargo build -p thing"), "{text}");
+        assert!(text.ends_with("Last test result, from `pytest tests/test_x.py`: 1 failed, 3 passed"), "{text}");
+        assert!(text.len() <= MAX_CHARS, "{}", text.len());
+        // The lists gave way, from the start of the text on, by whole rows.
+        for row in text.lines().filter(|line| line.contains("/d")) {
+            assert!(row.ends_with(".rs"), "a cut row: {row}");
+        }
+        assert!(text.contains("\n…\nCommands that failed"), "{text}");
     }
 
     /// Tracker #2965: a git that hangs is ended after 30 s.

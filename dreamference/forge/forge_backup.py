@@ -409,12 +409,27 @@ class ForgeBackup:
         cls.keep(folder)
 
     @classmethod
-    def run(cls) -> int:
-        """Take the nightly set on the primary and send it to exactly one destination."""
+    def run(cls, *, scheduled: bool = False) -> int:
+        """Take a set on the forge of record and send it to exactly one destination.
+
+        Args:
+            scheduled: Skip quietly when the nightly job has no eligible forge here.
+
+        Returns:
+            int: The exit code.
+        """
         from dreamference.forge.forge_service import ForgeService
 
-        if ForgeSettings.role() != ROLE_RECORD or ForgeService.primary_refusal():
-            return 0
+        refusal = (
+            ForgeService.primary_refusal()
+            if ForgeSettings.role() == ROLE_RECORD
+            else "Only the forge of record can take a backup."
+        )
+        if refusal:
+            if scheduled:
+                return 0
+            print(f"❌ {refusal}")
+            return 1
         try:
             with cls._backup_lock():
                 return cls._run_locked()

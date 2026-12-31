@@ -33,7 +33,7 @@ def never(*_, **__):
         ("run", ForgeService, "run", {}, ()),
         ("tick", ForgeService, "tick", {}, ()),
         ("promote", ForgeMove, "promote", {"node": None, "yes": True}, (None, True)),
-        ("backup", ForgeBackup, "run", {}, ()),
+        ("backup", ForgeBackup, "run", {}, (False,)),
         ("restore", ForgeBackup, "check", {"check": True}, ()),
     ],
 )

@@ -94,7 +94,10 @@ class ForgeCommand:
             "--yes", action="store_true", help="Restore without the question (unattended use)"
         )
         promote.add_argument("node", nargs="?", default=None, help="This node only")
-        commands.add_parser("backup", help="Take a backup now and save it to one destination")
+        backup = commands.add_parser(
+            "backup", help="Take a backup now and save it to one destination"
+        )
+        backup.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
         restore = commands.add_parser(
             "restore", help="Check that the newest backup restores, every ref"
         )
@@ -338,14 +341,14 @@ class ForgeCommand:
         """Take a backup now and send it to other nodes.
 
         Args:
-            args: The parsed arguments (unused).
+            args: The parsed backup arguments.
 
         Returns:
             int: The exit code.
         """
         from dreamference.forge.forge_backup import ForgeBackup
 
-        return ForgeBackup.run()
+        return ForgeBackup.run(scheduled=getattr(args, "scheduled", False))
 
     @classmethod
     def run_restore(cls, args: argparse.Namespace) -> int:

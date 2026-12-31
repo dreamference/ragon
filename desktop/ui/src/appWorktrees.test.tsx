@@ -503,6 +503,35 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await until(() => !fs.existsSync(restored), "Redo removes the restored checkout");
   });
 
+  it("Undo Archive brings every chat back when a checkout cannot be restored (bug #6602)", async () => {
+    await open(4);
+    const own = await chat("Worktree", "work in the checkout", repo);
+    const first = started[0].id;
+    fs.writeFileSync(path.join(own, "a.txt"), "edited in the checkout\n");
+    await chat("Local", "work beside it", repo);
+    const second = started[1].id;
+    appServer["thread/unarchive"] = ({ threadId }) => ({ thread: thread(String(threadId), repo) });
+    mainAnswers["worktree/restore"] = () => { throw new Error("the source checkout is gone"); };
+
+    for (const id of [first, second]) {
+      const row = host.querySelector(`.sidebar .thread-row[data-thread-id="${id}"] button.thread`);
+      expect(row, `the row of ${id}`).toBeTruthy();
+      await act(async () => { row!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true })); });
+    }
+    await click([...host.querySelectorAll("button")].find((entry) => entry.title.startsWith("Archive the chosen chats")), "the choice's Archive");
+    await until(() => !fs.existsSync(own), "Archive removes the checkout");
+    await act(async () => settled());
+
+    await press("z");
+    await until(() => requests.filter((request) => request.method === "thread/unarchive").length === 2, "both chats are unarchived");
+    expect(requests.filter((request) => request.method === "thread/unarchive").map((request) => request.params.threadId)).toEqual([first, second]);
+    await until(() => host.textContent?.includes("Undone: archive 2 chats."), "Undo finishes");
+    expect(host.textContent).toContain("the source checkout is gone");
+    for (const id of [first, second]) expect(host.querySelector(`.thread-row[data-thread-id="${id}"]`), id).toBeTruthy();
+    // The saved work stays with the chat, so Restore can be asked for again.
+    expect((storedPrefs.worktreeThreads as Record<string, { snapshot: string | null }>)[first].snapshot).toBeTruthy();
+  });
+
   it("a permanent worktree clicked with a chat open starts a new chat there (#3795)", async () => {
     await open(4);
     const made = await permanent();

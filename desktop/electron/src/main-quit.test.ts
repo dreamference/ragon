@@ -24,7 +24,7 @@ const desktop = vi.hoisted(() => {
     });
     return self;
   };
-  return { anything, openWork: vi.fn(), openQuick: vi.fn(), openPet: vi.fn(), installTray: vi.fn(), quit: vi.fn(), stop: vi.fn(), home: "", heard: [] as [string, (event: unknown) => void][] };
+  return { anything, openWork: vi.fn(), openQuick: vi.fn(), openPet: vi.fn(), installTray: vi.fn(), quit: vi.fn(), stop: vi.fn(), home: "", heard: [] as [string, (event: unknown) => void][], handled: new Map<string, (event: unknown, data: unknown) => unknown>() };
 });
 
 vi.mock("electron", () => {
@@ -35,7 +35,8 @@ vi.mock("electron", () => {
   };
   return {
     app: new Proxy(anything(), { get: (target, key) => known[key] ?? target[key] }),
-    dialog: anything(), BrowserWindow: anything(), globalShortcut: anything(), ipcMain: anything(), Menu: anything(), nativeImage: anything(),
+    dialog: anything(), BrowserWindow: anything(), globalShortcut: anything(), Menu: anything(), nativeImage: anything(),
+    ipcMain: { on: () => {}, handle: (channel: string, listener: (event: unknown, data: unknown) => unknown) => { desktop.handled.set(channel, listener); } },
     nativeTheme: anything(), Notification: anything(), powerMonitor: anything(), powerSaveBlocker: anything(), protocol: anything(),
     screen: anything(), session: anything(), shell: anything(), Tray: anything(), WebContentsView: anything(),
   };
@@ -83,6 +84,7 @@ vi.mock("node:child_process", async (original) => {
   return { ...methods, default: methods };
 });
 
+import { CHANNEL_FROM_VIEW } from "./api";
 import { gitEnv, gitMissing } from "./git";
 import { interrupted, send } from "./handoff";
 import { main } from "./main";
@@ -94,6 +96,7 @@ beforeEach(() => {
   fs.mkdirSync(tools, { recursive: true });
   fs.writeFileSync(path.join(tools, "git"), "");
   desktop.heard = [];
+  desktop.handled.clear();
   for (const mock of [desktop.openWork, desktop.openQuick, desktop.openPet, desktop.installTray, desktop.quit, desktop.stop]) mock.mockReset();
   for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, desktop.home);
   vi.stubEnv("CODEX_HOME", path.join(desktop.home, ".ragon"));
@@ -194,6 +197,22 @@ it.each(["Quick Entry", "pet"] as const)("quits after the last full window close
   expect(extra.isDestroyed()).toBe(false);
   expect(desktop.quit).toHaveBeenCalledOnce();
   expect(desktop.stop).toHaveBeenCalledOnce();
+});
+
+it("stays running while a popped-out chat window is open and quits when it closes last (bug #6605)", async () => {
+  const full = windowFixture(1);
+  const popout = windowFixture(2);
+  desktop.openWork.mockReturnValueOnce(full).mockReturnValueOnce(popout);
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+  await main({ work: null, audit: null });
+  await desktop.handled.get(CHANNEL_FROM_VIEW)!({ sender: { id: 1 } }, { type: "window/popout", thread: "thread-1" });
+  expect(desktop.openWork).toHaveBeenCalledTimes(2);
+  full.close();
+  expect(popout.isDestroyed()).toBe(false);
+  expect(desktop.quit).not.toHaveBeenCalled();
+  expect(desktop.stop).not.toHaveBeenCalled();
+  popout.close();
+  expect(desktop.quit).toHaveBeenCalledOnce();
 });
 
 it("keeps the last full window in the tray when enabled (#5656)", async () => {

@@ -699,7 +699,12 @@ Move the threads a person's Signal bridge started out of the owner's Ragon home 
 | `--backup` | A new folder for the backup. |
 | `--manifest` | Where the manifest goes. |
 | `--dry-run` | Plan and measure; change nothing. |
-| `--restore` | Undo the move this manifest records (only while the owner's home was not used since) |
+| `--restore` | Undo the move this manifest records (refused once the owner's home or the person's root was used since) |
+
+Keep both app servers stopped during a restore. New manifests verify database and index file
+contents as well as the existing manifest checks. An interrupted restore can resume only if both
+homes still match the last completed checkpoint. If the checkpoint cannot be verified, keep the
+backup and both homes for manual recovery.
 
 #### `ragon-admin node user home`
 
