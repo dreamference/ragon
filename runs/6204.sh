@@ -9,8 +9,11 @@ export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 RUSTC_WRAPPER=
 copy_source ragon-rs
 # The crate builds outside the Codex workspace.
 rm "$fixture/source/ragon-rs/Cargo.toml"
-for name in tests::a_start_keeps_a_linked_config_toml kept::tests::a_linked_file_keeps_its_access_list \
-    kept::tests::the_file_read_is_the_file_written; do
+acl=kept::tests::a_linked_file_keeps_its_access_list
+if [[ $RUN_PLATFORM == mac ]]; then acl=kept::tests::a_linked_file_keeps_its_mac_access_list; fi
+for name in tests::a_start_keeps_a_linked_config_toml "$acl" \
+    kept::tests::the_file_read_is_the_file_written kept::tests::plain_writers_use_private_staging_files \
+    kept::tests::linked_writers_use_private_staging_files kept::tests::keeping_an_owner_either_sets_it_or_reports_denial; do
     log="$RUN_EVIDENCE/skills-${name##*::}.log"
     (cd "$fixture/source/ragon-rs/skills" && CARGO_TARGET_DIR="${RUN_TARGET_CACHE:-$fixture}/target-skills" cargo test --lib "$name" -- --exact) 2>&1 | tee "$log"
     expect_cargo_pass "$log" "$name" || exit 1

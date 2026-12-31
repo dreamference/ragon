@@ -10,7 +10,8 @@ copy_source ragon-rs
 # The crate builds outside the Codex workspace.
 rm "$fixture/source/ragon-rs/Cargo.toml"
 for name in install::tests::file_hashes_does_not_open_a_fifo install::tests::adding_a_folder_with_a_pipe_does_not_open_it \
-    install::tests::a_skill_md_pipe_is_not_opened report::tests::show_does_not_open_a_licence_pipe; do
+    install::tests::a_skill_md_pipe_is_not_opened report::tests::show_does_not_open_a_licence_pipe \
+    install::tests::skill_reads_keep_a_nonblocking_open_handle_across_rename; do
     log="$RUN_EVIDENCE/skills-${name##*::}.log"
     (cd "$fixture/source/ragon-rs/skills" && CARGO_TARGET_DIR="${RUN_TARGET_CACHE:-$fixture}/target-skills" cargo test --lib "$name" -- --exact) 2>&1 | tee "$log"
     expect_cargo_pass "$log" "$name" || exit 1
