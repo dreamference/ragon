@@ -20,8 +20,10 @@ use crate::repair::{Control, Machine, Pressure, Turn, Unit};
 use crate::service::Platform;
 use crate::shared::{self, Monitor};
 use crate::{Action, Observation, Readiness, RequestResult, Role, SERVICES, Service, manifest};
+use rustix::fs::{Mode, OFlags};
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -135,7 +137,7 @@ impl Linux {
     fn updating(&self) -> Option<bool> {
         let files: Vec<_> = local::update_locks(&self.home)
             .iter()
-            .filter_map(|file| Some((None, fs::symlink_metadata(file).ok()?.ino())))
+            .filter_map(|file| Some((mount_device(file), fs::symlink_metadata(file).ok()?.ino())))
             .collect();
         lock_seen(&files, || fs::read_to_string("/proc/locks").ok())
     }
@@ -378,17 +380,31 @@ fn web_port(shown: &str) -> Option<u16> {
     }
 }
 
-/// Whether the kernel's list of locks, which `read` gives, shows one on any of these files.
+/// The kernel hands its list of locks out a page at a time, and a lock taken or dropped elsewhere
+/// between two pages can hide one that is held. It is held if any of these reads shows it, as
+/// `lock_held` of the automations scheduler does.
+const LOCK_READS: usize = 5;
+
+/// Whether the kernel's list of locks, which `read` gives, shows one on any of these files, each
+/// with its file system (when that is known) and its number.
 fn lock_seen(
     files: &[(Option<String>, u64)],
     mut read: impl FnMut() -> Option<String>,
 ) -> Option<bool> {
-    let locks = read()?;
-    Some(files.iter().any(|(_, inode)| is_locked(&locks, *inode)))
+    for _ in 0..LOCK_READS {
+        let locks = read()?;
+        if files
+            .iter()
+            .any(|(device, inode)| is_locked(&locks, device.as_deref(), *inode))
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// Whether a whole-file lock on this file is held: `1: FLOCK ADVISORY WRITE 12 08:02:345 0 EOF`.
-fn is_locked(locks: &str, inode: u64) -> bool {
+fn is_locked(locks: &str, device: Option<&str>, inode: u64) -> bool {
     locks.lines().any(|line| {
         let words: Vec<&str> = line.split_whitespace().collect();
         // A process that waits for the lock has `->` there and means that another one holds it.
@@ -397,8 +413,28 @@ fn is_locked(locks: &str, inode: u64) -> bool {
             && words
                 .iter()
                 .filter_map(|word| word.rsplit_once(':'))
-                .any(|(device, file)| device.contains(':') && file.parse() == Ok(inode))
+                .any(|(listed, file)| {
+                    listed.contains(':')
+                        && file.parse() == Ok(inode)
+                        && device.is_none_or(|device| listed.eq_ignore_ascii_case(device))
+                })
     })
+}
+
+/// `major:minor` of the file system that holds `file`, as `/proc/locks` writes it. It comes from
+/// the mount: a file's own device number is another one on btrfs. None when it cannot be told.
+fn mount_device(file: &Path) -> Option<String> {
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let held = rustix::fs::open(file, flags, Mode::empty()).ok()?;
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).ok()?;
+    let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:"))?;
+    let mounts = fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let mount = mounts
+        .lines()
+        .find(|line| line.split(' ').next() == Some(id.trim()))?;
+    let (major, minor) = mount.split(' ').nth(2)?.split_once(':')?;
+    let (major, minor) = (major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?);
+    Some(format!("{major:02x}:{minor:02x}"))
 }
 
 /// The node monitor's limits: neither warning holds.
