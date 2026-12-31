@@ -60,10 +60,14 @@ export interface AutomationView {
   valid: boolean;
   validation_error: string | null;
   next_due_ms: number | null;
+  /** The zone of the owner's scheduler; an older owner sends none. */
+  timezone?: string;
 }
 
 export interface AutomationListResponse {
   machine: string;
+  /** The zone this machine's scheduler runs its schedules in. */
+  timezone?: string;
   automations: AutomationView[];
   /** Why nothing on this computer runs them (the desktop app off Linux). */
   not_run_here?: string;

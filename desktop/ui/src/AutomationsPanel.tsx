@@ -219,6 +219,8 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
   const [notRun, setNotRun] = useState<string | null>(null);
   /** The computers whose automations are missing from the list. */
   const [missing, setMissing] = useState<readonly string[]>([]);
+  /** The zone of the scheduler that answered the list. */
+  const [zone, setZone] = useState<string>();
   /** Why the automations or the runs could not be read. */
   const [refused, setRefused] = useState<string | null>(null);
   const [form, setForm] = useState<{ editing: AutomationView | null } | null>(props.openCreate ? { editing: null } : null);
@@ -230,6 +232,7 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
     if (listed.status === "fulfilled") {
       setMachine(listed.value.machine);
       setAutomations(listed.value.automations);
+      setZone(listed.value.timezone);
       setNotRun(listed.value.not_run_here ?? null);
       setMissing(listed.value.unavailable_owners ?? []);
     }
@@ -290,7 +293,8 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
       {form && !(notRun && !form.editing) ? (
         <AutomationForm
           key={form.editing?.id ?? "new"} editing={form.editing} machine={machine} projects={props.projects} defaultProject={props.defaultProject}
-          timezone={notRun && !form.editing?.foreign ? undefined : null}
+          // Null withholds the preview. Where nothing runs them, this computer's own zone is the one.
+          timezone={form.editing?.foreign ? form.editing.timezone ?? null : zone ?? (notRun ? undefined : null)}
           permissions={permissions} onProjectFocus={showPermissions} notice={notice} onCancel={() => setForm(null)}
           onSaved={(saved) => {
             setForm(null);
