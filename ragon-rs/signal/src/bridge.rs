@@ -3052,6 +3052,72 @@ mod tests {
         assert!(!done.iter().any(|n| n.contains("Stopped")), "{done:?}");
     }
 
+    /// A bridge whose turn `u1` on `t1` was stopped and ended before the interrupt was answered, and
+    /// whose next turn `u2` on the same thread is stopped too.
+    fn two_stopped_turns() -> Bridge {
+        let mut b = connected();
+        b.on_message(msg("first", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+        b.on_message(msg("/stop", 2), 1);
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some("interrupted".to_string()) }, 2);
+        b.on_message(msg("second", 3), 3);
+        assert_eq!(b.running_thread(), Some("t1"));
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u2".into() }, 3);
+        b.on_message(msg("/stop", 4), 4);
+        b
+    }
+
+    #[test]
+    fn a_late_success_for_a_finished_turn_does_not_answer_the_next_stop() {
+        let mut b = two_stopped_turns();
+        let late = b.on_agent(AgentEvent::Interrupted { thread: "t1".into(), turn: "u1".into() }, 5);
+        assert!(notices(&late).is_empty(), "{late:?}");
+        let refused = b.on_agent(AgentEvent::InterruptFailed { thread: "t1".into(), turn: "u2".into(), error: "refused".into() }, 6);
+        assert_eq!(notices(&refused), ["Could not stop it: refused"]);
+    }
+
+    #[test]
+    fn a_late_refusal_for_a_finished_turn_does_not_clear_the_next_stop() {
+        let mut b = two_stopped_turns();
+        let late = b.on_agent(AgentEvent::InterruptFailed { thread: "t1".into(), turn: "u1".into(), error: "no such turn".into() }, 5);
+        assert!(notices(&late).is_empty(), "{late:?}");
+        let taken = b.on_agent(AgentEvent::Interrupted { thread: "t1".into(), turn: "u2".into() }, 6);
+        assert_eq!(notices(&taken), ["Stopped."]);
+    }
+
+    /// As in the chat bridge: only an end that reads as interrupted was stopped.
+    #[test]
+    fn a_turn_that_ends_by_itself_before_the_interrupt_is_answered_is_not_called_stopped() {
+        for (error, told) in [(None, Vec::new()), (Some("boom".to_string()), vec!["The answer failed: boom".to_string()])] {
+            let mut b = connected();
+            b.on_message(msg("go", 1), 0);
+            b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+            b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+            b.on_agent(AgentEvent::Delta { thread: "t1".into(), text: "done".into() }, 0);
+            b.on_message(msg("/stop", 2), 1);
+            let answered = error.is_none();
+            let end = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error }, 2);
+            assert_eq!(notices(&end), told, "{end:?}");
+            assert_eq!(replies(&end), if answered { vec!["done".to_string()] } else { Vec::new() }, "{end:?}");
+        }
+    }
+
+    /// §11: what the air gap stopped is never relayed, whoever else had asked it to stop.
+    #[test]
+    fn a_turn_stopped_by_the_owner_and_then_the_air_gap_relays_nothing() {
+        let mut b = connected();
+        b.on_message(msg("go", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+        b.on_agent(AgentEvent::Delta { thread: "t1".into(), text: "secret".into() }, 0);
+        b.on_message(msg("/stop", 2), 1);
+        b.on_airgap(true, 2);
+        b.on_airgap(false, 3);
+        let end = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 4);
+        assert!(replies(&end).is_empty() && notices(&end).is_empty(), "{end:?}");
+    }
+
     #[test]
     fn a_question_opening_its_thread_when_the_connection_drops_is_asked_again() {
         let mut b = connected();
