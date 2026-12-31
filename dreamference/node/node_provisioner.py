@@ -602,7 +602,7 @@ class NodeProvisioner:
         return True
 
     def _fetch_models(self, host: str, session: FleetSession, missing: list[str]) -> bool:
-        """Brings the missing folders to the machine: rsync from here, or from Hugging Face (`hf`)."""
+        """Brings the model folders to the machine: rsync from here, or from Hugging Face (`hf`)."""
         if self.options.get("model_source") == HUB_SOURCE:
             return self._models_from_hub(host, session, missing)
         hub = self._state(host).get("hub")
@@ -614,7 +614,8 @@ class NodeProvisioner:
                 f"this machine does not have {', '.join(map(FleetHubFetch.repo_of, absent))}",
                 f"ragon-admin model download {self.model}",
             )
-        for folder in FleetModelPlan.local_folders(missing):
+        # Every folder held here: one there may be cut short, and rsync sends nothing to a whole one.
+        for folder in FleetModelPlan.local_folders(self.plan["folders"]):
             copied = session.rsync(folder, f"{hub}/{folder.name}", attempts=COPY_ATTEMPTS)
             if copied.returncode != 0:
                 return self._fail(
@@ -641,11 +642,22 @@ class NodeProvisioner:
         Returns:
             bool: True when every folder is there and checked (a failure is already recorded).
         """
+        from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+
         state = self._state(host)
         fetch = FleetHubFetch(session, str(state.get("hub")), FleetModelPlan.hub())
-        here = [path.name for path in FleetModelPlan.local_folders(missing)]
-        absent = [folder for folder in missing if folder not in here]
+        # A folder the node shows may still be cut short: each is downloaded or compared again. One
+        # held here without a snapshot has nothing to compare with.
+        here = [
+            path.name
+            for path in FleetModelPlan.local_folders(self.plan["folders"])
+            if path.name in missing or (path / "snapshots").is_dir()
+        ]
+        absent = [folder for folder in self.plan["folders"] if folder not in here]
         for folder in absent:
+            released = ModelMatrixRegistry.get_release_source(FleetHubFetch.repo_of(folder))
+            if folder not in missing and released is not None:
+                continue  # Not on the Hub and not held here: nothing to fetch it from again.
             if not self._download_unchecked(host, fetch, folder):
                 return False
         for folder in here:

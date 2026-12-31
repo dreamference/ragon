@@ -1938,7 +1938,6 @@ def test_the_recovery_command_goes_to_the_address_the_update_logged_in_to(fleet,
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="FleetProbe uses a POSIX shell")
-@pytest.mark.xfail(strict=True, reason="bug #6274: a partial model is skipped on rerun")
 def test_a_rerun_fetches_a_partly_copied_model(fleet, tmp_path, monkeypatch):
     from dreamference.node import fleet_probe
 
