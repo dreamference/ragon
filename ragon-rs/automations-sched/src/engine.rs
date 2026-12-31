@@ -688,6 +688,8 @@ impl Scheduler {
 
         let mut next_due: BTreeMap<String, Option<i64>> = BTreeMap::new();
         let mut fresh: Vec<Pending> = Vec::new();
+        // The first time that could not be written: the tick still runs the others, then fails.
+        let mut unwritten = None;
         for automation in &loaded {
             // A file that parses but fails validation still has times: its runs are skipped with the reason.
             let Some(file) = automation.file.as_ref() else { continue };
@@ -734,7 +736,7 @@ impl Scheduler {
                     if let Err(err) = planned {
                         // Its times stay due, and the other automations are still looked at.
                         self.armed.insert(automation.id.clone(), after);
-                        report.errors.push(format!("{}: {err}", automation.id));
+                        unwritten.get_or_insert(err);
                     }
                     if invalid.is_some() {
                         continue;
@@ -744,7 +746,7 @@ impl Scheduler {
             }
             // The deferred times stay until they are written, so a failure is tried again.
             if let Err(err) = self.catch_up_after_benchmark(machine, automation, file, anchor_ms, now_ms, &mut fresh, &mut report) {
-                report.errors.push(format!("{}: {err}", automation.id));
+                unwritten.get_or_insert(err);
             }
             let horizon = now_ms.max(after);
             let next = next_due_time(&file.rrule, &self.settings.timezone, anchor_ms, horizon, floor).ok().flatten();
@@ -760,6 +762,10 @@ impl Scheduler {
         let admitted = self.admit_queue(machine, &by_id, now_ms, chat_heartbeats, &mut report);
         self.save_queue();
         admitted?;
+        // The tick time stays where it was, so that a restart still sees the unwritten times.
+        if let Some(err) = unwritten {
+            return Err(err);
+        }
         // Consumes the requests this tick gave a record.
         self.unrecorded_requests();
 

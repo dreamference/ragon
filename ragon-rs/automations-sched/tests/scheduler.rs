@@ -2527,3 +2527,17 @@ fn a_missed_record_that_cannot_be_written_is_written_on_the_next_tick_and_the_ca
     assert_eq!(rig.machine.started.len(), 1);
     assert_eq!(rig.count(RunState::Missed), 4);
 }
+
+// Bug #2682: the tick time does not move past a record that was not written, so a restart writes it.
+#[test]
+fn a_restart_after_an_unwritable_record_still_writes_it() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    block(&rig);
+    let failed = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + 5 * HOUR + 30 * MIN);
+    assert!(failed.is_err());
+    unblock(&rig);
+    rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    rig.tick(T0 + 5 * HOUR + 30 * MIN + 10_000);
+    assert_eq!(rig.count(RunState::Missed), 4);
+}
