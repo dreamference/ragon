@@ -1,6 +1,6 @@
 """Run the built primary watchdog against real launchd services of a Mac that holds nothing of Ragon's.
 
-    sudo python3 scripts/ci/primary_watchdog_mac.py <folder with ragon-primary-watchdog>
+    sudo python3 scripts/ci/primary_watchdog_mac.py <folder with ragon-primary-watchdog> [alerts]
 
 A Mac has no containers with a launchd of their own, so this Mac itself gets stand-ins for Ragon's
 services under their real names, and an installation's home on a small disk image. It refuses to start
@@ -21,10 +21,13 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
+
+import primary_watchdog_homeserver as homeserver
 
 DAEMONS: Final = Path("/Library/LaunchDaemons")
 RAGON: Final = Path("/usr/local/lib/ragon")
@@ -174,9 +177,11 @@ class Fixture:
         path.write_text(text, encoding="utf-8")
         os.chown(path, self.user, -1)
 
-    def switch(self, on: bool) -> None:
-        """Turn the watchdog's switch of this installation."""
-        text = f"[features]\nprimary_watchdog = {str(on).lower()}\n"
+    def switch(self, on: bool, airgapped: str = "off") -> None:
+        """Turn the watchdog's switch and the air-gap of this installation."""
+        text = (
+            f'ragon_airgapped = "{airgapped}"\n[features]\nprimary_watchdog = {str(on).lower()}\n'
+        )
         self.write(self.home / ".config/dreamference/config.toml", text)
 
     def start(self, service: str, words: list[str], **more: object) -> None:
@@ -230,6 +235,58 @@ def access(path: Path, entry: str = "") -> None:
         mode = path.stat().st_mode
         subprocess.run(["/bin/chmod", "+a", entry, path], check=True)
         assert path.stat().st_mode == mode, "the mode shows it"
+
+
+def alerts(mac: Fixture) -> None:
+    """No other service: the test alert arrives and the page loads; air-gap and revocation stop it."""
+    log = mac.folder / "alerts-sent"
+    log.touch()
+    server = socket.create_server(("127.0.0.1", homeserver.PORT))
+    threading.Thread(target=homeserver.serve, args=(server, log), daemon=True).start()
+
+    def sent() -> int:
+        return log.read_bytes().count(b"PUT /_matrix/")
+
+    def page_says(words: str) -> None:
+        wait(words, 90, lambda: words in page())
+
+    def give(recipients: list[dict[str, str]], home: bool = False, **more: object) -> None:
+        later = int(time.time()) + 7200
+        people = {"issued_at": int(time.time()), "expires_at": later, "recipients": recipients}
+        words = ["setup", "--home", str(mac.home)] if home else ["setup"]
+        done = mac.call(*words, given=json.dumps({"recipients": people, **more}))
+        assert done.returncode == 0, done.stderr
+
+    def test_alert() -> None:
+        done = mac.call("test-alert")
+        assert done.returncode == 0, done.stderr
+
+    ada = [{"account": homeserver.ACCOUNT, "room": homeserver.ROOM}]
+    sender = {"id": "one", "homeserver": homeserver.ADDRESS, "access_token": "t"}
+    mac.switch(True)
+    give(ada, home=True, sender={**sender, "expires_at": int(time.time()) + 7200})
+    mac.install()
+    test_alert()
+    wait("test alert", 90, lambda: sent() == 1)
+    assert b"this is a test alert" in log.read_bytes()
+    page_says("administrators reached: 1")
+
+    mac.switch(True, airgapped="on")
+    test_alert()
+    page_says("Not sending: air-gap is on.")
+    assert sent() == 1, sent()
+    give([])
+    mac.switch(True)
+    page_says("Not sending: no administrator is authorized to receive alerts.")
+    assert sent() == 1, sent()
+    # The same channel still works: what was held goes out once somebody may receive it.
+    give(ada)
+    wait("held alert", 90, lambda: sent() == 2)
+    done = mac.call("uninstall", "--purge")
+    assert done.returncode == 0 and not STATE.exists(), done
+    server.close()
+    wait("end of the page", 30, lambda: page() == "")
+    print("  alerts: sent with nothing else running, held by air-gap and revocation", flush=True)
 
 
 def installed(mac: Fixture) -> None:
@@ -344,6 +401,9 @@ def short_lives(mac: Fixture) -> None:
 def main() -> None:
     """Install, switch off with everything broken, switch on, remove."""
     with Fixture(Path(sys.argv[1])) as mac:
+        alerts(mac)
+        if sys.argv[2:] == ["alerts"]:
+            return
         installed(mac)
         mac.switch(False)
         wait("end of the page", 30, lambda: page() == "")

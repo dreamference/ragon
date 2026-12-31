@@ -1,0 +1,338 @@
+# Proofs of a finished build that need an administrator on a computer that is thrown away: GitHub's own
+# standard machines, one job for each issue. It builds no client: it takes the ones that the run in
+# CANDIDATE_RUN uploaded, made from the commit in CANDIDATE, and checks out that commit for the tests.
+#
+# A push to a hosted-proofs/** branch starts it (GitHub offers a hand run only for a workflow that the default
+# branch has). It writes nothing to the repository and uses no secret of it; the run's own token reads the
+# uploads. The scripts are this branch's; everything they prove is CANDIDATE's.
+name: Hosted proofs
+
+on:
+  push:
+    branches: ["hosted-proofs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: hosted-proofs-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: false
+
+env:
+  # release/0.9.12-trial-11: f68e92f191 but for one workflow file.
+  CANDIDATE: e79663a62bc9c351b76c92623c783c3419bc2a75
+  CANDIDATE_RUN: "53000073218"
+  # The commit of the pairing change (#5416), once it is public; empty: that job says that it waits.
+  PAIRING_HEAD: ""
+
+jobs:
+  windows-1350:
+    name: "#1350 scheduled automations (Windows)"
+    runs-on: windows-latest
+    timeout-minutes: 100
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: proofs
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ env.CANDIDATE }}
+          path: candidate
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-windows-x86_64-pc-windows-msvc
+          path: dist
+          run-id: ${{ env.CANDIDATE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Kit
+        shell: bash
+        run: |
+          python proofs/runs/hosted_kit.py dist x86_64-pc-windows-msvc kit windows
+          kit/bin/ragon.exe --version
+      # First: it refuses a computer that has the sandbox's accounts already, and install.ps1 makes them.
+      - name: runs/1350.ps1
+        shell: pwsh
+        run: |
+          # Windows' own tar, which takes a path with a drive letter.
+          $env:PATH = "$env:SystemRoot\System32;$env:PATH"
+          $env:RUN_DISPOSABLE_WINDOWS = "1"
+          $env:RUN_ISSUE = "1350"
+          $env:RUN_PLATFORM = "windows"
+          $env:RUN_HEAD = $env:CANDIDATE
+          $env:RUN_REPO = "$env:GITHUB_WORKSPACE\candidate"
+          $env:RUN_KIT = "$env:GITHUB_WORKSPACE\kit"
+          $env:RUN_EVIDENCE = "$env:GITHUB_WORKSPACE\evidence\run"
+          # A short path: the fixture holds node_modules.
+          $work = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) "\w"
+          New-Item -ItemType Directory $work, $env:RUN_EVIDENCE | Out-Null
+          Set-Location $work
+          & pwsh -NoProfile -File "$env:RUN_REPO\runs\1350.ps1" | Tee-Object -Variable said
+          $code = $LASTEXITCODE
+          if ($code -ne 0 -or $said[-1] -cne "RUN-RESULT issue=1350 result=PASS platform=windows head=$env:CANDIDATE needs=none") {
+            throw "no PASS receipt (exit $code)"
+          }
+      - name: The candidate's install.ps1
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-Location candidate
+          # The stand-in release is unsigned; only a named pre-signing tag may install unsigned.
+          $dist = Join-Path $env:GITHUB_WORKSPACE "dist"
+          $server = Start-Process -PassThru -NoNewWindow python -ArgumentList ".github\scripts\fake_release.py", $dist, "8787", "dreamference/ragon", "v0.0.0-ci"
+          Start-Sleep -Seconds 3
+          try {
+            $env:RAGON_RELEASE_API = "http://127.0.0.1:8787"
+            $env:RAGON_INSTALL_DIR = Join-Path $env:RUNNER_TEMP "ragon-install\bin"
+            & powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Version v0.0.0-ci
+            if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed" }
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
+      - name: The installed web server runs a due automation at its own tick
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $env:RUN_DISPOSABLE = "1"
+          python proofs\runs\1350_tick.py "$env:RUNNER_TEMP\ragon-install\bin\ragon.exe" evidence\tick
+          if ($LASTEXITCODE -ne 0) { Get-Content evidence\tick\server.log; throw "the tick failed" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() }}
+        with:
+          name: evidence-1350-windows
+          path: evidence
+
+  mac-3883:
+    name: "#3883 advisor setup and the native server (Mac)"
+    runs-on: macos-15
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: proofs
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ env.CANDIDATE }}
+          path: candidate
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: What the suite's fixtures import
+        run: pip install pytest rich requests toml pyyaml numpy 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
+      - name: runs/3883.sh
+        env:
+          RUN_ISSUE: "3883"
+          RUN_PLATFORM: mac
+          # Short: the suite makes sockets below it.
+          TMPDIR: /private/tmp
+        run: |
+          set -o pipefail
+          mkdir evidence
+          export RUN_HEAD="$CANDIDATE" RUN_REPO="$PWD/candidate" RUN_EVIDENCE="$PWD/evidence"
+          bash proofs/runs/3883.sh 2>&1 | tee evidence/console.log
+          tail -n 1 evidence/console.log | grep -Fx "RUN-RESULT issue=3883 result=PASS platform=mac head=$CANDIDATE needs=none"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() }}
+        with:
+          name: evidence-3883-mac
+          path: evidence
+
+  mac-586:
+    name: "#586 #784 browser policy of an administrator (Mac)"
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: proofs
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ env.CANDIDATE }}
+          path: candidate
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: What the builder imports
+        run: pip install rich requests toml pyyaml
+      - name: runs/586.sh
+        env:
+          RUN_ISSUE: "586"
+          RUN_PLATFORM: mac
+          RUN_DISPOSABLE_MAC: "1"
+        run: |
+          set -o pipefail
+          mkdir evidence
+          export RUN_HEAD="$CANDIDATE" RUN_REPO="$PWD/candidate" RUN_EVIDENCE="$PWD/evidence"
+          bash proofs/runs/586.sh 2>&1 | tee evidence/console.log
+          tail -n 1 evidence/console.log | grep -Fx "RUN-RESULT issue=586 result=PASS platform=mac head=$CANDIDATE needs=none"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() }}
+        with:
+          name: evidence-586-mac
+          path: evidence
+
+  mac-201:
+    name: "#201 alert and status page of the installed watchdog (Mac)"
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: proofs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-client-aarch64-apple-darwin
+          path: dist
+          run-id: ${{ env.CANDIDATE_RUN }}
+          github-token: ${{ github.token }}
+      - name: runs/201.sh
+        run: |
+          set -o pipefail
+          mkdir evidence
+          python3 proofs/runs/hosted_kit.py dist aarch64-apple-darwin kit mac
+          # Homebrew owns this folder here, and the watchdog's install refuses one that others may change.
+          if [ -d /usr/local/lib ]; then
+            sudo chown root:wheel /usr/local/lib
+            sudo chmod go-w /usr/local/lib
+          fi
+          RAGON_HEAD="$CANDIDATE" RAGON_BIN="$PWD/kit/bin" bash proofs/runs/201.sh 2>&1 | tee evidence/console.log
+          grep -F 'alerts: sent with nothing else running, held by air-gap and revocation' evidence/console.log
+          tail -n 1 evidence/console.log | grep -Fx "RUN-RESULT issue=201 result=PASS platform=Darwin-arm64 head=$CANDIDATE needs=clean-install"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() }}
+        with:
+          name: evidence-201-mac
+          path: evidence
+
+  windows-201:
+    name: "#201 alert and status page of the installed watchdog (Windows)"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: proofs
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-windows-x86_64-pc-windows-msvc
+          path: dist
+          run-id: ${{ env.CANDIDATE_RUN }}
+          github-token: ${{ github.token }}
+      - name: runs/201.ps1 under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory evidence | Out-Null
+          python proofs\runs\hosted_kit.py dist x86_64-pc-windows-msvc kit windows
+          if ($LASTEXITCODE -ne 0) { throw "no kit" }
+          $env:RAGON_HEAD = $env:CANDIDATE
+          $env:RAGON_BIN = "$env:GITHUB_WORKSPACE\kit\bin"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File proofs\runs\201.ps1 | Tee-Object evidence\console.log
+          $code = $LASTEXITCODE
+          $said = @(Get-Content evidence\console.log)
+          if (-not ($said -match 'alerts: sent with nothing else running, held by air-gap and revocation')) { throw "the alert cases did not run" }
+          if ($code -ne 0 -or $said[-1] -cne "RUN-RESULT issue=201 result=PASS platform=Windows-AMD64 head=$env:CANDIDATE needs=clean-install") {
+            throw "no PASS receipt (exit $code)"
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() }}
+        with:
+          name: evidence-201-windows
+          path: evidence
+
+  linux-196:
+    name: "#196 watchdog against systemd (Linux)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: proofs
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ env.CANDIDATE }}
+          path: candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-client-x86_64-unknown-linux-gnu
+          path: dist
+          run-id: ${{ env.CANDIDATE_RUN }}
+          github-token: ${{ github.token }}
+      # The release build's step of this name; its hosted Linux job has not come this far yet.
+      - name: Test the primary's watchdog against real services
+        run: |
+          set -o pipefail
+          mkdir evidence
+          python3 proofs/runs/hosted_kit.py dist x86_64-unknown-linux-gnu kit linux
+          sudo python3 candidate/scripts/ci/primary_watchdog_container.py kit/bin 2>&1 | tee evidence/console.log
+          grep -E '^ok killed_and_hung:' evidence/console.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() }}
+        with:
+          name: evidence-196-linux
+          path: evidence
+
+  mac-5416:
+    name: "#5416 the installer's SSH consent (Mac, waits for its commit)"
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Is the commit named?
+        id: head
+        run: |
+          if [ -z "$PAIRING_HEAD" ]; then
+            echo "::notice::#5416 WAITING: PAIRING_HEAD is empty. Nothing was run; this green job is no receipt."
+          fi
+          echo "sha=$PAIRING_HEAD" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: ${{ steps.head.outputs.sha != '' }}
+        with:
+          persist-credentials: false
+          path: proofs
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: ${{ steps.head.outputs.sha != '' }}
+        with:
+          persist-credentials: false
+          ref: ${{ steps.head.outputs.sha }}
+          path: candidate
+      - name: runs/5416.sh
+        if: ${{ steps.head.outputs.sha != '' }}
+        env:
+          RUN_ISSUE: "5416"
+          RUN_PLATFORM: mac
+          RUN_DISPOSABLE_MAC: "1"
+        run: |
+          set -o pipefail
+          mkdir evidence
+          export RUN_HEAD="$PAIRING_HEAD" RUN_REPO="$PWD/candidate" RUN_EVIDENCE="$PWD/evidence"
+          bash proofs/runs/5416.sh 2>&1 | tee evidence/console.log
+          tail -n 1 evidence/console.log | grep -Fx "RUN-RESULT issue=5416 result=PASS platform=mac head=$PAIRING_HEAD needs=none"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() && steps.head.outputs.sha != '' }}
+        with:
+          name: evidence-5416-mac
+          path: evidence

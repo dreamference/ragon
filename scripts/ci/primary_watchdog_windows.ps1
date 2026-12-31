@@ -1,13 +1,13 @@
 # Run the built primary watchdog against real services of a Windows computer that holds nothing of
 # Ragon's.
 #
-#   powershell -File primary_watchdog_windows.ps1 <ragon-primary-watchdog.exe>
+#   powershell -File primary_watchdog_windows.ps1 <ragon-primary-watchdog.exe> [-AlertsOnly]
 #
 # As administrator, on a throw-away computer, with Windows PowerShell 5.1. It makes stand-ins for
 # Ragon's services under their real names. It refuses to start where a service or a folder of Ragon's is
 # there already, and it removes all that it made. It takes about eleven minutes: a service is dead, and a
 # web server hangs, only after a minute.
-param([Parameter(Mandatory = $true)][string]$Watchdog)
+param([Parameter(Mandatory = $true)][string]$Watchdog, [switch]$AlertsOnly)
 Set-StrictMode -Version 2
 $ErrorActionPreference = "Stop"
 
@@ -113,8 +113,8 @@ function Invoke-Watchdog([string[]]$Words, [string]$Given = "") {
     [pscustomobject]@{ Code = $LASTEXITCODE; Said = ($said -replace "\s+", " ") }
 }
 
-function Set-Switch([bool]$On) {
-    Set-Content -Encoding ascii (Join-Path $Config "config.toml") "[features]`nprimary_watchdog = $("$On".ToLower())"
+function Set-Switch([bool]$On, [string]$Airgapped = "off") {
+    Set-Content -Encoding ascii (Join-Path $Config "config.toml") "ragon_airgapped = `"$Airgapped`"`n[features]`nprimary_watchdog = $("$On".ToLower())"
 }
 
 function Assert-Refused([string]$Reason) {
@@ -143,6 +143,61 @@ function Get-Setup {
 function New-StandIn([string]$Name, [string]$Program, [string]$Words, [string]$Start = "auto") {
     Invoke-Sc create $Name type= own start= $Start binPath= ('\"' + $Program + '\" ' + $Words)
     Invoke-Sc start $Name
+}
+
+function Set-Recipients($Recipients, $Sender = $null) {
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $given = @{ recipients = @{ issued_at = $now; expires_at = $now + 7200; recipients = @($Recipients) } }
+    $words = @("setup")
+    if ($Sender) {
+        $given.sender = $Sender
+        $words += "--home", $HomeFolder
+    }
+    $done = Invoke-Watchdog $words ($given | ConvertTo-Json -Compress -Depth 5)
+    Assert ($done.Code -eq 0) "the setup: $done"
+}
+
+function Send-TestAlert {
+    $done = Invoke-Watchdog "test-alert"
+    Assert ($done.Code -eq 0) "the test alert: $done"
+}
+
+# No other service: the test alert arrives and the page loads; air-gap and revocation stop it.
+function Test-Alerts {
+    $log = Join-Path $HomeFolder "alerts-sent"
+    New-Item -ItemType File $log | Out-Null
+    $script = Join-Path $PSScriptRoot "primary_watchdog_homeserver.py"
+    $server = Start-Process python -ArgumentList "`"$script`"", "`"$log`"" -PassThru -NoNewWindow
+    $sent = { @(Get-Content $log | Where-Object { $_.StartsWith("PUT /_matrix/") }).Count }
+    try {
+        $ada = @{ account = "administrator-ada"; room = "!ada:node" }
+        Set-Switch $true
+        Set-Recipients $ada @{ id = "one"; homeserver = "http://127.0.0.1:8008"; access_token = "t"
+            expires_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 7200 }
+        Install-Watchdog | Out-Null
+        Send-TestAlert
+        Wait-For "test alert" 90 { (& $sent) -eq 1 }
+        Assert ((Get-Content -Raw $log).Contains("this is a test alert")) "the words of the alert"
+        Wait-For "page with the alert" 90 { (Get-Page).Contains("administrators reached: 1") }
+
+        Set-Switch $true "on"
+        Send-TestAlert
+        Wait-For "air-gap on the page" 90 { (Get-Page).Contains("Not sending: air-gap is on.") }
+        Assert ((& $sent) -eq 1) "nothing sent under air-gap"
+        Set-Recipients @()
+        Set-Switch $true
+        Wait-For "revocation on the page" 90 { (Get-Page).Contains("Not sending: no administrator is authorized to receive alerts.") }
+        Assert ((& $sent) -eq 1) "nothing sent to a revoked recipient"
+        # The same channel still works: what was held goes out once somebody may receive it.
+        Set-Recipients $ada
+        Wait-For "held alert" 90 { (& $sent) -eq 2 }
+        $done = Invoke-Watchdog "uninstall", "--purge"
+        Assert ($done.Code -eq 0 -and -not (Test-Path $State)) "a removal of everything: $done"
+        Wait-For "end of the page" 30 { (Get-Page) -eq "" }
+    } finally {
+        Stop-Process -Force -Id $server.Id -ErrorAction SilentlyContinue
+    }
+    Write-Host "  alerts: sent with nothing else running, held by air-gap and revocation"
 }
 
 function Test-Install {
@@ -356,6 +411,8 @@ try {
     New-Item -ItemType Directory $Bin, $Config | Out-Null
     Add-Type -TypeDefinition $StandIn -ReferencedAssemblies System, System.ServiceProcess -OutputType ConsoleApplication -OutputAssembly "$Bin\ragon.exe"
     foreach ($name in "ragon-signal", "ragon-node-monitor") { Copy-Item "$Bin\ragon.exe" "$Bin\$name.exe" }
+    Test-Alerts
+    if ($AlertsOnly) { return }
     Test-Install
     Test-Repairs
     Test-Removal

@@ -307,6 +307,14 @@
 /.github/release-clients-macos.json              @dreamference/release
 /.github/release-plugins-mirror.json             @dreamference/release
 /install.sh                                     @dreamference/release
+/runs/1350_tick.py                                   @dreamference/release
+/runs/3883.sh                                        @dreamference/release
+/runs/3883_native.py                                 @dreamference/release
+/runs/586.sh                                         @dreamference/release
+/runs/586_policy.rs                                  @dreamference/release
+/runs/5416.sh                                        @dreamference/release
+/runs/5416_terminal.py                               @dreamference/release
+/runs/hosted_kit.py                                  @dreamference/release
 /runs/5254.sh                                   @dreamference/release
 /runs/376.sh                                    @dreamference/release
 /runs/376.ps1                                   @dreamference/release
@@ -1320,6 +1328,9 @@
 /scripts/ci/node_update_container.py             @dreamference/release
 /tests/test_client_install_container.py          @dreamference/release
 /scripts/ci/primary_watchdog_container.py       @dreamference/nodes
+/scripts/ci/primary_watchdog_homeserver.py      @dreamference/nodes
+/runs/201.ps1                                  @dreamference/nodes
+/runs/201.sh                                   @dreamference/nodes
 /scripts/ci/primary_watchdog_mac.py             @dreamference/nodes
 /scripts/ci/primary_watchdog_windows.ps1        @dreamference/nodes
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
