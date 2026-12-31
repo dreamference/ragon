@@ -62,6 +62,16 @@ impl std::fmt::Display for MatrixError {
 /// The largest file the bridge downloads: `ragon web`'s cap on an image.
 pub const MEDIA_LIMIT: u64 = 20 * 1024 * 1024;
 
+/// The image type a file name stands for; JPEG when it names none.
+fn image_mime(name: &str) -> &'static str {
+    match name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).as_deref() {
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => "image/jpeg",
+    }
+}
+
 /// What an `m.room.message` carries besides text: the media URI, a name and a type, when it is an
 /// image or a file; the kinds the bridge does not take, named for the user; and its caption.
 pub fn media_of(content: &Value) -> (Option<(String, String, String)>, Vec<String>, String) {
@@ -78,8 +88,14 @@ pub fn media_of(content: &Value) -> (Option<(String, String, String)>, Vec<Strin
             Some(url) => {
                 let fallback = if msgtype == "m.image" { "image.jpg" } else { "file" };
                 let name = filename.unwrap_or(if body.is_empty() { fallback } else { body }).to_string();
-                let default_mime = if msgtype == "m.image" { "image/jpeg" } else { "application/octet-stream" };
-                let mime = content.pointer("/info/mimetype").and_then(Value::as_str).unwrap_or(default_mime).to_string();
+                let declared = content.pointer("/info/mimetype").and_then(Value::as_str);
+                // A picture is known downstream by its type alone, so an `m.image` must have an image one.
+                let mime = match declared {
+                    Some(mime) if msgtype != "m.image" || mime.starts_with("image/") => mime,
+                    _ if msgtype == "m.image" => image_mime(&name),
+                    _ => "application/octet-stream",
+                }
+                .to_string();
                 (Some((url.to_string(), name, mime)), Vec::new(), caption)
             }
             // An encrypted file (`file` instead of `url`): rooms here are unencrypted, so not expected.
@@ -1058,7 +1074,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6571"]
     fn an_image_event_with_a_generic_mime_is_a_picture() {
         for (body, expected) in [("photo.png", "image/png"), ("Photo.WEBP", "image/webp"), ("photo", "image/jpeg")] {
             let content = serde_json::json!({ "msgtype": "m.image", "body": body, "url": "mxc://s/a", "info": { "mimetype": "application/octet-stream" } });
