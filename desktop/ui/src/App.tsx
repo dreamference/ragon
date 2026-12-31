@@ -1770,6 +1770,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const thread = selected.thread;
     if (revertingThreads.current.has(thread.id)) return;
     let undone = pendingReverts.current.get(thread.id);
+    // A refreshed history or a later completed turn can leave no control to retry the old Revert.
+    if (undone && undone.turnId !== selected.turns.at(-1)?.id) {
+      pendingReverts.current.delete(thread.id);
+      undone = undefined;
+    }
     if (undone && undone.turnId !== turn.id) throw new Error("Retry the previous Revert before reverting another turn in this chat.");
     const diff = turn.diff?.trim() ? turn.diff : null;
     if (diff && HOST === "web") {
