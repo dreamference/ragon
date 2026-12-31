@@ -627,11 +627,6 @@ def _run_with_late_gate_bind(port, late_holder, containers, enabled, active, com
     return subprocess.CompletedProcess(command, status, stdout, stderr)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=StartupReportedError,
-    reason="bug #5479: a failed second gate start disables shared units",
-)
 def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(tmp_path, monkeypatch, capsys):
     """Losing a new port after preflight leaves the running gate's shared services alone."""
     from dreamference.accounts import accounts_service
@@ -691,6 +686,42 @@ def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(tmp_path, m
         assert containers == live
         if enabled != units or active != units:
             raise StartupReportedError(f"the running gate lost shared units: {units - active}")
+
+
+@pytest.mark.parametrize(
+    ("status", "names", "stopped"),
+    [
+        (0, "", True),
+        (0, "dreamference-gate-18001 dreamference-vllm-8000", True),
+        (0, "dreamference-gate-8000", False),
+        (1, "", False),
+    ],
+)
+def test_a_failed_start_stops_shared_units_only_as_the_last_gate(
+    monkeypatch, status, names, stopped
+):
+    """The last gate that fails takes accounts and web with it; an unsure answer keeps them."""
+    from dreamference.vllm_server.model_gate import ModelGate
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    events = []
+    manager = VLLMServerManager()
+    manager.watchdog = None
+    monkeypatch.setattr(manager, "_disarm", lambda name: None)
+    monkeypatch.setattr(ModelGate, "stop", classmethod(lambda cls, port: None))
+    for name in ("stop_accounts", "stop_web"):
+        monkeypatch.setattr(
+            ModelGate, name, classmethod(lambda cls, what=name: events.append(what))
+        )
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda command, **_: subprocess.CompletedProcess(command, status, names, ""),
+    )
+
+    manager._abandon_launch(18001)
+
+    assert events == (["stop_accounts", "stop_web"] if stopped else [])
 
 
 def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
