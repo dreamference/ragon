@@ -133,7 +133,9 @@ def test_the_spec_keeps_the_required_acceptance_clauses(
             5,
             (
                 "Off, never adopted",
-                "Existing binary restore result, including `unavailable`",
+                "Programs and the stashed `VERSION` file restored",
+                "with any outstanding service restart reported",
+                "Returns `unavailable` if no backup exists",
                 "Stop writing the legacy stash at adoption",
                 "with no restore or promotion to a generation slot",
                 "Off, previously adopted",
