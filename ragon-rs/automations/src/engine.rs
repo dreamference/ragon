@@ -2284,15 +2284,18 @@ fn remove_to_trash(
     }
     create_private_dir_all(&dest)?;
     atomic_write(&dest.join(".trashed_at"), now_ms.to_string().as_bytes())?;
-    if up_dir.exists() {
+    let moved = up_dir.exists();
+    if moved {
         rename(&up_dir, &dest.join("automations"))?;
     }
     if sc_dir.exists()
         && let Err(err) = rename(&sc_dir, &dest.join("ragon-automations"))
     {
         // Put the first folder back so a retry finds the automation where it was.
-        let _ = rename(&dest.join("automations"), &up_dir);
-        let _ = fs::remove_dir_all(&dest);
+        // Where that fails too, the trash folder holds the only copy of the definition: it stays.
+        if !moved || rename(&dest.join("automations"), &up_dir).is_ok() {
+            let _ = fs::remove_dir_all(&dest);
+        }
         return Err(AutomationError::Io(err.to_string()));
     }
     Ok(dest)
@@ -2800,7 +2803,6 @@ mod trash_tests {
 
     // Bug #6849.
     #[test]
-    #[should_panic(expected = "the definition is gone")]
     fn a_delete_that_cannot_put_the_definition_back_keeps_it_in_the_trash() {
         let dir = tempfile::tempdir().unwrap();
         let store = AutomationStore::new(dir.path());
