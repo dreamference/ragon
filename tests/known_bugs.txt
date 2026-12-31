@@ -28,7 +28,6 @@
 4867 tests/test_native_service_port_conflicts.py::test_relay_unwinds_on_port_conflict
 4867 tests/test_service_port_conflicts.py::test_occupied_second_port
 4867 tests/test_service_port_conflicts.py::test_occupied_service_port
-4887 tests/test_release_install.py::test_the_dev_extra_does_not_require_macos_13_wheels_on_macos_12
 4901 ragon-rs/sync/tests/sync.rs::remote_delete_and_archive_are_retried_after_a_local_failure
 4909 ragon-rs/sync/tests/cli_commands.rs::enable_moves_existing_pairing_to_new_port
 4912 ragon-rs/sync/tests/live.rs::executed_send_ack_survives_disconnect

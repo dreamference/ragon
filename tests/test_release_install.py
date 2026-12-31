@@ -2565,11 +2565,6 @@ def test_the_real_wheel_is_built_without_writing_into_the_checkout(tmp_path):
     assert after == before, "the wheel build wrote into the checkout"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #4887: the dev extra requests a macOS 13+ PDFium wheel on macOS 12",
-)
 def test_the_dev_extra_does_not_require_macos_13_wheels_on_macos_12(tmp_path):
     from packaging.requirements import Requirement
 
