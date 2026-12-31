@@ -97,8 +97,14 @@ pub fn enabled(config_file: Option<PathBuf>) -> bool {
 
 /// `ragon docs …`: runs `ragon-docs …` and returns its exit code.
 pub fn run_cli(args: &[String]) -> i32 {
-    let Some(binary) = binary() else {
-        eprintln!("The local file index (ragon-docs) is not installed: a release installs it on Linux, and `ragon-admin codex build` builds it.");
+    run_cli_on(args, binary(), std::env::consts::OS, &mut std::io::stderr())
+}
+
+fn run_cli_on(
+    args: &[String], binary: Option<PathBuf>, _platform: &str, errors: &mut impl std::io::Write,
+) -> i32 {
+    let Some(binary) = binary else {
+        let _ = writeln!(errors, "The local file index (ragon-docs) is not installed: a release installs it on Linux, and `ragon-admin codex build` builds it.");
         return 1;
     };
     match ragon_safegit::programs::given(&binary).and_then(|mut command| command.args(args).status()) {
@@ -179,6 +185,22 @@ mod tests {
     use super::*;
 
     static BIN_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    #[ignore = "bug #6510: missing documents binary suggests the Linux build on macOS"]
+    fn mac_missing_docs_reports_platform_limit() {
+        let args = ["status".to_string()];
+        let mut errors = Vec::new();
+        assert_eq!(run_cli_on(&args, None, "macos", &mut errors), 1);
+        let mac = String::from_utf8(errors).unwrap();
+        assert!(mac.contains("available on Linux only"), "{mac}");
+        assert!(!mac.contains("codex build"), "{mac}");
+
+        let mut errors = Vec::new();
+        assert_eq!(run_cli_on(&args, None, "linux", &mut errors), 1);
+        let linux = String::from_utf8(errors).unwrap();
+        assert!(linux.contains("ragon-admin codex build"), "{linux}");
+    }
 
     #[test]
     fn without_ragon_docs_nothing_is_added() {
