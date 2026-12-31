@@ -6,6 +6,7 @@ Its key is random and is kept in the encrypted backup.
 """
 
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -102,7 +103,11 @@ class BackupFolders:
         return ""
 
     def _write_all(self, sealed: SealedFile.Writer) -> None:
-        with tarfile.open(fileobj=sealed, mode="w|gz", compresslevel=6) as archive:
+        # Python 3.11 cannot set the gzip level through tarfile's stream mode.
+        with (
+            gzip.GzipFile(filename="", fileobj=sealed, mode="wb", compresslevel=6) as compressed,
+            tarfile.open(fileobj=compressed, mode="w|") as archive,
+        ):
             for inner, path in self._files():
                 self._add(archive, inner, path)
         sealed.finish()
