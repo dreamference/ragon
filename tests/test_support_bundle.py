@@ -1349,3 +1349,39 @@ def test_job_history_cannot_displace_component_logs(
     assert "current component diagnostic" in text
     assert "log-collection.json" in names
     assert '"limits_reached": true' in text
+
+
+@pytest.mark.parametrize("telemetry", [True, False], ids=["switch-on", "switch-off"])
+def test_bundle_leaves_out_retained_telemetry(
+    monkeypatch: pytest.MonkeyPatch, telemetry: bool
+) -> None:
+    """Stored trace records stay on the node, also those kept from before the switch went off."""
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: NODE_A))
+    home = Path.home()
+    codex_home = home / ".ragon"
+    codex_home.mkdir(parents=True, exist_ok=True)
+    (codex_home / "config.toml").write_text(
+        f"[features]\ntelemetry = {str(telemetry).lower()}\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    logs = home / ".local" / "state" / "dreamference" / "logs"
+    segments = (
+        "otlp/traces-1767139200000-1.jsonl",
+        "otlp/logs-1767139200000-2.jsonl",
+        "traces/traces-1767139200000-3.jsonl",
+        "traces/web.log",
+        "web.log",
+    )
+    cache = home / ".cache" / "dreamference" / "logs"
+    for root in (logs, cache):
+        for segment in segments:
+            record = root / "telemetry" / segment
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text('{"name":"retained-telemetry-span"}\n', encoding="utf-8")
+    (logs / "web.log").write_text("2026-12-31T05:00:00Z INFO web started\n", encoding="utf-8")
+
+    names, text = _build_bundle_members(home)
+
+    assert any(name.endswith("web.log") for name in names), names
+    assert not [name for name in names if "telemetry" in name.split("/")]
+    assert "retained-telemetry-span" not in text
