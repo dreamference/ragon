@@ -20,6 +20,40 @@ use ragon_automations::{
 use tempfile::TempDir;
 
 #[test]
+#[ignore = "bug #5752: pruning forgets runs with retained worktrees"]
+fn old_run_record_outlives_its_worktree() {
+    let home = TempDir::new().unwrap();
+    let store = AutomationStore::new(home.path());
+    let file = AutomationFile::new(AutomationCreate {
+        id: Some("daily-check".into()),
+        kind: AutomationKind::Cron,
+        name: "Daily check".into(),
+        prompt: "Check".into(),
+        status: AutomationStatus::Active,
+        rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0".into(),
+        cwds: vec![],
+        model: None,
+        reasoning_effort: None,
+        target_thread_id: None,
+        destination: None,
+        extra: Default::default(),
+    }, 0).unwrap();
+    store.create(&file, None).unwrap();
+    let checkout = home.path().join("session-worktrees/run-old");
+    fs::create_dir_all(&checkout).unwrap();
+    let mut record = RunRecord::starting("run-old", "daily-check", 0, 0, None);
+    record.state = RunState::Done;
+    record.worktree = Some(checkout.to_string_lossy().into_owned());
+    store.save_run(&record).unwrap();
+
+    let now = i64::from(RUN_RETENTION_DAYS + 1) * 86_400_000;
+    assert_eq!(store.prune_runs(now).unwrap(), 0, "pruning lost a retained checkout's record");
+    assert!(store.load_run("daily-check", "run-old").is_ok());
+    fs::remove_dir(&checkout).unwrap();
+    assert_eq!(store.prune_runs(now).unwrap(), 1);
+}
+
+#[test]
 fn protocol_constants_match_spec() {
     assert_eq!(THREAD_SOURCE_AUTOMATION, "automation");
     assert_eq!(TURN_TRIGGER_CRON, "automation_cron_scheduled");

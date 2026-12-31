@@ -779,6 +779,31 @@ fn worktree_mode_runs_in_a_managed_worktree_and_finds_changes() {
 }
 
 #[test]
+#[ignore = "bug #5752: quiet worktrees and branches accumulate"]
+fn quiet_worktree_run_releases_clean_checkout_and_branch() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    let (rec, _, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false }), false, None);
+
+    assert_eq!(rec.state, RunState::Done);
+    assert!(!rec.findings && rec.archived);
+    let checkout = fx.codex_home.join("session-worktrees/run-1");
+    assert!(!checkout.exists(), "quiet run left its checkout behind");
+    let branch = Command::new("git")
+        .args(["show-ref", "--verify", "--quiet", "refs/heads/automation/daily-check/run-1"])
+        .current_dir(&fx.project)
+        .status()
+        .unwrap();
+    assert_eq!(branch.code(), Some(1), "quiet run left its branch behind");
+    assert!(rec.worktree.is_none() && rec.branch.is_none());
+
+    let (changed, _, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: true }), false, None);
+    assert!(changed.findings && !changed.archived);
+    assert!(checkout.join("found.txt").is_file());
+}
+
+#[test]
 fn local_mode_counts_only_what_the_run_changed() {
     let fx = fixture();
     git_project(&fx.project);
