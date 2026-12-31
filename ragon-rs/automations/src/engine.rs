@@ -2258,6 +2258,16 @@ pub(crate) fn store_remove_to_trash(
     id: &str,
     now_ms: i64,
 ) -> Result<PathBuf> {
+    remove_to_trash(store, id, now_ms, |from, to| fs::rename(from, to))
+}
+
+/// `rename` moves the two folders; a test passes one that fails.
+fn remove_to_trash(
+    store: &AutomationStore,
+    id: &str,
+    now_ms: i64,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<PathBuf> {
     validate_automation_id(id)?;
     let _lock = store.acquire_lock()?;
     let up_dir = store.automation_dir(id);
@@ -2275,13 +2285,13 @@ pub(crate) fn store_remove_to_trash(
     create_private_dir_all(&dest)?;
     atomic_write(&dest.join(".trashed_at"), now_ms.to_string().as_bytes())?;
     if up_dir.exists() {
-        fs::rename(&up_dir, dest.join("automations"))?;
+        rename(&up_dir, &dest.join("automations"))?;
     }
     if sc_dir.exists()
-        && let Err(err) = fs::rename(&sc_dir, dest.join("ragon-automations"))
+        && let Err(err) = rename(&sc_dir, &dest.join("ragon-automations"))
     {
         // Put the first folder back so a retry finds the automation where it was.
-        let _ = fs::rename(dest.join("automations"), &up_dir);
+        let _ = rename(&dest.join("automations"), &up_dir);
         let _ = fs::remove_dir_all(&dest);
         return Err(AutomationError::Io(err.to_string()));
     }
@@ -2782,4 +2792,35 @@ pub(crate) fn store_save_scheduler_state(
     let bytes =
         serde_json::to_vec_pretty(state).map_err(|e| AutomationError::Json(e.to_string()))?;
     atomic_write(&store.scheduler_state_path(), &bytes)
+}
+
+#[cfg(test)]
+mod trash_tests {
+    use super::*;
+
+    // Bug #6849.
+    #[test]
+    #[should_panic(expected = "the definition is gone")]
+    fn a_delete_that_cannot_put_the_definition_back_keeps_it_in_the_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AutomationStore::new(dir.path());
+        fs::create_dir_all(store.automation_dir("a")).unwrap();
+        fs::create_dir_all(store.sidecar_dir("a")).unwrap();
+        fs::write(store.automation_toml_path("a"), "only copy").unwrap();
+        let calls = std::cell::Cell::new(0);
+        let outcome = remove_to_trash(&store, "a", 1, |from, to| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                return fs::rename(from, to);
+            }
+            Err(std::io::Error::other("injected"))
+        });
+        assert!(outcome.is_err());
+        let kept = store.trash_dir().join("a-1/automations/automation.toml");
+        assert_eq!(
+            fs::read_to_string(kept).ok().as_deref(),
+            Some("only copy"),
+            "the definition is gone"
+        );
+    }
 }
