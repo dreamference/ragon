@@ -2112,5 +2112,6 @@
 /runs/6501.sh                                      @dreamference/release
 /tests/test_windows_named_results.py               @dreamference/release
 /runs/6533.sh                                      @dreamference/desktop
+/runs/6570.sh                                      @dreamference/quality
 /runs/4353.sh                                      @dreamference/nodes
 /runs/5078.sh                                      @dreamference/release
