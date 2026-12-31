@@ -331,6 +331,24 @@ mod tests {
         assert_eq!(add_exclude(&config, &abs("w/secret")), Ok(true));
     }
 
+    /// #6821: a thread records the folder a link leads to, a hand-written entry may name the link.
+    #[cfg(unix)]
+    #[ignore = "bug #6821"]
+    #[test]
+    fn an_excluded_folder_behind_a_link_is_the_folder_it_leads_to() {
+        let dir = scratch("linked");
+        std::fs::create_dir_all(dir.join("real/secret")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("alias")).unwrap();
+        let config = dir.join("config.toml");
+        std::fs::write(&config, "[sync]\nexclude = [\"~/alias/secret\", \"~/alias/gone\"]\n").unwrap();
+        let settings = Settings::read(&config, Some(&dir)).unwrap();
+        let real = dir.join("real").canonicalize().unwrap();
+        assert!(settings.excluded(&text_of(&real.join("secret/app"))));
+        assert!(settings.excluded(&text_of(&real.join("gone"))), "a folder that is not there any more");
+        assert!(settings.excluded(&text_of(&dir.join("alias/secret"))), "the entry as written");
+        assert!(!settings.excluded(&text_of(&real)) && !settings.excluded(&text_of(&real.join("secretive"))));
+    }
+
     #[test]
     fn exclude_adds_a_folder_once_and_keeps_the_rest_of_the_file() {
         let dir = scratch("exclude");
@@ -385,11 +403,14 @@ mod tests {
             std::fs::write(home.join(".config/dreamference/config.toml"), text).unwrap();
         }
         let settings = Settings::load_from(&home, Some(&old)).unwrap();
-        assert_eq!(settings.exclude, vec![home.join("new"), old.join("private")]);
+        assert!(settings.excluded(&text_of(&home.join("new"))));
+        assert!(settings.excluded(&text_of(&old.join("private"))));
         assert!(!settings.exec, "only what holds back counts there");
         std::fs::write(old.join(".config/dreamference/config.toml"), "[sync\n").unwrap();
         assert!(Settings::load_from(&home, Some(&old)).is_err(), "a typo there is not an empty list");
-        assert_eq!(Settings::load_from(&home, None).unwrap().exclude, vec![home.join("new")]);
+        let current = Settings::load_from(&home, None).unwrap();
+        assert!(current.excluded(&text_of(&home.join("new"))));
+        assert!(!current.excluded(&text_of(&old.join("private"))));
     }
 
     #[test]
