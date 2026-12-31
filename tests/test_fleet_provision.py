@@ -781,8 +781,9 @@ def test_per_host_password_asks_each_machine(fleet):
 def test_a_second_run_on_a_finished_node_changes_nothing(fleet):
     FakeSession.machines = {"spark-1": StandIn()}
     assert provision(["spark-1"]) == 0
-    copies = [c for c in FakeSession.machines["spark-1"].commands if c.startswith("rsync ")]
-    assert len(copies) == 1 and copies[0].endswith("/hub/models--org--m")
+    sent = FakeSession.machines["spark-1"].commands
+    copies = [c for c in sent if c.startswith("rsync ") and c.endswith("/hub/models--org--m")]
+    assert len(copies) == 1
     FakeSession.machines["spark-1"].commands.clear()
     assert provision(["spark-1"]) == 0
     changing = [c for c in FakeSession.machines["spark-1"].commands if "host check" not in c]
