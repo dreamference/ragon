@@ -1463,14 +1463,16 @@ impl Bridge {
                     answer.push_str(&text);
                 }
             }
-            AgentEvent::Interrupted { thread, .. } => {
-                if matches!(&self.phase, Phase::Running { thread: t, .. } if *t == thread) && std::mem::take(&mut self.stop_unsaid) {
+            // An answer about an earlier turn of the thread says nothing of the one running now.
+            AgentEvent::Interrupted { thread, turn } => {
+                if matches!(&self.phase, Phase::Running { thread: t, turn: Some(u), .. } if *t == thread && *u == turn) && std::mem::take(&mut self.stop_unsaid) {
                     actions.push(Action::Notice("Stopped.".to_string()));
                 }
             }
-            AgentEvent::InterruptFailed { thread, error, .. } => {
-                if let Phase::Running { thread: running, stopping, .. } = &mut self.phase
+            AgentEvent::InterruptFailed { thread, turn, error } => {
+                if let Phase::Running { thread: running, turn: Some(active), stopping, .. } = &mut self.phase
                     && *running == thread
+                    && *active == turn
                     && std::mem::take(&mut self.stop_unsaid)
                 {
                     *stopping = false;
@@ -1479,8 +1481,11 @@ impl Bridge {
             }
             AgentEvent::TurnCompleted { thread, error } => {
                 let running = matches!(&self.phase, Phase::Running { thread: t, .. } if *t == thread);
-                // The turn ended before the server answered the interrupt.
-                if running && std::mem::take(&mut self.stop_unsaid) && !self.airgapped() {
+                // The turn ended before the server answered the interrupt: its end says whether it was
+                // stopped, or finished or failed by itself.
+                let unanswered = running && std::mem::take(&mut self.stop_unsaid);
+                let interrupted = error.as_deref() == Some("interrupted");
+                if unanswered && interrupted && !self.airgapped() {
                     actions.push(Action::Notice("Stopped.".to_string()));
                 }
                 if running && let Phase::Running { answer, stopping, watch, limit_reason, started_ms, asked, .. } = std::mem::replace(&mut self.phase, Phase::Idle) {
@@ -1530,11 +1535,12 @@ impl Bridge {
                         actions.extend(self.next(now));
                         return actions;
                     }
+                    let stopped = stopping && (!unanswered || interrupted);
                     // The owner's /stop keeps what was written, marked (MOONSHOT D9).
-                    if stopping && !self.airgapped() && !answer.trim().is_empty() {
+                    if stopped && !self.airgapped() && !answer.trim().is_empty() {
                         actions.push(Action::Reply(format::reply(&format!("{}\n\n(stopped)", answer.trim()))));
                     }
-                    if !self.airgapped() && !stopping {
+                    if !self.airgapped() && !stopped {
                         actions.push(Action::Typing(false));
                         self.close_status(&mut actions);
                         match error {
@@ -1818,6 +1824,8 @@ impl Bridge {
                 self.queue.clear();
                 // Nothing is sent at `on`, not even the line's last edit; the next question opens a new one.
                 self.status = None;
+                // What the air gap stops stays unrelayed, however its turn ends.
+                self.stop_unsaid = false;
                 self.withdrawn(|_| true);
                 while let Some(approval) = self.approvals.pop_front() {
                     if approval.local.is_none() {
