@@ -656,7 +656,7 @@ describe("managed worktrees", () => {
     expect(run(checkout, "rev-parse", "HEAD")).toBe(head);
   }, 30_000);
 
-  it.fails.each([true, false])("removes a worktree once the work after an interrupted deletion is committed (untracked work in the snapshot: %s) (bug #6809)", async (untracked) => {
+  it.each([true, false])("removes a worktree once the work after an interrupted deletion is committed (untracked work in the snapshot: %s) (bug #6809)", async (untracked) => {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
     const admin = run(checkout, "rev-parse", "--absolute-git-dir");

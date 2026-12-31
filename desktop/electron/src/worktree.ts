@@ -167,6 +167,25 @@ export async function snapshot(checkout: string, name: string, preserveExisting 
   }
 }
 
+/** A snapshot of `tree` on top of `head`, with the files that only `recorded` has: an interrupted removal may have taken them. */
+async function snapshotWithMissing(checkout: string, name: string, head: string, tree: string, recorded: string): Promise<string> {
+  const scratch = await fsp.mkdtemp(path.join(tmpdir(), "ragon-snapshot-"));
+  const patch = path.join(scratch, "missing.patch");
+  const env = { GIT_INDEX_FILE: path.join(scratch, "index") };
+  try {
+    await gitWith(checkout, env, ["read-tree", tree]);
+    await git(checkout, ["diff", "--binary", "--no-renames", "--ignore-submodules=none", "--diff-filter=A", `--output=${patch}`, tree, recorded, "--"]);
+    await gitWith(checkout, env, ["apply", "--cached", "--binary", "--whitespace=nowarn", "--", patch]);
+    const union = (await gitWith(checkout, env, ["write-tree"])).trim();
+    await checkStagedVersions(checkout, head, union, "removing the worktree");
+    const commit = (await gitWith(checkout, INTERNAL_IDENTITY, ["commit-tree", union, "-p", head, "-m", `Ragon snapshot of ${checkout}`])).trim();
+    await keepSnapshot(checkout, name, commit, true);
+    return commit;
+  } finally {
+    await fsp.rm(scratch, { recursive: true, force: true });
+  }
+}
+
 async function keepSnapshot(checkout: string, name: string, commit: string, preserveExisting: boolean): Promise<void> {
   const ref = `${SNAPSHOTS}/${name.replace(/[^A-Za-z0-9._-]/g, "-")}`;
   if (preserveExisting) {
@@ -675,9 +694,12 @@ async function saveAndCheck(sourceRoot: string, checkout: string, name: string |
     const recorded = record[2] === "-" ? null : record[2];
     const diff = (filter: string) => git(root, ["diff", "--name-only", "--no-renames", "--ignore-submodules=none",
       `--diff-filter=${filter}`, recorded ?? record[1], current ?? "HEAD", "--"]);
-    if (await diff("D")) {
+    const missing = await diff("D");
+    if (missing && name && head && record[1] !== head) {
+      // The work done since is committed. Whether the removal or the user took the files away is not known: keep them too.
+      saved = await snapshotWithMissing(root, name, head, current ?? head, recorded ?? record[1]);
+    } else if (missing) {
       // Only a deletion-only retry at the recorded HEAD may reuse the intact snapshot.
-      if (record[1] !== head) throw new GitError("cannot verify the snapshot from the interrupted worktree removal");
       // Git may already have removed working files that are still staged and safely in the saved snapshot.
       await checkStagedVersions(root, record[1], recorded ?? record[1], "removing the worktree");
       if (await diff("d")) throw new GitError("the worktree changed after the interrupted removal. Preserve the new work before retrying.");
