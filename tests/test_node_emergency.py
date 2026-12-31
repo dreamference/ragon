@@ -200,7 +200,11 @@ def test_promote_needs_the_passphrase_before_the_code_is_used(tmp_path):
     assert emergency.promote("bad", "pass") == {"ok": False, "error": MESSAGES["bad_code"]}
     assert seen["restored"] == [] and seen["promoted"] == 0
     answer = emergency.promote("12345678", "pass")
-    assert answer == {"ok": True, "summary": MESSAGES["promoted"], "restored": "backup-2.enc"}
+    assert answer == {
+        "ok": True,
+        "summary": MESSAGES["promoted"].format(file="backup-2.enc"),
+        "restored": "backup-2.enc",
+    }
     assert seen["restored"] == ["pass"] and seen["promoted"] == 1
 
 
@@ -377,11 +381,6 @@ def test_promote_restores_the_primary_backup_from_a_share_onto_a_secondary_with_
         assert conn.execute("select name from users").fetchall() == [("first-admin",)]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6294: promote silently restores an older backup",
-)
 def test_promote_does_not_silently_skip_an_unreadable_newer_backup(tmp_path):
     roots = tmp_path / "shares"
     share = roots / "nas"
