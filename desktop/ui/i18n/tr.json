@@ -2129,5 +2129,6 @@
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (kapasite {capacity})",
   "admin.shell.en.messengerThreadHelp": "Ara verildiğinde varsayılan olarak geçerli konuşma sürer. Yeniden başlamak için /new gönderin. Süre sınırını açmak için düğümün kullanıcı yapılandırmasındaki [chat] bölümünde new_thread_after_hours değerini pozitif bir sayı yapın.",
   "admin.backups.backupsText.jobUnread": "Bu işin ilerlemesi okunamıyor. Nasıl bittiğini İşler'de görün.",
-  "admin.traces.tracesText.charts.ragon.engine.sessions": "Çalışan oturumlar"
+  "admin.traces.tracesText.charts.ragon.engine.sessions": "Çalışan oturumlar",
+  "admin.nodes.moveText.companySignInCarried": "Şirket girişi kurulumu taşındı."
 }

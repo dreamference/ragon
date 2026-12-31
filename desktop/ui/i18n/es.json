@@ -2129,5 +2129,6 @@
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (capacidad: {capacity})",
   "admin.shell.en.messengerThreadHelp": "De forma predeterminada, una pausa conserva el hilo actual. Envía /new para empezar de nuevo. Para activar un límite de tiempo, asigna a new_thread_after_hours un número positivo en la sección [chat] de la configuración de usuario del nodo.",
   "admin.backups.backupsText.jobUnread": "No se puede leer el progreso de este trabajo. Consulta en Trabajos cómo terminó.",
-  "admin.traces.tracesText.charts.ragon.engine.sessions": "Sesiones en curso"
+  "admin.traces.tracesText.charts.ragon.engine.sessions": "Sesiones en curso",
+  "admin.nodes.moveText.companySignInCarried": "Se trasladó la configuración del acceso de empresa."
 }

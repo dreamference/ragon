@@ -2133,5 +2133,6 @@
   "admin.forge.forgeText.backupIncompleteCopies": "Backup did not reach its destination.",
   "admin.backups.backupsText.jobUnread": "The progress of this job cannot be read. See Jobs for how it ended.",
   "admin.usage.usageText.ungrouped": "Ungrouped",
-  "admin.traces.tracesText.charts.ragon.engine.sessions": "Running sessions"
+  "admin.traces.tracesText.charts.ragon.engine.sessions": "Running sessions",
+  "admin.nodes.moveText.companySignInCarried": "Company sign-in setup was carried over."
 }

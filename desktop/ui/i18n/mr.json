@@ -2129,5 +2129,6 @@
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (क्षमता {capacity})",
   "admin.shell.en.messengerThreadHelp": "थोडा वेळ थांबल्यावरही सध्याचा थ्रेड मुळात सुरूच राहतो. नव्याने सुरू करण्यासाठी /new पाठवा. वेळमर्यादा सुरू करण्यासाठी नोडच्या वापरकर्ता कॉन्फिगरेशनच्या [chat] विभागात new_thread_after_hours ला धन संख्या द्या.",
   "admin.backups.backupsText.jobUnread": "या कामाची प्रगती वाचता येत नाही. ते कसे संपले ते नोकर्या मध्ये पाहा.",
-  "admin.traces.tracesText.charts.ragon.engine.sessions": "सुरू सेशन्स"
+  "admin.traces.tracesText.charts.ragon.engine.sessions": "सुरू सेशन्स",
+  "admin.nodes.moveText.companySignInCarried": "कंपनी साइन-इनची मांडणी सोबत नेली गेली."
 }

@@ -2129,5 +2129,6 @@
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (Kapazität {capacity})",
   "admin.shell.en.messengerThreadHelp": "Nach einer Pause läuft der aktuelle Thread standardmäßig weiter. Senden Sie /new, um neu zu beginnen. Um eine Zeitgrenze einzuschalten, setzen Sie new_thread_after_hours im Abschnitt [chat] der Benutzerkonfiguration des Knotens auf eine positive Zahl.",
   "admin.backups.backupsText.jobUnread": "Der Fortschritt dieses Auftrags kann nicht gelesen werden. Wie er endete, steht unter Aufträge.",
-  "admin.traces.tracesText.charts.ragon.engine.sessions": "Läufende Sitzungen"
+  "admin.traces.tracesText.charts.ragon.engine.sessions": "Läufende Sitzungen",
+  "admin.nodes.moveText.companySignInCarried": "Die Einrichtung der Firmenanmeldung wurde übernommen."
 }

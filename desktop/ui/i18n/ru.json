@@ -2129,5 +2129,6 @@
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (вместимость: {capacity})",
   "admin.shell.en.messengerThreadHelp": "По умолчанию после паузы текущая беседа продолжается. Отправьте /new, чтобы начать заново. Чтобы включить ограничение по времени, задайте для new_thread_after_hours положительное число в разделе [chat] пользовательской конфигурации узла.",
   "admin.backups.backupsText.jobUnread": "Не удаётся прочитать ход выполнения этой задачи. Чем она завершилась, смотрите в разделе «Задачи».",
-  "admin.traces.tracesText.charts.ragon.engine.sessions": "Активные сессии"
+  "admin.traces.tracesText.charts.ragon.engine.sessions": "Активные сессии",
+  "admin.nodes.moveText.companySignInCarried": "Настройка корпоративного входа перенесена."
 }
