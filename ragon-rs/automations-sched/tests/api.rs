@@ -157,7 +157,6 @@ fn a_foreign_automation_is_shown_and_not_edited() {
 
 /// The owner and the settings are in the sidecar: unread, nothing is changed or moved.
 #[test]
-#[ignore = "bug #6145"]
 fn an_unreadable_sidecar_refuses_a_patch_and_a_delete_and_keeps_both_files() {
     let rig = rig();
     call(&rig, "POST", "/api/automations", &[], standalone("daily-check"));

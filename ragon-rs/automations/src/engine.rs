@@ -2074,19 +2074,30 @@ pub(crate) fn store_load(store: &AutomationStore, id: &str) -> Result<LoadedAuto
     load_entry_unvalidated_id(store, id)
 }
 
+/// The sidecar of `id`: the defaults when there is none, an error when it cannot be read.
+fn read_sidecar(store: &AutomationStore, id: &str) -> Result<Sidecar> {
+    match fs::read_to_string(store.sidecar_toml_path(id)) {
+        Ok(raw) => Sidecar::parse(&raw),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Sidecar::default()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// An unreadable sidecar leaves the owner and the settings unknown, so nothing is written or moved.
+/// Call it with the store's lock held.
+fn refuse_broken_sidecar(store: &AutomationStore, id: &str) -> Result<()> {
+    read_sidecar(store, id).map(|_| ()).map_err(|err| {
+        AutomationError::Validation(format!("ragon.toml is invalid; fix the file first: {err}"))
+    })
+}
+
 fn load_entry_unvalidated_id(store: &AutomationStore, id: &str) -> Result<LoadedAutomation> {
     let toml_path = store.automation_toml_path(id);
     let raw = fs::read_to_string(&toml_path)?;
 
-    let sidecar_path = store.sidecar_toml_path(id);
-    let (sidecar, sidecar_err) = if sidecar_path.is_file() {
-        let raw_sc = fs::read_to_string(&sidecar_path)?;
-        match Sidecar::parse(&raw_sc) {
-            Ok(sc) => (sc, None),
-            Err(e) => (Sidecar::default(), Some(e.to_string())),
-        }
-    } else {
-        (Sidecar::default(), None)
+    let (sidecar, sidecar_err) = match read_sidecar(store, id) {
+        Ok(sc) => (sc, None),
+        Err(e) => (Sidecar::default(), Some(e.to_string())),
     };
 
     match AutomationFile::parse_lenient(&raw) {
@@ -2154,6 +2165,7 @@ pub(crate) fn store_save_file(store: &AutomationStore, file: &AutomationFile) ->
             file.id
         )));
     }
+    refuse_broken_sidecar(store, &file.id)?;
     let mut file = file.clone();
     if let Ok(previous) = AutomationFile::parse_lenient(&fs::read_to_string(&path)?) {
         file.resumed_at = if previous.status == AutomationStatus::Paused
@@ -2184,6 +2196,7 @@ pub(crate) fn store_update(
     if !toml_path.is_file() {
         return Err(AutomationError::NotFound(format!("automation '{id}'")));
     }
+    refuse_broken_sidecar(store, id)?;
     let raw = fs::read_to_string(&toml_path)?;
     let mut file = AutomationFile::parse_lenient(&raw)?;
     file.apply_patch(patch, now_ms)?;
@@ -2207,6 +2220,7 @@ pub(crate) fn store_save_sidecar(
     if !store.automation_toml_path(id).is_file() {
         return Err(AutomationError::NotFound(format!("automation '{id}'")));
     }
+    refuse_broken_sidecar(store, id)?;
     let sc_text = sidecar.to_toml_string()?;
     atomic_write(&store.sidecar_toml_path(id), sc_text.as_bytes())
 }
@@ -2251,6 +2265,7 @@ pub(crate) fn store_remove_to_trash(
     if !up_dir.exists() && !sc_dir.exists() {
         return Err(AutomationError::NotFound(format!("automation '{id}'")));
     }
+    refuse_broken_sidecar(store, id)?;
     let trash_root = store.trash_dir();
     let mut dest = trash_root.join(format!("{id}-{now_ms}"));
     if dest.exists() {

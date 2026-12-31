@@ -524,7 +524,7 @@ impl Api {
             Ok(current) => current,
             Err(err) => return from_store(&err),
         };
-        if let Some(refused) = self.owned_elsewhere(&current) {
+        if let Some(refused) = self.owned_elsewhere(&current).or_else(|| self.broken_sidecar(id)) {
             return refused;
         }
         let parsed: PatchBody = match serde_json::from_slice(body) {
@@ -587,7 +587,7 @@ impl Api {
             Ok(current) => current,
             Err(err) => return from_store(&err),
         };
-        if let Some(refused) = self.owned_elsewhere(&current) {
+        if let Some(refused) = self.owned_elsewhere(&current).or_else(|| self.broken_sidecar(id)) {
             return refused;
         }
         match self.store.remove_to_trash(id, now_ms) {
@@ -1715,10 +1715,17 @@ impl Api {
     }
 
     fn sidecar_reads(&self, id: &str) -> bool {
-        match std::fs::read_to_string(self.store.sidecar_toml_path(id)) {
-            Ok(text) => Sidecar::parse(&text).is_ok(),
-            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
-        }
+        self.broken_sidecar(id).is_none()
+    }
+
+    /// The refusal of a change while the sidecar, which names the owner and the settings, cannot be read.
+    fn broken_sidecar(&self, id: &str) -> Option<ApiResponse> {
+        let why = match std::fs::read_to_string(self.store.sidecar_toml_path(id)) {
+            Ok(text) => Sidecar::parse(&text).err()?.to_string(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(err) => err.to_string(),
+        };
+        Some(error(409, format!("ragon.toml is invalid; fix the file first: {why}")))
     }
 
     /// One page for a messenger bridge. `after`, `latest` and each report's `cursor` are places in the

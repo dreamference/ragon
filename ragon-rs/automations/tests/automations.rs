@@ -849,7 +849,6 @@ fn rrule_parsing_validation_and_due_times() {
 
 /// The owner and the settings are in the sidecar: unread, nothing is written or moved.
 #[test]
-#[ignore = "bug #6145"]
 fn an_unreadable_sidecar_refuses_every_change_and_the_removal() {
     let tmp = TempDir::new().expect("tempdir");
     let store = AutomationStore::new(tmp.path());
