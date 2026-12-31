@@ -591,7 +591,7 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it.fails("refuses a non-string optional field that the scheduler cannot read (bug #6781)", () => {
+  it("refuses a non-string optional field that the scheduler cannot read (bug #6781)", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
       const daily = { id: "typed", kind: "cron", name: "Daily", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] };
@@ -613,7 +613,7 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it.fails("refuses a heartbeat thread id that the scheduler rejects (bug #6781)", () => {
+  it("refuses a heartbeat thread id that the scheduler rejects (bug #6781)", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
       const beat = { id: "beat", kind: "heartbeat", name: "Beat", prompt: "p", status: "ACTIVE", rrule: "FREQ=HOURLY", cwds: [] };

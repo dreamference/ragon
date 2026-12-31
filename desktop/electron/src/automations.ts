@@ -704,9 +704,20 @@ function parseAutomationToml(id: string, raw: string): { file: JsonObject | null
   if (kind === "cron" && Array.from(prompt).length > MAX_STANDALONE_PROMPT_CHARS) {
     return { file: null, error: `validation error: standalone prompt exceeds ${MAX_STANDALONE_PROMPT_CHARS} characters` };
   }
+  // The scheduler reads these as strings or not at all.
+  for (const key of ["model", "reasoning_effort", "target_thread_id", "destination"]) {
+    if (doc[key] !== undefined && typeof doc[key] !== "string") {
+      return { file: null, error: `validation error: key '${key}' must be a string` };
+    }
+  }
   if (kind === "heartbeat") {
     if (typeof doc.target_thread_id !== "string" || !doc.target_thread_id.trim()) {
       return { file: null, error: "validation error: heartbeat requires target_thread_id" };
+    }
+    // As `file_validate` of `ragon-rs/automations/src/engine.rs` has it: 128 bytes, Unicode white space.
+    const tid = doc.target_thread_id;
+    if (Buffer.byteLength(tid) > 128 || /[/\\\p{Cc}\p{White_Space}]|:\/\//u.test(tid) || tid === "." || tid === "..") {
+      return { file: null, error: `validation error: invalid heartbeat target_thread_id '${tid}'` };
     }
     if (doc.destination !== undefined && doc.destination !== "thread") {
       return { file: null, error: `validation error: heartbeat destination must be 'thread', got '${String(doc.destination)}'` };
