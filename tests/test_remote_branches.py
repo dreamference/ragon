@@ -542,8 +542,10 @@ def test_an_address_record_cloudflare_refuses_fails_the_relay_name(cloudflare, c
 
     def listing(path):
         if f"name={BOX}" in path:
-            return 200, {"result": [{"id": "src", "content": "192.0.2.7"}]}
-        return 200, {"result": [{"id": "old", "content": "192.0.2.9", "proxied": True}]}
+            found = {"id": "src", "content": "192.0.2.7"}
+        else:
+            found = {"id": "old", "content": "192.0.2.9", "proxied": True}
+        return 200, {"result": [found], "result_info": {"total_count": 1}}
 
     replies["GET"] = listing
     replies["POST"] = (403, {"errors": [{"message": "no"}]})
