@@ -11376,6 +11376,58 @@ mod tests {
         assert_eq!(giant_res["diff"], "(cut: open the file to see all)");
     }
 
+    /// #5404: opening a checkout, cleaning one up and looking for a branch leave the git data of every other
+    /// worktree alone, also of one whose folder is elsewhere for now.
+    #[tokio::test]
+    #[ignore = "bug #5404"]
+    async fn a_moved_checkout_keeps_its_git_data() {
+        let s = scratch("moved-checkout");
+        let bare = make_bare_repo(&s.dir, "org/widget");
+        let (server, _probe) = test_server(&s.dir, None, true);
+        let forge_repo = ForgeRepo {
+            repo: "org/widget".to_string(),
+            default_branch: "main".to_string(),
+            pushed_at: String::new(),
+            private: false,
+            archived: false,
+            mirror: false,
+            read_only: false,
+            clone_url: format!("file://{}", bare.display()),
+            public_url: None,
+        };
+        let base = s.dir.join("base.git");
+        sync_base_clone(&server, &base, &forge_repo).await.unwrap();
+        let listed = || async { run_git_checked(&server, Some(&base), &["worktree", "list", "--porcelain"], false).await.unwrap() };
+
+        let (own, away) = (s.dir.join("own"), s.dir.join("away"));
+        ensure_worktree(&server, &base, &own, "own", &forge_repo, None).await.unwrap();
+        git_sync(&own, &["-c", "user.name=dev", "-c", "user.email=dev@127.0.0.1", "commit", "-q", "--allow-empty", "-m", "only here"]);
+        let commit = worktree_head(&server, &own).await.unwrap();
+        std::fs::rename(&own, &away).unwrap();
+
+        // A checkout whose folder was deleted is made again on its branch.
+        let checkout = s.dir.join("checkout");
+        ensure_worktree(&server, &base, &checkout, "c1", &forge_repo, Some("phone/c1")).await.unwrap();
+        std::fs::remove_dir_all(&checkout).unwrap();
+        ensure_worktree(&server, &base, &checkout, "c1", &forge_repo, Some("phone/c1")).await.unwrap();
+        assert!(checkout.join("README.md").exists());
+        assert!(listed().await.contains(&commit), "opening a checkout dropped the moved one");
+
+        assert!(!is_branch_checked_out_in_other_worktree(&server, &base, &checkout, "main").await.unwrap());
+        assert!(listed().await.contains(&commit), "looking for a branch dropped the moved checkout");
+
+        // Also one whose `.git` is broken, which git refuses to remove.
+        std::fs::remove_file(checkout.join(".git")).unwrap();
+        cleanup_losing_worktree(&server, &base, &checkout, Some("phone/c1")).await;
+        assert!(!checkout.exists());
+        let left = listed().await;
+        assert!(!left.contains("phone/c1"), "{left}");
+        assert!(left.contains(&commit), "cleaning up a checkout dropped the moved one: {left}");
+
+        std::fs::rename(&away, &own).unwrap();
+        assert_eq!(worktree_head(&server, &own).await.unwrap(), commit);
+    }
+
     #[tokio::test]
     async fn ensure_worktree_refuses_existing_non_worktree_folder_without_deleting_it() {
         let s = scratch("worktree-preserve");

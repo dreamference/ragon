@@ -215,6 +215,30 @@ fn a_stalled_attempt_is_nudged_and_the_only_change_needs_no_comparison() {
     assert!(calls.contains(&format!("resume thread-1 {NUDGE}")), "{calls}");
 }
 
+/// #5404: a night removes its own worktrees only. A worktree of the user whose folder is elsewhere for
+/// now keeps its git data, and with it the commits no branch has.
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #5404"]
+fn a_night_keeps_the_git_data_of_a_moved_worktree() {
+    let (repo, dir, fake) = setup("moved", &["change", "nothing", "nothing"]);
+    let (own, away) = (repo.with_file_name("own"), repo.with_file_name("away"));
+    git_checked(&repo, &["worktree", "add", "-q", "--detach", &own.to_string_lossy()]).unwrap();
+    git_checked(&own, &["commit", "-q", "--allow-empty", "-m", "only here"]).unwrap();
+    let commit = git(&own, &["rev-parse", "HEAD"]).unwrap();
+    std::fs::rename(&own, &away).unwrap();
+
+    let id = queue(&dir, &repo, None, "Add hello.txt");
+    assert_eq!(run(&dir, &options(&fake)).lines[0], format!("{id}: done"));
+
+    // The attempts' own entries are gone, and only those.
+    assert_eq!(branches(&repo).trim(), format!("night/{id}"));
+    let listed = git(&repo, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+    assert!(!listed.contains(&format!("{id}-a")), "{listed}");
+    std::fs::rename(&away, &own).unwrap();
+    assert_eq!(git(&own, &["rev-parse", "HEAD"]), Some(commit), "the moved worktree lost its git data");
+}
+
 #[cfg(unix)]
 #[test]
 fn attempts_that_change_nothing_leave_no_branch() {

@@ -445,3 +445,56 @@ fn server_job_prune_removes_only_the_jobs_past_their_keep() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// #5404: a job that replaced its worktree's `.git` loses its own entry only. A worktree whose folder
+/// is elsewhere for now keeps its git data.
+#[test]
+#[ignore = "bug #5404"]
+fn removing_a_jobs_tree_keeps_the_git_data_of_a_moved_worktree() {
+    let root = temp("moved-tree");
+    let repo = root.join("app.git");
+    let git = |at: &std::path::Path, args: &[&str]| {
+        let mut cmd = Command::new("git");
+        without_callers_git(&mut cmd, &root);
+        let out = cmd
+            .arg("-C")
+            .arg(at)
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--bare", "--quiet"]);
+    let empty = git(&repo, &["mktree"]);
+    let base = git(&repo, &["commit-tree", &empty, "-m", "base"]);
+    let (tree, own, away) = (root.join("tree"), root.join("own"), root.join("away"));
+    for path in [&tree, &own] {
+        git(
+            &repo,
+            &["worktree", "add", "-q", "--detach", path.to_str().unwrap(), &base],
+        );
+    }
+    git(&own, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+    let commit = git(&own, &["rev-parse", "HEAD"]);
+    std::fs::rename(&own, &away).unwrap();
+    std::fs::write(tree.join(".git"), "replaced by the job").unwrap();
+
+    ragon_supervisor::job_exec::remove_tree(&repo, &tree);
+
+    assert!(!tree.exists());
+    assert_eq!(
+        std::fs::read_dir(repo.join("worktrees")).map_or(0, |entries| entries.count()),
+        1,
+        "the job's entry goes and the moved worktree's stays"
+    );
+    std::fs::rename(&away, &own).unwrap();
+    assert_eq!(git(&own, &["rev-parse", "HEAD"]), commit);
+    let _ = std::fs::remove_dir_all(&root);
+}

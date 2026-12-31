@@ -3431,6 +3431,46 @@ def test_a_job_binds_at_most_sixteen_paths(job_node, tmp_path, monkeypatch):
         NodeJob.validate(job_request(binds=paths))
 
 
+@pytest.mark.xfail(
+    strict=True, reason="bug #5404: a repository-wide prune drops every moved worktree"
+)
+@pytest.mark.parametrize("folder", ["as made", "own .git", "gone"])
+def test_removing_a_jobs_worktree_keeps_the_git_data_of_a_moved_one(job_node, tmp_path, folder):
+    """A job's worktree goes alone; one whose folder is elsewhere for now keeps its commits (#5404)."""
+    import shutil
+    from datetime import datetime, timedelta
+
+    from dreamference.node import NodeJob
+
+    def git(at, *args):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        return subprocess.run(
+            ["git", "-C", str(at), *identity, *args], capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    repo = job_node["repo"]
+    record = NodeJob.submit(job_request(commit=job_node["commit"], command=["true"]), "/x")
+    assert NodeJob.execute(record["id"]) == 0
+    tree = NodeJob.job_dir(record["id"]) / "tree"
+    own = tmp_path / "own"
+    for path in (tree, own):
+        git(repo, "worktree", "add", "-q", "--detach", str(path), job_node["commit"])
+    git(own, "commit", "-q", "--allow-empty", "-m", "only here")
+    commit = git(own, "rev-parse", "HEAD")
+    own.rename(tmp_path / "away")
+    if folder == "own .git":
+        (tree / ".git").write_text("replaced by the job", encoding="utf-8")
+    elif folder == "gone":
+        shutil.rmtree(tree)
+
+    assert NodeJob.prune(datetime.now().astimezone() + timedelta(days=15)) == [record["id"]]
+
+    assert not tree.exists()
+    assert len(list((repo / "worktrees").iterdir())) == 1
+    (tmp_path / "away").rename(own)
+    assert git(own, "rev-parse", "HEAD") == commit
+
+
 def test_finished_jobs_are_pruned_a_day_after_the_fetch_or_after_fourteen_days(job_node, capsys):
     from datetime import datetime, timedelta
 

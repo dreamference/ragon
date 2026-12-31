@@ -702,6 +702,43 @@ fn managed_retry_checkout_supports_diff_apply_and_discard() {
     assert!(git_cmd(&repo, &["branch", "--list", branch]).is_empty());
 }
 
+/// #5404: a discard removes the worktree of its run only, also when that folder is gone already. A
+/// worktree of the user whose folder is elsewhere for now keeps its git data, and with it the commits no
+/// branch has.
+#[test]
+#[ignore = "bug #5404"]
+fn discard_keeps_the_git_data_of_a_moved_worktree() {
+    for folder_gone in [false, true] {
+        let (rig, work, repo, wt) = managed_rig("run-42");
+        let branch = "automation/fix-answer/run-42";
+        git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", branch, "HEAD"]);
+        let (own, away) = (work.path().join("own"), work.path().join("away"));
+        git_cmd(&repo, &["worktree", "add", "-q", "--detach", own.to_str().unwrap()]);
+        git_cmd(&own, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+        let commit = git_cmd(&own, &["rev-parse", "HEAD"]);
+        std::fs::rename(&own, &away).unwrap();
+        if folder_gone {
+            std::fs::remove_dir_all(wt.parent().unwrap()).unwrap();
+        }
+
+        let mut rec = finished("run-42", "fix-answer", NOW, true);
+        rec.worktree = Some(wt.to_string_lossy().into_owned());
+        rec.branch = Some(branch.to_owned());
+        rig.store.save_run(&rec).unwrap();
+        let discarded = call(&rig, "POST", "/api/automations/runs/run-42/discard", &[], Value::Null);
+        assert_eq!(discarded.status, 200, "{:?}", discarded.body);
+
+        // The run's own entry is gone, and only that.
+        assert!(!wt.exists());
+        assert!(git_cmd(&repo, &["branch", "--list", branch]).is_empty());
+        let listed = git_cmd(&repo, &["worktree", "list", "--porcelain"]);
+        assert!(!listed.contains("run-42"), "{listed}");
+        assert!(listed.contains(&commit), "the moved worktree lost its git data: {listed}");
+        std::fs::rename(&away, &own).unwrap();
+        assert_eq!(git_cmd(&own, &["rev-parse", "HEAD"]), commit);
+    }
+}
+
 #[test]
 fn a_worktree_outside_the_managed_folder_is_refused_by_apply_discard_and_diff() {
     let (rig, work, repo, _) = managed_rig("run-1");

@@ -950,6 +950,37 @@ def test_adapter_train_generate_detect_drops_when_the_parent_cannot_be_checked_o
     assert not list((generate.gen_dir / "worktrees").iterdir())
 
 
+@pytest.mark.xfail(
+    strict=True, reason="bug #5404: a repository-wide prune drops every moved worktree"
+)
+@pytest.mark.parametrize("gone", [False, True])
+def test_adapter_train_generate_removes_only_its_own_worktree(setup, tmp_path, gone):
+    """An attempt's worktree goes alone; one whose folder is elsewhere keeps its commits (#5404)."""
+    import shutil
+
+    generate = stage(setup, [setup["tasks"]["fix"]])
+    generate.prepare_clone()
+    clone = generate.clone
+    parent = detect_spec(setup["tasks"]["fix"])["parent"]
+    attempt, own = tmp_path / "attempt", tmp_path / "own"
+    git(clone, "worktree", "add", "-q", "-b", "attempt", str(attempt), parent)
+    git(clone, "worktree", "add", "-q", "--detach", str(own), parent)
+    identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    git(own, *identity, "commit", "-q", "--allow-empty", "-m", "only here")
+    commit = git(own, "rev-parse", "HEAD")
+    own.rename(tmp_path / "away")
+    if gone:
+        shutil.rmtree(attempt)
+
+    generate._remove_worktree(attempt, "attempt")
+
+    assert not attempt.exists()
+    assert not git(clone, "branch", "--list", "attempt").strip()
+    assert len(list((clone / "worktrees").iterdir())) == 1
+    (tmp_path / "away").rename(own)
+    assert git(own, "rev-parse", "HEAD") == commit
+
+
 def test_adapter_train_generate_detect_drops_when_no_test_file_exists_at_the_commit(setup):
     """When no touched test file exists at the commit, detect drops the task."""
     from unittest import mock
