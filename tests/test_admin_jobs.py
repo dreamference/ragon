@@ -1814,12 +1814,25 @@ def cancel_during_run(monkeypatch, platform, contained=None):
 
 
 @pytest.mark.parametrize(
-    ("platform", "contained"), [("win32", False), ("darwin", None)], ids=["windows", "macos"]
+    ("platform", "contained"),
+    [
+        pytest.param("win32", False, id="windows"),
+        pytest.param(
+            "darwin",
+            None,
+            id="macos",
+            marks=pytest.mark.xfail(
+                strict=True, raises=KeyError, reason="bug #5123: the Mac fixture retains a host Job Object"
+            ),
+        ),
+    ],
 )
 def test_cancel_of_an_uncontained_job_says_its_processes_may_still_run(
     manager, monkeypatch, platform, contained
 ):
     """#4385: the warning is the cancelled result's summary, as the native runner writes it."""
+    if platform == "darwin":
+        monkeypatch.setattr(jobs_module.NativeJobUnits, "_job_object", 1)
     answer, stored = cancel_during_run(monkeypatch, platform, contained)
     assert stored["state"] == "cancelled"
     for shown in (answer, stored):
