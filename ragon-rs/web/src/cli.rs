@@ -2582,6 +2582,58 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         assert!(launchd_domain().starts_with("gui/"));
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "bug #6607: the second server replaces the first server's record"]
+    async fn a_second_serve_preserves_the_first_homes_status() {
+        const CHILD: &str = "RAGON_WEB_INSTANCE_TEST_HOME";
+        let Some(home) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["cli::tests::a_second_serve_preserves_the_first_homes_status", "--exact", "--include-ignored", "--nocapture"])
+                .env(CHILD, home.path())
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env_remove("RAGON_NODE_DIR")
+                .env_remove("RAGON_WEB_SYSTEMD_READY")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            return;
+        };
+        let environment = Environment { codex_home: home.join(".ragon"), ragon: home.join("ragon"), home, child_env: vec![] };
+        let state = environment.state_dir();
+        let first_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let second_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let args = ["--port".to_string(), first_port.local_addr().unwrap().port().to_string()];
+        drop(first_port);
+        let first = tokio::spawn({
+            let environment = environment.clone();
+            let args = args.clone();
+            async move {
+                let gate = RunnerGate::for_ragon_path(environment.ragon.clone());
+                serve_command(&args, &environment, gate).await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !server_file(&state).exists() || status(&state) != 0 {
+                assert!(!first.is_finished(), "the first server exited before becoming ready");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.expect("the first server never became ready");
+        let first_url = login_url(&state).unwrap();
+
+        let args = ["--port".to_string(), second_port.local_addr().unwrap().port().to_string()];
+        drop(second_port);
+        let gate = RunnerGate::for_ragon_path(environment.ragon.clone());
+        let result = tokio::time::timeout(Duration::from_secs(3), serve_command(&args, &environment, gate))
+            .await.expect("the second server accepted the same agent home");
+        assert_eq!(result, 1);
+        assert_eq!(status(&state), 0);
+        assert_eq!(login_url(&state).unwrap(), first_url);
+        first.abort();
+        let _ = first.await;
+    }
+
     #[test]
     fn the_unit_runs_the_server_in_the_foreground() {
         let text = unit_text(Path::new("/home/u/.local/bin/ragon"), true);
