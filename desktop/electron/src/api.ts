@@ -110,7 +110,7 @@ export type FromView =
   | { type: "worktree/branch"; checkout: string; name: string }
   | { type: "worktree/reservation"; operation: "move" | "use"; thread: string | null; roots: string[]; reservation?: string }
   | { type: "worktree/reservation"; operation: "release"; reservation: string }
-  | { type: "worktree/handoff"; direction: "toLocal" | "toWorktree"; worktree: string; local: string; root: string | null; thread: string; reservation?: string }
+  | { type: "worktree/handoff"; direction: "toLocal" | "toWorktree"; worktree: string | null; local: string; root: string | null; thread: string; reservation?: string }
   | { type: "handoff/enabled" }
   | { type: "handoff/interrupted" }
   | { type: "handoff/dismiss"; id: string }
@@ -149,7 +149,7 @@ export type FromView =
   | { type: "file/save-edit"; path: string; expected: string; text: string }
   /** The window's own preferences (prefs.ts): read whole, or some keys written. */
   | { type: "prefs/read" }
-  | { type: "prefs/write"; values: Record<string, unknown> }
+  | { type: "prefs/write"; values: Record<string, unknown>; previousLinks?: Record<string, unknown> }
   /** Quick Entry's shortcut: on or off, registered or why not (quick.ts), for Settings › General. */
   | { type: "quick/status" }
   /** A link in an answer, opened in the system's browser after the page asked (links.ts); refused at /airgapped on. */

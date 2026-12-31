@@ -156,6 +156,8 @@ export interface WorktreeLink {
   source: string;
   sourceCwd: string;
   location: "worktree" | "local";
+  handedOff?: boolean;
+  previousRemoved?: boolean;
   snapshot: string | null;
 }
 
@@ -231,7 +233,7 @@ export async function loadPrefs(): Promise<Prefs> {
 
 /** Saves some preferences; resolves with all of them as stored. */
 export async function savePrefs(current: Prefs, values: Partial<Prefs>): Promise<Prefs> {
-  if (bridge.host() !== "web") return sanitize(await bridge.writePrefs(values as Record<string, unknown>));
+  if (bridge.host() !== "web") return sanitize(await bridge.writePrefs(values as Record<string, unknown>, values.worktreeThreads ? current.worktreeThreads : undefined));
   let base = current;
   try {
     const stored = localStorage.getItem(STORAGE_KEY);

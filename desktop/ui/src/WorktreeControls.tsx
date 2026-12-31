@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 
 import * as bridge from "./bridge";
 import { actionIcon } from "./BottomPanel";
+import { useDesktopText } from "./i18n/desktop";
 import { Icon } from "./icons";
 import type { WorktreeLink } from "./prefs";
 import { formatBudgetLeft, type ChatRepoState } from "./repos";
@@ -125,6 +126,7 @@ export function WorktreeHeader(props: {
   const [menu, setMenu] = useState<"handoff" | "open" | "branch" | null>(null);
   const [name, setName] = useState("");
   const { link, chatRepo } = props;
+  const { text } = useDesktopText();
   useEffect(() => setMenu(null), [link?.checkout, link?.location]);
   // An open menu closes on Escape and on a click anywhere outside these controls.
   const area = useRef<HTMLSpanElement>(null);
@@ -199,11 +201,11 @@ export function WorktreeHeader(props: {
       ) : null}
       {props.inGit ? (
         <span className="menu-anchor">
-          <button className="link-button" disabled={!props.canHandOff} title={props.canHandOff ? "Move this chat and its work to the other checkout" : "Wait for the turn to end"} onClick={() => setMenu(menu === "handoff" ? null : "handoff")}>Hand off</button>
+          <button className="link-button" disabled={!props.canHandOff} title={text(props.canHandOff ? "handoffTip" : "handoffWait")} onClick={() => setMenu(menu === "handoff" ? null : "handoff")}>{text("handoffAction")}</button>
           {menu === "handoff" ? (
-            <span className="menu" role="menu" aria-label="Hand off">
-              <button role="menuitem" disabled={!inWorktree} onClick={() => { props.onHandOff("toLocal"); setMenu(null); }}>To the local checkout</button>
-              <button role="menuitem" disabled={inWorktree} onClick={() => { props.onHandOff("toWorktree"); setMenu(null); }}>To {link ? "its" : "a new"} worktree</button>
+            <span className="menu" role="menu" aria-label={text("handoffAction")}>
+              <button role="menuitem" disabled={!inWorktree} onClick={() => { props.onHandOff("toLocal"); setMenu(null); }}>{text("handoffLocal")}</button>
+              <button role="menuitem" disabled={inWorktree} onClick={() => { props.onHandOff("toWorktree"); setMenu(null); }}>{text(link && !link.previousRemoved ? "handoffExisting" : "handoffNew")}</button>
             </span>
           ) : null}
         </span>

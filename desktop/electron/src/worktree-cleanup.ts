@@ -94,7 +94,7 @@ export class WorktreeCleanup {
         const checkout = saved.worktreeThreads[entry.owner]?.checkout;
         if (!checkout) continue;
         if (checkout !== entry.root && !(await userFs.sameFolders(checkout, [entry.root]).catch(() => [])).length) continue;
-        if (checkout === spare || saved.permanentWorktrees.includes(checkout)) kept.add(entry.owner);
+        if ((saved.worktreeThreads[entry.owner].handedOff && saved.worktreeThreads[entry.owner].location === "local") || checkout === spare || saved.permanentWorktrees.includes(checkout)) kept.add(entry.owner);
         entries.push(entry);
       }
       const byRoot = new Map(entries.map((entry) => [entry.root, entry]));

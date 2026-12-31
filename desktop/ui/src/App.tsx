@@ -2803,7 +2803,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       await client.request("thread/archive", { threadId });
       const prefsNow = prefsRef.current;
       const link = prefsNow.worktreeThreads[threadId];
-      const removed = link && bridge.git.available() && !prefsNow.permanentWorktrees.includes(link.checkout)
+      const removed = link && !(link.handedOff && link.location === "local") && bridge.git.available() && !prefsNow.permanentWorktrees.includes(link.checkout)
         ? bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettingsRef.current.root, threadId).then((snapshot) => {
             const saved = { ...link, snapshot };
             setLink(threadId, saved);
@@ -2944,7 +2944,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         try {
           await client.request("thread/delete", { threadId: thread.id });
           done.push(thread.id);
-          const removed = link && bridge.git.available() && !permanentWorktrees.includes(link.checkout)
+          const removed = link && !(link.handedOff && link.location === "local") && bridge.git.available() && !permanentWorktrees.includes(link.checkout)
             ? bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, thread.id).catch(notice)
             : Promise.resolve();
           void removed.finally(claim.release);
@@ -3835,26 +3835,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       await requireIdle(roots);
     };
     try {
-      let link = prefsRef.current.worktreeThreads[threadId];
+      const link = prefsRef.current.worktreeThreads[threadId];
       if ((link?.location ?? "local") === (direction === "toLocal" ? "local" : "worktree")) return;
       const source = link?.source ?? await enclosingRoot(selected.thread.cwd);
-      const checkout = link ? await enclosingRoot(link.checkout) ?? link.checkout : null;
+      const checkout = link && !link.previousRemoved ? link.checkout : null;
       await claimRoots([source, checkout].filter((root): root is string => root !== null));
-      if (!link) {
-        const created = await bridge.worktrees.create(selected.thread.cwd, null, false, wtSettings.root);
-        link = { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: selected.thread.cwd, location: "local", snapshot: null };
-        await claimRoots([created.sourceRoot, created.root]);
-        if (!await setLink(threadId, link)) return;
-      }
-      if (direction === "toWorktree") {
-        await bridge.worktrees.bind(link.checkout, threadId);
-        await requireIdle([link.source, link.checkout]);
-      }
-      const moved = await bridge.worktrees.handOff(direction, link.checkout, link.source, wtSettings.root, threadId, reservation ?? undefined);
-      if (moved?.localDetachedAt) {
-        notice(`The local checkout switched to detached HEAD at ${moved.localDetachedAt.slice(0, 8)}.`);
-      }
-      await setLink(threadId, { ...link, location: direction === "toLocal" ? "local" : "worktree" }, true);
+      const moved = await bridge.worktrees.handOff(direction, checkout, link?.sourceCwd ?? selected.thread.cwd,
+        wtSettings.root, threadId, reservation ?? undefined);
+      const next = { ...prefsRef.current, worktreeThreads: { ...prefsRef.current.worktreeThreads, [threadId]: moved.link } };
+      prefsRef.current = next;
+      setPrefs(next);
       setGitTick((tick) => tick + 1);
     } catch (error) {
       notice(error);
@@ -3863,6 +3853,28 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (reservation) await bridge.worktrees.release(reservation).catch(notice);
     }
   };
+
+  async function removePreviousWorktree(thread: string, link: WorktreeLink) {
+    if (movingWork.current.has(thread)) return notice(movePending);
+    movingWork.current.set(thread, [link.source, link.checkout]);
+    let reservation: string | null = null;
+    try {
+      reservation = await bridge.worktrees.reserve("move", thread, [link.source, link.checkout]);
+      const read = () => ({ state: stateRef.current, links: prefsRef.current.worktreeThreads });
+      if (isWorking(stateRef.current, thread) || (await busyInCheckouts(read, [link.source, link.checkout], thread, enclosingRoot)).length) {
+        throw Error(handOffBusy);
+      }
+      const current = (await bridge.readPrefs()).worktreeThreads as Record<string, WorktreeLink>;
+      if (current?.[thread]?.location !== "local" || current[thread].checkout !== link.checkout) throw Error(movePending);
+      const snapshot = await bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, thread);
+      await setLink(thread, { ...link, previousRemoved: true, snapshot });
+    } catch (error) {
+      notice(error);
+    } finally {
+      movingWork.current.delete(thread);
+      if (reservation) await bridge.worktrees.release(reservation).catch(notice);
+    }
+  }
 
   // The header's git facts for the shown thread: whether its folder is in a repository, and the branch.
   const [headerGit, setHeaderGit] = useState<{ folder: string; root: string | null; branch: string | null; head: string | null } | null>(null);
@@ -5355,6 +5367,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }} />
         {state.protocolErrors.length > 0 ? <div className="notice">The agent's server wrote something that is not a protocol message: {state.protocolErrors[state.protocolErrors.length - 1]}</div> : null}
 
+        {selected && selectedLink?.handedOff && !selectedLink.previousRemoved ? (
+          <div className="notice restore-notice" role="status">
+            <span>{withParts(desktopText("handoffCopied"), {
+              from: <code>{selectedLink.location === "local" ? selectedLink.cwd : selectedLink.sourceCwd}</code>,
+              to: <code>{selectedLink.location === "local" ? selectedLink.sourceCwd : selectedLink.cwd}</code>,
+            })}</span>
+            {selectedLink.location === "local" ? <button className="link-button" onClick={() => void removePreviousWorktree(selected.thread.id, selectedLink)}>
+              {desktopText("removePreviousWorktree")}
+            </button> : null}
+          </div>
+        ) : null}
         {missingWorktree && missingWorktree === selected?.thread.id ? (
           <div className="notice restore-notice">
             This thread's worktree was removed{selectedLink?.snapshot ? "; a snapshot of its work was kept" : ""}.

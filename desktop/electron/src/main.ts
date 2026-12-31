@@ -1408,7 +1408,25 @@ export function createMessageHandler({
         }
         if (reservation) reservation.moving = true;
         try {
-          return await worktree.handOff(message.direction === "toLocal" ? "toLocal" : "toWorktree", message.worktree, message.local, worktreeRoot(message.root), message.thread);
+          return await worktreeCleanup.serialize(async () => {
+            const saved = prefs.readWorktreeProtection();
+            if (!saved) throw new Error("Cannot read the chat’s worktree links.");
+            const before = saved.worktreeThreads[message.thread];
+            const expected = message.direction === "toLocal" ? "worktree" : "local";
+            if (before && (before.location !== expected || (before.previousRemoved !== true && before.checkout !== message.worktree))) {
+              throw new Error("The chat’s location changed. Reopen it before handing off.");
+            }
+            return worktree.handOff(message.direction, message.worktree, message.local, worktreeRoot(message.root), message.thread,
+              (link) => prefs.write({ worktreeThreads: { ...saved.worktreeThreads, [message.thread]: link } }),
+              (checkout) => {
+                if (!reservation) return;
+                const key = rootKey(checkout);
+                if ([...checkoutReservations.values()].some(entry => entry !== reservation && entry.roots.includes(key))) {
+                  throw new Error("This checkout is already in use.");
+                }
+                reservation.roots.push(key);
+              });
+          });
         } finally {
           if (reservation) {
             reservation.moving = false;
@@ -1644,7 +1662,7 @@ export function createMessageHandler({
       case "prefs/read":
         return prefs.read();
       case "prefs/write": {
-        const written = await worktreeCleanup.serialize(() => prefs.write(message.values));
+        const written = await worktreeCleanup.serialize(() => prefs.writeFromWindow(message.values, message.previousLinks));
         if ("keepRemoteAwake" in message.values) remoteAwake.setPreference(written.keepRemoteAwake === true);
         if (["petShown", "petSize", "petImage"].some((key) => key in (message.values ?? {}))) syncPet();
         if ("recallQuestions" in (message.values ?? {})) syncRecall();

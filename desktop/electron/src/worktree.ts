@@ -7,9 +7,12 @@
 // `worktree add --detach --no-checkout`, `core.worktree` in the worktree's own config, `reset --hard
 // --no-recurse-submodules`, the owner record written once. Beyond the crate: the source's
 // uncommitted changes applied when asked, `.worktreeinclude` and `AGENTS.override.md` copied, a
-// snapshot (a commit kept under refs/ragon/snapshots/) before any removal or hand-off, and the
+// snapshot (a commit kept under refs/ragon/snapshots/) before removal, and the
 // hand-off itself. No Electron here.
 
+import fs from "node:fs/promises";
+import { isUtf8 } from "node:buffer";
+import { checkFolder, copyFiles, flushDirectory, planCopy } from "./handoff-copy";
 import crypto from "node:crypto";
 import type { Dirent } from "node:fs";
 import fsp from "node:fs/promises";
@@ -84,15 +87,22 @@ const removeEmptyBucket = async (checkout: string) => {
 const top = async (cwd: string) => userFs.realPath(printedPath(await git(cwd, ["rev-parse", "--show-toplevel"])));
 
 /** The ignored files `.worktreeinclude` names (and an ignored `AGENTS.override.md`), relative to the root. */
-export async function includedIgnoredFiles(sourceRoot: string): Promise<string[]> {
-  const ignored = new Set((await git(sourceRoot, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard"])).split("\0").filter(Boolean));
+export async function includedIgnoredFiles(sourceRoot: string, forHandoff = false): Promise<string[]> {
+  const names = async (args: string[]) => (await git(sourceRoot, args, undefined, 60_000, {}, "latin1")).split("\0").filter(Boolean);
+  const ignored = new Set(await names(["ls-files", "-z", "--others", "--ignored", "--exclude-standard"]));
   const wanted = new Set<string>();
-  if (await userFs.exists(path.join(sourceRoot, ".worktreeinclude"))) {
-    const listed = await git(sourceRoot, ["ls-files", "-z", "--others", "--ignored", `--exclude-from=${path.join(sourceRoot, ".worktreeinclude")}`]);
-    for (const file of listed.split("\0").filter(Boolean)) if (ignored.has(file)) wanted.add(file);
+  const include = path.join(sourceRoot, ".worktreeinclude");
+  if (forHandoff && (await userFs.lstatOrNull(include))?.isSymbolicLink()) throw new GitError("Unsupported handoff file: .worktreeinclude");
+  if (await userFs.exists(include)) {
+    const listed = await names(["ls-files", "-z", "--others", "--ignored", `--exclude-from=${include}`]);
+    for (const file of listed) if (ignored.has(file)) wanted.add(file);
   }
   for (const file of ignored) if (path.basename(file) === "AGENTS.override.md") wanted.add(file);
-  return [...wanted].sort().slice(0, 2000);
+  return [...wanted].sort().slice(0, forHandoff ? undefined : 2000).map(name => {
+    const raw = Buffer.from(name, "latin1");
+    if (forHandoff && !isUtf8(raw)) throw new GitError("Hand off requires UTF-8 file names.");
+    return raw.toString();
+  });
 }
 
 /** Copies files into a new checkout: never a symlink, never over a file that is there. */
@@ -166,44 +176,6 @@ export async function snapshot(checkout: string, name: string, preserveExisting 
 
 /** `git` with a private index. */
 const gitWith = (cwd: string, env: Record<string, string>, args: string[]) => git(cwd, args, undefined, 60_000, env);
-
-/** Check the snapshot's changed paths before any switch or unindexed apply. */
-async function checkSnapshotApplicable(from: string, to: string, snapshotSha: string): Promise<void> {
-  const base = `${snapshotSha}^`;
-  const raw = await gitPatch(from, ["diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", base, snapshotSha, "--"]);
-  const fields = raw.toString("latin1").split("\0");
-  const paths: string[] = [];
-  for (let i = 0; i + 1 < fields.length; i += 2) {
-    const name = fields[i + 1];
-    if (fields[i].slice(1).split(" ", 2).includes("160000")) {
-      throw new GitError(`Submodule ${JSON.stringify(Buffer.from(name, "latin1").toString())} cannot be transferred by a patch. The snapshot was kept.`);
-    }
-    paths.push(name);
-  }
-  if (!paths.length) return;
-  const input = Buffer.from(paths.join("\0") + "\0", "latin1");
-  const attributes = async (checkout: string, env: Record<string, string>, options: string[]) => {
-    const result = await git(checkout, ["check-attr", ...options, "-z", "--stdin", "filter"], input, 60_000, env, "latin1");
-    const values = result.split("\0");
-    for (let i = 0; i + 2 < values.length; i += 3) {
-      if (values[i + 2] === "lfs") {
-        throw new GitError(`Git LFS path ${JSON.stringify(Buffer.from(values[i], "latin1").toString())} cannot be transferred by a patch. The snapshot was kept.`);
-      }
-    }
-  };
-  await attributes(to, {}, []);
-  const gitDir = printedPath(await git(from, ["rev-parse", "--absolute-git-dir"]));
-  const index = path.join(gitDir, `ragon-apply-${crypto.randomUUID()}.index`);
-  const env = { GIT_INDEX_FILE: index };
-  try {
-    for (const tree of [base, snapshotSha]) {
-      await gitWith(from, env, ["read-tree", tree]);
-      await attributes(from, env, ["--cached"]);
-    }
-  } finally {
-    await userFs.removeFile(index);
-  }
-}
 
 /** Applies `snapshotSha`'s changes against its parent to `checkout`'s work tree (the index untouched). */
 async function applySnapshot(checkout: string, snapshotSha: string): Promise<void> {
@@ -570,14 +542,19 @@ async function removeJunctionRemnants(dir: string, links: Set<string>): Promise<
   await userFs.removeEmptyFolder(dir);
 }
 
-async function removeChecked(sourceRoot: string, checkout: string, name: string | null): Promise<string | null> {
+async function managedDirectories(sourceRoot: string, checkout: string) {
   const root = await userFs.realPath(checkout);
   const admin = await userFs.realPath((await git(root, ["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, ""));
   const sourceCommon = await commonDir(sourceRoot, historyEnv);
   const backlink = (await userFs.readText(path.join(admin, "gitdir"))).replace(/\r?\n$/, "");
-  if (await commonDir(root, historyEnv) !== sourceCommon || !(await userFs.samePath(path.resolve(admin, backlink), path.join(root, ".git")))) {
+  if (await userFs.samePath(root, sourceRoot) || await commonDir(root, historyEnv) !== sourceCommon || !(await userFs.samePath(path.resolve(admin, backlink), path.join(root, ".git")))) {
     throw new GitError("cannot verify the managed worktree's Git directory");
   }
+  return { root, admin, sourceCommon };
+}
+
+async function removeChecked(sourceRoot: string, checkout: string, name: string | null): Promise<string | null> {
+  const { root, admin, sourceCommon } = await managedDirectories(sourceRoot, checkout);
   // Git refuses a locked worktree with one --force, before removing any files.
   // Leave the interrupted-removal record for attempts that can reach deletion.
   const locked = await userFs.present(path.join(admin, "locked"));
@@ -657,78 +634,134 @@ export async function createBranch(checkout: string, name: unknown): Promise<str
   return name.trim();
 }
 
-async function clean(checkout: string): Promise<boolean> {
-  return (await git(checkout, ["status", "--porcelain", "--untracked-files=all"])).trim() === "";
+export interface HandoffLink {
+  checkout: string;
+  cwd: string;
+  source: string;
+  sourceCwd: string;
+  location: "local" | "worktree";
+  snapshot: null;
+  handedOff: true;
 }
 
-/** Gitlinks and embedded repositories cannot be carried as files in a hand-off patch. */
-async function checkNestedHandoff(checkout: string): Promise<void> {
-  const status = await git(checkout, ["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"]);
-  for (const entry of status.split("\0")) {
-    const fields = entry.split(" ");
-    const modeEnd = fields[0] === "1" ? 6 : fields[0] === "u" ? 7 : 3;
-    const nested = fields.slice(3, modeEnd).includes("160000")
-      ? fields.slice(modeEnd + (fields[0] === "u" ? 3 : 2)).join(" ")
-      : entry.startsWith("? ") && entry.endsWith("/") ? entry.slice(2, -1) : null;
-    if (nested) throw new GitError(`cannot hand off changes in nested Git repository ${nested}`);
-  }
-}
-
-async function branchOf(checkout: string): Promise<string | null> {
-  try {
-    return (await git(checkout, ["symbolic-ref", "--quiet", "--short", "HEAD"])).trim() || null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Hand-off (§2.6): moves a thread's work between its worktree and the local checkout. The side the
- * work leaves is snapshotted first, then cleaned (ignored files stay); the side it reaches must be
- * clean. A branch moves with the work: the worktree lets go of it before the local checkout takes
- * it (git checks a branch out in one place only); a detached worktree's commit is checked out
- * detached in the local checkout when it differs from the local HEAD.
- */
-export async function handOff(direction: "toLocal" | "toWorktree", worktree: string, local: string, worktreeRoot: string, threadId: string): Promise<{ snapshot: string | null; localDetachedAt?: string }> {
-  if (typeof local !== "string" || !path.isAbsolute(local)) throw new GitError("the local checkout is named by its absolute path");
-  const sourceRoot = await checkManaged(local, worktree, worktreeRoot);
-  if (!(await userFs.samePath(await top(local), sourceRoot))) throw new GitError("the local checkout is not the worktree's source");
-  local = sourceRoot;
-  const [from, to] = direction === "toLocal" ? [worktree, local] : [local, worktree];
-  const operation = await unfinished(from);
-  if (operation) throw new GitError(`Finish or abort the ${operation} in this project before handing off.`);
-  if (!(await clean(to))) {
-    throw new GitError(direction === "toLocal"
-      ? "the local checkout has uncommitted changes: commit or stash them first"
-      : "the worktree has uncommitted changes of its own");
-  }
-  await checkNestedHandoff(from);
-  const saved = await snapshot(from, `${threadId}-${direction}-${Date.now()}`, false, checkStagedVersions);
-  if (saved) await checkSnapshotApplicable(from, to, saved);
-  const fromHead = (await git(from, ["rev-parse", "HEAD"])).trim();
-  const toHead = (await git(to, ["rev-parse", "HEAD"])).trim();
-  const branch = await branchOf(from);
-  if (direction === "toLocal" && branch) {
-    await git(from, ["switch", "--quiet", "--detach"]);
-    try {
-      await git(to, ["switch", "--quiet", "--no-overwrite-ignore", branch]);
-    } catch (error) {
-      try {
-        await git(from, ["switch", "--quiet", "--no-overwrite-ignore", branch]);
-      } catch (rollbackError) {
-        throw new GitError(`${error}\nCould not reattach the worktree's branch: ${rollbackError}`);
+export async function handOff(direction: "toLocal" | "toWorktree", worktree: string | null, local: string,
+  worktreeRoot: string, threadId: string, publish?: (link: HandoffLink) => unknown, reserveNew?: (checkout: string) => void) {
+  if (!path.isAbsolute(local)) throw new GitError("the local checkout is named by its absolute path");
+  const sourceCwd = await userFs.realPath(local);
+  const source = await top(sourceCwd);
+  if (worktree !== null) {
+    await checkManaged(source, worktree, worktreeRoot);
+    await managedDirectories(source, worktree);
+    worktree = await userFs.realPath(worktree);
+    for (const [outer, inner] of [[source, worktree], [worktree, source]]) {
+      const inside = path.relative(outer, inner);
+      if (inside !== ".." && !inside.startsWith(".." + path.sep) && !path.isAbsolute(inside)) {
+        throw new GitError("Hand off needs two separate checkout directories.");
       }
-      throw error;
     }
-  } else if (fromHead !== toHead) {
-    await git(to, ["switch", "--quiet", "--no-overwrite-ignore", "--detach", fromHead]);
   }
-  if (saved) {
-    await applySnapshot(to, saved);
-    await git(from, ["reset", "--hard", "--quiet"]);
-    await git(from, ["clean", "-fdq"]);
+  else if (direction !== "toWorktree") throw new GitError("No worktree to hand off from.");
+  const from = direction === "toLocal" ? worktree! : source;
+  const target = direction === "toLocal" ? source : worktree;
+  for (const checkout of new Set([from, target])) {
+    if (!checkout) continue;
+    const operation = await unfinished(checkout);
+    if (operation) throw new GitError(`Finish or abort the ${operation} in this project before handing off.`);
   }
-  return direction === "toLocal" && !branch && fromHead !== toHead
-    ? { snapshot: saved, localDetachedAt: fromHead }
-    : { snapshot: saved };
+  if (worktree) {
+    const bound = await owner(worktree);
+    if (bound && bound !== threadId) throw new GitError("The worktree belongs to another chat.");
+  }
+  if (!worktree) {
+    const managedRoot = await userFs.resolvedPath(checkWorktreeRoot(worktreeRoot));
+    const relative = path.relative(source, managedRoot);
+    if (!relative || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative))) {
+      throw new GitError("Choose a worktree root outside the local checkout.");
+    }
+  }
+  const relative = path.relative(source, sourceCwd);
+  if (target) await checkFolder(target, relative);
+  const plan = await planCopy(from, target, await includedIgnoredFiles(from, true));
+  const fresh = worktree === null;
+  const checkout = worktree ?? await allocate(checkWorktreeRoot(worktreeRoot), path.basename(source));
+  if (fresh) reserveNew?.(checkout);
+  const to = target ?? checkout;
+  let registration: string | null = null;
+  try {
+    if (fresh) {
+      await userFs.writeText(pendingCreation(checkout), "");
+      const head = (await git(source, ["rev-parse", "HEAD"])).trim();
+      await git(source, ["worktree", "add", "--detach", "--no-checkout", checkout, head]);
+      registration = (await managedDirectories(source, checkout)).admin;
+      await git(checkout, ["config", "--file", path.join(registration, "config.worktree"), "core.worktree", checkout]);
+    }
+    const destAdmin = registration ?? printedPath(await git(to, ["rev-parse", "--absolute-git-dir"]));
+    const destIndex = path.join(destAdmin, "index");
+    const prepared = destIndex + "." + crypto.randomUUID();
+    const lockPath = destIndex + ".lock";
+    const lock = await fs.open(lockPath, "wx", 0o600);
+    let installed = false;
+    try {
+      // Only staged object IDs and modes cross over. Cached stat data belongs to its original checkout.
+      if (plan.destinationIndex && !(await gitPatch(to, ["ls-files", "--stage", "-z"])).equals(plan.destinationIndex)) {
+        throw new GitError("The destination index changed during handoff.");
+      }
+      const updateIndex = !plan.destinationIndex?.equals(plan.index);
+      if (updateIndex) {
+        const env = { GIT_INDEX_FILE: prepared };
+        await git(to, ["read-tree", "--empty"], undefined, 60_000, env);
+        await git(to, ["update-index", "-z", "--index-info"], plan.index, 60_000, env);
+        await lock.writeFile(await fs.readFile(prepared));
+        await lock.sync();
+      }
+      await copyFiles(from, to, plan.paths);
+      if (relative) {
+        await checkFolder(to, relative);
+        const cwd = path.join(to, relative);
+        await fs.mkdir(cwd, { recursive: true });
+        for (let dir = cwd; dir !== to; dir = path.dirname(dir)) await flushDirectory(path.dirname(dir));
+      }
+      await lock.close();
+      if (updateIndex) {
+        await fs.rename(lockPath, destIndex);
+        installed = true;
+      }
+    } finally {
+      await lock.close();
+      if (!installed) await fs.rm(lockPath, { force: true });
+      await fs.rm(prepared, { force: true });
+    }
+    await flushDirectory(path.dirname(destIndex));
+    if (direction === "toWorktree") await bindThread(checkout, threadId);
+    if (registration) {
+      for (const file of ["HEAD", "commondir", "gitdir", "config.worktree", OWNER_FILE].map(name => path.join(registration!, name)).concat(path.join(checkout, ".git"))) {
+        const handle = await fs.open(file, "r+");
+        try { await handle.sync(); } finally { await handle.close(); }
+      }
+      await userFs.removeFile(pendingCreation(checkout));
+      for (const dir of [registration, path.dirname(registration), path.dirname(path.dirname(registration)),
+        checkout, path.dirname(checkout), path.dirname(path.dirname(checkout))]) await flushDirectory(dir);
+    }
+    const link: HandoffLink = { checkout, cwd: path.join(checkout, relative), source, sourceCwd,
+      location: direction === "toLocal" ? "local" : "worktree", snapshot: null, handedOff: true };
+    await publish?.(link);
+    return { snapshot: null, link };
+  } catch (error) {
+    // Unregister only this call's new worktree. Preserve every file, including anything
+    // written since creation. Keep the metadata at the same depth so its commondir still resolves.
+    if (fresh && !registration && await userFs.lstatOrNull(path.join(checkout, ".git"))) {
+      registration = (await managedDirectories(source, checkout)).admin;
+    }
+    if (registration) {
+      const holding = path.join(path.dirname(path.dirname(registration)), "ragon-incomplete-worktrees");
+      await fs.mkdir(holding, { recursive: true });
+      const kept = path.join(holding, crypto.randomUUID());
+      await fs.rename(registration, kept);
+      const pointer = path.join(path.dirname(checkout), ".git-" + crypto.randomUUID());
+      await fs.writeFile(pointer, `gitdir: ${kept}\n`, { flag: "wx" });
+      await fs.rename(pointer, path.join(checkout, ".git"));
+      throw new GitError(`${(error as Error).message} The incomplete copy is at ${checkout}.`);
+    }
+    throw error;
+  }
 }

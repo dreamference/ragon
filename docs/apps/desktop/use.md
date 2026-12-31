@@ -18,7 +18,7 @@ To use the question in an existing project, select **Continue in a project**. Ra
 
 ## Work
 
-- **Choose a working copy.** In a Git project, **Local** works in your checkout. **Worktree** gives the chat a separate checkout. Use **Hand off** when you want to bring the changes back. If a staged version exists only in the Git index, Hand off names the affected files and stops. Commit the staged changes before trying again.
+- **Choose a working copy.** In a Git project, **Local** works in your checkout. **Worktree** gives the chat a separate checkout. Use **Hand off**, `/worktree` or `/local` to copy your changes and continue the chat on the other side. The copy preserves staged changes separately from the files on disk and includes untracked files, ignored files selected by `.worktreeinclude`, and `AGENTS.override.md`. Both paths appear in the chat. If an existing file would be overwritten, the chat stays where it is and names the conflict. After returning to Local, **Remove previous worktree** runs the usual worktree removal checks. The local checkout always stays.
 - **Set permissions.** Choose **Ask for approval**, **Full access** or **Read only** in the composer. Full access is unavailable while air-gapped. Review any approval request before allowing a command to run.
 - **Check the result.** Open [Review](review.md) to inspect code changes and ask for corrections.
 

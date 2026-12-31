@@ -9,6 +9,7 @@ import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import schemaFile from "../../ui/src/prefs.json";
 
@@ -135,6 +136,17 @@ export class Prefs {
     return typeof choice === "boolean" ? choice : null;
   }
 
+  /** A window that last saw the chat on its old side cannot undo a completed handoff. */
+  writeFromWindow(values: Record<string, unknown>, previousLinks?: Record<string, unknown>) {
+    if (!isPlainObject(values?.worktreeThreads)) return this.write(values);
+    const links = { ...values.worktreeThreads };
+    const stored = this.readWorktreeProtection()?.worktreeThreads;
+    for (const [thread, current] of Object.entries(stored ?? {})) {
+      if (current.handedOff && !isDeepStrictEqual(current, previousLinks?.[thread])) links[thread] = current;
+    }
+    return this.write({ ...values, worktreeThreads: links });
+  }
+
   /** Writes `values` over the current preferences; refuses the whole write if any key or value is wrong. */
   write(values: unknown): Record<string, Json> {
     if (!isPlainObject(values)) throw new Error("preferences must be an object");
@@ -155,7 +167,7 @@ export class Prefs {
       fs.copyFileSync(this.file, `${this.file}.${randomUUID()}.bak`, fs.constants.COPYFILE_EXCL);
     }
     const temporary = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(temporary, text, { mode: 0o600 });
+    fs.writeFileSync(temporary, text, { mode: 0o600, flush: true });
     fs.renameSync(temporary, this.file);
     return next;
   }

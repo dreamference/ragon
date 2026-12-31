@@ -491,8 +491,8 @@ export const worktrees = {
   reserve: (operation: "move" | "use", thread: string | null, roots: string[], reservation?: string) =>
     send<string | null>({ type: "worktree/reservation", operation, thread, roots, ...(reservation ? { reservation } : {}) }),
   release: (reservation: string) => send<void>({ type: "worktree/reservation", operation: "release", reservation }),
-  handOff: (direction: "toLocal" | "toWorktree", worktree: string, local: string, root: string | null, thread: string, reservation?: string) =>
-    send<{ snapshot: string | null; localDetachedAt?: string }>({ type: "worktree/handoff", direction, worktree, local, root, thread, ...(reservation ? { reservation } : {}) }),
+  handOff: (direction: "toLocal" | "toWorktree", worktree: string | null, local: string, root: string | null, thread: string, reservation?: string) =>
+    send<{ link: import("./prefs").WorktreeLink }>({ type: "worktree/handoff", direction, worktree, local, root, thread, ...(reservation ? { reservation } : {}) }),
   branches: (root: string) => send<{ current: string | null; branches: string[] }>({ type: "git/branches", root }),
 };
 
@@ -598,7 +598,8 @@ export const saveFileEdit = (path: string, expected: string, text: string) =>
 /** The window's own preferences (desktop/electron/src/prefs.ts), whole. */
 export const readPrefs = () => send<Record<string, unknown>>({ type: "prefs/read" });
 /** Writes some preferences; resolves with all of them. */
-export const writePrefs = (values: Record<string, unknown>) => send<Record<string, unknown>>({ type: "prefs/write", values });
+export const writePrefs = (values: Record<string, unknown>, previousLinks?: Record<string, unknown>) =>
+  send<Record<string, unknown>>({ type: "prefs/write", values, ...(previousLinks ? { previousLinks } : {}) });
 /** Quick Entry's shortcut as the main process holds it (DESKTOP_PARITY_CLAUDE §4.2); the desktop app's only. */
 export interface QuickStatus {
   on: boolean;
