@@ -11962,7 +11962,7 @@ mod tests {
         o.server.forget_tab(101);
         let marker = std::fs::read_to_string(o.server.marker_path()).expect("Night Shift sees no turn");
         assert!(marker.contains("thr-r1"));
-        assert!(o.server.chat_repos.running_threads.lock().unwrap().contains_key("thr-r1"));
+        assert_eq!(o.server.chat_repos.running_threads.lock().unwrap().get("thr-r1"), Some(&true));
         sweep_full_access(&o.server).await;
         tokio::time::timeout(Duration::from_secs(10), async {
             while o.server.marker_path().exists() {
@@ -11971,7 +11971,7 @@ mod tests {
         })
         .await
         .expect("the finished turn stays busy");
-        assert!(o.server.chat_repos.running_threads.lock().unwrap().is_empty());
+        assert_eq!(o.server.chat_repos.running_threads.lock().unwrap().get("thr-r1"), Some(&false));
     }
 
     /// Bug #6675: a command that another page saw end does not stay on the watch after the handover.
