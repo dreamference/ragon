@@ -55,11 +55,17 @@ PROBE_S = 2.0
 class AdvisorMachine:
     """Half 0's two routes at a port that only the primary's certificate opens."""
 
+    consult: str | None = None
+
+    def load_for(self, consult):
+        if consult and consult == self.consult:
+            return {"consult": consult, "load": "loading", "consult_load": True}
+        return {}
+
     def __init__(self, folder):
         self.callers, self.heads, self.bodies, self.left = [], [], [], threading.Event()
         self.state, self.status, self.hangs, self.free = "ready", 200, False, threading.Event()
         self.free.set()
-        self.consult = None
         machine = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -85,8 +91,7 @@ class AdvisorMachine:
                     return
                 assert self.path == "/v1/models"
                 model = {"id": MODEL, "object": "model", "state": machine.state}
-                if machine.consult and machine.consult == self.headers.get("X-Ragon-Advisor-Consult"):
-                    model.update(consult=machine.consult, load="loading", consult_load=True)
+                model.update(machine.load_for(self.headers.get("X-Ragon-Advisor-Consult")))
                 self.reply({"data": [model]})
 
             def do_POST(self):

@@ -1,6 +1,7 @@
 """The two routes of the launcher client."""
 
 import json
+import re
 import subprocess
 from collections.abc import Iterable
 from contextlib import closing, suppress
@@ -15,6 +16,8 @@ from dreamference.advisor.http_constants import (
     MAX_BODY,
     MODELS_PATH,
 )
+
+CONSULT_HEADER = "X-Ragon-Advisor-Consult"
 
 
 class AdvisorHttpHandler(BaseHTTPRequestHandler):
@@ -39,9 +42,15 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         state = "ready" if self.server.ready() else "loading"  # type: ignore[attr-defined]
         model = self.server.model  # type: ignore[attr-defined]
         answer: dict = {"data": [{"id": model, "object": "model", "state": state}]}
-        # A stage that is loaded for each question: how far the one in progress is.
-        if isinstance(load := getattr(self.server.generator, "load", None), str):  # type: ignore[attr-defined]
-            answer["data"][0]["load"] = load
+        generator = self.server.generator  # type: ignore[attr-defined]
+        active = getattr(generator, "consult", None)
+        if isinstance(load := getattr(generator, "load", None), str):
+            entry = answer["data"][0]
+            entry["consult_load"] = True
+            # Recheck the admission after reading the stage state. Both listening ports share
+            # the generator and its busy lock, and each admission has its own tuple.
+            if active and active[0] == self.headers.get(CONSULT_HEADER) and active is generator.consult:
+                entry.update(consult=active[0], load=load)
         if peer := getattr(self.server, "peer", ""):  # at the port of the cluster's primary
             answer["peer"] = peer
         if peers := getattr(self.server, "peers", []):  # the other stages of a chain
@@ -127,7 +136,12 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         told: tuple = (GenerationError, OSError, subprocess.SubprocessError)
         if self.server.refusal:  # type: ignore[attr-defined]
             told += (ValueError, OverflowError)  # then also a record that is none
+        generator = self.server.generator  # type: ignore[attr-defined]
+        consult = self.headers.get(CONSULT_HEADER, "")
+        scoped = re.fullmatch(r"[a-f0-9]{16}", consult) and hasattr(generator, "consult")
         try:
+            if scoped:
+                generator.consult = (consult,)
             known = self.server.known  # type: ignore[attr-defined]
             if why := known() if known else self._refusal():
                 raise GenerationError(why)  # before any stage starts and any header is sent
@@ -135,13 +149,14 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             if streaming:
                 self._stream(messages, max_tokens)
                 return
-            generator = self.server.generator  # type: ignore[attr-defined]
             text = generator.complete(messages, max_tokens, self.connection)
         except told as error:
             with suppress(OSError):  # the client may have left, and so ended it
                 self._send(HTTPStatus.SERVICE_UNAVAILABLE, self._why(error))
             return
         finally:
+            if scoped:
+                generator.consult = None
             busy.release()
         message = {"role": "assistant", "content": text}
         model = self.server.model  # type: ignore[attr-defined]

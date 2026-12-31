@@ -56,6 +56,7 @@ class StageGenerator:
         self._run = run or self._watched_run
         # How far the load for the question in progress is: "idle", "loading" or "loaded".
         self.load = "idle"
+        self.consult: tuple[str] | None = None
         self._decode = decode or self._decode_ids
         self.scratch = scratch
         self.memory = memory

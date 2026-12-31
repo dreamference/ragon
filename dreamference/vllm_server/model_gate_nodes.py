@@ -31,6 +31,7 @@ import http.client
 import importlib
 import sys
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -285,7 +286,7 @@ class ModelGateNodes:
         self.pool = self.pool or module.AdvisorPool(self.folder)
         advisors = self.pool.listed(rows)
         if (method, route) == (GET, module.MODELS_PATH):
-            model = await self.pool.model(advisors)
+            model = await self.pool.model(advisors, module.consult_id(headers))
             if model is None:
                 await self.refuse(writer, BAD_GATEWAY, "advisor_down", "The advisor is down.")
             else:
@@ -326,6 +327,9 @@ class ModelGateNodes:
         except ValueError as error:
             await self.refuse(writer, BAD_REQUEST, "invalid_request", str(error))
             return
+        pool_module = self.module("advisor_pool")
+        if consult := pool_module.consult_id(headers):
+            asked = replace(asked, headers=(*asked.headers, (pool_module.CONSULT_HEADER, consult)))
         client = self.module("forward_client").ForwardClient(writer)
         gone = asyncio.ensure_future(self.gate.watch_client(reader))
         result = await self.pool.ask(advisors, asked, client, gone)
