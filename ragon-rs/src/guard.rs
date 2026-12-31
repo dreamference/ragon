@@ -1266,6 +1266,32 @@ mod tests {
         assert!(!text.contains("scratch.py"), "{text:?}");
     }
 
+    /// Git quotes such a name in its line-by-line listings, and the quote hid the extension.
+    #[test]
+    fn an_untested_new_file_with_a_non_ascii_name_is_held() {
+        let (repo, home) = repository("untracked-unicode");
+        std::fs::write(repo.join("pkg/früher.py"), "pass\n").unwrap_or_default();
+        assert_eq!(post(&home, &repo, "finish", "Bash", json!({"command": "cat pkg/thing.py"})), None);
+        std::fs::write(repo.join("pkg/área.py"), "def double(x):\n    return 2 * x\n").unwrap_or_default();
+        assert_eq!(post(&home, &repo, "finish", "apply_patch", json!({"command": "*** Begin Patch"})), None);
+        let text = reason(&stop_event(&home, &repo, "finish", "Added double.", false));
+        assert!(text.contains("`pkg/área.py`"), "{text:?}");
+        assert!(!text.contains("früher.py"), "{text:?}");
+    }
+
+    #[test]
+    fn an_untested_change_to_a_file_with_a_non_ascii_name_is_held() {
+        let (repo, home) = repository("tracked-unicode");
+        std::fs::write(repo.join("pkg/área.py"), "def area(w, h):\n    return w * h\n").unwrap_or_default();
+        run_git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"]);
+        run_git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "unicode"]);
+        assert_eq!(post(&home, &repo, "finish", "Bash", json!({"command": "cat pkg/thing.py"})), None);
+        std::fs::write(repo.join("pkg/área.py"), "def area(w, h):\n    return max(w, 0) * h\n").unwrap_or_default();
+        assert_eq!(post(&home, &repo, "finish", "apply_patch", json!({"command": "*** Begin Patch"})), None);
+        let text = reason(&stop_event(&home, &repo, "finish", "Changed area.", false));
+        assert!(text.contains("`pkg/área.py`"), "{text:?}");
+    }
+
     #[test]
     fn an_unknown_event_or_no_guard_lets_everything_through() {
         let (repo, home) = repository("unknown-event");
