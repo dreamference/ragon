@@ -1059,7 +1059,7 @@ pub(crate) mod tests {
     fn a_ragon_that_cannot_be_looked_at_is_refused_with_the_reason() {
         let (dir, node) = node("mac-own-unknown");
         let circle = dir.path().join("circle");
-        symlink(&circle, &circle).unwrap();
+        std::os::unix::fs::symlink(&circle, &circle).unwrap();
         let answer = refuse_node_own(&circle.join("ragon"), &node).map_err(|error| format!("{error:#}"));
         let why = answer.expect_err("a place nobody could look at was taken for the client's");
         assert!(why.contains(&circle.display().to_string()) && why.contains("nothing was changed"), "{why}");
