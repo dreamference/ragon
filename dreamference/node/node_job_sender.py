@@ -19,7 +19,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from datetime import datetime, timedelta
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import IO, Any, Final
 
@@ -29,9 +30,6 @@ from dreamference.node.node_job import (
     DEFAULT_TIME,
     FINAL_STATUSES,
     JOB_ID,
-    KEEP_AFTER_FETCH,
-    KEEP_UNFETCHED,
-    MAX_TIME_S,
     NodeJob,
 )
 from dreamference.node.node_pairing import NodePairing
@@ -47,8 +45,12 @@ NO_OUT_MESSAGE: Final[bytes] = b"this job kept no --out files"
 COMMAND_SEPARATOR: Final[str] = "--"
 OPTION_ASSIGN: Final[str] = "="
 
-# In a sent job's record: when the node was told that the result arrived.
-FETCHED: Final[str] = "fetched"
+# In a sent job's record, both as the node told them: until when it keeps the job, and that its list
+# no longer has it. This machine's clock and the job's id never stand in for either.
+PRUNE_AFTER: Final[str] = "prune_after"
+GONE: Final[str] = "gone"
+# A record is written before its request reaches the node, so a young one may not be listed yet.
+SUBMIT_GRACE_S: Final[int] = 3600
 
 
 def _say(text: str) -> None:
@@ -369,6 +371,7 @@ class NodeJobSender:
             listed = [
                 json.loads(line) for line in answer.stdout.splitlines() if line.startswith("{")
             ]
+            cls._note_listed(record["node"], listed)
             if not listed:
                 _say(f"{record['name']}: no jobs")
             for job in listed:
@@ -423,14 +426,14 @@ class NodeJobSender:
         retry = f"Try `ragon-admin node fetch {job_id}`."
         answer = NodePairing.run(record, "job-list")
         try:
-            rows = (json.loads(line) for line in answer.stdout.splitlines() if line.startswith("{"))
-            job = (
-                next((row for row in rows if row.get("id") == job_id), None)
-                if answer.returncode == 0
-                else None
-            )
+            rows = [json.loads(line) for line in answer.stdout.splitlines() if line.startswith("{")]
         except ValueError:
             job = None
+        else:
+            job = None
+            if answer.returncode == 0:
+                cls._note_listed(record["node"], rows)
+                job = next((row for row in rows if row.get("id") == job_id), None)
         if job is None or job.get("status") not in FINAL_STATUSES:
             if not (refused and answer.returncode == 0 and job is None):
                 _say(f"⚠️  Could not confirm a finished result for {job_id}. {retry}")
@@ -454,7 +457,7 @@ class NodeJobSender:
             return False
         confirmed = NodePairing.run(record, f"job-fetched {job_id}").returncode == 0
         if confirmed:
-            cls._remember_fetched(job_id)
+            cls._note_fetched(job_id)
         else:
             _say(f"⚠️  The result arrived, but the node did not confirm receipt. {retry}")
         return confirmed
@@ -560,14 +563,28 @@ class NodeJobSender:
     @classmethod
     def _remember(cls, job_id: str, record: dict[str, Any], repo: str, slug: str) -> None:
         cls.sent_dir().mkdir(parents=True, exist_ok=True)
-        (cls.sent_dir() / f"{job_id}.json").write_text(
-            json.dumps({"id": job_id, "node": record["node"], "repo": repo, "slug": slug}, indent=2)
-            + "\n"
+        cls._write_sent(
+            job_id, {"id": job_id, "node": record["node"], "repo": repo, "slug": slug}
         )
+
+    @classmethod
+    def _write_sent(cls, job_id: str, sent: dict[str, Any]) -> None:
+        """Replaces a sent job's record whole, so a reader never finds half of one."""
+        handle, staging = tempfile.mkstemp(prefix=f".{job_id}.", suffix=".tmp", dir=cls.sent_dir())
+        try:
+            with os.fdopen(handle, "w") as stream:
+                stream.write(json.dumps(sent, indent=2) + "\n")
+            os.replace(staging, cls.sent_dir() / f"{job_id}.json")
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(staging)
 
     @classmethod
     def sent_ids(cls) -> list[str]:
         """The jobs sent from this machine that a paired node may still keep, newest first.
+
+        A job is left out only on the node's own word: its keep time is over, or its list no
+        longer has the job.
 
         Returns:
             list[str]: The ids that `logs`, `cancel` and `fetch` can act on.
@@ -577,33 +594,56 @@ class NodeJobSender:
         return [
             job_id
             for job_id in ids
-            if (sent := cls._sent(job_id) or {}).get("node") in paired
-            and not cls._past_keep(job_id, sent)
+            if (sent := cls._sent(job_id) or {}).get("node") in paired and not cls._expired(sent)
         ]
 
     @classmethod
-    def _remember_fetched(cls, job_id: str) -> None:
-        """Notes when the node was told the result arrived, which starts its shorter keep."""
-        sent = cls._sent(job_id)
-        if sent is None or FETCHED in sent:
-            return
-        sent[FETCHED] = NodeJob.now()
-        # The note only shortens a list: a fetch that succeeded does not fail for it.
-        with contextlib.suppress(OSError):
-            (cls.sent_dir() / f"{job_id}.json").write_text(json.dumps(sent, indent=2) + "\n")
+    def _note_listed(cls, node: str, rows: list[dict[str, Any]]) -> None:
+        """Keeps what a node's complete `job-list` says about the jobs sent to it."""
+        listed = {row.get("id"): row for row in rows}
+        for path in cls.sent_dir().glob("*.json"):
+            sent = cls._sent(path.stem)
+            if sent is None or sent.get("node") != node:
+                continue
+            noted = {key: value for key, value in sent.items() if key not in (PRUNE_AFTER, GONE)}
+            row = listed.get(path.stem)
+            # The note only shortens a list: what the user asked for does not fail for it.
+            with contextlib.suppress(OSError):
+                if row is None:
+                    if time.time() - path.stat().st_mtime <= SUBMIT_GRACE_S:
+                        continue
+                    noted[GONE] = True
+                elif row.get(PRUNE_AFTER):
+                    noted[PRUNE_AFTER] = row[PRUNE_AFTER]
+                if noted != sent:
+                    cls._write_sent(path.stem, noted)
 
     @classmethod
-    def _past_keep(cls, job_id: str, sent: dict[str, Any]) -> bool:
-        """Tells whether the node's keep time is over for a job (`NodeJob.prune_after`)."""
+    def _note_fetched(cls, job_id: str) -> None:
+        """Keeps the shorter keep that starts when the node confirms the result arrived."""
+        sent = cls._sent(job_id)
+        if sent is None:
+            return
+        until = NodeJob.prune_after({"status": "done", "fetched": NodeJob.now()})
+        # The node counts from the first confirmation: a later one does not extend the keep.
+        if sent.get(PRUNE_AFTER) and until and cls._before(sent[PRUNE_AFTER], until):
+            return
+        with contextlib.suppress(OSError):
+            cls._write_sent(job_id, {**sent, PRUNE_AFTER: until})
+
+    @staticmethod
+    def _before(one: str, other: str) -> bool:
+        """Tells whether one RFC 3339 time is before another; False when either is not one."""
         try:
-            if sent.get(FETCHED):
-                fetched = datetime.fromisoformat(sent[FETCHED])
-                return datetime.now().astimezone() - fetched > KEEP_AFTER_FETCH
-            age = datetime.now() - datetime.strptime(job_id.rpartition("-")[0], "%Y%m%d-%H%M")
+            return datetime.fromisoformat(one) < datetime.fromisoformat(other)
         except (TypeError, ValueError):
             return False
-        # A job runs for `MAX_TIME_S` at the most, and the node keeps its unfetched result after that.
-        return age > timedelta(seconds=MAX_TIME_S) + KEEP_UNFETCHED
+
+    @classmethod
+    def _expired(cls, sent: dict[str, Any]) -> bool:
+        """Tells whether the node has said that it no longer keeps a job."""
+        until = sent.get(PRUNE_AFTER)
+        return bool(sent.get(GONE)) or bool(until and cls._before(until, NodeJob.now()))
 
     @classmethod
     def _sent(cls, job_id: str) -> dict[str, Any] | None:
