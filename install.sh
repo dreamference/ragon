@@ -3096,6 +3096,13 @@ elif [ "$APP_PROBE_FAILED" = 1 ]; then
     say "❌ The Desktop startup check failed. $app_diagnostic"
     FAILED=1
 else
-    say "🎉 Done. \`ragon\` needs a Ragon node to talk to: start one on a GB10 or an AMD Strix Halo (or on a Mac: run this installer there with --role node), or name one with \`ragon login --primary <address>\`; then run \`ragon\`."
+    for entry in "${STEPS[@]}"; do
+        case "$entry" in
+            "failed|desktop app:"*) say "❌ ${entry#*|}"; FAILED=1 ;;
+        esac
+    done
+    if [ "$FAILED" = 0 ]; then
+        say "🎉 Done. \`ragon\` needs a Ragon node to talk to: start one on a GB10 or an AMD Strix Halo (or on a Mac: run this installer there with --role node), or name one with \`ragon login --primary <address>\`; then run \`ragon\`."
+    fi
 fi
 exit "$FAILED"

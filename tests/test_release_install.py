@@ -1454,7 +1454,6 @@ def test_a_dmg_with_no_sha256sums_to_check_it_against_is_left_out(tmp_path, rele
     assert (tmp_path / ".local/bin/ragon").is_symlink() and not (tmp_path / "Applications").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6619: client ignores failed desktop steps")
 def test_a_dmg_that_does_not_mount_leaves_the_terminal_agent_installed(tmp_path, release_server):
     result = run_install(
         tmp_path,
@@ -4149,7 +4148,6 @@ def test_a_deb_that_does_not_match_its_checksum_installs_nothing(tmp_path, relea
     assert nothing_installed(tmp_path)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6619: client ignores failed desktop steps")
 def test_a_deb_that_will_not_unpack_leaves_the_client_installed_and_the_step_failed(
     tmp_path, release_server
 ):
@@ -4164,7 +4162,6 @@ def test_a_deb_that_will_not_unpack_leaves_the_client_installed_and_the_step_fai
     assert not (tmp_path / ".local/share/dreamference/ragon/desktop-app").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6619: client ignores failed desktop steps")
 def test_client_app_swap_failure_reports_error_and_exits_nonzero(tmp_path, release_server):
     fake_bin = tmp_path / "fakebin"
     fake_bin.mkdir()
