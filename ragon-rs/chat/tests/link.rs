@@ -1169,6 +1169,83 @@ async fn a_bound_telegram_chat_pushes_and_merges_its_checkout() {
     web.abort();
 }
 
+/// Bug #6912: a chat refused while nobody was signed in on this computer is served by the first message
+/// after its account signed in, not ten minutes later.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "bug #6912"]
+async fn a_refused_chat_is_answered_once_its_account_signs_in() {
+    const CHAT: &str = "matrix:!room:example";
+    let scratch = scratch("signed-in-later");
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let codex_home = scratch.dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let (accounts, _) = accounts_stand_in().await;
+    let config = Config {
+        launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+        accounts_addr: accounts,
+        ..Config::for_test(&scratch.dir, codex_home.clone(), address.port())
+    };
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    std::fs::write(state_dir.join("server.json"), json!({ "port": address.port() }).to_string()).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    // The hub, wired as `ragon chat` wires it with accounts on.
+    let chat_dir = scratch.dir.join("chat");
+    std::fs::create_dir_all(&chat_dir).unwrap();
+    let mut bindings = ragon_chat::bindings::Bindings::default();
+    bindings.bind("matrix", "@owner:example", ragon_chat::bindings::Binding { username: "owner-user".into(), key: OWNER_KEY.into(), chat: CHAT.into() });
+    bindings.save(&chat_dir).unwrap();
+    let (events_tx, events) = mpsc::unbounded_channel::<Value>();
+    let (owner_agent, _) = AgentHandle::channel();
+    let home = codex_home.clone();
+    let mut hub = Hub::new(HubConfig::new(chat_dir), owner_agent, Box::new(|| false))
+        .with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&home)))
+        .with_user_links(Box::new(move |key| {
+            let (handle, commands) = AgentHandle::channel();
+            let target = WebTarget { state: state_dir.clone(), ragon: None, key: Some(key.to_string()) };
+            tokio::spawn(ragon_chat::agent::run_link(target, commands, events_tx.clone()));
+            handle
+        }));
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    hub.add_adapter("matrix", out_tx);
+    let (inbound, inbound_rx) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound_rx, events));
+
+    inbound.send(Inbound::Text { chat: CHAT.into(), text: "hello".into() }).unwrap();
+    assert_eq!(next_out(&mut out).await, Outbound::Notice { chat: CHAT.into(), text: ragon_chat::hub::OTHER_ACCOUNT.into() });
+    // The hub takes the link's own word of the refusal after the failed request.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Nobody signed in since: the next message is not asked about again.
+    inbound.send(Inbound::Text { chat: CHAT.into(), text: "hello again".into() }).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(app_server.try_recv().is_err() && out.try_recv().is_err(), "a refused chat is told once");
+
+    // `ragon login` as the paired account: the sign-in and the record of its primary.
+    // Claims: {"sub":"7","preferred_username":"owner-user","https://ragon.dev/auth":{"org":"p"}}
+    let id_token = "eyJhbGciOiJub25lIn0.eyJzdWIiOiI3IiwicHJlZmVycmVkX3VzZXJuYW1lIjoib3duZXItdXNlciIsImh0dHBzOi8vcmFnb24uZGV2L2F1dGgiOnsib3JnIjoicCJ9fQ.sig";
+    std::fs::write(codex_home.join("auth.json"), json!({ "tokens": { "id_token": id_token, "access_token": "t", "account_id": "7" } }).to_string()).unwrap();
+    let record = json!({ "primary_id": "p", "primary_name": "box", "authority_sha256": "ab".repeat(32), "kind": "account" });
+    std::fs::write(codex_home.join("primary.json"), record.to_string()).unwrap();
+    assert_eq!(server.served_account().as_deref(), Some("7"), "ragon web serves the account that signed in");
+
+    inbound.send(Inbound::Text { chat: CHAT.into(), text: "Make the report".into() }).unwrap();
+    for expected in ["initialize", "initialized", "thread/start"] {
+        let (frame, reply) = next_frame(&mut app_server).await;
+        assert_eq!(frame["method"], expected);
+        if expected == "initialize" {
+            reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+        }
+    }
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
 /// Accounts on: another account's binding key at the socket is refused with 403 (the link reports it
 /// once, fails its requests and its chat is told), which is not the 401 of an unknown key (the link then
 /// only retries). The bridge's HTTP routes tell the two apart in the same way.
