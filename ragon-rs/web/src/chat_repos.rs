@@ -7710,6 +7710,109 @@ mod tests {
         }
     }
 
+    /// A phone checkout whose `/update` stopped in a conflict: `main` on the forge and the
+    /// phone branch each committed their own content of every file in `files`
+    /// (`None`: that side removed it).
+    async fn conflicted_checkout(
+        name: &str,
+        files: &[(&str, Option<&[u8]>, Option<&[u8]>)],
+    ) -> (Scratch, Arc<Server>, String, String, PathBuf) {
+        let s = scratch(name);
+        let bare = make_bare_repo(&s.dir, "org/widget");
+        let (forge_url, _forge, _forge_task) = start_fake_forge_with_state(json!([
+            {
+                "full_name": "org/widget",
+                "default_branch": "main",
+                "private": true,
+                "archived": false,
+                "mirror": false,
+                "updated_at": "2015-10-20T12:00:00Z",
+                "permissions": { "push": true },
+                "clone_url": format!("file://{}", bare.display())
+            }
+        ]))
+        .await;
+
+        let (server, _probe) = test_server(&s.dir, Some(forge_url), true);
+        std::fs::write(
+            s.dir.join("user/.gitconfig"),
+            "[user]\n\tname = Test\n\temail = test@example.invalid\n",
+        )
+        .unwrap();
+        let cookie = owner_cookie(&server).await;
+
+        let (_, open, _) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/widget", "bridge": "signal", "chat": "c1" }),
+        )
+        .await;
+        let thread = open["thread"].as_str().unwrap().to_string();
+        let wt = PathBuf::from(open["cwd"].as_str().unwrap());
+
+        let seed_work = s.dir.join("seed-work").join("org_widget");
+        for (path, main, _) in files {
+            match main {
+                Some(content) => std::fs::write(seed_work.join(path), content).unwrap(),
+                None => std::fs::remove_file(seed_work.join(path)).unwrap(),
+            }
+        }
+        git_sync(&seed_work, &["add", "-A"]);
+        git_sync(&seed_work, &["commit", "-m", "main edit"]);
+        git_sync(&seed_work, &["push", "origin", "main"]);
+
+        for (path, _, phone) in files {
+            match phone {
+                Some(content) => std::fs::write(wt.join(path), content).unwrap(),
+                None => std::fs::remove_file(wt.join(path)).unwrap(),
+            }
+        }
+        let (status, body) = commit_thread(&server, &cookie, &thread).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let nonce = get_nonce(&server, &cookie, &thread, "update").await;
+        let (status, _, body) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/update",
+            json!({ "thread": thread, "confirm": nonce }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(!git_stdout(&wt, &["ls-files", "-u"]).is_empty());
+        (s, server, cookie, thread, wt)
+    }
+
+    async fn commit_thread(server: &Arc<Server>, cookie: &str, thread: &str) -> (StatusCode, String) {
+        let nonce = get_nonce(server, cookie, thread, "commit").await;
+        let (status, _, body) = post_json(
+            server,
+            cookie,
+            "/api/repos/commit",
+            json!({ "thread": thread, "message": "merge", "confirm": nonce }),
+        )
+        .await;
+        (status, body)
+    }
+
+    /// The agent edits the files but cannot stage: its sandbox holds `.git` read-only.
+    #[tokio::test]
+    #[ignore = "bug #6671"]
+    async fn repo_commit_completes_a_merge_the_agent_resolved() {
+        let (_s, server, cookie, thread, wt) =
+            conflicted_checkout("resolved-commit", &[("README.md", Some(b"main\n"), Some(b"phone\n"))]).await;
+        std::fs::write(wt.join("README.md"), "resolved\n").unwrap();
+
+        let (status, body) = commit_thread(&server, &cookie, &thread).await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let parents = git_stdout(&wt, &["rev-list", "--parents", "-n", "1", "HEAD"]);
+        assert_eq!(parents.split_whitespace().count(), 3, "{parents}");
+        assert_eq!(git_stdout(&wt, &["show", "HEAD:README.md"]), "resolved\n");
+        assert_eq!(git_stdout(&wt, &["ls-files", "-u"]), "");
+    }
+
     #[tokio::test]
     async fn repo_commit_refuses_unmerged_index() {
         let s = scratch("unmerged-commit");

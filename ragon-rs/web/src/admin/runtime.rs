@@ -2450,6 +2450,46 @@ esac
     }
 
     #[tokio::test]
+    #[ignore = "bug #6670"]
+    async fn the_board_reads_a_log_the_native_runner_answers() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let node = "11111111-1111-4111-8111-111111111111";
+        let id = "0123456789abcdef";
+        let config = home.join(".config/dreamference");
+        let jobs = home.join(".local/state/dreamference/admin-jobs");
+        let admin = home.join(".local/bin/ragon-admin");
+        for dir in [&config, &jobs, admin.parent().unwrap()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(config.join("node-id"), node).unwrap();
+        std::fs::write(jobs.join(format!("{id}.log")), "first\nsecond\n").unwrap();
+        std::fs::write(&admin, "#!/bin/sh\ncat >/dev/null\ncat log-reply.json\n").unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let server = Server::new(Config::for_test(home, home.join("ragon"), 3100)).unwrap();
+        install(&server, home);
+
+        for (state, ended) in [("running", false), ("done", true), ("interrupted", true)] {
+            let record = json!({ "id": id, "node": node, "action": "diag.bundle", "state": state });
+            std::fs::write(jobs.join(format!("{id}.json")), record.to_string()).unwrap();
+            // The native runner's actual answer. The script only carries it across the process boundary.
+            let reply = super::super::native_runner::run_one(
+                home,
+                &json!({ "op": "job.log", "owner": node, "job": id, "from": 0 }),
+            );
+            assert_eq!((&reply["ok"], &reply["local"]), (&json!(true), &json!(true)), "{reply}");
+            assert_eq!(reply["lines"], json!(["first", "second"]), "{reply}");
+            std::fs::write(home.join("log-reply.json"), reply.to_string()).unwrap();
+
+            let chunk = server.admin.jobs.board().log(node, id, 0).await;
+
+            let chunk = chunk.unwrap_or_else(|error| panic!("{state}: {error:?}"));
+            assert_eq!(chunk.lines, ["first", "second"], "{state}");
+            assert_eq!(chunk.ended, ended, "{state}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_start_and_a_cancel_go_through_while_reads_hold_every_member_place() {
         let home = std::env::temp_dir().join(format!("ragon-admin-places-{}", rand::random::<u64>()));
         let (config, bin) = (home.join(".config/dreamference"), home.join(".local/bin"));
