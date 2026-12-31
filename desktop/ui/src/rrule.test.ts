@@ -60,3 +60,22 @@ describe("shared RFC 5545 RRULE vectors (§6.1)", () => {
     expect(describeRrule("FREQ=MINUTELY;INTERVAL=1", true)).toContain("runs every 5 min on Ragon");
   });
 });
+
+describe("numbered weekday beside BYMONTHDAY (#6550)", () => {
+  const preview = (rrule: string, limit: number) =>
+    previewRrule({
+      rrule,
+      timezone: "UTC",
+      createdAtMs: Date.parse("2025-01-01T00:00:00Z"),
+      afterMs: Date.parse("2025-01-01T00:00:00Z"),
+      limit,
+    }).occurrencesUtc;
+
+  it.fails("keeps only the month days that are that weekday", () => {
+    expect(preview("FREQ=MONTHLY;BYMONTHDAY=-1,-8;BYDAY=-1FR;BYHOUR=9;BYMINUTE=0", 2)).toEqual([
+      "2025-01-31T09:00:00Z",
+      "2025-02-28T09:00:00Z",
+    ]);
+    expect(preview("FREQ=YEARLY;BYMONTHDAY=-1,-8;BYDAY=-1FR;BYHOUR=9;BYMINUTE=0", 1)).toEqual(["2027-12-31T09:00:00Z"]);
+  });
+});
