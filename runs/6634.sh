@@ -7,7 +7,7 @@ set -euo pipefail
 source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 6634 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
-copy_source ide desktop contracts dreamference
+copy_source ide desktop ragon-rs contracts dreamference
 cd "$fixture/source/ide/vscode"
 npm ci --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
 # Real folders are removed and made again; by name, so a filter that matches nothing does not pass.

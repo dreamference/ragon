@@ -1,7 +1,6 @@
 /** Ragon's VS Code extension: entry point. Registers the panel view, editor tab, child router, and auth watcher. */
 
 import fs from "node:fs";
-import path from "node:path";
 import * as vscode from "vscode";
 import type { Run } from "../../../desktop/electron/src/account";
 import { codexHome } from "../../../desktop/electron/src/bridge";
