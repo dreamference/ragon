@@ -1701,6 +1701,30 @@ impl Hub {
         self.tell_unfinished(prefix);
     }
 
+    /// What the air gap held back at the start is said once it is off.
+    fn tell_held_back(&mut self) {
+        if !self.unsaid.is_empty() {
+            for prefix in self.adapters.keys().cloned().collect::<Vec<_>>() {
+                self.tell_unfinished(&prefix);
+            }
+        }
+    }
+
+    /// Whether `chat` is paired on a node without accounts, as its messenger's own files say.
+    fn paired_here(&self, chat: &str) -> bool {
+        let Some((adapter, id)) = chat.split_once(':') else { return false };
+        let dir = &self.config.dir;
+        match adapter {
+            "telegram" => id.parse().is_ok_and(|id| crate::store::TelegramConfig::users_in(dir).contains(&id)),
+            "discord" => crate::store::DiscordConfig::load(dir).is_some_and(|config| config.users.values().any(|channel| channel == id)),
+            "matrix" => crate::store::MatrixConfig::load(dir).is_some_and(|config| {
+                let state = crate::store::MatrixState::load(dir);
+                config.allowed.iter().any(|user| state.rooms.get(user).is_some_and(|room| room == id) || state.peers.get(id) == Some(user))
+            }),
+            _ => false,
+        }
+    }
+
     /// Says what a restart cut off, to the chats of `prefix` that are still paired as they were.
     fn tell_unfinished(&mut self, prefix: &str) {
         // Not `stops()`: that tells each chat once, and the other adapters are not here yet.
@@ -1718,7 +1742,8 @@ impl Hub {
             let chat = base_of(&one.to);
             let allowed = match one.group {
                 true => self.config.messenger_groups && groups.is_allowed(chat),
-                false => bindings.for_chat(chat).map(|binding| &binding.username) == one.user.as_ref(),
+                false if self.factory.is_none() => self.paired_here(chat),
+                false => bindings.for_chat(chat).is_some_and(|binding| Some(&binding.username) == one.user.as_ref()),
             };
             // A messenger that takes no message nobody asked for gets none.
             if allowed && pushable(prefix) {
@@ -1917,6 +1942,7 @@ impl Hub {
                 },
                 // A stopped bridge reaches nobody, so nothing is marked as seen.
                 _ = reports.tick() => {
+                    if !self.stops() { self.tell_held_back(); }
                     self.push_reports().await;
                     self.push_automation_reports().await;
                 }

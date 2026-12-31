@@ -3391,7 +3391,9 @@ async fn a_restart_note_held_back_by_the_air_gap_is_said_when_it_is_off() {
     let read = gap.clone();
     let mut config = HubConfig::new(rig.dir.clone());
     config.report_interval = Duration::from_millis(100);
-    let (agent, _commands) = AgentHandle::channel();
+    // Nothing answers: the report look that shares the tick fails at once.
+    let (agent, commands) = AgentHandle::channel();
+    drop(commands);
     let mut hub = Hub::new(config, agent, Box::new(move || read.load(std::sync::atomic::Ordering::SeqCst)));
     let (tx, mut telegram) = mpsc::unbounded_channel();
     hub.add_adapter("telegram", tx);
