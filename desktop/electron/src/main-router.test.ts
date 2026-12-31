@@ -903,7 +903,13 @@ const cases = {
     return [{ root: f.home }, value({ added: 4, removed: 2 })];
   },
   "git/stage": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["add", "--", document], undefined, [[["ls-files", "--unmerged", "--", document], ""]])],
-  "git/unstage": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["restore", "--staged", "--", document])],
+  "git/unstage": (f) => {
+    const restore = ["restore", "--staged", "--", document];
+    const { commands } = stubGit(f, [[gitStatusArgs, gitStatus], [restore, ""]]);
+    return [{ root: f.home, paths: [document] }, value(undefined, () => {
+      expect(commands).toHaveBeenLastCalledWith(restore, f.home);
+    })];
+  },
   "git/discard": (f) => {
     const restore = ["restore", "--worktree", "--", document];
     const { commands } = stubGit(f, [
@@ -1052,6 +1058,7 @@ const cases = {
   },
   "worktree/handoff": (f) => {
     const { checkout, root, commands } = worktreeFixture(f,
+      [["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"], ""],
       [["status", "--porcelain", "--untracked-files=all"], ""],
       [["rev-parse", "HEAD"], sha],
       [["rev-parse", "--absolute-git-dir"], (cwd) => cwd],
