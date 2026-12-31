@@ -151,7 +151,11 @@ impl Settings {
             Err(err) => return Err(format!("could not read {}: {err}", config.display())),
         };
         toml::from_str::<toml::Table>(&text).map_err(|err| format!("{} is not valid TOML: {err}", config.display()))?;
-        Ok(Settings::parse(&text, home))
+        let mut settings = Settings::parse(&text, home);
+        // A thread records the folder a link leads to; the entry as written counts too.
+        let real: Vec<_> = settings.exclude.iter().map(|folder| resolved(folder)).filter(|real| !settings.exclude.contains(real)).collect();
+        settings.exclude.extend(real);
+        Ok(settings)
     }
 
     pub fn parse(text: &str, home: Option<&Path>) -> Settings {
@@ -206,6 +210,19 @@ fn expand_for(path: &str, home: Option<&Path>, windows: bool) -> Option<PathBuf>
     path.is_absolute().then_some(path)
 }
 
+/// `folder` with its links followed, as far as it exists, without the `\\?\` Windows puts before it.
+fn resolved(folder: &Path) -> PathBuf {
+    for part in folder.ancestors() {
+        let (Ok(real), Ok(rest)) = (part.canonicalize(), folder.strip_prefix(part)) else { continue };
+        let real = match real.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+            Some(plain) => PathBuf::from(plain.strip_prefix(r"UNC\").map_or(plain.to_string(), |share| format!(r"\\{share}"))),
+            None => real,
+        };
+        return real.join(rest);
+    }
+    folder.to_path_buf()
+}
+
 /// `ragon sync exclude <folder>`: adds the folder to `[sync] exclude` in the user's configuration,
 /// keeping the rest of the file as it is. Returns false when it was already there.
 pub fn add_exclude(config: &Path, folder: &Path) -> Result<bool, String> {
@@ -251,7 +268,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ragon-sync-config-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        resolved(&dir)
     }
 
     #[test]
@@ -333,7 +350,6 @@ mod tests {
 
     /// #6821: a thread records the folder a link leads to, a hand-written entry may name the link.
     #[cfg(unix)]
-    #[ignore = "bug #6821"]
     #[test]
     fn an_excluded_folder_behind_a_link_is_the_folder_it_leads_to() {
         let dir = scratch("linked");
