@@ -272,6 +272,40 @@ def test_an_expired_or_overlong_token_is_refused(member):
     assert member == []
 
 
+# The issue time of the envelope on the primary's clock; `now` below is the member's clock.
+ISSUED = 1_800_000_000
+
+
+def _checked(envelope, now):
+    """The refusal the member gives this envelope at `now`, or None when it takes it."""
+    refusal = Hop.hop_claims_checked(envelope, now, "")
+    return refusal["refused"] if refusal else None
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6258: a member 5 s behind the primary refuses all")
+@pytest.mark.parametrize("behind", [30, 60])
+def test_a_member_behind_the_primary_accepts_a_fresh_envelope(member, behind):
+    assert _checked(_envelope(now=ISSUED), ISSUED - behind) is None
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6258: a member 5 s behind the primary refuses all")
+def test_an_envelope_taken_early_is_used_for_as_long_as_it_stays_valid(member):
+    envelope = _envelope(now=ISSUED, ttl=120)
+    assert _checked(envelope, ISSUED - 60) is None
+    for later in (ISSUED - 60, ISSUED, ISSUED + 119):
+        assert _checked(envelope, later) == "used"
+    assert _checked(envelope, ISSUED + 120) == "expired"
+
+
+@pytest.mark.parametrize(
+    ("ttl", "now"),
+    [(120, ISSUED - 61), (120, ISSUED + 120), (121, ISSUED)],
+    ids=["issued-61-s-ahead", "expired", "lifetime-over-two-minutes"],
+)
+def test_an_envelope_outside_the_time_window_is_refused(member, ttl, now):
+    assert _checked(_envelope(now=ISSUED, ttl=ttl), now) == "expired"
+
+
 def test_an_unknown_action_answers_update_this_node(member):
     answer = _answer(_envelope("no.such.action"))
     assert answer["refused"] == "update_node"
