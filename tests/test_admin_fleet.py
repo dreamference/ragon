@@ -13,9 +13,13 @@ from typing import Any
 
 import pytest
 
+from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
 from dreamference.admin.fleet import Fleet
 from dreamference.admin.fleet_busy_error import FleetBusyError
+from dreamference.admin.jobs import AdminJobs
+from dreamference.admin.runner import AdminRunner
+from dreamference.admin.update_power_actions import AdminUpdatePowerActions
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
 
@@ -237,3 +241,38 @@ def test_member_202_operation_is_polled_and_failed_job_is_not_reported_done(
     assert answer["ok"] is False, answer
     assert calls == [submit, poll]
     assert answer["nodes"][0]["summary"] == failure
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #6306: the primary step conflicts with its own fleet run"
+)
+@pytest.mark.parametrize("queued", [False, True], ids=["inline", "queued"])
+def test_changing_fleet_run_succeeds_on_primary_inline_and_as_queued_job(
+    queued: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    primary = NODES[0]
+    monkeypatch.setattr(NodeIdentity, "read", lambda: primary)
+    monkeypatch.setattr(AdminAccounts, "owns_primary", lambda self: True)
+    monkeypatch.setattr(AdminRunner, "platform_name", lambda: "linux")
+    restarted: list[str] = []
+
+    def restart(unit: str) -> tuple[bool, str]:
+        restarted.append(unit)
+        return True, ""
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "SERVICE_RESTART", restart)
+    inputs = request("update.restart", inputs={"which": "server"}, nodes=[primary])
+
+    if queued:
+        # Keep the fixture's private output in pytest capture for the failure message.
+        monkeypatch.setattr(AdminJobs, "discard_output", contextlib.nullcontext)
+        job = AdminJobs.create(primary, "fleet.run", inputs, {"id": "test", "username": "fixture"})
+        status = AdminRunner.execute_job(job["id"])
+        assert status == 0, (capsys.readouterr().out, AdminJobs.read(job["id"]))
+    else:
+        answer = AdminRunner.run(
+            {"action": "fleet.run", "inputs": inputs}, platform="linux", airgapped=False
+        )
+        assert answer["ok"] is True, answer
+
+    assert restarted == ["ragon-model-gate.service"]
