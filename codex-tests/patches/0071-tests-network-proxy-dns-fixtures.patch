@@ -1,0 +1,124 @@
+diff --git a/codex-rs/network-proxy/src/http_proxy.rs b/codex-rs/network-proxy/src/http_proxy.rs
+index 96163ab..391f117 100644
+--- a/codex-rs/network-proxy/src/http_proxy.rs
++++ b/codex-rs/network-proxy/src/http_proxy.rs
+@@ -1504,3 +1504,3 @@ mod tests {
+             mitm_hooks: vec![crate::mitm_hook::MitmHookConfig {
+-                host: "api.github.com".to_string(),
++                host: "localhost".to_string(),
+                 matcher: crate::mitm_hook::MitmHookMatchConfig {
+@@ -1514,3 +1514,3 @@ mod tests {
+         };
+-        policy.set_allowed_domains(vec!["api.github.com".to_string()]);
++        policy.set_allowed_domains(vec!["localhost".to_string()]);
+         let state = Arc::new(network_proxy_state_for_policy(policy));
+@@ -1519,4 +1519,4 @@ mod tests {
+             .method(Method::CONNECT)
+-            .uri("https://api.github.com:8443")
+-            .header("host", "api.github.com:8443")
++            .uri("https://localhost:8443")
++            .header("host", "localhost:8443")
+             .body(Body::empty())
+diff --git a/codex-rs/network-proxy/src/mitm_tests.rs b/codex-rs/network-proxy/src/mitm_tests.rs
+index ccbf006..643252b 100644
+--- a/codex-rs/network-proxy/src/mitm_tests.rs
++++ b/codex-rs/network-proxy/src/mitm_tests.rs
+@@ -161,2 +161,3 @@ async fn mitm_policy_allows_matching_hooked_write_in_full_mode() {
+     let mut hook = github_write_hook();
++    hook.host = "localhost".to_string();
+     hook.actions.inject_request_headers[0].secret_env_var = None;
+@@ -170,3 +171,3 @@ async fn mitm_policy_allows_matching_hooked_write_in_full_mode() {
+     };
+-    network.set_allowed_domains(vec!["api.github.com".to_string()]);
++    network.set_allowed_domains(vec!["localhost".to_string()]);
+     let app_state = Arc::new(network_proxy_state_for_policy(network));
+@@ -175,3 +176,3 @@ async fn mitm_policy_allows_matching_hooked_write_in_full_mode() {
+         NetworkMode::Full,
+-        "api.github.com",
++        "localhost",
+         /*target_port*/ 443,
+@@ -181,3 +182,3 @@ async fn mitm_policy_allows_matching_hooked_write_in_full_mode() {
+         .uri("/repos/openai/codex/issues")
+-        .header(HOST, "api.github.com")
++        .header(HOST, "localhost")
+         .body(Body::empty())
+@@ -268,2 +269,3 @@ async fn mitm_policy_blocks_matching_hooked_write_in_limited_mode() {
+     let mut hook = github_write_hook();
++    hook.host = "localhost".to_string();
+     hook.actions.inject_request_headers.clear();
+@@ -275,3 +277,3 @@ async fn mitm_policy_blocks_matching_hooked_write_in_limited_mode() {
+     };
+-    network.set_allowed_domains(vec!["api.github.com".to_string()]);
++    network.set_allowed_domains(vec!["localhost".to_string()]);
+     let app_state = Arc::new(network_proxy_state_for_policy(network));
+@@ -280,3 +282,3 @@ async fn mitm_policy_blocks_matching_hooked_write_in_limited_mode() {
+         NetworkMode::Limited,
+-        "api.github.com",
++        "localhost",
+         /*target_port*/ 443,
+@@ -286,3 +288,3 @@ async fn mitm_policy_blocks_matching_hooked_write_in_limited_mode() {
+         .uri("/repos/openai/codex/issues")
+-        .header(HOST, "api.github.com")
++        .header(HOST, "localhost")
+         .body(Body::empty())
+@@ -305,3 +307,3 @@ async fn mitm_policy_blocks_matching_hooked_write_in_limited_mode() {
+     assert_eq!(blocked[0].method.as_deref(), Some("POST"));
+-    assert_eq!(blocked[0].host, "api.github.com");
++    assert_eq!(blocked[0].host, "localhost");
+     assert_eq!(blocked[0].port, Some(443));
+@@ -314,2 +316,3 @@ async fn mitm_policy_blocks_hook_miss_for_hooked_host_and_records_telemetry_in_f
+     let mut hook = github_write_hook();
++    hook.host = "localhost".to_string();
+     hook.actions.inject_request_headers[0].secret_env_var = None;
+@@ -323,3 +326,3 @@ async fn mitm_policy_blocks_hook_miss_for_hooked_host_and_records_telemetry_in_f
+     };
+-    network.set_allowed_domains(vec!["api.github.com".to_string()]);
++    network.set_allowed_domains(vec!["localhost".to_string()]);
+     let app_state = Arc::new(network_proxy_state_for_policy(network));
+@@ -328,3 +331,3 @@ async fn mitm_policy_blocks_hook_miss_for_hooked_host_and_records_telemetry_in_f
+         NetworkMode::Full,
+-        "api.github.com",
++        "localhost",
+         /*target_port*/ 443,
+@@ -334,3 +337,3 @@ async fn mitm_policy_blocks_hook_miss_for_hooked_host_and_records_telemetry_in_f
+         .uri("/repos/openai/codex/issues?token=secret")
+-        .header(HOST, "api.github.com")
++        .header(HOST, "localhost")
+         .header("authorization", "Bearer user-supplied")
+@@ -354,3 +357,3 @@ async fn mitm_policy_blocks_hook_miss_for_hooked_host_and_records_telemetry_in_f
+     assert_eq!(blocked[0].method.as_deref(), Some("GET"));
+-    assert_eq!(blocked[0].host, "api.github.com");
++    assert_eq!(blocked[0].host, "localhost");
+     assert_eq!(blocked[0].port, Some(443));
+diff --git a/codex-rs/network-proxy/src/socks5.rs b/codex-rs/network-proxy/src/socks5.rs
+index c8e7120..9d97ae1 100644
+--- a/codex-rs/network-proxy/src/socks5.rs
++++ b/codex-rs/network-proxy/src/socks5.rs
+@@ -1099,3 +1099,3 @@ mod tests {
+             mitm_hooks: vec![MitmHookConfig {
+-                host: "api.github.com".to_string(),
++                host: "localhost".to_string(),
+                 matcher: MitmHookMatchConfig {
+@@ -1109,6 +1109,6 @@ mod tests {
+         };
+-        settings.set_allowed_domains(vec!["api.github.com".to_string()]);
++        settings.set_allowed_domains(vec!["localhost".to_string()]);
+         let state = state_for_settings(settings);
+         let mut request =
+-            TcpRequest::new(HostWithPort::try_from("api.github.com:443").expect("valid authority"));
++            TcpRequest::new(HostWithPort::try_from("localhost:443").expect("valid authority"));
+         request.extensions_mut().insert(state.clone());
+@@ -1134,3 +1134,3 @@ mod tests {
+             mitm_hooks: vec![MitmHookConfig {
+-                host: "api.github.com".to_string(),
++                host: "localhost".to_string(),
+                 matcher: MitmHookMatchConfig {
+@@ -1144,6 +1144,6 @@ mod tests {
+         };
+-        settings.set_allowed_domains(vec!["api.github.com".to_string()]);
++        settings.set_allowed_domains(vec!["localhost".to_string()]);
+         let state = state_for_settings(settings);
+         let mut request =
+-            TcpRequest::new(HostWithPort::try_from("api.github.com:80").expect("valid authority"));
++            TcpRequest::new(HostWithPort::try_from("localhost:80").expect("valid authority"));
+         request.extensions_mut().insert(state.clone());
