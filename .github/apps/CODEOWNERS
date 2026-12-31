@@ -83,6 +83,7 @@
 /runs/6029.sh                                   @dreamference/release
 /runs/6778.sh                                   @dreamference/quality
 /runs/5423.sh @dreamference/release
+/runs/5006.sh @dreamference/agent
 /runs/4895.sh @dreamference/nodes
 /runs/5027.sh @dreamference/nodes
 /runs/6268.sh @dreamference/nodes
@@ -528,6 +529,7 @@
 /ragon-rs/src/install_record.rs                   @dreamference/release
 /ragon-rs/src/uninstall_mac.rs                    @dreamference/release
 /ragon-rs/src/uninstall_mac_tests.rs              @dreamference/release
+/ragon-rs/src/uninstall_units.rs                  @dreamference/agent
 /ragon-rs/src/uninstall_venv.rs                   @dreamference/release
 /ragon-rs/src/uninstall_venv_tests.rs             @dreamference/release
 /ragon-rs/tests/update_standin_release.rs        @dreamference/release

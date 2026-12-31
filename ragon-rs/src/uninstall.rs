@@ -688,6 +688,10 @@ mod mac;
 mod venv;
 
 #[cfg(not(windows))]
+#[path = "uninstall_units.rs"]
+mod units;
+
+#[cfg(not(windows))]
 mod platform {
     use super::*;
     use crate::install_record::{self, Made, Record};
@@ -702,8 +706,8 @@ mod platform {
                 .as_ref()
                 .and_then(crate::remote_join::untrust_lines),
             watchdog: watchdog_program(),
-            systemctl: Some("systemctl".into()),
-            docker: Some("docker".into()),
+            systemctl: ragon_safegit::programs::find("systemctl").ok(),
+            docker: ragon_safegit::programs::find("docker").ok(),
         };
         run_with_paths(ragon_node_locator::home_dir().as_deref(), options, bin, codex_home, paths)
     }
@@ -1106,6 +1110,10 @@ mod platform {
                     }
                 }
                 plan.push(home.join(".config/dreamference/node-id").display().to_string());
+                plan.push("the user units and containers that are this install's; others are named and stay".to_string());
+                for folder in units::data_folders(home) {
+                    println!("Kept: {} (the node's data).", folder.display());
+                }
             }
             plan.extend(node_files.iter().filter(|path| path.exists()).map(|path| path.display().to_string()));
             if let Some(dir) = &log_dir {
@@ -1161,7 +1169,7 @@ mod platform {
         }
         // What no later run can do either, which so does not hold this one up.
         let mut unasked = Vec::new();
-        if let (Some(home), Some((_, admin, _)), Some(stopped)) = (node_home, &node, &stopped) {
+        if let (Some(home), Some((venv, admin, _)), Some(stopped)) = (node_home, &node, &stopped) {
             if left.is_empty() {
                 if admin.is_file() {
                     left.extend(stop_node(admin, options.yes));
@@ -1174,7 +1182,13 @@ mod platform {
                     unasked = stop_node(admin, options.yes);
                 }
             }
+            if left.is_empty() {
+                // While the venv is there: a unit's stop may run its program.
+                let node = units::Node { home, venv, bin };
+                unasked.extend(units::sweep(&node, paths.systemctl.as_deref(), paths.docker.as_deref(), &mut left));
+            }
             if !left.is_empty() {
+                left.append(&mut unasked);
                 return node_stays(left, "everything else of the node: it stays until that is gone");
             }
             for (tree, names) in &node_trees {
@@ -2291,7 +2305,6 @@ mod tests {
     /// run does not report a clean removal.
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "bug #5006"]
     fn a_node_uninstall_stops_every_service_the_install_started() {
         use std::os::unix::fs::PermissionsExt;
         for foreign in [false, true] {
