@@ -2103,4 +2103,24 @@ describe("the clean-up and the chats' links", () => {
     expect(fs.existsSync(plain.checkout)).toBe(false);
     expect(fs.existsSync(newest.checkout)).toBe(true);
   }, 60_000);
+
+  it.fails("answers the kept snapshot when the leaving chat's worktree was already cleaned up (bug #6811)", async () => {
+    const { source, root } = repo();
+    const oldest = await linked(source, root, "chat-a");
+    fs.writeFileSync(path.join(oldest.checkout, "draft.txt"), "kept draft\n");
+    const newest = await linked(source, root, "chat-b");
+    const prefs = new Prefs(path.join(path.dirname(source), "prefs"));
+    prefs.write({ worktreeThreads: { "chat-a": oldest, "chat-b": newest } });
+    const { removed } = await pass(source, root, prefs, 1, ["chat-a", "chat-b"]);
+    expect(removed.map((entry) => entry.thread)).toEqual(["chat-a"]);
+    expect(run(source, "show", `${removed[0].snapshot}:draft.txt`)).toBe("kept draft");
+
+    // What Archive and Delete send for the chat.
+    const leave = (thread: string, checkout: string) => new WorktreeCleanup().remove(
+      { sourceCwd: source, checkout, root, snapshot: thread, leaving: thread }, prefs, async (folder) => folder, () => root, agentHome);
+    expect(await leave("chat-a", oldest.checkout)).toBe(removed[0].snapshot);
+    // A checkout that is still there is removed as before.
+    expect(await leave("chat-b", newest.checkout)).toMatch(/^[0-9a-f]{40,}$/);
+    expect(fs.existsSync(newest.checkout)).toBe(false);
+  }, 60_000);
 });
