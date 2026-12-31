@@ -3626,12 +3626,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const handOffBusy = "Stop the other chat in this checkout before handing off.";
-  const [checkoutClash, setCheckoutClash] = useState<{ thread: string; folder: string; others: string[] } | null>(null);
-  const selectedId = selected?.thread.id;
+  const [checkoutClash, setCheckoutClash] = useState<{ thread: string | null; folder: string; others: string[] } | null>(null);
+  const selectedId = selected?.thread.id ?? null;
   // Streaming items do not change which chats need their checkout looked up.
-  const workingFolders = JSON.stringify(workingChats(state, selectedId ?? null).map(({ thread }) => [thread.id, thread.cwd]));
+  const workingFolders = JSON.stringify(workingChats(state, selectedId).map(({ thread }) => [thread.id, thread.cwd]));
   useEffect(() => {
-    if (view !== "work" || HOST !== "electron" || !selectedId || !workFolder || selectedLink?.location === "worktree") return;
+    if (view !== "work" || HOST !== "electron" || !workFolder || selectedLink?.location === "worktree") return;
     if (workingFolders === "[]") {
       setCheckoutClash(null);
       return;
@@ -3639,7 +3639,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     let current = true;
     const root = selectedLink?.source ? Promise.resolve(selectedLink.source) : enclosingRoot(workFolder);
     const read = () => ({ state: stateRef.current, links });
-    root.then((source) => source ? busyInCheckouts(read, [source], selectedId, enclosingRoot) : [])
+    root.then((source) => source ? busyInCheckouts(read, [source], selectedId, enclosingRoot)
+      // Outside a repository a new chat still learns of work in the same folder.
+      : selectedId ? [] : busyHere(stateRef.current, links, workFolder, null))
       .then((others) => { if (current) setCheckoutClash({ thread: selectedId, folder: workFolder, others }); })
       .catch(() => { if (current) setCheckoutClash(null); });
     return () => { current = false; };
@@ -5306,10 +5308,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {(() => {
           // Name the other thread working in this checkout and let the user open it.
           if (view !== "work" || HOST !== "electron" || !bridge.git.available()) return null;
-          const others = selected
-            ? (checkoutClash?.thread === selected.thread.id && checkoutClash.folder === workFolder ? checkoutClash.others : [])
-              .filter((id) => state.threads[id] && isWorking(state, id))
-            : busyHere(state, links, workFolder, null);
+          const others = (checkoutClash && checkoutClash.thread === selectedId && checkoutClash.folder === workFolder ? checkoutClash.others : [])
+            .filter((id) => state.threads[id] && isWorking(state, id));
           if (!others.length) return null;
           const inWorktree = selected ? selectedLink?.location === "worktree" : newChoice.mode === "worktree" || newChoice.mode === "cloud";
           if (inWorktree) return null;

@@ -44,7 +44,7 @@ type CheckoutState = { state: WorkState; links: Record<string, WorktreeLink> };
 export async function busyInCheckouts(
   read: () => CheckoutState,
   roots: string[],
-  self: string,
+  self: string | null,
   enclosingRoot: (folder: string) => Promise<string | null>,
 ): Promise<string[]> {
   if (!roots.length) return [];

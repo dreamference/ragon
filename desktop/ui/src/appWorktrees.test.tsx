@@ -726,6 +726,21 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(warning?.textContent).not.toContain("separate");
   });
 
+  it("warns a new chat of work in a sibling folder of its checkout (#5925)", async () => {
+    const current = path.join(repo, "current");
+    const sibling = path.join(repo, "sibling");
+    fs.mkdirSync(current);
+    fs.mkdirSync(sibling);
+    const chats = [thread("thread-0", repo), { ...thread("sibling", sibling), status: { type: "active", activeFlags: [] } }];
+    appServer["thread/list"] = () => ({ data: chats, nextCursor: null });
+    appServer["thread/read"] = appServer["thread/resume"] = ({ threadId }) => ({ thread: chats.find((chat) => chat.id === threadId) });
+
+    await open(2);
+    await follow({ cwd: current, page: "work" });
+    await settle();
+    expect(host.querySelector(".checkout-clash")?.textContent).toContain("Another chat is working in this checkout: sibling");
+  });
+
   const startedWith = () => requests.filter((request) => request.method === "thread/start").map((request) => ({ cwd: request.params.cwd, projectId: request.params.projectId ?? null }));
   const composer = () => host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
   const REMOTE = "https://example.invalid/team/project.git";
