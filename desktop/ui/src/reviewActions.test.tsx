@@ -586,4 +586,59 @@ describe("an edit of a hunk whose file changes meanwhile", () => {
     expect(read(dir, "a.txt")).toBe(newer);
     expect(box()?.value).toBe(typed);
   });
+
+  describe("in a file whose first 14 lines come again after 20 others", { timeout: 60_000 }, () => {
+    const block = LINES.slice(0, 14);
+    const text = (first: string[], second: string[], top: string[] = []) => [...top, ...first, ...LINES.slice(14, 34), ...second].join("\n") + "\n";
+    const eight = (line: string) => block.map((old, index) => (index === 7 ? line : old));
+    const twice = async (first: string[], second: string[]) => {
+      const dir = scratch(repo());
+      fs.writeFileSync(path.join(dir, "a.txt"), text(block, block));
+      run(dir, "commit", "-q", "-a", "-m", "twice");
+      fs.writeFileSync(path.join(dir, "a.txt"), text(first, second));
+      await show(dir);
+      return dir;
+    };
+    const keptReadOnly = async (dir: string, typed: string, newer: string) => {
+      expect(buttons("Stage hunk").length).toBeGreaterThan(1);
+      await save();
+      expect(read(dir, "a.txt")).toBe(newer);
+      expect(box()?.value).toBe(typed);
+      expect(box()?.readOnly).toBe(true);
+      expect(buttons("Save")).toHaveLength(0);
+    };
+
+    it.fails("bug #6716: does not carry the draft to a distant hunk that now has its former lines", async () => {
+      const dir = await twice(eight("eight"), block);
+      const typed = await draft(0, "eight", "eight, mine");
+      const newer = text(eight("eight, by the agent"), eight("eight"));
+      fs.writeFileSync(path.join(dir, "a.txt"), newer);
+      await turnEnds(dir);
+      await keptReadOnly(dir, typed, newer);
+    });
+
+    it.fails("bug #6716: does not carry the draft to a hunk that took the line number its own had", async () => {
+      const dir = await twice(block, eight("eight"));
+      const typed = await draft(0, "eight", "eight, mine");
+      // 34 lines on top move the first copy to where the second one was.
+      const newer = text(eight("eight"), eight("eight"), Array.from({ length: 34 }, (_, index) => `top ${index + 1}`));
+      fs.writeFileSync(path.join(dir, "a.txt"), newer);
+      await turnEnds(dir);
+      await keptReadOnly(dir, typed, newer);
+    });
+  });
+
+  it("bug #6716: keeps the draft with its hunk when one before it is staged and lines are then added above", async () => {
+    const dir = scratch(repo());
+    fs.writeFileSync(path.join(dir, "a.txt"), withLines({ 2: "two\nand a half", 20: "twenty", 36: "thirty-six" }));
+    await show(dir);
+    await draft(1, "twenty", "twenty, mine");
+    await press(buttons("Stage hunk")[0]);
+    const above = { 2: "two\nand a half", 10: "ten\nand a half" };
+    fs.writeFileSync(path.join(dir, "a.txt"), withLines({ ...above, 20: "twenty", 36: "thirty-six" }));
+    await turnEnds(dir);
+    await save();
+    expect(read(dir, "a.txt")).toBe(withLines({ ...above, 20: "twenty, mine", 36: "thirty-six" }));
+    expect(box()).toBeNull();
+  });
 });
