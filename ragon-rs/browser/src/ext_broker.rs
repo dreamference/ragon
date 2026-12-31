@@ -1120,6 +1120,53 @@ mod tests {
 
     /// The connection of an ended conversation is stopped between counting it out and closing its
     /// window, and a new conversation takes its place in the full table meanwhile.
+    /// More servers than a low file limit holds, against a pairing process started under it. The
+    /// limit is the whole process's, so the scenario runs in a child of its own.
+    #[test]
+    #[should_panic(expected = "bug #6709: a pairing started with a low file limit")]
+    fn a_pairing_started_with_a_low_file_limit_still_serves_its_servers() {
+        const CHILD: &str = "RAGON_TEST_LOW_FILE_LIMIT";
+        // The child ends with this once every server was answered; a run of no tests ends with 0.
+        const SERVED: i32 = 7;
+        if std::env::var_os(CHILD).is_none() {
+            let name = "ext_broker::tests::a_pairing_started_with_a_low_file_limit_still_serves_its_servers";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(SERVED),
+                "bug #6709: a pairing started with a low file limit ran out of files\n{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: `limit` is a valid rlimit buffer; only the soft limit of this child is lowered.
+        unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+            limit.rlim_cur = 64;
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+        }
+        let home = tempfile::tempdir().unwrap();
+        let (handle, stop) = serve_in_thread(home.path(), Fake::default());
+        let servers: Vec<_> = (0..40)
+            .map(|i| {
+                let mut client = BrokerClient::connect(home.path()).unwrap();
+                client.call(&format!("thr-{i}"), &Command::OpenScope { url: None }, Instant::now()).unwrap();
+                client
+            })
+            .collect();
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(servers);
+        handle.join().unwrap();
+        drop(home);
+        std::process::exit(SERVED);
+    }
+
     #[test]
     fn an_evicted_conversation_still_loses_its_window() {
         use std::sync::atomic::{AtomicUsize, Ordering};
