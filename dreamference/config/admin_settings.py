@@ -227,6 +227,14 @@ class AdminSettings:
                 return {"error": why, "field": name}
         if not values:
             return {"summary": ENGLISH["unchanged"], "restart": False}
+        with ConfigFileStorageManager.writing(path):
+            return cls._write(by_name, values, path)
+
+    @classmethod
+    def _write(
+        cls, by_name: dict[str, Field], values: dict[str, Any], path: Path
+    ) -> dict[str, Any]:
+        """Puts checked values into the file, whose lock is held."""
         data = ConfigFileStorageManager.load_config_dict(path) if path.is_file() else {}
         for name, value in values.items():
             field = by_name[name]

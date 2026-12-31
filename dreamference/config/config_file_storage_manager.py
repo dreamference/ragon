@@ -4,23 +4,29 @@ This module provides the ConfigFileStorageManager class handling loading and sav
 Dreamference configuration dictionaries to TOML, YAML or JSON files.
 """
 
+import contextlib
 import functools
 import importlib
 import json
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final
 
 from dreamference import toml_reader
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.file_lock import FileLock
 
 # A config file with this suffix is read and written as TOML.
 TOML_SUFFIX: Final[str] = ".toml"
 
 # The key of the access token; a file that holds it is readable by its owner only.
 TOKEN_KEY: Final[str] = "hf_token"
+
+# Beside the user's own settings file: held by whoever changes that file.
+USER_LOCK_FILE: Final[str] = ".config.lock"
 
 # A file that is its owner's alone.
 PRIVATE_MODE: Final[int] = 0o600
@@ -141,6 +147,25 @@ class ConfigFileStorageManager:
         return there.st_uid, there.st_gid
 
     @classmethod
+    @contextlib.contextmanager
+    def writing(cls, path: Path) -> Iterator[None]:
+        """Keeps every other save of the user's own settings file waiting while the block runs.
+
+        For a change that reads the file first, or that may have to put it back. Any other file
+        (a repository's) has no lock, so none is left beside it.
+
+        Args:
+            path: The file that is changed.
+        """
+        user = ConfigPathResolver.user_path()
+        if path.resolve() != user.resolve():
+            yield
+            return
+        user.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock.holding(user.with_name(USER_LOCK_FILE)):
+            yield
+
+    @classmethod
     def save_config_dict(cls, path: Path, data: dict[str, Any], owned: Iterable[str] = ()) -> Path:
         """Saves configuration key-value dictionary to YAML, JSON, or TOML file on disk.
 
@@ -160,6 +185,12 @@ class ConfigFileStorageManager:
             ValueError: The file cannot be read, or it is to hold the token and belongs to another
                 account.
         """
+        with cls.writing(path):
+            return cls._save(path, data, owned)
+
+    @classmethod
+    def _save(cls, path: Path, data: dict[str, Any], owned: Iterable[str]) -> Path:
+        """`save_config_dict`, with the file's lock held."""
         path.parent.mkdir(parents=True, exist_ok=True)
         # Tables in the file (`[night]`) and the keys only the Rust launcher reads
         # (`ragon_context_window`, …) belong to other readers, not to the flat keys being

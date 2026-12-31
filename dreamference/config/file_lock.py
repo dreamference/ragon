@@ -1,7 +1,12 @@
 """Advisory whole-file locks that import on every platform: `fcntl` on POSIX, `msvcrt` on Windows."""
 
+import contextlib
 import errno
-from typing import IO, Any
+import os
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from typing import IO, Any, Final
 
 try:  # POSIX only
     import fcntl
@@ -12,6 +17,10 @@ try:  # Windows only
     import msvcrt
 except ImportError:  # POSIX
     msvcrt = None  # type: ignore[assignment]
+
+
+# The lock files each thread holds through `FileLock.holding`.
+_HELD: Final[threading.local] = threading.local()
 
 
 class FileLock:
@@ -51,6 +60,39 @@ class FileLock:
                 # LK_LOCK waits in the CRT, but gives up after ten attempts.
                 if error.errno != errno.EDEADLK:
                     raise
+
+    @classmethod
+    @contextlib.contextmanager
+    def holding(cls, path: Path) -> Iterator[None]:
+        """Holds the lock file at `path` while the block runs, waiting for it first.
+
+        The thread that holds it may take it again, so code that holds a file's lock can call the
+        file's own writer. Any other thread or process waits. The lock file stays.
+
+        Args:
+            path: The lock file, made when missing; its folder must exist.
+
+        Raises:
+            OSError: The lock file cannot be opened.
+        """
+        held: set[Path] = vars(_HELD).setdefault("paths", set())
+        key = path.resolve()
+        if key in held:
+            yield
+            return
+        # Reading is enough to lock it.
+        descriptor = os.open(path, os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(descriptor, "rb") as handle:
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
+                # Made by root in another account's folder, it must not shut that account out.
+                folder = path.parent.stat()
+                os.fchown(handle.fileno(), folder.st_uid, folder.st_gid)
+            cls.lock(handle)
+            held.add(key)
+            try:
+                yield
+            finally:
+                held.discard(key)
 
     @classmethod
     def unlock(cls, handle: IO[Any]) -> None:
