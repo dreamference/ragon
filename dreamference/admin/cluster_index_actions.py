@@ -1113,38 +1113,30 @@ class AdminClusterIndexActions:
         if blob is None:
             return cls._refused("This is not a fleet file.")
         try:
-            # One import at a time: putting back a refused one must not touch another's records.
-            state = cls._state_dir()
-            state.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
-            with (state / "fleet-import.lock").open("a+b") as lock:
-                FileLock.lock(lock)
-                applied = FleetFile.restore(
-                    blob,
-                    str(inputs.get("passphrase") or ""),
-                    {
-                        "settings": cls._apply_settings,
-                        "nodes": cls._apply_nodes,
-                        "placement": cls._apply_placement,
-                        ACCOUNTS: cls._apply_accounts,
-                    },
-                    {
-                        "settings": cls._check_settings,
-                        "nodes": cls._check_nodes,
-                        "placement": cls._check_placement,
-                        ACCOUNTS: cls._check_accounts,
-                    },
-                    {
-                        "settings": lambda: cls._save_files([ConfigPathResolver.user_path()]),
-                        "nodes": cls._save_nodes,
-                        ACCOUNTS: cls._save_accounts,
-                        "placement": lambda: cls._save_files(
-                            [
-                                GateSettings().gate_dir / name
-                                for name in (SETTINGS_FILE, PLACEMENT_FILE)
-                            ]
-                        ),
-                    },
-                )
+            applied = FleetFile.restore(
+                blob,
+                str(inputs.get("passphrase") or ""),
+                {
+                    "settings": cls._apply_settings,
+                    "nodes": cls._apply_nodes,
+                    "placement": cls._apply_placement,
+                    ACCOUNTS: cls._apply_accounts,
+                },
+                {
+                    "settings": cls._check_settings,
+                    "nodes": cls._check_nodes,
+                    "placement": cls._check_placement,
+                    ACCOUNTS: cls._check_accounts,
+                },
+                {
+                    "settings": lambda: cls._save_files([ConfigPathResolver.user_path()]),
+                    "nodes": cls._save_nodes,
+                    ACCOUNTS: cls._save_accounts,
+                    "placement": lambda: cls._save_files(
+                        [GateSettings().gate_dir / name for name in (SETTINGS_FILE, PLACEMENT_FILE)]
+                    ),
+                },
+            )
         except (OSError, ValueError) as err:
             return cls._refused(str(err))
         return {

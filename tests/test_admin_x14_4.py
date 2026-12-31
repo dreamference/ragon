@@ -570,11 +570,13 @@ def _sealed_upload(upload: dict[str, Any], sections: dict[str, Any]) -> dict[str
     return {**upload, "size": len(sealed), "data": base64.b64encode(sealed).decode("ascii")}
 
 
-def test_a_refused_import_does_not_undo_an_import_that_succeeded(
+def test_a_second_import_cannot_start_while_one_applies(
     fleet_accounts_backup: tuple[dict[str, Any], str],
     fleet_restore_home: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # So putting a refused import back can never remove the records of another import: the
+    # runner holds the node's change lock for the whole of an import.
     upload, _ = fleet_accounts_backup
     one = _sealed_upload(
         upload, {"nodes": [{"node": "a" * 32, "name": "house-9"}], "placement": {"rules": {}}}
@@ -588,7 +590,7 @@ def test_a_refused_import_does_not_undo_an_import_that_succeeded(
     def fails_while_another_import_arrives(cls, payload, target=None):
         if target is None:
             other.start()
-            other.join(timeout=10)  # it has to wait for this one, so this runs out
+            other.join(timeout=30)
             raise OSError("the disk went away")
 
     monkeypatch.setattr(
@@ -597,10 +599,8 @@ def test_a_refused_import_does_not_undo_an_import_that_succeeded(
         classmethod(fails_while_another_import_arrives),
     )
     assert _run("fleet.import", {"file": one, "passphrase": PASSPHRASE})["ok"] is False
-    other.join(timeout=60)
-    assert [answer["ok"] for answer in answers] == [True]
-    assert NodePairing.record_path("c" * 32).is_file()
-    assert not NodePairing.record_path("a" * 32).exists()
+    assert [answer.get("refused") for answer in answers] == ["busy_now"]
+    assert not NodePairing.record_path("c" * 32).exists()
 
 
 def test_a_refused_import_keeps_a_setting_another_writer_saved_meanwhile(
