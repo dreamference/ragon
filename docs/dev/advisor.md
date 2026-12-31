@@ -12,7 +12,7 @@ service: advice after a failure, from the summary, the patch and the test output
 - When Ragon asks: on request with `/advisor <question>`, and by itself when the same test still fails after
   two fix attempts. Night Shift also gives a failed task advice and a retry.
 - What the user sees: a short "Advisor" line in the session (when it was asked, what it said). Advice is shown
-  in a few lines and Ragon then applies it. The Admin page shows pair state, queue and history.
+  in a few lines and Ragon then applies it. `ragon advise --status` looks for the advisor and says what it finds.
 - What stays local: every call is recorded on the machine only (when, how long, whether the retry passed).
   Nothing leaves the machine. Advice that led to a pass is kept on the node, per project.
 
