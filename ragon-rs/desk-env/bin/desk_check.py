@@ -198,7 +198,9 @@ def _prepare_preview(
 
 def _reachable(source: Path) -> Path:
     """The file as named, extended only where its ordinary path is too long to open."""
-    return _extended(source) if len(str(source)) >= MAX_PATH else source
+    # Windows counts UTF-16 code units: a character beyond the basic plane takes two.
+    units = len(str(source).encode("utf-16-le", "surrogatepass")) // 2
+    return _extended(source) if units >= MAX_PATH else source
 
 
 def _refusal(source: Path, mode: str, report_name: str) -> str | None:
