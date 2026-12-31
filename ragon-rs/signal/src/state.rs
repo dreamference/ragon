@@ -154,6 +154,10 @@ impl Config {
     }
 
     pub fn save(&self, state: &Path) -> std::io::Result<()> {
+        // Answers through another port prove nothing about this one.
+        if Config::load(state).is_ok_and(|old| old.port != self.port) {
+            save_bound_ms(state, crate::serve::now_ms())?;
+        }
         write_private(&state.join("bridge.json"), serde_json::to_string_pretty(&self.to_json()).unwrap_or_default().as_bytes())
     }
 }
@@ -281,7 +285,8 @@ pub fn load_binding(state: &Path) -> Option<AccountBinding> {
 }
 
 pub fn save_binding(state: &Path, binding: &AccountBinding) -> std::io::Result<()> {
-    write_private(&state.join("binding.json"), binding.to_json().to_string().as_bytes())
+    write_private(&state.join("binding.json"), binding.to_json().to_string().as_bytes())?;
+    save_bound_ms(state, crate::serve::now_ms())
 }
 
 /// `binding-since`: when the binding, or the `ragon web` it answers with, was last installed. An
@@ -526,6 +531,25 @@ mod tests {
         assert!(stray.is_empty(), "temporary left behind: {stray:?}");
         write_private(&target, b"new").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_binding_or_port_records_when_it_was_installed() {
+        let dir = std::env::temp_dir().join(format!("ragon-signal-bound-since-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = sample();
+        config.save(&dir).unwrap();
+        config.save(&dir).unwrap();
+        assert_eq!(load_bound_ms(&dir), None);
+        save_bound_ms(&dir, 1).unwrap();
+        config.port += 1;
+        config.save(&dir).unwrap();
+        assert!(load_bound_ms(&dir).is_some_and(|ms| ms > 1));
+        save_bound_ms(&dir, 1).unwrap();
+        save_binding(&dir, &AccountBinding { username: "erin".into(), key: "sk-scratch".into(), identity: "+15550002".into() }).unwrap();
+        assert!(load_bound_ms(&dir).is_some_and(|ms| ms > 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

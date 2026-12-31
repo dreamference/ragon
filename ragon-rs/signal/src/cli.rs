@@ -577,8 +577,7 @@ fn run_account_bind(args: &[String], mut input: impl std::io::Read) -> i32 {
         eprintln!("❌ The binding is for {}, but this bridge runs {}.", binding.identity, config.account);
         return 1;
     }
-    let kept = state::save_binding(&state_dir, &binding).and_then(|()| state::save_bound_ms(&state_dir, crate::serve::now_ms()));
-    match kept {
+    match state::save_binding(&state_dir, &binding) {
         Ok(()) => {
             println!("✅ Bound to the Ragon account {}; the bridge uses it from its next start.", binding.username);
             0
@@ -729,8 +728,7 @@ fn run_set_port(args: &[String]) -> i32 {
         }
     };
     config.port = port;
-    // Answers through the old port prove nothing about this one.
-    match config.save(&state_dir).and_then(|()| state::save_bound_ms(&state_dir, crate::serve::now_ms())) {
+    match config.save(&state_dir) {
         Ok(()) => 0,
         Err(err) => {
             eprintln!("❌ {err}");
