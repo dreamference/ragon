@@ -176,6 +176,9 @@ class ContextEngine:
             return None
         rel_path = str(abs_path.relative_to(self.workspace_root))
         try:
+            # SQLite text cannot represent surrogate-escaped filename bytes.
+            absolute = str(abs_path)
+            absolute.encode("utf-8")
             if abs_path.stat().st_size > MAX_FILE_BYTES:
                 return None
             with Path(abs_path).open("rb") as f:
@@ -191,7 +194,7 @@ class ContextEngine:
 
             idx_file = IndexedFile(
                 rel_path=rel_path,
-                abs_path=str(abs_path),
+                abs_path=absolute,
                 size_bytes=len(content.encode("utf-8")),
                 symbols=file_symbols,
                 tokens=tokens,

@@ -1263,6 +1263,10 @@ fn start(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
         println!("Ragon chat bridge started. `ragon chat status` shows what it answers on.");
         return 0;
     }
+    if !ragon_web_server::is_owner_home(&environment.codex_home, &environment.home) {
+        eprintln!("Nothing was started: CODEX_HOME names another folder than your own .ragon, and the service belongs to your own. Run `ragon chat serve` to serve this folder.");
+        return 1;
+    }
     let unit = environment.home.join(".config/systemd/user").join(UNIT_NAME);
     let written = unit.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&unit, unit_text(&environment.ragon)));
     if let Err(err) = written {
@@ -1288,8 +1292,10 @@ fn stop(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
             "stop",
             crate::sidecar::SIDECAR_ID,
         )
-    } else {
+    } else if ragon_web_server::is_owner_home(&environment.codex_home, &environment.home) {
         systemctl(&["disable", "--now", UNIT_NAME])
+    } else {
+        Err("Nothing was stopped: CODEX_HOME names another folder than your own .ragon, and the service belongs to your own. Run `ragon chat stop` without CODEX_HOME to stop that one.".to_string())
     };
     match result {
         Ok(()) => {

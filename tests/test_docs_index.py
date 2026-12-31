@@ -148,6 +148,24 @@ def test_setup_installs_each_pinned_file_once(pinned):
     assert len(fetched) == 7, "nothing is fetched again"
 
 
+def test_admin_docs_card_is_ready_without_optional_ocr(pinned, monkeypatch):
+    from dreamference.admin.runner import AdminRunner
+    from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+    tmp_path, _, _ = pinned
+    monkeypatch.setattr(docs_index_setup.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(CodexBrandedBuilder, "executable_path", lambda: str(tmp_path / "ragon"))
+    (tmp_path / "ragon-docs").touch()
+    if not DocsIndexSetup.install("aarch64"):
+        pytest.fail("could not install the pinned fixture")
+    (tmp_path / "models" / "ocr" / "det.onnx").unlink()
+    card = AdminRunner._docs_card()
+    assert card["settings"]["ocrReady"] is False
+    assert card["settings"]["runtimeReady"] is True
+    assert card["enabled"] is True
+    assert card["state"] == "ready"
+
+
 def test_a_failed_write_leaves_no_staging_file(tmp_path, monkeypatch):
     # Each write stages under a new name, so one that failed (a full disk) left its partial file
     # beside the target every time.

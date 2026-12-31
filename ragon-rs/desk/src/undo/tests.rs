@@ -1278,6 +1278,118 @@ fn empty_initial_folder_restores_to_empty_and_leaf_symlinks_are_not_task_drafts(
 }
 
 #[test]
+fn an_undo_cut_off_during_restore_is_finished_by_the_next_one() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let first = fx.folder.join("a.txt");
+    let last = fx.folder.join("z.txt");
+    fs::write(&first, b"old first").unwrap();
+    fs::write(&last, b"old last").unwrap();
+    let target = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot;
+    fs::write(&first, b"new first").unwrap();
+    fs::write(&last, b"new last").unwrap();
+
+    // Make the last blob unreadable while retaining its tree entry.
+    let entries = read_snapshot(store.store_dir(), &target).unwrap();
+    let oid = &entries[&git_store::RelPath::from_bytes(b"z.txt").unwrap()].oid;
+    let blob = store.store_dir().join("objects").join(&oid[..2]).join(&oid[2..]);
+    let hidden = fx.user_home.join("temporarily-unavailable-blob");
+    fs::rename(&blob, &hidden).unwrap();
+    assert!(matches!(store.undo_at(UndoTarget::Latest, 2), Err(UndoError::Git(_))));
+    assert_eq!(fs::read(&first).unwrap(), b"old first");
+    assert_eq!(fs::read(&last).unwrap(), b"new last");
+    fs::rename(hidden, blob).unwrap();
+
+    let reopened = fx.store();
+    let outcome = reopened.undo_at(UndoTarget::Latest, 3).unwrap();
+    assert_eq!(outcome.restored.id, target.id);
+    assert_eq!(fs::read(&first).unwrap(), b"old first");
+    assert_eq!(fs::read(&last).unwrap(), b"old last");
+    let next = reopened.undo_at(UndoTarget::Latest, 4).unwrap();
+    assert_eq!(next.restored.id, outcome.saved_present.id);
+    assert_eq!(fs::read(first).unwrap(), b"old first");
+    assert_eq!(fs::read(last).unwrap(), b"new last");
+}
+
+#[test]
+fn a_new_snapshot_drops_the_mark_of_a_cut_off_undo() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let file = fx.folder.join("a.txt");
+    fs::write(&file, b"first task before").unwrap();
+    let old = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot;
+    fs::write(&file, b"first task after").unwrap();
+
+    // Cut the undo off: the only blob of the target is out of reach while it restores.
+    let entries = read_snapshot(store.store_dir(), &old).unwrap();
+    let oid = &entries[&git_store::RelPath::from_bytes(b"a.txt").unwrap()].oid;
+    let blob = store.store_dir().join("objects").join(&oid[..2]).join(&oid[2..]);
+    let hidden = fx.user_home.join("temporarily-unavailable-blob");
+    fs::rename(&blob, &hidden).unwrap();
+    assert!(matches!(store.undo_at(UndoTarget::Latest, 2), Err(UndoError::Git(_))));
+    fs::rename(hidden, blob).unwrap();
+
+    // The agent goes on with another task.
+    fs::write(&file, b"second task before").unwrap();
+    let newer = store.snapshot_at(Some("u"), None, 3).unwrap().snapshot;
+    let meta = store.load_metadata().unwrap();
+    assert_eq!(meta.restoring_to, None, "the old destination is still marked and kept from retention");
+    fs::write(&file, b"second task after").unwrap();
+
+    let outcome = store.undo_at(UndoTarget::Latest, 4).unwrap();
+    assert_eq!(outcome.restored.id, newer.id);
+    assert_eq!(fs::read(file).unwrap(), b"second task before");
+}
+
+#[test]
+fn a_snapshot_over_the_cap_keeps_the_target_of_a_cut_off_undo() {
+    let fx = Fixture::new();
+    let limits = Limits {
+        max_file_bytes: MAX_FILE_BYTES,
+        max_store_bytes: 160 * 1024,
+        max_age_secs: MAX_AGE_SECS,
+    };
+    let store = SnapshotStore::open_with_home_check(&fx.ragon_home, &fx.folder, limits, Some(&fx.user_home))
+        .unwrap();
+    let file = fx.folder.join("a.txt");
+    fs::write(&file, b"before").unwrap();
+    let old = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot;
+    fs::write(&file, b"after").unwrap();
+
+    let entries = read_snapshot(store.store_dir(), &old).unwrap();
+    let oid = &entries[&git_store::RelPath::from_bytes(b"a.txt").unwrap()].oid;
+    let blob = store.store_dir().join("objects").join(&oid[..2]).join(&oid[2..]);
+    let hidden = fx.user_home.join("temporarily-unavailable-blob");
+    fs::rename(&blob, &hidden).unwrap();
+    assert!(matches!(store.undo_at(UndoTarget::Latest, 2), Err(UndoError::Git(_))));
+    fs::rename(hidden, blob).unwrap();
+
+    // New work that the cap cannot hold: bytes that do not compress.
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let noise: Vec<u8> = (0..320 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
+    let large = fx.folder.join("large.bin");
+    fs::write(&large, noise).unwrap();
+    assert!(matches!(
+        store.snapshot_at(Some("u"), None, 3),
+        Err(UndoError::StoreCapExceeded { .. })
+    ));
+    assert_eq!(store.load_metadata().unwrap().restoring_to, Some(old.id));
+    assert!(store.list().unwrap().iter().any(|s| s.id == old.id));
+
+    fs::remove_file(large).unwrap();
+    let outcome = store.undo_at(UndoTarget::Latest, 4).unwrap();
+    assert_eq!(outcome.restored.id, old.id);
+    assert_eq!(fs::read(file).unwrap(), b"before");
+}
+
+#[test]
 fn undo_when_present_state_exceeds_store_cap_leaves_folder_untouched() {
     let fx = Fixture::new();
     let capped_limits = Limits {

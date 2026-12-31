@@ -13,6 +13,18 @@ fn rows<'a>(out: &'a str, tag: &str) -> Vec<&'a str> {
 }
 
 #[test]
+fn forget_reports_a_graph_removal_error() {
+    let f = fixture();
+    std::fs::remove_file(&f.graph_db).unwrap();
+    std::fs::create_dir(&f.graph_db).unwrap();
+
+    let (code, out) = f.run(&["forget"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("removing graph file"), "{out}");
+    assert!(!out.contains("forgot the index"), "{out}");
+}
+
+#[test]
 fn unchanged_tree_is_all_exact_and_says_so() {
     let f = fixture();
     let (code, out) = f.run(&["refs", "make_circle"]);

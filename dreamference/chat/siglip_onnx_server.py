@@ -22,6 +22,7 @@ from io import BufferedIOBase
 from pathlib import Path
 from typing import Any, Final, cast
 
+from dreamference.chat import footprint_watchdog
 from dreamference.chat.sidecar_http_server import SidecarHTTPServer, discard_unread
 from dreamference.chat.sidecar_request_handler import SidecarRequestHandler
 from dreamference.chat.siglip_backend import SiglipBackend
@@ -231,6 +232,14 @@ def main(argv: list[str]) -> int:
             "the model folder lacks text_model.onnx, vision_model.onnx or tokenizer.json\n"
         )
         return 2
+    given = options.get(footprint_watchdog.LIMIT_OPTION)
+    if given is None:
+        from dreamference.chat import mac_sidecars
+
+        cap = mac_sidecars.unstated_cap(mac_sidecars.IMAGES)
+    else:
+        cap = int(given)
+    footprint_watchdog.start(cap)
     backend = OnnxSiglipBackend.load(str(files[0]), str(files[1]), str(files[2]), "siglip")
     server = serve(backend, DEFAULT_HOST, int(options.get("--port", DEFAULT_PORT)))
     if IMAGE_SEARCH_OPTION in options:

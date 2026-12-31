@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Final
 from xml.parsers.expat import ExpatError
 
-from dreamference.chat import image_search_service, searxng_macos, speech_native
+from dreamference.chat import footprint_watchdog, image_search_service, searxng_macos, speech_native
 from dreamference.chat.mac_cap_error import CapError
 from dreamference.chat.mac_platform_caps import (
     DARWIN,
@@ -227,6 +227,8 @@ def images_plist(python: str, model_dir: str, log_dir: str, memory_limit_bytes: 
                 model_dir,
                 "--image-search-port",
                 str(image_search_service.SERVICE_PORT),
+                footprint_watchdog.LIMIT_OPTION,
+                str(memory_limit_bytes),
             ],
             "EnvironmentVariables": {
                 image_search_service.SIGLIP_URL_ENV: f"http://127.0.0.1:{IMAGES_PORT}",
@@ -276,6 +278,21 @@ def _installed_limit(name: str) -> int | None:
         return PlatformCaps.parse({"sidecar_memory_bytes": {name: value}}).limits[name]
     except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException, ExpatError):
         return None
+
+
+def unstated_cap(name: str) -> int:
+    """The cap of a daemon whose registration does not say it: one made before the option.
+
+    Args:
+        name (str): The sidecar.
+
+    Returns:
+        int: What its installed plist holds, which the registry's entry was written into, else the
+            built-in cap; 0 off macOS.
+    """
+    if sys.platform != DARWIN:
+        return 0
+    return _installed_limit(name) or DEFAULT_CAPS[name]
 
 
 def _write_plist(path: Path, content: bytes) -> None:

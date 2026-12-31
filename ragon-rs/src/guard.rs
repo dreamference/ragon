@@ -280,6 +280,7 @@ pub fn post_tool_use(state: &mut State, input: &Input, root: &Path) -> Option<St
     state.calls += 1;
     if state.initial.is_empty() {
         state.initial = tree.fingerprint.clone();
+        state.initial_untracked = Some(tree.untracked.iter().filter(|path| is_code_path(path)).cloned().collect());
         state.seen.push(tree.fingerprint.clone());
     }
     let new_state = !state.seen.contains(&tree.fingerprint);
@@ -356,7 +357,11 @@ pub fn stop(state: &mut State, input: &Input, root: &Path) -> Option<String> {
     let fired = |state: &State, kind: &str| state.holds.iter().any(|hold| hold.kind == kind);
     let finish = state.guards.iter().any(|name| name == FINISH);
     let tests = state.guards.iter().any(|name| name == TESTS);
-    let code: Vec<String> = tree.changed.iter().filter(|path| is_code_path(path)).cloned().collect();
+    let mut code: Vec<String> = tree.changed.iter().filter(|path| is_code_path(path)).cloned().collect();
+    // A file the session added and never staged is changed code too.
+    if let Some(before) = &state.initial_untracked {
+        code.extend(tree.untracked.iter().filter(|path| is_code_path(path) && !before.contains(path)).cloned());
+    }
     let weakened = if tests { weakened(root, &tree.changed) } else { Vec::new() };
     state.last_stop = json!({
         "stop": state.stops,
@@ -646,16 +651,20 @@ pub struct Tree {
     pub clean: bool,
     /// The tracked files that differ from `HEAD`, deleted ones included.
     pub changed: Vec<String>,
+    /// The untracked files Git does not ignore.
+    pub untracked: Vec<String>,
 }
 
 impl Tree {
     pub fn read(root: &Path) -> Option<Tree> {
         let diff = git(root, &["diff", "HEAD", "--no-ext-diff", "--no-color", "--binary"])?;
-        let names = git(root, &["diff", "HEAD", "--no-ext-diff", "--name-only"])?;
-        let untracked = git(root, &["ls-files", "--others", "--exclude-standard"])?;
+        // NUL-delimited: line by line Git quotes a name with a quote, a backslash or a control character
+        // in it, and the closing quote hides the extension.
+        let names = git(root, &["diff", "HEAD", "--no-ext-diff", "--name-only", "-z"])?;
+        let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
         let mut hasher = Sha256::new();
         hasher.update(diff.as_bytes());
-        for path in untracked.lines() {
+        for path in untracked.split_terminator('\0') {
             hasher.update(b"\0");
             hasher.update(path.as_bytes());
             if let Ok(meta) = std::fs::metadata(root.join(path)) {
@@ -672,7 +681,8 @@ impl Tree {
         Some(Tree {
             fingerprint,
             clean: diff.is_empty(),
-            changed: names.lines().filter(|line| !line.is_empty()).map(str::to_string).collect(),
+            changed: names.split_terminator('\0').map(str::to_string).collect(),
+            untracked: untracked.split_terminator('\0').map(str::to_string).collect(),
         })
     }
 }
@@ -778,6 +788,8 @@ pub struct State {
     pub stops: u64,
     /// The tree's fingerprint after the first tool call, and every one seen since.
     pub initial: String,
+    /// The untracked code files that were there then. None in a state an earlier version wrote.
+    pub initial_untracked: Option<Vec<String>>,
     pub seen: Vec<String>,
     /// Tool calls that left the tree in a state not seen before, and the last one's number.
     pub edits: u64,
@@ -806,6 +818,7 @@ impl State {
             "calls": self.calls,
             "stops": self.stops,
             "initial": self.initial,
+            "initial_untracked": self.initial_untracked,
             "seen": self.seen,
             "edits": self.edits,
             "last_edit_call": self.last_edit_call,
@@ -842,6 +855,7 @@ impl State {
             calls: number(value, "calls"),
             stops: number(value, "stops"),
             initial: text(value, "initial"),
+            initial_untracked: value["initial_untracked"].is_array().then(|| texts(value, "initial_untracked")),
             seen: texts(value, "seen"),
             edits: number(value, "edits"),
             last_edit_call: number(value, "last_edit_call"),
@@ -1239,6 +1253,62 @@ mod tests {
         .unwrap();
         assert!(empty_path.transcript.is_none());
         assert!(empty_path.stop_hook_active);
+    }
+
+    #[test]
+    fn an_untested_new_untracked_file_is_held() {
+        let (repo, home) = repository("untracked");
+        // Here before the session's first call: not this session's work.
+        std::fs::write(repo.join("scratch.py"), "pass\n").unwrap_or_default();
+        assert_eq!(post(&home, &repo, "finish", "Bash", json!({"command": "cat pkg/thing.py"})), None);
+        std::fs::write(repo.join("pkg/new_module.py"), "def double(x):\n    return 2 * x\n").unwrap_or_default();
+        assert_eq!(post(&home, &repo, "finish", "apply_patch", json!({"command": "*** Begin Patch"})), None);
+        let text = reason(&stop_event(&home, &repo, "finish", "Added double.", false));
+        assert!(text.contains("`pkg/new_module.py`"), "{text:?}");
+        assert!(!text.contains("scratch.py"), "{text:?}");
+    }
+
+    /// Git is run with `core.quotepath=off`, so these are listed as they are.
+    #[test]
+    fn an_untested_new_file_with_a_non_ascii_name_is_held() {
+        let (repo, home) = repository("untracked-unicode");
+        std::fs::write(repo.join("pkg/früher.py"), "pass\n").unwrap_or_default();
+        assert_eq!(post(&home, &repo, "finish", "Bash", json!({"command": "cat pkg/thing.py"})), None);
+        std::fs::write(repo.join("pkg/área.py"), "def double(x):\n    return 2 * x\n").unwrap_or_default();
+        assert_eq!(post(&home, &repo, "finish", "apply_patch", json!({"command": "*** Begin Patch"})), None);
+        let text = reason(&stop_event(&home, &repo, "finish", "Added double.", false));
+        assert!(text.contains("`pkg/área.py`"), "{text:?}");
+        assert!(!text.contains("früher.py"), "{text:?}");
+    }
+
+    #[test]
+    fn an_untested_change_to_a_file_with_a_non_ascii_name_is_held() {
+        let (repo, home) = repository("tracked-unicode");
+        std::fs::write(repo.join("pkg/área.py"), "def area(w, h):\n    return w * h\n").unwrap_or_default();
+        run_git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"]);
+        run_git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "unicode"]);
+        assert_eq!(post(&home, &repo, "finish", "Bash", json!({"command": "cat pkg/thing.py"})), None);
+        std::fs::write(repo.join("pkg/área.py"), "def area(w, h):\n    return max(w, 0) * h\n").unwrap_or_default();
+        assert_eq!(post(&home, &repo, "finish", "apply_patch", json!({"command": "*** Begin Patch"})), None);
+        let text = reason(&stop_event(&home, &repo, "finish", "Changed area.", false));
+        assert!(text.contains("`pkg/área.py`"), "{text:?}");
+    }
+
+    /// Line by line, Git quotes these names even with `core.quotepath=off`. Windows has no such names.
+    #[cfg(unix)]
+    #[test]
+    fn an_untested_change_to_files_whose_names_git_quotes_is_held() {
+        let (repo, home) = repository("quoted");
+        std::fs::write(repo.join("pkg/a\"b.py"), "def area(w, h):\n    return w * h\n").unwrap_or_default();
+        run_git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"]);
+        run_git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "quoted"]);
+        assert_eq!(post(&home, &repo, "finish", "Bash", json!({"command": "cat pkg/thing.py"})), None);
+        std::fs::write(repo.join("pkg/a\"b.py"), "def area(w, h):\n    return max(w, 0) * h\n").unwrap_or_default();
+        std::fs::write(repo.join("pkg/c\"d.py"), "def double(x):\n    return 2 * x\n").unwrap_or_default();
+        assert_eq!(post(&home, &repo, "finish", "apply_patch", json!({"command": "*** Begin Patch"})), None);
+        let text = reason(&stop_event(&home, &repo, "finish", "Changed area.", false));
+        assert!(text.contains("`pkg/a\"b.py`"), "tracked: {text:?}");
+        assert!(text.contains("`pkg/c\"d.py`"), "untracked: {text:?}");
     }
 
     #[test]

@@ -78,7 +78,7 @@ pub(crate) fn accept_token(key: &str) -> String {
 }
 
 #[cfg(unix)]
-fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
+pub(crate) fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0u8; N];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes)

@@ -20,6 +20,7 @@ const HEADER: &str = "ragon-install-record\t1";
 const BEFORE: &str = "version-before";
 const NAME_LIMIT: u64 = 1 << 10;
 const RECORD_LIMIT: u64 = 1 << 22;
+const PUBLISH_PATH: &str = "/usr/bin:/bin:/usr/sbin";
 /// Puts the input in place as `$1`, whole or not at all, through a new file whose name nothing has: the folder
 /// may be shared. The mode stays, and only the delegated writer can keep its own owner. Like `PUT` in src/install_record.rs of the launcher, and:
 /// `$2` is the number of bytes that come, so a sender that ended early changes nothing; the new file is on the
@@ -108,7 +109,7 @@ fn put(file: &Path, text: &str) -> Result<()> {
     shell
         .current_dir("/")
         .env_clear()
-        .env("PATH", "/usr/bin:/bin");
+        .env("PATH", PUBLISH_PATH);
     if os::is_administrator() {
         let owner = std::fs::symlink_metadata(folder).map_err(|error| files::at(folder, error))?;
         if owner.uid() == 0 {
@@ -142,11 +143,24 @@ fn put(file: &Path, text: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::PUT;
+    use super::{PUBLISH_PATH, PUT};
+    #[cfg(target_os = "macos")]
+    use super::put;
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
     use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replacing_an_existing_version_file_can_find_chown() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("VERSION");
+        std::fs::write(&file, "v1\n").unwrap();
+
+        put(&file, "v2\n").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"v2\n");
+    }
 
     /// The helper as `put` starts it, told that `length` bytes come, and given `input`.
     fn publish(file: &Path, length: usize, input: &[u8], path: &str, args: &[&str]) -> bool {
@@ -171,11 +185,11 @@ mod tests {
         let file = folder.path().join("VERSION");
         std::fs::write(&file, "v1\n").unwrap();
         for part in [&b""[..], b"v"] {
-            assert!(!publish(&file, 3, part, "/usr/bin:/bin", &[]), "{part:?}");
+            assert!(!publish(&file, 3, part, PUBLISH_PATH, &[]), "{part:?}");
             assert_eq!(std::fs::read(&file).unwrap(), b"v1\n", "{part:?}");
             assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1, "{part:?}");
         }
-        assert!(publish(&file, 3, b"v2\n", "/usr/bin:/bin", &[]));
+        assert!(publish(&file, 3, b"v2\n", PUBLISH_PATH, &[]));
         assert_eq!(std::fs::read(&file).unwrap(), b"v2\n");
     }
 
@@ -187,7 +201,7 @@ mod tests {
         std::fs::write(&file, "v1\n").unwrap();
         std::fs::write(&chown, "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(&chown, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!("{}:/usr/bin:/bin", folder.path().display());
+        let path = format!("{}:{PUBLISH_PATH}", folder.path().display());
 
         assert!(!publish(&file, 3, b"v2\n", &path, &[]));
         assert_eq!(std::fs::read(&file).unwrap(), b"v1\n");
@@ -211,7 +225,7 @@ mod tests {
         );
         std::fs::write(stubs.join("sync"), stub).unwrap();
         std::fs::set_permissions(stubs.join("sync"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!("{}:/usr/bin:/bin", stubs.display());
+        let path = format!("{}:{PUBLISH_PATH}", stubs.display());
         assert!(publish(&file, 3, b"v2\n", &path, &[]));
         let log = std::fs::read_to_string(&log).unwrap_or_default();
         let calls: Vec<&str> = log.lines().collect();

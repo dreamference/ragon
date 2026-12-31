@@ -221,48 +221,63 @@ const CBMIGNORE_END: &str = "# END ragon-code managed";
 /// for longer than one run. The policy is decided for the main worktree, whose index this is.
 pub fn write_cbmignore(repo: &Repo, settings: &Settings) -> Result<()> {
     let path = repo.main_root.join(".cbmignore");
-    // The session runs outside the sandbox, and a clone or the agent can plant `.cbmignore` as a
-    // symlink: its target is never read, and the rename below replaces the link.
-    let existing = crate::paths::read_regular(&path).unwrap_or_default();
     let excluded: Vec<String> = crate::submodules::evaluate_main(repo, settings)
         .into_iter()
         .filter(|s| !s.indexed)
         .map(|s| s.path)
         .collect();
-    let mut kept: Vec<&str> = Vec::new();
+    update_cbmignore(&path, &excluded)?;
+    if repo.is_git {
+        exclude_from_git(repo, ".cbmignore")?;
+        // The state directory holds stores, logs and plans; a repository that does not ignore it
+        // would otherwise list every one of them in `git status` on each query.
+        exclude_from_git(repo, ".dreamference/")?;
+    }
+    Ok(())
+}
+
+fn update_cbmignore(path: &Path, excluded: &[String]) -> Result<()> {
+    // Refuse to read through a symlink. An unreadable regular file belongs to the user.
+    let existing = crate::paths::read_regular(path);
+    if existing.is_none() && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return Ok(());
+    }
+
+    let mut text = String::new();
     let mut inside = false;
-    for line in existing.lines() {
-        if line.starts_with(CBMIGNORE_BEGIN_PREFIX) {
+    for line in existing
+        .as_deref()
+        .unwrap_or_default()
+        .split_inclusive('\n')
+    {
+        let marker = line.trim_end_matches(['\r', '\n']);
+        if marker.starts_with(CBMIGNORE_BEGIN_PREFIX) {
             inside = true;
-        } else if line == CBMIGNORE_END {
+        } else if marker == CBMIGNORE_END {
             inside = false;
         } else if !inside {
-            kept.push(line);
+            text.push_str(line);
         }
     }
-    let mut text = kept.join("\n");
     if !excluded.is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
         text.push_str(CBMIGNORE_BEGIN);
         text.push('\n');
-        for submodule in &excluded {
-            text.push_str(&format!("{submodule}/\n"));
+        for submodule in excluded {
+            text.push_str(submodule);
+            text.push_str("/\n");
         }
         text.push_str(CBMIGNORE_END);
         text.push('\n');
     }
-    if text.trim().is_empty() {
-        let _ = std::fs::remove_file(&path);
-    } else if text != existing {
-        crate::manifest::write_atomic(&path, text.as_bytes())?;
-    }
-    if repo.is_git {
-        exclude_from_git(repo, ".cbmignore")?;
-        // The state directory holds stores, logs and plans; a repository that does not ignore it
-        // would otherwise list every one of them in `git status` on each query.
-        exclude_from_git(repo, ".dreamference/")?;
+    if Some(text.as_str()) != existing.as_deref() {
+        if text.is_empty() {
+            let _ = std::fs::remove_file(path);
+        } else {
+            crate::manifest::write_atomic(path, text.as_bytes())?;
+        }
     }
     Ok(())
 }
@@ -301,7 +316,13 @@ pub fn forget(repo: &Repo) -> Result<()> {
         PathBuf::from(format!("{}-wal", graph.display())),
         PathBuf::from(format!("{}-journal", graph.display())),
     ] {
-        let _ = std::fs::remove_file(path);
+        match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error)
+                    .with_context(|| format!("removing graph file {}", path.display()));
+            }
+            _ => {}
+        }
     }
     let scip = repo.scip_dir();
     if scip.is_dir() {
@@ -422,6 +443,22 @@ mod tests {
     }
 
     #[test]
+    fn write_cbmignore_preserves_user_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repo {
+            root: dir.path().to_path_buf(),
+            main_root: dir.path().to_path_buf(),
+            is_git: false,
+        };
+        let path = dir.path().join(".cbmignore");
+        for content in [b"vendor/\n".as_slice(), b"folder/\r\n\r\n", b"\xff\n"] {
+            std::fs::write(&path, content).unwrap();
+            write_cbmignore(&repo, &Settings::default()).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), content);
+        }
+    }
+
+    #[test]
     fn write_cbmignore_preserves_user_lines_and_strips_empty_managed_file() {
         let dir = tempfile::tempdir().unwrap();
         let repo = Repo {
@@ -436,7 +473,7 @@ mod tests {
         )
         .unwrap();
         write_cbmignore(&repo, &Settings::default()).unwrap();
-        assert_eq!(std::fs::read_to_string(&cbm).unwrap(), "custom_dir/");
+        assert_eq!(std::fs::read_to_string(&cbm).unwrap(), "custom_dir/\n");
 
         // When only the managed block was present and no submodules are excluded, the file is removed.
         std::fs::write(

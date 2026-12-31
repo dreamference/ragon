@@ -9,6 +9,7 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1798,3 +1799,105 @@ def test_backup_status_returns_promptly_while_backup_and_tick_hold_run_lock(
     assert tick_result and tick_result[0] is not None and tick_result[0]["ok"] is True
     after_tick = backups.status()
     assert after_tick["fields"]["last"]["file"] == tick_result[0]["fields"]["file"]
+
+
+def verified_reads(monkeypatch):
+    """Counts the backups that are read and decrypted."""
+    reads = []
+    real = AdminBackups._open_verified
+
+    def counted(self, blob, passphrase, **kwargs):
+        reads.append(kwargs.get("expected_name"))
+        return real(self, blob, passphrase, **kwargs)
+
+    monkeypatch.setattr(AdminBackups, "_open_verified", counted)
+    return reads
+
+
+def three_backups(world):
+    backups, roots, _mounted, _sources, _calls, now_box, _db = world
+    backups.set_destination("nas", PASS)
+    for day in range(3):
+        now_box[0] = NOW + timedelta(days=day)
+        backups.run()
+    assert len(backups.backups()) == 3
+    return backups, roots
+
+
+def fresh(backups):
+    """What the next Admin request builds: nothing is kept in the object."""
+    return AdminBackups(
+        backups.home,
+        is_mount=backups.is_mount,
+        mount_source=backups.mount_source,
+        clock=backups.clock,
+    )
+
+
+def test_a_second_status_does_not_decrypt_the_backups_again(world, monkeypatch):
+    backups, _roots = three_backups(world)
+    first = fresh(backups).status()["fields"]["backups"]
+    reads = verified_reads(monkeypatch)
+    assert fresh(backups).status()["fields"]["backups"] == first
+    assert [entry["verified"] for entry in first] == [True, True, True]
+    assert reads == []
+
+
+def test_a_changed_backup_is_verified_again_where_the_change_time_is_the_creation_time(
+    world, monkeypatch
+):
+    """On Windows `st_ctime_ns` can be the creation time, which writing in place leaves alone."""
+    monkeypatch.setattr("dreamference.admin.backups.CTIME_IS_CHANGE_TIME", False, raising=False)
+    real = Path.lstat
+
+    def creation_time(self):
+        info = real(self)
+        if self.suffix != ".bak":
+            return info
+        fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+        return SimpleNamespace(**{**fields, "st_ctime_ns": 1})
+
+    monkeypatch.setattr(Path, "lstat", creation_time)
+    backups, roots = three_backups(world)
+    name = backups.status()["fields"]["backups"][0]["file"]
+    reads = verified_reads(monkeypatch)
+    assert len(fresh(backups).status()["fields"]["backups"]) == 3
+    assert reads == []
+    path = roots / "nas" / name
+    before = path.stat()
+    doc = json.loads(path.read_bytes())
+    doc["data"] = doc["data"][:-8] + ("AAAAAAAA" if doc["data"][-8:] != "AAAAAAAA" else "BBBBBBBB")
+    path.write_bytes(json.dumps(doc).encode())
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    listed = [entry["file"] for entry in fresh(backups).status()["fields"]["backups"]]
+    assert name not in listed and len(listed) == 2
+
+
+def test_a_verification_that_another_reader_overwrote_is_done_again_and_no_more(world, monkeypatch):
+    """The list is published whole; a lost entry costs one more decryption and nothing else."""
+    backups, _roots = three_backups(world)
+    first = fresh(backups).status()["fields"]["backups"]
+    cache = backups.state_dir / "verified.json"
+    kept = json.loads(cache.read_text(encoding="utf-8"))
+    cache.write_text(json.dumps(dict(list(kept.items())[:1])), encoding="utf-8")
+    reads = verified_reads(monkeypatch)
+    assert fresh(backups).status()["fields"]["backups"] == first
+    assert len(reads) == 2
+    assert fresh(backups).status()["fields"]["backups"] == first
+    assert len(reads) == 2
+
+
+def test_a_backup_changed_after_it_was_verified_is_verified_again(world):
+    backups, roots = three_backups(world)
+    name = backups.status()["fields"]["backups"][0]["file"]
+    path = roots / "nas" / name
+    before = path.stat()
+    doc = json.loads(path.read_bytes())
+    doc["data"] = doc["data"][:-8] + ("AAAAAAAA" if doc["data"][-8:] != "AAAAAAAA" else "BBBBBBBB")
+    path.write_bytes(json.dumps(doc).encode())
+    # The same size and the old time of writing: only the content and the change time differ.
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    listed = [entry["file"] for entry in fresh(backups).status()["fields"]["backups"]]
+    assert name not in listed and len(listed) == 2
+    with pytest.raises(BackupError):
+        backups.restore(name, None)

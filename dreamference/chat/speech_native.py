@@ -24,6 +24,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Final
 
+from dreamference.chat import footprint_watchdog
 from dreamference.chat.sidecar_http_server import SidecarHTTPServer, discard_unread
 from dreamference.chat.sidecar_request_handler import SidecarRequestHandler
 from dreamference.chat.speech_faster_whisper import MODEL, FasterWhisper
@@ -269,6 +270,8 @@ def launchd_plist(
                 "dreamference.chat.speech_native",
                 "--model-dir",
                 model_dir,
+                footprint_watchdog.LIMIT_OPTION,
+                str(memory_limit_bytes),
             ],
             "RunAtLoad": True,
             "KeepAlive": True,
@@ -286,7 +289,7 @@ def main(argv: list[str]) -> int:
     """Runs the server until stopped.
 
     Args:
-        argv (List[str]): `--model-dir DIR`, `--port N`.
+        argv (List[str]): `--model-dir DIR`, `--port N`, `--memory-limit-bytes N`.
 
     Returns:
         int: The exit status.
@@ -297,6 +300,14 @@ def main(argv: list[str]) -> int:
     if model_dir and not Path(model_dir).is_absolute():
         sys.stderr.write("--model-dir must be an absolute path\n")
         return 2
+    given = options.get(footprint_watchdog.LIMIT_OPTION)
+    if given is None:
+        from dreamference.chat import mac_sidecars
+
+        cap = mac_sidecars.unstated_cap(mac_sidecars.SPEECH)
+    else:
+        cap = int(given)
+    footprint_watchdog.start(cap)
     server = make_server(FasterWhisper(model_dir=model_dir), port=port)
     try:
         server.serve_forever()

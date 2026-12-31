@@ -63,6 +63,8 @@ MAX_SCRYPT_N: Final[int] = 2**17
 MIN_PASSPHRASE: Final[int] = 8
 MAX_BYTES: Final[int] = 512 * 1024 * 1024
 MAX_LIST_VERIFY_BYTES: Final[int] = 64 * 1024 * 1024
+#: Windows gives `st_ctime_ns` the creation time, which writing in place leaves as it was.
+CTIME_IS_CHANGE_TIME: Final[bool] = os.name not in {"nt"}
 HEADER_SCAN_BYTES: Final[int] = 8192
 HEADER_DOUBLE_SCAN_BYTES: Final[int] = 2 * HEADER_SCAN_BYTES
 HOP_TIMEOUT_S: Final[int] = 30
@@ -1401,30 +1403,56 @@ class AdminBackups:
             return None
         return key_id, created_at, size
 
-    def _entry_for(self, path: Path, name: str, held_fp: str | None) -> dict[str, Any] | None:
+    @property
+    def _verified_path(self) -> Path:
+        return self.state_dir / "verified.json"
+
+    def _verified_lists(self) -> dict[str, Any]:
+        """What earlier listings decrypted, by backup path: the file as it was, and its date."""
+        try:
+            doc = json.loads(self._verified_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return doc if isinstance(doc, dict) else {}
+
+    def _entry_for(
+        self, path: Path, name: str, held_fp: str | None, known: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """One row of the list; ``known`` is read for, and given, the files that were decrypted."""
         peeked = self._peek_header(path, name)
         if peeked is None:
             return None
         key_id, created_at, size = peeked
-        if held_fp is None or key_id != held_fp:
+        other_key = held_fp is None or key_id != held_fp
+        if other_key or size > MAX_LIST_VERIFY_BYTES:
             return {
                 "file": name,
                 "createdAt": created_at,
                 "verified": False,
-                "needsPassphrase": True,
+                "needsPassphrase": other_key,
             }
-        if size > MAX_LIST_VERIFY_BYTES:
-            return {
-                "file": name,
-                "createdAt": created_at,
-                "verified": False,
-                "needsPassphrase": False,
-            }
+        # Looked at before it is read: a change during the read is seen by the next listing. The
+        # change time and the inode are not set by whoever copies an old writing time onto a file.
+        blob = None
         try:
-            blob = self._read_bounded(path, MAX_LIST_VERIFY_BYTES)
+            info = path.lstat()
+            seen = [held_fp, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
+            if not CTIME_IS_CHANGE_TIME:
+                # Only the content says that it changed: it is read and hashed, not decrypted again.
+                blob = self._read_bounded(path, MAX_LIST_VERIFY_BYTES)
+                seen.append(hashlib.sha256(blob).hexdigest())
+        except (OSError, BackupError):
+            return None
+        was = known.get(str(path))
+        if isinstance(was, list) and was[:-1] == seen:
+            return {"file": name, "createdAt": was[-1], "verified": True}
+        try:
+            if blob is None:
+                blob = self._read_bounded(path, MAX_LIST_VERIFY_BYTES)
             _, verified_at, _, _ = self._open_verified(blob, None, expected_name=name)
         except BackupError:
             return None
+        known[str(path)] = [*seen, verified_at]
         return {"file": name, "createdAt": verified_at, "verified": True}
 
     def backup_entries(self, *, destination: str | None = None) -> list[dict[str, Any]]:
@@ -1443,11 +1471,23 @@ class AdminBackups:
             return []
         held = self.held_key()
         held_fp = self.fingerprint(held[0]) if held is not None else None
+        before = self._verified_lists()
+        here = {str(folder / name) for name in names}
+        # Files that left this folder are forgotten; another destination's stay.
+        known = {
+            path: seen
+            for path, seen in before.items()
+            if path in here or Path(path).parent != folder
+        }
         entries: list[dict[str, Any]] = []
         for name in names:
-            entry = self._entry_for(folder / name, name, held_fp)
+            entry = self._entry_for(folder / name, name, held_fp, known)
             if entry is not None:
                 entries.append(entry)
+        if known != before:
+            # Only a shortcut: a list that cannot be kept is verified again next time.
+            with contextlib.suppress(OSError):
+                self._write_private(self._verified_path, json.dumps(known).encode())
         return entries
 
     def lists(self) -> dict[str, list[str]]:

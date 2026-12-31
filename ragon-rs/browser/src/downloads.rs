@@ -12,7 +12,7 @@ use crate::config::{Access, BrowserConfig};
 use crate::origins::{ValidatedUrl, validate_navigation_url};
 use crate::policy::{CategoryPolicy, MutationPolicy};
 use rustix::fs::AtFlags;
-use rustix::fs::{Mode, OFlags, fchmod, fstat, mkdirat, openat, unlinkat};
+use rustix::fs::{Mode, OFlags, RenameFlags, fchmod, fstat, linkat, mkdirat, openat, renameat_with, unlinkat};
 use rustix::io::Errno;
 use std::fs::File;
 use std::io::{self, Write};
@@ -395,11 +395,12 @@ fn candidate(name: &str, attempt: u32) -> String {
     }
 }
 
-/// A new `0600` file in `home/Downloads/Ragon` that a download streams into. It never replaces
-/// a file and never follows a symlink; `discard` removes the partial file, `finish` keeps it.
+/// A private staging file in `home/Downloads/Ragon`. Only a finished download gets its
+/// final name, without replacing an existing entry or following a symlink.
 pub struct DownloadSink {
     dir: OwnedFd,
     name: String,
+    stage: String,
     file: File,
     path: PathBuf,
     written: usize,
@@ -409,40 +410,22 @@ impl DownloadSink {
     pub fn create(home: &Path, filename: &str) -> io::Result<Self> {
         let dir = open_ragon_dir(home)?;
         let name = sanitize_filename(filename);
-        for attempt in 0..=MAX_COLLISIONS {
-            let candidate = candidate(&name, attempt);
-            let flags =
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            match openat(
-                &dir,
-                candidate.as_str(),
-                flags,
-                Mode::from_bits_truncate(0o600),
-            ) {
-                Ok(fd) => {
-                    let path = std::path::absolute(home)?
-                        .join("Downloads")
-                        .join("Ragon")
-                        .join(&candidate);
-                    return Ok(Self {
-                        dir,
-                        name: candidate,
-                        file: File::from(fd),
-                        path,
-                        written: 0,
-                    });
-                }
-                Err(Errno::EXIST) => continue,
-                Err(Errno::LOOP | Errno::NOTDIR) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "refused symlink in the download path",
-                    ));
-                }
-                Err(err) => return Err(err.into()),
-            }
-        }
-        Err(io::Error::other("too many files with this name"))
+        let suffix = u128::from_ne_bytes(crate::websocket::random_bytes()?);
+        let stage = format!(".ragon-download-{suffix:032x}.partial");
+        let path = std::path::absolute(home)?
+            .join("Downloads")
+            .join("Ragon")
+            .join(&stage);
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = openat(&dir, stage.as_str(), flags, Mode::from_bits_truncate(0o600))?;
+        Ok(Self {
+            dir,
+            name,
+            stage,
+            file: File::from(fd),
+            path,
+            written: 0,
+        })
     }
 
     /// Append `bytes`; past [`MAX_DOWNLOAD_BYTES`] it fails and the caller discards the file.
@@ -455,18 +438,57 @@ impl DownloadSink {
         Ok(())
     }
 
-    /// Flush to disk and return the absolute path.
+    /// Flush to disk, then publish under the first available name.
     pub fn finish(self) -> io::Result<PathBuf> {
-        if let Err(err) = self.file.sync_all() {
-            let _ = unlinkat(&self.dir, self.name.as_str(), AtFlags::empty());
-            return Err(err);
+        self.finish_with(
+            |dir, from, to| renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE),
+            |dir, from, to| linkat(dir, from, dir, to, AtFlags::empty()),
+        )
+    }
+
+    /// [`Self::finish`] with the two ways of naming a file passed in, for the filesystems
+    /// that refuse them.
+    fn finish_with(
+        self,
+        rename_new: impl Fn(&OwnedFd, &str, &str) -> Result<(), Errno>,
+        link: impl Fn(&OwnedFd, &str, &str) -> Result<(), Errno>,
+    ) -> io::Result<PathBuf> {
+        self.file.sync_all()?;
+        for attempt in 0..=MAX_COLLISIONS {
+            let name = candidate(&self.name, attempt);
+            match rename_new(&self.dir, &self.stage, &name) {
+                Ok(()) => return Ok(self.path.with_file_name(name)),
+                Err(Errno::EXIST) => continue,
+                // NFS, SMB and exFAT can lack rename flags. (`NOTSUP` and `OPNOTSUPP` are one
+                // number on Linux and two on macOS.)
+                Err(err) if [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS].contains(&err) => {}
+                Err(err) => return Err(err.into()),
+            }
+            // A hard link never replaces either; `drop` then removes the staging name.
+            match link(&self.dir, &self.stage, &name) {
+                Ok(()) => return Ok(self.path.with_file_name(name)),
+                Err(Errno::EXIST) => continue,
+                // With no hard links either, a name could only be taken with an empty file, which
+                // stays there if the process ends before the move.
+                Err(err) if [Errno::PERM, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS].contains(&err) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Downloads/Ragon is on a filesystem that cannot name a finished download without replacing a file",
+                    ));
+                }
+                Err(err) => return Err(err.into()),
+            }
         }
-        Ok(self.path)
+        Err(io::Error::other("too many files with this name"))
     }
 
     /// Remove the partial file after an error, a cancel, a timeout or the size cap.
-    pub fn discard(self) {
-        let _ = unlinkat(&self.dir, self.name.as_str(), AtFlags::empty());
+    pub fn discard(self) {}
+}
+
+impl Drop for DownloadSink {
+    fn drop(&mut self) {
+        let _ = unlinkat(&self.dir, self.stage.as_str(), AtFlags::empty());
     }
 }
 
@@ -623,6 +645,71 @@ mod tests {
         .unwrap();
         let saved = save_download(&home, "a.txt", b"x").unwrap();
         assert_eq!(std::fs::read(saved).unwrap(), b"x");
+    }
+
+    #[test]
+    fn an_unfinished_sink_leaves_nothing_under_the_final_name() {
+        let home = super::canonical_tempdir();
+        let final_path = home.path().join("Downloads/Ragon/report.txt");
+        let mut interrupted = DownloadSink::create(home.path(), "report.txt").unwrap();
+        interrupted.write(b"partial").unwrap();
+        assert!(
+            !final_path.exists(),
+            "an unfinished download has its final name"
+        );
+
+        let saved = save_download(home.path(), "report.txt", b"complete").unwrap();
+        assert_eq!(saved, final_path);
+        assert_eq!(std::fs::read(saved).unwrap(), b"complete");
+    }
+
+    fn saved_where_names_are_refused(
+        rename_errno: Errno,
+        link_errno: Option<Errno>,
+    ) -> (tempfile::TempDir, io::Result<PathBuf>) {
+        let home = super::canonical_tempdir();
+        save_download(home.path(), "report.txt", b"kept").unwrap();
+        let mut sink = DownloadSink::create(home.path(), "report.txt").unwrap();
+        sink.write(b"complete").unwrap();
+        let saved = sink.finish_with(
+            |_, _, _| Err(rename_errno),
+            |dir, from, to| match link_errno {
+                Some(errno) => Err(errno),
+                None => linkat(dir, from, dir, to, AtFlags::empty()),
+            },
+        );
+        (home, saved)
+    }
+
+    fn assert_published_beside(home: &Path, saved: io::Result<PathBuf>) {
+        let folder = home.join("Downloads/Ragon");
+        let saved = saved.expect("the finished download is kept");
+        assert_eq!(saved, folder.join("report (1).txt"));
+        assert_eq!(std::fs::read(&saved).unwrap(), b"complete");
+        assert_eq!(std::fs::read(folder.join("report.txt")).unwrap(), b"kept");
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 2, "no staging file is left");
+    }
+
+    #[test]
+    fn a_download_is_kept_where_rename_flags_are_refused() {
+        for errno in [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS] {
+            let (home, saved) = saved_where_names_are_refused(errno, None);
+            assert_published_beside(home.path(), saved);
+        }
+    }
+
+    // Taking the name with an empty file first would leave that file there if the process ended
+    // before the move, so such a folder gets an error instead.
+    #[test]
+    fn a_download_is_refused_where_no_name_can_be_published() {
+        for errno in [Errno::PERM, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS] {
+            let (home, saved) = saved_where_names_are_refused(Errno::INVAL, Some(errno));
+            let err = saved.expect_err("no name can be published without a replace");
+            assert_eq!(err.kind(), io::ErrorKind::Unsupported, "{err}");
+            let folder = home.path().join("Downloads/Ragon");
+            assert_eq!(std::fs::read(folder.join("report.txt")).unwrap(), b"kept");
+            assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1, "nothing is left behind");
+        }
     }
 
     #[test]

@@ -100,8 +100,10 @@ def test_load_failure_warns_once_and_does_not_retry(
     assert EmbeddingCalculator.embed_texts(["second"]) is None
     assert EmbeddingCalculator.compute_embeddings({"a.py": "pass"}) == {}
     assert attempts == 1
-    out = capsys.readouterr().out
-    assert ec.EMBEDDING_MODEL in out and "OSError" in out and "keyword only" in out
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert ec.EMBEDDING_MODEL in captured.err
+    assert "OSError" in captured.err and "keyword only" in captured.err
 
 
 def test_compute_embeddings_maps_paths_and_skips_model_when_empty(

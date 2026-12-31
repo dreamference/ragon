@@ -5622,7 +5622,7 @@ class AdminRunner:
         missing_libs = 0
         missing_ocr = 0
         with contextlib.suppress(OSError, ValueError):
-            missing_libs = len(DocsIndexSetup.missing())
+            missing_libs = len(DocsIndexSetup.missing(include_ocr=False))
             missing_ocr = len(DocsIndexSetup.missing_ocr())
         ready = binary_ready and missing_libs == 0
         return {

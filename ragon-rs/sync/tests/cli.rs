@@ -21,7 +21,7 @@ async fn cli_child() {
     };
     let root = PathBuf::from(std::env::var_os("RAGON_SYNC_ROOT").unwrap());
     let environment = Environment {
-        codex_home: root.join("codex"),
+        codex_home: root.join("home/.ragon"),
         home: root.join("home"),
         ragon: root.join("bin/ragon"),
         is_node: std::env::var_os("RAGON_SYNC_NODE").is_some(),
@@ -49,7 +49,7 @@ impl Root {
     fn new(tag: &str) -> Root {
         let dir = std::env::temp_dir().join(format!("ragon-sync-cli-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for sub in ["home", "codex", "bin"] {
+        for sub in ["home/.ragon", "bin"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
         let root = Root(dir);
@@ -71,7 +71,7 @@ impl Root {
     }
 
     fn codex(&self) -> PathBuf {
-        self.0.join("codex")
+        self.0.join("home/.ragon")
     }
 
     fn unit(&self) -> PathBuf {

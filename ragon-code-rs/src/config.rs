@@ -94,7 +94,7 @@ impl Settings {
 
     /// The settings from `config_path`, then the variables `env` gives, which win over the file
     /// and apply without one. `user_config` is the user's own file when `config_path` is the
-    /// repository's: the network keys come from there instead.
+    /// repository's: its network settings and memory ceilings come from the user file.
     fn load_with(
         config_path: Option<PathBuf>,
         user_config: Option<PathBuf>,
@@ -126,10 +126,21 @@ impl Settings {
     ///
     /// The memory ceilings and `code_index_min_interval_s` are not honoured from the repository's
     /// own file (`config_in_repo`): each prints one line naming the key. A file that does not
-    /// parse prints one line naming it and the error, and the defaults stand.
+    /// parse prints one line naming it and the error, and its settings are ignored.
     fn read_file(&mut self, user_config: Option<&Path>) -> Vec<String> {
         let settings = self;
         let mut warnings = Vec::new();
+        let user = user_config
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| text.parse::<toml::Table>().ok());
+        if let Some(user) = user.as_ref() {
+            if let Some(value) = nonnegative_integer(user, "code_index_memory_ceiling_mb") {
+                settings.memory_ceiling_mb = value;
+            }
+            if let Some(value) = nonnegative_integer(user, "code_index_small_ceiling_mb") {
+                settings.small_ceiling_mb = value;
+            }
+        }
         let Some(path) = settings.config_path.clone() else {
             return warnings;
         };
@@ -140,20 +151,14 @@ impl Settings {
             Ok(table) => table,
             Err(err) => {
                 warnings.push(format!(
-                    "cannot parse {}: {}; using the defaults",
+                    "cannot parse {}: {}; ignoring the file",
                     path.display(),
                     err.to_string().trim().replace('\n', " ")
                 ));
                 return warnings;
             }
         };
-        let int = |key: &str| {
-            table
-                .get(key)
-                .and_then(toml::Value::as_integer)
-                .filter(|v| *v >= 0)
-                .map(|v| v as u64)
-        };
+        let int = |key: &str| nonnegative_integer(&table, key);
         let mut limit = |key: &str| {
             if settings.config_in_repo && table.contains_key(key) {
                 warnings.push(format!(
@@ -173,14 +178,10 @@ impl Settings {
             if table.contains_key("vllm_host") {
                 ignored_once(settings.config_path.as_deref(), "vllm_host");
             }
-            user_config
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .and_then(|t| t.parse::<toml::Table>().ok())
-                .and_then(|user| {
-                    user.get("vllm_host")
-                        .and_then(toml::Value::as_str)
-                        .map(str::to_string)
-                })
+            user.as_ref()
+                .and_then(|table| table.get("vllm_host"))
+                .and_then(toml::Value::as_str)
+                .map(str::to_string)
         } else {
             table
                 .get("vllm_host")
@@ -232,6 +233,14 @@ impl Settings {
         }
         warnings
     }
+}
+
+fn nonnegative_integer(table: &toml::Table, key: &str) -> Option<u64> {
+    table
+        .get(key)
+        .and_then(toml::Value::as_integer)
+        .filter(|value| *value >= 0)
+        .map(|value| value as u64)
 }
 
 /// The user's own settings file, under the home directory.
@@ -429,6 +438,29 @@ ragon_code_layers = "exact"
             Settings::default().memory_ceiling_mb,
             "negative values are ignored"
         );
+    }
+
+    #[test]
+    fn user_memory_ceilings_apply_with_repository_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("dreamference.toml");
+        let user = dir.path().join("config.toml");
+        std::fs::write(
+            &user,
+            "code_index_memory_ceiling_mb = 1024\ncode_index_small_ceiling_mb = 512\n",
+        )
+        .unwrap();
+        std::fs::write(&file, "code_index_row_limit = 7\n").unwrap();
+
+        let settings = Settings::load_with(Some(file.clone()), Some(user.clone()), |_| None);
+        assert_eq!(settings.row_limit, 7);
+        assert_eq!(settings.memory_ceiling_mb, 1024);
+        assert_eq!(settings.small_ceiling_mb, 512);
+
+        std::fs::write(&file, "code_index_row_limit = [").unwrap();
+        let settings = Settings::load_with(Some(file), Some(user), |_| None);
+        assert_eq!(settings.memory_ceiling_mb, 1024);
+        assert_eq!(settings.small_ceiling_mb, 512);
     }
 
     #[test]

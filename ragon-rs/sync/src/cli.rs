@@ -34,6 +34,8 @@ use crate::config::DeviceFile;
 use crate::config::Settings;
 
 pub const UNIT_NAME: &str = "ragon-sync.service";
+/// The one unit of the account is for `~/.ragon`; another folder neither writes nor stops it.
+const FOREIGN_HOME: &str = "CODEX_HOME names another folder than your own .ragon";
 
 const USAGE: &str = "Usage: ragon sync enable [--code N] [--name NAME] [--port N] | status [--json] | disable | forget | exclude <folder> | agent [--once] | handover <thread>";
 
@@ -296,6 +298,10 @@ async fn enable(args: &[String], environment: &Environment) -> i32 {
             }
         }
     }
+    if cfg!(target_os = "linux") && !no_unit && !ragon_web_server::is_owner_home(codex_home, &environment.home) {
+        println!("No service was installed: {FOREIGN_HOME}. Run `ragon sync agent` to sync this folder.");
+        return 0;
+    }
     if no_unit {
         println!("Start the agent with `ragon sync agent`.");
         return 0;
@@ -381,7 +387,12 @@ fn status(environment: &Environment, as_json: bool) -> i32 {
 fn disable(environment: &Environment) -> i32 {
     let mut code = 0;
     let unit = unit_path(&environment.home);
-    if unit.exists() {
+    // Ownership first: the owner's `enable` may write the unit while this command runs.
+    if !ragon_web_server::is_owner_home(&environment.codex_home, &environment.home) {
+        if unit.exists() {
+            println!("The sync service of your own .ragon is left alone: {FOREIGN_HOME}.");
+        }
+    } else if unit.exists() {
         if let Err(err) = systemctl(&["disable", "--now", UNIT_NAME]) {
             eprintln!("{err}");
             code = 1;

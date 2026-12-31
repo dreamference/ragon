@@ -415,7 +415,7 @@ def signing(tmp_path, monkeypatch):
         f'echo "$*" >> "{tmp_path}/codesign.log"\n'
         'for file in "$@"; do :; done\n'
         'case "$1" in\n'
-        '    --verify) exec grep -aq "signed by" "$file";;\n'
+        '    --verify) LC_ALL=C exec grep -aq "signed by" "$file";;\n'
         '    --force) [ -z "$REFUSE" ] || exit 1; printf "signed by %s" "$3" >> "$file";;\n'
         "    *) exit 64;;\n"
         "esac\n"
@@ -436,6 +436,7 @@ def test_a_built_tarball_is_signed_whole_and_nothing_of_it_is_started(
     tmp_path, signing, monkeypatch
 ):
     """#3944: the signing job has the identity, so no program of the tarball may run there."""
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
     monkeypatch.setenv("MAC_SIGN_IDENTITY", "ABCDEF")
     monkeypatch.setenv("MAC_SIGN_KEYCHAIN", "/tmp/k.keychain")
     with tarfile.open(signing) as tar:

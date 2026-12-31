@@ -290,11 +290,12 @@ class DocsIndexSetup:
         return str(path.parent / f".{path.name}.pin")
 
     @classmethod
-    def missing(cls, machine: str | None = None) -> list[str]:
+    def missing(cls, machine: str | None = None, *, include_ocr: bool = True) -> list[str]:
         """Says what is not installed at its pin.
 
         Args:
             machine (Optional[str]): `aarch64` or `x86_64`; this machine's by default.
+            include_ocr: Whether to check the optional OCR runtime too.
 
         Returns:
             List[str]: The installed names that are missing or stale; empty when all are current.
@@ -314,7 +315,9 @@ class DocsIndexSetup:
             target = str(pathlib.Path(DOCS_MODEL_DIR) / name)
             if not pathlib.Path(target).is_file() or cls.sha256(target) != sha:
                 out.append(name)
-        return out + cls.missing_ocr(machine)
+        if include_ocr:
+            out.extend(cls.missing_ocr(machine))
+        return out
 
     @classmethod
     def missing_ocr(cls, machine: str | None = None) -> list[str]:
