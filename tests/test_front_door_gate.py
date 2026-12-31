@@ -1821,7 +1821,11 @@ def test_cancelled_unplaced_request_records_zero_model_tokens(signed_in):
     machines = (front, *front.others)
     (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 9, "nodes": {}}')
     auth = f"Authorization: Bearer {credentials['key']}"
-    body = {"model": "m", "input": "A request with enough words to estimate its prompt.", "stream": True}
+    body = {
+        "model": "m",
+        "input": "A request with enough words to estimate its prompt.",
+        "stream": True,
+    }
 
     def running():
         return sum(machine.engine.running for machine in machines)
@@ -1834,9 +1838,7 @@ def test_cancelled_unplaced_request_records_zero_model_tokens(signed_in):
         return json.loads(answer)["position"]
 
     def account_cancellations():
-        return [
-            row for row in counted_for_accounts(front)[0] if row["outcome"] == "client-gone"
-        ]
+        return [row for row in counted_for_accounts(front)[0] if row["outcome"] == "client-gone"]
 
     def key_usage():
         days = ModelGateKeyUsage.read(front.folder / "runtime" / KEY_USAGE_FILE)
@@ -1854,7 +1856,7 @@ def test_cancelled_unplaced_request_records_zero_model_tokens(signed_in):
             front.until(lambda: position() == 1)
         front.until(lambda: len(account_cancellations()) == 1)
         front.until(lambda: key_usage().get("requests") == 1)
-        queued, = account_cancellations()
+        (queued,) = account_cancellations()
         assert queued["node"] is None
         assert (queued["tokens_in"] or 0, queued["tokens_out"] or 0) == (0, 0)
         assert (key_usage()["input_tokens"], key_usage()["output_tokens"]) == (0, 0)
