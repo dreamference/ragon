@@ -53,9 +53,8 @@ use serde_json::value::RawValue;
 const MCP_PREFIX: &str = "mcp__";
 
 /// What Codex appends to an MCP tool's description for Code Mode: the tool's JavaScript binding
-/// inside `exec` (`tools.mcp__<server>__<name>`). Always left out: the tool is offered to the model
-/// as a function under its own name, and a description naming it differently invites calls to a
-/// name that was not offered.
+/// inside `exec` (`tools.mcp__<server>__<name>`). The code index tools keep it when the model
+/// can call `exec`. Their direct function names are still set separately.
 const CODE_MODE_SUFFIX: &str = "\n\nexec tool declaration:";
 
 /// The longest server `instructions` carried to the model, in characters. An MCP server sends
@@ -82,6 +81,7 @@ pub fn flatten(tools: Vec<Value>) -> Vec<Value> {
 pub fn flatten_with(tools: Vec<Value>, exec_as_function: bool, custom_tools_dropped: bool) -> Vec<Value> {
     let orphaned: Vec<bool> =
         tools.iter().map(|tool| custom::is_orphaned_wait(tool, &tools, exec_as_function, custom_tools_dropped)).collect();
+    let exec_offered = (exec_as_function || !custom_tools_dropped) && tools.iter().any(custom::is_translated);
     let mut taken: HashSet<String> = tools
         .iter()
         .filter(|tool| tool["type"] != "namespace")
@@ -126,7 +126,8 @@ pub fn flatten_with(tools: Vec<Value>, exec_as_function: bool, custom_tools_drop
                     suffix += 1;
                 }
             }
-            if let Some(description) = function["description"].as_str()
+            if !(exec_offered && namespace == "mcp__ragon_code")
+                && let Some(description) = function["description"].as_str()
                 && let Some(end) = description.find(CODE_MODE_SUFFIX)
             {
                 function["description"] = Value::String(description[..end].to_string());
@@ -330,7 +331,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5298: the request strips the code tools’ exec declarations"]
     fn code_tool_descriptions_name_the_exec_binding_when_exec_is_offered() {
         let exec = json!({"type": "custom", "name": "exec", "description": "Runs JavaScript."});
         let namespace = |name: &str| {
