@@ -511,9 +511,8 @@ fn sent_before(event: &Value, since_ms: u64) -> bool {
     event.get("origin_server_ts").and_then(Value::as_u64).is_some_and(|sent| sent < since_ms)
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
-}
+/// The bridge's start: taken at this process's first try to start Matrix, and kept by the retries.
+static STARTED_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
 /// A room message's own words without the bot's name, when it addresses the bot (MESSENGER_GROUPS
 /// GR-3): its `m.mentions` names the bot (a reply to the bot names it too), or, from a client that
@@ -1029,6 +1028,7 @@ pub(crate) async fn start_client(
     accounts: bool,
     groups: bool,
 ) -> Result<tokio::task::JoinHandle<()>, MatrixError> {
+    let since_ms = *STARTED_MS.get_or_init(crate::hub::now_ms);
     let identity = api.request(reqwest::Method::GET, "/_matrix/client/v3/account/whoami", None, Duration::from_secs(30)).await?;
     if identity["user_id"].as_str() != Some(config.user_id.as_str()) {
         return Err(MatrixError { errcode: "M_FORBIDDEN".into(), error: "Matrix bot identity differs from its configuration".into() });
@@ -1036,14 +1036,14 @@ pub(crate) async fn start_client(
     let posted: Posted = Arc::default();
     let renderer = Renderer { api: api.clone(), user_id: config.user_id.clone(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default(), unshown: crate::hub::Unshown::to(&hub) };
     tokio::spawn(renderer.run(outbound));
-    Ok(tokio::spawn(Syncer { api, dir, hub, posted, accounts, groups, since_ms: now_ms() }.run()))
+    Ok(tokio::spawn(Syncer { api, dir, hub, posted, accounts, groups, since_ms }.run()))
 }
 
 /// For tests: a syncer and a renderer sharing their approval map.
 pub fn pair_for_tests(api: MatrixApi, dir: PathBuf, user_id: &str, hub: mpsc::UnboundedSender<Inbound>) -> (Syncer, Renderer) {
     let posted: Posted = Arc::default();
     let renderer = Renderer { api: api.clone(), user_id: user_id.to_string(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default(), unshown: crate::hub::Unshown::to(&hub) };
-    (Syncer { api, dir, hub, posted, accounts: true, groups: false, since_ms: now_ms() }, renderer)
+    (Syncer { api, dir, hub, posted, accounts: true, groups: false, since_ms: crate::hub::now_ms() }, renderer)
 }
 
 #[cfg(test)]

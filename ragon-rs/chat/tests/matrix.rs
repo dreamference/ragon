@@ -1232,3 +1232,33 @@ async fn bug_3729_an_approval_that_matrix_does_not_take_is_reported_to_the_hub()
     renderer.render(Outbound::Approval { chat: chat.clone(), id: "ab".into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] }).await;
     assert_eq!(inbound.try_recv().ok(), Some(Inbound::NotShown { chat, approval: "ab".into() }));
 }
+
+/// #4826: the adapter's start is tried again after a failure; what was sent since the first try is
+/// still read.
+#[tokio::test]
+async fn a_retried_start_still_reads_what_was_sent_since_the_bridge_started() {
+    let (stand, root) = stand_in().await;
+    let (dir, config) = setup("retried-start", &root);
+    ragon_chat::store::MatrixState::update(&dir, |state| {
+        state.next_batch = Some("s1".into());
+        true
+    })
+    .unwrap();
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let down = MatrixConfig { homeserver: format!("http://{}:9", std::net::Ipv4Addr::LOCALHOST), ..config.clone() };
+    let (_first, outbound) = mpsc::unbounded_channel();
+    assert!(ragon_chat::matrix::start(&down, dir.clone(), hub.clone(), outbound, false, false).await.is_err());
+
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let sent = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut batch = message("!dm:x", OWNER, "sent between the two tries");
+    batch["rooms"]["join"]["!dm:x"]["timeline"]["events"][0]["origin_server_ts"] = json!(sent);
+    stand.syncs.lock().unwrap().push_back(batch);
+
+    let (_second, outbound) = mpsc::unbounded_channel();
+    ragon_chat::matrix::start(&config, dir.clone(), hub, outbound, false, false).await.unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(5), inbound.recv()).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(received.unwrap().unwrap(), Inbound::Text { chat: "matrix:!dm:x".into(), text: "sent between the two tries".into() });
+}
