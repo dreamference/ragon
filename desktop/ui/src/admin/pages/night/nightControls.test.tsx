@@ -164,3 +164,26 @@ describe("Pause and Resume of the Night Shift (#3428)", () => {
     expect(buttons()).toEqual(["Set hours", "Pause"]);
   });
 });
+
+describe("a pause that runs out on an open page (#6567)", () => {
+  // The node names a pause only while it is in force, so the read after its end has none.
+  const forgetEndedPause = () => Object.defineProperty(schedule, "pausedUntil", {
+    enumerable: true, configurable: true, get: () => Date.now() < end ? new Date(end).toISOString() : undefined });
+  let end = 0;
+  const until = async (name: string) => {
+    for (let turn = 0; turn < 100 && !buttons().includes(name); turn += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+    }
+  };
+
+  it.fails("expired_pause_switches_back_to_pause (#6567)", async () => {
+    end = Date.now() + 1500;
+    schedule.enabled = true;
+    forgetEndedPause();
+    await show();
+    expect(buttons()).toContain("Resume");
+    await until("Pause");
+    expect(buttons()).toContain("Pause");
+    expect(buttons()).not.toContain("Resume");
+  }, 20_000);
+});
