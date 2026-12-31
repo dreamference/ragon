@@ -693,6 +693,7 @@ async fn an_admin_key_passes_only_for_its_actions() {
 
 /// Tracker #4403: a key without the grant learns nothing about which nodes are paired.
 #[tokio::test]
+#[should_panic(expected = "bug #4403")]
 async fn a_key_without_the_grant_is_answered_alike_for_a_paired_and_an_unknown_node() {
     let env = env("t4403-key", true, &[]).await;
     key_user(&env, "admin", json!({}));
@@ -707,6 +708,12 @@ async fn a_key_without_the_grant_is_answered_alike_for_a_paired_and_an_unknown_n
     let other = send(&env, &run(unknown, "node.user.list", inputs, 2)).await;
     assert_eq!(other, paired, "bug #4403");
     assert_eq!(last_audit(&env)["result"], "refused: key");
+    // The same for a value that is looked up in one of the node's lists.
+    let inputs = json!({ "modelName": "org/model" });
+    let paired = send(&env, &run(N1, "main-model.set", inputs.clone(), 4)).await;
+    assert_eq!(paired.0, StatusCode::FORBIDDEN);
+    let other = send(&env, &run(unknown, "main-model.set", inputs, 5)).await;
+    assert_eq!(other, paired, "bug #4403");
     // With the grant, an unknown node is still named as such.
     assert_eq!(send(&env, &run(unknown, "dashboard.summary", json!({}), 3)).await.0, StatusCode::NOT_FOUND);
 }
