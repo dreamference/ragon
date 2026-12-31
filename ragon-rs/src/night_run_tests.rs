@@ -460,6 +460,40 @@ fn with_a_sign_in_only_its_proven_primary_is_asked_to_judge() {
 }
 
 #[test]
+#[ignore = "bug #5459"]
+fn private_ca_primary_judges_without_preloaded_trust() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = runtime.block_on(async {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{"id": "served"}]
+            })))
+            .mount(&server)
+            .await;
+        server
+    });
+    let info = json!({"node_id": "p1", "primary_id": "p1", "accounts": false, "follows": null});
+    let gate = crate::test_tls_gate::TlsGate::with_info(&server.uri(), Some(info.to_string()));
+    let home = crate::auth::ragon_home().unwrap();
+    crate::auth::test_sign_in::sign_in(&home, "p1", &gate.ca_pem, None);
+
+    let logs = tempfile::tempdir().unwrap();
+    assert!(
+        server_judge(&gate.gate, logs.path()).is_some(),
+        "the stored primary binding should allow model discovery in a fresh process"
+    );
+}
+
+#[test]
 fn the_primary_signed_in_to_judges_and_gets_its_own_bearer() {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
