@@ -912,6 +912,70 @@ async fn a_bound_bridge_hands_its_conversation_to_the_account_s_home_and_keeps_n
     daemon.abort();
 }
 
+/// A migration that was rolled back leaves a conversation in the account's home and one in the
+/// bridge's folder. The next hand-over keeps the threads of both, whichever side moved last.
+#[tokio::test]
+#[ignore = "bug #6707"]
+async fn a_hand_over_loses_no_thread_of_the_account_s_or_of_the_folder_s_conversation() {
+    for (name, account_ms, folder_ms) in [("folder-newer", 10_u64, 20_u64), ("account-newer", 20, 10)] {
+        let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-{name}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let state = dir.0.join("state");
+        std::fs::create_dir_all(state.join("signal-cli")).unwrap();
+        let log = dir.0.join("signal-cli.log");
+        // Each side has a full list: one thread of its own and seven both know.
+        let side = |own: &str, ms: u64| {
+            let recent: Vec<Value> = std::iter::once(own.to_string())
+                .chain((1..8).map(|n| format!("th-both-{n}")))
+                .map(|id| json!({ "id": id, "title": id }))
+                .collect();
+            json!({ "current": own, "recent": recent, "lastActivityMs": ms })
+        };
+        let kept = Arc::new(Mutex::new(Some(side("th-account", account_ms))));
+        let (seen_tx, _seen) = tokio::sync::mpsc::unbounded_channel();
+        let port = fake_ragon_web_keeping(seen_tx, "off", false, None, kept.clone(), None).await;
+        Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".to_string(),
+            own_uuid: Some("bridge".to_string()),
+            owner: Some(Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+            binding: None,
+            port,
+            node: "test-node".to_string(),
+            signal_cli: support::python(),
+            signal_cli_args: support::fixture(Some(&log), &[], true),
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: Delivery::Edit,
+        }
+        .save(&state)
+        .unwrap();
+        ragon_signal::state::Conversation::from_json(&side("th-folder", folder_ms)).save(&state).unwrap();
+        let binding = ragon_signal::state::AccountBinding { username: "ada".into(), key: "sk-ragon-bound".into(), identity: "+15550000".into() };
+        ragon_signal::state::save_binding(&state, &binding).unwrap();
+        let daemon = {
+            let state = state.clone();
+            tokio::spawn(async move { ragon_signal::serve::serve(&state, None).await })
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while state.join("conversation.json").exists() {
+            assert!(tokio::time::Instant::now() < deadline, "{name}: the folder's copy was never handed over");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let held = ragon_signal::state::Conversation::from_json(&kept.lock().unwrap().clone().expect("the account's conversation"));
+        daemon.abort();
+        let (newer, older) = if folder_ms > account_ms { ("th-folder", "th-account") } else { ("th-account", "th-folder") };
+        assert_eq!(held.current.as_deref(), Some(newer), "{name}: the side that moved last gives the thread in use");
+        let ids: Vec<&str> = held.recent.iter().map(|t| t.id.as_str()).collect();
+        assert!(ids.contains(&newer) && ids.contains(&older), "{name}: a conversation was lost: {ids:?}");
+        assert_eq!(ids.first(), Some(&newer), "{name}: {ids:?}");
+        assert_eq!(ids.len(), 8, "{name}: the list keeps its bound: {ids:?}");
+    }
+}
+
 #[tokio::test]
 async fn auto_commands_reach_ragon_web_over_get_patch_and_post() {
     let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-auto-{}", std::process::id())));
