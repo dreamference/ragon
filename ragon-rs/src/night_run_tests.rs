@@ -62,6 +62,7 @@ case "$mode" in
     msg='Changed hello.txt.'
     ;;
   stall) msg="I'll make the change now." ;;
+  unrecorded) echo "call $n" > "$wt/hello.txt"; for f in "$root"/night/tasks/*.lock; do rm "$f"; mkdir "$f"; done; msg='Changed hello.txt.' ;;
   held) mkdir "$wt/held"; echo x > "$wt/held/file"; echo held/ >> "$root/repo/.git/info/exclude"; chmod 500 "$wt/held"; msg='Nothing needed changing.' ;;
   *) msg='Nothing needed changing.' ;;
 esac
@@ -157,6 +158,27 @@ fn three_attempts_the_regression_filter_keeps_the_one_whose_tests_pass() {
     let calls = read(&dir.parent().unwrap_or(&dir).join("calls"));
     assert_eq!(calls.lines().filter(|l| l.starts_with("exec")).count(), 3);
     assert_eq!(calls.lines().filter(|l| l.starts_with("sandbox")).count(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #6719"]
+fn a_failed_status_write_is_not_reported_as_done() {
+    let (repo, dir, fake) = setup("unrecorded", &["unrecorded"]);
+    let id = queue(&dir, &repo, None, "Add hello.txt");
+    let outcome = run(&dir, &options(&fake));
+    assert_eq!(task(&dir, &id)["status"], "running", "the fixture did not make the final write fail");
+    assert!(!outcome.lines.contains(&format!("{id}: done")), "{:?}", outcome.lines);
+    let said = format!("{id}: could not record done: ");
+    assert!(outcome.lines.iter().any(|line| line.starts_with(&said)), "{:?}", outcome.lines);
+    let report = read(outcome.report.as_deref().unwrap_or(Path::new("/nonexistent")));
+    assert!(report.contains("1 not recorded"), "{report}");
+    assert!(report.contains(&format!("- {id} (needs a look): Add hello.txt — ")), "{report}");
+    assert!(report.contains("could not record done: could not lock"), "{report}");
+    assert!(!report.contains("finished, its changes are on a branch") && !report.contains("ready to apply"), "{report}");
+    assert!(!report.contains(&format!("ragon night apply {id}` brings it")), "{report}");
+    // The committed change stays findable.
+    assert!(report.contains(&format!("- Branch: `night/{id}`")), "{report}");
 }
 
 #[cfg(unix)]
