@@ -835,6 +835,7 @@
 /runs/6132.sh                                   @dreamference/messengers
 /runs/6133.sh                                   @dreamference/messengers
 /runs/6191.sh                                   @dreamference/messengers
+/runs/6491.sh                                     @dreamference/quality
 /ragon-rs/chat/                                  @dreamference/messengers
 /ragon-rs/chat/deploy/ragon-kakao-relay.service      @dreamference/messengers
 /ragon-rs/chat/deploy/relay.conf.example             @dreamference/messengers
