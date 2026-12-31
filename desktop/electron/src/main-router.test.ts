@@ -1480,7 +1480,7 @@ it("keeps the clean-up's snapshot when another window saves its own chat's link 
   expect(left()).toEqual(["deleted", "started"]);
   const cleaned = prefs.read().worktreeThreads as typeof links;
   expect(cleaned.removed.snapshot).toMatch(/^[0-9a-f]{40}$/);
-  const save = (window: BrowserWindow, worktreeThreads: object, previousLinks: object = links) =>
+  const save = (window: BrowserWindow, worktreeThreads: object, previousLinks: Record<string, unknown> = links) =>
     handle({ type: "prefs/write", values: { worktreeThreads }, previousLinks }, window);
   // Both windows still hold the links as they were before the clean-up.
   const { deleted: _, ...others } = links;
