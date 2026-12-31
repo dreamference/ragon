@@ -748,6 +748,13 @@ pub enum Resolution {
 /// Runs the tiers.
 pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
     if let Some(host) = inputs.configured.as_deref().filter(|host| !host.trim().is_empty()) {
+        if let Ok(url) = reqwest::Url::parse(host)
+            && url.domain().is_some_and(|domain| domain.split('.').any(|label| label.len() > 63))
+        {
+            return Resolution::Refused(
+                "The configured model server hostname has a DNS label longer than 63 bytes. Correct the model server address.".into(),
+            );
+        }
         return match &inputs.primary {
             Some(id) if inputs.saved => saved_host(host, id, inputs, browser),
             _ => Resolution::Host(host.to_string()),
@@ -3292,7 +3299,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6523: an overlong DNS label reaches the primary lookup"]
     fn an_explicit_invalid_dns_label_does_not_wait() {
         let browser = Fixed::new(vec![]);
         let resolve_host = |host: String| {
