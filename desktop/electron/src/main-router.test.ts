@@ -1467,6 +1467,13 @@ it("cleans up no checkout that another window has reserved (bug #6311)", async (
   expect(left()).toEqual(["moving", "sending", "started"]);
 });
 
+it.fails("cleans up no checkout whose chat is open in another window (bug #6318)", async () => {
+  const { handle, other, cleanUp, left } = await cleanupFixture(["open", "unused", "started"], 2);
+  await handle({ type: "window/showing", view: "work", thread: "open" }, other);
+  await expect(cleanUp()).resolves.toMatchObject({ errors: [] });
+  expect(left()).toEqual(["open", "started"]);
+});
+
 it("reports an unconfirmed Night Shift start within 30 seconds (bug #5634)", async () => {
   const f = fixture();
   fixtureProgram(f.home, "RAGON_ADMIN");
