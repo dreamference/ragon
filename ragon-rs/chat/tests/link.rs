@@ -461,12 +461,13 @@ async fn card_answered_after_ragon_web_went(tag: &str, restarted: bool) -> Strin
     };
 
     // `ragon web` goes away and the agent's side of its tab closes: the link is in backoff.
+    let port = web.port;
     web.stop().await;
     tab.unwrap().send(json!("close")).unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     let mut web_again = None;
     if restarted {
-        web_again = Some(web.restart(&scratch.dir, &codex_home).await);
+        web_again = Some(RunningWeb::restart_after_stop(&scratch.dir, &codex_home, port).await);
         let (frame, reply) = next_frame(&mut app_server).await;
         assert_eq!(frame["method"], "initialize");
         reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
