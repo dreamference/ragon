@@ -540,7 +540,7 @@ fn held_by(session: &Session) -> Option<HeldBy> {
         Err(err) => {
             return Some(HeldBy {
                 reason: format!("could not look for other git repositories in session {} ({err}).", session.id),
-                steps: vec!["Repair what the message in brackets names.".to_string(), last],
+                steps: vec![moved_hint(session).unwrap_or_else(|| "Repair what the message in brackets names.".to_string()), last],
             });
         }
     };
@@ -654,13 +654,15 @@ fn keep_commit(session: &Session, commit: &str) -> Result<String, String> {
 /// data of every worktree whose folder is gone.
 fn remove(session: &Session) -> Option<String> {
     let checkout = session.checkout.to_string_lossy();
-    let remove_entry = || git(&session.source, &["worktree", "remove", "--force", &checkout], None);
+    // Asked while the checkout is there: it is what tells where a moved repository is.
+    let repository = repository_of(session);
+    let remove_entry = || git(&repository, &["worktree", "remove", "--force", &checkout], None);
     let _ = remove_entry();
     // What git left, of a locked worktree for one.
     let _ = std::fs::remove_dir_all(&session.checkout);
     // The entry of a checkout git refused to remove, one with a broken `.git` for one. It holds the branch.
     let _ = remove_entry();
-    let _ = git(&session.source, &["branch", "-D", &session.branch], None);
+    let _ = git(&repository, &["branch", "-D", &session.branch], None);
     let names = || std::fs::read_dir(&session.home).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
     for name in names().filter(|name| name == RECORD || user_pid(name).is_some() || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
         let _ = std::fs::remove_file(session.home.join(name));
@@ -780,7 +782,7 @@ pub fn command(codex_home: &Path, cwd: &Path, line: &str, in_session: bool) -> (
 fn session_source(cwd: &Path, session: &Session) -> PathBuf {
     let here = git_text(cwd, &["rev-parse", "--show-toplevel"]).map(|top| canonical(Path::new(&top)));
     match here {
-        Some(here) if here != session.checkout && same_repository(&here, &session.source) => here,
+        Some(here) if here != session.checkout && is_of(&here, session) => here,
         _ => session.source.clone(),
     }
 }
@@ -788,6 +790,37 @@ fn session_source(cwd: &Path, session: &Session) -> PathBuf {
 fn same_repository(a: &Path, b: &Path) -> bool {
     let common = |dir: &Path| git_text(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(|path| canonical(Path::new(&path)));
     common(a).is_some() && common(a) == common(b)
+}
+
+/// Whether `dir` is a checkout of the session's repository. The recorded path is where it was when
+/// the session was made; after a move and `git worktree repair` only the session's checkout knows it.
+fn is_of(dir: &Path, session: &Session) -> bool {
+    // Without its `.git` git would answer for a repository around the folder.
+    same_repository(dir, &session.source) || (session.checkout.join(".git").exists() && same_repository(dir, &session.checkout))
+}
+
+/// Where to run git for the session's branch and worktree entry: where it was made from, or, once
+/// that is no longer its repository, the git folder the checkout names.
+fn repository_of(session: &Session) -> PathBuf {
+    let checkout = &session.checkout;
+    if checkout.join(".git").exists()
+        && !same_repository(&session.source, checkout)
+        && let Some(common) = git_text(checkout, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    {
+        return PathBuf::from(common);
+    }
+    session.source.clone()
+}
+
+/// What to do about a checkout git cannot read because its repository is not where it was.
+fn moved_hint(session: &Session) -> Option<String> {
+    (session.checkout.is_dir() && !session.source.exists()).then(|| {
+        format!(
+            "Its repository is no longer at {}. If you moved it, run this in its new folder: git worktree repair {}",
+            session.source.display(),
+            session.checkout.display()
+        )
+    })
 }
 
 fn find(codex_home: &Path, cwd: &Path, id: &str) -> Result<Session, String> {
@@ -869,7 +902,7 @@ fn list(codex_home: &Path, cwd: &Path) -> Vec<String> {
     let here = git_text(cwd, &["rev-parse", "--show-toplevel"]).map(|top| canonical(Path::new(&top)));
     let found: Vec<Session> = sessions(codex_home)
         .into_iter()
-        .filter(|session| here.as_ref().is_none_or(|here| same_repository(here, &session.source) || *here == session.checkout))
+        .filter(|session| here.as_ref().is_none_or(|here| is_of(here, session) || *here == session.checkout))
         .collect();
     if found.is_empty() {
         return vec!["No worktree sessions for this repository.".to_string()];
@@ -928,7 +961,7 @@ fn apply_session(mut session: Session, into: &Path) -> (Vec<String>, i32) {
     let commit = git_text(&session.checkout, &["rev-parse", "--verify", "--quiet", "HEAD"]);
     let tree = match current_tree(&session.checkout) {
         Ok(tree) => tree,
-        Err(err) => return (vec![err], 1),
+        Err(err) => return (std::iter::once(err).chain(moved_hint(&session)).collect(), 1),
     };
     let from = session.applied.clone().unwrap_or_else(|| session.base.clone());
     match apply_between(into, &from, &tree, &session.branch) {
@@ -1945,7 +1978,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6676"]
     fn a_session_of_a_moved_repository_can_be_applied_or_discarded() {
         let fixture = Fixture::new("moved");
         let (home, repo) = (fixture.home(), fixture.repo());
