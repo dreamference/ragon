@@ -279,6 +279,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6730"]
+    fn an_empty_stored_image_is_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path(), "s");
+        let id = svc.search.store.persist("https://example.test/e.png", b"some bytes", "", None).unwrap();
+        std::fs::File::create(svc.search.store.path(&id)).unwrap();
+        let jpg = svc.handle(&request("GET", &format!("/images/{id}.jpg"), &[]), &mut std::io::empty());
+        assert_eq!((jpg.status, jpg.cache_control), (404, None));
+    }
+
+    #[test]
     fn post_search_checks_path_token_and_length_before_searching() {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(dir.path(), "tok");

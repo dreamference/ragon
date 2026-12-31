@@ -273,6 +273,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6730"]
+    fn an_empty_file_counts_as_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let source = "https://example.test/empty.png";
+        let id = store.persist(source, &png(), "", None).unwrap();
+        std::fs::File::create(store.path(&id)).unwrap();
+        assert_eq!(store.lookup_source(source), None);
+        assert_eq!(store.lookup_id(&id), None);
+    }
+
+    #[test]
     fn garbage_collection_drops_the_old_then_the_oldest_over_the_cap() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();

@@ -7,6 +7,7 @@ this reason. The hardened downloader's SSRF assertions are the load-bearing part
 
 import io
 import json
+import os
 import pathlib
 import re
 
@@ -210,6 +211,32 @@ def test_rewriting_a_stored_image_never_leaves_a_half_written_file_to_serve(tmp_
     store.persist("http://img.example/a.jpg", _jpeg("red"), "a", 1)
     assert seen and all(content == original for content in seen)
     assert pathlib.Path(store.path(file_id)).read_bytes() == original
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6730: an empty stored image counts as stored")
+def test_an_empty_stored_file_counts_as_absent(tmp_path):
+    store = ImageStore(str(tmp_path))
+    file_id = store.persist("http://img.example/a.jpg", _jpeg("red"), "a", 1)
+    pathlib.Path(store.path(file_id)).write_bytes(b"")
+    assert store.lookup_source("http://img.example/a.jpg") is None
+    assert store.lookup_id(file_id) is None
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6730: a new image is not flushed before its row")
+def test_a_new_image_is_flushed_before_its_row_is_recorded(tmp_path, monkeypatch):
+    store = ImageStore(str(tmp_path))
+    real_fsync = os.fsync
+    flushed = []
+
+    def watching_fsync(descriptor):
+        row = store._db.execute("SELECT COUNT(*) FROM images").fetchone()[0]
+        flushed.append((os.fstat(descriptor).st_size, row))
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", watching_fsync)
+    file_id = store.persist("http://img.example/a.jpg", _jpeg("red"), "a", 1)
+    size = pathlib.Path(store.path(file_id)).stat().st_size
+    assert (size, 0) in flushed
 
 
 def test_garbage_collection_removes_expired_images_and_trims_to_the_volume_cap(tmp_path):
@@ -1010,6 +1037,14 @@ def test_an_image_request_serves_only_well_formed_ids(served):
     assert _http(port, "GET", "/images/0123456789abcdef.jpg")[0] == 404
     assert _http(port, "GET", "/images/..%2f..%2fdb.sqlite.jpg")[0] == 404
     assert _http(port, "GET", "/images/ABCDEF0123456789.jpg")[0] == 404
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6730: an empty stored image is served as a good one")
+def test_an_empty_stored_image_is_not_served(served):
+    port, stub, _ = served
+    file_id = stub.store.persist("http://img.example/a", _jpeg("red"), "a", None)
+    pathlib.Path(stub.store.path(file_id)).write_bytes(b"")
+    assert _http(port, "GET", f"/images/{file_id}.jpg")[0] == 404
 
 
 def test_image_metadata_names_the_source_host_without_www(served):
