@@ -1463,3 +1463,42 @@ async fn an_own_interface_tab_stays_open_after_node_add() {
     serving.await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The files every reader of the switch gives the same answer for (tests/test_node_pairing_switch.py).
+#[cfg(unix)]
+#[test]
+fn the_pairing_switch_is_read_as_every_other_reader_reads_it() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("fixtures/node-pairing-switch.json")).unwrap();
+    assert!(cases.len() > 40);
+    let root = tempfile::tempdir().unwrap();
+    for (number, case) in cases.iter().enumerate() {
+        let name = case["name"].as_str().unwrap();
+        let folder = root.path().join(number.to_string());
+        let file = folder.join("config.toml");
+        let place = case["place"].as_str().unwrap_or("file");
+        match place {
+            "no folder" => {}
+            "dangling parent" => symlink(root.path().join("nothing"), &folder).unwrap(),
+            "file as parent" => std::fs::write(&folder, "").unwrap(),
+            _ => std::fs::create_dir(&folder).unwrap(),
+        }
+        match place {
+            "folder" => std::fs::create_dir(&file).unwrap(),
+            "dangling link" => symlink(root.path().join("nothing"), &file).unwrap(),
+            "file" => std::fs::write(&file, case["text"].as_str().unwrap()).unwrap(),
+            "unreadable parent" | "unreadable file" => {
+                std::fs::write(&file, "[features]\nnode_pairing_v2 = false\n").unwrap();
+                let locked = if place == "unreadable file" { &file } else { &folder };
+                std::fs::set_permissions(locked, PermissionsExt::from_mode(0)).unwrap();
+            }
+            _ => {}
+        }
+        let on = primary_only::node_pairing_v2(&file);
+        if place == "unreadable parent" {
+            std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(on, case["on"].as_bool().unwrap(), "{name}");
+    }
+}

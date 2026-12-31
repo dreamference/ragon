@@ -1145,6 +1145,7 @@
 /tests/test_front_door_advisor.py                @dreamference/nodes
 /tests/test_advisor_link_server.py               @dreamference/nodes
 /tests/test_unpaired_node.py                     @dreamference/nodes
+/tests/test_node_pairing_switch.py               @dreamference/nodes
 /scripts/frontdoor_two_box.py                    @dreamference/nodes
 /tests/test_frontdoor_two_box.py                 @dreamference/nodes
 /tests/test_group_endpoint_routing_log.py        @dreamference/nodes

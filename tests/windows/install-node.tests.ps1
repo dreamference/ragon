@@ -530,6 +530,38 @@ function Test-SshConsent {
         Check "a string does not turn the switch on" (Test-NodeSshConsentEnabled $Feature) $false
         [IO.File]::WriteAllText($Feature, "prompt = '''`n[features]`nnode_pairing_v2 = false`n'''`n")
         Check "a multiline string does not turn the switch off" (Test-NodeSshConsentEnabled $Feature) $true
+        # The files every reader of the switch gives the same answer for (tests/test_node_pairing_switch.py).
+        $Switches = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "../../ragon-rs/web/tests/fixtures/node-pairing-switch.json")) | ConvertFrom-Json
+        $Number = 0
+        foreach ($Case in $Switches) {
+            $Number++
+            $Parent = Join-Path $Temp "switch-$Number"
+            $File = Join-Path $Parent "config.toml"
+            $Nothing = Join-Path $Temp "nothing"
+            $Kind = if ($Case.PSObject.Properties["place"]) { $Case.place } else { "file" }
+            $Locked = $null
+            if ($Kind -eq "file as parent") { [IO.File]::WriteAllText($Parent, "") }
+            elseif ($Kind -notin @("no folder", "dangling parent")) { New-Item -ItemType Directory -Path $Parent | Out-Null }
+            if ($Kind -eq "folder") { New-Item -ItemType Directory -Path $File | Out-Null }
+            elseif ($Kind -like "dangling*") {
+                # Windows lets only an administrator or a developer machine make a symbolic link.
+                $Link = if ($Kind -eq "dangling link") { $File } else { $Parent }
+                try { New-Item -ItemType SymbolicLink -Path $Link -Value $Nothing -ErrorAction Stop | Out-Null }
+                catch { Write-Host "skip $($Case.name): no symbolic link can be made here"; continue }
+            } elseif ($Kind -like "unreadable*") {
+                [IO.File]::WriteAllText($File, "[features]`nnode_pairing_v2 = false`n")
+                $Locked = if ($Kind -eq "unreadable file") { $File } else { $Parent }
+                if ($env:OS -eq "Windows_NT") { & icacls.exe $Locked /deny "*S-1-1-0:(F)" | Out-Null } else { & chmod 000 $Locked }
+            } elseif ($Kind -eq "file") {
+                [IO.File]::WriteAllText($File, $Case.text, (New-Object Text.UTF8Encoding($false)))
+            }
+            try { Check "the switch, $($Case.name)" (Test-NodeSshConsentEnabled $File) $Case.on }
+            finally {
+                if ($Locked) {
+                    if ($env:OS -eq "Windows_NT") { & icacls.exe $Locked /remove:d "*S-1-1-0" | Out-Null } else { & chmod 700 $Locked }
+                }
+            }
+        }
         [IO.File]::WriteAllText($Feature, "[features]`nnode_pairing_v2 = true # opt in`n")
         $Enabled = Test-NodeSshConsentEnabled $Feature
         Check "boolean true switches on" $Enabled $true
