@@ -964,7 +964,6 @@ def test_a_member_jobs_definition_is_whole_or_absent(member, monkeypatch):
     assert sorted(path.name for path in definition.parent.iterdir()) == before  # nothing left over
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6764: sweep of a start")
 @pytest.mark.parametrize(("platform", "name"), [("darwin", "launchd.plist"), ("win32", "task.xml")])
 def test_a_second_start_keeps_the_definition_of_a_start_in_flight(
     monkeypatch, manager, platform, name

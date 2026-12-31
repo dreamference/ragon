@@ -29,6 +29,8 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, ClassVar, Final
 from xml.sax.saxutils import escape
 
+from dreamference.config.file_lock import FileLock
+
 MACOS: Final[str] = "darwin"
 WINDOWS: Final[str] = "win32"
 # The Linux unit's `RuntimeMaxSec`.
@@ -36,6 +38,8 @@ RUNTIME_MAX_SECONDS: Final[int] = 28800
 PLIST_FILE: Final[str] = "launchd.plist"
 TASK_FILE: Final[str] = "task.xml"
 PROCESS_FILE: Final[str] = "process.json"
+# Held in the job store from a start's sweep until the manager has the job.
+START_LOCK: Final[str] = ".start.lock"
 DEFINITIONS: Final[dict[str, tuple[str, ...]]] = {
     MACOS: (PLIST_FILE,),
     WINDOWS: (TASK_FILE, PROCESS_FILE),
@@ -233,9 +237,16 @@ class NativeJobUnits:
         job = arguments[-1].partition("@")[2].removesuffix(".service")
         if not job.isalnum():
             return cls._answer(1, error=f"not a job unit: {arguments[-1]!r}")
-        if verb == START:
-            cls._sweep(jobs_dir, job)
-        return cls._ask(verb, job, jobs_dir)
+        if verb != START:
+            return cls._ask(verb, job, jobs_dir)
+        try:
+            # A definition is on disk before the manager hears of its job: another start's sweep
+            # must not take it for what an ended job left.
+            with FileLock.holding(jobs_dir / START_LOCK):
+                cls._sweep(jobs_dir, job)
+                return cls._ask(verb, job, jobs_dir)
+        except OSError as error:
+            return cls._answer(1, error=f"the job did not start: {error}")
 
     @classmethod
     def release(cls, job: str, jobs_dir: Path, wait: float | None = None) -> bool:
