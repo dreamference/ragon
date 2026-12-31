@@ -2669,6 +2669,14 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
     }
 
     #[test]
+    #[ignore = "bug #6614: the generated unit waits for a notification older binaries cannot send"]
+    fn linux_unit_text_allows_pre_notify_binary() {
+        let text = unit_text(Path::new("/x/ragon"), false);
+        assert!(text.contains("Type=simple\n"), "the unit must start a binary without systemd notification");
+        assert!(!text.contains("RAGON_WEB_SYSTEMD_READY"));
+    }
+
+    #[test]
     fn the_unit_quotes_a_binary_path_with_spaces() {
         // systemd splits ExecStart on spaces and expands `%` and `$`.
         let text = unit_text(Path::new("/home/u/My Tools/100%/ragon"), false);
