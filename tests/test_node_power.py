@@ -420,3 +420,59 @@ def test_a_second_power_cycle_of_the_same_plug_is_refused_while_one_runs(monkeyp
     assert second == [False] and plug.on
     assert [request for _, request in sent].count("power-plug p1 off") == 1
     assert "already being power-cycled" in capsys.readouterr().out
+
+
+def _with_aliases(monkeypatch):
+    """`_paired`, where each node also answers to its id."""
+    sent, plug = _paired(monkeypatch, lambda name: False)
+    real = NodePairing.find
+    monkeypatch.setattr(
+        NodePairing,
+        "find",
+        classmethod(
+            lambda cls, name, browse=True: real(
+                {"n1": "house-1", "n2": "house-2"}.get(name, name), browse=browse
+            )
+        ),
+    )
+    return sent, plug
+
+
+def test_the_node_under_another_name_cannot_be_the_way_to_its_own_plug(monkeypatch, capsys):
+    sent, plug = _with_aliases(monkeypatch)
+    assert "its own plug" in (NodePowerSettings.set_node("house-1", "p1", via="n1") or "")
+    NodePowerSettings._save({"plugs": {}, "nodes": {"house-1": {"plug": "p1", "via": "n1"}}})
+    assert NodePowerCycle.cycle("house-1", force=True, wait_minutes=0) == 1
+    assert plug.on and sent == []
+    assert "cannot switch its own plug" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [(("p1", "house-2"), ("p1", "n2")), (("p1", None), ("p2", None))],
+    ids=["neighbour-by-id", "local-alias"],
+)
+def test_one_relay_under_two_spellings_is_cycled_once(monkeypatch, first, second):
+    _with_aliases(monkeypatch)
+    relay = {"kind": "shelly", "host": "plug.lan", "channel": 0, "generation": 2}
+    NodePowerSettings._save({"plugs": {"p1": relay, "p2": relay}, "nodes": {}})
+    state = {"on": True}
+    offs: list = []
+    nested: list = []
+
+    def switch(cls, node, plug, via, action):
+        if action != "status":
+            state["on"] = action == "on"
+        if action == "off":
+            offs.append(plug)
+        return dict(state)
+
+    def meanwhile(seconds):
+        if not nested:
+            nested.append(None)
+            nested[0] = NodePowerCycle._cut_and_restore("house-1", *second, 60)
+
+    monkeypatch.setattr(NodePowerCycle, "_plug", classmethod(switch))
+    monkeypatch.setattr(node_power_cycle.time, "sleep", meanwhile)
+    assert NodePowerCycle._cut_and_restore("house-1", *first, 60) is True
+    assert nested == [False] and len(offs) == 1 and state["on"]
