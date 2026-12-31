@@ -53,6 +53,7 @@ EDGES_TABLE: Final[str] = "thread_spawn_edges"
 MIGRATIONS_TABLE: Final[str] = "_sqlx_migrations"
 SESSION_META: Final[str] = "session_meta"
 ALREADY: Final[str] = "already"
+RESTORE_STARTED: Final[str] = "restore-started"  # in the backup folder while a restore writes
 LINK: Final[str] = "-> "
 SESSIONS_MARK: Final[str] = "/sessions/"
 PARENT_SEGMENT: Final[str] = ".."
@@ -218,9 +219,10 @@ class AccountsThreadMove:
     def restore(cls, record: dict[str, Any]) -> dict[str, Any]:
         """Undoes a move from its manifest: the owner's home as it was before, the root's copy gone.
 
-        Only sound while nothing has used the owner's home since the move (the owner script keeps
-        its `ragon web` stopped until the bridge's switch succeeded): the databases come back from
-        the backup. Checked against the manifest's `before`.
+        Only sound while nothing has used the owner's home or the person's root since the move:
+        the databases come back from the backup. Both are compared with the manifest's `after`
+        before anything is written, and the result with its `before`. A restore that was stopped
+        half way has changed them itself, so its rerun is not compared.
 
         Args:
             record: The manifest `move` wrote (`home`, `root`, `backup`, `moved`, `before`).
@@ -229,7 +231,8 @@ class AccountsThreadMove:
             dict[str, Any]: The owner's home's manifest after the restore.
 
         Raises:
-            AccountsError: A database is open, or the home differs from its manifest afterwards.
+            AccountsError: A database is open, the home or root was used since the move, or the
+                home differs from its manifest afterwards.
         """
         home, root, backup = Path(record["home"]), Path(record["root"]), Path(record["backup"])
         if not backup.is_dir():
@@ -237,10 +240,17 @@ class AccountsThreadMove:
         files = cls._checked_rollout_path(backup, "files")
         cls._check_rollout_targets(record["moved"], home, root, files)
         cls._refuse_open(home, root)
+        started = backup / RESTORE_STARTED
+        if "after" in record and not started.exists():
+            for top, key in ((home, "home"), (root, "root")):
+                if cls.manifest(top) != record["after"][key]:
+                    raise AccountsError(f"{top} was used since the move; nothing was restored")
+        started.touch(mode=PRIVATE_FILE)
         cls._restore(home, root, backup, record["moved"])
         now = cls.manifest(home)
         if now != record["before"]["home"]:
             raise AccountsError("after the restore the owner's home differs from its manifest")
+        started.unlink()
         return now
 
     @classmethod

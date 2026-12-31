@@ -548,7 +548,6 @@ def test_windows_open_database_guard_refuses_holder_and_allows_closed(tmp_path):
     assert AccountsThreadMove.manifest(home) == before
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6295: restore overwrites before it checks")
 @pytest.mark.parametrize("used", ["home", "root"])
 def test_restore_refuses_without_writing_when_home_or_root_changed_since_move(tmp_path, used):
     home, root = _home(tmp_path), tmp_path / "root"
@@ -569,3 +568,18 @@ def test_restore_refuses_without_writing_when_home_or_root_changed_since_move(tm
     assert (AccountsThreadMove.manifest(home), AccountsThreadMove.manifest(root)) == used_since
     with pytest.raises(AccountsError, match="used since the move"):
         AccountsThreadMove.restore(record)
+
+
+def test_a_stopped_restore_and_a_record_without_after_can_still_be_restored(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    with (
+        patch.object(AccountsThreadMove, "_delete_rows", side_effect=OSError("stopped")),
+        pytest.raises(OSError, match="stopped"),
+    ):
+        AccountsThreadMove.restore(record)
+    assert AccountsThreadMove.restore(record) == record["before"]["home"]
+    again = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk2")
+    del again["after"]
+    assert AccountsThreadMove.restore(again) == again["before"]["home"]
