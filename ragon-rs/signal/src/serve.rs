@@ -27,7 +27,9 @@ use crate::bridge::Action;
 use crate::bridge::AgentEvent;
 use crate::bridge::Bridge;
 use crate::bridge::Info;
+use crate::bridge::RECENT_LIMIT;
 use crate::bridge::StatusLine;
+use crate::bridge::ThreadRef;
 use crate::bridge::Uploaded;
 use crate::envelope;
 use crate::envelope::Attachment;
@@ -288,11 +290,14 @@ async fn open_conversation(state_dir: &Path, port: u16, credential: &str) -> Res
     let local = Conversation::load(state_dir);
     let held = stored.as_ref().map(Conversation::from_json);
     // Both: a stop between the hand-over and the removal, or a spell on the device cookie; the
-    // one that moved last wins.
-    let keep = match held {
-        Some(held) if held.last_activity_ms >= local.last_activity_ms => held,
-        _ => local,
+    // one that moved last wins, and keeps the other's threads in its recent list.
+    let (mut keep, other) = match held {
+        Some(held) if held.last_activity_ms >= local.last_activity_ms => (held, Some(local)),
+        other => (local, other),
     };
+    if let Some(other) = other {
+        keep_recent(&mut keep, &other);
+    }
     let value = keep.to_json();
     agent::store_conversation(port, credential, &value).await.map_err(Stop::Failed)?;
     match agent::stored_conversation(port, credential).await {
@@ -303,6 +308,27 @@ async fn open_conversation(state_dir: &Path, port: u16, credential: &str) -> Res
         }
         _ => Err(Stop::Failed("ragon web did not keep the conversation as sent; the folder's copy stays".to_string())),
     }
+}
+
+/// Merges the other side's recent threads into `keep`'s, in turns from the top, so that neither
+/// side's newest ones give way to the other's oldest. The thread in use stays listed.
+fn keep_recent(keep: &mut Conversation, other: &Conversation) {
+    let mut recent = Vec::new();
+    for n in 0..keep.recent.len().max(other.recent.len()) {
+        for thread in [keep.recent.get(n), other.recent.get(n)].into_iter().flatten() {
+            if recent.iter().all(|t: &ThreadRef| t.id != thread.id) {
+                recent.push(thread.clone());
+            }
+        }
+    }
+    let in_use = keep.recent.iter().find(|t| keep.current.as_ref() == Some(&t.id));
+    if let Some(in_use) = in_use {
+        if recent.iter().position(|t| t.id == in_use.id).is_some_and(|at| at >= RECENT_LIMIT) {
+            recent.insert(RECENT_LIMIT - 1, in_use.clone());
+        }
+    }
+    recent.truncate(RECENT_LIMIT);
+    keep.recent = recent;
 }
 
 /// Sends a bound bridge's conversation to its account's home whenever it changes: the newest one

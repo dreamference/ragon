@@ -915,7 +915,6 @@ async fn a_bound_bridge_hands_its_conversation_to_the_account_s_home_and_keeps_n
 /// A migration that was rolled back leaves a conversation in the account's home and one in the
 /// bridge's folder. The next hand-over keeps the threads of both, whichever side moved last.
 #[tokio::test]
-#[ignore = "bug #6707"]
 async fn a_hand_over_loses_no_thread_of_the_account_s_or_of_the_folder_s_conversation() {
     for (name, account_ms, folder_ms) in [("folder-newer", 10_u64, 20_u64), ("account-newer", 20, 10)] {
         let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-{name}-{}", std::process::id())));
