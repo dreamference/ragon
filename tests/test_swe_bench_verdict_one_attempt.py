@@ -27,12 +27,15 @@ def judge(tmp_path: Path, baseline: list, candidate: list, *extra: str) -> int:
     tasks = tmp_path / "slice.txt"
     tasks.write_text("\n".join(IDS) + "\n", encoding="utf-8")
     return verdict.main(
-        ["--slice", str(tasks), "--baseline", *map(str, baseline)]
-        + ["--candidate", *map(str, candidate), *extra]
+        [
+            *("--slice", str(tasks)),
+            *("--baseline", *map(str, baseline)),
+            *("--candidate", *map(str, candidate)),
+            *extra,
+        ]
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5423: no HOLD before the margin verdict")
 def test_a_significant_loss_inside_the_margin_is_held(tmp_path, capsys):
     base = write(tmp_path / "b.json", set(IDS[:200]))
     cand = write(tmp_path / "c.json", set(IDS[6:200]))  # 6 lost, 0 won: exact p = 0.03125
@@ -42,7 +45,6 @@ def test_a_significant_loss_inside_the_margin_is_held(tmp_path, capsys):
     assert result["sign_p"] == pytest.approx(0.03125)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5423: no HOLD before the margin verdict")
 def test_the_hold_is_named_before_any_other_word(tmp_path, capsys):
     base = write(tmp_path / "b.json", set(IDS[:200]))
     cand = write(tmp_path / "c.json", set(IDS[100:200]))  # the margin test fails this one too
@@ -58,7 +60,6 @@ def test_a_loss_that_is_not_significant_and_a_gain_are_not_held(tmp_path, capsys
     assert capsys.readouterr().out.startswith("PASS")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5423: a second run's attempt silently replaces the first")
 def test_a_task_that_two_runs_attempted_is_refused(tmp_path, capsys):
     base = write(tmp_path / "base" / "eval" / "1" / "grading.json", set(IDS[:200]))
     first = write(tmp_path / "one" / "eval" / "1" / "grading.json", set(IDS[10:200]))

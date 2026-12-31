@@ -52,7 +52,7 @@ def test_clearly_worse_candidate_fails(tmp_path, capsys):
     base = write(tmp_path / "b.json", set(IDS[:60]))
     cand = write(tmp_path / "c.json", set(IDS[:40]))
     assert run(tmp_path, base, cand) == verdict.FAIL
-    assert capsys.readouterr().out.startswith("FAIL")
+    assert capsys.readouterr().out.startswith("HOLD")
 
 
 def test_small_loss_inside_the_margin_with_noise_still_decided_by_the_statistic(tmp_path):

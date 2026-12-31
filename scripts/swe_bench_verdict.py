@@ -9,11 +9,17 @@ alpha 0.05). The statistic is the paired normal approximation on the per-instanc
 with ``m = margin / 100`` and ``se`` from the sample variance of ``d``; ``p = 1 - Phi(z)``.
 With no discordant pair ``se`` is 0 and the verdict is a pass when ``m > 0``.
 
+HOLD comes before that test and no margin or alpha overrides it: the candidate is behind on the
+tasks that changed side and the exact two-sided sign test over them gives p under 0.05.
+
 A run is one or several reports (a directory is every ``grading.json`` under it, a file is
 one report); an instance's result is the one in the **latest** report that holds it (reports
 are read in the order given, files inside a directory in path order), so a regrade or a shard
-overrides an earlier report. A report is a grading record (``{"results": {id: {"resolved":
-bool}}}``) or a report summary (``{"resolved_ids": [...]}`` with optional ``instances``).
+overrides an earlier report of the same run. One
+attempt of a task is paired with one attempt: a slice task held by the reports of two runs (a run
+is the folder above ``eval*/<n>/``, else the report file itself) is an error. A report is a
+grading record (``{"results": {id: {"resolved": bool}}}``) or a report
+summary (``{"resolved_ids": [...]}`` with optional ``instances``).
 
 Every slice instance must be present in both runs: anything missing (not graded) is an error,
 never a silent failure, and the exit code says so. Instances outside the slice are ignored and
@@ -30,6 +36,7 @@ import json
 import math
 import re
 import sys
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Final
 
@@ -41,6 +48,9 @@ from dreamference.swe_bench import swe_bench_text  # noqa: E402
 DEFAULT_MARGIN: Final[float] = 3.0
 DEFAULT_ALPHA: Final[float] = 0.05
 PER: Final[int] = 100
+HOLD_P: Final[float] = 0.05
+# <run>/eval*/<n>/<report>: every grading below one run judges the same attempt.
+GRADING_SERIES: Final = re.compile(r"eval(-.+)?")
 PASS: Final[int] = 0
 FAIL: Final[int] = 1
 ERROR: Final[int] = 2
@@ -96,12 +106,33 @@ def report_results(path: Path) -> dict[str, bool]:
     raise VerdictError(f"{path} holds neither `results` nor `resolved_ids`")
 
 
-def load_run(sources: list[Path]) -> dict[str, bool]:
-    """A run's union of reports: the latest report holding an instance decides it."""
+def run_of(path: Path) -> Path:
+    """The run a report grades: the folder above its grading series, else the report itself."""
+    report = path.resolve()
+    grading = report.parent
+    if grading.name.isdigit() and GRADING_SERIES.fullmatch(grading.parent.name):
+        return grading.parent.parent
+    return report
+
+
+def load_run(sources: list[Path], tasks: Collection[str] | None = None) -> dict[str, bool]:
+    """A run's union of reports: the latest report holding an instance decides it.
+
+    Raises when an instance of `tasks` (all when None) is held by the reports of two runs.
+    """
     merged: dict[str, bool] = {}
+    attempted: dict[str, Path] = {}
     for source in sources:
         for path in report_files(source):
-            merged.update(report_results(path))
+            results, run = report_results(path), run_of(path)
+            checked = results if tasks is None else [t for t in results if t in tasks]
+            twice = next((t for t in checked if attempted.setdefault(t, run) != run), None)
+            if twice is not None:
+                raise VerdictError(
+                    f"{twice} was attempted twice ({attempted[twice]} and {run}); "
+                    "one attempt is paired with one"
+                )
+            merged.update(results)
     return merged
 
 
@@ -133,6 +164,13 @@ def paired(
     }
 
 
+def sign_p(lost: int, won: int) -> float:
+    """The exact two-sided sign test over the tasks that changed side; none changed: 1."""
+    n = lost + won
+    tail = sum(math.comb(n, i) for i in range(min(lost, won) + 1))
+    return min(1.0, 2 * tail / 2**n)
+
+
 def verdict(counts: dict[str, Any], margin: float, alpha: float) -> dict[str, Any]:
     """The one-sided paired non-inferiority test on the counts."""
     n = counts["n"]
@@ -147,6 +185,8 @@ def verdict(counts: dict[str, Any], margin: float, alpha: float) -> dict[str, An
     else:
         z = (mean + m) / se
         p = 0.5 * math.erfc(z / math.sqrt(2))
+    exact = sign_p(b, c)
+    held = b > c and exact < HOLD_P
     return {
         **counts,
         "difference": mean,
@@ -154,17 +194,21 @@ def verdict(counts: dict[str, Any], margin: float, alpha: float) -> dict[str, An
         "alpha": alpha,
         "z": z,
         "p": p,
-        "passed": p < alpha,
+        "sign_p": exact,
+        "held": held,
+        "passed": p < alpha and not held,
     }
 
 
 def render(result: dict[str, Any]) -> str:
     """The verdict as text, the statistic first."""
     word = "PASS" if result["passed"] else "FAIL"
+    if result["held"]:
+        word = f"HOLD: behind, exact two-sided sign p = {result['sign_p']:.4f} (< {HOLD_P}); margin"
     return "\n".join(
         [
             f"{word}: paired one-sided p = {result['p']:.4f} "
-            f"({'<' if result['passed'] else '>='} alpha {result['alpha']}), "
+            f"({'<' if result['p'] < result['alpha'] else '>='} alpha {result['alpha']}), "
             f"z = {result['z']:.3f}, difference {result['difference'] * PER:+.1f} per {PER} "
             f"against a margin of -{result['margin'] * PER:g} per {PER}",
             f"slice {result['n']}: baseline {result['baseline_resolved']}, "
@@ -201,7 +245,10 @@ def main(argv: list[str] | None = None) -> int:
         return ERROR
     try:
         slice_ids = read_slice(args.slice)
-        counts = paired(slice_ids, load_run(args.baseline), load_run(args.candidate))
+        wanted = set(slice_ids)
+        counts = paired(
+            slice_ids, load_run(args.baseline, wanted), load_run(args.candidate, wanted)
+        )
     except VerdictError as error:
         print(f"❌ {error}", file=sys.stderr)  # noqa: T201
         return ERROR
