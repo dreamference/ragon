@@ -287,6 +287,8 @@ fn an_uninstall_refuses_while_an_installer_holds_the_lock() {
     let node = node();
     let path = node.mac.prefix.join("install.flock");
     let installer = std::fs::File::create(&path).unwrap();
+    // Mode 0644 whatever the umask, as the installer makes it: the refusal must be the lock's.
+    installer.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
     installer.try_lock().unwrap();
     let record_path = node.mac.record_path();
     let mut record = std::fs::read_to_string(&record_path).unwrap();
