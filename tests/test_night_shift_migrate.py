@@ -1459,3 +1459,47 @@ def test_lock_held_uses_mountinfo_device_on_btrfs_subvolume(
     assert NightShiftMigrate.lock_held(lock)
     lock_line = f"1: FLOCK ADVISORY WRITE 1234 00:{minor ^ 2:02x}:{metadata.st_ino} 0 EOF\n"
     assert not NightShiftMigrate.lock_held(lock)
+
+
+def _defer_at(wall: datetime, monkeypatch: pytest.MonkeyPatch) -> int:
+    """The delay `migrate` schedules when a run holds `runner.lock` at local time `wall`."""
+    codex_home = Path.home() / ".ragon"
+    night_dir = codex_home / "night"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    _install_legacy_timer(NightShiftScheduler.unit_dir(), WINDOW_CUSTOM)
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return wall
+
+    monkeypatch.setattr("dreamference.night_shift.night_shift_migrate.datetime", FrozenDatetime)
+    monkeypatch.setattr(
+        NightShiftMigrate,
+        "systemd_run",
+        staticmethod(lambda args: subprocess.CompletedProcess(args, 0, "", "")),
+    )
+    with NightShiftQueue.runner_lock(night_dir, holder="a Night Shift run") as held:
+        assert held
+        return NightShiftMigrate.migrate(night_dir, codex_home)["retry_after_s"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6766: a retry during wrap-up waits for tomorrow")
+def test_retry_during_post_window_wrapup_polls_in_one_minute_not_next_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 30 seconds after WINDOW_CUSTOM closed; the run still holds the lock while it wraps up.
+    assert _defer_at(datetime(2027, 1, 5, 6, 45, 30), monkeypatch) == 60
+
+
+@pytest.mark.parametrize(
+    ("wall", "delay_s"),
+    [
+        (datetime(2027, 1, 5, 6, 44, 30), 90),
+        (datetime(2027, 1, 5, 8, 45, 0), 22 * 3600 + 60),
+    ],
+)
+def test_retry_outside_the_wrapup_waits_for_the_next_window_end(
+    wall: datetime, delay_s: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _defer_at(wall, monkeypatch) == delay_s
