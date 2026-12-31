@@ -2035,7 +2035,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const otherSources = projects(current, askRoot, (thread) => projectFolder(thread, prefsRef.current.worktreeThreads))
         .map((group) => group.cwd).filter((folder) => folder && folder !== sourceCwd);
       const running = Object.keys(current.threads).filter((id) => isWorking(current, id));
-      const result = await bridge.worktrees.cleanup({ sourceCwd, otherSources, spare, running, shown: current.selected });
+      const activity = Object.fromEntries(Object.entries(current.threads).map(([id, state]) => [id, state.thread.updatedAt]));
+      const result = await bridge.worktrees.cleanup({ sourceCwd, otherSources, spare, running, shown: current.selected, activity });
       const worktreeThreads = { ...prefsRef.current.worktreeThreads };
       for (const { thread, checkout, snapshot } of result.removed) {
         const link = worktreeThreads[thread];

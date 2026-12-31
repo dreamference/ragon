@@ -4834,7 +4834,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(checkedOut()).toContain(newest);
   });
 
-  it.fails("keeps a recently used chat whose checkout directory is older (bug #6186)", async () => {
+  it("keeps a recently used chat whose checkout directory is older (bug #6186)", async () => {
     const make = async (id: string, year: number) => {
       const checkout = await create({ sourceCwd: repo, worktreeRoot: checkouts, base: null, withChanges: false });
       await bindThread(checkout.root, id);

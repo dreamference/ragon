@@ -10,6 +10,8 @@ export interface CleanupRequest {
   spare: string;
   running: string[];
   shown: string | null;
+  /** When each chat was last active, in seconds, as the window lists it. */
+  activity?: Record<string, number>;
 }
 
 export interface CleanupResult {
@@ -96,10 +98,16 @@ export class WorktreeCleanup {
         entries.push(entry);
       }
       const byRoot = new Map(entries.map((entry) => [entry.root, entry]));
+      // A checkout is as recent as its chat: the folder's own time stands still while the chat works in the files below it.
+      const activity = record(request.activity);
+      const ranked = entries.map((entry) => {
+        const active = activity?.[entry.owner ?? ""];
+        return typeof active === "number" && Number.isFinite(active) ? { ...entry, modified: Math.max(entry.modified, active * 1000) } : entry;
+      });
       let excess = entries.length - Math.max(1, settings.keep);
       let statusFailureShown = false;
       // Every candidate is offered, oldest first: a chat found active gives its slot to the next one.
-      for (const checkout of cleanupVictims(entries, 1, kept, saved.permanentWorktrees, spare)) {
+      for (const checkout of cleanupVictims(ranked, 1, kept, saved.permanentWorktrees, spare)) {
         if (excess <= 0) break;
         const entry = byRoot.get(checkout);
         if (!entry?.owner) continue;
