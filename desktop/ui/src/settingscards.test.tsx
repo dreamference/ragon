@@ -41,6 +41,8 @@ let root: Root;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // The desktop app, as the mocked git above says; the last group also opens the page on other hosts.
+  window.ragonWindowType = "electron";
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -654,6 +656,7 @@ describe("the Settings navigation, the profile and the pet", () => {
   });
 
   it("Profile in the browser shows who is signed in and asks for no session numbers (#5921)", async () => {
+    delete window.ragonWindowType;
     await show("profile", { profile: { name: "sam", line: null } });
     expect(main().querySelector("h3")?.textContent).toBe("sam");
     expect(main().querySelector(".profile-handle")).toBeNull();
@@ -694,7 +697,7 @@ describe("Settings asks only for what the host has", () => {
     return { props, personal: vi.mocked(bridge.readPersonal).mock.calls.length, status: vi.mocked(bridge.statusText).mock.calls.length };
   };
 
-  it.fails("web: Personalization and Notifications send no desktop-only request (bug #6433)", async () => {
+  it("web: Personalization and Notifications send no desktop-only request (bug #6433)", async () => {
     const personal = await sent("personalization", undefined);
     expect(personal.personal).toBe(0);
     expect([...main().querySelectorAll("h4")].map((h) => h.textContent)).toEqual(["Memory"]);
@@ -708,7 +711,7 @@ describe("Settings asks only for what the host has", () => {
     expect((await sent("notifications", "electron")).status).toBe(1);
   });
 
-  it.fails("the IDE, which has the status and no personal file, asks for the first only (bug #6433)", async () => {
+  it("the IDE, which has the status and no personal file, asks for the first only (bug #6433)", async () => {
     expect((await sent("personalization", "ide")).personal).toBe(0);
     expect((await sent("notifications", "ide")).status).toBe(1);
   });

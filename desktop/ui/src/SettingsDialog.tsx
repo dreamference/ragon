@@ -912,7 +912,9 @@ function Personalization(props: SettingsProps) {
     setVersion(answer?.version ?? "");
     setLoaded(true);
   }), []);
-  useEffect(() => { load().catch(notice); }, [load, notice]);
+  // Only the desktop app holds the personal file: no other host answers for it.
+  const kept = bridge.host() === "electron";
+  useEffect(() => { if (kept) load().catch(notice); }, [kept, load, notice]);
   const save = async (next: string) => {
     setSaving(true);
     try {
@@ -931,11 +933,11 @@ function Personalization(props: SettingsProps) {
     <>
       <h3>{t("pagePersonalization")}</h3>
       <MemoryBlock {...props} />
-      <SettingCard title={t("customInstructions")}>
+      {kept ? <SettingCard title={t("customInstructions")}>
         <SettingRow title={t("personalInstructions")} note={saved ? t("personalSaved") : t("personalNote")}>
           <button aria-label={t("editPersonal")} disabled={!loaded} onClick={() => { setRefused(false); setEditing(true); }}>{text ? t("editKey") : t("write")}</button>
         </SettingRow>
-      </SettingCard>
+      </SettingCard> : null}
       {editing ? <Kept note><TextDialog title={t("personalInstructions")} note={t("personalDialogNote")} value={text} placeholder={t("personalExample")}
         saving={saving} warning={refused ? "The personal instructions changed. Your edit was not saved; it is still in the box. Cancel and then Edit shows the new text, Save replaces it." : null}
         onSave={(next) => void save(next)} onClose={() => setEditing(false)} /></Kept> : null}
@@ -1010,6 +1012,8 @@ function StatusBlock({ kind, title, note, commands, notice }: { kind: "messenger
   const [text, setText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => {
+    // The web server sends no status command; the card keeps what is set up in a terminal.
+    if (bridge.host() === "web") return;
     setBusy(true);
     bridge.statusText(kind).then(setText).catch((error) => { setText(null); notice(error); }).finally(() => setBusy(false));
   }, [kind, notice]);
