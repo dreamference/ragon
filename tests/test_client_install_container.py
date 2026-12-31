@@ -240,20 +240,32 @@ def _install_fake_docker(tmp_path: Path) -> tuple[Path, Path, Path]:
     return tools, container_home, log_path
 
 
+def _check_env(tools: Path, display: str | None = None) -> dict[str, str]:
+    """The check's environment: a release run sets its own RAGON_DISPLAY_VERSION for every step."""
+    env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+    env.pop("RAGON_DISPLAY_VERSION", None)
+    if display is not None:
+        env["RAGON_DISPLAY_VERSION"] = display
+    return env
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("ssh-keygen") is None,
     reason="POSIX shell installer test needs bash and ssh-keygen",
 )
+@pytest.mark.parametrize("display", [None, "0.9.12-test.1+g0123456789ab"])
 def test_client_install_container_installs_signed_release_folder_and_runs_ragon_version(
     tmp_path: Path,
+    display: str | None,
 ) -> None:
     """Stage dist/, verify tampered signature is rejected, install the client, and run ragon --version."""
     assert SCRIPT.is_file(), f"missing {SCRIPT}"
-    dist = _build_dist(tmp_path, reported_version="0.9.12-test.1")
+    reported = display or "0.9.12-test.1"
+    dist = _build_dist(tmp_path, reported_version=reported)
     before_files = sorted(p.name for p in dist.iterdir())
     tools, container_home, log_path = _install_fake_docker(tmp_path)
 
-    env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+    env = _check_env(tools, display)
     done = subprocess.run(
         [
             sys.executable,
@@ -273,7 +285,7 @@ def test_client_install_container_installs_signed_release_folder_and_runs_ragon_
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert sorted(p.name for p in dist.iterdir()) == before_files
-    assert "ragon 0.9.12-test.1" in done.stdout
+    assert f"ragon {reported}\n" in done.stdout
 
     calls = log_path.read_text(encoding="utf-8").splitlines()
     assert any(line.startswith("build ") for line in calls)
@@ -310,7 +322,7 @@ def test_client_install_container_rejects_broken_binary_or_corrupt_archive(
         archive = dist / f"ragon-{TARGET}.gz"
         archive.write_bytes(archive.read_bytes() + b"corrupt")
     tools, _, _ = _install_fake_docker(tmp_path)
-    env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+    env = _check_env(tools)
 
     done = subprocess.run(
         [
