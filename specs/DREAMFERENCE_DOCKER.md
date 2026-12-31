@@ -73,7 +73,7 @@ Tensorizer serializes weights into one `model.tensors` file for faster loading. 
 
 - **Cache:** `~/.cache/dreamference/tensorizer/<model dir>/model.tensors`. The paths come from `get_tensorized_dir()` / `get_tensorized_path()`.
 - **Detection:** `is_model_tensorized(alias)` checks for a non-empty `model.tensors`.
-- **Creation:** `tensorize_model(alias)`, run after download when tensorizing is on.
+- **Creation:** `tensorize_model(alias)`, run after download when tensorizing is on. It runs only in a memory-limited container of the project image (§5.1), never on the host: without Docker or the image, or when the container fails, it prints the reason and is skipped, and the downloaded weights are used as they are.
 - **Loading:** when tensorized weights exist and tensorizing is on, `build_launch_command` sets `--load-format tensorizer`. That requires an image with vLLM's tensorizer extra, which the project `Dockerfile` adds.
 
 ### 3.2. Configuration
