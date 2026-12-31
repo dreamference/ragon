@@ -532,7 +532,7 @@ describe("an edit of a hunk whose file changes meanwhile", () => {
   /** Presses the draft's Save, where it is offered. */
   const save = async () => { if (buttons("Save")[0]) await press(buttons("Save")[0]); };
 
-  it.fails("bug #6703: does not save the draft over lines changed after Edit was pressed", async () => {
+  it("bug #6703: does not save the draft over lines changed after Edit was pressed", async () => {
     const dir = scratch(repo());
     fs.writeFileSync(path.join(dir, "a.txt"), withLines({ 2: "two" }));
     await show(dir);
@@ -550,7 +550,7 @@ describe("an edit of a hunk whose file changes meanwhile", () => {
     expect(buttons("Edit").map((button) => button.disabled)).toEqual([false]);
   });
 
-  it.fails("bug #6703: keeps the draft with its own hunk when a hunk before it is staged", async () => {
+  it("bug #6703: keeps the draft with its own hunk when a hunk before it is staged", async () => {
     const dir = scratch(repo());
     fs.writeFileSync(path.join(dir, "a.txt"), withLines({ 2: "two", 20: "twenty", 36: "thirty-six" }));
     await show(dir);
@@ -561,7 +561,7 @@ describe("an edit of a hunk whose file changes meanwhile", () => {
     expect(box()).toBeNull();
   });
 
-  it.fails("bug #6703: keeps the draft on screen when its hunk left the diff", async () => {
+  it("bug #6703: keeps the draft on screen when its hunk left the diff", async () => {
     const dir = scratch(repo());
     fs.writeFileSync(path.join(dir, "a.txt"), withLines({ 2: "two" }));
     await show(dir);
@@ -573,7 +573,7 @@ describe("an edit of a hunk whose file changes meanwhile", () => {
     expect(read(dir, "a.txt")).toBe(withLines({}));
   });
 
-  it.fails("bug #6703: keeps the draft when git refuses it because the file changed since the diff was read", async () => {
+  it("bug #6703: keeps the draft when git refuses it because the file changed since the diff was read", async () => {
     const dir = scratch(repo());
     fs.writeFileSync(path.join(dir, "a.txt"), withLines({ 2: "two" }));
     const notice = vi.fn();

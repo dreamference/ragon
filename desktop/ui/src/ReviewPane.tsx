@@ -116,8 +116,8 @@ export function ReviewPane(props: ReviewPaneProps) {
   const [comments, setComments] = useState<AnchoredComment[]>([]);
   const [draft, setDraft] = useState<AnchoredComment | null>(null);
   const [message, setMessage] = useState("");
-  /** A hunk being edited in place (item 16): its file, its index and the text so far. */
-  const [editing, setEditing] = useState<{ path: string; index: number; text: string } | null>(null);
+  /** A hunk being edited in place (item 16): where it was and its lines (`base`) when Edit was pressed, whether no other hunk of the file had those lines (`only`), and the text so far. */
+  const [editing, setEditing] = useState<{ root: string; path: string; start: number; base: string; only: boolean; text: string } | null>(null);
   const [includeUnstaged, setIncludeUnstaged] = useState(false);
   const [forcePush, setForcePush] = useState(props.forcePushDefault);
   const [editors, setEditors] = useState<bridge.Editor[]>([]);
@@ -332,6 +332,13 @@ export function ReviewPane(props: ReviewPaneProps) {
 
   const stagedPaths = (file: FileDiff) => file.status === "renamed" && file.oldPath ? [file.oldPath, file.path] : [file.path];
   const conflicts = new Set(ready ? status?.files.filter((file) => file.staged === "U").map((file) => file.path) : []);
+  // The diff is read again under a draft. The draft goes with the hunk that still has the lines it was made from,
+  // also when that hunk moved; with none, it is kept on screen but cannot be saved over the lines there now.
+  const draftHere = editing !== null && ready && scope === "unstaged" && editing.root === root;
+  const editedFile = draftHere ? files.find((file) => file.path === editing.path && !conflicts.has(file.path)) : undefined;
+  const sameLines = editedFile?.hunks.filter((hunk, index) => editable(editedFile, index) && hunkNewText(hunk) === editing?.base) ?? [];
+  const editedHunk = sameLines.find((hunk) => hunk.newStart === editing?.start) ?? (editing?.only && sameLines.length === 1 ? sameLines[0] : undefined);
+  const draftLeft = draftHere && !editedHunk;
   const wholeFiles = files.filter((file) => !conflicts.has(file.path));
   const wholeFilePaths = wholeFiles.map((file) => file.path);
 
@@ -357,8 +364,11 @@ export function ReviewPane(props: ReviewPaneProps) {
     if (scope === "unstaged") {
       return (
         <>
-          {editable(file, index) && !(editing?.path === file.path && editing.index === index) ? (
-            <button className="link-button" onClick={() => setEditing({ path: file.path, index, text: hunkNewText(file.hunks[index]) })}>Edit</button>
+          {editable(file, index) && file.hunks[index] !== editedHunk ? (
+            <button className="link-button" disabled={draftLeft} title={draftLeft ? "Close the kept edit first" : undefined} onClick={() => {
+              const base = hunkNewText(file.hunks[index]);
+              setEditing({ root, path: file.path, start: file.hunks[index].newStart, base, only: file.hunks.filter((hunk) => hunkNewText(hunk) === base).length === 1, text: base });
+            }}>Edit</button>
           ) : null}
           <button className="link-button" onClick={() => void step("stage", () => bridge.git.apply(root, patch, { cached: true }))}>Stage hunk</button>
           <button className="link-button danger" onClick={() => confirmRevert("this hunk") && void step("revert", () => bridge.git.apply(root, patch, { reverse: true, expectedDiff: diff }))}>Revert hunk</button>
@@ -531,9 +541,9 @@ export function ReviewPane(props: ReviewPaneProps) {
         {isCollapsed ? null : file.omission ? <p className="empty small">Preview omitted: {file.omission}.</p> : file.binary ? <p className="empty small">A binary file.</p> : file.hunks.map((hunk, index) => (
           <div key={index} className="review-hunk">
             <div className="hunk-header"><code>{hunk.header}</code><span className="spacer" />{hunkActions(file, index)}</div>
-            {editing && editing.path === file.path && editing.index === index && scope === "unstaged" && root ? (
+            {editing && hunk === editedHunk && root ? (
               <div className="hunk-editor">
-                <textarea value={editing.text} aria-label={`Edit ${file.path} at line ${hunk.newStart}`} spellCheck={false}
+                <textarea value={editing.text} aria-label={`Edit ${file.path} at line ${hunk.newStart}`} spellCheck={false} readOnly={busy === "edit"}
                   rows={Math.min(30, editing.text.split("\n").length + 1)}
                   onChange={(event) => setEditing({ ...editing, text: event.target.value })}
                   onKeyDown={(event) => {
@@ -542,10 +552,13 @@ export function ReviewPane(props: ReviewPaneProps) {
                 <div className="buttons">
                   <button className="primary" disabled={busy !== null} onClick={() => {
                     const patch = editPatch(file, index, editing.text);
-                    setEditing(null);
-                    // Applied to the working tree only, as Revert hunk is; git refuses it, and the file
-                    // stays as it was, when the file changed since this diff was read.
-                    if (patch) void step("edit", () => bridge.git.apply(root, patch, { zeroContext: zeroContext(patch) }));
+                    if (!patch) return setEditing(null);
+                    // Applied to the working tree only, as Revert hunk is; git refuses it, and the file and
+                    // the draft stay as they were, when the file changed since this diff was read.
+                    void step("edit", async () => {
+                      await bridge.git.apply(root, patch, { zeroContext: zeroContext(patch) });
+                      setEditing((now) => (now === editing ? null : now));
+                    });
                   }}>Save</button>
                   <button onClick={() => setEditing(null)}>Cancel</button>
                   <span className="planned-note">Lines {hunk.newStart} to {hunk.newStart + hunkNewText(hunk).split("\n").length - 1} of the file as it is now.</span>
@@ -692,6 +705,13 @@ export function ReviewPane(props: ReviewPaneProps) {
           <section className="notice" aria-label="Unmerged files">
             <strong>Unmerged files</strong>
             <ul>{unmerged.map((file) => <li key={file.path}>{file.path}</li>)}</ul>
+          </section>
+        ) : null}
+        {draftLeft ? (
+          <section className="hunk-editor" aria-label="Kept edit">
+            <p role="status"><code>{editing.path}</code>: these lines are not in the diff as they were when Edit was pressed. Your edit was not saved; it is still in the box: copy it if you want to keep it.</p>
+            <textarea value={editing.text} aria-label={`Kept edit of ${editing.path}`} spellCheck={false} readOnly rows={Math.min(30, editing.text.split("\n").length + 1)} />
+            <div className="buttons"><button onClick={() => setEditing(null)}>Close</button></div>
           </section>
         ) : null}
         {files.length === 0 ? (scope === "turn" || (ready && !error && !gitMissing && unmerged.length === 0) ? (
