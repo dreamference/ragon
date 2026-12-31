@@ -3155,6 +3155,11 @@ esac
     /// the update ends there at the latest, before the service is touched.
     fn update_to_a_true_sidecar_archive(install: &NodeInstall) -> String {
         let archive = std::fs::read(sidecar_archive(&install.root, b"model v2")).unwrap();
+        update_with_sidecar_archive(install, archive)
+    }
+
+    /// `update` with `archive` as the release's sidecar archive, listed with its own checksum.
+    fn update_with_sidecar_archive(install: &NodeInstall, archive: Vec<u8>) -> String {
         let (engine, sidecars) = (engine_asset("v0.9.11"), sidecar_asset("v0.9.11"));
         let sums = format!(
             "{}  {engine}\n{}  {sidecars}\n",
@@ -3234,6 +3239,38 @@ esac
             assert_eq!(std::fs::read(journal(&install)).unwrap(), before, "{name}");
             std::fs::remove_dir_all(install.root.parent().unwrap()).unwrap();
         }
+    }
+
+    #[test]
+    fn an_interrupted_add_keeps_its_models_when_the_incoming_update_fails() {
+        // `install.ps1` was cut short between publishing the journal and moving the model into place.
+        let install = freshly_installed("interrupted-add");
+        let (store, model) = (install.models(), "whisper/ggml-small.bin");
+        let waiting = store.join(ragon_node_package::models::INCOMING).join(model);
+        std::fs::create_dir_all(waiting.parent().unwrap()).unwrap();
+        std::fs::rename(store.join(model), &waiting).unwrap();
+        let journal = store.join(".rollback/journal.json");
+        let before = std::fs::read(&journal).unwrap();
+
+        let error = update_with_sidecar_archive(&install, b"not a zip".to_vec());
+        assert_eq!(std::fs::read(&waiting).ok().as_deref(), Some(&b"model v1"[..]), "the staged model is kept: {error}");
+        assert_eq!(std::fs::read(&journal).ok(), Some(before), "{error}");
+        assert!(error.contains(MODELS_PENDING), "{error}");
+        std::fs::remove_dir_all(install.root.parent().unwrap()).unwrap();
+    }
+
+    /// The journal is settled before the replacement archive is looked at: with every added model in place
+    /// that loses nothing when the archive turns out to be unusable.
+    #[test]
+    fn an_applied_journal_settled_before_an_unusable_archive_loses_no_model() {
+        let install = freshly_installed("applied-unusable-archive");
+        let store = install.models();
+
+        let error = update_with_sidecar_archive(&install, b"not a zip".to_vec());
+        assert!(!error.contains(MODELS_PENDING) && error.contains(&sidecar_asset("v0.9.11")), "{error}");
+        assert!(!ragon_node_package::models::pending(&store));
+        assert_eq!(std::fs::read(store.join("whisper/ggml-small.bin")).unwrap(), b"model v1");
+        std::fs::remove_dir_all(install.root.parent().unwrap()).unwrap();
     }
 
     /// The supervisor's state file, scripted: one snapshot per read (the last repeats).

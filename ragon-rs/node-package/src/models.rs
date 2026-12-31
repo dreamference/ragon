@@ -297,6 +297,30 @@ mod tests {
     }
 
     #[test]
+    fn a_journal_whose_added_models_are_not_all_valid_and_in_the_store_does_not_count_as_only_added() {
+        let s = store();
+        apply(&s, &["clip/vit.onnx".into()]).unwrap();
+        let outside = s.with_extension("outside");
+        std::fs::write(&outside, b"not a model").unwrap();
+        let escape = format!("../{}", outside.file_name().unwrap().to_str().unwrap());
+        for added in [
+            // Cut short before the model moved in, and between two models.
+            json!(["clip/missing.onnx"]),
+            json!(["clip/vit.onnx", "clip/missing.onnx"]),
+            json!(["clip"]),
+            json!([escape]),
+            json!([1]),
+        ] {
+            std::fs::write(journal(&s), json!({"replaced": [], "added": added}).to_string()).unwrap();
+            assert!(!only_added(&s), "{added}");
+        }
+        std::fs::write(journal(&s), json!({"replaced": [], "added": ["clip/vit.onnx"]}).to_string()).unwrap();
+        assert!(only_added(&s));
+        std::fs::remove_file(outside).unwrap();
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
     fn a_torn_journal_with_nothing_moved_does_not_block_every_later_update() {
         let s = store();
         std::fs::create_dir_all(s.join(ROLLBACK)).unwrap();
