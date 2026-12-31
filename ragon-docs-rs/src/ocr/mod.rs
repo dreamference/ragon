@@ -127,6 +127,24 @@ struct Model {
     classes: Vec<String>,
 }
 
+/// A session on the model file at `path`.
+fn open_session(path: &Path, threads: usize) -> Result<Session> {
+    // RapidOCR's `enable_cpu_mem_arena: false`: memory goes back after each run, which keeps a
+    // worker that switches scripts under its cap.
+    Session::builder()
+        .map_err(|e| anyhow!("{e}"))?
+        .with_execution_providers([ort::ep::CPU::default()
+            .with_arena_allocator(false)
+            .build()])
+        .map_err(|e| anyhow!("{e}"))?
+        .with_intra_threads(threads)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_inter_threads(1)
+        .map_err(|e| anyhow!("{e}"))?
+        .commit_from_file(path)
+        .with_context(|| format!("loading {}", path.display()))
+}
+
 /// The loaded OCR: sessions opened as routes need them, Tesseract once.
 pub struct Ocr {
     dir: PathBuf,
@@ -141,6 +159,12 @@ impl Ocr {
             anyhow::bail!(why);
         }
         crate::embed::init_runtime(lib_dir)?;
+        // A model that does not load is a fault of the installation, not of the page that first
+        // needs it: find it here, before any document is started. One session at a time, each
+        // released at once.
+        for file in MODEL_FILES.iter().filter(|f| **f != OSD_MODEL) {
+            open_session(&ocr_dir.join(file), threads)?;
+        }
         let osd = Osd::load(lib_dir, &ocr_dir.join("tessdata"))?;
         Ok(Ocr {
             dir: ocr_dir.to_path_buf(),
@@ -152,21 +176,7 @@ impl Ocr {
 
     fn model(&mut self, file: &'static str) -> Result<&mut Model> {
         if !self.models.contains_key(file) {
-            let path = self.dir.join(file);
-            // RapidOCR's `enable_cpu_mem_arena: false`: memory goes back after each run, which
-            // keeps a worker that switches scripts under its cap.
-            let session = Session::builder()
-                .map_err(|e| anyhow!("{e}"))?
-                .with_execution_providers([ort::ep::CPU::default()
-                    .with_arena_allocator(false)
-                    .build()])
-                .map_err(|e| anyhow!("{e}"))?
-                .with_intra_threads(self.threads)
-                .map_err(|e| anyhow!("{e}"))?
-                .with_inter_threads(1)
-                .map_err(|e| anyhow!("{e}"))?
-                .commit_from_file(&path)
-                .with_context(|| format!("loading {}", path.display()))?;
+            let session = open_session(&self.dir.join(file), self.threads)?;
             let classes = session
                 .metadata()
                 .ok()

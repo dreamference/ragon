@@ -214,6 +214,92 @@ mod tests {
         );
     }
 
+    /// `dir` with a link to each of `files` in `from`.
+    #[cfg(unix)]
+    fn linked(from: &Path, dir: PathBuf, files: &[&str]) -> PathBuf {
+        for file in files {
+            let at = dir.join(file);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(from.join(file), at).unwrap();
+        }
+        dir
+    }
+
+    fn run_jobs(dir: &Path, jobs: &[OcrJob], lib: &Path, ocr: &Path) -> (Result<()>, Vec<Event>) {
+        let (list, out) = (dir.join("jobs.jsonl"), dir.join("out.jsonl"));
+        let lines: Vec<String> = jobs.iter().map(|j| serde_json::to_string(j).unwrap()).collect();
+        std::fs::write(&list, lines.join("\n")).unwrap();
+        let _ = std::fs::remove_file(&out);
+        let result = worker(&list, &out, lib, ocr, 1);
+        let events = std::fs::read_to_string(&out)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        (result, events)
+    }
+
+    // Only with `RAGON_DOCS_LIB_DIR` and `RAGON_DOCS_OCR_DIR` naming installed copies.
+    #[cfg(unix)]
+    #[test]
+    fn an_ocr_engine_that_does_not_load_leaves_scans_waiting() {
+        let (Some(lib), Some(ocr)) = (
+            std::env::var_os("RAGON_DOCS_LIB_DIR").map(PathBuf::from),
+            std::env::var_os("RAGON_DOCS_OCR_DIR").map(PathBuf::from),
+        ) else {
+            eprintln!("skipped: set RAGON_DOCS_LIB_DIR and RAGON_DOCS_OCR_DIR");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let scan = dir.path().join("scan.png");
+        ::image::GrayImage::from_pixel(200, 60, ::image::Luma([255]))
+            .save(&scan)
+            .unwrap();
+        let image = OcrJob {
+            id: 1,
+            path: scan,
+            kind: Kind::Image,
+            pages: vec![1],
+        };
+        // One model cut short, the others as installed: the detector, which every page needs, and
+        // the recogniser, which a blank page never reaches.
+        for cut in [super::super::DET_V6, super::super::REC_V6] {
+            let others: Vec<&str> = super::super::MODEL_FILES
+                .into_iter()
+                .filter(|f| *f != cut)
+                .collect();
+            let broken = linked(&ocr, dir.path().join(cut.replace('.', "-")), &others);
+            let whole = std::fs::read(ocr.join(cut)).unwrap();
+            std::fs::write(broken.join(cut), &whole[..1000]).unwrap();
+
+            let (result, events) =
+                run_jobs(dir.path(), std::slice::from_ref(&image), &lib, &broken);
+            assert!(events.is_empty(), "{cut}: no document may be started: {events:?}");
+            assert!(result.is_err(), "{cut}: the worker must fail");
+        }
+
+        let (result, events) = run_jobs(dir.path(), std::slice::from_ref(&image), &lib, &ocr);
+        result.unwrap();
+        assert!(matches!(events.last(), Some(Event::Ocr { id: 1, .. })), "{events:?}");
+
+        // PDFium missing when a PDF follows an image: the image is read, the PDF keeps waiting.
+        let without = linked(
+            &lib,
+            dir.path().join("lib"),
+            &["libonnxruntime.so", "libtesseract.so.5", "liblept.so.5"],
+        );
+        let pdf = OcrJob {
+            id: 2,
+            path: dir.path().join("scan.pdf"),
+            kind: Kind::Pdf,
+            pages: vec![1],
+        };
+        let (result, events) = run_jobs(dir.path(), &[image, pdf], &without, &ocr);
+        assert!(result.is_err());
+        assert!(matches!(events.last(), Some(Event::Ocr { id: 1, .. })), "{events:?}");
+        assert!(!events.iter().any(|e| matches!(e, Event::Start { id: 2 } | Event::OcrFailed { .. })));
+    }
+
     #[test]
     fn unit_locators_distinguish_images_from_pdf_pages_and_non_ocr_kinds_fail() {
         let img_unit = unit(Kind::Image, 1, "hello".into());
