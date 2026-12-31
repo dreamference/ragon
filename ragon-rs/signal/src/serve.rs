@@ -2674,7 +2674,6 @@ done
     }
 
     #[tokio::test]
-    #[should_panic(expected = "left: 4")] // bug #6792: the records are read before the third turn has ended
     async fn an_accepted_message_is_one_trace_named_beside_the_turn_and_nothing_with_telemetry_off() {
         for on in [true, false] {
             let dir = exclusive_dir();
@@ -2698,6 +2697,12 @@ done
                 // not this test's subject.
                 daemon.bridge.on_agent(AgentEvent::TurnCompleted { thread: "th-1".to_string(), error: None }, now_ms());
                 envelopes.push(owners_turn(&mut daemon, &mut turns, n).await);
+            }
+            // The third turn ends with its connection, which may be later than its envelope.
+            while let Some(agent) = daemon.agent.as_mut() {
+                let incoming = tokio::time::timeout(Duration::from_secs(20), agent.incoming.recv()).await;
+                let incoming = incoming.expect("the end of the connection").expect("the reader says that it ends");
+                daemon.on_incoming(incoming).await;
             }
             for envelope in &envelopes {
                 // The protocol's message is the same, on or off.
