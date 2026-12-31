@@ -9,6 +9,7 @@ import gzip
 import io
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import tarfile
@@ -32,6 +33,7 @@ from dreamference.forge import (
     ForgeService,
     ForgeSettings,
 )
+from dreamference.forge.forge_app_ini import DATABASE_RELATIVE
 from dreamference.forge.forge_command import ForgeCommand
 from dreamference.forge.forge_settings import OWNER, ROLE_MIRROR, ROLE_RECORD
 from dreamference.node.node_identity import NodeIdentity
@@ -243,6 +245,107 @@ def test_a_truncated_gzip_dump_returns_clean_failure_and_restarts_the_forge(
     assert calls[-1][0] == "start" and ForgeSettings.role() == ROLE_MIRROR
     assert (data / "keep").read_text(encoding="utf-8") == "current"
     assert leftovers() == []
+
+
+def _live_database() -> Path:
+    """The forge's database as Forgejo keeps it: in WAL mode, with its `user` table."""
+    source = ForgeSettings.data_dir() / DATABASE_RELATIVE
+    source.parent.mkdir(parents=True, exist_ok=True)
+    live = sqlite3.connect(source)
+    live.execute("PRAGMA journal_mode = WAL")
+    live.execute("CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT)")
+    live.execute("INSERT INTO user VALUES (1, 'live')")
+    live.commit()
+    live.close()
+    return source
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6761: a set's forgejo.db is never checked"
+)
+@pytest.mark.parametrize("damage", ["empty", "garbage", "cut", "no user table"])
+def test_a_set_with_a_damaged_forgejo_db_does_not_restore(
+    damage,
+    tmp_path,
+    repositories,  # noqa: F811
+    capsys,
+):
+    folder = tmp_path / "sets" / NAME
+    make_set(folder, repositories)
+    database = folder / "forgejo.db"
+    if damage == "no user table":
+        with sqlite3.connect(database) as other:
+            other.execute("CREATE TABLE other (id INTEGER)")
+        other.close()
+    else:
+        assert ForgeBackup.snapshot_database(_live_database(), database)
+        whole = database.read_bytes()
+        database.write_bytes(
+            {"empty": b"", "garbage": b"x" * len(whole), "cut": whole[: len(whole) // 2]}[damage]
+        )
+    data = ForgeSettings.data_dir()
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "keep").write_text("current", encoding="utf-8")
+    assert ForgeBackup.check(folder) == 1
+    assert "forgejo.db is damaged" in capsys.readouterr().out
+    assert ForgeBackup.install_data(folder) == (None, None)
+    assert (data / "keep").read_text(encoding="utf-8") == "current"
+
+
+def test_a_set_with_a_sound_forgejo_db_restores_it_and_leaves_the_set_alone(
+    tmp_path,
+    repositories,  # noqa: F811
+):
+    folder = tmp_path / "sets" / NAME
+    make_set(folder, repositories)
+    assert ForgeBackup.snapshot_database(_live_database(), folder / "forgejo.db")
+    held = sorted(item.name for item in folder.iterdir())
+    folder.chmod(0o500)  # as on a backup disk mounted read-only
+    try:
+        assert ForgeBackup.check(folder) == 0
+        ForgeBackup.unpack(folder, tmp_path / "built")
+        assert sorted(item.name for item in folder.iterdir()) == held
+    finally:
+        folder.chmod(0o700)
+    restored = sqlite3.connect(tmp_path / "built" / DATABASE_RELATIVE)
+    assert restored.execute("SELECT name FROM user").fetchall() == [("live",)]
+    restored.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot flush a file opened for reading")
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6761: a set is whole before it is on the disk"
+)
+def test_a_set_is_on_the_disk_before_its_manifest_makes_it_whole(
+    repositories,  # noqa: F811
+    monkeypatch,
+):
+    NodeIdentity.ensure()
+    _live_database()
+    shutil.copytree(repositories, ForgeSettings.data_dir() / "git" / "repositories")
+    folder = ForgeBackup.local_dir() / NAME
+    produced = ForgeSettings.data_dir() / "dump.tar.gz"
+    produced.write_bytes(b"dump")
+    flushed: set[int] = set()
+    missing: list[set[str]] = []
+    fsync, replace = os.fsync, Path.replace
+
+    def flush(descriptor):
+        fsync(descriptor)
+        flushed.add(os.fstat(descriptor).st_ino)
+
+    def rename(self, target):
+        if Path(target) == folder / "manifest.json":
+            files = [item for item in folder.rglob("*") if item.is_file()]
+            assert len(files) == 5, files
+            missing.append({item.name for item in files if item.stat().st_ino not in flushed})
+        return replace(self, target)
+
+    monkeypatch.setattr(os, "fsync", flush)
+    monkeypatch.setattr(Path, "replace", rename)
+    ForgeBackup._fill_set(folder, produced, ForgeBackup.repository_refs(repositories))
+    assert ForgeBackup.is_complete(folder)
+    assert missing == [set()]
 
 
 def test_a_set_that_does_not_restore_leaves_the_current_data_in_place(tmp_path, capsys):
