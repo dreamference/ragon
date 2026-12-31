@@ -437,3 +437,24 @@ describe("the real AdminRunner forge answers through ragon web (shared contract 
     }
   });
 });
+
+describe("the repository line of a stopped Forge (#6569)", () => {
+  const repositories = (status: Record<string, unknown>, bytes: number) => {
+    const storage = parseForgeStorage({ budgetGb: 100, usage: { repositories: bytes, logs_artefacts: 0, dumps: 0, other: 0, total: bytes } });
+    expect(storage?.usage.repositories).toBe(bytes);
+    const card = line(render(h(ForgeCardView, { node: "node-a", status: parseForgeStatus(status), storage })));
+    return card;
+  };
+  const line = (markup: string) => markup.split("<dt>Repositories</dt><dd>")[1]!.split("</dd>")[0];
+
+  it.fails("stopped_forge_with_repository_bytes_does_not_claim_none (#6569)", () => {
+    expect(repositories({ enabled: false, role: "record", running: false, repositoriesReadable: false }, 5_000_000_000))
+      .toBe("Repository list unavailable");
+    expect(repositories({ enabled: false, role: null, running: false, repositoriesReadable: false }, 5_000_000_000))
+      .toBe("Repository list unavailable");
+  });
+  it("says None for a Forge that was never set up, and for an empty list that was read", () => {
+    expect(repositories({ enabled: false, role: null, running: false, repositoriesReadable: false }, 0)).toBe("None");
+    expect(repositories({ enabled: true, role: "record", running: true, repositoriesReadable: true, repositories: [] }, 0)).toBe("None");
+  });
+});
