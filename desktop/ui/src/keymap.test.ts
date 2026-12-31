@@ -133,7 +133,7 @@ describe("on a Mac", () => {
 });
 
 describe("the Desktop guide (bug #6495)", () => {
-  it.fails("desktop docs use the New Window binding (bug #6495)", () => {
+  it("desktop docs use the New Window binding (bug #6495)", () => {
     const elsewhere = shortcutLabel("newWindow");
     setMacKeys(true);
     const onMac = shortcutLabel("newWindow");
