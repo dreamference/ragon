@@ -201,6 +201,29 @@ class ForgeBackup:
             print("❌ A push landed during the dump, so no set was kept; the next run takes one.")
             return None
         folder = cls.local_dir() / name
+        try:
+            cls._fill_set(folder, produced, refs)
+        except BaseException:
+            # A set without a manifest is pruned by nobody, and each night would add another.
+            shutil.rmtree(folder, ignore_errors=True)
+            produced.unlink(missing_ok=True)
+            raise
+        for older in cls.local_dir().iterdir():
+            if older.is_dir() and older.name != name and SET_NAME.fullmatch(older.name):
+                shutil.rmtree(older, ignore_errors=True)
+        return folder
+
+    @classmethod
+    def _fill_set(cls, folder: Path, produced: Path, refs: dict[str, dict[str, str]]) -> None:
+        """Make a set of a finished dump, its manifest last.
+
+        Args:
+            folder: The new set's folder.
+            produced: The dump, which moves into the set.
+            refs: Every repository's refs, as they are in the dump.
+        """
+        name = folder.name
+        data = ForgeSettings.data_dir()
         (folder / "bundles").mkdir(parents=True, exist_ok=True)
         Path(cls.local_dir()).chmod(0o700)
         shutil.move(str(produced), folder / "dump.tar.gz")
@@ -239,10 +262,6 @@ class ForgeBackup:
         written = folder / f"{MANIFEST}.new"
         written.write_text(json.dumps(manifest, indent=1, sort_keys=True))
         written.replace(folder / MANIFEST)
-        for older in cls.local_dir().iterdir():
-            if older.is_dir() and older.name != name and SET_NAME.fullmatch(older.name):
-                shutil.rmtree(older, ignore_errors=True)
-        return folder
 
     @staticmethod
     def is_complete(folder: Path) -> bool:

@@ -668,7 +668,6 @@ def test_direct_take_preserves_its_files_during_disk_pressure(tmp_path, monkeypa
     assert ForgeBackup.check(written) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6690: a failed forge backup leaves its set folder")
 def test_a_backup_that_breaks_off_after_the_dump_leaves_no_set(tmp_path, monkeypatch):
     repos_root, _ = _build_repositories(tmp_path)
     previous = ForgeBackup.local_dir() / NAME
