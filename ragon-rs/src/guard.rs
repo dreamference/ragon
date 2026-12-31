@@ -658,7 +658,8 @@ pub struct Tree {
 impl Tree {
     pub fn read(root: &Path) -> Option<Tree> {
         let diff = git(root, &["diff", "HEAD", "--no-ext-diff", "--no-color", "--binary"])?;
-        // NUL-delimited: line by line Git quotes a name that is not ASCII, and the quote is not part of it.
+        // NUL-delimited: line by line Git quotes a name with a quote, a backslash or a control character
+        // in it, and the closing quote hides the extension.
         let names = git(root, &["diff", "HEAD", "--no-ext-diff", "--name-only", "-z"])?;
         let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
         let mut hasher = Sha256::new();
@@ -1267,7 +1268,7 @@ mod tests {
         assert!(!text.contains("scratch.py"), "{text:?}");
     }
 
-    /// Git quotes such a name in its line-by-line listings, and the quote hid the extension.
+    /// Git is run with `core.quotepath=off`, so these are listed as they are.
     #[test]
     fn an_untested_new_file_with_a_non_ascii_name_is_held() {
         let (repo, home) = repository("untracked-unicode");
@@ -1291,6 +1292,23 @@ mod tests {
         assert_eq!(post(&home, &repo, "finish", "apply_patch", json!({"command": "*** Begin Patch"})), None);
         let text = reason(&stop_event(&home, &repo, "finish", "Changed area.", false));
         assert!(text.contains("`pkg/área.py`"), "{text:?}");
+    }
+
+    /// Line by line, Git quotes these names even with `core.quotepath=off`. Windows has no such names.
+    #[cfg(unix)]
+    #[test]
+    fn an_untested_change_to_files_whose_names_git_quotes_is_held() {
+        let (repo, home) = repository("quoted");
+        std::fs::write(repo.join("pkg/a\"b.py"), "def area(w, h):\n    return w * h\n").unwrap_or_default();
+        run_git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"]);
+        run_git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "quoted"]);
+        assert_eq!(post(&home, &repo, "finish", "Bash", json!({"command": "cat pkg/thing.py"})), None);
+        std::fs::write(repo.join("pkg/a\"b.py"), "def area(w, h):\n    return max(w, 0) * h\n").unwrap_or_default();
+        std::fs::write(repo.join("pkg/c\"d.py"), "def double(x):\n    return 2 * x\n").unwrap_or_default();
+        assert_eq!(post(&home, &repo, "finish", "apply_patch", json!({"command": "*** Begin Patch"})), None);
+        let text = reason(&stop_event(&home, &repo, "finish", "Changed area.", false));
+        assert!(text.contains("`pkg/a\"b.py`"), "tracked: {text:?}");
+        assert!(text.contains("`pkg/c\"d.py`"), "untracked: {text:?}");
     }
 
     #[test]
