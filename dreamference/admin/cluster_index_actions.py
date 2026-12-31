@@ -497,46 +497,49 @@ class AdminClusterIndexActions:
     def alerts_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`alerts.set`: persists alert delivery channels and phone quiet hours for `/api/monitor/notices`."""
         alert_path = cls._state_dir() / ALERTS_FILE
-        stored = cls._read_json_dict(alert_path)
-        channels = alert_channels(stored)
-        cur_from = (
-            str(stored["quietFrom"])
-            if isinstance(stored.get("quietFrom"), str) and stored["quietFrom"]
-            else None
-        )
-        cur_to = (
-            str(stored["quietTo"])
-            if isinstance(stored.get("quietTo"), str) and stored["quietTo"]
-            else None
-        )
-        for key, value in inputs.items():
-            if key in ("quietFrom", "quietTo") or value is None:
-                continue
-            kind_id = ALERT_FIELD_TO_KIND.get(key)
-            if kind_id is None:
-                return cls._refused(f"Unknown alert field '{key}'.")
-            if not isinstance(value, str) or value not in ALERT_CHANNELS:
-                return cls._refused("Alert channel must be 'dashboard' or 'dashboardAndPhone'.")
-            channels[kind_id] = value
-        err, next_from, next_to = cls._validate_quiet_pair(inputs, cur_from, cur_to)
-        if err is not None:
-            return cls._refused(err)
-        doc = {
-            "channels": channels,
-            "quietFrom": next_from or "",
-            "quietTo": next_to or "",
-        }
-        cls._write_private_json(alert_path, doc)
-        return {
-            "ok": True,
-            "summary": "Alert preferences saved.",
-            "fields": {
+        alert_path.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
+        # Held from the read to the write; the native runner's `alerts.set` takes the same file.
+        with FileLock.holding(alert_path.with_suffix(".lock")):
+            stored = cls._read_json_dict(alert_path)
+            channels = alert_channels(stored)
+            cur_from = (
+                str(stored["quietFrom"])
+                if isinstance(stored.get("quietFrom"), str) and stored["quietFrom"]
+                else None
+            )
+            cur_to = (
+                str(stored["quietTo"])
+                if isinstance(stored.get("quietTo"), str) and stored["quietTo"]
+                else None
+            )
+            for key, value in inputs.items():
+                if key in ("quietFrom", "quietTo") or value is None:
+                    continue
+                kind_id = ALERT_FIELD_TO_KIND.get(key)
+                if kind_id is None:
+                    return cls._refused(f"Unknown alert field '{key}'.")
+                if not isinstance(value, str) or value not in ALERT_CHANNELS:
+                    return cls._refused("Alert channel must be 'dashboard' or 'dashboardAndPhone'.")
+                channels[kind_id] = value
+            err, next_from, next_to = cls._validate_quiet_pair(inputs, cur_from, cur_to)
+            if err is not None:
+                return cls._refused(err)
+            doc = {
                 "channels": channels,
-                "quietFrom": next_from,
-                "quietTo": next_to,
-                "changed": True,
-            },
-        }
+                "quietFrom": next_from or "",
+                "quietTo": next_to or "",
+            }
+            cls._write_private_json(alert_path, doc)
+            return {
+                "ok": True,
+                "summary": "Alert preferences saved.",
+                "fields": {
+                    "channels": channels,
+                    "quietFrom": next_from,
+                    "quietTo": next_to,
+                    "changed": True,
+                },
+            }
 
     # ---- placement & maintenance ------------------------------------------------------------
 

@@ -1103,7 +1103,6 @@ def test_empty_accounts_built_aside_leave_the_live_company_key_alone(cluster_hom
     assert key.is_file() and key.read_bytes() == before
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6762: unlocked rewrite")
 def test_alerts_set_keeps_the_field_another_writer_saves_meanwhile(cluster_home: Path) -> None:
     """`admin-alerts.json` has two writers: each holds `admin-alerts.lock` from read to write."""
     state = cluster_home / ".local" / "state" / "dreamference"

@@ -2017,6 +2017,22 @@ fn action_alerts_list(home: &Path) -> Value {
     )
 }
 
+/// Holds `admin-alerts.lock` until the file is dropped.
+fn hold_alerts(home: &Path) -> std::io::Result<std::fs::File> {
+    let dir = state_dir(home);
+    std::fs::create_dir_all(&dir)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(dir.join("admin-alerts.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
 fn action_alerts_set(home: &Path, inputs: &Value) -> Value {
     let q_from = inputs.get("quietFrom").and_then(Value::as_str);
     let q_to = inputs.get("quietTo").and_then(Value::as_str);
@@ -2024,6 +2040,10 @@ fn action_alerts_set(home: &Path, inputs: &Value) -> Value {
         return refused("quietFrom and quietTo must be provided together.", "inputs");
     }
     let path = state_dir(home).join("admin-alerts.json");
+    // Held from the read to the write; the Python runner's `alerts.set` takes the same file.
+    let Ok(_held) = hold_alerts(home) else {
+        return refused("Could not lock alert settings.", "config_unwritable");
+    };
     let Some(mut stored) = state_object_to_change(&path) else {
         return refused("Could not read alert settings.", "config_unwritable");
     };
@@ -4376,7 +4396,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6762"]
     fn alerts_set_keeps_the_field_another_writer_saves_meanwhile() {
         let home = tempfile::tempdir().unwrap();
         let state = state_dir(home.path());
