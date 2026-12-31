@@ -94,6 +94,52 @@ describe("managed worktrees", () => {
     expect(fs.readFileSync(path.join(restored.root, "new.txt"), "utf8")).toBe("kept addition\n");
   }, 30_000);
 
+  it("restores the latest work after a removal interrupted before deletion (#6608)", async () => {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const admin = run(checkout, "rev-parse", "--absolute-git-dir");
+    const head = run(checkout, "rev-parse", "HEAD");
+    fs.writeFileSync(path.join(admin, "ragon-removing"), `${head} -`);
+
+    fs.writeFileSync(path.join(checkout, "src", "main.py"), "kept commit\n");
+    run(checkout, "switch", "-qc", "continued");
+    run(checkout, "commit", "-qam", "continue work");
+    const latest = run(checkout, "rev-parse", "HEAD");
+    fs.writeFileSync(path.join(checkout, "src", "main.py"), "kept later edit\n");
+    fs.writeFileSync(path.join(checkout, "new.txt"), "kept addition\n");
+
+    const saved = await worktree.remove(source, checkout, root, "thread-1");
+    expect(saved).toBeTruthy();
+    expect(fs.existsSync(checkout)).toBe(false);
+    const restored = await worktree.restore(source, saved!, root);
+    expect(run(restored.root, "rev-parse", "HEAD")).toBe(latest);
+    expect(fs.readFileSync(path.join(restored.root, "src", "main.py"), "utf8")).toBe("kept later edit\n");
+    expect(fs.readFileSync(path.join(restored.root, "new.txt"), "utf8")).toBe("kept addition\n");
+  }, 30_000);
+
+  it("refuses removal after both an interrupted deletion and a later edit (#6608)", async () => {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const admin = run(checkout, "rev-parse", "--absolute-git-dir");
+    const head = run(checkout, "rev-parse", "HEAD");
+    const removed = path.join(checkout, "new.txt");
+    fs.writeFileSync(removed, "only in the saved snapshot\n");
+    const saved = await worktree.snapshot(checkout, "thread-1");
+    expect(saved).toBeTruthy();
+    const marker = path.join(admin, "ragon-removing");
+    const record = `${head} ${saved}`;
+    fs.writeFileSync(marker, record);
+    fs.unlinkSync(removed);
+    const edited = path.join(checkout, "src", "main.py");
+    fs.writeFileSync(edited, "kept later edit\n");
+
+    await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow("the worktree changed after the interrupted removal");
+    expect(fs.readFileSync(marker, "utf8")).toBe(record);
+    expect(fs.existsSync(removed)).toBe(false);
+    expect(fs.readFileSync(edited, "utf8")).toBe("kept later edit\n");
+    expect(run(checkout, "rev-parse", "HEAD")).toBe(head);
+  }, 30_000);
+
   it("restores the intact snapshot after an interrupted worktree removal (#6188)", async () => {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
