@@ -1570,7 +1570,6 @@ fi
 """
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5258: advertised without a node service")
 @pytest.mark.parametrize("model", [False, True], ids=["no-model", "a-model-from-before"])
 def test_a_node_without_its_service_is_not_called_advertised(tmp_path, release_server, model):
     """Tracker #5258: the service announces the node, so without it nothing is advertised."""

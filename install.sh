@@ -2970,6 +2970,7 @@ if [ "$MAC_NODE" = 1 ]; then
     # it out of the clients' browse.
     MAC_ID="$MAC_STATE/.config/dreamference/node-id"
     MAC_NO_ID=0
+    MAC_ADVERTISED=""
     if [ "$ADVERTISE" = 0 ]; then
         if $SUDO test -s "$MAC_ID" < /dev/null 2>/dev/null; then
             step off "advertisement: --no-advertise, but $MAC_ID from an earlier install still offers the node (\`sudo rm\` it to stop)"
@@ -2980,7 +2981,7 @@ if [ "$MAC_NODE" = 1 ]; then
     elif [ "${MAC_BROKEN#*account}" != "$MAC_BROKEN" ]; then
         step failed "advertisement: no node id without the account $MAC_ROLE_USER; run this again"
     elif node_id="$(mac_node_id)"; then
-        step done "advertised on the local network as node $node_id (\`ragon\` on your other computers finds it)"
+        MAC_ADVERTISED="$node_id" # said once the service that announces it is there
     else
         step failed "advertisement: could not write the node id $MAC_ID, see $LOG"
     fi
@@ -3004,6 +3005,11 @@ if [ "$MAC_NODE" = 1 ]; then
     elif mac_note daemon "$MAC_LABEL" "$MAC_STATE/node" \
         && mac_install_daemon; then
         step done "node daemon $MAC_LABEL (ragon server install, mode $MAC_MODE), started at every boot as $MAC_ROLE_USER"
+        if [ -n "$MAC_ADVERTISED" ]; then
+            step done "advertised on the local network as node $MAC_ADVERTISED (\`ragon\` on your other computers finds it)"
+        fi
+    elif [ "$MODEL" = 0 ] && ! $SUDO test -e "$MAC_STATE/node/model" < /dev/null 2>/dev/null; then
+        step failed "node daemon: not installed, there is no model yet in $MAC_STATE/node (--no-model); run this again without --no-model, or see $LOG"
     else
         step failed "node daemon: \`ragon server install\` failed (this release's ragon may not have it), see $LOG"
     fi
