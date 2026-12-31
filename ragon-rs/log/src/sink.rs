@@ -180,7 +180,7 @@ impl FileSink {
         }
         let len = self.file.as_ref().map(|(f, _)| f.metadata().map(|m| m.len())).transpose()?.unwrap_or(0);
         self.rotation_delayed = false;
-        if len >= self.rotation.max_bytes {
+        if len >= self.rotation.max_bytes || self.pending_archive().try_exists()? {
             self.rotation_delayed = !self.rotate()?;
             if !self.rotation_delayed {
                 self.open()?;
@@ -191,6 +191,21 @@ impl FileSink {
 
     fn numbered(&self, n: usize, gz: bool) -> PathBuf {
         self.dir.join(format!("{}.{n}.log{}", self.component, if gz { ".gz" } else { "" }))
+    }
+
+    // The Python sink also recovers this archive under the component lock.
+    fn pending_archive(&self) -> PathBuf {
+        self.dir.join(format!("{}.rotation.pending", self.component))
+    }
+
+    fn shift_archives(&self) -> io::Result<()> {
+        for n in (2..self.rotation.keep - 1).rev() {
+            match fs::rename(self.numbered(n, true), self.numbered(n + 1, true)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                result => result?,
+            }
+        }
+        Ok(())
     }
 
     /// Shifts the files under the advisory lock; a process that lost the race finds a small file and
@@ -204,7 +219,17 @@ impl FileSink {
             .open(self.dir.join(format!("{}.lock", self.component)))?;
         lock.lock()?;
         let staged = self.dir.join(format!("{}.rotation.tmp", self.component));
+        let pending = self.pending_archive();
+        let second = self.numbered(2, true);
         let result = (|| {
+            if pending.try_exists()? {
+                if second.try_exists()? {
+                    self.shift_archives()?;
+                }
+                fs::rename(&pending, &second)?;
+                self.delete_old();
+                return Ok(true);
+            }
             let current = self.path();
             if fs::metadata(&current).map_or(true, |m| m.len() < self.rotation.max_bytes) {
                 return Ok(true);
@@ -213,9 +238,12 @@ impl FileSink {
             let has_plain = plain.try_exists()?;
             if has_plain {
                 compress(&plain, &staged)?;
+                fs::rename(&staged, &pending)?;
             }
-            // Leave all retained slots in place until the replacement archive is complete.
             if let Err(error) = fs::rename(&current, &plain) {
+                if has_plain {
+                    fs::remove_file(&pending)?;
+                }
                 #[cfg(windows)]
                 {
                     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
@@ -228,13 +256,10 @@ impl FileSink {
                 }
                 return Err(error);
             }
-            let last = self.rotation.keep - 1;
-            let _ = fs::remove_file(self.numbered(last, true));
-            for n in (2..last).rev() {
-                let _ = fs::rename(self.numbered(n, true), self.numbered(n + 1, true));
-            }
+            // After the live rename, the pending archive is the only copy of the previous log.
+            self.shift_archives()?;
             if has_plain {
-                fs::rename(&staged, self.numbered(2, true))?;
+                fs::rename(&pending, &second)?;
             }
             self.delete_old();
             Ok(true)

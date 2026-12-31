@@ -167,7 +167,7 @@ class LogFileSink:
                 self._open()
                 return False
             try:
-                if self._size() < self.max_bytes:
+                if not self._own("rotation.pending").exists() and self._size() < self.max_bytes:
                     self._open()  # another process rotated first, or the file is gone
                     return False
                 if os.name == WINDOWS_OS_NAME:
@@ -178,27 +178,41 @@ class LogFileSink:
             finally:
                 FileLock.unlock(lock)
 
-    def _shift(self) -> None:
+    def _shift_archives(self) -> None:
+        for number in range(KEEP_FILES - 2, 1, -1):
+            with suppress(FileNotFoundError):
+                self._own(f"{number}.log.gz").replace(self._own(f"{number + 1}.log.gz"))
+
+    def _stage_and_move_live(self, pending: Path) -> None:
         plain = self._own("1.log")
         temporary = self._own("2.log.gz.tmp")
-        try:
-            has_plain = plain.exists()
-            if has_plain:
+        has_plain = plain.exists()
+        if has_plain:
+            try:
                 with plain.open("rb") as source_file, gzip.open(temporary, "wb") as out:
                     shutil.copyfileobj(source_file, out, length=1 << 20)
-            # Finish compression before moving the live log or any retained archive.
+                temporary.replace(pending)
+            finally:
+                with suppress(OSError):
+                    temporary.unlink(missing_ok=True)
+        try:
             self.path.replace(plain)
-            last = KEEP_FILES - 1
-            self._own(f"{last}.log.gz").unlink(missing_ok=True)
-            for number in range(last - 1, 1, -1):
-                source = self._own(f"{number}.log.gz")
-                if source.exists():
-                    source.rename(self._own(f"{number + 1}.log.gz"))
+        except OSError:
             if has_plain:
-                temporary.rename(self._own("2.log.gz"))
-        finally:
-            with suppress(OSError):
-                temporary.unlink(missing_ok=True)
+                pending.unlink()
+            raise
+
+    def _shift(self) -> None:
+        pending = self._own("rotation.pending")
+        second = self._own("2.log.gz")
+        recovering = pending.exists()
+        if not recovering:
+            self._stage_and_move_live(pending)
+        # After the live rename, the pending archive is the only copy of the previous log.
+        if not recovering or second.exists():
+            self._shift_archives()
+        if pending.exists():
+            pending.replace(second)
         cutoff = self.clock() - MAX_AGE_S
         for old in self.directory.glob(f"{self.component}.[0-9]*"):
             try:

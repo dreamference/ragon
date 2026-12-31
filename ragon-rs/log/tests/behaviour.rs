@@ -223,7 +223,6 @@ fn rotation_write_failure_preserves_retained_archives() {
 }
 
 #[test]
-#[ignore = "bug #6603: an archive rename failure discards the previous log"]
 fn rotation_archive_rename_failure_keeps_previous_log() {
     use std::{fs, io::{Read, Write}};
 

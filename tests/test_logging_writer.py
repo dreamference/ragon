@@ -13,6 +13,7 @@ import queue
 import re
 import threading
 import types
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -538,7 +539,6 @@ def test_rotation_write_failure_preserves_retained_archives(tmp_path, monkeypatc
         assert actual == originals
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6603: an archive rename failure discards the previous log")
 def test_rotation_archive_rename_failure_keeps_previous_log(tmp_path):
     sink = LogFileSink(tmp_path, "rotate", max_bytes=8, clock=lambda: EPOCH)
     (tmp_path / "rotate.log").write_bytes(b"current\n")
@@ -551,10 +551,8 @@ def test_rotation_archive_rename_failure_keeps_previous_log(tmp_path):
     with pytest.raises(OSError):
         sink.rotate()
     # Retry once with the obstacle still present, then remove it.
-    try:
+    with suppress(OSError):
         sink.rotate()
-    except OSError:
-        pass
     for obstacle in obstacles:
         (obstacle / "keep").unlink()
         obstacle.rmdir()
