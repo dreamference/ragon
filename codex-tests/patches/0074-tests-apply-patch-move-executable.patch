@@ -1,8 +1,8 @@
 diff --git a/codex-rs/apply-patch/src/file_update_tests.rs b/codex-rs/apply-patch/src/file_update_tests.rs
-index 2c1891d..0db6cd8 100644
+index 968082e..3dd6a9e 100644
 --- a/codex-rs/apply-patch/src/file_update_tests.rs
 +++ b/codex-rs/apply-patch/src/file_update_tests.rs
-@@ -266,6 +266,55 @@ async fn test_unified_diff_insert_at_eof() {
+@@ -191,6 +191,363 @@ async fn test_unified_diff_insert_at_eof() {
      assert_eq!(expected, diff);
  }
  
@@ -53,6 +53,314 @@ index 2c1891d..0db6cd8 100644
 +    let out = invoke.unwrap();
 +    assert!(out.status.success(), "{out:?}");
 +    assert_eq!(String::from_utf8_lossy(&out.stdout), "moved-ok\n");
++}
++
++/// The local disk, watched: what `dest` holds after every change, and one injected fault.
++#[cfg(unix)]
++struct Watched {
++    dest: std::path::PathBuf,
++    fault: Fault,
++    writes: std::sync::atomic::AtomicUsize,
++    copies: std::sync::atomic::AtomicUsize,
++    seen: std::sync::Mutex<Vec<String>>,
++}
++
++#[cfg(unix)]
++#[derive(Clone, Copy, PartialEq)]
++enum Fault {
++    None,
++    /// The disk takes one write of `dest` and no other.
++    OneWrite,
++    /// A copy to `dest` stops half way.
++    TornCopy,
++    /// The same, and `dest` takes no write either.
++    TornCopyNoWrite,
++}
++
++#[cfg(unix)]
++impl Watched {
++    fn new(dest: &std::path::Path, fault: Fault) -> Self {
++        Self {
++            dest: dest.to_path_buf(),
++            fault,
++            writes: Default::default(),
++            copies: Default::default(),
++            seen: Default::default(),
++        }
++    }
++
++    fn is_dest(&self, path: &PathUri) -> bool {
++        path.to_abs_path().is_ok_and(|path| path.as_path() == self.dest)
++    }
++
++    fn look(&self) {
++        if let Ok(text) = fs::read_to_string(&self.dest) {
++            self.seen.lock().unwrap().push(text);
++        }
++    }
++}
++
++#[cfg(unix)]
++impl codex_exec_server::ExecutorFileSystem for Watched {
++    fn canonicalize<'a>(
++        &'a self,
++        path: &'a PathUri,
++        sandbox: Option<&'a codex_exec_server::FileSystemSandboxContext>,
++    ) -> codex_exec_server::ExecutorFileSystemFuture<'a, PathUri> {
++        LOCAL_FS.canonicalize(path, sandbox)
++    }
++
++    fn read_file<'a>(
++        &'a self,
++        path: &'a PathUri,
++        options: codex_exec_server::ReadFileOptions,
++        sandbox: Option<&'a codex_exec_server::FileSystemSandboxContext>,
++    ) -> codex_exec_server::ExecutorFileSystemFuture<'a, Vec<u8>> {
++        LOCAL_FS.read_file(path, options, sandbox)
++    }
++
++    fn read_file_stream<'a>(
++        &'a self,
++        path: &'a PathUri,
++        sandbox: Option<&'a codex_exec_server::FileSystemSandboxContext>,
++    ) -> codex_exec_server::ExecutorFileSystemFuture<'a, codex_exec_server::FileSystemReadStream>
++    {
++        LOCAL_FS.read_file_stream(path, sandbox)
++    }
++
++    fn write_file<'a>(
++        &'a self,
++        path: &'a PathUri,
++        contents: Vec<u8>,
++        options: codex_exec_server::WriteFileOptions,
++        sandbox: Option<&'a codex_exec_server::FileSystemSandboxContext>,
++    ) -> codex_exec_server::ExecutorFileSystemFuture<'a, ()> {
++        Box::pin(async move {
++            if self.is_dest(path) {
++                let before = self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++                if self.fault == Fault::TornCopyNoWrite
++                    || (self.fault == Fault::OneWrite && before > 0)
++                {
++                    return Err(std::io::ErrorKind::StorageFull.into());
++                }
++            }
++            let done = LOCAL_FS.write_file(path, contents, options, sandbox).await;
++            self.look();
++            done
++        })
++    }
++
++    fn create_directory<'a>(
++        &'a self,
++        path: &'a PathUri,
++        options: codex_exec_server::CreateDirectoryOptions,
++        sandbox: Option<&'a codex_exec_server::FileSystemSandboxContext>,
++    ) -> codex_exec_server::ExecutorFileSystemFuture<'a, ()> {
++        LOCAL_FS.create_directory(path, options, sandbox)
++    }
++
++    fn get_metadata<'a>(
++        &'a self,
++        path: &'a PathUri,
++        options: codex_exec_server::GetMetadataOptions,
++        sandbox: Option<&'a codex_exec_server::FileSystemSandboxContext>,
++    ) -> codex_exec_server::ExecutorFileSystemFuture<'a, codex_exec_server::FileMetadata> {
++        LOCAL_FS.get_metadata(path, options, sandbox)
++    }
++
++    fn read_directory<'a>(
++        &'a self,
++        path: &'a PathUri,
++        sandbox: Option<&'a codex_exec_server::FileSystemSandboxContext>,
++    ) -> codex_exec_server::ExecutorFileSystemFuture<
++        'a,
++        Vec<codex_exec_server::ReadDirectoryEntry>,
++    > {
++        LOCAL_FS.read_directory(path, sandbox)
++    }
++
++    fn walk<'a>(
++        &'a self,
++        path: &'a PathUri,
++        options: codex_exec_server::WalkOptions,
++        sandbox: Option<&'a codex_exec_server::FileSystemSandboxContext>,
++    ) -> codex_exec_server::ExecutorFileSystemFuture<'a, codex_exec_server::WalkOutcome> {
++        LOCAL_FS.walk(path, options, sandbox)
++    }
++
++    fn remove<'a>(
++        &'a self,
++        path: &'a PathUri,
++        options: codex_exec_server::RemoveOptions,
++        sandbox: Option<&'a codex_exec_server::FileSystemSandboxContext>,
++    ) -> codex_exec_server::ExecutorFileSystemFuture<'a, ()> {
++        LOCAL_FS.remove(path, options, sandbox)
++    }
++
++    fn copy<'a>(
++        &'a self,
++        source: &'a PathUri,
++        target: &'a PathUri,
++        options: codex_exec_server::CopyOptions,
++        sandbox: Option<&'a codex_exec_server::FileSystemSandboxContext>,
++    ) -> codex_exec_server::ExecutorFileSystemFuture<'a, ()> {
++        Box::pin(async move {
++            self.copies.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++            if self.is_dest(target)
++                && matches!(self.fault, Fault::TornCopy | Fault::TornCopyNoWrite)
++            {
++                fs::write(&self.dest, "#!/bin").unwrap();
++                return Err(std::io::ErrorKind::StorageFull.into());
++            }
++            let done = LOCAL_FS.copy(source, target, options, sandbox).await;
++            self.look();
++            done
++        })
++    }
++}
++
++#[cfg(unix)]
++const OLD_SCRIPT: &str = "#!/bin/sh\nprintf 'before\\n'\n";
++#[cfg(unix)]
++const NEW_SCRIPT: &str = "#!/bin/sh\nprintf 'moved-ok\\n'\n";
++
++/// Moves `run.sh` of the given mode to `bin/renamed.sh`, with one changed line or none.
++#[cfg(unix)]
++async fn moved(
++    mode: u32,
++    change: bool,
++    fault: Fault,
++    follow_symlinks: bool,
++) -> (
++    tempfile::TempDir,
++    Watched,
++    Result<crate::AppliedPatchDelta, crate::ApplyPatchFailure>,
++) {
++    use std::os::unix::fs::PermissionsExt;
++
++    let dir = tempdir().unwrap();
++    let root = dir.path().canonicalize().unwrap();
++    let src = root.join("run.sh");
++    fs::write(&src, OLD_SCRIPT).unwrap();
++    fs::set_permissions(&src, fs::Permissions::from_mode(mode)).unwrap();
++    let lines = if change {
++        "@@\n-printf 'before\\n'\n+printf 'moved-ok\\n'"
++    } else {
++        "@@\n printf 'before\\n'"
++    };
++    let patch = wrap_patch(&format!(
++        "*** Update File: run.sh\n*** Move to: bin/renamed.sh\n{lines}"
++    ));
++    let watched = Watched::new(&root.join("bin/renamed.sh"), fault);
++    let options = crate::ApplyPatchOptions {
++        follow_symlinks,
++        ..Default::default()
++    };
++    let result = crate::apply_patch_with_options(
++        &patch,
++        options,
++        &PathUri::from_host_native_path(&root).expect("absolute test path"),
++        &mut Vec::new(),
++        &mut Vec::new(),
++        &watched,
++        /*sandbox*/ None,
++    )
++    .await;
++    (dir, watched, result)
++}
++
++#[cfg(unix)]
++fn mode_of(path: &std::path::Path) -> u32 {
++    use std::os::unix::fs::PermissionsExt;
++    fs::metadata(path).unwrap().permissions().mode() & 0o777
++}
++
++#[cfg(unix)]
++fn nothing_left_behind(folder: &std::path::Path) {
++    let names: Vec<_> = fs::read_dir(folder)
++        .unwrap()
++        .map(|entry| entry.unwrap().file_name())
++        .collect();
++    assert_eq!(names, ["renamed.sh"]);
++}
++
++#[cfg(unix)]
++#[tokio::test]
++async fn move_keeps_the_delta_true_when_dest_takes_one_write() {
++    let (_dir, watched, result) = moved(0o755, true, Fault::OneWrite, true).await;
++
++    let delta = result.expect("the move applies");
++    assert!(delta.is_exact());
++    assert_eq!(fs::read_to_string(&watched.dest).unwrap(), NEW_SCRIPT);
++}
++
++#[cfg(unix)]
++#[tokio::test]
++async fn move_never_shows_the_old_text_at_dest() {
++    let (_dir, watched, result) = moved(0o755, true, Fault::None, true).await;
++
++    result.expect("the move applies");
++    let seen = watched.seen.lock().unwrap();
++    assert!(!seen.is_empty());
++    assert!(seen.iter().all(|text| text == NEW_SCRIPT), "{seen:?}");
++    assert_eq!(mode_of(&watched.dest), 0o755);
++    nothing_left_behind(watched.dest.parent().unwrap());
++}
++
++#[cfg(unix)]
++#[tokio::test]
++async fn move_of_a_read_only_script_keeps_its_mode() {
++    let (_dir, watched, result) = moved(0o555, false, Fault::None, true).await;
++
++    result.expect("the move applies");
++    assert_eq!(fs::read_to_string(&watched.dest).unwrap(), OLD_SCRIPT);
++    assert_eq!(mode_of(&watched.dest), 0o555);
++}
++
++/// A read-only copy takes no other text: the move still happens, as an ordinary new file.
++#[cfg(unix)]
++#[tokio::test]
++async fn move_of_a_changed_read_only_script_applies() {
++    let (_dir, watched, result) = moved(0o555, true, Fault::None, true).await;
++
++    result.expect("the move applies");
++    assert_eq!(fs::read_to_string(&watched.dest).unwrap(), NEW_SCRIPT);
++    nothing_left_behind(watched.dest.parent().unwrap());
++}
++
++/// A copy cannot refuse links, so none is made where the write has to.
++#[cfg(unix)]
++#[tokio::test]
++async fn move_with_links_refused_makes_no_copy() {
++    let (_dir, watched, result) = moved(0o755, true, Fault::None, false).await;
++
++    result.expect("the move applies");
++    assert_eq!(fs::read_to_string(&watched.dest).unwrap(), NEW_SCRIPT);
++    assert_eq!(watched.copies.load(std::sync::atomic::Ordering::SeqCst), 0);
++}
++
++#[cfg(unix)]
++#[tokio::test]
++async fn move_writes_an_ordinary_file_after_a_torn_copy() {
++    let (_dir, watched, result) = moved(0o755, true, Fault::TornCopy, true).await;
++
++    assert!(result.expect("the move applies").is_exact());
++    assert_eq!(fs::read_to_string(&watched.dest).unwrap(), NEW_SCRIPT);
++    nothing_left_behind(watched.dest.parent().unwrap());
++}
++
++#[cfg(unix)]
++#[tokio::test]
++async fn move_that_cannot_write_dest_leaves_the_source_and_no_part() {
++    let (dir, watched, result) = moved(0o755, true, Fault::TornCopyNoWrite, true).await;
++
++    let failure = result.expect_err("dest takes nothing");
++    assert!(failure.delta().changes().is_empty());
++    assert!(!watched.dest.exists());
++    assert_eq!(
++        fs::read_to_string(dir.path().join("run.sh")).unwrap(),
++        OLD_SCRIPT
++    );
 +}
 +
  #[tokio::test]
