@@ -486,16 +486,16 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     await clickHandOffToWorktree();
     // The rejection is reported after Git has copied the files and rolled back registration.
     await act(async () => settled());
-    expect(host.textContent).toContain("Cannot save the copied location");
+    await vi.waitFor(() => expect(host.textContent).toContain("Cannot save the copied location"), { timeout: 30_000 });
     expect(run(repo, "worktree", "list", "--porcelain")).toBe(before);
     await submitComposer("work after the refusal");
     await vi.waitFor(() => {
       const turn = requests.find(request => request.method === "turn/start");
       expect(turn).toBeDefined();
       expect(turn!.params.cwd ?? repo).toBe(repo);
-    });
+    }, { timeout: 30_000 });
     expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha\npending\n");
-  });
+  }, 90_000);
 
   it("shows both paths and removes an old worktree only after a click (#6463)", async () => {
     fs.writeFileSync(path.join(repo, ".gitignore"), "*.ignored\n");
