@@ -578,6 +578,21 @@ describe("find and search chats (#3623)", () => {
     await vi.waitFor(() => expect(shown()).toBe("t5"));
   }, 20_000);
 
+  it.fails("finds an Ask chat past a full page of Work matches (#6544)", async () => {
+    const work = Array.from({ length: 50 }, (_, index) => ({
+      thread: question(30 + index, { cwd: FOLDER }), snippet: "pineapple",
+    }));
+    const server = await start({ answers: {
+      "thread/search": (request: Request) => request.params.cursor === "older"
+        ? { data: [{ thread: CHATS[4], snippet: "a ripe pineapple" }], nextCursor: null }
+        : { data: work, nextCursor: "older" },
+    } });
+    const listed = await search("pineapple");
+
+    await vi.waitFor(() => expect(listed().map((option) => option.querySelector(".palette-title")?.textContent?.slice(0, 6))).toEqual(["Chat 5"]), { timeout: 2000 });
+    expect(server.of("thread/search").map(({ params }) => params.cursor)).toEqual([undefined, "older"]);
+  }, 20_000);
+
   it("does not list what is found late for words that are not in the box any more (#4075)", async () => {
     const waiting: Record<string, () => void> = {};
     const server = await start({ pinned: [], answers: { "thread/search": { data: [], nextCursor: null } } });
