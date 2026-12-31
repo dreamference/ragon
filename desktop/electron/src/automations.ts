@@ -1003,6 +1003,8 @@ export function localAutomationsRequest(
         for (const key of ["kind", "name", "prompt", "status", "cwds", "model", "reasoning_effort", "target_thread_id", "destination"]) {
           if (body[key] !== undefined && body[key] !== null) updates[key] = body[key];
         }
+        // null clears these two; what is not sent stays as it was.
+        const removals = new Set(["model", "reasoning_effort"].filter((key) => body[key] === null));
         if (typeof body.rrule === "string") {
           updates.rrule = preserveRrulePrefix(String(current.file.rrule), body.rrule);
         }
@@ -1011,7 +1013,7 @@ export function localAutomationsRequest(
         }
         updates.updated_at = nowMs;
 
-        const nextToml = patchTomlPreservingFormat(current.rawToml, updates);
+        const nextToml = patchTomlPreservingFormat(current.rawToml, updates, removals);
         const checked = parseAutomationToml(id, nextToml);
         if (checked.error) throw new HttpStatusError(400, checked.error);
         atomicWrite(path.join(codexHome, "automations", id, "automation.toml"), nextToml);

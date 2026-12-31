@@ -195,7 +195,7 @@ fn the_level_word_is_trimmed_and_any_other_word_means_auto() {
 fn the_registered_hooks_carry_a_timeout_and_a_wait_in_whole_minutes() {
     let resolved = Resolved { peer: Peer { name: "spark".into(), url: "u".into(), advisor: true }, source: Source::Config };
     let entries = hook_registration(Some(&resolved), Level::Auto, "ragon", 210);
-    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.len(), 4);
     assert_eq!(entries[0]["command"], "ragon advise --hook PostToolUse");
     assert_eq!(entries[1]["timeout_sec"], 210);
     assert_eq!(entries[1]["statusMessage"], status_message("spark", 3));

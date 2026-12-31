@@ -13,6 +13,8 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -557,6 +559,10 @@ pub struct Poller {
     home: Option<PathBuf>,
     secret_roots: Vec<PathBuf>,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Whether the bot is still to be set up ([`set_up`]) before the first poll.
+    sets_up: bool,
+    /// Where the renderer reads whether the bot has topics; none when the user's settings turn them off.
+    shown_topics: Option<Arc<AtomicBool>>,
     stop: Option<watch::Receiver<bool>>,
     status: Option<watch::Sender<RuntimeState>>,
 }
@@ -582,6 +588,8 @@ impl Poller {
             home: None,
             secret_roots: Vec::new(),
             airgapped: Arc::new(|| false),
+            sets_up: false,
+            shown_topics: None,
             stop: None,
             status: None,
         }
@@ -727,20 +735,22 @@ impl Poller {
                 }
                 continue;
             }
-            if known_username.is_none() && self.status.is_some() {
+            if known_username.is_none() && (self.sets_up || self.status.is_some()) {
                 let me = tokio::select! {
-                    res = self.api.call("getMe", json!({})) => res,
+                    res = set_up(&self.api, &self.dir, self.accounts, self.mini_app_url.as_deref(), &self.airgapped) => res,
                     () = wait_for_stop(&mut self.stop) => return,
                 };
+                // The air gap came on: set up again when it is off.
+                let Some(me) = me else { continue };
                 match me {
                     Ok(me) => {
-                        let uname = me.get("username").and_then(Value::as_str).unwrap_or_default().to_string();
-                        let _ = self.api.call("setMyCommands", commands(self.mini_app_url.is_some())).await;
-                        for user in paired_users(&self.dir, self.accounts) {
-                            let _ = self.api.call("setChatMenuButton", menu_button(user, self.mini_app_url.as_deref())).await;
+                        eprintln!("ragon chat: Telegram: answering as @{}", me.username);
+                        if let Some(shown) = &self.shown_topics {
+                            self.topics = me.topics;
+                            shown.store(me.topics, Ordering::Relaxed);
                         }
-                        self.set_status(RuntimeState::Answering(uname.clone()));
-                        known_username = Some(uname);
+                        self.set_status(RuntimeState::Answering(me.username.clone()));
+                        known_username = Some(me.username);
                     }
                     Err(err) if err.description.contains("Unauthorized") => {
                         self.set_status(RuntimeState::Unauthorized);
@@ -1058,7 +1068,8 @@ pub struct Renderer {
     pub api: TelegramApi,
     pub style: Style,
     pub dir: Option<PathBuf>,
-    pub topics: bool,
+    /// Whether the bot has topics; the poller sets it when the bot is set up only after the start.
+    topics: Arc<AtomicBool>,
     pub mini_app_url: Option<String>,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
     unshown: crate::hub::Unshown,
@@ -1113,7 +1124,7 @@ impl Renderer {
             api,
             style,
             dir: None,
-            topics: false,
+            topics: Arc::default(),
             mini_app_url: None,
             airgapped: Arc::new(|| false),
             unshown: crate::hub::Unshown::default(),
@@ -1138,9 +1149,17 @@ impl Renderer {
         self
     }
 
-    pub fn with_topics(mut self, topics: bool) -> Renderer {
+    pub fn with_topics(self, topics: bool) -> Renderer {
+        self.with_shared_topics(Arc::new(AtomicBool::new(topics)))
+    }
+
+    fn with_shared_topics(mut self, topics: Arc<AtomicBool>) -> Renderer {
         self.topics = topics;
         self
+    }
+
+    fn has_topics(&self) -> bool {
+        self.topics.load(Ordering::Relaxed)
     }
 
     pub fn with_mini_app_url(mut self, mini_app_url: Option<String>) -> Renderer {
@@ -1188,7 +1207,7 @@ impl Renderer {
     }
 
     async fn resolve_repo_topic(&self, chat_id: i64, repo: &RepoName) -> Option<i64> {
-        if !self.topics {
+        if !self.has_topics() {
             return None;
         }
         if let Some(existing) = self.existing_repo_topic(chat_id, repo).await {
@@ -1344,7 +1363,7 @@ impl Renderer {
                 }
             }
             Outbound::RepoNotice { notice, .. } => {
-                let target_topic = if self.topics {
+                let target_topic = if self.has_topics() {
                     self.resolve_repo_topic(chat_id, &notice.repo).await.or(topic)
                 } else {
                     topic
@@ -1359,7 +1378,7 @@ impl Renderer {
                     params
                 };
                 match self.conversation("sendMessage", build_params(target_topic)).await? {
-                    Err(err) if self.topics && target_topic.is_some() && err.is_topic_gone() => {
+                    Err(err) if self.has_topics() && target_topic.is_some() && err.is_topic_gone() => {
                         if let Some(new_topic) = self.create_repo_topic(chat_id, &notice.repo).await {
                             let _ = self.conversation("sendMessage", build_params(Some(new_topic))).await?;
                         }
@@ -1370,7 +1389,7 @@ impl Renderer {
             Outbound::RepoTypedRefusal { repo, .. } => {
                 let target_topic = match topic {
                     Some(t) => Some(t),
-                    None if self.topics => self.existing_repo_topic(chat_id, &repo).await,
+                    None if self.has_topics() => self.existing_repo_topic(chat_id, &repo).await,
                     None => None,
                 };
                 let mut params = in_topic(
@@ -1445,9 +1464,41 @@ impl Renderer {
     }
 }
 
+/// What `getMe` says of the bot.
+struct Me {
+    username: String,
+    /// It has topics in private chats (`has_topics_enabled`).
+    topics: bool,
+}
+
+/// Asks who the bot is and gives it its commands, and each paired user the menu button of the settings, so
+/// removing the Mini App's address removes it. `None`: the air gap is on, and nothing was sent since.
+async fn set_up(
+    api: &TelegramApi,
+    dir: &std::path::Path,
+    accounts: bool,
+    mini_app_url: Option<&str>,
+    airgapped: &Arc<dyn Fn() -> bool + Send + Sync>,
+) -> Option<Result<Me, ApiError>> {
+    let open = || !(airgapped)();
+    let me = match api.call_while("getMe", json!({}), open).await? {
+        Ok(me) => me,
+        Err(err) => return Some(Err(err)),
+    };
+    let _ = api.call_while("setMyCommands", commands(mini_app_url.is_some()), open).await?;
+    for user in paired_users(dir, accounts) {
+        let _ = api.call_while("setChatMenuButton", menu_button(user, mini_app_url), open).await?;
+    }
+    Some(Ok(Me {
+        username: me.get("username").and_then(Value::as_str).unwrap_or_default().to_string(),
+        topics: me.get("has_topics_enabled") == Some(&Value::Bool(true)),
+    }))
+}
+
 /// Starts both halves, whether or not Telegram answers now: the poller backs off and retries, so a
 /// node that boots before its network still comes up. Returns the bot's username when `getMe`
-/// answered, or why it did not.
+/// answered, or why it did not. With the air gap on Telegram is asked for nothing and the name is empty:
+/// the poller sets the bot up when the air gap goes off.
 pub async fn start(
     api: TelegramApi,
     dir: PathBuf,
@@ -1456,31 +1507,25 @@ pub async fn start(
     options: Options,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<String, ApiError> {
-    let me = api.call("getMe", json!({})).await;
-    if me.is_ok() {
-        let _ = api.call("setMyCommands", commands(options.mini_app_url.is_some())).await;
-        // Each paired user's menu button follows the setting, so removing the address removes it.
-        let users = paired_users(&dir, options.accounts);
-        for user in users {
-            let _ = api.call("setChatMenuButton", menu_button(user, options.mini_app_url.as_deref())).await;
-        }
-    }
-    let has_topics = me.as_ref().is_ok_and(|me| me.get("has_topics_enabled") == Some(&Value::Bool(true)));
-    let use_topics = has_topics && options.topics;
+    let me = set_up(&api, &dir, options.accounts, options.mini_app_url.as_deref(), &airgapped).await;
+    let use_topics = options.topics && matches!(&me, Some(Ok(me)) if me.topics);
+    let shown_topics = Arc::new(AtomicBool::new(use_topics));
     tokio::spawn(
         Renderer::styled(api.clone(), Style { rich: options.rich })
             .with_dir(dir.clone())
-            .with_topics(use_topics)
+            .with_shared_topics(shown_topics.clone())
             .with_mini_app_url(options.mini_app_url.clone())
-            .with_airgapped(airgapped)
+            .with_airgapped(airgapped.clone())
             .with_hub(&hub)
             .run(outbound),
     );
-    let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts).with_groups(options.groups);
+    let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts).with_groups(options.groups).with_airgapped(airgapped);
     poller.topics = use_topics;
+    poller.sets_up = me.is_none();
+    poller.shown_topics = options.topics.then_some(shown_topics);
     poller.mini_app_url = options.mini_app_url.clone();
     tokio::spawn(poller.run());
-    me.map(|me| me.get("username").and_then(Value::as_str).unwrap_or_default().to_string())
+    me.map_or_else(|| Ok(String::new()), |me| me.map(|me| me.username))
 }
 
 /// Starts the Telegram adapter under sidecar supervision: skips any outbound Bot API call while
@@ -1497,38 +1542,29 @@ pub async fn start_supervised(
     options: Options,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> SupervisedTelegram {
-    let initial_airgapped = (airgapped)();
-    let (initial_state, known_username, use_topics) = if initial_airgapped {
-        (RuntimeState::PausedAirgapped, None, false)
-    } else {
-        match api.call("getMe", json!({})).await {
-            Ok(me) => {
-                let _ = api.call("setMyCommands", commands(options.mini_app_url.is_some())).await;
-                for user in paired_users(&dir, options.accounts) {
-                    let _ = api.call("setChatMenuButton", menu_button(user, options.mini_app_url.as_deref())).await;
-                }
-                let has_topics = me.get("has_topics_enabled") == Some(&Value::Bool(true));
-                let uname = me.get("username").and_then(Value::as_str).unwrap_or_default().to_string();
-                eprintln!("ragon chat: Telegram: answering as @{uname}");
-                (RuntimeState::Answering(uname.clone()), Some(uname), has_topics && options.topics)
-            }
-            Err(err) if err.description.contains("Unauthorized") => {
-                eprintln!("ragon chat: Telegram refused the bot token ({err}); run `ragon chat telegram setup` again.");
-                (RuntimeState::Unauthorized, None, false)
-            }
-            Err(err) => {
-                eprintln!("ragon chat: Telegram is not answering yet ({err}); retrying.");
-                (RuntimeState::Retrying, None, false)
-            }
+    let (initial_state, known_username, use_topics) = match set_up(&api, &dir, options.accounts, options.mini_app_url.as_deref(), &airgapped).await {
+        None => (RuntimeState::PausedAirgapped, None, false),
+        Some(Ok(me)) => {
+            eprintln!("ragon chat: Telegram: answering as @{}", me.username);
+            (RuntimeState::Answering(me.username.clone()), Some(me.username), me.topics && options.topics)
+        }
+        Some(Err(err)) if err.description.contains("Unauthorized") => {
+            eprintln!("ragon chat: Telegram refused the bot token ({err}); run `ragon chat telegram setup` again.");
+            (RuntimeState::Unauthorized, None, false)
+        }
+        Some(Err(err)) => {
+            eprintln!("ragon chat: Telegram is not answering yet ({err}); retrying.");
+            (RuntimeState::Retrying, None, false)
         }
     };
+    let shown_topics = Arc::new(AtomicBool::new(use_topics));
     let (stop_tx, mut stop_rx_render) = watch::channel(false);
     let stop_rx_poll = stop_tx.subscribe();
     let (status_tx, status_rx) = watch::channel(initial_state);
     let renderer = Renderer::styled(api.clone(), Style { rich: options.rich })
         .with_hub(&hub)
         .with_dir(dir.clone())
-        .with_topics(use_topics)
+        .with_shared_topics(shown_topics.clone())
         .with_mini_app_url(options.mini_app_url.clone())
         .with_airgapped(airgapped.clone());
     tokio::spawn(async move {
@@ -1546,6 +1582,7 @@ pub async fn start_supervised(
         .with_stop(stop_rx_poll)
         .with_status(status_tx);
     poller.topics = use_topics;
+    poller.shown_topics = options.topics.then_some(shown_topics);
     poller.mini_app_url = options.mini_app_url;
     tokio::spawn(poller.run_with_username(known_username));
     SupervisedTelegram { stop: stop_tx, status: status_rx }

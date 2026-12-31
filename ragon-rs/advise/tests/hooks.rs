@@ -1977,6 +1977,7 @@ fn an_inherited_deletion_is_no_change_to_review_when_its_folder_is_written() {
     inherited_changes(&b.dir);
     git(&b.dir, &["checkout", "--quiet", "--", "edited.txt", "data.bin"]);
     session_starts(&b, "startup");
+    std::fs::write(b.dir.join(".git/info/exclude"), "docs/untracked.tmp\n").unwrap();
     std::fs::write(b.dir.join("docs/untracked.tmp"), "").unwrap();
     read_only_turn_ends(&b, written(&b.dir.join("docs")));
     assert_eq!(asked(&stub), 0);
@@ -2068,9 +2069,65 @@ fn an_edit_in_a_submodule_that_was_changed_before_is_reviewed() {
     std::fs::write(b.dir.join("a.txt"), "changed line\n".repeat(40_000)).unwrap();
     std::fs::write(b.dir.join("z.txt"), "changed line\n".repeat(40_000)).unwrap();
     std::fs::write(inner.join("part.txt"), "changed before\n").unwrap();
+    let old = b.dir.join("old.txt");
+    std::fs::write(&old, "untracked before startup").unwrap();
     session_starts(&b, "startup");
+    read_only_turn_ends(&b, written(&old) + 60);
+    assert_eq!(asked(&stub), 0, "an inherited gitlink and untracked file need no review");
     std::fs::write(inner.join("part.txt"), "changed in the session\n").unwrap();
     read_only_turn_ends(&b, written(&inner.join("part.txt")));
+    assert_eq!(asked(&stub), 1);
+}
+
+/// Start with an inherited tracked edit and a gitfile, as in a checked-out submodule.
+fn session_with_dirty_submodule(b: &Box_) -> PathBuf {
+    git(&b.dir, &["init", "--quiet"]);
+    let inner = b.dir.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    git(&inner, &["init", "--quiet", "--separate-git-dir", "../.git/inner"]);
+    std::fs::write(inner.join("part"), "base").unwrap();
+    git(&inner, &["add", "part"]);
+    commit(&inner, "base");
+    git(&b.dir, &["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
+    commit(&b.dir, "gitlink");
+    std::fs::write(inner.join("part"), "inherited").unwrap();
+    session_starts(b, "startup");
+    inner
+}
+
+#[test]
+fn a_changed_gitlink_with_an_empty_inner_list_is_reviewed() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let inner = session_with_dirty_submodule(&b);
+    git(&inner, &["add", "part"]);
+    commit(&inner, "record the change");
+    // Even when every timestamp predates the cutoff, the empty inner diff cannot date the gitlink.
+    read_only_turn_ends(&b, written(&b.dir.join(".git/inner/logs/HEAD")) + 60);
+    assert_eq!(asked(&stub), 1);
+}
+
+#[test]
+fn a_moved_submodule_head_with_an_old_inner_edit_is_reviewed() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let inner = session_with_dirty_submodule(&b);
+    // The fallback compares whole seconds. Leave the inherited edit in an earlier second.
+    std::thread::sleep(Duration::from_millis(1100));
+    git(&inner, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "move head"]);
+    read_only_turn_ends(&b, written(&b.dir.join(".git/inner/logs/HEAD")));
+    assert_eq!(asked(&stub), 1);
+}
+
+#[test]
+fn a_new_untracked_submodule_file_beside_an_old_edit_is_reviewed() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let inner = session_with_dirty_submodule(&b);
+    std::thread::sleep(Duration::from_millis(1100));
+    let new_file = inner.join("new");
+    std::fs::write(&new_file, "session work").unwrap();
+    read_only_turn_ends(&b, written(&new_file));
     assert_eq!(asked(&stub), 1);
 }
 
@@ -2086,5 +2143,136 @@ fn a_slow_git_holds_the_start_of_a_session_for_two_seconds_at_most() {
     assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
     std::fs::remove_file(&pipe).unwrap();
     read_only_turn_ends(&b, written(&b.dir.join("tracked.txt")));
+    assert_eq!(asked(&stub), 1);
+}
+
+#[test]
+fn shell_created_files_are_reviewed_and_private_inputs_stay_out_of_the_diff() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let _outside = tempfile::tempdir().unwrap();
+    git(&b.dir, &["init", "--quiet"]);
+    std::fs::write(b.dir.join(".gitignore"), "ignored.env\nrollout.jsonl\nadvisor/\n").unwrap();
+    git(&b.dir, &["add", "--", ".gitignore"]);
+    commit(&b.dir, "initial");
+    session_starts(&b, "startup");
+
+    std::fs::write(b.dir.join("parser.py"), "def parse():\n    return 'new parser'\n").unwrap();
+    std::fs::write(b.dir.join("config.txt"), "API_KEY=fixture-should-stay-private\n").unwrap();
+    std::fs::write(b.dir.join("ignored.env"), "ignore-marker-should-stay-private\n").unwrap();
+    #[cfg(unix)]
+    {
+        let target = _outside.path().join("outside.txt");
+        std::fs::write(&target, "outside-marker-should-stay-private\n").unwrap();
+        std::os::unix::fs::symlink(&target, b.dir.join("escape.txt")).unwrap();
+    }
+
+    read_only_turn_ends(&b, written(&b.dir));
+    ragon_advise::ask(&b.env, "Review the parser", &b.dir).unwrap();
+    let requests = stub.requests();
+    let packets: Vec<_> = requests.iter().filter(|r| r.path == "/v1/chat/completions").collect();
+    assert_eq!(packets.len(), 2, "both Stop and manual advise must send a packet");
+    for packet in packets {
+        assert!(packet.body.contains("parser.py") && packet.body.contains("new parser"));
+        assert!(!packet.body.contains("fixture-should-stay-private"));
+        assert!(!packet.body.contains("ignore-marker-should-stay-private"));
+        assert!(!packet.body.contains("outside-marker-should-stay-private"));
+        assert!(!packet.body.contains(&*_outside.path().to_string_lossy()));
+    }
+}
+
+#[test]
+fn a_turn_excludes_inherited_files_and_reviews_a_later_edit() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    inherited_changes(&b.dir);
+    session_starts(&b, "startup");
+    std::fs::write(b.dir.join("existing.txt"), "untracked before the prompt\n").unwrap();
+    let input = |turn: &str| json!({"session_id": "s1", "turn_id": turn, "cwd": b.dir,
+        "transcript_path": b.dir.join("rollout.jsonl"), "stop_hook_active": false});
+    let stop = |turn| {
+        let lines = [user("Run the tests."), call("test", "pytest"), output("test", 0, "pass"), assistant("Done.")];
+        std::fs::write(b.dir.join("rollout.jsonl"), lines.join("\n")).unwrap();
+        run_hook(Event::Stop, &input(turn).to_string(), &b.env, &|_, _| String::new())
+    };
+    let begin = |turn| {
+        if let Some(event) = Event::parse("UserPromptSubmit") {
+            assert_eq!(run_hook(event, &input(turn).to_string(), &b.env, &|_, _| String::new()), None);
+        }
+    };
+
+    begin("one");
+    stop("one");
+    assert_eq!(asked(&stub), 0, "a read-only turn leaves the starting tree alone");
+
+    std::fs::write(b.dir.join("edited.txt"), "edit between turns\n").unwrap();
+    begin("two");
+    std::fs::write(b.dir.join("same.txt"), "written during the turn\n").unwrap();
+    stop("two");
+    let requests = stub.requests();
+    let packets: Vec<_> = requests.iter().filter(|r| r.path == "/v1/chat/completions").collect();
+    assert_eq!(packets.len(), 1);
+    let packet = &packets[0].body;
+    assert!(packet.contains("written during the turn"));
+    for inherited in ["edited.txt", "gone.txt", "data.bin", "existing.txt", "edit between turns"] {
+        assert!(!packet.contains(inherited), "{inherited} was inherited");
+    }
+}
+
+fn turn_event(b: &Box_, event: Event, turn: &str, agent: Option<&str>, lines: &[String]) {
+    let path = b.dir.join("rollout.jsonl");
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    let input = json!({"session_id":"s1", "turn_id":turn, "agent_id":agent, "cwd":b.dir, "transcript_path":path});
+    run_hook(event, &input.to_string(), &b.env, &|_, _| String::new());
+}
+
+#[test]
+fn a_child_prompt_leaves_the_parent_review_pending() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    inherited_changes(&b.dir);
+    turn_event(&b, Event::UserPromptSubmit, "parent", None, &[]);
+    std::fs::write(b.dir.join("parser.py"), "parent edit").unwrap();
+    turn_event(&b, Event::UserPromptSubmit, "child", Some("reader"), &[]);
+    turn_event(&b, Event::Stop, "parent", None, &[user("edit"), assistant("Done.")]);
+    let requests = stub.requests();
+    let packet = requests.iter().find(|r| r.path == "/v1/chat/completions").unwrap();
+    assert!(packet.body.contains("parent edit"));
+    assert!(!packet.body.contains("edited before the session"));
+}
+
+#[test]
+fn a_later_turn_reviews_pending_edits_only() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    inherited_changes(&b.dir);
+    turn_event(&b, Event::UserPromptSubmit, "one", None, &[]);
+    std::fs::write(b.dir.join("parser.py"), "pending parser edit").unwrap();
+    let mut lines = vec![user("edit parser"), assistant("Should I add tests?")];
+    turn_event(&b, Event::Stop, "one", None, &lines);
+    assert_eq!(asked(&stub), 0);
+    std::fs::write(b.dir.join("outside.txt"), "between prompts").unwrap();
+    turn_event(&b, Event::UserPromptSubmit, "two", None, &lines);
+    lines.extend([user("yes"), call("t", "pytest"), output("t", 0, "pass"), assistant("Done.")]);
+    turn_event(&b, Event::Stop, "two", None, &lines);
+    let requests = stub.requests();
+    let packet = requests.iter().find(|r| r.path == "/v1/chat/completions").unwrap();
+    assert!(packet.body.contains("pending parser edit"));
+    assert!(!packet.body.contains("between prompts"));
+    assert!(!packet.body.contains("edited before the session"));
+}
+
+#[test]
+fn old_untracked_files_do_not_trigger_a_review_without_a_prompt_snapshot() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    inherited_changes(&b.dir);
+    let old = b.dir.join("old.txt");
+    std::fs::write(&old, "already here").unwrap();
+    // An older session has no per-file snapshot. Model an unambiguous later start.
+    read_only_turn_ends(&b, written(&old) + 60);
+    assert_eq!(asked(&stub), 0);
+    std::fs::write(b.dir.join("new.txt"), "added this turn").unwrap();
+    read_only_turn_ends(&b, written(&old));
     assert_eq!(asked(&stub), 1);
 }

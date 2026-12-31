@@ -34,6 +34,7 @@ from dreamference.advisor import (
     StubAdvisorEngine,
     known_folder,
     link_authorization,
+    native_model_server,
     own_file,
     serve_only,
     windows_access_list,
@@ -1124,6 +1125,10 @@ class FakeWindowsSCM:
 
 @pytest.fixture
 def windows_scm(env, monkeypatch, tmp_path):
+    # The host under the simulated service manager is no Mac: there `NativeModelServer` asks the
+    # installed `ragon` through `subprocess.run`, which this fake stands in for (tracker #4659).
+    for module in (serve_only, native_model_server):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux", stderr=sys.stderr))
     env.windows = True
     env.windows_service = WindowsServiceManager()
     env.windows_pair_enabled = True
@@ -1239,6 +1244,21 @@ def test_windows_start_failure_preserves_registration_and_recovers(
     windows_scm.fail = "Win32_Service"
     assert run(env, "status") == 1
     assert "Sessions can continue without advice." in capsys.readouterr().out
+
+
+@pytest.fixture
+def mac_host(monkeypatch):
+    """The two modules that ask which host they are on, on a Mac."""
+    for module in (serve_only, native_model_server):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="darwin", stderr=sys.stderr))
+
+
+def test_the_simulated_windows_setup_asks_no_program_of_a_mac_host(
+    mac_host, env, windows_scm, windows_setup
+):
+    """`mac_host` comes first, so the simulation has to undo it (tracker #4659)."""
+    assert run(env, *windows_setup) == 0
+    assert windows_scm.running
 
 
 @pytest.fixture

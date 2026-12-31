@@ -136,7 +136,8 @@ pub struct Answer {
     pub changed_files: usize,
     /// Whether the changed files were searched; None when this operation searches none.
     pub changed_searched: Option<bool>,
-    /// Set when the changed set was too large to search (§7.3): the mandatory `not checked` line.
+    pub changed_partial: bool,
+    /// Explains incomplete text coverage (§7.3) in the `not checked` line.
     pub not_checked: Option<String>,
     pub not_indexed: Vec<String>,
     /// The submodules left out of the index and why (§4.3): a definition that lives in one is
@@ -286,8 +287,16 @@ impl Context {
         let mut stores = Vec::new();
         let mut store_changes = Vec::new();
         let mut store_errors = Vec::new();
+        let mut store_counts = HashMap::new();
+        for entry in manifest.runs.values() {
+            *store_counts.entry(entry.store.clone()).or_insert(0usize) += 1;
+        }
         for (key, entry) in manifest.runs {
             if entry.store.is_empty() {
+                continue;
+            }
+            if store_counts[&entry.store] > 1 {
+                store_errors.push(format!("{key}: shared legacy store; re-index required"));
                 continue;
             }
             // Only a store file in the scip directory itself, and not a link: a manifest shipped
@@ -724,11 +733,29 @@ impl Context {
             self.settings.scan_max_files,
             self.settings.scan_max_bytes,
         );
-        answer.changed_searched = Some(scan.over_limit.is_none());
+        answer.changed_searched = Some(scan.over_limit.is_none() && scan.unreadable.is_empty());
+        answer.changed_partial = !scan.unreadable.is_empty() && scan.files_searched > 0;
         if let Some(why) = &scan.over_limit {
             answer.not_checked = Some(format!(
                 "{} changed files were not searched ({why}); the answer may be missing references from them",
                 files.len()
+            ));
+        } else if !scan.unreadable.is_empty() {
+            let paths = scan
+                .unreadable
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let remaining = scan.unreadable.len().saturating_sub(5);
+            let more = if remaining > 0 {
+                format!(" and {remaining} more")
+            } else {
+                String::new()
+            };
+            answer.not_checked = Some(format!(
+                "could not read {paths}{more}; the answer may be missing references"
             ));
         }
         let text_dirs: Vec<&String> = self
@@ -1402,27 +1429,19 @@ impl Context {
     }
 
     /// `show <symbol>`: one definition's source.
-    pub fn show(&self, query: &str) -> Result<(Answer, Option<String>)> {
+    pub fn show(&self, query: &str) -> Result<(Answer, Option<crate::output::ShowBody>)> {
         let mut answer = self.new_answer("show", query);
         answer.tagged = false;
         self.note_missing_layers(&mut answer);
         let Some(candidate) = self.resolve_one(query, &mut answer)? else {
             return Ok((answer, None));
         };
-        let text = self.repo.source_text(&candidate.path).unwrap_or_default();
         let (start, end) = candidate.span;
-        let end = end.min(start + 400);
-        let body: Vec<String> = text
-            .lines()
-            .enumerate()
-            .skip(start.saturating_sub(1) as usize)
-            .take((end + 1 - start) as usize)
-            .map(|(i, l)| format!("{:>5}  {l}", i + 1))
-            .collect();
-        let body = if candidate.path.ends_with(".py") {
-            crate::output::fold_docstring(body)
-        } else {
-            body
+        let body = crate::output::ShowBody {
+            source: self.repo.source_text(&candidate.path).unwrap_or_default(),
+            start: start.max(1) as usize,
+            end: end as usize,
+            python: candidate.path.ends_with(".py"),
         };
         answer.query = format!(
             "{}  ({}:{}-{})",
@@ -1434,7 +1453,7 @@ impl Context {
                 candidate.path
             ));
         }
-        Ok((answer, Some(body.join("\n"))))
+        Ok((answer, Some(body)))
     }
 
     /// `outline <file>`.
@@ -2150,6 +2169,7 @@ impl ImpactWalk {
         if answer.not_checked.is_none() {
             answer.not_checked = level.not_checked.clone();
         }
+        answer.changed_partial |= level.changed_partial;
         if answer.changed_searched != Some(false) {
             answer.changed_searched = level.changed_searched.or(answer.changed_searched);
         }

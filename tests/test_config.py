@@ -1,3 +1,7 @@
+import json
+
+import pytest
+
 from dreamference.config import DreamferenceConfig
 
 
@@ -453,3 +457,60 @@ def test_a_draft_model_is_checked_together_with_the_main_model(tmp_path, monkeyp
     config = DreamferenceConfig(config_file=str(tmp_path / "none.toml"), draft_model="small-draft")
     assert config.validate_model() == (False, "does not fit")
     assert asked == [(config.model, "small-draft")]
+
+
+@pytest.mark.parametrize(
+    ("variable", "key", "values"),
+    [
+        (
+            "DREAMFERENCE_VLLM_HOST",
+            "vllm_host",
+            ("http://localhost:9123", "http://localhost:9123", "http://localhost:9124"),
+        ),
+        ("DREAMFERENCE_MODEL", "model", ("env-model", "env-model", "file-model")),
+        (
+            "DREAMFERENCE_DIFFUSION_MODEL",
+            "diffusion_model",
+            ("env-image", "env-image", "file-image"),
+        ),
+        ("DREAMFERENCE_DRAFT_MODEL", "draft_model", ("env-draft", "env-draft", "file-draft")),
+        ("DREAMFERENCE_SPECULATIVE_TOKENS", "num_speculative_tokens", ("13", 13, 9)),
+        ("DREAMFERENCE_AGENT", "agent_runner", ("custom", "custom", "codex")),
+        ("DREAMFERENCE_RUNNER", "agent_runner", ("custom", "custom", "codex")),
+        ("HF_TOKEN", "hf_token", ("env-only", "env-only", "file-only")),
+        ("DREAMFERENCE_HF_TOKEN", "hf_token", ("env-only", "env-only", "file-only")),
+        ("DREAMFERENCE_SERVER_ENGINE", "server_engine", (" SGLANG ", "sglang", "ragon")),
+        ("DREAMFERENCE_USE_TENSORIZER", "use_tensorizer", ("yes", True, False)),
+        ("DREAMFERENCE_RAGON_GMAIL", "ragon_gmail", ("false", False, True)),
+        ("DREAMFERENCE_RAGON_COMPACTION_LEDGER", "ragon_compaction_ledger", ("0", False, True)),
+        ("DREAMFERENCE_RAGON_AIRGAPPED", "ragon_airgapped", ("ON", "on", "off")),
+        ("RAGON_LOG", "log_level", ("debug", "debug", "warn")),
+        ("DREAMFERENCE_RAGON_PROMPT", "ragon_prompt", ("env-prompt", "env-prompt", "file-prompt")),
+        ("DREAMFERENCE_RAGON_REFINE", "ragon_refine", ("on", True, False)),
+        ("DREAMFERENCE_RAGON_REFINE_VERSION", "ragon_refine_version", ("V2", "v2", "v1")),
+    ],
+)
+def test_save_keeps_environment_values_out_of_the_file(
+    tmp_path, monkeypatch, variable, key, values
+):
+    override, effective, saved = values
+    for name in ("DREAMFERENCE_AGENT", "DREAMFERENCE_RUNNER", "HF_TOKEN", "DREAMFERENCE_HF_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(variable, override)
+    path = tmp_path / "settings.json"
+    changed = "diffusion_model" if key == "model" else "model"
+    for initial in ({}, {key: saved}):
+        path.write_text(json.dumps(initial), encoding="utf-8")
+        config = DreamferenceConfig(config_file=str(path))
+        assert getattr(config, key) == effective
+        setattr(config, changed, "chosen-model")
+        config.save_config()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data[changed] == "chosen-model"
+        assert {k: v for k, v in data.items() if k == key} == initial
+
+    if key in {"model", "diffusion_model"}:
+        config = DreamferenceConfig(config_file=str(path))
+        setattr(config, key, effective)
+        config.save_config()
+        assert json.loads(path.read_text(encoding="utf-8"))[key] == effective

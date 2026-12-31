@@ -2,7 +2,7 @@
 //! section 3). The logic is the `ragon-advise` crate; this file reads stdin and the environment and adds
 //! the compaction ledger to the packet.
 //!
-//! `ragon advise --hook <PostToolUse|Stop|SessionStart>` is a hook command: JSON on stdin, JSON on stdout, exit 0
+//! `ragon advise --hook <PostToolUse|Stop|SessionStart|UserPromptSubmit>` is a hook command: JSON on stdin, JSON on stdout, exit 0
 //! always, so a failing advisor never shows up in a session. `ragon advise "<question>"` asks once.
 
 use std::cell::RefCell;
@@ -79,7 +79,7 @@ fn skip_key_to(key: char, shown: &str, remote: bool, file: &Path) -> bool {
     key.eq_ignore_ascii_case(&SKIP_KEY) && waits && !remote && ragon_advise::press_skip(file).is_ok()
 }
 
-const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop|SessionStart> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
+const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop|SessionStart|UserPromptSubmit> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
 
 pub fn run_cli(args: &[String]) -> i32 {
     use ragon_advise::setup;
@@ -117,10 +117,13 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
     match first {
         Some("--hook") => {
-            let Some(event) = args.get(1).and_then(|name| ragon_advise::Event::parse(name)) else {
+            let Some(mut event) = args.get(1).and_then(|name| ragon_advise::Event::parse(name)) else {
                 eprintln!("{USAGE}");
                 return 2;
             };
+            if matches!(event, ragon_advise::Event::PostToolUse) && args.get(2).is_some_and(|s| s == "--prompt-submit") {
+                event = ragon_advise::Event::UserPromptSubmit;
+            }
             let mut input = String::new();
             if std::io::stdin().read_to_string(&mut input).is_err() {
                 return 0;
@@ -568,7 +571,7 @@ pub fn register(codex_home: &Path, interactive: bool) {
     }
 }
 
-/// `config.toml` text with the advisor's `PostToolUse`, `Stop` and `SessionStart` groups present as `hooks` says
+/// `config.toml` text with the advisor's `PostToolUse`, `Stop`, `SessionStart` and `UserPromptSubmit` groups present as `hooks` says
 /// (the entries of `hook_registration`), or absent when `hooks` is empty or `enabled` is false.
 pub fn with_advisor_hooks(
     existing: &str,
@@ -579,7 +582,7 @@ pub fn with_advisor_hooks(
     windows: bool,
 ) -> anyhow::Result<String> {
     let mut text = existing.to_string();
-    for (event, matcher) in [("PostToolUse", ""), ("Stop", ""), ("SessionStart", resolve::START_MATCHER)] {
+    for (event, matcher) in [("PostToolUse", ""), ("Stop", ""), ("SessionStart", resolve::START_MATCHER), ("UserPromptSubmit", "")] {
         let entry = hooks.iter().find(|h| h["event"] == event).filter(|_| enabled);
         let leak = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
         // The group is recognised by this launcher's program and `advise --hook <event>` under its matcher.
@@ -591,6 +594,17 @@ pub fn with_advisor_hooks(
             event: leak(event),
             status_message: leak(entry.and_then(|h| h["statusMessage"].as_str()).unwrap_or("")),
             context_limit: None,
+        };
+        let hook = if event == "UserPromptSubmit" {
+            // Remove earlier prompt commands and their trust entries before replacing them.
+            for subcommand in [hook.subcommand, "advise --hook SessionStart --prompt-submit"] {
+                let previous = crate::compaction::SessionHook { subcommand, ..hook };
+                let old = crate::compaction::hook_command_on(exe, &previous, "", windows);
+                text = crate::compaction::with_session_hook(&text, config, &old, &previous, false)?;
+            }
+            crate::compaction::SessionHook { subcommand: resolve::PROMPT_COMMAND, ..hook }
+        } else {
+            hook
         };
         let command = crate::compaction::hook_command_on(exe, &hook, "", windows);
         text = crate::compaction::with_session_hook(&text, config, &command, &hook, entry.is_some())?;
@@ -1153,16 +1167,50 @@ mod tests {
         let old = "[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = '\"C:\\Ragon\\ragon.exe\" advise --hook Stop'\n";
         let on = with_advisor_hooks(old, config, exe, &entries(), true, true).unwrap();
         let parsed: toml::Table = on.parse().unwrap();
-        for event in ["PostToolUse", "Stop", "SessionStart"] {
+        for event in ["PostToolUse", "Stop", "SessionStart", "UserPromptSubmit"] {
             let groups = parsed["hooks"][event].as_array().unwrap();
             assert_eq!(groups.len(), 1, "{on}");
             let command = groups[0]["hooks"][0]["command"].as_str().unwrap();
             let script = crate::compaction::decode_windows_hook_script(command).unwrap();
+            let event = if event == "UserPromptSubmit" { "PostToolUse --prompt-submit" } else { event };
             assert_eq!(script, format!(r"$ErrorActionPreference='Stop'; & 'C:\Ragon''s bin\ragon.exe' advise --hook {event}; exit $LASTEXITCODE"));
         }
         assert_eq!(with_advisor_hooks(&on, config, exe, &entries(), true, true).unwrap(), on);
         let off = with_advisor_hooks(&on, config, exe, &[], true, true).unwrap();
         assert!(!off.contains("[[hooks."), "{off}");
+    }
+
+    #[test]
+    fn prompt_hook_survives_a_launcher_rollback() {
+        let config = Path::new("/tmp/config.toml");
+        let text = with_advisor_hooks("", config, Path::new("/bin/ragon"), &entries(), true, false).unwrap();
+        let parsed: toml::Table = text.parse().unwrap();
+        let command = parsed["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].as_str().unwrap();
+        // Both releases use this Event::parse and the same --hook error branch.
+        // Keep the historical parser independent of the launcher's current event set.
+        use ragon_advise::Event;
+        fn parse(name: &str) -> Option<Event> {
+            match name.to_lowercase().replace(['-', '_'], "").as_str() {
+                "posttooluse" => Some(Event::PostToolUse),
+                "stop" => Some(Event::Stop),
+                _ => None,
+            }
+        }
+        let args: Vec<_> = command.split_ascii_whitespace().collect();
+        assert_eq!(args.get(..3), Some(["/bin/ragon", "advise", "--hook"].as_slice()));
+        let event = args.get(3).and_then(|name| parse(name));
+        let home = tempfile::tempdir().unwrap();
+        let env = ragon_advise::Env::new(home.path());
+        for (release, rejected_exit) in [("v0.9.11.1", 2), ("next/0.9.12@845aeb0bb8", 2)] {
+            let (code, stdout, stderr) = match event {
+                Some(event) => {
+                    let answer = ragon_advise::run_hook(event, r#"{"prompt":"hello"}"#, &env, &|_, _| unreachable!());
+                    (0, answer.unwrap_or_default(), "")
+                }
+                None => (rejected_exit, String::new(), "Usage: ragon advise"),
+            };
+            assert_eq!((code, stdout.as_str(), stderr), (0, "", ""), "{release}: {command}");
+        }
     }
 
     fn entries() -> Vec<serde_json::Value> {
@@ -1265,7 +1313,8 @@ mod tests {
         assert_eq!(hook["command"].as_str(), Some("/bin/ragon advise --hook SessionStart"));
         assert_eq!(hook["timeout"].as_integer(), Some(10));
         assert!(hook.get("statusMessage").is_none(), "{on}");
-        assert_eq!(on.matches("trusted_hash").count(), 4, "{on}");
+        assert!(on.contains("user_prompt_submit:0:0"), "{on}");
+        assert_eq!(on.matches("trusted_hash").count(), 5, "{on}");
         assert_eq!(with_advisor_hooks(&on, config, exe, &entries(), true, false).unwrap(), on);
         assert_eq!(with_advisor_hooks(&on, config, exe, &[], true, false).unwrap().trim_end(), before.trim_end());
     }

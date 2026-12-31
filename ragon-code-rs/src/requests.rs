@@ -28,13 +28,21 @@ impl Request {
     }
 }
 
+const LOCK_FILE: &str = "code_index.requests.lock";
+
 pub fn path(state_dir: &Path) -> PathBuf {
     state_dir.join("code_index.requests")
 }
 
 /// Appends a request line. Fails where the directory is read-only (the `read-only` sandbox).
 pub fn append(state_dir: &Path, request: Request) -> Result<()> {
-    std::fs::create_dir_all(state_dir)?;
+    append_with(state_dir, request, || {})
+}
+
+fn append_with(state_dir: &Path, request: Request, before_write: impl FnOnce()) -> Result<()> {
+    // A drain renames the queue. Lock a separate inode that survives that rename.
+    let lock = crate::paths::state_file_in(state_dir, LOCK_FILE)?;
+    lock.lock()?;
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     // Never through a planted symlink, and no blocking on a FIFO.
@@ -44,6 +52,7 @@ pub fn append(state_dir: &Path, request: Request) -> Result<()> {
         libc::O_NOFOLLOW | libc::O_NONBLOCK,
     );
     let mut file = options.open(path(state_dir))?;
+    before_write();
     writeln!(file, "{}", request.word())?;
     Ok(())
 }
@@ -54,6 +63,10 @@ pub fn append(state_dir: &Path, request: Request) -> Result<()> {
 /// (a symlink planted to make the session read elsewhere), yields nothing.
 pub fn drain(state_dir: &Path) -> Option<Request> {
     let file = path(state_dir);
+    std::fs::symlink_metadata(&file).ok()?;
+    // A busy writer will be picked up by the next session tick.
+    let lock = crate::paths::state_file_in(state_dir, LOCK_FILE).ok()?;
+    lock.try_lock().ok()?;
     let meta = std::fs::symlink_metadata(&file).ok()?;
     if !meta.file_type().is_file() || meta.len() > 1 << 20 {
         let _ = std::fs::remove_file(&file);
@@ -75,6 +88,20 @@ pub fn drain(state_dir: &Path) -> Option<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acknowledged_exact_survives_drain() {
+        let state = tempfile::tempdir().unwrap();
+        append(state.path(), Request::Index).unwrap();
+        // Drain after the second writer opens the queue, before it publishes its request.
+        let mut first = None;
+        append_with(state.path(), Request::IndexExact, || {
+            first = drain(state.path())
+        })
+        .unwrap();
+        assert_eq!(first.max(drain(state.path())), Some(Request::IndexExact));
+        assert_eq!(drain(state.path()), None);
+    }
 
     #[test]
     fn only_fixed_words_count() {

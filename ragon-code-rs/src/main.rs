@@ -217,7 +217,7 @@ fn run(command: Command, out: &mut impl Write) -> anyhow::Result<ExitCode> {
     let settings = Settings::load(&repo.root);
     match command {
         Command::PromptBlock { tools } => {
-            if let Some(block) = ragon_code::prompt::block(&repo, tools) {
+            if let Some(block) = ragon_code::prompt::block(&repo, &settings, tools) {
                 writeln!(out, "{block}")?;
             }
             Ok(ExitCode::SUCCESS)
@@ -364,16 +364,16 @@ fn answer(
     if page.json {
         writeln!(out, "{}", serde_json::to_string_pretty(&answer)?)?;
     } else {
-        writeln!(
-            out,
-            "{}",
-            output::render(&answer, &page_options, body.as_deref())
-        )?;
+        writeln!(out, "{}", output::render(&answer, &page_options, body.as_ref()))?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-type Computed = (ragon_code::router::Answer, Option<String>, PageArgs);
+type Computed = (
+    ragon_code::router::Answer,
+    Option<output::ShowBody>,
+    PageArgs,
+);
 
 fn compute(context: &Context, command: &Command) -> anyhow::Result<Computed> {
     Ok(match command {

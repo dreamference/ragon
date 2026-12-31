@@ -92,21 +92,21 @@ describe("a new automation", () => {
 });
 
 describe("an automation that is there", () => {
-  it("keeps its rule, goes to its owner, and says that an emptied model is kept", async () => {
+  it("keeps its rule, goes to its owner, and an emptied model is cleared (#1264)", async () => {
     const editing = sampleAutomation({ id: "deps", owner: "node-b", foreign: true });
     editing.file = { ...editing.file!, model: "small", rrule: "FREQ=DAILY;BYHOUR=5" };
     const patch = vi.spyOn(bridge.automations, "patch").mockResolvedValue({ automation: editing });
     show({ editing });
     expect(field("RRULE").value).toBe("FREQ=DAILY;BYHOUR=5");
     expect(box.querySelector('[aria-label="Owning machine"]')).toBeNull();
-    expect(box.textContent).not.toContain("keeps its model");
+    expect(box.textContent).not.toContain("the default ones");
     type("Model", "");
-    expect(box.textContent).toContain("keeps its model");
+    expect(box.textContent).toContain("the default ones");
+    expect(box.textContent).not.toContain("keeps its model");
     await act(async () => button("Save automation").click());
     const [id, body, place] = patch.mock.calls[0];
     expect(id).toBe("deps");
-    expect(body).toMatchObject({ rrule: "FREQ=DAILY;BYHOUR=5" });
-    expect(body).not.toHaveProperty("model");
+    expect(body).toMatchObject({ rrule: "FREQ=DAILY;BYHOUR=5", model: null });
     expect(place).toEqual({ machine: "node-a", owner: "node-b" });
   });
 });

@@ -101,7 +101,7 @@ fn adv_n2_no_advisor_resolvable_means_none_no_hooks_and_no_delay() {
 fn hooks_are_registered_only_for_a_resolved_advisor_and_a_level_that_is_not_off() {
     let r = run(Some("adv"), None, &[peer("adv", true)], &[]).0;
     let hooks = hook_registration(r.as_ref(), Level::Auto, "ragon", 1230);
-    assert_eq!(hooks.len(), 3);
+    assert_eq!(hooks.len(), 4);
     assert_eq!(hooks[0]["command"], "ragon advise --hook PostToolUse");
     // The start of a session asks nobody, so it has a short limit and no line that says a review runs.
     assert_eq!(hooks[2]["event"], "SessionStart");
@@ -193,7 +193,7 @@ fn the_hook_timeout_becomes_whole_minutes_in_the_status_message_with_a_floor_of_
     let resolved = resolved.unwrap();
     for (secs, minutes) in [(0u64, 1u64), (30, 1), (31, 1), (90, 1), (91, 2), (1230, 20)] {
         let entries = hook_registration(Some(&resolved), Level::Auto, "/bin/ragon", secs);
-        assert_eq!(entries.len(), 3, "{secs}");
+        assert_eq!(entries.len(), 4, "{secs}");
         assert_eq!(entries[0]["event"], "PostToolUse");
         assert_eq!(entries[1]["event"], "Stop");
         assert_eq!(entries[1]["command"], "/bin/ragon advise --hook Stop");

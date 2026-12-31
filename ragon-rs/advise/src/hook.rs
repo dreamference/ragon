@@ -8,7 +8,8 @@ use crate::schema::{self, Answer, Verdict};
 use crate::store::Store;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::io::{self, Read};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ChildStdout;
 use std::sync::mpsc;
@@ -26,6 +27,7 @@ pub enum Event {
     PostToolUse,
     Stop,
     SessionStart,
+    UserPromptSubmit,
 }
 
 impl Event {
@@ -34,6 +36,7 @@ impl Event {
             "posttooluse" => Some(Event::PostToolUse),
             "stop" => Some(Event::Stop),
             "sessionstart" => Some(Event::SessionStart),
+            "userpromptsubmit" => Some(Event::UserPromptSubmit),
             _ => None,
         }
     }
@@ -492,18 +495,50 @@ struct Diff {
     late: bool,
     /// The diff names a submodule. Git says only that one is changed, so another edit in it may not show.
     submodule: bool,
+    untracked: bool,
+    tracked_only: bool,
+    files: BTreeMap<String, String>,
 }
 
 /// How git shows a submodule in a diff, after the `+` or `-`.
 const SUBMODULE_LINE: &[u8] = b"Subproject commit ";
 
+#[derive(Default)]
+struct TextEnds {
+    head: String,
+    tail: VecDeque<char>,
+    chars: usize,
+}
+
+impl TextEnds {
+    fn push(&mut self, text: &str) {
+        let half = packet::DIFF_CAP_CHARS / 2;
+        for ch in text.chars() {
+            if self.chars < half {
+                self.head.push(ch);
+            } else {
+                if self.tail.len() == half {
+                    self.tail.pop_front();
+                }
+                self.tail.push_back(ch);
+            }
+            self.chars += 1;
+        }
+    }
+
+    fn finish(mut self) -> String {
+        if self.chars > packet::DIFF_CAP_CHARS {
+            self.head.push_str(&packet::cut_marker(self.chars - packet::DIFF_CAP_CHARS));
+        }
+        self.head.extend(self.tail);
+        self.head
+    }
+}
+
 /// Keep just the two ends of the diff. Hash the whole decoded stream so changes in the omitted
 /// middle still trigger a verdict and existing gate fingerprints remain valid.
 fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
-    let half = packet::DIFF_CAP_CHARS / 2;
-    let mut head = String::new();
-    let mut tail = VecDeque::new();
-    let mut chars = 0;
+    let mut ends = TextEnds::default();
     // How much of the line was read, and whether it still reads like a submodule's.
     let (mut column, mut matching, mut submodule) = (0, true, false);
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -532,16 +567,8 @@ fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
                 for byte in text.bytes() {
                     hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
                 }
+                ends.push(text);
                 for ch in text.chars() {
-                    if chars < half {
-                        head.push(ch);
-                    } else {
-                        if tail.len() == half {
-                            tail.pop_front();
-                        }
-                        tail.push_back(ch);
-                    }
-                    chars += 1;
                     if ch == '\n' {
                         (column, matching) = (0, true);
                         continue;
@@ -561,11 +588,7 @@ fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
         let end = bytes.len();
         buf.copy_within(end - pending..end, 0);
     }
-    if chars > packet::DIFF_CAP_CHARS {
-        head.push_str(&packet::cut_marker(chars - packet::DIFF_CAP_CHARS));
-    }
-    head.extend(tail);
-    Ok(Diff { text: head, hash: format!("{hash:016x}"), late: false, submodule })
+    Ok(Diff { text: ends.finish(), hash: format!("{hash:016x}"), submodule, ..Diff::default() })
 }
 
 /// What git prints in `cwd`, for the parts of a consult that are collected before it asks: `None`
@@ -585,39 +608,206 @@ fn git_limit(deadline: Option<Instant>) -> Instant {
     deadline.unwrap_or_else(|| Instant::now() + ragon_safegit::DEFAULT_TIMEOUT)
 }
 
-fn git_diff(cwd: &Path, head: &str, deadline: Option<Instant>) -> Diff {
-    let mut args = vec!["diff"];
-    if !head.is_empty() {
-        args.push(head);
+/// A streaming reader for one Git patch. A long source line may span many reads.
+struct Sections<R> {
+    input: R,
+    pending: Vec<u8>,
+    start_of_line: bool,
+}
+
+impl<R: BufRead> Sections<R> {
+    fn next_chunk(&mut self, line: &mut Vec<u8>) -> io::Result<bool> {
+        line.clear();
+        let boundary = self.start_of_line;
+        self.input.by_ref().take(8192).read_until(b'\n', line)?;
+        self.start_of_line = line.last() == Some(&b'\n');
+        Ok(boundary && line.starts_with(b"diff --git "))
     }
-    match ragon_safegit::read_by(cwd, &args, git_limit(deadline), |output| capture_diff(output)) {
-        Ok(diff) => diff.unwrap_or_default(),
+}
+
+fn collect_sections(input: impl Read, before: Option<&BTreeMap<String, String>>) -> io::Result<Diff> {
+    let mut sections = Sections { input: BufReader::new(input), pending: Vec::new(), start_of_line: true };
+    let mut result = Diff::default();
+    let mut text = TextEnds::default();
+    let mut key = Vec::new();
+    sections.next_chunk(&mut key)?;
+    while !key.is_empty() {
+        let header = String::from_utf8_lossy(&key).trim_end().to_owned();
+        let mut line = Vec::new();
+        let section = capture_diff(key.as_slice().chain(SectionBody { sections: &mut sections, line: &mut line, next: 0 }))?;
+        if before.and_then(|before| before.get(&header)) != Some(&section.hash) || section.submodule {
+            text.push(&section.text);
+        }
+        result.submodule |= section.submodule;
+        result.files.insert(header, section.hash);
+        key = std::mem::take(&mut sections.pending);
+    }
+    result.text = text.finish();
+    Ok(result)
+}
+
+struct SectionBody<'a, R> {
+    sections: &'a mut Sections<R>,
+    line: &'a mut Vec<u8>,
+    next: usize,
+}
+
+impl<R: BufRead> Read for SectionBody<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if !self.sections.pending.is_empty() || buf.is_empty() {
+            return Ok(0);
+        }
+        if self.next == self.line.len() {
+            self.next = 0;
+            if self.sections.next_chunk(self.line)? {
+                self.sections.pending = std::mem::take(self.line);
+                return Ok(0);
+            }
+        }
+        let count = buf.len().min(self.line.len() - self.next);
+        buf[..count].copy_from_slice(&self.line[self.next..self.next + count]);
+        self.next += count;
+        Ok(count)
+    }
+}
+
+fn git_diff(
+    cwd: &Path,
+    head: &str,
+    deadline: Option<Instant>,
+    private: &[&Path],
+    before: Option<&BTreeMap<String, String>>,
+    untracked_since: Option<&str>,
+) -> Diff {
+    let result = collect_tree(cwd, head, git_limit(deadline), private, before, untracked_since);
+    match result {
+        Ok(diff) => diff,
         Err(error) => Diff { late: error.kind() == io::ErrorKind::TimedOut, ..Diff::default() },
     }
 }
 
-/// Saves what a session finds in the checkout as it begins: the commit, and a mark of the changes that are not in
-/// it. The review at the end of a turn compares with the mark, so only later changes count as the session's.
-///
-/// Only a session that is new takes one: the changes that a resumed or forked one finds may be its own. What git
-/// does not say within [`START_LIMIT`], and changes git cannot tell apart later, leave the mark out;
-/// [`written_since`] then decides by the files' times.
-fn remember_start(source: Option<&str>, session: &str, cwd: &Path, store: &Store, limit: Option<Instant>) {
-    if !matches!(source, Some("startup" | "clear")) || !store.is_new(session) {
+fn collect_tree(
+    cwd: &Path,
+    head: &str,
+    deadline: Instant,
+    private: &[&Path],
+    before: Option<&BTreeMap<String, String>>,
+    untracked_since: Option<&str>,
+) -> io::Result<Diff> {
+    let mut args = vec!["diff", "--no-renames", "--no-color", "--full-index"];
+    if !head.is_empty() {
+        args.push(head);
+    }
+    let baseline = before.cloned();
+    let mut diff = ragon_safegit::read_by(cwd, &args, deadline, move |output| collect_sections(output, baseline.as_ref()))?
+        .unwrap_or_default();
+    let mut text = TextEnds::default();
+    text.push(&diff.text);
+    let since = untracked_since.and_then(|time| time.get(..19)).map(str::to_owned);
+    if let Some(up) = git_output(cwd, &["rev-parse", "--show-cdup"], Some(deadline)) {
+        let root = cwd.join(String::from_utf8_lossy(&up).trim_end_matches(['\r', '\n'])).canonicalize()?;
+        let read_root = root.clone();
+        let private: Vec<_> = private.iter().filter_map(|path| path.canonicalize().ok()).collect();
+        let baseline = before.cloned();
+        let collect = move |output| {
+            let mut found = Diff::default();
+            let mut text = TextEnds::default();
+            crate::untracked::read(&read_root, &private, deadline, output, |path| {
+                since.as_deref().is_none_or(|began| recent(path, began))
+            }, |name, fingerprint, contents| {
+                let header = format!("New file {name}");
+                if baseline.as_ref().and_then(|before| before.get(&header)).is_none_or(|old| old != fingerprint) {
+                    text.push(&format!("\n{header}\n{contents}"));
+                    found.untracked = true;
+                }
+                found.files.insert(header, fingerprint.to_owned());
+                Ok(())
+            })?;
+            found.text = text.finish();
+            Ok(found)
+        };
+        // Query at the root rather than limiting discovery to a subdirectory.
+        match ragon_safegit::read_by(&root, &["ls-files", "--others", "--exclude-standard", "-z"], deadline, collect) {
+            Ok(Some(found)) => {
+                text.push(&found.text);
+                diff.untracked = found.untracked;
+                diff.files.extend(found.files);
+            }
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => diff.tracked_only = true,
+            Err(error) => return Err(error),
+            Ok(None) => diff.tracked_only = true,
+        }
+    } else {
+        diff.tracked_only = true;
+    }
+    diff.late = diff.tracked_only && Instant::now() >= deadline;
+    diff.hash = tree_hash(&diff.files);
+    if let Some(before) = before {
+        for header in before.keys().filter(|header| !diff.files.contains_key(*header)) {
+            text.push(&format!("\n{header}\n[change reverted since the turn began]\n"));
+        }
+    }
+    diff.text = text.finish();
+    Ok(diff)
+}
+
+fn tree_hash(files: &BTreeMap<String, String>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for (header, fingerprint) in files {
+        hash.update(header.as_bytes());
+        hash.update(fingerprint.as_bytes());
+    }
+    format!("{:x}", hash.finalize())
+}
+
+/// Remember the changes already present. The prompt hook handles successive turns, including
+/// those in a resumed session. SessionStart remains the fallback for launches with only that hook.
+fn remember_start(event: Event, data: &Value, session: &str, cwd: &Path, store: &Store, limit: Option<Instant>, private: &[&Path]) {
+    if data["agent_id"].is_string() {
         return;
     }
+    let turn = data["turn_id"].as_str().filter(|turn| !turn.is_empty());
     let by = Instant::now() + START_LIMIT;
     let by = limit.map_or(by, |limit| limit.min(by));
-    let head = git_head(cwd, Some(by));
-    let found = git_diff(cwd, &head, Some(by));
-    let mark = if found.late || found.submodule { String::new() } else { found.hash };
-    if head.is_empty() && mark.is_empty() {
+    let state = match event {
+        Event::SessionStart if matches!(data["source"].as_str(), Some("startup" | "clear")) && store.is_new(session) => None,
+        Event::UserPromptSubmit if turn.is_some() => {
+            let Ok(state) = store.begin(session, || git_head(cwd, Some(by))) else { return };
+            if state.tree_turn.as_deref() == turn {
+                return;
+            }
+            Some(state)
+        }
+        _ => return,
+    };
+    let head = state.map_or_else(|| git_head(cwd, Some(by)), |state| state.head);
+    let found = git_diff(cwd, &head, Some(by), private, None, None);
+    if head.is_empty() && found.hash.is_empty() {
         return;
     }
     store.update(session, &head, |saved| {
-        // Another hook may have saved a state meanwhile: its commit and its mark stay.
-        if saved.diff_hash.is_empty() && saved.head == head {
-            saved.diff_hash = mark;
+        if saved.head == head && (turn.is_some() || saved.diff_hash.is_empty()) {
+            if saved.tree_turn.is_none() {
+                saved.tracked_only = found.tracked_only;
+                saved.tree_start = (!found.late || found.tracked_only).then_some(found.files);
+                saved.diff_hash = if found.late || found.submodule || found.tracked_only { String::new() } else { found.hash };
+            } else if let Some(stopped) = saved.tree_stop.take()
+                && !found.late
+                && let Some(inherited) = saved.tree_start.as_mut()
+            {
+                // Only edits between Stop and the next prompt are newly inherited.
+                inherited.retain(|key, _| !stopped.contains_key(key) || found.files.contains_key(key));
+                for (key, value) in &found.files {
+                    if stopped.get(key) != Some(value) {
+                        inherited.insert(key.clone(), value.clone());
+                    }
+                }
+                if tree_hash(&stopped) == saved.diff_hash {
+                    saved.diff_hash = found.hash;
+                }
+            }
+            saved.tree_turn = turn.map(str::to_owned);
         }
     });
 }
@@ -633,9 +823,27 @@ fn written_since(began: Option<&str>, cwd: &Path, head: &str, deadline: Option<I
     let top = cwd.join(String::from_utf8_lossy(&up).trim());
     names.split(|byte| *byte == 0).filter(|name| !name.is_empty()).any(|name| {
         let Some(name) = std::str::from_utf8(name).ok() else { return true };
-        let written = last_written(&top.join(name));
-        written.is_none_or(|time| crate::store::iso(time)[..19] >= *began)
+        let path = top.join(name);
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+            // A dirty gitlink may keep the same outer patch across edits.
+            let Some(log) = git_output(&path, &["rev-parse", "--git-path", "logs/HEAD"], deadline) else { return true };
+            let Ok(log) = std::str::from_utf8(&log) else { return true };
+            if recent(&path.join(log.trim_end_matches(['\r', '\n'])), began) {
+                return true;
+            }
+            let Some(tracked) = git_output(&path, &["diff", "--name-only", "-z", "HEAD"], deadline) else { return true };
+            let Some(untracked) = git_output(&path, &["ls-files", "--others", "--exclude-standard", "-z"], deadline) else { return true };
+            // A changed gitlink without inner paths has no file timestamp to compare.
+            return (tracked.is_empty() && untracked.is_empty()) || [tracked, untracked].iter()
+                .flat_map(|paths| paths.split(|b| *b == 0)).filter(|p| !p.is_empty())
+                .any(|p| std::str::from_utf8(p).map_or(true, |p| recent(&path.join(p), began)));
+        }
+        recent(&path, began)
     })
+}
+
+fn recent(path: &Path, began: &str) -> bool {
+    last_written(path).is_none_or(|time| &crate::store::iso(time)[..19] >= began)
 }
 
 /// When a file was last written or put in its place, in seconds since 1970. For a file that is gone, its
@@ -719,8 +927,10 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     found.note_old_skip();
     let cwd = PathBuf::from(data["cwd"].as_str().unwrap_or("."));
     let store = Store::new(&env.home);
-    if event == Event::SessionStart {
-        remember_start(data["source"].as_str(), &session, &cwd, &store, env.collect_by);
+    let transcript = data["transcript_path"].as_str().map(Path::new);
+    let private: Vec<_> = std::iter::once(env.home.as_path()).chain(transcript).collect();
+    if matches!(event, Event::SessionStart | Event::UserPromptSubmit) {
+        remember_start(event, &data, &session, &cwd, &store, env.collect_by, &private);
         return None;
     }
     if env.level == Level::Verdict && event == Event::PostToolUse {
@@ -766,9 +976,13 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     let own_command = data["tool_use_id"].as_str().and_then(|id| rollout.command(id));
 
     let captured_diff = std::cell::OnceCell::new();
-    let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head, env.collect_by));
+    let baseline = state.tree_start.as_ref().filter(|_| {
+        state.tree_turn.is_none() || state.tree_turn.as_deref() == data["turn_id"].as_str()
+    });
+    let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head, env.collect_by, &private, baseline,
+        rollout.began.as_deref().filter(|_| baseline.is_none() || state.tracked_only)));
     let (kind, consult_kind, round, question, event_name) = match event {
-        Event::SessionStart => return None,
+        Event::SessionStart | Event::UserPromptSubmit => return None,
         Event::PostToolUse => match own_command.and_then(|own| gate::stuck(&rollout, own, &state)) {
             Some(Consult::Stuck { key, round, prior }) => {
                 let question = packet::stuck_question(&key, prior.as_deref(), env.short_context);
@@ -796,14 +1010,21 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         },
         Event::Stop => {
             let active = data["stop_hook_active"].as_bool().unwrap_or(false);
-            // A turn that is not reviewed whatever the diff says does not wait for git.
+            if !data["agent_id"].is_string() && state.tree_turn.is_some() && state.tree_turn.as_deref() == data["turn_id"].as_str() {
+                let current = diff();
+                store.update(&session, &state.head, |saved| {
+                    if saved.tree_turn == state.tree_turn {
+                        saved.tree_stop = (!current.late).then(|| current.files.clone());
+                    }
+                });
+            }
             gate::verdict(items, &state, active, true).ok()?;
             let current = diff();
             // A diff that git did not finish may hold a change: the review is due, and ends below.
             // Without a mark from the session's start or an earlier consult, the files' times say which edits
             // the session found.
             let changed = current.late || (current.hash != state.diff_hash && !current.text.is_empty()
-                && (!state.diff_hash.is_empty() || written_since(rollout.began.as_deref(), &cwd, &state.head, env.collect_by)));
+                && (current.untracked || !state.diff_hash.is_empty() || written_since(rollout.began.as_deref(), &cwd, &state.head, env.collect_by)));
             match gate::verdict(items, &state, active, changed) {
                 Ok(c) => ("verdict", c, 1, packet::QUESTION_VERDICT.to_string(), "Stop"),
                 Err(reason) => {
@@ -931,7 +1152,7 @@ pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut
     let env = &env;
     let store = Store::new(&env.home);
     let (result, millis) = consult_packet(env, &[], question, || packet::build(&Inputs {
-        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD", env.deadline).text, question, cap_chars: env.cap_chars,
+        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD", env.deadline, &[&env.home], None, None).text, question, cap_chars: env.cap_chars,
     }), &mut display);
     match result {
         Ok(answer) => {

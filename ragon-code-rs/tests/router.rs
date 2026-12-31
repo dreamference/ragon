@@ -6,6 +6,11 @@ mod common;
 use common::{fixture, git};
 use ragon_code::manifest::Manifest;
 
+fn shapes_store(f: &common::Fixture) -> std::path::PathBuf {
+    let dir = f.repo.scip_dir();
+    dir.join(&Manifest::load(&dir).runs["scip-python:shapes"].store)
+}
+
 fn rows<'a>(out: &'a str, tag: &str) -> Vec<&'a str> {
     out.lines()
         .filter(|l| l.starts_with(&format!("{tag} ")) && !l.starts_with(&format!("{tag} =")))
@@ -36,6 +41,24 @@ fn unchanged_tree_is_all_exact_and_says_so() {
         "{out}"
     );
     assert!(!out.contains("re-index requested"), "{out}");
+}
+
+#[test]
+fn disabled_index_has_no_prompt_block_or_tool_advertisement() {
+    let f = fixture();
+    let config = f.home.join(".config/dreamference/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+
+    let (code, enabled) = f.run(&["prompt-block", "--tools"]);
+    assert_eq!(code, 0, "{enabled}");
+    assert!(enabled.contains("# Code navigation") && enabled.contains("code_refs"));
+
+    std::fs::write(&config, "code_index_enabled = false\n").unwrap();
+    for args in [&["prompt-block"][..], &["prompt-block", "--tools"]] {
+        let (code, disabled) = f.run(args);
+        assert_eq!(code, 0, "{disabled}");
+        assert!(disabled.is_empty(), "{disabled}");
+    }
 }
 
 #[test]
@@ -160,6 +183,46 @@ fn rows_in_deleted_files_are_dropped_and_counted() {
         "{out}"
     );
     assert!(out.contains("changed since snapshot: 1 files"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_changed_file_reports_partial_scan() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = fixture();
+    f.append("shapes/report.py", "\nHIDDEN = make_circle(2)\n");
+    f.write("shapes/extra.py", "VISIBLE = make_circle(3)\n");
+    let path = f.repo.root.join("shapes/report.py");
+    let permissions = std::fs::metadata(&path).unwrap().permissions();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let access = std::fs::File::open(&path);
+    let (_, out) = f.run(&["refs", "make_circle"]);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    assert_eq!(
+        access.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(out.contains("heuristic (text) shapes/extra.py:1"), "{out}");
+    assert!(
+        out.contains("not checked") && out.contains("shapes/report.py"),
+        "{out}"
+    );
+    assert!(!out.contains("all searched"), "{out}");
+}
+
+#[test]
+fn a_file_replaced_by_a_directory_is_counted_as_deleted() {
+    let f = fixture();
+    let path = f.repo.root.join("shapes/cli.py");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let (_, out) = f.run(&["refs", "make_circle"]);
+    assert!(!out.contains("exact shapes/cli.py:"), "{out}");
+    assert!(
+        out.contains("dropped 2 rows in files deleted since the snapshot"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -421,7 +484,7 @@ fn json_output() {
 #[test]
 fn an_unknown_store_schema_is_not_read() {
     let f = fixture();
-    let db = f.repo.scip_dir().join("scip-python-shapes.db");
+    let db = shapes_store(&f);
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute_batch("CREATE TABLE extra (x);")
@@ -441,7 +504,7 @@ fn a_store_whose_own_tables_were_swapped_for_a_view_is_not_read() {
     // The fingerprint leaves ragon-code's own tables out, so a store shipped in a clone could make
     // `ragon_names` a view, and a recursive one never ends.
     let f = fixture();
-    let db = f.repo.scip_dir().join("scip-python-shapes.db");
+    let db = shapes_store(&f);
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute_batch(
@@ -465,7 +528,7 @@ fn a_manifest_names_only_a_store_file_in_its_own_directory() {
     let f = fixture();
     let dir = f.repo.scip_dir();
     let outside = f.dir.path().join("outside.db");
-    std::fs::rename(dir.join("scip-python-shapes.db"), &outside).unwrap();
+    std::fs::rename(shapes_store(&f), &outside).unwrap();
     let key = "scip-python:shapes";
     for store in [
         outside.to_str().unwrap().to_string(),
@@ -530,6 +593,33 @@ fn search_outline_show() {
         out.contains("    9      return circle.area() + square.area()"),
         "{out}"
     );
+}
+
+#[test]
+fn show_pages_to_the_actual_definition_end() {
+    let f = fixture();
+    f.write(
+        "shapes/report.py",
+        &format!(
+            "\n\n\n\n\ndef summary():\n{}    return 8675309\n",
+            "    pass\n".repeat(448)
+        ),
+    );
+    rusqlite::Connection::open(&f.graph_db)
+        .unwrap()
+        .execute("UPDATE nodes SET end_line = 455 WHERE name = 'summary'", [])
+        .unwrap();
+
+    let (_, page) = f.run(&["show", "summary", "--offset", "401"]);
+    assert!(page.contains("shapes/report.py:6-455"), "{page}");
+    assert!(page.contains("  455      return 8675309"), "{page}");
+
+    let mcp_page = mcp_tool(
+        &f,
+        "code_show",
+        serde_json::json!({ "name": "summary", "offset": 401 }),
+    );
+    assert!(mcp_page.contains("  455      return 8675309"), "{mcp_page}");
 }
 
 #[test]
@@ -1353,7 +1443,7 @@ fn a_graph_node_that_ends_before_it_starts_does_not_break_a_location_query() {
 #[cfg(not(windows))]
 fn text_rows_for_a_graph_only_answer_keep_a_path_with_a_colon() {
     let f = fixture();
-    rusqlite::Connection::open(f.repo.scip_dir().join("scip-python-shapes.db"))
+    rusqlite::Connection::open(shapes_store(&f))
         .unwrap()
         .execute_batch("CREATE TABLE extra (x);")
         .unwrap();
@@ -1381,7 +1471,7 @@ fn an_exact_outline_lists_a_definition_once_when_its_duplicate_is_not_adjacent()
     // Two definitions over one range, one of them recorded twice: the rows of equal range come
     // back in any order, so the duplicates need not be neighbours.
     let f = fixture();
-    let db = rusqlite::Connection::open(f.repo.scip_dir().join("scip-python-shapes.db")).unwrap();
+    let db = rusqlite::Connection::open(shapes_store(&f)).unwrap();
     db.execute_batch(
         "CREATE TEMP TABLE summary AS SELECT r.* FROM defn_enclosing_ranges r
            JOIN global_symbols g ON g.id = r.symbol_id WHERE g.symbol LIKE '%report`/summary().';
@@ -1443,7 +1533,7 @@ fn put_varint(out: &mut Vec<u8>, mut value: u64) {
 /// Sets the SCIP role bits of every occurrence on one line (from 1) of a file in a recorded
 /// store, as an indexer that tells imports and writes apart would have written them.
 fn set_roles(f: &common::Fixture, file: &str, line: u64, roles: u8) {
-    let db = rusqlite::Connection::open(f.repo.scip_dir().join("scip-python-shapes.db")).unwrap();
+    let db = rusqlite::Connection::open(shapes_store(f)).unwrap();
     let chunks: Vec<(i64, Vec<u8>)> = db
         .prepare(
             "SELECT c.id, c.occurrences FROM chunks c JOIN documents d ON d.id = c.document_id

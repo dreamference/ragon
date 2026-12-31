@@ -319,12 +319,24 @@ pub fn layer_changes(
             continue;
         }
         match std::fs::metadata(repo.abs(&path)) {
-            Err(_) => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
                 if stamps.contains_key(&path) {
                     deleted.insert(path);
                 }
             }
-            Ok(meta) if !meta.is_file() => {}
+            Err(_) => {
+                changed.insert(path);
+            }
+            Ok(meta) if !meta.is_file() => {
+                if stamps.contains_key(&path) {
+                    deleted.insert(path);
+                }
+            }
             Ok(meta) => {
                 if !is_same(&repo.abs(&path), &meta, stamps.get(&path)) {
                     changed.insert(path);
@@ -380,6 +392,30 @@ mod tests {
             main_root: dir.to_path_buf(),
             is_git,
         }
+    }
+
+    #[test]
+    fn a_stamped_child_of_a_replaced_directory_is_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path(), false);
+        std::fs::create_dir(repo.abs("pkg")).unwrap();
+        let child = "pkg/a.py";
+        std::fs::write(repo.abs(child), "value = 1").unwrap();
+        let stamps = HashMap::from([(child.to_string(), FileStamp::of(&repo.abs(child)).unwrap())]);
+        std::fs::remove_dir_all(repo.abs("pkg")).unwrap();
+        std::fs::write(repo.abs("pkg"), "replacement").unwrap();
+
+        let cs = layer_changes(
+            &repo,
+            &mut GitView::new(&repo),
+            None,
+            &[],
+            &stamps,
+            None,
+            &|_| false,
+        );
+        assert!(cs.deleted.contains(child));
+        assert!(!cs.changed.contains(child));
     }
 
     #[test]

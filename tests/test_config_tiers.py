@@ -17,6 +17,7 @@ TIER_VARIABLES = (
     "DREAMFERENCE_CONFIG_PATH",
     "DREAMFERENCE_RAGON_AIRGAPPED",
     "DREAMFERENCE_VLLM_HOST",
+    "DREAMFERENCE_MODEL",
     "DREAMFERENCE_DIFFUSION_MODEL",
     "DREAMFERENCE_RAGON_COMPACTION_LEDGER",
 )
@@ -289,6 +290,23 @@ def test_every_reader_ignores_the_same_network_keys():
         )
         assert found, reader
         assert set(re.findall(r'"([^"]+)"', found.group(1))) == NETWORK_KEYS, reader
+
+
+@pytest.mark.parametrize("source", ["argument", "environment", "file"])
+def test_a_model_chosen_at_the_default_is_still_written(tmp_path, monkeypatch, source):
+    # A choice that equals today's default stays in the file, so the workspace does not follow the
+    # default when it moves.
+    path = tmp_path / "dreamference.toml"
+    chosen = DreamferenceConfig(config_file=str(tmp_path / "none.toml")).model
+    arguments = {}
+    if source == "argument":
+        arguments["model"] = chosen
+    elif source == "environment":
+        monkeypatch.setenv("DREAMFERENCE_MODEL", chosen)
+    else:
+        path.write_text(f'model = "{chosen}"\n', encoding="utf-8")
+    DreamferenceConfig(config_file=str(path), **arguments).save_config()
+    assert _saved(path)["model"] == chosen
 
 
 @pytest.mark.parametrize("source", ["argument", "environment", "file"])

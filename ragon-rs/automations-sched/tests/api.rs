@@ -92,6 +92,25 @@ fn create_list_patch_delete_round_trip() {
 }
 
 #[test]
+fn a_patch_with_null_clears_the_model_and_one_without_keeps_it() {
+    let rig = rig();
+    let mut body = standalone("daily-check");
+    body["model"] = json!("custom/local-model");
+    body["reasoning_effort"] = json!("high");
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], body).status, 201);
+    let patch = |body: Value| {
+        let patched = call(&rig, "PATCH", "/api/automations/daily-check", &[], body);
+        assert_eq!(patched.status, 200, "{:?}", patched.body);
+        patched.body["automation"]["file"].clone()
+    };
+    let kept = patch(json!({"name": "Renamed"}));
+    assert_eq!((&kept["model"], &kept["reasoning_effort"]), (&json!("custom/local-model"), &json!("high")));
+    let cleared = patch(json!({"model": null}));
+    assert_eq!((&cleared["model"], &cleared["reasoning_effort"]), (&Value::Null, &json!("high")), "null clears the model alone (#1264)");
+    assert_eq!(patch(json!({"reasoning_effort": null}))["reasoning_effort"], Value::Null);
+}
+
+#[test]
 fn bad_input_is_400() {
     let rig = rig();
     assert_eq!(call(&rig, "POST", "/api/automations", &[], json!({"nonsense": true})).status, 400);

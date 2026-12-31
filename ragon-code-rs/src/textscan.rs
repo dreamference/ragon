@@ -17,6 +17,7 @@ pub struct Hit {
 pub struct Scan {
     pub hits: Vec<Hit>,
     pub files_searched: usize,
+    pub unreadable: Vec<String>,
     /// Set when the files exceeded the bounds, in which case nothing was searched.
     pub over_limit: Option<String>,
 }
@@ -40,11 +41,20 @@ pub fn scan(root: &Path, files: &[String], name: &str, max_files: usize, max_byt
             ..Scan::default()
         };
     }
+    let mut result = Scan::default();
     let text_files: Vec<(&String, u64)> = files
         .iter()
         .filter_map(|file| {
             let path = root.join(file);
-            let size = std::fs::metadata(&path).ok().filter(|m| m.is_file())?.len();
+            let size = match std::fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => meta.len(),
+                Ok(_) => return None,
+                Err(error) if missing(&error) => return None,
+                Err(_) => {
+                    result.unreadable.push(file.clone());
+                    return None;
+                }
+            };
             (!is_binary(&path)).then_some((file, size))
         })
         .collect();
@@ -59,10 +69,15 @@ pub fn scan(root: &Path, files: &[String], name: &str, max_files: usize, max_byt
             ..Scan::default()
         };
     }
-    let mut result = Scan::default();
     for (file, _) in text_files {
-        let Ok(bytes) = std::fs::read(root.join(file)) else {
-            continue;
+        let bytes = match std::fs::read(root.join(file)) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if !missing(&error) {
+                    result.unreadable.push(file.clone());
+                }
+                continue;
+            }
         };
         result.files_searched += 1;
         let text = String::from_utf8_lossy(&bytes);
@@ -77,6 +92,13 @@ pub fn scan(root: &Path, files: &[String], name: &str, max_files: usize, max_byt
         }
     }
     result
+}
+
+fn missing(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
 }
 
 /// Whether a file's first 8 KiB hold a NUL byte. An unreadable file is treated as text, so it is
@@ -121,6 +143,17 @@ pub fn word_matches(line: &str, name: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::{scan, word_matches};
+
+    #[test]
+    fn missing_candidates_do_not_make_a_scan_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("present"), "needle").unwrap();
+        let files = ["absent", "present/child", "present"].map(String::from);
+        let result = scan(dir.path(), &files, "needle", 10, 1024);
+        assert!(result.unreadable.is_empty(), "{:?}", result.unreadable);
+        assert_eq!(result.files_searched, 1);
+        assert_eq!(result.hits.len(), 1);
+    }
 
     #[test]
     fn binary_files_do_not_count_against_the_byte_bound() {

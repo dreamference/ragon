@@ -177,8 +177,8 @@ class DreamferenceConfig:
             self._take_network_keys_from_user_file()
             self._let_repository_turn_gmail_only_off()
 
-        # The values another source supplied (the environment, or the user's own file in place of
-        # a repository's host), which save_config() leaves as the file held them.
+        # Resolved values supplied by the environment. Saving an unrelated change preserves the
+        # file's original settings while these overrides are in force.
         self._from_environment: dict[str, Any] = {}
 
         # 1. Target vLLM server endpoint host URL
@@ -186,6 +186,7 @@ class DreamferenceConfig:
             self.vllm_host: str = vllm_host
         elif VLLM_HOST_VARIABLE in os.environ:
             self.vllm_host = os.environ[VLLM_HOST_VARIABLE]
+            self._from_environment["vllm_host"] = self.vllm_host
         else:
             self.vllm_host = str(self.file_data.get("vllm_host", DEFAULT_VLLM_HOST))
 
@@ -206,8 +207,11 @@ class DreamferenceConfig:
         # Assigned to the backing field rather than through the property: resolution is not a
         # choice, and going through the setter here would mark every config as pinned.
         file_model = str(self.file_data.get("model", DEFAULT_MODEL))
-        configured_model = os.getenv("DREAMFERENCE_MODEL", file_model)
+        env_model = os.getenv("DREAMFERENCE_MODEL")
+        configured_model = env_model if env_model is not None else file_model
         self._model: str = model if model is not None else configured_model
+        if model is None and env_model is not None:
+            self._from_environment["model"] = self.model
 
         # 2b. Diffusion model served in parallel with the main model. Every configuration names
         # one, exactly as it names a main model, and the pinning rules are the same for the same
@@ -218,26 +222,31 @@ class DreamferenceConfig:
             or os.getenv("DREAMFERENCE_DIFFUSION_MODEL") is not None
             or DIFFUSION_MODEL_FILE_KEY in self.file_data
         )
-        self._diffusion_model: str = (
-            diffusion_model
-            if diffusion_model is not None
-            else os.getenv(
-                "DREAMFERENCE_DIFFUSION_MODEL",
-                str(self.file_data.get("diffusion_model", DEFAULT_DIFFUSION_MODEL)),
+        env_diffusion = os.getenv("DREAMFERENCE_DIFFUSION_MODEL")
+        if diffusion_model is not None:
+            self._diffusion_model: str = diffusion_model
+        elif env_diffusion is not None:
+            self._diffusion_model = env_diffusion
+            self._from_environment["diffusion_model"] = self.diffusion_model
+        else:
+            self._diffusion_model = str(
+                self.file_data.get("diffusion_model", DEFAULT_DIFFUSION_MODEL)
             )
-        )
 
         # 3. Optional speculative decoding draft model name
-        self.draft_model: str | None = (
-            draft_model
-            if draft_model is not None
-            else os.getenv("DREAMFERENCE_DRAFT_MODEL", self.file_data.get("draft_model", None))
-        )
+        env_drafter = os.getenv("DREAMFERENCE_DRAFT_MODEL")
+        if draft_model is not None:
+            self.draft_model: str | None = draft_model
+        elif env_drafter is not None:
+            self.draft_model = env_drafter
+            self._from_environment["draft_model"] = self.draft_model
+        else:
+            self.draft_model = self.file_data.get("draft_model")
         # A drafter was chosen for the model its own source names or found in force: each (drafter,
         # model) pair that is configured, the strongest source first. An empty drafter is "none".
         pairs = (
             (draft_model, self._model),
-            (os.getenv("DREAMFERENCE_DRAFT_MODEL"), configured_model),
+            (env_drafter, configured_model),
             (self.file_data.get("draft_model"), file_model),
         )
         self.configured_drafters: list[tuple[str, str]] = [
@@ -250,6 +259,7 @@ class DreamferenceConfig:
             self.num_speculative_tokens: int = num_speculative_tokens
         elif env_spec_tokens is not None:
             self.num_speculative_tokens = int(env_spec_tokens)
+            self._from_environment["num_speculative_tokens"] = self.num_speculative_tokens
         else:
             self.num_speculative_tokens = int(
                 self.file_data.get("num_speculative_tokens", DEFAULT_SPECULATIVE_TOKENS)
@@ -257,22 +267,22 @@ class DreamferenceConfig:
 
         # 6. Agent runner. Ragon's own, 'codex', is the only one; a removed runner's name left
         # in a file or the environment is remembered, for the CLI and Admin to say so, and not used.
-        self.agent_runner: str = (
-            agent_runner
-            if agent_runner is not None
-            else os.getenv(
-                "DREAMFERENCE_AGENT",
-                os.getenv(
-                    "DREAMFERENCE_RUNNER",
-                    str(self.file_data.get("agent_runner", DEFAULT_AGENT_RUNNER)),
-                ),
-            )
-        ).lower()
+        env_runner = os.getenv("DREAMFERENCE_AGENT", os.getenv("DREAMFERENCE_RUNNER"))
+        if agent_runner is not None:
+            self.agent_runner: str = agent_runner.lower()
+        elif env_runner is not None:
+            self.agent_runner = env_runner.lower()
+        else:
+            self.agent_runner = str(
+                self.file_data.get("agent_runner", DEFAULT_AGENT_RUNNER)
+            ).lower()
         self.removed_runner: str | None = None
         if self.agent_runner in REMOVED_RUNNERS:
             self.removed_runner = self.agent_runner
             self.agent_runner = DEFAULT_AGENT_RUNNER
             RemovedRunners.met(self.removed_runner)
+        if agent_runner is None and env_runner is not None:
+            self._from_environment["agent_runner"] = self.agent_runner
 
         # 7. HuggingFace access token. Whether save_config() may write it is decided by where it
         # came from: a token from the environment stays there, because the file is by default
@@ -349,13 +359,17 @@ class DreamferenceConfig:
         # The model server's engine, through the same tiers; an unknown name is skipped, so a typo
         # falls through to the model's default instead of stopping `server start`.
         self.server_engine: str | None = DEFAULT_SERVER_ENGINE
-        for candidate in (
-            server_engine,
-            os.getenv("DREAMFERENCE_SERVER_ENGINE"),
-            self.file_data.get("server_engine"),
+        for tier, candidate in enumerate(
+            (
+                server_engine,
+                os.getenv("DREAMFERENCE_SERVER_ENGINE"),
+                self.file_data.get("server_engine"),
+            )
         ):
             if isinstance(candidate, str) and candidate.strip().lower() in SERVER_ENGINES:
                 self.server_engine = candidate.strip().lower()
+                if tier == 1:
+                    self._from_environment["server_engine"] = self.server_engine
                 break
 
         env_tensorizer = os.getenv("DREAMFERENCE_USE_TENSORIZER")
@@ -363,6 +377,7 @@ class DreamferenceConfig:
             self.use_tensorizer: bool = use_tensorizer
         elif env_tensorizer:  # empty is unset, as for the other switches
             self.use_tensorizer = env_tensorizer.lower() in ("1", "true", "yes")
+            self._from_environment["use_tensorizer"] = self.use_tensorizer
         else:
             self.use_tensorizer = bool(self.file_data.get("use_tensorizer", DEFAULT_USE_TENSORIZER))
 
@@ -371,6 +386,7 @@ class DreamferenceConfig:
             self.ragon_gmail: bool = ragon_gmail
         elif env_ragon_gmail:  # empty is unset, as in the Rust launcher
             self.ragon_gmail = env_ragon_gmail.lower() in ("1", "true", "yes")
+            self._from_environment["ragon_gmail"] = self.ragon_gmail
         else:
             self.ragon_gmail = bool(self.file_data.get("ragon_gmail", DEFAULT_RAGON_GMAIL))
 
@@ -379,6 +395,7 @@ class DreamferenceConfig:
             self.ragon_compaction_ledger: bool = ragon_compaction_ledger
         elif env_ledger:
             self.ragon_compaction_ledger = env_ledger.lower() in ("1", "true", "yes", "on")
+            self._from_environment["ragon_compaction_ledger"] = self.ragon_compaction_ledger
         else:
             self.ragon_compaction_ledger = bool(
                 self.file_data.get("ragon_compaction_ledger", DEFAULT_RAGON_COMPACTION_LEDGER)
@@ -405,26 +422,34 @@ class DreamferenceConfig:
         # The log level spec, through the same tiers (LOGGING §4.3): a blank value is unset, and
         # LogLevelSpec ignores the spec's unknown parts when it is read, not here.
         self.log_level: str = DEFAULT_LOG_LEVEL
-        for candidate in (
-            log_level,
-            os.getenv("RAGON_LOG"),
-            self.file_data.get("log_level"),
+        for tier, candidate in enumerate(
+            (
+                log_level,
+                os.getenv("RAGON_LOG"),
+                self.file_data.get("log_level"),
+            )
         ):
             if LogLevelSpec.is_set(candidate):
                 self.log_level = str(candidate).strip()
+                if tier == 1:
+                    self._from_environment["log_level"] = self.log_level
                 break
 
         # The prompt's name, through the same tiers. Only its form is checked here: which prompts
         # are installed is known to the launcher, which skips a name it does not have.
         self.ragon_prompt: str = DEFAULT_RAGON_PROMPT
-        for candidate in (
-            ragon_prompt,
-            os.getenv("DREAMFERENCE_RAGON_PROMPT"),
-            self.file_data.get("ragon_prompt"),
+        for tier, candidate in enumerate(
+            (
+                ragon_prompt,
+                os.getenv("DREAMFERENCE_RAGON_PROMPT"),
+                self.file_data.get("ragon_prompt"),
+            )
         ):
             name = self.parse_prompt_name(candidate)
             if name is not None:
                 self.ragon_prompt = name
+                if tier == 1:
+                    self._from_environment["ragon_prompt"] = self.ragon_prompt
                 break
 
         # Refine mode, through the same tiers and the same reading of a value as the launcher's:
@@ -434,22 +459,27 @@ class DreamferenceConfig:
             self.ragon_refine: bool = ragon_refine
         elif env_refine:
             self.ragon_refine = env_refine.lower() in ("1", "true", "yes", "on")
+            self._from_environment["ragon_refine"] = self.ragon_refine
         else:
             file_refine = self.file_data.get("ragon_refine", DEFAULT_RAGON_REFINE)
             self.ragon_refine = (
                 file_refine if isinstance(file_refine, bool) else DEFAULT_RAGON_REFINE
             )
         self.ragon_refine_version: str = DEFAULT_RAGON_REFINE_VERSION
-        for candidate in (
-            ragon_refine_version,
-            os.getenv("DREAMFERENCE_RAGON_REFINE_VERSION"),
-            self.file_data.get("ragon_refine_version"),
+        for tier, candidate in enumerate(
+            (
+                ragon_refine_version,
+                os.getenv("DREAMFERENCE_RAGON_REFINE_VERSION"),
+                self.file_data.get("ragon_refine_version"),
+            )
         ):
             if not isinstance(candidate, str):
                 continue
             version = candidate.strip().lower()
             if version in RAGON_REFINE_VERSIONS:
                 self.ragon_refine_version = version
+                if tier == 1:
+                    self._from_environment["ragon_refine_version"] = self.ragon_refine_version
                 break
 
     @property
@@ -474,6 +504,7 @@ class DreamferenceConfig:
             value (str): Model alias, HuggingFace repo ID, or display name.
         """
         self._model = value
+        self._from_environment.pop("model", None)
         self._model_pinned = True
 
     @property
@@ -505,6 +536,7 @@ class DreamferenceConfig:
             value (str): Model alias, HuggingFace repo ID, or display name.
         """
         self._diffusion_model = value
+        self._from_environment.pop("diffusion_model", None)
         self._diffusion_model_pinned = True
 
     @classmethod
@@ -679,15 +711,20 @@ class DreamferenceConfig:
         if self.ragon_refine_version != DEFAULT_RAGON_REFINE_VERSION:
             data["ragon_refine_version"] = self.ragon_refine_version
 
-        # A value still as the environment gave it stays what the file held, or absent.
-        for key, value in self._from_environment.items():
-            if getattr(self, key) == value:
-                data.pop(key, None)
-                if key in self.file_data:
-                    data[key] = self.file_data[key]
-
+        self._preserve_settings_under_environment_overrides(data)
         self._keep_network_keys(data, out_path)
         return ConfigFileStorageManager.save_config_dict(out_path, data, owned=self._owned_keys())
+
+    def _preserve_settings_under_environment_overrides(self, data: dict[str, Any]) -> None:
+        """Restore saved settings and remove transient overrides from the data to write."""
+        # With no saved model, choosing today's default in the environment still pins it.
+        model_defaults = {"model": DEFAULT_MODEL, "diffusion_model": DEFAULT_DIFFUSION_MODEL}
+        for key, value in self._from_environment.items():
+            if getattr(self, key) == value:
+                if key in self.file_data:
+                    data[key] = self.file_data[key]
+                elif key not in model_defaults or value != model_defaults[key]:
+                    data.pop(key, None)
 
     def _owned_keys(self) -> frozenset[str]:
         """Returns the keys a save writes or removes; it leaves every other key as it was.
