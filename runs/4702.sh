@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# est_minutes=40 needs=none platform=mac scope=platform-specific kit=none tools=cargo,openssl
+# est_minutes=40 needs=none platform=mac scope=platform-specific kit=none tools=cargo,openssl,python3.11
 # covers: The launcher's and the supervisor's tests, as launcher-macos.yml runs them, pass on a Mac whose openssl closes a connection without TLS's own end.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 4702 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 grep -Fq 'cargo test --release -p ragon-launcher -p ragon-supervisor' "$RUN_REPO/.github/workflows/launcher-macos.yml"
+select_run_python
+PATH=$(dirname "$RUN_PYTHON"):$PATH
 openssl version | tee "$RUN_EVIDENCE/openssl.log"
 export_codex || exit 1
 for file in mac_node_update signin_area_tests; do
