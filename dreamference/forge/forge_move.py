@@ -78,7 +78,7 @@ class ForgeMove:
 
         Returns:
             dict[str, Any]: `ok`, `differences` and `error`; `in_place` when the set is this
-            node's forge already, but does not work yet.
+            node's forge already, but a later step failed.
         """
         from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
         from dreamference.forge.forge_service import ForgeService
@@ -100,7 +100,11 @@ class ForgeMove:
         problem = f"{len(differences)} refs differ" if differences else ""
         if not problem:
             problem = cls._start_timers() or ForgeService.publish(ROLE_RECORD)
-        return {"ok": not problem, "differences": differences[:50], "error": problem}
+        result = {"ok": not problem, "differences": differences[:50], "error": problem}
+        # It runs on the set. A role or a switch that changed since is why it is not announced.
+        if problem and ForgeSettings.role() == ROLE_RECORD and ForgeSettings.enabled():
+            result["in_place"] = True
+        return result
 
     @classmethod
     def _start_timers(cls) -> str:
@@ -663,7 +667,7 @@ class ForgeMove:
 
     @staticmethod
     def _tell_not_ready(name: str, error: str, timers: str) -> None:
-        """Say that the restored set is in place although its forge does not work yet.
+        """Say that the restored set is in place although a later step failed.
 
         Args:
             name: The set.

@@ -113,7 +113,6 @@ def test_a_restored_forge_that_starts_late_is_the_forge_with_its_timers(
     assert "not announced" in said and "`ragon-admin forge on`" in said
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6850: a live restored forge is reported as failed")
 @pytest.mark.parametrize("broken", ["timers", "container", "refs"])
 def test_a_restored_forge_that_runs_is_the_forge_whatever_fails_after_its_start(
     machine,
