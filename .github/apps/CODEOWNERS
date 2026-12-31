@@ -40,6 +40,7 @@
 /docs/dev/automations.md                         @dreamference/docs
 /tests/test_docs_automations.py                  @dreamference/docs
 /tests/test_docs_messengers_pairing.py           @dreamference/docs
+/tests/test_windows_replay_version.py @dreamference/quality
 /docs/javascripts/copy-markdown.js              @dreamference/docs
 /docs/javascripts/navigation.js                 @dreamference/docs
 /docs/assets/build-route.svg                    @dreamference/docs
