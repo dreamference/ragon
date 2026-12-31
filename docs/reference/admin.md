@@ -699,7 +699,7 @@ Move the threads a person's Signal bridge started out of the owner's Ragon home 
 | `--backup` | A new folder for the backup. |
 | `--manifest` | Where the manifest goes. |
 | `--dry-run` | Plan and measure; change nothing. |
-| `--restore` | Undo the move this manifest records (only while the owner's home was not used since) |
+| `--restore` | Undo the move this manifest records (refused once the owner's home or the person's root was used since) |
 
 #### `ragon-admin node user home`
 
