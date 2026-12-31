@@ -21,6 +21,16 @@ describe("parseUsage", () => {
     });
   });
 
+  it("keeps the home reading when the system pair is partial or malformed", () => {
+    const home = { kinds: usage(0, 0).kinds, freeBytes: 400 * GB, totalBytes: 1000 * GB };
+    for (const pair of [
+      { systemFreeBytes: 4 * GB },
+      { systemTotalBytes: 100 * GB },
+      { systemFreeBytes: "4 GB", systemTotalBytes: 100 * GB },
+      { systemFreeBytes: 200 * GB, systemTotalBytes: 100 * GB },
+    ]) expect(parseUsage(fieldsOf({ ...home, ...pair }))).toStrictEqual(home);
+  });
+
   it("refuses a missing kind", () => {
     for (const kind of usageKinds) {
       const kinds = { models: 1, caches: 1, logs: 1, indexes: 1, sessions: 1 };
