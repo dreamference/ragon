@@ -225,7 +225,6 @@ def test_node_fetch_recovers_the_branch_and_output_after_ssh_disconnect(
     assert json.loads(record.read_text())["fetched"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6806: exit 255 is read as a lost connection")
 @pytest.mark.loopback_ssh
 @pytest.mark.parametrize("ended_by", ["the command", "the test"])
 def test_node_run_brings_back_a_job_that_itself_exits_255(node_over_ssh_stand_in, capfd, ended_by):
@@ -252,7 +251,6 @@ def test_node_run_brings_back_a_job_that_itself_exits_255(node_over_ssh_stand_in
     assert json.loads(record.read_text())["fetched"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6806: exit 255 is read as a lost connection")
 @pytest.mark.loopback_ssh
 @pytest.mark.parametrize("lost", ["before ssh starts", "before the node reads the request"])
 def test_node_run_says_that_a_job_the_node_never_got_did_not_start(

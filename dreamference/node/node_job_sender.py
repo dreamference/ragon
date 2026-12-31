@@ -44,6 +44,7 @@ WINDOWS_OS_NAME: Final[str] = "nt"
 IPV6_SEPARATOR: Final[str] = ":"
 SSH_CONNECTION_LOST: Final[int] = 255
 SUBMIT_REFUSED: Final[int] = 2
+STATUS_FAILED: Final[str] = "failed"
 OUT_FILES: Final[str] = "out_files"
 NO_OUT_MESSAGE: Final[bytes] = b"this job kept no --out files"
 COMMAND_SEPARATOR: Final[str] = "--"
@@ -246,7 +247,8 @@ class NodeJobSender:
             binds: Paths on the node to bind read-only.
 
         Returns:
-            int: The job's exit code; 1 when it could not be sent.
+            int: The job's exit code; 1 when it could not be sent; 255 also when the connection
+            was lost.
         """
         cwd = cwd or str(Path.cwd())
         if not command:
@@ -286,14 +288,12 @@ class NodeJobSender:
             return 1
         cls._remember(request["id"], record, repo, request["repo"])
         payload = base64.urlsafe_b64encode(json.dumps(request).encode()).decode()
-        code = NodePairing.run(record, f"job-submit {payload}", capture=False).returncode
+        submitted = NodePairing.run(record, f"job-submit {payload}", capture=False)
+        code = submitted.returncode
         if code == SSH_CONNECTION_LOST:
-            # The stream was lost, not the job: it carries on there.
-            _say(
-                f"⚠️  The connection to {record['name']} ended; the job carries on there. "
-                f"`ragon-admin node logs {request['id']}` shows it, `node fetch` brings it back."
-            )
-            return code
+            lost = cls._without_result(record, request["id"], submitted.stderr)
+            if lost is not None:
+                return lost
         received = cls._receive(
             record, request["id"], check_out=bool(out), refused=code == SUBMIT_REFUSED
         )
@@ -435,19 +435,9 @@ class NodeJobSender:
     ) -> bool:
         """Acknowledge a finished job only after every advertised result has arrived."""
         retry = f"Try `ragon-admin node fetch {job_id}`."
-        sampled = time.time()
-        answer = NodePairing.run(record, "job-list")
-        try:
-            rows = [json.loads(line) for line in answer.stdout.splitlines() if line.startswith("{")]
-        except ValueError:
-            job = None
-        else:
-            job = None
-            if answer.returncode == 0:
-                cls._note_listed(record["node"], rows, sampled)
-                job = next((row for row in rows if row.get("id") == job_id), None)
+        listed, job = cls._listed(record, job_id)
         if job is None or job.get("status") not in FINAL_STATUSES:
-            if not (refused and answer.returncode == 0 and job is None):
+            if not (refused and listed and job is None):
                 _say(f"⚠️  Could not confirm a finished result for {job_id}. {retry}")
             return False
         branch_ok = not job.get("branch") or cls._fetch_branch(job_id, quiet_when_absent=False)
@@ -475,6 +465,64 @@ class NodeJobSender:
         return confirmed
 
     # -- pieces ----------------------------------------------------------------------------------
+
+    @classmethod
+    def _without_result(
+        cls, record: dict[str, Any], job_id: str, not_sent: str | None
+    ) -> int | None:
+        """Tell a job that itself exited 255 from a submission whose connection was lost.
+
+        Both end ssh with 255, so the node's own list decides.
+
+        Args:
+            record: The paired node's record.
+            job_id: The job that was submitted.
+            not_sent: Why ssh was never started; None or empty when it was.
+
+        Returns:
+            int | None: The exit code when there is no result to fetch now: 1 when the job did not
+            start, 255 when the connection was lost. None when the job ended with 255.
+        """
+        if not_sent:
+            _say(f"❌ Job {job_id} did not start on {record['name']}: {not_sent}")
+            return 1
+        listed, job = cls._listed(record, job_id)
+        if listed and job is None:
+            _say(f"❌ Job {job_id} did not start on {record['name']}: the node does not list it.")
+            return 1
+        if job is not None and cls._may_have_ended_255(job):
+            return None
+        # The stream was lost, not the job: it carries on there.
+        _say(
+            f"⚠️  The connection to {record['name']} ended; the job carries on there. "
+            f"`ragon-admin node logs {job_id}` shows it, `node fetch` brings it back."
+        )
+        return SSH_CONNECTION_LOST
+
+    @staticmethod
+    def _may_have_ended_255(job: dict[str, Any]) -> bool:
+        """Whether a listed job is over with exit code 255, its command's or its `--test`'s.
+
+        The list has no code for the test: a failed job whose command exited 0 failed there.
+        """
+        if job.get("status") not in FINAL_STATUSES:
+            return False
+        code = job.get("exit_code")
+        return code == SSH_CONNECTION_LOST or (code == 0 and job["status"] == STATUS_FAILED)
+
+    @classmethod
+    def _listed(cls, record: dict[str, Any], job_id: str) -> tuple[bool, dict[str, Any] | None]:
+        """Ask a node for its jobs: whether it told its list, and its row for `job_id`."""
+        sampled = time.time()
+        answer = NodePairing.run(record, "job-list")
+        if answer.returncode != 0:
+            return False, None
+        try:
+            rows = [json.loads(line) for line in answer.stdout.splitlines() if line.startswith("{")]
+        except ValueError:
+            return False, None
+        cls._note_listed(record["node"], rows, sampled)
+        return True, next((row for row in rows if row.get("id") == job_id), None)
 
     @staticmethod
     def _say_when_empty(job_id: str, job: dict[str, Any], check_out: bool) -> None:
