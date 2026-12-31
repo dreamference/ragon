@@ -5,7 +5,7 @@
 # scope=shared
 # kit=none
 # Runs the named tests of the advisor's hook crate for one issue, without names all of the crate's; each must pass.
-# Usage: runs/advisor-crate.sh ISSUE [TEST...]   (called by the run scripts of the issues)
+# Usage: source runs/advisor-crate.bash ISSUE [TEST...]   (by the run scripts of the issues, which set `receipt`)
 # Needs python 3.11, cargo, git and the pinned codex checkout, or CODEX_MANIFEST naming its codex-rs/Cargo.toml.
 set -uo pipefail
 issue=${1:-unknown} head=unknown fixture='' result=FAIL
@@ -15,17 +15,17 @@ finish() {
     trap - EXIT
     if [[ -n $fixture ]]; then rm -rf -- "$fixture" || result=FAIL; fi
     trap '' HUP INT TERM
-    printf 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none\n' "$issue" "$result" "${RUN_PLATFORM:-linux}" "$head"
+    printf "$receipt\n" "$issue" "$result" "${RUN_PLATFORM:-linux}" "$head"
     # Without a number, exit in a trap repeats the status from before it.
     if [[ $result == PASS ]]; then exit 0; fi
     exit 1
 }
 trap finish EXIT
 trap 'result=FAIL; exit 1' HUP INT TERM
-[[ $# -ge 1 ]] || { echo "Usage: runs/advisor-crate.sh ISSUE [TEST...]" >&2; exit 1; }
+[[ $# -ge 1 ]] || { echo "Usage: source runs/advisor-crate.bash ISSUE [TEST...]" >&2; exit 1; }
 shift
-cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD) || { head=unknown; exit 1; }
+cd "${RUN_REPO:-$(dirname "$0")/..}" || exit 1
+head=${RUN_HEAD:-$(git rev-parse HEAD)} || { head=unknown; exit 1; }
 fixture=$(mktemp -d) || { fixture=''; exit 1; }
 
 crate_part() {
