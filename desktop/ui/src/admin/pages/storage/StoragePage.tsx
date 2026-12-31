@@ -12,11 +12,17 @@ export function StorageView({ usage, node, cleaning, clean }: {
   const warning = warningFor(usage);
   const used = usageKinds.reduce((sum, kind) => sum + usage.kinds[kind], 0);
   const free = formatBytes(usage.freeBytes);
+  const system = usage.system && { ...usage.system, warning: warningFor(usage.system) };
   return <section className="admin-storage">
     <h2 {...askAnchor("storage", "storage.usage")}>{text.usageTitle}</h2>
     {warning !== "none" && <p role="alert" data-level={warning}>
       {warning === "low" ? text.warnLow(free, node) : text.warnNear(free, node)}</p>}
     <p>{text.of(free, formatBytes(usage.totalBytes))}</p>
+    {system && <>
+      {system.warning !== "none" && <p role="alert" data-level={system.warning}>
+        {(system.warning === "low" ? text.warnLow : text.warnNear)(formatBytes(system.freeBytes), `${node} (/)`)}</p>}
+      <p><code dir="ltr">/</code>: {text.of(formatBytes(system.freeBytes), formatBytes(system.totalBytes))}</p>
+    </>}
     <table><tbody>
       {usageKinds.map(kind => <tr key={kind}><th scope="row">{text.kinds[kind]}</th>
         <td>{formatBytes(usage.kinds[kind])}</td></tr>)}

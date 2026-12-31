@@ -71,7 +71,7 @@ describe("Dashboard Open area buttons", () => {
     expectShown("storage", "node-01", "Node 01");
   });
 
-  it.fails("disk_warning_opens_storage_for_the_warned_volume: Storage shows the system disk beside home (#6561)", async () => {
+  it("disk_warning_opens_storage_for_the_warned_volume: Storage shows the system disk beside home (#6561)", async () => {
     const kinds = { models: 1, caches: 1, logs: 1, indexes: 1, sessions: 1 };
     // The page of a node that lists `storage.usage`, with the answer of one whose home is its own volume.
     const usage: Action = { id: "storage.usage", area: "storage", label: "Disk use by kind", risk: "read",
