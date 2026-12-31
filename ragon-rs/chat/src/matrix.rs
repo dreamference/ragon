@@ -28,6 +28,8 @@ use crate::hub::Outbound;
 use crate::render;
 use crate::store::MatrixConfig;
 use crate::store::MatrixState;
+use crate::telegram::json_up_to;
+use crate::telegram::read_up_to;
 
 /// The bridge splits Matrix messages here (an event may be 64 KB in all).
 pub const MESSAGE_LIMIT: usize = 16_000;
@@ -61,6 +63,14 @@ impl std::fmt::Display for MatrixError {
 
 /// The largest file the bridge downloads: `ragon web`'s cap on an image.
 pub const MEDIA_LIMIT: u64 = 20 * 1024 * 1024;
+
+/// The most of one homeserver reply that is read. A first sync names every member of every room, so
+/// it is far above the other messengers' limit.
+const JSON_LIMIT: u64 = 64 * 1024 * 1024;
+
+fn oversized() -> MatrixError {
+    MatrixError { errcode: "M_UNKNOWN".to_string(), error: "the homeserver's reply is larger than the bridge reads".to_string() }
+}
 
 /// The image type a file name stands for; JPEG when it names none.
 fn image_mime(name: &str) -> &'static str {
@@ -222,7 +232,7 @@ impl MatrixApi {
             }
             let response = request.send().await.map_err(failed)?;
             let status = response.status();
-            let value: Value = response.json().await.unwrap_or(Value::Null);
+            let value = json_up_to(response, JSON_LIMIT).await.ok_or_else(oversized)?;
             if status.is_success() {
                 return Ok(value);
             }
@@ -260,7 +270,7 @@ impl MatrixApi {
             .await
             .map_err(|err| MatrixError { errcode: "M_UNREACHABLE".to_string(), error: err.without_url().to_string() })?;
         let status = response.status();
-        let value: Value = response.json().await.unwrap_or(Value::Null);
+        let value = json_up_to(response, JSON_LIMIT).await.ok_or_else(oversized)?;
         match value.get("content_uri").and_then(Value::as_str) {
             Some(uri) if status.is_success() => Ok(uri.to_string()),
             _ => Err(failed(value.get("error").and_then(Value::as_str).unwrap_or("the homeserver refused the file").to_string())),
@@ -283,11 +293,10 @@ impl MatrixApi {
                 .await
                 .map_err(|err| MatrixError { errcode: "M_UNREACHABLE".to_string(), error: err.without_url().to_string() })?;
             if response.status().is_success() {
-                let bytes = response.bytes().await.map_err(|err| failed(err.without_url().to_string()))?;
-                if bytes.len() as u64 > MEDIA_LIMIT {
-                    return Err(failed("the file is larger than the bridge takes".to_string()));
-                }
-                return Ok(bytes.to_vec());
+                return read_up_to(response, MEDIA_LIMIT)
+                    .await
+                    .map_err(|err| failed(err.without_url().to_string()))?
+                    .ok_or_else(|| failed("the file is larger than the bridge takes".to_string()));
             }
         }
         Err(failed("the homeserver did not give the file".to_string()))

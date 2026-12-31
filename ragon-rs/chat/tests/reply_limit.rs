@@ -47,7 +47,6 @@ async fn refused<T: std::fmt::Debug, E: std::fmt::Display>(call: impl Future<Out
 }
 
 #[tokio::test]
-#[ignore = "bug #5199"]
 async fn a_discord_reply_is_read_up_to_a_limit() {
     let api = DiscordApi::new(&unending(17 * MIB).await, "token");
     let why = refused(async { api.send("1", serde_json::json!({})).await.map_err(|err| err.description) }).await;
@@ -57,7 +56,6 @@ async fn a_discord_reply_is_read_up_to_a_limit() {
 }
 
 #[tokio::test]
-#[ignore = "bug #5199"]
 async fn a_matrix_reply_and_file_are_read_up_to_a_limit() {
     let api = MatrixApi::new(&unending(65 * MIB).await, "token");
     let why = refused(async { api.sync(None).await.map_err(|err| err.error) }).await;
@@ -69,7 +67,6 @@ async fn a_matrix_reply_and_file_are_read_up_to_a_limit() {
 }
 
 #[tokio::test]
-#[ignore = "bug #5199"]
 async fn a_wechat_reply_is_read_up_to_a_limit() {
     let api = IlinkApi::new(&unending(17 * MIB).await, "token");
     let why = refused(async { api.send_text("user", "hello", "context").await.map_err(|err| err.message) }).await;

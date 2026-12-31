@@ -30,6 +30,8 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
 
+use crate::telegram::REPLY_LIMIT;
+use crate::telegram::read_up_to;
 use crate::hub::Hub;
 use crate::hub::Inbound;
 use crate::hub::Outbound;
@@ -233,7 +235,11 @@ impl IlinkApi {
         if !status.is_success() {
             return Err(ApiError::plain(format!("HTTP {}", status.as_u16())));
         }
-        let value: Value = response.json().await.map_err(|err| ApiError::plain(without_url(&err)))?;
+        let bytes = read_up_to(response, REPLY_LIMIT)
+            .await
+            .map_err(|err| ApiError::plain(without_url(&err)))?
+            .ok_or_else(|| ApiError::plain("iLink's reply is larger than the bridge reads"))?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|err| ApiError::plain(format!("iLink's reply is not JSON: {err}")))?;
         // Either field equal to -14 is the pause; else the first non-zero one.
         let codes: Vec<i64> = ["errcode", "ret"].iter().filter_map(|key| value.get(*key).and_then(Value::as_i64)).filter(|code| *code != 0).collect();
         let code = codes.iter().copied().find(|code| *code == -14).or_else(|| codes.first().copied());

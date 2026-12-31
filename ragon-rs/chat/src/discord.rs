@@ -31,7 +31,9 @@ use crate::hub::airgap_withheld;
 use crate::render;
 use crate::repo_notice::AppThreadId;
 use crate::repo_notice::RepoName;
+use crate::telegram::REPLY_LIMIT;
 use crate::telegram::approval_callback;
+use crate::telegram::json_up_to;
 
 pub const API_ROOT: &str = "https://discord.com/api/v10";
 /// Discord's limit is 2,000 characters; this leaves room for a reopened code fence.
@@ -59,6 +61,7 @@ const UNPAIRED_REPLY_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// `BOT_DM`: the only context the bridge answers in.
 const BOT_DM: u64 = 1;
 const STOP_ID: &str = "stop";
+const OVERSIZED: &str = "Discord's reply is larger than the bridge reads";
 
 /// A REST error, without the request's URL (an interaction's token is in it).
 #[derive(Clone, Debug, PartialEq)]
@@ -135,7 +138,9 @@ impl DiscordApi {
                 Err(err) => return Some(Err(failed(err))),
             };
             let status = response.status().as_u16();
-            let value: Value = response.json().await.unwrap_or(Value::Null);
+            let Some(value) = json_up_to(response, REPLY_LIMIT).await else {
+                return Some(Err(ApiError { description: OVERSIZED.to_string(), status }));
+            };
             if (200..300).contains(&status) {
                 return Some(Ok(value));
             }
@@ -177,7 +182,9 @@ impl DiscordApi {
             .await
             .map_err(failed)?;
         let status = response.status().as_u16();
-        let value: Value = response.json().await.unwrap_or(Value::Null);
+        let Some(value) = json_up_to(response, REPLY_LIMIT).await else {
+            return Err(ApiError { description: OVERSIZED.to_string(), status });
+        };
         if (200..300).contains(&status) {
             return Ok(value);
         }

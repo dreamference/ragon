@@ -110,7 +110,7 @@ const UPDATES_MAX: usize = 100;
 
 /// The body of `response`, or `None` when it is longer than `limit`, by the length it declares or
 /// by what has arrived: nothing past the limit is kept.
-async fn read_up_to(mut response: reqwest::Response, limit: u64) -> Result<Option<Vec<u8>>, reqwest::Error> {
+pub(crate) async fn read_up_to(mut response: reqwest::Response, limit: u64) -> Result<Option<Vec<u8>>, reqwest::Error> {
     if response.content_length().is_some_and(|length| length > limit) {
         return Ok(None);
     }
@@ -122,6 +122,16 @@ async fn read_up_to(mut response: reqwest::Response, limit: u64) -> Result<Optio
         bytes.extend_from_slice(&chunk);
     }
     Ok(Some(bytes))
+}
+
+/// The body of `response` as JSON, read up to `limit`: `None` when it is longer. An empty, broken or
+/// cut body is null.
+pub(crate) async fn json_up_to(response: reqwest::Response, limit: u64) -> Option<Value> {
+    match read_up_to(response, limit).await {
+        Ok(Some(bytes)) => Some(serde_json::from_slice(&bytes).unwrap_or(Value::Null)),
+        Ok(None) => None,
+        Err(_) => Some(Value::Null),
+    }
 }
 
 /// A Bot API reply as JSON, read up to [`REPLY_LIMIT`].
