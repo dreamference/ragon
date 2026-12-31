@@ -623,6 +623,27 @@ impl DiscordState {
     }
 }
 
+/// How many Discord message ids are remembered. A resumed Gateway replays from the last saved
+/// sequence number, saved every 20 events at least.
+const ACCEPTED_KEPT: usize = 200;
+
+/// `discord-accepted.json`: the ids of the last messages the bridge took, so that a Gateway replay
+/// after a restart starts nothing twice. False when `id` is already there; otherwise it is stored.
+pub fn accept_discord_message(dir: &Path, id: &str) -> bool {
+    let path = dir.join("discord-accepted.json");
+    let mut ids: Vec<String> = read_json(&path).as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    if ids.iter().any(|known| known == id) {
+        return false;
+    }
+    ids.push(id.to_string());
+    let old = ids.len().saturating_sub(ACCEPTED_KEPT);
+    ids.drain(..old);
+    if let Err(err) = write_private(&path, &json!(ids).to_string()) {
+        eprintln!("ragon chat: Discord: could not store which messages were taken: {err}");
+    }
+    true
+}
+
 /// Where pending Discord pairing codes live: their own folder, so a Telegram code cannot pair a
 /// Discord account, nor the other way round.
 pub fn discord_pairing_dir(dir: &Path) -> PathBuf {

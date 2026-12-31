@@ -61,11 +61,17 @@ fn scratch(tag: &str) -> std::path::PathBuf {
     dir
 }
 
+/// Discord gives every message an id of its own; the bridge takes each id once.
+fn message_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(5000);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string()
+}
+
 /// A server message by `author` with `content`; `mentions` are the user ids Discord lists.
 fn post(author: &str, content: &str, mentions: &[&str]) -> Value {
     let users: Vec<Value> = mentions.iter().map(|id| json!({ "id": id })).collect();
     json!({
-        "id": "1", "type": 0, "guild_id": GUILD, "channel_id": CHANNEL, "content": content, "attachments": [],
+        "id": message_id(), "type": 0, "guild_id": GUILD, "channel_id": CHANNEL, "content": content, "attachments": [],
         "author": { "id": author, "username": "someone" }, "member": { "nick": "anyone" }, "mentions": users,
     })
 }

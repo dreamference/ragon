@@ -100,8 +100,14 @@ fn scratch(tag: &str) -> std::path::PathBuf {
     dir
 }
 
+/// Discord gives every message an id of its own; the bridge takes each id once.
+fn message_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(5000);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string()
+}
+
 fn dm(user: &str, channel: &str, content: &str) -> Value {
-    json!({ "id": "1", "type": 0, "channel_id": channel, "author": { "id": user }, "content": content, "attachments": [] })
+    json!({ "id": message_id(), "type": 0, "channel_id": channel, "author": { "id": user }, "content": content, "attachments": [] })
 }
 
 fn interaction(user: &str, channel: &str, kind: u64, data: Value) -> Value {
@@ -1241,7 +1247,6 @@ async fn bug_3729_more_choices_than_discord_has_buttons_are_not_offered_in_part(
 }
 
 #[tokio::test]
-#[ignore = "bug #6359"]
 async fn a_resumed_gateway_does_not_run_an_already_accepted_message_after_restart() {
     use ragon_chat::agent::{AgentCommand, AgentHandle, CONNECTED};
     use ragon_chat::hub::{Hub, HubConfig};

@@ -787,6 +787,9 @@ impl Events {
                 return;
             }
         }
+        if !self.first_delivery(data) {
+            return;
+        }
         let mut dropped = Vec::new();
         if data.get("sticker_items").and_then(Value::as_array).is_some_and(|items| !items.is_empty()) {
             dropped.push("a sticker".to_string());
@@ -876,7 +879,14 @@ impl Events {
         if !left_out.is_empty() {
             text.push_str(&format!("\n\n[left out, not read: {}]", left_out.join(", ")));
         }
-        let _ = self.hub.send(Inbound::Group { chat: chat_key(channel), sender: user.to_string(), tagged: true, text });
+        if self.first_delivery(data) {
+            let _ = self.hub.send(Inbound::Group { chat: chat_key(channel), sender: user.to_string(), tagged: true, text });
+        }
+    }
+
+    /// False for a message the bridge has taken before: a resumed Gateway replays them.
+    fn first_delivery(&self, data: &Value) -> bool {
+        data["id"].as_str().is_none_or(|id| crate::store::accept_discord_message(&self.dir, id))
     }
 
     async fn on_guild_interaction(&self, id: &str, token: &str, data: &Value) {
