@@ -3333,11 +3333,13 @@ async fn ensure_worktree(
     if worktree_dir.exists() {
         return Err("the checkout folder exists but is not a worktree; remove it at the node".to_string());
     }
-    // Its folder is gone: git refuses to add a worktree where it still has an entry for one.
-    remove_worktree(server, base_git, worktree_dir).await;
+    // The parent first: git finds a missing folder by its real path, and follows a link on the way to it
+    // only while the parent is there.
     if let Some(parent) = worktree_dir.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    // Its folder is gone: git refuses to add a worktree where it still has an entry for one.
+    remove_worktree(server, base_git, worktree_dir).await;
     let dir_str = worktree_dir.to_string_lossy().into_owned();
     let tip = format!("refs/remotes/origin/{}", forge_repo.default_branch);
     if forge_repo.read_only || branch.is_none() {
@@ -11438,7 +11440,6 @@ mod tests {
     /// while the parent is there (a home under a linked folder, as `/var` is on macOS).
     #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "bug #5404"]
     async fn a_checkout_under_a_linked_folder_is_made_again_without_its_parent() {
         let s = scratch("linked-checkout");
         let bare = make_bare_repo(&s.dir, "org/widget");
