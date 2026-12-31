@@ -355,7 +355,7 @@ def test_web_serves_on_loopback_at_8501(monkeypatch):
         def serve_forever(self):
             pass
 
-    monkeypatch.setattr(web_canvas.http.server, "ThreadingHTTPServer", FakeServer)
+    monkeypatch.setattr(web_canvas, "CanvasHTTPServer", FakeServer)
     web_canvas.start_web_canvas_server().join()
     web_canvas.start_web_canvas_server(port=8600, daemon=False).join()
     assert bound == [
