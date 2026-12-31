@@ -8,11 +8,18 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use ragon_signal::cli::Host;
 use ragon_signal::cli::Invocation;
 use ragon_signal::cli::run;
 use ragon_signal::unit::Instance;
+use serde_json::json;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 struct Scratch(PathBuf);
 
@@ -34,6 +41,7 @@ fn program(path: &Path, body: &str) {
 
 #[test]
 fn migrate_binds_the_bridge_and_revokes_its_device_and_a_failure_leaves_the_cookie() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let scratch = Scratch(std::env::temp_dir().join(format!("ragon-signal-migrate-{}", std::process::id())));
     let dir = &scratch.0;
     let (bin, root, home) = (dir.join("bin"), dir.join("root"), dir.join("home"));
@@ -122,4 +130,132 @@ esac
     assert!(after.contains("ragon-admin node user unbind erin signal +15550002"), "{ran}");
     assert!(ran.lines().last().unwrap().contains("systemctl start ragon-signal@work.service"), "{ran}");
     assert!(!ran.contains("web revoke") && !ran.contains("forget-cookie"), "{ran}");
+}
+
+#[test]
+#[ignore = "bug #4828"]
+fn retry_accepts_answer_between_runs() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "ragon-signal-migrate-retry-{}",
+        std::process::id()
+    )));
+    let dir = &scratch.0;
+    let (bin, root, home) = (dir.join("bin"), dir.join("root"), dir.join("home"));
+    let instance = Instance::parse("work").unwrap();
+    let host = Host { root: root.clone() };
+    let state_dir = host.path(&instance.state_dir());
+    let runtime_dir = host.path(&instance.runtime_dir());
+    let status = runtime_dir.join("status.json");
+    for folder in [&bin, &home, &state_dir, &runtime_dir, &home.join(".ragon/web")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(
+        state_dir.join("bridge.json"),
+        r#"{"mode":{"kind":"linked","ownDevice":2},"account":"+15550002","port":8787,"signalCli":"/bin/true"}"#,
+    )
+    .unwrap();
+    ragon_signal::state::save_cookie(&state_dir, "ragon_device=scratch").unwrap();
+
+    let now_ms = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    };
+    let before_switch = now_ms() - 60_000;
+    let log = dir.join("ran.log");
+    let bridge_exe = env!("CARGO_BIN_EXE_ragon-signal");
+    let record = |name: &str| format!("printf '%s %s\\n' {name} \"$*\" >> '{}'\n", log.display());
+    program(
+        &bin.join("sudo"),
+        &format!(
+            r#"{record}case "$*" in
+  *" probe --state "*) echo '{{"ok":true}}' ;;
+  *" credential --state "*) exec '{bridge_exe}' credential --state '{state_dir}' ;;
+  *" account-bind --state "*) exec '{bridge_exe}' account-bind --state '{state_dir}' ;;
+  *" account-unbind --state "*) exec '{bridge_exe}' account-unbind --state '{state_dir}' ;;
+  *" forget-cookie --state "*) exec '{bridge_exe}' forget-cookie --state '{state_dir}' ;;
+  "systemctl start "*) now=$(($(/bin/date +%s) * 1000 + 3600000))
+    echo "{{\"credential\":\"binding\",\"webConnected\":true,\"updatedMs\":$now,\"bindingAnsweredMs\":{before_switch}}}" > '{status}' ;;
+esac
+"#,
+            record = record("sudo"),
+            bridge_exe = bridge_exe,
+            state_dir = state_dir.display(),
+            status = status.display(),
+            before_switch = before_switch,
+        ),
+    );
+    program(
+        &bin.join("ragon-admin"),
+        &format!(
+            "{}case \"$*\" in 'node user bind '*) echo '{{\"username\":\"erin\",\"key\":\"sk-scratch\",\"identity\":\"+15550002\",\"id\":\"b1\"}}' ;; esac\n",
+            record("ragon-admin")
+        ),
+    );
+    for name in ["ragon", "install", "cp", "diff"] {
+        program(&bin.join(name), &record(name));
+    }
+    program(&bin.join("date"), "echo 20261222T000000Z\n");
+    unsafe {
+        std::env::set_var("PATH", &bin);
+        std::env::set_var("HOME", &home);
+        std::env::set_var("CODEX_HOME", home.join(".ragon"));
+    }
+
+    let invocation = Invocation {
+        bridge: None,
+        bridge_commands: false,
+        host,
+        home: None,
+        service_home: None,
+    };
+    let migrate_once = || {
+        let _ = std::fs::remove_file(&log);
+        let line = words(&["migrate", "--name", "work", "--account", "erin", "--wait", "0"]);
+        let code = run(&line, &invocation);
+        (code, std::fs::read_to_string(&log).unwrap_or_default())
+    };
+
+    // Initial run installs the binding; an answer predating the switch does not retire the cookie.
+    let (code, ran) = migrate_once();
+    assert_eq!(code, ragon_signal::migrate::WAITING, "{ran}");
+    assert_eq!(
+        ragon_signal::state::load_binding(&state_dir).unwrap().username,
+        "erin"
+    );
+    assert!(ragon_signal::state::load_cookie(&state_dir).is_some());
+    assert!(!ran.contains("web revoke") && !ran.contains("forget-cookie"), "{ran}");
+
+    // A retry while the only recorded answer still predates the switch keeps waiting.
+    std::thread::sleep(Duration::from_millis(10));
+    let (code, ran) = migrate_once();
+    assert_eq!(code, ragon_signal::migrate::WAITING, "{ran}");
+    assert!(ragon_signal::state::load_cookie(&state_dir).is_some());
+    assert!(!ran.contains("web revoke") && !ran.contains("forget-cookie"), "{ran}");
+
+    // The owner sends Note to Self and gets an answer after the switch, before the next retry.
+    std::thread::sleep(Duration::from_millis(20));
+    let answered_between_runs = now_ms();
+    ragon_signal::state::write_status(
+        &runtime_dir,
+        &json!({
+            "credential": "binding",
+            "webConnected": true,
+            "updatedMs": answered_between_runs,
+            "bindingAnsweredMs": answered_between_runs,
+        }),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+
+    let (code, ran) = migrate_once();
+    assert_eq!(code, 0, "retry ignored answer sent between runs:\n{ran}");
+    assert!(!ran.contains("account-bind") && !ran.contains("systemctl"), "{ran}");
+    assert!(
+        ran.contains("ragon web revoke signal-work") && ran.contains("forget-cookie"),
+        "{ran}"
+    );
+    assert_eq!(ragon_signal::state::load_cookie(&state_dir), None);
 }
