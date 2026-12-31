@@ -2046,6 +2046,16 @@ pub fn reconcile(
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "bug #6732"]
+    fn an_interrupted_one_document_index_is_recovered_before_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("docs/c.db");
+        store::tests::interrupted_index(&db);
+        let (_, status, missing) = single_document(&db).unwrap().expect("the document is there");
+        assert_eq!((status.as_str(), missing), ("ok", 0));
+    }
+
     const LOCK_LINE: &str = "1: FLOCK  ADVISORY  WRITE 1234 fd:01:5678 0 EOF\n";
 
     /// Feeds `lock_held_in` a read that shows the lock only from read number `from` (1-based).
