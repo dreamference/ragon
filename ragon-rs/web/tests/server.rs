@@ -3491,7 +3491,6 @@ async fn a_bridge_answers_with_the_fields_of_the_request_that_waits_alone() {
 
 /// A messenger's answer follows its question by minutes: the command may have ended meanwhile.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "bug #4340"]
 async fn a_bridge_accepts_a_command_only_while_it_waits_to_run() {
     let scratch = scratch("bridge-state");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -38,7 +38,6 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 
 use crate::approvals::Asked;
-use crate::approvals::MISFIT;
 use crate::ask;
 use crate::chat_repos::ChatReposSettings;
 use crate::policy::Incoming;
@@ -997,9 +996,9 @@ impl Tab {
             // last message the server wrote. A refused one leaves the request waiting.
             let asked = self.shared.asked.lock().unwrap_or_else(|p| p.into_inner());
             // A phone bridge writes its question from the request and sends no `seen`. Its answer too holds
-            // only the fields that the request that waits takes.
+            // only the fields that the request that waits takes, and approves only what still waits.
             let bridge = self.shared.bridge && message.get("seen").is_none();
-            if let Some(refused) = asked.refusal(&message).filter(|why| !bridge || *why == MISFIT) {
+            if let Some(refused) = if bridge { asked.refusal_unseen(&message) } else { asked.refusal(&message) } {
                 return Err(refused.into());
             }
             let mut answer = message;

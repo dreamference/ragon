@@ -512,6 +512,19 @@ impl Asked {
         }
         (!seen.is_some_and(|seen| self.passes(id, seen))).then_some(CHANGED)
     }
+
+    /// `refusal` for an answer without `seen`: a phone bridge writes its question from the request.
+    /// Its approval is for that request while what it asks for still waits.
+    pub fn refusal_unseen(&self, message: &Value) -> Option<&'static str> {
+        let refused = self.refusal(message);
+        if refused == Some(MISFIT) {
+            return refused;
+        }
+        let (id, answer) = (message.get("id")?, message.get("result")?);
+        let entry = self.waiting.get(&id.to_string()).filter(|entry| message.get("method").is_none() && !refuses(&entry.method, answer))?;
+        let now = self.seen(id).filter(|_| APPROVALS.contains(&entry.method.as_str()))?;
+        (!self.passes(id, &now)).then_some(CHANGED)
+    }
 }
 
 #[cfg(test)]
