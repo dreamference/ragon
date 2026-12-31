@@ -47,6 +47,8 @@ impl Default for Who {
     }
 }
 
+type RequestHook = Box<dyn FnMut(&str) + Send>;
+
 #[derive(Clone, Default)]
 struct Stand {
     calls: Arc<Mutex<Vec<(String, String, Value)>>>,
@@ -59,6 +61,7 @@ struct Stand {
     unavailable: Arc<Mutex<u32>>,
     /// The errcode of those 503s, when not the server's timeout.
     unavailable_as: Arc<Mutex<Option<&'static str>>>,
+    before_reply: Arc<Mutex<Option<RequestHook>>>,
 }
 
 impl Stand {
@@ -117,6 +120,9 @@ async fn handle(State(stand): State<Stand>, method: Method, uri: Uri, body: Byte
     let path = decode(uri.path());
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     stand.calls.lock().unwrap().push((method.to_string(), path.clone(), body.clone()));
+    if let Some(hook) = stand.before_reply.lock().unwrap().as_mut() {
+        hook(&path);
+    }
     {
         let mut who = stand.who.lock().unwrap();
         if who.eve_after.is_some_and(|part| path.contains(part)) {
@@ -1299,7 +1305,7 @@ async fn report_hub(tag: &str) -> (Stand, String, std::path::PathBuf, ragon_chat
                 AgentCommand::Web { path, reply, .. } => {
                     let _ = reply.send(Ok(match path.as_str() {
                         "/api/automations/reports?after=0" => json!({ "reports": [], "latest": 5 }),
-                        "/api/automations/reports?after=5" => json!({ "reports": [{ "cursor": 10, "text": "The nightly check found one failure." }], "latest": 10 }),
+                        "/api/automations/reports?after=5" => json!({ "reports": [{ "cursor": 10, "text": REPORT }], "latest": 10 }),
                         _ => json!({ "reports": [], "latest": 10 }),
                     }));
                 }
@@ -1430,6 +1436,129 @@ async fn matrix_report_handed_over_before_a_new_pairing_is_not_sent_after_it() {
         assert_eq!(report_tries(&stand, "!dm:x"), 0, "{how}");
         assert_eq!(std::fs::read_to_string(dir.join("automation-report-unsent.json")).unwrap(), "[]", "{how}: and no longer waits");
     }
+}
+
+async fn report_during_room_check(part: usize) {
+    let report = format!("{}\n\n{}\n\nfinal part", "first ".repeat(2000), "second ".repeat(1600));
+    let (stand, root, dir, mut hub, mut outbound) = report_hub(&format!("report-state-{part}")).await;
+    let (to_hub, mut back) = mpsc::unbounded_channel();
+    let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, to_hub);
+    hub.push_automation_reports().await;
+    deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+    hub.push_automation_reports().await;
+
+    let mut checks = 0;
+    let change_dir = dir.clone();
+    *stand.before_reply.lock().unwrap() = Some(Box::new(move |path| {
+        if path.ends_with("/state") {
+            checks += 1;
+            if checks == part {
+                change_setup(&change_dir, "bridge paired with another node");
+            }
+        }
+    }));
+    // The hub currently caps reports below Matrix's part limit. Exercise the renderer's limit.
+    let mut queued = outbound.try_recv().unwrap();
+    let Outbound::Report { markdown, .. } = &mut queued else { panic!("expected a report") };
+    *markdown = report;
+    renderer.render(queued).await;
+    hub.on_inbound(back.try_recv().unwrap()).await;
+    assert!(stand.calls("GET", "/state").len() >= part, "the homeserver checked the room for the affected part");
+    assert_eq!(stand.calls("PUT", "/send/").len(), part - 1, "only the parts preceding the pairing change are sent");
+    assert_eq!(std::fs::read_to_string(dir.join("automation-report-unsent.json")).unwrap(), "[]");
+}
+
+#[tokio::test]
+async fn matrix_report_pairing_change_during_first_room_check_stops_delivery() {
+    report_during_room_check(1).await;
+}
+
+#[tokio::test]
+async fn matrix_report_pairing_change_during_later_room_check_stops_delivery() {
+    report_during_room_check(2).await;
+}
+
+#[tokio::test]
+async fn matrix_report_pairing_change_during_rate_limit_stops_retry() {
+    let (stand, root, dir, mut hub, mut outbound) = report_hub("report-rate-limit-pairing").await;
+    let (to_hub, mut back) = mpsc::unbounded_channel();
+    let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, to_hub);
+    hub.push_automation_reports().await;
+    deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+    hub.push_automation_reports().await;
+    let raised = Arc::new(AtomicBool::new(false));
+    *stand.limit.lock().unwrap() = Some(raised.clone());
+    let change_dir = dir.clone();
+    *stand.before_reply.lock().unwrap() = Some(Box::new(move |path| {
+        if path.contains("/send/") {
+            change_setup(&change_dir, "bridge paired with another node");
+        }
+    }));
+    deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+    assert!(raised.load(Ordering::SeqCst));
+    assert_eq!(report_tries(&stand, "!dm:x"), 1);
+    assert_eq!(std::fs::read_to_string(dir.join("automation-report-unsent.json")).unwrap(), "[]");
+}
+
+async fn waiting_report_after_change(tag: &str, change: impl FnOnce(&std::path::Path, &Mutex<String>), expected_tries: usize) {
+    let (stand, root, dir, hub, mut outbound) = report_hub(tag).await;
+    let owner = Arc::new(Mutex::new("ada".to_string()));
+    let read_owner = owner.clone();
+    let mut hub = hub.with_owner_account(Box::new(move || Some(read_owner.lock().unwrap().clone())));
+    let primary = dir.join("primary.json");
+    write_private(&primary, &json!({"gate": "https://node.example", "node": "test"}).to_string()).unwrap();
+    let (to_hub, mut back) = mpsc::unbounded_channel();
+    let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, to_hub);
+    hub.push_automation_reports().await;
+    deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+    hub.push_automation_reports().await;
+    *stand.unavailable.lock().unwrap() = 1;
+    deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+    assert_eq!(report_tries(&stand, "!dm:x"), 1, "the first send was refused");
+    assert_ne!(std::fs::read_to_string(dir.join("automation-report-unsent.json")).unwrap(), "[]");
+    change(&dir, &owner);
+    for _ in 0..2 {
+        hub.push_automation_reports().await;
+        deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
+    }
+    assert_eq!(report_tries(&stand, "!dm:x"), expected_tries);
+    assert_eq!(std::fs::read_to_string(dir.join("automation-report-unsent.json")).unwrap(), "[]");
+}
+
+#[tokio::test]
+async fn matrix_waiting_report_survives_equal_primary_rewrite() {
+    waiting_report_after_change("report-readable-primary", |dir, _| {
+        let path = dir.join("primary.json");
+        let primary: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        write_private(&path, &serde_json::to_string_pretty(&primary).unwrap()).unwrap();
+    }, 2).await;
+}
+
+fn change_binding(dir: &std::path::Path, change: impl FnOnce(&mut ragon_chat::bindings::Binding)) {
+    let mut bindings = ragon_chat::bindings::Bindings::load(dir);
+    let mut binding = bindings.get("matrix", OWNER).unwrap().clone();
+    change(&mut binding);
+    bindings.bind("matrix", OWNER, binding);
+    bindings.save(dir).unwrap();
+}
+
+#[tokio::test]
+async fn matrix_waiting_report_survives_binding_key_renewal() {
+    waiting_report_after_change("report-renewed-key", |dir, _| {
+        change_binding(dir, |binding| binding.key = "sk-ragon-renewed".into());
+    }, 2).await;
+}
+
+#[tokio::test]
+async fn matrix_waiting_report_is_dropped_when_owner_changes_with_same_key() {
+    waiting_report_after_change("report-new-owner", |_, owner| *owner.lock().unwrap() = "new-owner".into(), 1).await;
+}
+
+#[tokio::test]
+async fn matrix_waiting_report_is_dropped_when_binding_account_changes_with_same_key() {
+    waiting_report_after_change("report-new-account", |dir, _| {
+        change_binding(dir, |binding| binding.username = "new-account".into());
+    }, 1).await;
 }
 
 /// #6388: a waiting report that does not say which pairing it was made under is dropped.
