@@ -252,20 +252,51 @@ def test_remove_waits_for_a_setup_that_is_on_the_box(box, monkeypatch, capsys):
     assert RemotePublicRecord.read() is not None
 
 
-def test_remove_goes_to_the_destination_of_the_latest_attempt(box, monkeypatch):
+def test_setup_keeps_the_active_route_when_the_ssh_destination_changes(box):
     assert RemotePublicSetup.setup(NAME, box=BOX, ssh_to="old-way", yes=True) == 0
-    box.fail = True
+    active = RemotePublicRecord.read()
+    writes = len(box.uploads), len(box.scripts)
     assert RemotePublicSetup.setup(NAME, box=BOX, ssh_to="new-way", yes=True) == 1
-    box.fail = False
+    assert (len(box.uploads), len(box.scripts)) == writes
+    assert RemotePublicRecord.read() == active
+    assert RemotePublicRecord.read(pending=True) is None
+
+
+@pytest.mark.parametrize("old_box_fails", [False, True])
+def test_remove_cleans_each_recorded_ssh_destination(box, monkeypatch, old_box_fails):
+    assert RemotePublicSetup.setup(NAME, box=BOX, ssh_to="old-way", yes=True) == 0
+    active = RemotePublicRecord.read()
+    pending = PublicRouteRecord(BOX, NAME, True, "new-way")
+    RemotePublicRecord.write(pending, pending=True)
     sent = []
 
     def run(argv, input_bytes=None, timeout=600):
-        sent.append(argv)
+        assert input_bytes == RemotePublicRoute.remove_script().encode()
+        destination = next(arg for arg in argv if arg in {"old-way", "new-way"})
+        sent.append(destination)
+        if destination == "old-way" and old_box_fails:
+            return subprocess.CompletedProcess(argv, 255, "", "no route to host")
         return box.run(argv, input_bytes, timeout)
 
     monkeypatch.setattr(RemoteBox, "_run", staticmethod(run))
-    assert RemotePublicSetup.remove(yes=True) == 0
-    assert "new-way" in sent[0] and "old-way" not in sent[0]
+    assert RemotePublicSetup.remove(yes=True) == int(old_box_fails)
+    assert sent == ["new-way", "old-way"]
+    assert RemotePublicRecord.read() == (active if old_box_fails else None)
+    assert RemotePublicRecord.read(pending=True) == (pending if old_box_fails else None)
+
+
+def test_remove_keeps_an_unreadable_pending_route(box, capsys):
+    assert RemotePublicSetup.setup(NAME, box=BOX, ssh_to="old-way", yes=True) == 0
+    active = RemotePublicRecord.read()
+    pending = RemoteSettings.path("public-route-pending.json")
+    pending.write_text("{", encoding="utf-8")
+    box.scripts.clear()
+
+    assert RemotePublicSetup.remove(yes=True) == 1
+    assert str(pending) in capsys.readouterr().out
+    assert RemotePublicRecord.read() == active
+    assert pending.read_text(encoding="utf-8") == "{"
+    assert box.scripts == []
 
 
 def test_remove_asks_first(box, monkeypatch):
