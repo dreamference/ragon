@@ -331,3 +331,47 @@ def test_a_time_is_read_in_iso_form_with_z_for_utc_and_none_otherwise():
     assert ForgeCommand.parse_time("1970-01-01T00:01:40+00:00") == 100.0
     assert ForgeCommand.parse_time("yesterday") is None
     assert ForgeCommand.parse_time(None) is None
+
+
+# Set-aside data: never deleted by the forge, so it is named for the person to remove
+
+
+def set_aside_data() -> list[str]:
+    """Data folders a restore left beside the live one, as `path (size)`.
+
+    Returns:
+        list[str]: What a report has to name, one entry per folder.
+    """
+    data = ForgeSettings.data_dir()
+    named = []
+    for name in ("data.before-20250101-000000", "data.restoring-1735689600"):
+        folder = data.with_name(name)
+        (folder / "git").mkdir(parents=True)
+        with (folder / "git" / "pack").open("wb") as handle:
+            handle.truncate(20_000_000)
+        named.append(f"{folder} (0.02 GB)")
+    (data / "git").mkdir(parents=True, exist_ok=True)
+    return named
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6758: status does not name set-aside data")
+def test_status_names_the_set_aside_data_and_its_size(monkeypatch, capsys):
+    from dreamference.forge.forge_container import ForgeContainer
+
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: False))
+    named = set_aside_data()
+    assert ForgeCommand.dispatch(argparse.Namespace(forge_command="status")) == 0
+    shown = capsys.readouterr().out
+    assert [entry for entry in named if entry not in shown] == []
+    assert f"{ForgeSettings.data_dir()} (" not in shown, "the live data is not set aside"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6758: the low-disk line does not name set-aside data")
+def test_the_low_disk_line_names_the_set_aside_data_and_its_size():
+    from dreamference.forge.forge_storage import ForgeStorage
+
+    named = set_aside_data()
+    line = ForgeStorage.prune(free_gb=1.0, night=False)[-1]
+    assert "Still below the floor" in line
+    assert [entry for entry in named if entry not in line] == []
+    assert all(Path(entry.removesuffix(" (0.02 GB)")).is_dir() for entry in named)
