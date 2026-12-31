@@ -616,3 +616,124 @@ fn fanout_cli_requires_window_before_posting() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("fanout-32 needs a profiling window"));
     assert!(!out.exists());
 }
+
+/// A server with prefix caching and no request counters: a prompt it has seen before is logged as 80
+/// reused tokens. A seen prompt is the whole prompt, so the streams of one batch do not count.
+fn caching_fake(dir: &Path) -> (String, PathBuf) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let log = dir.join("engine.log");
+    std::fs::write(&log, "").unwrap();
+    let line = data("request_lines.log")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    let seen = Arc::new(Mutex::new(std::collections::HashSet::<String>::new()));
+    let l2 = log.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { continue };
+            let (seen, log, line) = (seen.clone(), l2.clone(), line.clone());
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let (mut first, mut len) = (String::new(), 0usize);
+                r.read_line(&mut first).unwrap();
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0u8; len];
+                r.read_exact(&mut body).unwrap();
+                match first.split_whitespace().nth(1).unwrap_or("") {
+                    "/metrics" => reply(
+                        &mut c,
+                        "text/plain",
+                        "sglang:num_running_reqs 0\nsglang:num_queue_reqs 0\n",
+                    ),
+                    "/v1/chat/completions" => {
+                        let new = seen
+                            .lock()
+                            .unwrap()
+                            .insert(String::from_utf8(body).unwrap());
+                        write!(c, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").unwrap();
+                        for i in 0..3 {
+                            chunk(
+                                &mut c,
+                                &format!(
+                                    "data: {{\"choices\":[{{\"delta\":{{\"content\":\"tok{i} \"}}}}]}}\n\n"
+                                ),
+                            );
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        {
+                            let _one_writer = seen.lock().unwrap();
+                            let mut f =
+                                std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+                            let reused = if new { "(0 reused)" } else { "(80 reused)" };
+                            writeln!(f, "{}", line.replace("(0 reused)", reused)).unwrap();
+                        }
+                        chunk(
+                            &mut c,
+                            "data: {\"choices\":[],\"usage\":{\"completion_tokens\":65}}\n\n",
+                        );
+                        chunk(&mut c, "data: [DONE]\n\n");
+                        write!(c, "0\r\n\r\n").unwrap();
+                    }
+                    "/v1/models" => reply(
+                        &mut c,
+                        "application/json",
+                        r#"{"data":[{"id":"fake-model"}]}"#,
+                    ),
+                    _ => reply(&mut c, "application/json", "{}"),
+                }
+            });
+        }
+    });
+    (addr, log)
+}
+
+#[test]
+#[ignore = "bug #6750"]
+fn a_cold_request_that_the_server_had_cached_is_discarded_in_every_shape() {
+    let mut failures = Vec::new();
+    for shape in [Shape::OneStream, Shape::FourStreams, Shape::Fanout32] {
+        let dir = tmp(&format!("cached-{}", shape.name()));
+        let (addr, log) = caching_fake(&dir);
+        let mut cfg = config(
+            &Fake {
+                addr,
+                log,
+                done: Arc::default(),
+            },
+            &dir,
+            shape,
+        );
+        cfg.reps = 1;
+        for n in 1..=2 {
+            let res = run::run(&cfg).unwrap();
+            if res.state != "clean" {
+                failures.push(format!("{} run {n}: {}", shape.name(), res.state));
+            }
+            for r in &res.requests {
+                // Fan-out's counted repetitions are meant to reuse the head of repetition 0.
+                let cold = shape != Shape::Fanout32 || r["rep"] == 0;
+                let reused = r["reused_tokens"].as_u64().unwrap();
+                if cold && reused > 32 {
+                    failures.push(format!(
+                        "{} run {n}: a cold request was recorded with {reused} reused tokens",
+                        shape.name()
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
