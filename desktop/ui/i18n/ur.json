@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "ٹوکنز",
   "admin.usage.usageText.key": "نام",
   "admin.usage.usageText.total": "کل",
+  "admin.usage.usageText.ungrouped": "بغیر گروپ",
   "admin.palette.palette.title": "کمانڈ پیلیٹ",
   "admin.palette.palette.input": "کمانڈ ٹائپ کریں",
   "admin.palette.palette.list": "کمانڈز",

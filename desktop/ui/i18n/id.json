@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "Token",
   "admin.usage.usageText.key": "Nama",
   "admin.usage.usageText.total": "Total",
+  "admin.usage.usageText.ungrouped": "Tanpa grup",
   "admin.palette.palette.title": "Palet perintah",
   "admin.palette.palette.input": "Ketik perintah",
   "admin.palette.palette.list": "Perintah",

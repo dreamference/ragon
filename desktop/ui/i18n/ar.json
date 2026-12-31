@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "الرموز",
   "admin.usage.usageText.key": "الاسم",
   "admin.usage.usageText.total": "المجموع",
+  "admin.usage.usageText.ungrouped": "بدون مجموعة",
   "admin.palette.palette.title": "لوحة الأوامر",
   "admin.palette.palette.input": "اكتب أمرًا",
   "admin.palette.palette.list": "الأوامر",

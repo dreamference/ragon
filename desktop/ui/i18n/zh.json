@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "令牌数",
   "admin.usage.usageText.key": "名称",
   "admin.usage.usageText.total": "总计",
+  "admin.usage.usageText.ungrouped": "未分组",
   "admin.palette.palette.title": "命令面板",
   "admin.palette.palette.input": "输入命令",
   "admin.palette.palette.list": "命令",

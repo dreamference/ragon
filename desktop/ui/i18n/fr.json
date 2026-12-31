@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "Jetons",
   "admin.usage.usageText.key": "Nom",
   "admin.usage.usageText.total": "Total",
+  "admin.usage.usageText.ungrouped": "Sans groupe",
   "admin.palette.palette.title": "Palette de commandes",
   "admin.palette.palette.input": "Saisissez une commande",
   "admin.palette.palette.list": "Commandes",

@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "Token",
   "admin.usage.usageText.key": "Tên",
   "admin.usage.usageText.total": "Tổng cộng",
+  "admin.usage.usageText.ungrouped": "Không có nhóm",
   "admin.palette.palette.title": "Bảng điều khiển lệnh",
   "admin.palette.palette.input": "Nhập một lệnh",
   "admin.palette.palette.list": "Lệnh",

@@ -55,7 +55,9 @@ export function csvCell(value: string): string {
   const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
-export const usageRowLabel = (key: string, by?: Grouping): string => by === "group" && key === "" ? t.ungrouped : key;
+// People in no group: the empty key from the native node, "(ungrouped)" from the Python node.
+export const usageRowLabel = (key: string, by?: Grouping): string =>
+  by === "group" && (key === "" || key === "(ungrouped)") ? t.ungrouped : key;
 
 export function toCsv(rows: UsageRow[], headers: Record<"key" | (typeof countColumns)[number], string>, by?: Grouping): string {
   const head = [headers.key, ...countColumns.map(c => headers[c])].map(csvCell).join(",");

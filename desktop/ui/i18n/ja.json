@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "トークン",
   "admin.usage.usageText.key": "名前",
   "admin.usage.usageText.total": "合計",
+  "admin.usage.usageText.ungrouped": "グループなし",
   "admin.palette.palette.title": "コマンドパレット",
   "admin.palette.palette.input": "コマンドを入力",
   "admin.palette.palette.list": "コマンド",

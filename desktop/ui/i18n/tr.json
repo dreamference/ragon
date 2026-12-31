@@ -1040,6 +1040,7 @@
   "admin.usage.usageText.tokens": "Token",
   "admin.usage.usageText.key": "Ad",
   "admin.usage.usageText.total": "Toplam",
+  "admin.usage.usageText.ungrouped": "Grupsuz",
   "admin.palette.palette.title": "Komut paleti",
   "admin.palette.palette.input": "Bir komut yazın",
   "admin.palette.palette.list": "Komutlar",
