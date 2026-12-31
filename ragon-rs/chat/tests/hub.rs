@@ -168,6 +168,7 @@ fn rig_built(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, tw
                         ("GET", "/api/automations") => Ok(json!({ "machine": "node-1", "automations": [{ "id": "daily-check", "name": "Daily Check" }] })),
                         ("POST", "/api/automations") => Ok(json!({ "automation": { "id": "daily-check", "file": body } })),
                         ("PATCH", p) if p.starts_with("/api/automations/") => Ok(json!({ "automation": { "id": &p["/api/automations/".len()..], "patch": body } })),
+                        ("DELETE", "/api/automations/locked-check") => Err("the automations file is read-only".to_string()),
                         ("DELETE", p) if p.starts_with("/api/automations/") => Ok(json!({ "deleted": &p["/api/automations/".len()..] })),
                         _ => Err(format!("unexpected {method} {path}")),
                     };
@@ -3337,6 +3338,31 @@ async fn a_decision_that_did_not_leave_the_bridge_is_said_to_the_chat() {
         next_settled(&mut rig.telegram).await,
         Outbound::Notice { chat: CHAT.into(), text: "Your decision did not reach Ragon: the link was lost. Ask once more.".into() }
     );
+}
+
+/// #6370: a change to an automation that `ragon web` could not make does not close as approved.
+#[tokio::test]
+async fn a_failed_automation_change_does_not_close_as_approved() {
+    let mut rig = rig("failed-automation", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "drop the daily check")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+    let params = json!({ "threadId": "th1", "turnId": "tu1", "callId": "c", "namespace": "codex_app", "tool": "automation_update", "arguments": { "mode": "delete", "id": "locked-check" } });
+    rig.events.send(json!({ "id": 601, "method": "item/tool/call", "params": params })).unwrap();
+    loop {
+        if let Outbound::Approval { .. } = next(&mut rig.telegram).await {
+            break;
+        }
+    }
+    rig.inbound.send(text(CHAT, "YES")).unwrap();
+    let outcome = loop {
+        if let Outbound::ApprovalClosed { outcome, .. } = next(&mut rig.telegram).await {
+            break outcome;
+        }
+    };
+    assert!(outcome.starts_with("Not done"), "the change failed, but the card says {outcome:?}");
+    settle().await;
+    assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().1["success"], false);
 }
 
 /// What a bridge started again over `dir` says first on Telegram, or nothing within a second.

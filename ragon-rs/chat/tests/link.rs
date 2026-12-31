@@ -388,7 +388,20 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
 /// does not say it was approved.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disconnected_approval_reply_cannot_close_as_approved() {
-    let scratch = scratch("lost-approval");
+    let outcome = card_answered_after_ragon_web_went("lost-approval", false).await;
+    assert!(outcome.starts_with("Not sent"), "the reply could not be delivered, but the card says {outcome:?}");
+}
+
+/// #6370: a card asked over a connection that is gone cannot be answered over the next one, so it
+/// does not say it was approved after the link is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_from_before_a_reconnect_cannot_close_as_approved() {
+    let outcome = card_answered_after_ragon_web_went("stale-approval", true).await;
+    assert!(outcome.starts_with("Not sent"), "the new connection never asked this, but the card says {outcome:?}");
+}
+
+async fn card_answered_after_ragon_web_went(tag: &str, restarted: bool) -> String {
+    let scratch = scratch(tag);
     let codex_home = scratch.dir.join("home");
     let state_dir = auth::state_dir(&codex_home);
     let socket = Config::for_test(&scratch.dir, codex_home.clone(), 0).socket;
@@ -451,6 +464,20 @@ async fn a_disconnected_approval_reply_cannot_close_as_approved() {
     web.stop().await;
     tab.unwrap().send(json!("close")).unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut web_again = None;
+    if restarted {
+        web_again = Some(web.restart(&scratch.dir, &codex_home).await);
+        let (frame, reply) = next_frame(&mut app_server).await;
+        assert_eq!(frame["method"], "initialize");
+        reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+        let (frame, _) = next_frame(&mut app_server).await;
+        assert_eq!(frame["method"], "initialized");
+        connected_settled(&mut connected).await;
+        let (frame, reply) = next_frame(&mut app_server).await;
+        assert_eq!(frame["method"], "thread/resume");
+        reply.send(json!({ "id": frame["id"], "result": { "thread": { "id": "thr-1" } } })).unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 
     inbound.send(Inbound::Answer { chat: "telegram:7".into(), approval, choice: 0 }).unwrap();
     let outcome = loop {
@@ -458,7 +485,10 @@ async fn a_disconnected_approval_reply_cannot_close_as_approved() {
             break outcome;
         }
     };
-    assert!(outcome.starts_with("Not sent"), "the reply could not be delivered, but the card says {outcome:?}");
+    if let Some(web) = web_again {
+        web.stop().await;
+    }
+    outcome
 }
 
 /// Tracker #1564: if another listener takes `ragon web`'s ephemeral port between stopping and
