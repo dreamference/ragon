@@ -121,7 +121,6 @@ def test_node_status_returns_structured_local_items(
     assert "Node id:" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6371: status reply is bytes")
 def test_node_status_decodes_paired_api_reply(monkeypatch: pytest.MonkeyPatch) -> None:
     """Return structured status from the paired member's HTTP reply."""
     peer_id = "22222222-2222-4222-8222-222222222222"
