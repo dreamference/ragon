@@ -163,6 +163,44 @@ async fn a_dropped_pairing_is_told_to_pair_again_once_and_not_again_after_a_rest
     assert_eq!(replies[0]["text"], ragon_chat::bindings::instruction("telegram"));
 }
 
+/// Telegram sends an album as one update a photo, with the caption on one of them; the model gets one
+/// question with every photo. The parts come in two polls here.
+#[ignore = "bug #6568"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_captioned_album_is_one_question() {
+    let answer: Answer = Arc::new(|method, body, index| match method {
+        "getFile" => ok(json!({ "file_id": body["file_id"], "file_path": format!("photos/{}.jpg", body["file_id"].as_str().unwrap()) })),
+        "getUpdates" if index < 2 => ok(json!([album_part(index, if index == 0 { "compare these" } else { "" })])),
+        "getUpdates" => {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            ok(json!([]))
+        }
+        _ => ok(json!({ "message_id": 1 })),
+    });
+    let (_stand, api) = stand_in(answer).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let running = tokio::spawn(Poller::new(api, scratch("album"), hub).run());
+    let first = tokio::time::timeout(std::time::Duration::from_secs(10), inbound.recv()).await;
+    let more = tokio::time::timeout(std::time::Duration::from_secs(2), inbound.recv()).await;
+    running.abort();
+    let Some(Inbound::Media { chat, text, attachments, dropped }) = first.unwrap() else { panic!("not media") };
+    assert_eq!((chat.as_str(), text.as_str()), ("telegram:111", "compare these"));
+    let bytes: Vec<&[u8]> = attachments.iter().map(|m| m.bytes.as_slice()).collect();
+    assert_eq!(bytes, [b"BYTES:photos/p0.jpg".as_slice(), b"BYTES:photos/p1.jpg"]);
+    assert!(dropped.is_empty());
+    assert!(more.is_err(), "a second question: {more:?}");
+}
+
+/// One photo of the album `77`, in the paired private chat.
+fn album_part(n: usize, caption: &str) -> Value {
+    let mut update = json!({ "update_id": 20 + n, "message": { "message_id": 30 + n, "from": { "id": 111 }, "chat": { "id": 111, "type": "private" },
+        "media_group_id": "77", "photo": [ { "file_id": format!("p{n}"), "width": 1080, "height": 1920 } ] } });
+    if !caption.is_empty() {
+        update["message"]["caption"] = json!(caption);
+    }
+    update
+}
+
 /// A photo (its largest size) and its caption reach the hub as media; what the bridge does not
 /// take is named, never silently lost, and never sent on as an empty message.
 #[tokio::test]
