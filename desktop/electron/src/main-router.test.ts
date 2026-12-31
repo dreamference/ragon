@@ -1586,6 +1586,10 @@ it("reserves a move against another window's hand-off and Send on the same check
   const move = await claim(own, "move", thread, [home]) as string;
   await expect(claim(other, "move", thread, [])).rejects.toThrow("handed off");
   await expect(claim(other, "use", "second-thread", [home])).rejects.toThrow("handed off");
+  const created = path.join(home, "new-checkout");
+  await expect(handle({ type: "worktree/reservation", operation: "move", thread, roots: [home, created], reservation: move }, own))
+    .resolves.toBe(move);
+  await expect(claim(other, "use", "second-thread", [created])).rejects.toThrow("handed off");
   await release(other, move);
   await expect(claim(other, "use", "second-thread", [home])).rejects.toThrow("handed off");
   const elsewhere = await claim(other, "use", "second-thread", [path.join(home, "another-checkout")]) as string;

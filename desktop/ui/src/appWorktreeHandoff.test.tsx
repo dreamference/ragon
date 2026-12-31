@@ -362,6 +362,36 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("worktree"), { timeout: 10_000 });
   });
 
+  it("holds a composer command chosen in another chat in the same checkout (#6311)", async () => {
+    otherChat = true;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    firstMain = async (message) => {
+      if (message.type === "worktree/handoff") await held;
+      return undefined;
+    };
+    await open();
+    await openChat();
+    await clickHandOffToWorktree();
+    try {
+      await vi.waitFor(() => expect(sent.some((message) => message.type === "worktree/handoff")).toBe(true));
+      await openChat("thread-other");
+      const area = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+      await act(async () => typeText(area, "/init"));
+      const option = await vi.waitFor(() => {
+        const entry = host.querySelector('[aria-label="Commands"] [role="option"]');
+        expect(entry?.textContent).toContain("/init");
+        return entry!;
+      });
+      await act(async () => option.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+      await vi.waitFor(() => expect(host.textContent).toContain("being handed off"), { timeout: 1000 });
+      expect(area.value).toBe("/init");
+      expect(requests.some((request) => request.method === "turn/start")).toBe(false);
+    } finally {
+      release();
+    }
+  });
+
   it("holds the first Send from a new local chat during a move in its checkout (#6311)", async () => {
     let release = () => {};
     const held = new Promise<void>((resolve) => { release = resolve; });

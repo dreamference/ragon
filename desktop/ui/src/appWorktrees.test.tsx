@@ -4742,7 +4742,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     appServer["thread/read"] = ({ threadId, includeTurns }) => {
       if (threadId === "oldest" && includeTurns === false) {
         throw status === "missing"
-          ? Object.assign(new Error("no rollout found for thread id oldest"), { code: -32600 })
+          ? Object.assign(new Error("thread not loaded: oldest"), { code: -32600 })
           : new Error("Cannot read rollout");
       }
       return { thread: thread(String(threadId), repo) };
