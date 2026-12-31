@@ -1059,7 +1059,7 @@
   "admin.help.helpEn.help": "Was ist das?",
   "admin.help.helpEn.actionHelp.status": "Zeigt eine Zusammenfassung des Knotens: was läuft, was gesund ist und was Aufmerksamkeit benötigt.",
   "admin.help.helpEn.actionHelp.server.start": "Startet den Modellserver auf dem Knoten mit den konfigurierten Optionen, nachdem die Sicherheit des Rechners überprüft wurde.",
-  "admin.help.helpEn.actionHelp.server.stop": "Stoppt den Modellserver auf dem Knoten. Läufende Anfragen werden beendet; der Port wird freigegeben.",
+  "admin.help.helpEn.actionHelp.server.stop": "Stoppt den Modellserver auf dem Knoten. Laufende Anfragen werden beendet; der Port wird freigegeben.",
   "admin.help.helpEn.actionHelp.node.user.reset": "Sendet der Person einen Zurücksetzungslink und meldet das Konto auf allen Geräten ab.",
   "admin.help.helpEn.actionHelp.node.user.invite": "Erstellt eine Einmal-Einladung. Die Person wählt selbst das eigene Passwort.",
   "admin.help.helpEn.fieldHelp.server.stop.port": "Stoppt nur den Server auf diesem Port. Leer lassen, um den Standard-Server zu stoppen.",
@@ -2129,6 +2129,6 @@
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (Kapazität {capacity})",
   "admin.shell.en.messengerThreadHelp": "Nach einer Pause läuft der aktuelle Thread standardmäßig weiter. Senden Sie /new, um neu zu beginnen. Um eine Zeitgrenze einzuschalten, setzen Sie new_thread_after_hours im Abschnitt [chat] der Benutzerkonfiguration des Knotens auf eine positive Zahl.",
   "admin.backups.backupsText.jobUnread": "Der Fortschritt dieses Auftrags kann nicht gelesen werden. Wie er endete, steht unter Aufträge.",
-  "admin.traces.tracesText.charts.ragon.engine.sessions": "Läufende Sitzungen",
+  "admin.traces.tracesText.charts.ragon.engine.sessions": "Laufende Sitzungen",
   "admin.nodes.moveText.companySignInCarried": "Die Einrichtung der Firmenanmeldung wurde übernommen."
 }

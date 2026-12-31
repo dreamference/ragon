@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none
-cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD 2>/dev/null || echo unknown)
-platform=$(uname -s | tr '[:upper:]' '[:lower:]')
-result=FAIL
-status=1
-# vitest exits 0 when no test matches the name, so the count of passed tests is checked too.
-out=$(cd desktop/ui && { [ -d node_modules ] || npm ci >&2; } && { [ -d ../electron/node_modules ] || (cd ../electron && npm ci >&2); } && NO_COLOR=1 npm test -- src/appWorktrees.test.tsx -t '#6186' 2>&1) && ran=1 || ran=0
-printf '%s\n' "$out"
-if [ "$ran" = 1 ] && grep -Eq '^ *Tests +1 passed' <<<"$out"; then
-  result=PASS
-  status=0
-fi
-printf 'RUN-RESULT issue=6186 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
-exit "$status"
+# est_minutes=4 needs=none platform=linux,spark,mac scope=shared kit=none tools=git,node,npm
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 6186 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+copy_source desktop ragon-rs/web ragon-rs/vectors || exit 1
+cd "$fixture/source/desktop/ui" || exit 1
+install_js > "$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
+npm test -- src/appWorktrees.test.tsx -t '#6186' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/tests.json" > "$RUN_EVIDENCE/tests.log" 2>&1 || exit 1
+expect_vitest_passes "$RUN_EVIDENCE/tests.json" 1 '#6186' || exit 1
+finish_run
