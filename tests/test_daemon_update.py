@@ -261,6 +261,25 @@ def test_with_the_switch_off_the_command_is_codexs_and_asks_nobody(node, switch)
     assert not node.called.exists()
 
 
+async def session_of(node, thread=None):
+    """The running server's own version, and one finished chat of it (a new one without `thread`)."""
+    rpc = await Rpc.attach_unix(node.home / "app-server-control/app-server-control.sock")
+    try:
+        hello = (await rpc.initialize())["result"]
+        version = hello["userAgent"].split("/", 1)[1].split()[0]
+        if thread is None:
+            started = await rpc.call("thread/start", {"cwd": str(node.home.parent)})
+            thread = started["result"]["thread"]["id"]
+            text = [{"type": "text", "text": "hi", "text_elements": []}]
+            await rpc.call("turn/start", {"threadId": thread, "input": text})
+            done = await rpc.until("turn/completed")
+            assert done["params"]["turn"]["status"] == "completed", done
+        read = await rpc.call("thread/read", {"threadId": thread, "includeTurns": True})
+        return version, read["result"]["thread"]
+    finally:
+        await rpc.close()
+
+
 @pytest.mark.parametrize("selection", [None, "pinned", "legacy"])
 def test_an_idle_daemon_is_restarted_from_the_installed_ragon(node, selection):
     node.switch(True)
@@ -269,6 +288,10 @@ def test_an_idle_daemon_is_restarted_from_the_installed_ragon(node, selection):
     assert Path(started["managedCodexPath"]) == (package or node.ragon)
     before = record(node, "app-server.pid" if selection == "legacy" else "daemon.pid")
     joined = environment_digest(node)
+    if selection is None:
+        shown = subprocess.check_output([str(node.ragon), "--version"], text=True, timeout=30)
+        ran, chat = asyncio.run(session_of(node))
+        assert chat["turns"]
 
     answer = reply(node.daemon("update"))
 
@@ -278,14 +301,17 @@ def test_an_idle_daemon_is_restarted_from_the_installed_ragon(node, selection):
     assert Path(running["managedCodexPath"]) == node.ragon
     after = record(node)
     if selection is None:
-        # It already runs what is installed.
+        # It already runs what is installed, and the chat is still there.
+        now, same = asyncio.run(session_of(node, chat["id"]))
+        assert now == ran and (same["id"], same["turns"]) == (chat["id"], chat["turns"])
         if answer["status"] == "noUpdate":
             assert after == before
             return
         # Bug #6631, known in 0.9.12: `--version` of a build with a display version ends in "+gCOMMIT", the
         # server's own word does not, so the two are taken for two versions and the idle server restarts.
         # Only that one difference is let through, and the restart loses nothing.
-        installed, ran = answer["installedVersion"], answer["runningVersion"]
+        installed = answer["installedVersion"]
+        assert installed == shown.split()[-1] and answer["runningVersion"] == ran, answer
         assert re.fullmatch(re.escape(ran) + r"\+g[0-9a-f]{12}", installed), answer
         assert answer["status"] == "updated" and "was restarted" in answer["message"]
         assert after != before
