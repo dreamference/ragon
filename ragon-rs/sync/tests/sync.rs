@@ -1448,7 +1448,6 @@ async fn broken_rollout_beside_three_threads(tag: &str) -> (Scratch, Hub, PathBu
 
 #[cfg(unix)]
 #[tokio::test]
-#[ignore = "bug #6677"]
 async fn one_empty_rollout_holds_back_only_what_may_belong_to_a_deleted_family() {
     let (_scratch, hub, home, client, mut writer) = broken_rollout_beside_three_threads("broken-rollout").await;
     append(&rollout_path(&home, THREAD), "offline");
@@ -1478,7 +1477,6 @@ async fn one_empty_rollout_holds_back_only_what_may_belong_to_a_deleted_family()
 
 #[cfg(unix)]
 #[tokio::test]
-#[ignore = "bug #6677"]
 async fn a_deletion_that_waits_for_an_empty_rollout_does_not_hold_other_threads_decisions() {
     let (_scratch, hub, home, client, mut writer) = broken_rollout_beside_three_threads("broken-decision").await;
     let broken = rollout_path(&home, BROKEN);

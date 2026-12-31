@@ -188,58 +188,76 @@ fn chain_of(local: &Local, length: u64) -> std::io::Result<Chain> {
     }
 }
 
-/// Verify the inventory used for a family decision. The ordinary display scan
-/// skips unreadable entries and coalesces plain and compressed copies.
-fn family_edges(home: &Path, locals: &[Local]) -> Result<Vec<(String, String)>, String> {
-    let uncertain = || "incomplete rollout family; sync will retry the scan".to_string();
+fn uncertain(path: &Path) -> String {
+    format!("incomplete rollout family: could not verify {}; sync will retry the scan", path.display())
+}
+
+/// The rollouts on disk that the scan left out: a second copy of one, a link. `Err` when a folder
+/// cannot be listed whole, or changed since the scan.
+fn left_out(home: &Path, locals: &[Local]) -> Result<Vec<PathBuf>, String> {
     let mut files: BTreeSet<_> = locals.iter().map(|local| local.path.clone()).collect();
+    let mut found = Vec::new();
     let mut dirs = Vec::new();
     for root in ["sessions", "archived_sessions"] {
         let path = home.join(root);
         match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_dir() => dirs.push(path),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return Err(uncertain()),
+            _ => return Err(uncertain(&path)),
         }
     }
     while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(dir).map_err(|_| uncertain())? {
-            let entry = entry.map_err(|_| uncertain())?;
-            let kind = entry.file_type().map_err(|_| uncertain())?;
+        for entry in std::fs::read_dir(&dir).map_err(|_| uncertain(&dir))? {
+            let entry = entry.map_err(|_| uncertain(&dir))?;
+            let kind = entry.file_type().map_err(|_| uncertain(&entry.path()))?;
             if kind.is_dir() {
                 dirs.push(entry.path());
-            } else if kind.is_symlink() || (scan::parse_name(&entry.file_name().to_string_lossy()).is_some()
-                && (!kind.is_file() || !files.remove(&entry.path()))) {
-                return Err(uncertain());
+            } else if scan::parse_name(&entry.file_name().to_string_lossy()).is_some() {
+                if !kind.is_file() || !files.remove(&entry.path()) {
+                    found.push(entry.path());
+                }
+            } else if kind.is_symlink() {
+                return Err(uncertain(&entry.path()));
             }
         }
     }
-    if !files.is_empty() {
+    files.first().map_or(Ok(found), |path| Err(uncertain(path)))
+}
+
+/// The thread that started this rollout's, from its own first line; `Err` when that line cannot be trusted.
+fn parent_of(local: &Local) -> Result<Option<String>, String> {
+    let uncertain = || uncertain(&local.path);
+    let mut line = Vec::new();
+    let reader = scan::reader_from(local, 0).map_err(|_| uncertain())?.0;
+    BufReader::new(reader.take(1 << 20)).read_until(b'\n', &mut line).map_err(|_| uncertain())?;
+    if line.last() != Some(&b'\n') {
         return Err(uncertain());
     }
+    let line: Value = serde_json::from_slice(&line).map_err(|_| uncertain())?;
+    let meta = line.get("payload").ok_or_else(uncertain)?;
+    if line["type"] != "session_meta" || meta["id"].as_str() != Some(local.thread.as_str()) || meta["source"].is_null() {
+        return Err(uncertain());
+    }
+    let explicit = meta.get("parent_thread_id").filter(|value| !value.is_null());
+    let spawn = meta.pointer("/source/subagent/thread_spawn");
+    let spawned_by = spawn.and_then(|value| value.get("parent_thread_id"));
+    if spawn.is_some() && spawned_by.is_none() || explicit.zip(spawned_by).is_some_and(|(a, b)| a != b) {
+        return Err(uncertain());
+    }
+    let Some(value) = explicit.or(spawned_by) else { return Ok(None) };
+    value.as_str().filter(|id| sync_store::valid_id(id)).map(|id| Some(id.to_string())).ok_or_else(uncertain)
+}
 
+/// Verify the inventory used for a family decision. The ordinary display scan
+/// skips unreadable entries and coalesces plain and compressed copies.
+fn family_edges(home: &Path, locals: &[Local]) -> Result<Vec<(String, String)>, String> {
+    if let Some(path) = left_out(home, locals)?.first() {
+        return Err(uncertain(path));
+    }
     let mut edges = Vec::new();
     for local in locals {
-        let mut line = Vec::new();
-        let reader = scan::reader_from(local, 0).map_err(|_| uncertain())?.0;
-        BufReader::new(reader.take(1 << 20)).read_until(b'\n', &mut line).map_err(|_| uncertain())?;
-        if line.last() != Some(&b'\n') {
-            return Err(uncertain());
-        }
-        let line: Value = serde_json::from_slice(&line).map_err(|_| uncertain())?;
-        let meta = line.get("payload").ok_or_else(uncertain)?;
-        if line["type"] != "session_meta" || meta["id"].as_str() != Some(local.thread.as_str()) || meta["source"].is_null() {
-            return Err(uncertain());
-        }
-        let explicit = meta.get("parent_thread_id").filter(|value| !value.is_null());
-        let spawn = meta.pointer("/source/subagent/thread_spawn");
-        let spawned_by = spawn.and_then(|value| value.get("parent_thread_id"));
-        if spawn.is_some() && spawned_by.is_none() || explicit.zip(spawned_by).is_some_and(|(a, b)| a != b) {
-            return Err(uncertain());
-        }
-        if let Some(value) = explicit.or(spawned_by) {
-            let parent = value.as_str().filter(|id| sync_store::valid_id(id)).ok_or_else(uncertain)?;
-            edges.push((local.thread.clone(), parent.to_string()));
+        if let Some(parent) = parent_of(local)? {
+            edges.push((local.thread.clone(), parent));
         }
     }
     Ok(edges)
@@ -306,32 +324,32 @@ impl Agent {
         self.notice_forks(&locals);
         let mut publishable = std::borrow::Cow::Borrowed(&locals);
         if !self.state.deleted.is_empty() {
-            let edges = match family_edges(&self.codex_home, &locals) {
-                Ok(edges) => edges,
+            match family_edges(&self.codex_home, &locals) {
                 Err(err) => {
+                    // Only the family decision waits (§5.4): a thread that surely has no parent is in no deleted family.
+                    let unsure: BTreeSet<_> = locals.iter().filter(|local| !matches!(parent_of(local), Ok(None))).map(|local| &local.thread).collect();
+                    publishable.to_mut().retain(|local| !unsure.contains(&local.thread));
                     report.errors.push(err);
-                    if let Err(err) = self.save() {
-                        report.errors.push(format!("could not keep the agent's state: {err}"));
-                    }
-                    return report;
                 }
-            };
-            let present: BTreeSet<&str> = locals.iter().map(|local| local.thread.as_str()).collect();
-            let missing = edges.iter().filter(|(_, parent)| !present.contains(parent.as_str()) && !self.state.deleted.contains(parent))
-                .map(|(_, parent)| parent.clone()).collect();
-            let unresolved = descendants(&edges, &missing);
-            if !unresolved.is_empty() {
-                publishable.to_mut().retain(|local| !unresolved.contains(&local.thread));
-            }
-            let private = descendants(&edges, &self.state.deleted);
-            for (child, parent) in &edges {
-                if private.contains(parent) {
-                    if let Some(state) = self.state.threads.get_mut(child) {
-                        state.parent_deleted = true;
+                Ok(edges) => {
+                    let present: BTreeSet<&str> = locals.iter().map(|local| local.thread.as_str()).collect();
+                    let missing = edges.iter().filter(|(_, parent)| !present.contains(parent.as_str()) && !self.state.deleted.contains(parent))
+                        .map(|(_, parent)| parent.clone()).collect();
+                    let unresolved = descendants(&edges, &missing);
+                    if !unresolved.is_empty() {
+                        publishable.to_mut().retain(|local| !unresolved.contains(&local.thread));
                     }
+                    let private = descendants(&edges, &self.state.deleted);
+                    for (child, parent) in &edges {
+                        if private.contains(parent) {
+                            if let Some(state) = self.state.threads.get_mut(child) {
+                                state.parent_deleted = true;
+                            }
+                        }
+                    }
+                    self.state.deleted = private;
                 }
             }
-            self.state.deleted = private;
         }
         self.publish(hub, &publishable, &mut report).await;
         self.publish_meta(hub, &publishable, &mut report).await;
@@ -339,6 +357,9 @@ impl Agent {
         if let Err(err) = self.apply_manifest(hub, &now, &mut report).await {
             report.errors.push(err);
         }
+        // The same file can hold up more than one step.
+        let mut told = BTreeSet::new();
+        report.errors.retain(|err| told.insert(err.clone()));
         if let Err(err) = self.save() {
             report.errors.push(format!("could not keep the agent's state: {err}"));
         }
@@ -561,17 +582,21 @@ impl Agent {
 
     /// A thread with no rollout left on this device was deleted here: delete it on the hub.
     async fn notice_deletions(&mut self, hub: &HubClient, locals: &[Local], report: &mut Report) {
-        let present: BTreeSet<&str> = locals.iter().map(|local| local.thread.as_str()).collect();
-        if self.state.threads.keys().any(|id| !present.contains(id.as_str())) {
-            if let Err(err) = family_edges(&self.codex_home, locals) {
-                report.errors.push(err);
-                return;
+        let mut present: BTreeSet<String> = locals.iter().map(|local| local.thread.clone()).collect();
+        if self.state.threads.keys().any(|id| !present.contains(id)) {
+            // A file that does not read is still there by its name; a folder that does not list may hold any thread.
+            match left_out(&self.codex_home, locals) {
+                Ok(paths) => present.extend(paths.iter().filter_map(|path| Some(scan::parse_name(&path.file_name()?.to_string_lossy())?.0))),
+                Err(err) => {
+                    report.errors.push(err);
+                    return;
+                }
             }
         }
         let threads: Vec<String> = self.state.threads.keys().cloned().collect();
         for thread in threads {
             let leaves = self.state.threads.get(&thread).is_some_and(|state| state.parent_deleted);
-            if present.contains(thread.as_str()) && !leaves {
+            if present.contains(&thread) && !leaves {
                 if let Some(state) = self.state.threads.get_mut(&thread) {
                     state.missing = 0;
                 }
@@ -734,6 +759,7 @@ impl Agent {
     /// What other devices decided about this device's threads.
     async fn apply_manifest(&mut self, hub: &HubClient, now: &impl Fn() -> u64, report: &mut Report) -> Result<(), String> {
         let manifest = hub.manifest(self.state.cursor, 0).await?;
+        let mut waits = false;
         for tombstone in manifest.get("tombstones").and_then(Value::as_array).cloned().unwrap_or_default() {
             let by = tombstone.get("by").and_then(Value::as_str).unwrap_or_default();
             let withdrawn = tombstone.get("withdrawn").and_then(Value::as_bool).unwrap_or(false);
@@ -744,7 +770,10 @@ impl Agent {
             let Some(thread) = self.local_thread(hub_thread) else { continue };
             if !self.state.kept.contains_key(&thread) && !self.state.archives.contains_key(&thread)
                 && !self.state.threads.get(&thread).is_some_and(|state| state.parent_deleted) {
-                self.archive_deleted(&thread, now, report).await?;
+                if let Err(err) = self.archive_deleted(&thread, now, report).await {
+                    report.errors.push(err);
+                    waits = true;
+                }
             }
         }
         for record in manifest.get("rollouts").and_then(Value::as_array).cloned().unwrap_or_default() {
@@ -788,7 +817,8 @@ impl Agent {
                 entry.applied_archive = reading.to_string();
             }
         }
-        if let Some(cursor) = manifest.get("cursor").and_then(Value::as_u64) {
+        // A deletion that could not be carried out yet is asked for again.
+        if let Some(cursor) = manifest.get("cursor").and_then(Value::as_u64).filter(|_| !waits) {
             self.state.cursor = cursor;
         }
         Ok(())
