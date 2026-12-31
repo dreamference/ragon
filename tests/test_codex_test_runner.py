@@ -465,11 +465,22 @@ def test_a_plain_cargo_test_of_the_cli_runs_without_the_launcher():
 def test_the_shipped_test_patches_touch_only_test_files():
     # Read by Codex's tests alone: the schema they compare, and nextest's own settings.
     test_data = ("codex-rs/core/config.schema.json", "codex-rs/.config/nextest.toml")
+    # These two files end in a dedicated cfg(test) module, after all proxy code.
+    network_test_modules = {
+        "codex-rs/network-proxy/src/http_proxy.rs": 1211,
+        "codex-rs/network-proxy/src/socks5.rs": 853,
+    }
     for name in (entry.name for entry in pathlib.Path(runner_module.TEST_PATCHES_DIR).iterdir()):
         with (pathlib.Path(runner_module.TEST_PATCHES_DIR) / name).open(encoding="utf-8") as handle:
-            paths = re.findall(r"^\+\+\+ b/(\S+)", handle.read(), flags=re.M)
+            text = handle.read()
+        paths = re.findall(r"^\+\+\+ b/(\S+)", text, flags=re.M)
         assert paths, name
         for path in paths:
+            if path in network_test_modules:
+                section = text.split(f"+++ b/{path}\n", 1)[1].split("\ndiff --git ", 1)[0]
+                starts = [int(at) for at in re.findall(r"^@@ -(\d+)", section, flags=re.M)]
+                assert starts and min(starts) > network_test_modules[path], name
+                continue
             assert "/tests/" in path or path.endswith("tests.rs") or path in test_data, path
 
 
