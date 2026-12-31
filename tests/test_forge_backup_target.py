@@ -284,6 +284,36 @@ def test_a_failure_that_cannot_be_written_leaves_no_old_success(monkeypatch):
     assert ForgeBackup.status() is None
 
 
+# -- a backup folder that is not the chosen one any more -------------------------------------------
+
+
+@pytest.mark.parametrize("case", ["unmounted", "replaced"])
+@pytest.mark.xfail(strict=True, reason="bug #6673: an unmounted backup folder is written to")
+def test_an_unmounted_or_replaced_backup_folder_is_refused(fleet, case):
+    disk, away = fleet.homes / "usb-disk", fleet.homes / "unplugged"
+    disk.mkdir()
+    ForgeBackup.configure(folder=disk)
+    disk.rename(away)
+    # Unmounting leaves the empty mount point; another disk there is some forge's backup folder too.
+    disk.mkdir()
+    if case == "replaced":
+        (disk / ".ragon-forge-backup-id").write_text("another-disk\n", encoding="utf-8")
+        (disk / "forge-20151001-063000").mkdir()
+    before = sorted(disk.iterdir())
+    assert ForgeBackup.run() == 1
+    assert sorted(disk.iterdir()) == before, "nothing is written there"
+    status = ForgeBackup.status()
+    assert status["ok"] is False and status["saved_to_folder"] is False
+    assert "unmounted or replaced" in status["error"]
+    assert AdminRunner._forge_backup_fields("record")["destinationWarning"] == "unavailable"
+    for item in before:
+        item.rmdir() if item.is_dir() else item.unlink()
+    disk.rmdir()
+    away.rename(disk)
+    assert ForgeBackup.run() == 0, "the chosen disk is back"
+    assert (disk / NAME / "manifest.json").is_file()
+
+
 # -- a destination with no room for one more set --------------------------------------------------
 
 # What the retention keeps on the day before NAME: seven daily sets and four weekly ones.
