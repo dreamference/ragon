@@ -225,9 +225,9 @@ class ModelDownloader:
             )
             # With --rm the container can be gone already.
             gone = removed.returncode == 0 or _NO_CONTAINER in removed.stderr
-            detail = "" if gone else removed.stderr.strip() or f"exit {removed.returncode}"
-        except (OSError, subprocess.SubprocessError) as error:
-            detail = str(error)
+            detail = "" if gone else f"docker ended with exit {removed.returncode}"
+        except (OSError, subprocess.SubprocessError):
+            detail = "docker could not be run"
         if detail:
             _say(f"⚠️ Could not remove the serializer container {container}: {detail}")
             _say(f"   It may still hold the GPU. Remove it with: docker rm -f {container}")
@@ -236,9 +236,12 @@ class ModelDownloader:
     @staticmethod
     def _remove_staging(staging: Path) -> None:
         try:
-            staging.unlink(missing_ok=True)
-        except OSError as error:
-            _say(f"⚠️ Could not remove the partial file {staging}: {error}")
+            if staging.is_dir() and not staging.is_symlink():
+                shutil.rmtree(staging)
+            else:
+                staging.unlink(missing_ok=True)
+        except OSError:
+            _say(f"⚠️ Could not remove the partial file {staging}.")
 
     @staticmethod
     def _remove_dead_staging(tdir: Path) -> None:
@@ -319,7 +322,11 @@ class ModelDownloader:
         # Serialization loads the whole checkpoint, so it carries the same freeze risk as serving
         # it and has to clear the same gate — reachable directly via `ragon-admin model download`, which
         # never passes through start_server.
-        from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+        from dreamference.config.airgap_refusal_error import AirgapRefusalError
+        from dreamference.vllm_server.vllm_server_manager import (
+            DEFAULT_VLLM_IMAGE,
+            VLLMServerManager,
+        )
 
         VLLMServerManager.check_host_safety()
 
@@ -347,7 +354,8 @@ class ModelDownloader:
         _say(f"⚡ Converting '{model_key}' to tensorize format and saving to {tensors_file}...")
 
         # Only in the container, which has a memory limit: the whole checkpoint is loaded, and on
-        # unified memory a load without a limit can freeze the host.
+        # unified memory a load without a limit can freeze the host. The reasons are fixed texts: what
+        # docker or an exception says can hold a token.
         problem = "Docker is not installed"
         if shutil.which("docker"):
             try:
@@ -357,7 +365,13 @@ class ModelDownloader:
                 problem = (
                     "the model or its tensorize folder is outside the folders a container sees"
                 )
-                if snapshot_dir.is_relative_to(hf_base) and tdir.is_relative_to(dgx_base):
+                mounted = snapshot_dir.is_relative_to(hf_base) and tdir.is_relative_to(dgx_base)
+                if mounted:
+                    problem = f"the image {DEFAULT_VLLM_IMAGE} is not available"
+                # ensure_docker_image builds the image when it is missing, and may fail to.
+                if mounted and VLLMServerManager(quiet_images=True).ensure_docker_image(
+                    DEFAULT_VLLM_IMAGE
+                ):
                     snap_rel = snapshot_dir.relative_to(hf_base)
                     tdir_rel = tdir.relative_to(dgx_base)
                     container_snap = f"{cls.CONTAINER_HF_HUB_DIR}/{snap_rel}"
@@ -365,14 +379,6 @@ class ModelDownloader:
                     # must not leave a file that reads as tensorized.
                     container_tfile = f"/root/.cache/dreamference/{tdir_rel}/{staging.name}"
 
-                    from dreamference.vllm_server.vllm_server_manager import (
-                        DEFAULT_VLLM_IMAGE,
-                        VLLMServerManager,
-                    )
-
-                    # ensure_docker_image builds the image when it is missing, and may fail to.
-                    if not VLLMServerManager().ensure_docker_image(DEFAULT_VLLM_IMAGE):
-                        raise RuntimeError(f"{DEFAULT_VLLM_IMAGE} is not available")
                     _say(
                         f"   Using {DEFAULT_VLLM_IMAGE} Docker container for model weight serialization..."
                     )
@@ -395,7 +401,6 @@ class ModelDownloader:
                         CONTAINER_OOM_SCORE_ADJ,
                         HOST_MEMORY_RESERVE_GB,
                         TELEMETRY_OPT_OUT_ARGS,
-                        VLLMServerManager,
                     )
 
                     total_mem_gb = HardwareManager.detect_gb10_hardware().total_unified_memory_gb
@@ -451,18 +456,21 @@ class ModelDownloader:
 
                     res = cls._run_serializer(HostMountSources.ensure(cmd), container, staging)
                     if res.returncode:
-                        reason = (res.stderr.strip().splitlines() or ["no message"])[-1]
-                        problem = f"the container ended with exit {res.returncode}: {reason}"
-                    elif not staging.exists():
-                        problem = "the container wrote no file"
+                        problem = f"the container ended with exit {res.returncode}"
+                    elif (
+                        staging.is_symlink() or not staging.is_file() or not staging.stat().st_size
+                    ):
+                        problem = "the container wrote no usable file"
                     else:
                         staging.replace(tensors_file)
                         problem = ""
-            except Exception as error:
-                problem = " ".join(str(error).split()) or type(error).__name__
-                cls._remove_staging(staging)
+            except AirgapRefusalError:
+                problem = f"this node is air-gapped and has no image {DEFAULT_VLLM_IMAGE}"
+            except Exception:
+                problem = "the conversion could not be run"
 
         if problem:
+            cls._remove_staging(staging)
             # A conversion that failed leaves no tensors file, not even an earlier one.
             tensors_file.unlink(missing_ok=True)
             # download_model goes on either way; the result says whether the file now exists.

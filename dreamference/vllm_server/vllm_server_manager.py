@@ -310,13 +310,19 @@ class VLLMServerManager:
     # The engine's own refusal lines from the last `--plan-only` that exited 3 (empty otherwise).
     plan_refusal: ClassVar[list[str]] = []
 
-    def __init__(self, host: str = DEFAULT_VLLM_HOST):
+    def __init__(self, host: str = DEFAULT_VLLM_HOST, quiet_images: bool = False):
         """Initializes VLLMServerManager with target host endpoint URL.
 
         Args:
             host (str): Target HTTP endpoint URL (default 'http://localhost:8000').
+            quiet_images (bool): Looking for, pulling and building an image print nothing, for a
+                caller that reports the result itself.
         """
         self.host: str = host.rstrip("/")
+        self.quiet_images = quiet_images
+        # Where a pull or a build writes: the terminal, or nowhere.
+        nowhere = dict.fromkeys(("stdout", "stderr"), subprocess.DEVNULL)
+        self._image_output: dict[str, Any] = nowhere if quiet_images else {}
         self.process: subprocess.Popen | None = None
         self.launched_container_id: str | None = None
         self.launch_generation: str | None = None
@@ -627,6 +633,10 @@ class VLLMServerManager:
         except (OSError, subprocess.SubprocessError):
             return False
 
+    def _tell(self, text: str) -> None:
+        if not self.quiet_images:
+            _say(text)
+
     def is_image_present(self, docker_image: str) -> bool:
         """Checks whether target Docker image is present in local Docker registry.
 
@@ -635,7 +645,7 @@ class VLLMServerManager:
 
         Returns:
             bool: True if image exists in local Docker daemon. False too when it did not answer in
-                time: that is printed, and `image_check_timed_out` is set.
+                time: that is printed (unless `quiet_images`), and `image_check_timed_out` is set.
         """
         self.image_check_timed_out = False
         if shutil.which("docker") is None:
@@ -650,7 +660,7 @@ class VLLMServerManager:
             return res.returncode == 0
         except subprocess.TimeoutExpired:
             self.image_check_timed_out = True
-            _say(
+            self._tell(
                 f"⚠️ Docker did not answer within {IMAGE_CHECK_TIMEOUT_S:g} s whether the image "
                 f"'{docker_image}' is here."
             )
@@ -687,14 +697,14 @@ class VLLMServerManager:
                 "load it from a file made elsewhere (`docker load -i`), or lift the air gap "
                 "with `ragon airgapped default off`.",
             )
-            _say(f"📦 Docker image '{docker_image}' not found locally. Pulling...")
+            self._tell(f"📦 Docker image '{docker_image}' not found locally. Pulling...")
             try:
-                subprocess.run(["docker", "pull", docker_image], check=True)
+                subprocess.run(["docker", "pull", docker_image], check=True, **self._image_output)
             except (subprocess.CalledProcessError, OSError) as e:
-                _say(f"❌ Failed to pull Docker image '{docker_image}': {e}")
+                self._tell(f"❌ Failed to pull Docker image '{docker_image}': {e}")
                 return False
             if self.is_image_present(docker_image):
-                _say(f"✅ Pulled Docker image '{docker_image}'.")
+                self._tell(f"✅ Pulled Docker image '{docker_image}'.")
                 return True
             return False
 
@@ -705,11 +715,11 @@ class VLLMServerManager:
         # another local tag has to be built by hand under that tag; building the plain Dockerfile
         # under its name used to hand vLLM the wrong engine with the right label.
         if docker_image != DEFAULT_VLLM_IMAGE:
-            _say(
+            self._tell(
                 f"❌ Docker image '{docker_image}' is not present, and it is not the image "
                 f"the project Dockerfile builds ({DEFAULT_VLLM_IMAGE})."
             )
-            _say("💡 Build that image by hand and tag it as the recipe pins it.")
+            self._tell("💡 Build that image by hand and tag it as the recipe pins it.")
             return False
 
         if dockerfile_path.is_file():
@@ -721,7 +731,7 @@ class VLLMServerManager:
                 "load it from a file made elsewhere (`docker load -i`), or lift the air gap "
                 "with `ragon airgapped default off`.",
             )
-            _say(
+            self._tell(
                 f"📦 Docker image '{docker_image}' not found locally. Building from {dockerfile_path}..."
             )
             try:
@@ -736,29 +746,30 @@ class VLLMServerManager:
                         str(project_root),
                     ],
                     check=True,
+                    **self._image_output,
                 )
                 if res.returncode == 0 and self.is_image_present(docker_image):
-                    _say(f"✅ Successfully built Docker image '{docker_image}'.")
+                    self._tell(f"✅ Successfully built Docker image '{docker_image}'.")
                     return True
             except subprocess.CalledProcessError as e:
-                _say(f"❌ Failed to build Docker image '{docker_image}': {e}")
+                self._tell(f"❌ Failed to build Docker image '{docker_image}': {e}")
             except (OSError, ValueError) as e:
-                _say(f"❌ Unexpected error building Docker image '{docker_image}': {e}")
+                self._tell(f"❌ Unexpected error building Docker image '{docker_image}': {e}")
 
         elif not dockerfile_path.is_file():
             # A release install has the package but not the repository's Dockerfile beside it.
-            _say(
+            self._tell(
                 f"❌ Docker image '{docker_image}' is not present, and it is built from the "
                 "Dockerfile in Ragon's repository, which a release install does not have."
             )
-            _say(
+            self._tell(
                 "💡 Clone the repository and run `docker build -t "
                 f"{docker_image} .` there, or use a model whose recipe pulls its image "
                 "(the default model does)."
             )
             return False
 
-        _say(f"⚠️  Docker image '{docker_image}' is missing locally and could not be built.")
+        self._tell(f"⚠️  Docker image '{docker_image}' is missing locally and could not be built.")
         return False
 
     def probe_image(self, docker_image: str) -> dict[str, Any]:
