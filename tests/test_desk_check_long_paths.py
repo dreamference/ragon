@@ -50,7 +50,6 @@ def windows_paths(desk_check, monkeypatch):
         monkeypatch.setattr(os, name, limited(getattr(os, name), count))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6488: previews of a long basename are not published")
 def test_previews_of_a_long_basename_are_published(desk_check, tmp_path, monkeypatch, request):
     work = tmp_path / ("w" * 40)
     rendered = tmp_path / "rendered"
