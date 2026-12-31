@@ -79,6 +79,10 @@ class Response:
 @pytest.fixture
 def start(monkeypatch):
     """Stubs every outside effect of `server start`; returns what the start did."""
+    if sys.platform == "win32":
+        from dreamference.advisor.windows_service_manager import WindowsServiceManager
+
+        monkeypatch.setattr(WindowsServiceManager, "exists", lambda self: False)
     seen = {"node": [], "fallback": [], "posts": [], "monitor": Monitor(), "warm_up": 1.5}
     for sidecar in (GoogleService, SpeechSidecar, ImageSearchSidecar):
         monkeypatch.setattr(sidecar, "ensure_on_node", classmethod(lambda cls, *a, **k: None))
@@ -258,12 +262,6 @@ def test_ctrl_c_during_the_load_stops_the_container_and_the_advertised_loading(
     assert "Shutting down server" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32",
-    raises=SystemExit,
-    strict=True,
-    reason="bug #6590: the fixture reports that the Windows Advisor service exists",
-)
 def test_a_detached_load_interrupt_stops_the_new_container(start, monkeypatch):
     process = Process()
     process.stdout = None
