@@ -668,6 +668,20 @@ def test_direct_take_preserves_its_files_during_disk_pressure(tmp_path, monkeypa
     assert ForgeBackup.check(written) == 0
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6690: a failed forge backup leaves its set folder")
+def test_a_backup_that_breaks_off_after_the_dump_leaves_no_set(tmp_path, monkeypatch):
+    repos_root, _ = _build_repositories(tmp_path)
+    previous = ForgeBackup.local_dir() / NAME
+    make_set(previous, repos_root)
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
+    # Nothing made a node id here, so the manifest cannot be written.
+    with pytest.raises(RuntimeError, match="no node id"):
+        ForgeBackup.take()
+    assert [item.name for item in ForgeBackup.local_dir().iterdir()] == [NAME]
+    assert list((ForgeSettings.data_dir() / "dumps").iterdir()) == []
+    assert ForgeBackup.check(previous) == 0
+
+
 def test_a_backup_round_trips_a_repository_with_a_commit(tmp_path, monkeypatch):
     repos_root, sha = _build_repositories(tmp_path)
     monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
