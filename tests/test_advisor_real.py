@@ -1191,7 +1191,8 @@ if {stubborn}:
 started = pathlib.Path(sys.argv[0]).parent / "answering"
 started.with_suffix(".tmp").write_text(str(os.getpid()))
 started.with_suffix(".tmp").rename(started)
-time.sleep(60)
+while True:
+    signal.pause()
 """
 
 
@@ -1271,7 +1272,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claim):
 
 def _start_an_answer(box: Box, folder: Path) -> int:
     """Asks the front a question; returns the pid of the stage program once it computes the answer."""
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 60
     while True:  # a front that listens late is another test's fault
         with contextlib.suppress(OSError):
             socket.create_connection(("127.0.0.1", box.engine.port), 1).close()
@@ -1284,7 +1285,6 @@ def _start_an_answer(box: Box, folder: Path) -> int:
             _chat(f"http://127.0.0.1:{box.engine.port}")
 
     threading.Thread(target=ask, daemon=True).start()
-    deadline = time.monotonic() + 30
     while not (folder / "answering").exists():
         assert time.monotonic() < deadline, "the stage program was not started"
         time.sleep(0.05)

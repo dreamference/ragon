@@ -79,6 +79,7 @@
 /tests/test_ragon_commands_built.py @dreamference/quality
 /runs/ @dreamference/release
 /runs/4895.sh @dreamference/nodes
+/runs/5027.sh @dreamference/nodes
 /runs/6618.sh @dreamference/nodes
 /runs/6672.sh @dreamference/agent
 /runs/6677.sh @dreamference/agent

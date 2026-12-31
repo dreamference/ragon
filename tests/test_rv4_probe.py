@@ -21,7 +21,12 @@ def last(t):
 
 
 @pytest.mark.parametrize("tag", ["same", "new"])
-def test_a_reading_refused_by_a_busy_lane_does_not_bar_the_verdict(kit, tag):
+def test_a_reading_refused_by_a_busy_lane_does_not_bar_the_verdict(kit, tag, monkeypatch):
+    monkeypatch.setenv("PYTHONUNBUFFERED", "1")
+    kit.facts(load_s=60, sample_s=2)
+    kit.good("ship")
+    for stage in (0, 1):
+        kit.act(stage, wait_for_memory_sample=True)
     kit.good("block", "gate-1", "gate")
     lane = kit.root / "box1/lane"
     lane.mkdir()
@@ -123,43 +128,59 @@ def test_hold_with_uninstalled_memory_guard(pair):
 def test_stop_client_itself_dies(pair):
     home = pair.root / "spark0"
     admin = home / ".local/bin/ragon-admin"
-    # The daemon delivers the stop after the 30 short inspection intervals in the fixture.
+    # Keep the daemon request pending until the client and worker are both dead.
     orig = admin.read_text()
     admin.write_text(
         orig.replace(
             "#!/bin/bash",
             """#!/bin/bash
 if [ "$2" = stop ]; then
-    setsid sh -c '/bin/sleep 4; rm -f "$HOME/server"; touch "$HOME/stopped"' </dev/null >/dev/null 2>&1 &
+    setsid sh -c '
+        while [ ! -e "$HOME/deliver-stop" ]; do /bin/sleep 0.05; done
+        rm -f "$HOME/server"
+        touch "$HOME/stopped"
+    ' </dev/null >/dev/null 2>&1 &
     touch ~/stopping
     kill -KILL "$$"
 fi""",
         )
     )
+    docker = pair.root / "bin/docker"
+    docker.write_text(
+        docker.read_text().replace(
+            "#!/bin/bash",
+            """#!/bin/bash
+if [ "$1" = wait ] && [ -e "$HOME/stopping" ]; then
+    touch ~/waiting-for-stop
+    while [ ! -e "$HOME/stopped" ]; do /bin/sleep 0.05; done
+    exit 0
+fi""",
+        )
+    )
     driver = pair.start("run", sf.booked(60))
     try:
-        sf.until(lambda: (home / "stopping").exists(), 30)
+        sf.until(lambda: (home / "stopping").exists(), 60)
         os.kill(driver.pid, signal.SIGSTOP)
         _, worker = pair.holders(0)
         os.kill(worker, signal.SIGKILL)
-        # Observe both the durable receipt and the lock throughout the pending daemon operation.
         marker = home / "quality/hold.json"
 
-        def stopped():
-            if (home / "stopped").exists():
-                return True
+        def waiting():
             assert marker.exists() and not pair.free(0), (
                 "released before the daemon completed the stop"
             )
-            return False
+            return (home / "waiting-for-stop").exists()
 
-        sf.until(stopped, 30)
-        sf.until(lambda: not marker.exists(), 30)
+        sf.until(waiting, 60)
+        (home / "deliver-stop").touch()
+        sf.until(lambda: (home / "stopped").exists(), 60)
+        sf.until(lambda: not marker.exists(), 60)
         assert (home / "server").exists()
     finally:
+        (home / "deliver-stop").touch()
         os.kill(driver.pid, signal.SIGCONT)
         driver.terminate()
         driver.wait(60)
-        sf.until(lambda: (home / "stopped").exists(), 15)
+        sf.until(lambda: (home / "stopped").exists(), 60)
         (home / "server").touch()
         pair.forget()

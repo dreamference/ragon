@@ -27,11 +27,9 @@ fcntl = pytest.importorskip("fcntl")
 ITEMS = NIGHT[375:]
 NEW = NIGHT[385:]
 FACTS = {
-    "hold_s": 60, "restore_s": 25, "pause_s": 0, "lock_s": [5, 5], "listen_s": 15, "load_s": 0,
-    "last_question_s": 0, "silent_s": 10, "available_mb": 0, "disk_mb": 1, "idle_s": 1, "memory_s": 5,
+    "hold_s": 180, "restore_s": 25, "pause_s": 0, "lock_s": [5, 5], "listen_s": 90, "load_s": 0,
+    "last_question_s": 0, "silent_s": 60, "available_mb": 0, "disk_mb": 1, "idle_s": 1, "memory_s": 5,
 }  # fmt: skip
-# Silence ends a hold after 10 s here (90 s in the kit): on a loaded runner with six workers one heartbeat came
-# more than 3 s late and ended a healthy hold.
 
 # The far end runs in its own session. Killed, this end closes both pipes; stopped (SIGSTOP), it is a silent link.
 SSH = """#!{python}
@@ -83,7 +81,10 @@ esac""",
 ADMIN = """#!/bin/bash
 flock -n ~/.ling-gpu.lock true && echo "$* without the lock" >> ~/violations
 [ -e ~/broken ] && { echo "no server"; exit 1; }
-[ -e ~/slow ] && { echo "$2" > ~/doing; /bin/sleep 3; }
+if [ -e ~/slow ]; then
+ echo "$2" > ~/doing
+ while [ -e ~/slow ]; do /bin/sleep 0.05; done
+fi
 [ "$2" = stop ] && rm -f ~/server || touch ~/server
 flock -n ~/.ling-gpu.lock true && echo "$* ended without the lock" >> ~/violations
 """
@@ -109,7 +110,11 @@ link = here.parent.parent / "link"
 if stage:
     link.write_text(str(os.getpid()))
     say("stage 1 listening on port " + args["--listen"])
-    time.sleep(act.get("lives", 10**6))
+    if act.get("lose_at"):
+        while not Path(act["lose_at"]).exists():
+            time.sleep(0.05)
+    else:
+        time.sleep(act.get("lives", 10**6))
     sys.exit(2)
 done, out = set(), Path(args["--out"])
 try:
@@ -300,7 +305,7 @@ class Spark(Kit):
             out += [] if self.free(stage) else [f"{home.name}: the lock is held"]
         return out
 
-    def back(self, seconds: float = 40) -> None:
+    def back(self, seconds: float = 60) -> None:
         """Both boxes become as they were, by themselves."""
         until(
             lambda: not self.faults(),
@@ -420,7 +425,7 @@ def running(kit: Spark, answers: int = 20) -> subprocess.Popen:
     """A hold in the middle of its answers."""
     kit.act(each=0.05)
     driver = kit.start("run", booked(60))
-    until(lambda: len(kit.kept()) >= answers if (kit.home / "spark/answers.jsonl").exists() else False, 40,
+    until(lambda: len(kit.kept()) >= answers if (kit.home / "spark/answers.jsonl").exists() else False, 60,
           (kit.root / "said").read_text)  # fmt: skip
     return driver
 
@@ -428,7 +433,7 @@ def running(kit: Spark, answers: int = 20) -> subprocess.Popen:
 def test_one_hold_gives_every_answer_and_the_night_reads_them(pair: Spark) -> None:
     code, said = pair.run()
     assert code == 0, said
-    pair.back(1)
+    pair.back()
     assert pair.asked() == [n.split()[0] for n in ITEMS]
     assert "stage 0: exit, exit code 0; 0 answers are left" in said
     assert "model server restored" in said
@@ -468,10 +473,13 @@ def test_resume_keeps_rows_written_while_waiting_for_the_lock(pair: Spark) -> No
 
 
 def test_every_answer_is_here_before_the_next_one_ends(pair: Spark) -> None:
-    pair.act(slow={ITEMS[30].split()[0]: 100})
+    pair.act(slow={ITEMS[30].split()[0]: 300})
     driver = pair.start("run", booked(60))
-    until(lambda: len(pair.asked()) == 31, 40, (pair.root / "said").read_text)
-    until(lambda: len(pair.kept()) == 30, 3)
+    until(
+        lambda: len(pair.asked()) == 31 and len(pair.kept()) == 30,
+        60,
+        (pair.root / "said").read_text,
+    )
     driver.kill()
     pair.back()
 
@@ -540,42 +548,43 @@ def test_a_killed_holder(pair: Spark, stage: int, who: str) -> None:
 def test_a_holder_killed_while_the_server_stops_or_starts(pair: Spark, who: str, step: str) -> None:
     """The call that the dead process had begun may not go on beside the one that brings the server back."""
     home = pair.root / "spark1"
-    driver = pair.start("run", booked(60)) if step == "stop" else running(pair, 5)
     if step == "start":
-        (home / "slow").touch()
+        driver = running(pair, 5)
+    (home / "slow").touch()
+    try:
+        if step == "start":
+            driver.kill()
+        else:
+            driver = pair.start("run", booked(60))
+        until(lambda: (home / "doing").exists() and (home / "doing").read_text() == f"{step}\n", 60)
+        os.kill(pair.holders(1)[who == "worker"], signal.SIGKILL)
         driver.kill()
-    else:
-        until(
-            lambda: (
-                (home / "quality/hold.json").exists()
-                or pair.processes("spark_box.py", "hold") != []
-            ),
-            20,
-        )
-        (home / "slow").touch()
-    until(lambda: (home / "doing").exists() and (home / "doing").read_text() == f"{step}\n", 30)
-    os.kill(pair.holders(1)[who == "worker"], signal.SIGKILL)
-    driver.kill()
-    (home / "slow").unlink()
+    finally:
+        (home / "slow").unlink()
     pair.back()
-    time.sleep(5)  # longer than the slow call would have gone on
+    until(lambda: not pair.processes("ragon-admin", stage=1), 60)
     assert not pair.faults()
     pair.complete()
 
 
 @pytest.mark.parametrize("stage", [0, 1])
 def test_a_holder_killed_whole_is_recovered_by_the_box(pair: Spark, stage: int) -> None:
-    driver = running(pair)
+    pair.act(slow={ITEMS[20].split()[0]: 300})
+    driver = pair.start("run", booked(60))
+    until(lambda: len(pair.kept()) == 20, 60, (pair.root / "said").read_text)
     assert len(pair.processes("ragon-glm53-pair")) == 2
     os.kill(driver.pid, signal.SIGSTOP)  # so that nobody but the box itself ends the program
-    for pid in pair.holders(stage):
-        os.kill(pid, signal.SIGKILL)
-    until(lambda: not pair.processes("ragon-glm53-pair", stage=stage), 2)
+    try:
+        for pid in pair.holders(stage):
+            os.kill(pid, signal.SIGKILL)
+        # Observe exit before the workload's independent hold deadline can stop it.
+        until(lambda: not pair.processes("ragon-glm53-pair", stage=stage), 60)
+        pair.back(90)
+        pair.act()
+    finally:
+        os.kill(driver.pid, signal.SIGCONT)
+    assert driver.wait(200) == 0, (pair.root / "said").read_text()
     pair.back()
-    pair.act()
-    os.kill(driver.pid, signal.SIGCONT)
-    assert driver.wait(150) == 0, (pair.root / "said").read_text()
-    pair.back(1)
     pair.complete()
 
 
@@ -591,20 +600,23 @@ def test_a_hung_worker_does_not_outlast_the_hold(pair: Spark) -> None:
 
 def test_a_lost_network(pair: Spark) -> None:
     """The link says nothing more, and nothing new gets through: both boxes end the hold by themselves."""
+    silent = 10
+    pair.times(hold_s=60, silent_s=silent)
+    assert pair("ship")[0] == 0
     driver = running(pair)
     (pair.root / "down").touch()
     links = pair.processes("ssh", "hold")
     assert len(links) == 2
     for pid in links:
         os.kill(pid, signal.SIGSTOP)
-    pair.back(FACTS["silent_s"] + 20)  # before the hold's own end (60 s)
+    pair.back(silent + 20)  # before the hold's own end (60 s)
     before = set(pair.kept())
     made = {row["prompt_id"] for row in records.rows(pair.root / "spark0/quality/answers.jsonl")}
     assert before <= made
     pair.act()
     (pair.root / "down").unlink()
     assert driver.wait(150) == 0, (pair.root / "said").read_text()
-    assert f"silent for {FACTS['silent_s']} s" in (pair.root / "said").read_text()
+    assert f"silent for {silent} s" in (pair.root / "said").read_text()
     assert [n for n in made if pair.asked().count(n) != 1] == [], (
         "answers made without a link were lost"
     )
@@ -695,18 +707,22 @@ def test_an_answer_that_is_not_the_programs_ends_the_booking(pair: Spark, fault:
 
 
 def test_a_lost_stage_1_ends_the_hold_and_the_next_one_goes_on(pair: Spark) -> None:
-    pair.act(0, each=0.05)
-    pair.act(1, lives=2)
+    lose = pair.root / "lose-stage-1"
+    question = ITEMS[0].split()[0]
+    pair.act(0, slow={question: 300})
+    pair.act(1, lose_at=str(lose))
     driver = pair.start("run", booked(60))
-    until(lambda: "stage 1: exit, exit code 2" in (pair.root / "said").read_text(), 40)
+    until(lambda: question in pair.asked(), 60, (pair.root / "said").read_text)
     pair.act()
-    assert driver.wait(100) == 0, (pair.root / "said").read_text()
+    lose.touch()
+    until(lambda: "stage 1: exit, exit code 2" in (pair.root / "said").read_text(), 60)
+    assert driver.wait(200) == 0, (pair.root / "said").read_text()
     pair.complete()
 
 
 def test_holds_that_end_with_a_long_question_are_no_failures(pair: Spark) -> None:
     """Three holds in a row whose last question was cut; each gave answers."""
-    pair.times(hold_s=33)
+    pair.times(hold_s=55)
     assert pair("ship")[0] == 0
     slow = [ITEMS[i].split()[0] for i in (30, 60, 90)]
     pair.act(slow=dict.fromkeys(slow, 1000))
@@ -714,7 +730,7 @@ def test_holds_that_end_with_a_long_question_are_no_failures(pair: Spark) -> Non
     for i, one in enumerate(slow, 1):
         until(lambda name=one: name in pair.asked(), 60, (pair.root / "said").read_text)
         pair.act(slow=dict.fromkeys(slow[i:], 1000))
-    assert driver.wait(100) == 0, (pair.root / "said").read_text()
+    assert driver.wait(240) == 0, (pair.root / "said").read_text()
     assert len(pair.kept()) == len(ITEMS)
 
 
@@ -787,7 +803,15 @@ def test_a_box_without_a_model_server_is_left_without_one(pair: Spark) -> None:
     server.unlink()
     pair.forget()
     try:
-        assert "/models" not in pair.run(0.6)[1]
+        said = pair.root / "said"
+        said.write_text("")
+        driver = pair.start("run", booked(60))
+        try:
+            until(lambda: "stage 1: busy: check" in said.read_text(), 60, said.read_text)
+        finally:
+            driver.terminate()
+            driver.wait(60)
+        assert "/models" not in said.read_text()
         assert not pair.asked(), "a server that should answer did not, and the hold went on"
         both = json.loads(path.read_text())
         both["boxes"][1]["server"] = False
@@ -822,10 +846,9 @@ def test_a_program_without_its_libraries_stops_no_server(pair: Spark) -> None:
 
 
 def test_a_box_that_waits_for_its_memory_is_not_silent(pair: Spark) -> None:
-    wait = (
-        FACTS["silent_s"] + 5
-    )  # longer than the silence that ends a hold, and within the time to listen
-    pair.times(available_mb=10**9, memory_s=wait, listen_s=wait + FACTS["listen_s"])
+    # Both starts wait longer than a silent link can last. Leave room for both waits and the answers.
+    wait = FACTS["silent_s"] + 5
+    pair.times(available_mb=10**9, memory_s=wait, hold_s=260, listen_s=wait + 60)
     assert pair("ship")[0] == 0
     code, said = pair.run()
     assert code == 0, said

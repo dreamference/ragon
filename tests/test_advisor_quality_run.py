@@ -82,6 +82,12 @@ def say(**line):
     print(json.dumps(line), flush=True)
 if act.get("refuse"):
     sys.exit(75)
+if act.get("wait_for_memory_sample"):
+    memory = Path("memory.jsonl")
+    end = time.monotonic() + 60
+    while not memory.exists() or len(memory.read_text().splitlines()) < 2:
+        assert time.monotonic() < end, "the memory reader recorded no sample"
+        time.sleep(0.05)
 say(state="loading")
 if act.get("never_loads"):
     time.sleep(60)

@@ -273,9 +273,25 @@ def verdict_each() -> dict[str, int]:
 
 
 def test_windows_lanes_expire_during_order_transfer(tmp_path: Path) -> None:
-    kit = Kit(tmp_path).make().started()
-    kit.facts(hold_s=2)
-    kit.good("ship")
+    kit = Kit(tmp_path).make()
+    expired = tmp_path / "expire-lanes"
+    transfer = tmp_path / "transfer-started"
+    release = tmp_path / "release-transfer"
+    lease = kit.home / "lease.py"
+    lease.write_text(
+        lease.read_text().replace(
+            "from pathlib import Path",
+            f"""from pathlib import Path
+from types import SimpleNamespace
+real_time = time
+def local_now():
+    return real_time.monotonic() + (600 if Path({str(expired)!r}).exists() else 0)
+time = SimpleNamespace(monotonic=local_now, time=real_time.time, sleep=real_time.sleep)
+""",
+        )
+    )
+    kit.reseal()
+    kit.started()
     program = tmp_path / "bin/scp"
     first, *body = program.read_text().splitlines()
     program.write_text(
@@ -283,26 +299,35 @@ def test_windows_lanes_expire_during_order_transfer(tmp_path: Path) -> None:
             [
                 first,
                 "import sys, time",
-                "if any('.order.json' in x for x in sys.argv): time.sleep(4)",
+                "from pathlib import Path",
+                "if any('.order.json' in x for x in sys.argv):",
+                f"    Path({str(transfer)!r}).touch()",
+                f"    while not Path({str(release)!r}).exists():",
+                "        time.sleep(0.05)",
                 *body,
             ]
         )
     )
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
-    with subprocess.Popen(
+    driver = subprocess.Popen(
         [sys.executable, kit.home / "run.py", "block", "gate-1", "gate"], env=env
-    ) as driver:
-        end = time.monotonic() + 8
+    )
+    end = time.monotonic() + 60
+    try:
         try:
-            while len(list(tmp_path.glob("box*/lane/label.txt"))) < 2:
-                assert driver.poll() is None and time.monotonic() < end
-                time.sleep(0.02)
+            while not transfer.exists():
+                assert driver.poll() is None and time.monotonic() < end, "no order transfer"
+                time.sleep(0.05)
+            assert len(list(tmp_path.glob("box*/lane/label.txt"))) == 2
         finally:
             driver.kill()
-    end = time.monotonic() + 4
-    while list(tmp_path.glob("box*/lane")):
-        assert time.monotonic() < end, "a lease survived local expiry"
-        time.sleep(0.05)
+            driver.wait(60)
+        expired.touch()
+        while list(tmp_path.glob("box*/lane")):
+            assert time.monotonic() < end, "a lease survived local expiry"
+            time.sleep(0.05)
+    finally:
+        release.touch()
 
 
 @pytest.mark.parametrize("reason", ["missing engine", "full pipe"])
