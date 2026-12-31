@@ -97,7 +97,7 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
         requests.push(request);
         if (request.method === "thread/read") how.onRead?.();
         const refusal = request.method === "thread/revert"
-          ? how.onRevert?.(request, () => { thread.turns = thread.turns.slice(0, 1); })
+          ? how.onRevert?.(request, () => { thread.turns = thread.turns.slice(0, thread.turns.findIndex((turn) => turn.id === request.params.beforeTurnId)); })
           : undefined;
         queueMicrotask(() => say(refusal ? { id: request.id, error: refusal } : { id: request.id, result: answers[request.method] ?? {} }));
         return undefined;
@@ -280,6 +280,61 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     await vi.waitFor(() => expect(attempts).toBe(2));
     expect(sent.filter((message) => message.type === "git/apply" && message.reverse)).toHaveLength(1);
     expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe(unavailable ? "bravo\n" : "bravo, edited meanwhile\n");
+  });
+
+  it("can revert an earlier turn after reconnect removes the pending turn (bug #6335)", async () => {
+    let disconnected = false;
+    const requests = await showChangedTurn(false, false, null, {
+      onRead: () => { if (disconnected) throw new Error("history unavailable"); },
+      onRevert: (request, discardTurn) => {
+        discardTurn();
+        if (request.params.beforeTurnId === "turn-2") {
+          disconnected = true;
+          throw new Error("lost history answer");
+        }
+      },
+    });
+    window.confirm = () => true;
+    const clickRevert = () => host.querySelector<HTMLButtonElement>('button[title="Undo this turn and what it changed"]')!.click();
+    await act(async () => clickRevert());
+    await vi.waitFor(() => expect(host.textContent).toContain("lost history answer"));
+
+    disconnected = false;
+    await act(async () => {
+      for (const type of ["systemError", "idle"]) {
+        say({ method: "thread/status/changed", params: { threadId: "thread-1", status: { type } } });
+      }
+    });
+    await vi.waitFor(() => expect(requests.filter(({ method }) => method === "thread/read")).toHaveLength(2), { timeout: 5000 });
+    await act(async () => clickRevert());
+    await vi.waitFor(() => expect(requests.filter(({ method }) => method === "thread/revert").map(({ params }) => params.beforeTurnId)).toEqual(["turn-2", "turn-1"]));
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha\n");
+    expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("bravo\n");
+  });
+
+  it("can revert a newer turn after a conflicting put-back (bug #6335)", async () => {
+    const requests = await showChangedTurn(false, false, null, {
+      onRevert: (request) => {
+        if (request.params.beforeTurnId === "turn-2") {
+          fs.writeFileSync(path.join(repo, "b.txt"), "bravo, edited meanwhile\n");
+          return { code: -32000, message: "history cannot be changed now" };
+        }
+      },
+    });
+    window.confirm = () => true;
+    const clickRevert = () => host.querySelector<HTMLButtonElement>('button[title="Undo this turn and what it changed"]')!.click();
+    await act(async () => clickRevert());
+    await vi.waitFor(() => expect(host.textContent).toContain("could not be put back"));
+
+    await act(async () => {
+      const turn = { id: "turn-3", items: [], status: "inProgress", error: null };
+      say({ method: "turn/started", params: { threadId: "thread-1", turn } });
+      say({ method: "turn/completed", params: { threadId: "thread-1", turn: { ...turn, status: "completed" } } });
+    });
+    await act(async () => clickRevert());
+    await vi.waitFor(() => expect(requests.filter(({ method }) => method === "thread/revert").map(({ params }) => params.beforeTurnId)).toEqual(["turn-2", "turn-3"]));
+    expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("bravo, edited meanwhile\n");
+    expect(sent.filter((message) => message.type === "git/apply").map((message) => message.reverse)).toEqual([true, undefined]);
   });
 
   it("shell_edit_does_not_reuse_prior_patch (#6446)", async () => {

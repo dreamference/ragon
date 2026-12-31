@@ -7,7 +7,7 @@ copy_source desktop ragon-rs/web ragon-rs/vectors || exit 1
 cd "$fixture/source/desktop/ui" || exit 1
 install_js > "$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
 npm test -- src/appRevertTurn.test.tsx -t '#6335' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/tests.json" > "$RUN_EVIDENCE/tests.log" 2>&1 || exit 1
-expect_vitest_passes "$RUN_EVIDENCE/tests.json" 7 '#6335' || exit 1
+expect_vitest_passes "$RUN_EVIDENCE/tests.json" 9 '#6335' || exit 1
 cd "$fixture/source/desktop/electron" || exit 1
 install_js > "$RUN_EVIDENCE/npm-electron.log" 2>&1 || exit 1
 npm test -- src/main-router.test.ts -t '#6335' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/router.json" > "$RUN_EVIDENCE/router.log" 2>&1 || exit 1
