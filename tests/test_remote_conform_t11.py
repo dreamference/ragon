@@ -77,7 +77,7 @@ class StandInServer(http.server.ThreadingHTTPServer):
 
 
 class FakePrimary:
-    """Records every request and answers what the launcher looks up itself, else the vendor-shaped 404.
+    """Records every request and serves launcher lookups and the GLOBAL plugin catalogue.
 
     With a `folder` it proves itself over TLS by an authority made there, as `ragon` asks of the one
     primary it is signed in to; without one it is the plain server an unmodified `codex` is pointed at.
@@ -113,6 +113,12 @@ class FakePrimary:
                     )
                 elif outer.ca and self.path == "/ragon/v1/info":
                     answer, code = info, 200
+                elif self.path in (
+                    "/backend-api/ps/plugins/list?scope=GLOBAL&limit=200",
+                    "/backend-api/ps/plugins/installed?scope=GLOBAL",
+                ):
+                    # A 404 can cancel the other GLOBAL request before it reaches the primary.
+                    answer, code = {"plugins": [], "pagination": {"next_page_token": None}}, 200
                 else:
                     answer, code = {}, 404
                 payload = json.dumps(answer).encode()
@@ -493,7 +499,6 @@ def stand_in_server(folder, platform):
     return server
 
 
-@pytest.mark.xfail(reason="bug #5425: GLOBAL catalogue fixture returns 404", strict=True)
 @pytest.mark.parametrize(
     "path",
     [
