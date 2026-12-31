@@ -50,7 +50,9 @@ from dreamference.remote import (
     remote_settings,
 )
 from dreamference.remote.remote_box import REMOVED_MARK
+from dreamference.remote.remote_hooks import RemoteHooks
 from dreamference.remote.remote_settings import CLIENT_ARCHIVES, NODE_PEER_PREFIXES
+from dreamference.remote.remote_unfinished_box import RemoteUnfinishedBox
 from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
 NODE_ID = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
@@ -3493,3 +3495,78 @@ def test_status_gives_the_days_of_the_relay_certificate_it_names(monkeypatch, ca
     RemoteAccess.status()
     line = next(x for x in capsys.readouterr().out.splitlines() if "(the relay's)" in x)
     assert "valid 12 more days" in line and "remote setup` to reissue" in line, line
+
+
+@pytest.mark.parametrize("failing", ["box", "stop", "leave", "hooks", "tunnel", "gate"])
+def test_a_purge_that_fails_keeps_what_a_second_one_needs(monkeypatch, capsys, failing):
+    _set_up()
+    if failing in ("gate", "hooks"):
+        RemoteSettings.write(RemoteSettings.read() | {"hooks_name": "hooks.example.org"})
+    broken = [True]
+    boxes = []
+    gate = []
+    leaves = []
+
+    def works(step):
+        return not (broken[0] and failing == step)
+
+    monkeypatch.setattr(RemoteAccess, "_advertise", classmethod(lambda cls, name: None))
+
+    def refresh_gate(cls):
+        record = RemoteSettings.read()
+        gate.append(works("gate"))
+        if failing == "gate" and record is not None:
+            assert not record.get("node_peer"), "the gate must drop the departed overlay name"
+        return gate[-1]
+
+    monkeypatch.setattr(RemoteAccess, "_refresh_gate_leaf", classmethod(refresh_gate))
+    monkeypatch.setattr(
+        RemoteBox,
+        "remove",
+        classmethod(lambda cls, d, ssh_to=None: boxes.append(d) or works("box")),
+    )
+
+    def close_hooks(cls):
+        record = RemoteSettings.read()
+        if record and record.get("hooks_name"):
+            assert RemoteSettings.read_private("admin-token") is not None
+            if not works("hooks"):
+                return 1
+            return cls._settle(record, record["hooks_name"], unconfirmed=False)
+        return int(not works("hooks"))
+
+    monkeypatch.setattr(RemoteHooks, "off_if_on", classmethod(close_hooks))
+    monkeypatch.setattr(RemoteTunnel, "remove", classmethod(lambda cls: None))
+    monkeypatch.setattr(
+        RemoteTunnel, "state", classmethod(lambda cls: "absent" if works("tunnel") else "active")
+    )
+    monkeypatch.setattr(RemoteControlPlane, "stop", classmethod(lambda cls: works("stop")))
+    def leave(cls, yes):
+        leaves.append(works("leave"))
+        return leaves[-1]
+
+    monkeypatch.setattr(RemoteNodePeer, "leave", classmethod(leave))
+    monkeypatch.setattr(RemoteControlPlane, "remove_proxy", classmethod(lambda cls: None))
+    monkeypatch.setattr(RemotePublicCertificate, "remove_timer", classmethod(lambda cls: None))
+    assert RemoteAccess.remove(purge=True, yes=True) == 1
+    kept = RemoteSettings.read()
+    output = capsys.readouterr().out
+    if failing == "box":
+        assert kept is None
+        assert [box["dns_name"] for box in RemoteUnfinishedBox.boxes()] == [BOX]
+        assert "Run this again when the box answers" in output
+    else:
+        assert kept is not None, f"retry lost the record for {failing}"
+        assert ("hooks_name" in kept) == (failing == "hooks")
+        assert "remote remove --purge` again" in output
+    # The token goes all the same, unless the hooks name still has to be closed with what is here.
+    assert (RemoteSettings.read_private("admin-token") is not None) == (failing == "hooks")
+    broken[0] = False
+    assert RemoteAccess.remove(purge=True, yes=True) == 0
+    assert boxes == [BOX, BOX] and RemoteSettings.read() is None
+    assert RemoteUnfinishedBox.boxes() == []
+    if failing == "leave":
+        assert leaves == [False, True]
+    if failing == "gate":
+        assert leaves == [True]
+        assert gate == [False, True], "the second purge must retry the gate refresh"
