@@ -159,16 +159,20 @@ pub struct Opened {
     pub collection: Collection,
     pub conn: Connection,
     vectors: Option<Vec<(i64, Vec<f32>)>>,
-    stamp: (u64, i64),
+    stamp: (u64, i64, u64),
 }
 
-fn stamp(path: &std::path::Path) -> (u64, i64) {
+/// Size, time of change and (on unix) file number: another file in the same place differs.
+fn stamp(path: &std::path::Path) -> (u64, i64, u64) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         std::fs::metadata(path)
-            .map(|m| (m.size(), m.mtime_nsec() + m.mtime() * 1_000_000_000))
-            .unwrap_or((0, 0))
+            .map(|m| {
+                let ns = m.mtime_nsec() + m.mtime() * 1_000_000_000;
+                (m.size(), ns, m.ino())
+            })
+            .unwrap_or((0, 0, 0))
     }
     #[cfg(not(unix))]
     {
@@ -179,9 +183,9 @@ fn stamp(path: &std::path::Path) -> (u64, i64) {
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map_or(0, |d| d.as_nanos() as i64);
-                (m.len(), ns)
+                (m.len(), ns, 0)
             })
-            .unwrap_or((0, 0))
+            .unwrap_or((0, 0, 0))
     }
 }
 
@@ -217,7 +221,13 @@ impl Searcher {
             if let Some(index) = self
                 .opened
                 .iter()
-                .position(|o| o.collection.name == collection.name && o.stamp == now)
+                // A kept connection is asked again: a journal left since it was opened changes
+                // nothing in the stamp.
+                .position(|o| {
+                    o.collection.name == collection.name
+                        && o.stamp == now
+                        && store::user_version(&o.conn).is_ok()
+                })
             {
                 let mut opened = self.opened.swap_remove(index);
                 opened.collection = collection.clone();

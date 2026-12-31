@@ -14,4 +14,11 @@ prove() {
 prove --lib store::tests::a_hot_journal_is_reported_not_read_as_an_empty_index
 prove --lib index::tests::an_interrupted_one_document_index_is_recovered_before_it_is_read
 prove --test index a_search_names_an_interrupted_collection_and_still_searches_the_others
+prove --lib store::tests::a_file_that_is_no_database_is_not_opened
+prove --lib index::tests::reading_a_one_document_index_writes_nothing
+prove --lib pdf_search::recovery_tests::an_interrupted_entry_is_not_taken_for_one_without_text
+prove --test index a_waiter_leaves_an_interrupted_pdf_index_to_the_lock_holder
+prove --test index an_interrupted_entry_without_text_or_copy_asks_for_the_pdf_again
+prove --test index a_kept_searcher_notes_a_collection_interrupted_since_it_was_opened
+prove --test index a_kept_searcher_reopens_a_replaced_database
 finish_run

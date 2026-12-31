@@ -1525,12 +1525,7 @@ pub enum FileIndexed {
 /// The document row of a one-document collection (PDF_SEARCH §3.4): its id, status and how many
 /// chunks still lack a vector.
 fn single_document(db: &Path) -> Result<Option<(i64, String, i64)>> {
-    // Its caller writes the database, so what an interrupted writer left is rolled back here.
-    let opened = store::open_ro(db).or_else(|_| {
-        drop(store::open_rw(db)?);
-        store::open_ro(db)
-    })?;
-    let Some(conn) = opened else {
+    let Some(conn) = store::open_ro(db)? else {
         return Ok(None);
     };
     let row = conn.query_row(
@@ -1587,7 +1582,10 @@ pub fn index_file(
         if let Some(lock) = crate::pdf_search::try_entry_lock(&dir, name)? {
             break lock;
         }
-        if single_document(&db)?.is_some_and(|(_, status, _)| status == "ok") {
+        // Not readable yet (mid-write, or left so by a dead worker) is not ready: the holder of
+        // the lock sees to it.
+        let there = single_document(&db).ok().flatten();
+        if there.is_some_and(|(_, status, _)| status == "ok") {
             return Ok(FileIndexed::Ready(None)); // another session embeds it: search what is there
         }
         if started.elapsed() > patience {
@@ -1597,17 +1595,13 @@ pub fn index_file(
         }
         std::thread::sleep(env.poll);
     };
+    store::recover(&db)?;
     let existing = single_document(&db)?;
     if let Some((_, status, 0)) = &existing {
         if status == "ok" {
             return Ok(FileIndexed::Ready(None));
         }
     }
-    let scratch = dir.join(format!("run-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
-    store::create_private_dir(&scratch)?;
-    let events = scratch.join("events.jsonl");
-    std::fs::write(&events, b"")?;
     let recorded = |key: &str| -> u64 {
         store::open_ro(&db)
             .ok()
@@ -1617,6 +1611,17 @@ pub fn index_file(
             .unwrap_or(0)
     };
     let text_ready = matches!(&existing, Some((_, status, _)) if status == "ok");
+    if !text_ready && !file.is_file() {
+        // A remembered entry that lost its text, and no copy to read it from.
+        return Ok(FileIndexed::Stopped(Outcome::Failed(
+            crate::pdf_search::REMOVED.into(),
+        )));
+    }
+    let scratch = dir.join(format!("run-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    store::create_private_dir(&scratch)?;
+    let events = scratch.join("events.jsonl");
+    std::fs::write(&events, b"")?;
     if !text_ready {
         let conn = store::open_rw(&db)?;
         let meta = std::fs::metadata(file)?;
@@ -1684,10 +1689,13 @@ pub fn index_file(
                     FileIndexed::Ready(None)
                 }
                 // Stopped while embedding: what was written is still searchable by keyword.
-                Err(outcome) => match single_document(&db)? {
-                    Some((_, status, _)) if status == "ok" => FileIndexed::Ready(None),
-                    _ => FileIndexed::Stopped(outcome),
-                },
+                Err(outcome) => {
+                    store::recover(&db)?; // the worker may have died in mid-write
+                    match single_document(&db)? {
+                        Some((_, status, _)) if status == "ok" => FileIndexed::Ready(None),
+                        _ => FileIndexed::Stopped(outcome),
+                    }
+                }
             });
         }
         let text_written = || {
@@ -2056,6 +2064,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("docs/c.db");
         store::tests::interrupted_index(&db);
+        store::recover(&db).unwrap();
         let (_, status, missing) = single_document(&db)
             .unwrap()
             .expect("the document is there");

@@ -140,6 +140,39 @@ pub fn has_ocr_column(conn: &Connection) -> bool {
     conn.prepare("SELECT ocr FROM documents LIMIT 0").is_ok()
 }
 
+/// An index whose writer died in mid-write: [`open_ro`]'s error until a writer rolls it back.
+#[derive(Debug)]
+pub struct Interrupted(std::path::PathBuf);
+
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: an index run was interrupted in mid-write; it cannot be read until the next `ragon-docs index` run recovers it",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for Interrupted {}
+
+/// Reads the first page, which is where SQLite finds a journal that a dead writer left.
+pub(crate) fn user_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+/// Rolls back what an interrupted writer left in an existing database. Only for a caller that
+/// holds the lock its writers take: it opens the database read-write.
+pub(crate) fn recover(path: &Path) -> Result<()> {
+    match open_ro(path) {
+        Err(e) if e.is::<Interrupted>() && path.is_file() => {
+            drop(open_rw(path)?);
+            Ok(())
+        }
+        other => other.map(drop),
+    }
+}
+
 /// Opens a database read-only, as queries do. None when it does not exist yet.
 pub fn open_ro(path: &Path) -> Result<Option<Connection>> {
     if !path.is_file() {
@@ -152,20 +185,18 @@ pub fn open_ro(path: &Path) -> Result<Option<Connection>> {
     .with_context(|| format!("opening {}", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     // `open_rw` sets the version once every table is there: before that, a first run is still
-    // making the database, and there is no index to read yet.
-    match conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)) {
+    // making the database, and there is no index to read yet. A file that cannot be asked is
+    // reported: a caller would take the failing queries for an empty index.
+    match user_version(&conn) {
         Ok(0) => return Ok(None),
-        // A writer that died in mid-write left a journal that only a writer can roll back: every
-        // query would fail, and a caller that ignores the failure would find an empty index.
+        Ok(_) => {}
+        // A writer that died in mid-write left a journal that only a writer can roll back.
         Err(rusqlite::Error::SqliteFailure(e, _))
             if e.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK =>
         {
-            anyhow::bail!(
-                "{}: an index run was interrupted in mid-write; it cannot be read until the next `ragon-docs index` run recovers it",
-                path.display()
-            );
+            return Err(Interrupted(path.to_path_buf()).into());
         }
-        _ => {}
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     }
     Ok(Some(conn))
 }
