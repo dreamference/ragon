@@ -3336,3 +3336,42 @@ async fn a_decision_that_did_not_leave_the_bridge_is_said_to_the_chat() {
         Outbound::Notice { chat: CHAT.into(), text: "Your decision did not reach Ragon: the link was lost. Ask once more.".into() }
     );
 }
+
+/// What a bridge started again over `dir` says first on Telegram, or nothing within a second.
+async fn said_after_a_restart(dir: &std::path::Path) -> Option<Outbound> {
+    let (agent, _commands) = AgentHandle::channel();
+    let mut hub = Hub::new(HubConfig::new(dir.to_path_buf()), agent, Box::new(|| false));
+    let (tx, mut telegram) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", tx);
+    let said = tokio::time::timeout(Duration::from_secs(1), telegram.recv()).await.ok().flatten();
+    drop(hub);
+    said
+}
+
+/// #6361: a follow-up that was accepted and the answer under way are not lost without a word when the
+/// bridge is started again.
+#[tokio::test]
+#[ignore = "bug #6361"]
+async fn restart_recovers_or_reports_accepted_followups() {
+    let base = default_script();
+    let refuse_steer: Script =
+        Arc::new(move |method, params| if method == "turn/steer" { Err("no active turn".into()) } else { base(method, params) });
+    let mut rig = rig("restart-queued", refuse_steer, false, |_| {});
+    rig.inbound.send(text(CHAT, "write a poem")).unwrap();
+    settle().await;
+    rig.inbound.send(text(CHAT, "make it short")).unwrap();
+    settle().await;
+    let noted = Outbound::Notice { chat: CHAT.into(), text: "Noted: this goes in as soon as the current answer is done.".into() };
+    let mut accepted = false;
+    while let Ok(out) = rig.telegram.try_recv() {
+        accepted |= out == noted;
+    }
+    assert!(accepted, "the follow-up was not accepted");
+    assert_eq!(
+        said_after_a_restart(&rig.dir).await,
+        Some(Outbound::Notice {
+            chat: CHAT.into(),
+            text: "The bridge restarted: the answer under way will not arrive here, and the messages waiting for it were dropped. Send them again.".into()
+        })
+    );
+}
