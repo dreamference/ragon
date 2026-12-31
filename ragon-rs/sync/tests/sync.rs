@@ -807,7 +807,7 @@ async fn deleting_a_held_conversation_here_deletes_it_on_the_hub() {
     }
 }
 
-#[cfg_attr(windows, ignore = "bug #6736")]
+#[cfg(unix)] // Its `ragon` stand-in is a `/bin/sh` script.
 #[tokio::test]
 async fn a_held_conversation_is_archived_and_deleted_from_another_device() {
     let (scratch, hub, laptop, mut agent) = held_conflict("held-remote", false).await;
