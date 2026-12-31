@@ -124,22 +124,37 @@ def test_run_session_debug_and_oserror_handling(
 
 
 @pytest.mark.parametrize("stale", ["ragon-code", "ragon-docs"])
-def test_stale_code_index_is_not_reported_built(monkeypatch, capsys, stale):
-    """`ragon-admin run` must build again while either index is missing or out of date."""
+def test_stale_code_index_is_not_reported_built(monkeypatch, capsys, tmp_path, stale):
+    """`ragon-admin run` must build again after either index crate's source changes."""
     from dreamference.runner import codex_branded_builder as builder_module
 
-    built = []
-
-    def current(cls, crate_dir, stamp_name, bin_names):
-        return stale not in bin_names
-
+    builder = builder_module.CodexBrandedBuilder
+    install = tmp_path / "install"
+    binaries = install / "bin"
+    binaries.mkdir(parents=True)
+    monkeypatch.setattr(builder_module, "INSTALL_DIR", str(install))
     monkeypatch.setattr(builder_module.sys, "platform", "linux")
-    monkeypatch.setattr(
-        builder_module.CodexBrandedBuilder, "is_current", classmethod(lambda cls: True)
-    )
-    monkeypatch.setattr(
-        builder_module.CodexBrandedBuilder, "crate_is_current", classmethod(current)
-    )
+    monkeypatch.setattr(builder, "has_source", classmethod(lambda cls: True))
+    monkeypatch.setattr(builder, "is_current", classmethod(lambda cls: True))
+
+    source_files = {}
+    for prefix in ("WEB", "CODE", "DOCS"):
+        crate = tmp_path / prefix.lower()
+        crate.mkdir()
+        source = crate / "lib.rs"
+        source.write_text("// original source\n", encoding="utf-8")
+        monkeypatch.setattr(builder_module, f"{prefix}_CRATE_DIR", str(crate))
+        stamp = install / getattr(builder_module, f"{prefix}_BUILD_STAMP_NAME")
+        stamp.write_text(builder.crate_key(str(crate)), encoding="utf-8")
+        for name in getattr(builder_module, f"{prefix}_BIN_NAMES"):
+            binary = binaries / (name + builder_module.EXE_SUFFIX)
+            binary.touch()
+            binary.chmod(0o755)
+            source_files[name] = source
+
+    assert CodexInstaller.is_installed()
+    source_files[stale].write_text("// updated source\n", encoding="utf-8")
+    built = []
     monkeypatch.setattr(
         builder_module.CodexBrandedBuilder,
         "build",
