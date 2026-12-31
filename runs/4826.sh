@@ -17,7 +17,7 @@ if [[ -z $platform ]]; then
         *) platform=linux ;;
     esac
 fi
-source_head=$(git -C "$repo" rev-parse HEAD 2>/dev/null || cat "$repo/.ragon-commit" 2>/dev/null || echo unknown)
+source_head=$(git -C "$repo" rev-parse HEAD 2>/dev/null || cat "$repo/.ragon-commit" 2>/dev/null || echo "${RUN_HEAD:-unknown}")
 head=${RUN_HEAD:-$source_head}
 
 finish() {
