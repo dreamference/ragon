@@ -287,6 +287,11 @@ diff --git a/codex-rs/tui/src/bottom_pane/memories_settings_view.rs b/codex-rs/t
 -                "Choose how Codex uses and creates memories. Changes are saved to config.toml"
 +                "Choose how Ragon uses and creates memories. Changes are saved to config.toml"
                      .dim(),
+@@ -139,3 +139,3 @@
+             Paragraph::new(Line::from(
+-                "This clears local memory files and rollout summaries for the current Codex home."
++                "This clears local memory files and rollout summaries for the current Ragon home."
+                     .dim(),
 @@ -423,3 +423,3 @@
          );
 -        let docs_height = if self.reset_confirmation.is_some() {
