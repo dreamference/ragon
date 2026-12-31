@@ -59,6 +59,7 @@ class AdvisorMachine:
         self.callers, self.heads, self.bodies, self.left = [], [], [], threading.Event()
         self.state, self.status, self.hangs, self.free = "ready", 200, False, threading.Event()
         self.free.set()
+        self.consult = None
         machine = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -83,12 +84,16 @@ class AdvisorMachine:
                     self.connection.recv(1)
                     return
                 assert self.path == "/v1/models"
-                self.reply({"data": [{"id": MODEL, "object": "model", "state": machine.state}]})
+                model = {"id": MODEL, "object": "model", "state": machine.state}
+                if machine.consult and machine.consult == self.headers.get("X-Ragon-Advisor-Consult"):
+                    model.update(consult=machine.consult, load="loading", consult_load=True)
+                self.reply({"data": [model]})
 
             def do_POST(self):
                 self.seen()
                 assert self.path == CHAT
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                machine.consult = self.headers.get("X-Ragon-Advisor-Consult")
                 machine.bodies.append(body)
                 if machine.hangs:
                     machine.left.set() if not self.connection.recv(1) else None
@@ -331,3 +336,27 @@ def test_the_list_of_the_nodes_alone_makes_no_advisor(machines):  # noqa: F811
     front, *others = machines
     listed(front, *others)
     assert "advisor" not in info(front)
+
+
+def test_load_probe_finds_the_admitted_consult_on_the_second_advisor(cluster, nodes):  # noqa: F811
+    front, coder, first = cluster
+    second = AdvisorMachine(nodes[NODE].folder)
+    first_id, second_id = ("a" * 16, "b" * 16)
+    header = "X-Ragon-Advisor-Consult: "
+    first.free.clear()
+    second.free.clear()
+    write_list(front, coder, **{OTHER: first.port, NODE: second.port})
+    try:
+        with sent(front, "POST", CHAT, QUESTION, header + first_id):
+            front.until(lambda: first.bodies)
+            with sent(front, "POST", CHAT, QUESTION, header + second_id):
+                front.until(lambda: second.bodies)
+                status, body = ask(front, "GET", "/v1/models", None, header + second_id)
+                assert status == 200
+                model = json.loads(body)["data"][0]
+                assert (model.get("consult"), model.get("load")) == (second_id, "loading")
+                assert first.consult == first_id
+                assert second.consult == second_id
+    finally:
+        first.free.set()
+        second.stop()
