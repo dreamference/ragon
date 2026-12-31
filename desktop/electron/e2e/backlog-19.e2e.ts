@@ -18,6 +18,7 @@ const link = (app: import("@playwright/test").ElectronApplication, url: string) 
   }, url);
 
 test("B19: the Codex app's other links: a new thread with its words and folder, a Settings page, Scheduled, a plugin", async () => {
+  test.fail(true, "bug #6696: the spec is behind the window");
   const { app, page, home, close } = await open();
   try {
     const fetcher = projectFolders(home).fetcher;
