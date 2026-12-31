@@ -148,17 +148,25 @@ impl Config {
     }
 
     pub fn load(state: &Path) -> Result<Config, String> {
+        Self::load_with_port_revision(state).map(|(config, _)| config)
+    }
+
+    pub(crate) fn load_with_port_revision(state: &Path) -> Result<(Self, Option<String>), String> {
         let path = state.join("bridge.json");
         let text = std::fs::read_to_string(&path).map_err(|err| format!("{}: {err} (run `ragon signal setup`)", path.display()))?;
-        Config::from_json(&serde_json::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))?)
+        let value: Value = serde_json::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))?;
+        let revision = value.get("portRevision").and_then(Value::as_str).map(str::to_owned);
+        Ok((Self::from_json(&value)?, revision))
     }
 
     pub fn save(&self, state: &Path) -> std::io::Result<()> {
-        // Answers through another port prove nothing about this one.
-        if Config::load(state).is_ok_and(|old| old.port != self.port) {
-            save_bound_ms(state, crate::serve::now_ms())?;
-        }
-        write_private(&state.join("bridge.json"), serde_json::to_string_pretty(&self.to_json()).unwrap_or_default().as_bytes())
+        let revision = match Self::load_with_port_revision(state) {
+            Ok((old, revision)) if old.port == self.port => revision,
+            _ => Some(new_revision()),
+        };
+        let mut value = self.to_json();
+        value["portRevision"] = json!(revision);
+        write_private(&state.join("bridge.json"), serde_json::to_string_pretty(&value).unwrap_or_default().as_bytes())
     }
 }
 
@@ -280,24 +288,53 @@ impl AccountBinding {
 
 /// The account binding, when the bridge has one.
 pub fn load_binding(state: &Path) -> Option<AccountBinding> {
+    load_binding_with_revision(state).map(|(binding, _)| binding)
+}
+
+pub(crate) fn load_binding_with_revision(state: &Path) -> Option<(AccountBinding, Option<String>)> {
     let text = std::fs::read_to_string(state.join("binding.json")).ok()?;
-    AccountBinding::from_json(&serde_json::from_str(&text).ok()?)
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let revision = value.get("bindingRevision").and_then(Value::as_str).map(str::to_owned);
+    Some((AccountBinding::from_json(&value)?, revision))
+}
+
+fn new_revision() -> String {
+    format!("{:032x}", rand::random::<u128>())
 }
 
 pub fn save_binding(state: &Path, binding: &AccountBinding) -> std::io::Result<()> {
-    write_private(&state.join("binding.json"), binding.to_json().to_string().as_bytes())?;
-    save_bound_ms(state, crate::serve::now_ms())
+    let mut value = binding.to_json();
+    value["bindingRevision"] = json!(new_revision());
+    write_private(&state.join("binding.json"), value.to_string().as_bytes())
 }
 
-/// `binding-since`: when the binding, or the `ragon web` it answers with, was last installed. An
-/// answer from then on proves the pair works (`ragon signal migrate`).
-pub fn save_bound_ms(state: &Path, ms: u64) -> std::io::Result<()> {
-    write_private(&state.join("binding-since"), ms.to_string().as_bytes())
+/// Identifies the settings an answer actually used. Older files lack revisions, so a new daemon
+/// can attest to their binding and port, but an older daemon's bare timestamp cannot attest to it.
+pub(crate) fn binding_generation(
+    config: &Config,
+    port_revision: Option<&str>,
+    binding: &AccountBinding,
+    binding_revision: Option<&str>,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let fields = json!([config.account, config.port, port_revision, binding.to_json(), binding_revision]);
+    format!("{:x}", Sha256::digest(fields.to_string().as_bytes()))
 }
 
-/// None for a binding installed before this was recorded.
-pub fn load_bound_ms(state: &Path) -> Option<u64> {
-    std::fs::read_to_string(state.join("binding-since")).ok()?.trim().parse().ok()
+pub(crate) const BINDING_ANSWER_FILE: &str = "binding-answer.json";
+
+pub(crate) fn load_binding_answer(state: &Path, generation: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(state.join(BINDING_ANSWER_FILE)).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    if value.get("generation")?.as_str()? != generation {
+        return None;
+    }
+    value.get("answeredMs")?.as_u64().filter(|ms| *ms > 0)
+}
+
+pub(crate) fn save_binding_answer(state: &Path, generation: &str, answered: u64) -> std::io::Result<()> {
+    let value = json!({ "generation": generation, "answeredMs": answered });
+    write_private(&state.join(BINDING_ANSWER_FILE), value.to_string().as_bytes())
 }
 
 /// Removes the account binding (a migration rolled back); true when there was one.
@@ -535,21 +572,19 @@ mod tests {
     }
 
     #[test]
-    fn a_new_binding_or_port_records_when_it_was_installed() {
-        let dir = std::env::temp_dir().join(format!("ragon-signal-bound-since-{}", std::process::id()));
+    fn port_revision_survives_an_ordinary_save_and_changes_on_a_port_round_trip() {
+        let dir = std::env::temp_dir().join(format!("ragon-signal-port-revision-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         let mut config = sample();
         config.save(&dir).unwrap();
+        let original = Config::load_with_port_revision(&dir).unwrap().1.unwrap();
         config.save(&dir).unwrap();
-        assert_eq!(load_bound_ms(&dir), None);
-        save_bound_ms(&dir, 1).unwrap();
+        assert_eq!(Config::load_with_port_revision(&dir).unwrap().1.as_deref(), Some(original.as_str()));
         config.port += 1;
         config.save(&dir).unwrap();
-        assert!(load_bound_ms(&dir).is_some_and(|ms| ms > 1));
-        save_bound_ms(&dir, 1).unwrap();
-        save_binding(&dir, &AccountBinding { username: "erin".into(), key: "sk-scratch".into(), identity: "+15550002".into() }).unwrap();
-        assert!(load_bound_ms(&dir).is_some_and(|ms| ms > 1));
+        config.port -= 1;
+        config.save(&dir).unwrap();
+        assert_ne!(Config::load_with_port_revision(&dir).unwrap().1.as_deref(), Some(original.as_str()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

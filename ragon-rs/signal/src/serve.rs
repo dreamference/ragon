@@ -181,6 +181,7 @@ struct Daemon {
     /// When the bridge last delivered an answer to the owner over the binding (status.json, for
     /// `ragon signal migrate`, which revokes the old device only after that).
     binding_answered_ms: Option<u64>,
+    binding_generation: Option<String>,
     signal: SignalCli,
     gate: Gate,
     bridge: Bridge,
@@ -328,6 +329,7 @@ struct DaemonStart<'a> {
     config: Config,
     cookie: String,
     fallback_cookie: Option<String>,
+    binding_generation: Option<String>,
     conversation_out: tokio::sync::watch::Sender<Option<Value>>,
     launch: &'a Launch,
     group_filter: Option<crate::rpc::GroupFilter>,
@@ -353,6 +355,8 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
     // Note to Self shows no typing: a status line shows the work instead (§19.8).
     bridge.status_line = matches!(start.config.mode, Mode::Linked { .. });
     bridge.delivery = start.config.delivery;
+    let binding_answered_ms = start.binding_generation.as_deref()
+        .and_then(|generation| state::load_binding_answer(start.state_dir, generation));
     let daemon = Daemon {
         state_dir: start.state_dir.to_path_buf(),
         runtime_dir: start.runtime_dir.map(Path::to_path_buf),
@@ -360,7 +364,8 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
         cookie: start.cookie,
         fallback_cookie: start.fallback_cookie,
         conversation_out: start.conversation_out,
-        binding_answered_ms: None,
+        binding_answered_ms,
+        binding_generation: start.binding_generation,
         signal,
         gate,
         bridge,
@@ -408,12 +413,15 @@ pub(crate) async fn serve_inner(
     runtime_dir: Option<&Path>,
     readiness: Option<&tokio::sync::watch::Sender<crate::sidecar::Phase>>,
 ) -> Result<(), Stop> {
-    let config = Config::load(state_dir)?;
+    let (config, port_revision) = Config::load_with_port_revision(state_dir)?;
     // The account binding wins (AUTH §14.1); the device cookie stays as the fallback until the
     // migration has seen the binding answer and revoked the old device.
-    let (cookie, fallback_cookie) = match state::load_binding(state_dir) {
-        Some(binding) => (binding.credential(), state::load_cookie(state_dir)),
-        None => (state::load_cookie(state_dir).ok_or_else(|| "the bridge is not paired with `ragon web` (run `ragon signal setup`)".to_string())?, None),
+    let (cookie, fallback_cookie, binding_generation) = match state::load_binding_with_revision(state_dir) {
+        Some((binding, revision)) => {
+            let generation = state::binding_generation(&config, port_revision.as_deref(), &binding, revision.as_deref());
+            (binding.credential(), state::load_cookie(state_dir), Some(generation))
+        }
+        None => (state::load_cookie(state_dir).ok_or_else(|| "the bridge is not paired with `ragon web` (run `ragon signal setup`)".to_string())?, None, None),
     };
     let conversation = open_conversation(state_dir, config.port, &cookie).await?;
     let conversation_out = conversation_writer(config.port, &cookie);
@@ -425,7 +433,7 @@ pub(crate) async fn serve_inner(
         let dir = state_dir.to_path_buf();
         std::sync::Arc::new(move |id: &str| groups::Groups::load(&dir).is_allowed(id)) as crate::rpc::GroupFilter
     });
-    let (mut daemon, mut messages) = start_daemon(DaemonStart { state_dir, runtime_dir, config, cookie, fallback_cookie, conversation_out, launch: &launch, group_filter, conversation: &conversation })?;
+    let (mut daemon, mut messages) = start_daemon(DaemonStart { state_dir, runtime_dir, config, cookie, fallback_cookie, binding_generation, conversation_out, launch: &launch, group_filter, conversation: &conversation })?;
     daemon.strangers = Strangers::from_admin_log(state_dir, now_ms()).unwrap_or_else(|err| {
         eprintln!("ragon signal: could not restore group refusal counts: {err}");
         Strangers::default()
@@ -787,6 +795,8 @@ impl Daemon {
                     // The binding key was refused: answer with the old device cookie, change nothing
                     // on disk, and say so in status.json; the next connection try is at once.
                     self.cookie = cookie;
+                    self.binding_answered_ms = None;
+                    self.binding_generation = None;
                     self.note_error("ragon web refused the binding key; answering with the device cookie until the binding is fixed".to_string());
                     return;
                 }
@@ -1331,8 +1341,19 @@ impl Daemon {
                 gone += 1;
             }
         }
-        if acked.is_some() && self.cookie.starts_with(agent::BEARER) && self.last_owner_message_ms.is_some() {
-            self.binding_answered_ms = Some(now_ms());
+        if acked.is_some()
+            && self.cookie.starts_with(agent::BEARER)
+            && self.last_owner_message_ms.is_some()
+            && let Some(generation) = self.binding_generation.as_deref()
+        {
+            let answered = now_ms();
+            if self.binding_answered_ms.is_none()
+                && let Err(err) = state::save_binding_answer(&self.state_dir, generation, answered)
+            {
+                eprintln!("ragon signal: could not record the binding answer: {err}");
+            } else {
+                self.binding_answered_ms = Some(answered);
+            }
         }
         self.timed_send(acked);
         let mut whole = gone >= reply.parts.len();
@@ -1728,6 +1749,7 @@ impl Daemon {
             // 0.9.8 device cookie), and when it last answered the owner over the binding.
             "credential": if self.cookie.starts_with(agent::BEARER) { "binding" } else { "device" },
             "bindingAnsweredMs": self.binding_answered_ms,
+            "bindingGeneration": self.binding_generation,
             "bridgeVersion": env!("CARGO_PKG_VERSION"),
             "signalCliVersion": self.config.signal_cli_version,
             "updatedMs": now_ms(),
@@ -2011,6 +2033,7 @@ mod tests {
             fallback_cookie: None,
             conversation_out,
             binding_answered_ms: None,
+            binding_generation: None,
             signal,
             gate: Gate::new(config.owner),
             bridge,
@@ -2765,7 +2788,7 @@ done
         };
         let (conversation_out, _rx) = tokio::sync::watch::channel(None);
         let conversation = Conversation::load(&dir);
-        let (daemon, _messages) = start_daemon(DaemonStart { state_dir: &dir, runtime_dir: None, config, cookie: "ragon_device=test".to_string(), fallback_cookie: None, conversation_out, launch: &launch, group_filter: None, conversation: &conversation }).unwrap_or_else(|_| panic!("start_daemon"));
+        let (daemon, _messages) = start_daemon(DaemonStart { state_dir: &dir, runtime_dir: None, config, cookie: "ragon_device=test".to_string(), fallback_cookie: None, binding_generation: None, conversation_out, launch: &launch, group_filter: None, conversation: &conversation }).unwrap_or_else(|_| panic!("start_daemon"));
         // Held before the reader's line arrives (the stand-in waits a second first).
         daemon.held_attachments.hold(["held.png".to_string()]);
         for _ in 0..100 {

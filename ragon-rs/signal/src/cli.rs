@@ -628,12 +628,15 @@ fn run_probe(args: &[String]) -> i32 {
 /// (never the key), whether it still holds the device cookie, its Signal number and its port.
 fn run_credential(args: &[String]) -> i32 {
     let state_dir = state_flag(args);
-    match Config::load(&state_dir) {
-        Ok(config) => {
-            let binding = state::load_binding(&state_dir).map(|b| serde_json::json!({ "username": b.username, "identity": b.identity }));
+    match Config::load_with_port_revision(&state_dir) {
+        Ok((config, port_revision)) => {
+            let bound = state::load_binding_with_revision(&state_dir);
+            let generation = bound.as_ref().map(|(binding, revision)| {
+                state::binding_generation(&config, port_revision.as_deref(), binding, revision.as_deref())
+            });
+            let binding = bound.map(|(b, _)| serde_json::json!({ "username": b.username, "identity": b.identity }));
             let cookie = state::load_cookie(&state_dir).is_some();
-            let bound_ms = state::load_bound_ms(&state_dir);
-            println!("{}", serde_json::json!({ "binding": binding, "boundMs": bound_ms, "cookie": cookie, "account": config.account, "port": config.port }));
+            println!("{}", serde_json::json!({ "binding": binding, "bindingGeneration": generation, "cookie": cookie, "account": config.account, "port": config.port }));
             0
         }
         Err(err) => {

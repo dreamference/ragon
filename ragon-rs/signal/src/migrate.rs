@@ -74,8 +74,7 @@ pub struct Plan {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Credential {
     pub bound_to: Option<String>,
-    /// When that binding, or its port, was installed; None when the bridge did not record it.
-    pub bound_ms: Option<u64>,
+    pub binding_generation: Option<String>,
     pub cookie: bool,
     pub number: String,
     pub port: u16,
@@ -86,7 +85,7 @@ impl Credential {
         let value: Value = serde_json::from_str(text.lines().rev().find(|l| l.trim_start().starts_with('{'))?).ok()?;
         Some(Credential {
             bound_to: value.pointer("/binding/username").and_then(Value::as_str).map(str::to_string),
-            bound_ms: value.get("boundMs").and_then(Value::as_u64),
+            binding_generation: value.get("bindingGeneration").and_then(Value::as_str).map(str::to_owned),
             cookie: value.get("cookie").and_then(Value::as_bool).unwrap_or(false),
             number: value.get("account").and_then(Value::as_str)?.to_string(),
             port: value.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok())?,
@@ -130,10 +129,12 @@ fn step(plan: &Plan, ops: &mut dyn Ops, what: &str, command: Vec<String>, stdin:
 /// Runs the migration; the exit status.
 pub fn migrate(plan: &Plan, ops: &mut dyn Ops) -> i32 {
     let state = plan.state();
-    let read = ops.run(&plan.as_bridge(&["credential", "--state", &state]), None);
-    let Some(before) = read.as_deref().ok().and_then(Credential::parse) else {
-        ops.say(&format!("❌ Could not read the bridge `{}`: {}", plan.instance.name(), read.err().unwrap_or_default().trim()));
-        return 1;
+    let before = match read_credential(plan, ops) {
+        Ok(before) => before,
+        Err(err) => {
+            ops.say(&format!("❌ Could not read the bridge `{}`: {}", plan.instance.name(), err.trim()));
+            return 1;
+        }
     };
     let needs_bind = before.bound_to.as_deref() != Some(plan.username.as_str());
     let needs_port = plan.port.is_some_and(|port| port != before.port);
@@ -149,12 +150,9 @@ pub fn migrate(plan: &Plan, ops: &mut dyn Ops) -> i32 {
         plan.username,
         plan.port.map(|p| format!(", answering with the ragon web on port {p}")).unwrap_or_default()
     ));
-    let mut started = ops.now_ms();
-    // A retry switches nothing: an answer since the standing binding was installed counts.
-    if !needs_bind && !needs_port {
-        started = before.bound_ms.unwrap_or(started);
-    }
-    if needs_bind || needs_port {
+    let switched = needs_bind || needs_port;
+    let started = switched.then(|| ops.now_ms());
+    if switched {
         if let Err(err) = switch(plan, ops, &before, needs_bind, needs_port) {
             ops.say(&format!("❌ {err}"));
             if !plan.dry_run {
@@ -173,7 +171,17 @@ pub fn migrate(plan: &Plan, ops: &mut dyn Ops) -> i32 {
         ops.say(&format!("✅ The bridge `{}` answers as {} with its binding key.", plan.instance.name(), plan.username));
         return 0;
     }
-    finish(plan, ops, started)
+    let current = if switched { read_credential(plan, ops).ok() } else { Some(before.clone()) };
+    let generation = current
+        .filter(|c| c.bound_to.as_deref() == Some(plan.username.as_str())
+            && c.port == plan.port.unwrap_or(before.port) && c.number == before.number)
+        .and_then(|c| c.binding_generation);
+    finish(plan, ops, started, generation.as_deref())
+}
+
+fn read_credential(plan: &Plan, ops: &mut dyn Ops) -> Result<Credential, String> {
+    let output = ops.run(&plan.as_bridge(&["credential", "--state", &plan.state()]), None)?;
+    Credential::parse(&output).ok_or_else(|| "invalid bridge credential".to_string())
 }
 
 /// Steps 2-4: back up, bind, set the port, start, probe.
@@ -228,6 +236,11 @@ fn roll_back(plan: &Plan, ops: &mut dyn Ops, before: &Credential, bound: bool) {
     let _ = step(plan, ops, "its settings as they were", words(&["sudo", "cp", "-a", &format!("{backup}/bridge.json"), &format!("{state}/bridge.json")]), None);
     if before.bound_to.is_some() {
         let _ = step(plan, ops, "its binding as it was", words(&["sudo", "cp", "-a", &format!("{backup}/binding.json"), &format!("{state}/binding.json")]), None);
+        let name = crate::state::BINDING_ANSWER_FILE;
+        let saved_answer = format!("{backup}/{name}");
+        if ops.run(&words(&["sudo", "test", "-f", &saved_answer]), None).is_ok() {
+            let _ = step(plan, ops, "its saved binding answer", words(&["sudo", "cp", "-a", &saved_answer, &format!("{state}/{name}")]), None);
+        }
     } else {
         let _ = step(plan, ops, "no binding, as before", plan.as_bridge(&["account-unbind", "--state", &state]), None);
     }
@@ -239,15 +252,23 @@ fn roll_back(plan: &Plan, ops: &mut dyn Ops, before: &Credential, bound: bool) {
 }
 
 /// Step 5: waits for an answer through the binding, then retires the cookie.
-fn finish(plan: &Plan, ops: &mut dyn Ops, started: u64) -> i32 {
+fn finish(plan: &Plan, ops: &mut dyn Ops, started: Option<u64>, generation: Option<&str>) -> i32 {
     let minutes = plan.wait.as_secs().div_ceil(60);
     ops.say(&format!(
         "Send a message in Signal's Note to Self now (anything; /help will do). The old device is revoked once Ragon has answered it through the binding (waiting up to {minutes} min)."
     ));
     let deadline = ops.now_ms() + u64::try_from(plan.wait.as_millis()).unwrap_or(u64::MAX);
     loop {
-        let answered = ops.status().and_then(|s| s.get("bindingAnsweredMs").and_then(Value::as_u64)).unwrap_or(0);
-        if answered >= started {
+        let answered = generation.is_some() && ops.status().is_some_and(|status| {
+            status.get("credential").and_then(Value::as_str) == Some("binding")
+                && status.get("webConnected").and_then(Value::as_bool) == Some(true)
+                && status.get("bindingGeneration").and_then(Value::as_str) == generation
+                && status.get("bindingAnsweredMs").and_then(Value::as_u64)
+                    .is_some_and(|answered| answered > 0 && started.is_none_or(|start| answered >= start))
+        });
+        if answered && read_credential(plan, ops).is_ok_and(|credential| {
+            credential.binding_generation.as_deref() == generation
+        }) {
             break;
         }
         if ops.now_ms() >= deadline {
@@ -313,6 +334,15 @@ mod tests {
             if line.starts_with("ragon-admin node user bind ") {
                 return Ok("{\"username\":\"erin\",\"key\":\"sk-ragon-secret\",\"identity\":\"+15550002\",\"id\":\"b1\"}\n".to_string());
             }
+            if line.contains(" account-bind --state ") || line.contains(" set-port --state ") {
+                let mut credential: Value = serde_json::from_str(&self.credential).unwrap();
+                credential["binding"] = json!({ "username": "erin" });
+                credential["bindingGeneration"] = json!("fixture-generation");
+                if let Some(port) = line.split_once(" --port ").and_then(|(_, port)| port.parse::<u16>().ok()) {
+                    credential["port"] = json!(port);
+                }
+                self.credential = credential.to_string();
+            }
             Ok(String::new())
         }
         fn status(&mut self) -> Option<Value> {
@@ -348,7 +378,7 @@ mod tests {
     }
 
     fn connected(at: u64, answered: Option<u64>) -> Value {
-        json!({ "credential": "binding", "webConnected": true, "updatedMs": at, "bindingAnsweredMs": answered })
+        json!({ "credential": "binding", "webConnected": true, "updatedMs": at, "bindingAnsweredMs": answered, "bindingGeneration": "fixture-generation" })
     }
 
     #[test]
@@ -414,7 +444,7 @@ mod tests {
         fake.statuses = vec![connected(1_000, None)];
         assert_eq!(migrate(&plan(None), &mut fake), WAITING);
         assert!(fake.ran("account-bind") && !fake.ran("revoke") && !fake.ran("forget-cookie"));
-        let mut again = Fake::new(json!({ "binding": { "username": "erin", "identity": "+15550002" }, "cookie": true, "account": "+15550002", "port": 8787 }));
+        let mut again = Fake::new(json!({ "binding": { "username": "erin", "identity": "+15550002" }, "bindingGeneration": "fixture-generation", "cookie": true, "account": "+15550002", "port": 8787 }));
         again.now = 50_000;
         again.statuses = vec![connected(50_000, Some(40_000)), connected(52_000, Some(51_000))];
         assert_eq!(migrate(&plan(None), &mut again), 0, "{:#?}", again.said);
