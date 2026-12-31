@@ -140,7 +140,7 @@ blockquote { color: #59636e; border-left: 3px solid #d1d9e0; margin: 0; padding-
 ${directed(renderMarkdown(markdown).replace(/<img class="found-image" src="([^"]*)" alt="([^"]*)"[^>]*>/g, (_, address: string, alt: string) => {
     // The page loads nothing: a picture is inside it, or the page says that it is not.
     const data = pictures.get(address);
-    return data ? `<img src="${data}" alt="${alt}">` : `<span>[Picture not included: ${alt}]</span>`;
+    return data ? `<img src="${data}" alt="${alt}">` : `<bdi>[Picture not included: ${alt}]</bdi>`;
   }))}
 </body></html>
 `;
