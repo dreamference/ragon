@@ -1599,6 +1599,64 @@ async fn an_approval_dropped_with_the_connection_is_reported_to_the_hub() {
     assert_eq!(inbound.try_recv().ok(), Some(ragon_chat::hub::Inbound::NotShown { chat, approval: "ab".into() }));
 }
 
+/// Nothing takes a frame while there is no subscription, so what is queued then is dropped at once:
+/// each approval is reported and the renderer is never held by a full queue.
+#[tokio::test]
+async fn approvals_are_reported_while_wecom_cannot_be_reached() {
+    let refusing = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap();
+    // Connections are taken into the backlog and the handshake is never answered.
+    let silent = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    for url in [format!("ws://{refusing}"), format!("ws://{}", silent.local_addr().unwrap())] {
+        let dir = scratch("unreachable-approval");
+        config().save(dir.path()).unwrap();
+        let timing = fast();
+        let (tx, frames) = mpsc::channel(1);
+        let (events, _events) = mpsc::channel(8);
+        let (hub, mut inbound) = mpsc::unbounded_channel();
+        let mut renderer = wecom::Renderer::new(dir.path().into(), Arc::default(), wecom::Replier::new(tx, &timing), &timing).with_hub(&hub);
+        let chat = format!("wecom:{OWNER}");
+        let request = ragon_chat::hub::WecomRequest { id: "r1".into(), member: OWNER.into() };
+        renderer.render(Outbound::WecomCallback { chat: chat.clone(), request }).await;
+        let link = tokio::spawn(wecom::Link::new(&url, &config(), dir.path().into(), events, frames, timing).run());
+        for id in ["a1", "a2", "a3"] {
+            let approval = Outbound::Approval { chat: chat.clone(), id: id.into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] };
+            tokio::time::timeout(Duration::from_secs(5), renderer.render(approval)).await.expect("the renderer is held by the queue");
+            let told = tokio::time::timeout(Duration::from_secs(5), inbound.recv()).await.expect("the approval is not reported");
+            assert_eq!(told, Some(ragon_chat::hub::Inbound::NotShown { chat: chat.clone(), approval: id.into() }), "{url}");
+        }
+        link.abort();
+    }
+}
+
+/// Access ends between two parts of a long approval: the rest is withheld, and that is said.
+#[tokio::test]
+async fn a_withheld_rest_of_an_approval_is_reported_to_the_hub() {
+    let dir = scratch("withheld-rest");
+    config().save(dir.path()).unwrap();
+    let timing = fast();
+    let (tx, mut frames) = mpsc::channel(1);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let mut renderer = wecom::Renderer::new(dir.path().into(), Arc::default(), wecom::Replier::new(tx, &timing), &timing).with_hub(&hub);
+    let chat = format!("wecom:{OWNER}");
+    let request = ragon_chat::hub::WecomRequest { id: "r1".into(), member: OWNER.into() };
+    renderer.render(Outbound::WecomCallback { chat: chat.clone(), request }).await;
+    let approval = Outbound::Approval { chat: chat.clone(), id: "ab".into(), text: "word ".repeat(2400), options: vec!["Approve once".into(), "Decline".into()] };
+    let revoke_midway = async {
+        // The first part fills the queue and the second waits for room.
+        settle().await;
+        WecomConfig { users: vec![NAMED.into()], ..config() }.save(dir.path()).unwrap();
+        // Kept, not dropped: these parts count as written.
+        let mut written = Vec::new();
+        while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_secs(1), frames.recv()).await {
+            written.push(frame);
+        }
+        written
+    };
+    let (_, written) = tokio::join!(renderer.render(approval), revoke_midway);
+    assert_eq!(written.len(), 2, "the parts before access ended");
+    assert_eq!(inbound.try_recv().ok(), Some(ragon_chat::hub::Inbound::NotShown { chat, approval: "ab".into() }));
+}
+
 #[tokio::test]
 async fn bug_3729_an_approval_that_wecom_does_not_take_is_reported_to_the_hub() {
     let dir = scratch("not-shown");
