@@ -38,6 +38,8 @@ struct Fake {
     may_not_ask: bool,
     /// People's sessions open on the node (AU-3).
     people: usize,
+    /// The start fails, and from then on nothing can be written in this folder.
+    fails_and_blocks: Option<std::path::PathBuf>,
 }
 
 impl Fake {
@@ -52,7 +54,7 @@ impl Fake {
         }
     }
     fn new() -> Self {
-        Self { timezone: None, running: 0, active_automation: None, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), started_automations: Vec::new(), started_projects: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
+        Self { timezone: None, running: 0, active_automation: None, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), started_automations: Vec::new(), started_projects: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0, fails_and_blocks: None }
     }
 }
 
@@ -115,6 +117,10 @@ impl Machine for Fake {
         self.started_projects.extend(file.cwds.get(project_index).cloned());
         self.started.push(record.run_id.clone());
         self.started_automations.push(file.id.clone());
+        if let Some(runs) = &self.fails_and_blocks {
+            block_dir(runs);
+            return Err("the runner is not installed".to_string());
+        }
         self.running += 1;
         Ok(())
     }
@@ -2492,8 +2498,11 @@ fn a_run_now_of_a_deleted_automation_is_given_up() {
 
 /// A file where the run records go: every `save_run` fails until [`unblock`] takes it away.
 fn block(rig: &Rig) {
-    let runs = rig.store.runs_dir("watch");
-    let _ = std::fs::remove_dir_all(&runs);
+    block_dir(&rig.store.runs_dir("watch"));
+}
+
+fn block_dir(runs: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(runs);
     std::fs::create_dir_all(runs.parent().unwrap()).unwrap();
     std::fs::write(runs, "in the way").unwrap();
 }
@@ -2540,4 +2549,143 @@ fn a_restart_after_an_unwritable_record_still_writes_it() {
     rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
     rig.tick(T0 + 5 * HOUR + 30 * MIN + 10_000);
     assert_eq!(rig.count(RunState::Missed), 4);
+}
+
+/// Ticks while no record of `watch` can be written, then twice more once it can.
+fn tick_blocked_then_free(rig: &mut Rig) {
+    block(rig);
+    let _ = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + 10 * MIN);
+    assert!(rig.store.find_run("run-gone").is_err(), "the store is blocked");
+    unblock(rig);
+    rig.machine.running = 0;
+    rig.tick(T0 + 11 * MIN);
+    rig.machine.running = 0;
+    rig.tick(T0 + 12 * MIN);
+}
+
+// Bug #2682: a request the API accepted keeps its id until its end is written, and so does the one behind it.
+#[test]
+#[ignore = "bug #2682"]
+fn a_run_now_that_cannot_run_any_more_is_kept_until_its_end_is_written() {
+    for (case, reason) in [("deleted", "this automation is gone"), ("moved", "this automation runs on another machine"), ("invalid", "invalid file:")] {
+        let mut rig = rig(HOURLY);
+        create(&rig.store, "other", AutomationKind::Cron, HOURLY, T0, None);
+        rig.tick(T0 + MIN);
+        assert!(rig.control.request_run("watch", "run-gone") && rig.control.request_run("other", "run-behind"));
+        let path = rig.store.automation_toml_path("watch");
+        let whole = std::fs::read_to_string(&path).unwrap();
+        match case {
+            "deleted" => drop(rig.store.remove_to_trash("watch", T0 + MIN).unwrap()),
+            "moved" => {
+                let sidecar = Sidecar { node: Some("box-b".to_string()), ..Sidecar::default() };
+                rig.store.update("watch", &AutomationPatch::default(), Some(&sidecar), T0 + MIN).unwrap();
+            }
+            _ => {
+                std::fs::write(&path, whole.replace("FREQ=HOURLY", "FREQ=NEVER")).unwrap();
+                assert!(!rig.store.load("watch").unwrap().is_valid());
+            }
+        }
+        block(&rig);
+        let _ = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + 10 * MIN);
+        unblock(&rig);
+        if case == "invalid" {
+            // Repaired in the meantime: the request ended when it could not run, and does not start now.
+            std::fs::write(&path, whole).unwrap();
+        }
+        rig.machine.running = 0;
+        rig.tick(T0 + 11 * MIN);
+        rig.tick(T0 + 12 * MIN);
+        let gone = rig.store.find_run("run-gone").unwrap_or_else(|err| panic!("{case}: {err}"));
+        assert_eq!(gone.state, RunState::Skipped, "{case}");
+        assert!(gone.skip_reason.as_deref().unwrap().starts_with(reason), "{case}: {gone:?}");
+        assert!(rig.store.find_run("run-behind").is_ok(), "{case}: the request behind it");
+        assert_eq!(rig.machine.started, ["run-behind"], "{case}");
+        assert_eq!(rig.machine.left.iter().filter(|id| *id == "run-gone").count(), 0, "{case}: it never stood in line");
+    }
+}
+
+#[test]
+#[ignore = "bug #2682"]
+fn a_second_run_now_whose_skip_cannot_be_written_loses_neither_itself_nor_the_one_behind_it() {
+    let mut rig = rig(HOURLY);
+    create(&rig.store, "other", AutomationKind::Cron, HOURLY, T0, None);
+    rig.machine.running = 1;
+    rig.control.request_run("watch", "run-first");
+    rig.tick(T0 + MIN);
+    assert!(rig.control.request_run("watch", "run-gone") && rig.control.request_run("other", "run-behind"));
+    tick_blocked_then_free(&mut rig);
+    assert_eq!(rig.store.find_run("run-gone").unwrap().skip_reason.as_deref(), Some("a run of this automation is already queued"));
+    let mut started = rig.machine.started.clone();
+    started.sort();
+    assert_eq!(started, ["run-behind", "run-first"]);
+}
+
+#[test]
+#[ignore = "bug #2682"]
+fn a_second_run_now_of_a_deleted_automation_gets_its_record_too() {
+    let mut rig = rig(HOURLY);
+    rig.machine.running = 1;
+    rig.control.request_run("watch", "run-first");
+    rig.tick(T0 + MIN);
+    rig.control.request_run("watch", "run-second");
+    // Its file was deleted by hand; the folder of its records is still there.
+    std::fs::create_dir_all(rig.store.runs_dir("watch")).unwrap();
+    std::fs::remove_dir_all(rig.store.automation_toml_path("watch").parent().unwrap()).unwrap();
+    rig.tick(T0 + 2 * MIN);
+    for id in ["run-first", "run-second"] {
+        assert_eq!(rig.store.find_run(id).unwrap().state, RunState::Skipped, "{id}");
+    }
+}
+
+// An automation in the trash took its records along: a request for it has no place for a record and ends at once.
+#[test]
+#[ignore = "bug #2682"]
+fn a_run_now_of_an_automation_in_the_trash_does_not_stay_in_the_queue() {
+    let mut rig = rig(HOURLY);
+    create(&rig.store, "other", AutomationKind::Cron, HOURLY, T0, None);
+    rig.machine.running = 1;
+    rig.control.request_run("watch", "run-first");
+    rig.control.request_run("other", "run-behind");
+    rig.tick(T0 + MIN);
+    rig.control.request_run("watch", "run-second");
+    rig.store.remove_to_trash("watch", T0 + MIN).unwrap();
+    rig.machine.running = 0;
+    assert_eq!(rig.tick(T0 + 2 * MIN).errors.len(), 2, "each request is named once");
+    assert_eq!(rig.machine.started, ["run-behind"]);
+    let after = rig.tick(T0 + 3 * MIN);
+    assert!(after.errors.is_empty(), "{:?}", after.errors);
+    assert!(!rig.store.runs_dir("watch").exists(), "the folder in the trash is not made again");
+}
+
+#[test]
+#[ignore = "bug #2682"]
+fn an_end_that_waits_to_be_written_survives_a_restart_and_the_administrators_switch() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + MIN);
+    rig.control.request_run("watch", "run-gone");
+    rig.store.remove_to_trash("watch", T0 + MIN).unwrap();
+    block(&rig);
+    let _ = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + 2 * MIN);
+    rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    rig.machine.disabled = true;
+    let _ = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + 3 * MIN);
+    unblock(&rig);
+    rig.machine.disabled = false;
+    rig.tick(T0 + 4 * MIN);
+    assert_eq!(rig.store.find_run("run-gone").unwrap().skip_reason.as_deref(), Some("this automation is gone"));
+}
+
+#[test]
+#[ignore = "bug #2682"]
+fn a_failed_start_whose_end_cannot_be_written_is_not_left_starting() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + MIN);
+    rig.machine.fails_and_blocks = Some(rig.store.runs_dir("watch"));
+    rig.control.request_run("watch", "run-gone");
+    let _ = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + 2 * MIN);
+    unblock(&rig);
+    rig.tick(T0 + 3 * MIN);
+    let record = rig.store.find_run("run-gone").unwrap();
+    assert_eq!((record.state, record.error.as_deref()), (RunState::Failed, Some("the runner is not installed")));
+    assert_eq!(rig.machine.started, ["run-gone"], "it is not started again");
 }
