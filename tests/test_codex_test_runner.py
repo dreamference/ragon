@@ -725,6 +725,10 @@ def test_codex_branded_builder_download_writes_the_response_to_the_path(tmp_path
     assert calls == [("https://example.invalid/nextest.tar.gz", DOWNLOAD_TIMEOUT_SECONDS)]
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32", strict=True, raises=KeyError,
+    reason="bug #6593: the fixture archive lacks the Windows executable name",
+)
 def test_ensure_nextest_handles_stamp_unsupported_target_network_error_and_valid_archive(
     tmp_path, monkeypatch
 ):
@@ -786,6 +790,10 @@ def test_ensure_nextest_handles_stamp_unsupported_target_network_error_and_valid
     assert CodexTestRunner.ensure_nextest() == str(tools)
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32", strict=True, raises=KeyError,
+    reason="bug #6593: the fixture archive lacks the Windows executable name",
+)
 def test_codex_test_runner_ensure_nextest_refuses_a_member_without_file_content(
     tmp_path, monkeypatch
 ):
