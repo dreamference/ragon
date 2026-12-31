@@ -343,8 +343,14 @@ fn elevated() -> std::io::Result<bool> {
     if read == 0 { Err(std::io::Error::last_os_error()) } else { Ok(elevation.TokenIsElevated != 0) }
 }
 
+// The launcher prints its display version, while the daemon reports its Cargo version.
 fn same_daemon_version(installed: Option<&str>, running: &str) -> bool {
-    installed == Some(running)
+    let Some(installed) = installed else { return false };
+    let installed = crate::update::strip_build_commit(installed);
+    let running = crate::update::strip_build_commit(running);
+    let installed_release = crate::update::release_form(installed);
+    let running_release = crate::update::release_form(running);
+    installed_release.as_deref().unwrap_or(installed) == running_release.as_deref().unwrap_or(running)
 }
 
 /// The last word of `ragon --version`.
