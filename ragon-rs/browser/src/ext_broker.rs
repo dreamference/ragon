@@ -319,8 +319,9 @@ impl Broker {
             }
             let mut link = link.lock().unwrap_or_else(|p| p.into_inner());
             for thread in ended {
-                // A server of the conversation may have come back meanwhile.
-                if users_left().get(&thread) != Some(&0) {
+                // A server of the conversation may have come back meanwhile. No entry means it
+                // ended and a new conversation took its place, so its window is still to close.
+                if users_left().get(&thread).is_some_and(|users| *users > 0) {
                     continue;
                 }
                 // A conversation that never opened a window is refused, which changes nothing.
@@ -1120,7 +1121,6 @@ mod tests {
     /// The connection of an ended conversation is stopped between counting it out and closing its
     /// window, and a new conversation takes its place in the full table meanwhile.
     #[test]
-    #[should_panic(expected = "bug #6709: the evicted conversation's window was never closed")]
     fn an_evicted_conversation_still_loses_its_window() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::mpsc;
@@ -1175,7 +1175,7 @@ mod tests {
         while closed().is_empty() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(closed(), ["watched"], "bug #6709: the evicted conversation's window was never closed");
+        assert_eq!(closed(), ["watched"], "the evicted conversation's window was never closed");
         stop.store(true, Ordering::SeqCst);
         drop((others, new));
         handle.join().unwrap();
