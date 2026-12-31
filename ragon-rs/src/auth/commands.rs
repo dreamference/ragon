@@ -1237,6 +1237,41 @@ pub const SIGNAL_KIND: &str = "signal";
 /// `ragon web` by a device cookie, as before.
 pub const PAIR_NO_ACCOUNTS: i32 = 3;
 
+/// `ragon pair signal --identity +NUMBER --remove`, what `ragon signal remove` and a failed setup run:
+/// ends the signed-in user's binding of that Signal account, which also revokes its key. Nothing to
+/// end (no accounts, or no such binding) is success.
+#[cfg(any(unix, windows))]
+async fn unbind_signal(identity: &str, gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
+    if super::gate_accounts_lenient(gate).await == Some(false) {
+        return Ok(Outcome::done(0));
+    }
+    let by_hand = format!("Signal {identity} may still be bound to your account: remove it on the Account page under Bindings.");
+    let primary = connect(gate, codex_home).await?;
+    if primary.bearer().is_none() {
+        writeln!(io.out, "Not signed in. {by_hand}")?;
+        return Ok(Outcome::done(1));
+    }
+    let response = primary.authed_json(reqwest::Method::GET, "/ragon/v1/bindings", None).await?;
+    let status = response.status();
+    let doc: Value = response.json().await.unwrap_or(Value::Null);
+    let Some(bindings) = doc.get("bindings").and_then(Value::as_array).filter(|_| status.is_success()) else {
+        writeln!(io.out, "{} answered {}. {by_hand}", primary.primary_name(), status.as_u16())?;
+        return Ok(Outcome::done(1));
+    };
+    for binding in bindings.iter().filter(|b| b["chat_kind"] == SIGNAL_KIND && b["chat_identity"] == identity) {
+        let Some(id) = binding["id"].as_str().map(str::to_string).or_else(|| binding["id"].as_u64().map(|id| id.to_string())) else {
+            writeln!(io.out, "{by_hand}")?;
+            return Ok(Outcome::done(1));
+        };
+        let response = primary.authed_json(reqwest::Method::DELETE, &format!("/ragon/v1/bindings/{id}"), None).await?;
+        if !response.status().is_success() && response.status().as_u16() != 404 {
+            writeln!(io.out, "{} answered {}. {by_hand}", primary.primary_name(), response.status().as_u16())?;
+            return Ok(Outcome::done(1));
+        }
+    }
+    Ok(Outcome::done(0))
+}
+
 /// `ragon pair signal --identity +NUMBER --out FILE`, what `ragon signal setup` runs once the QR
 /// link is done (AUTH §14.1): the signed-in user gives the password again, the primary mints a
 /// pairing code for that user, and this machine redeems it at once with the node's service key for
@@ -1249,8 +1284,13 @@ pub const PAIR_NO_ACCOUNTS: i32 = 3;
 #[cfg(any(unix, windows))]
 async fn pair_signal(args: &[String], resolve_gate: impl std::future::Future<Output = anyhow::Result<String>>, codex_home: &Path, profile: Option<&Path>, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    if args.iter().any(|a| a == "--remove")
+        && let Some(identity) = flag("--identity")
+    {
+        return unbind_signal(&identity, &resolve_gate.await?, codex_home, io).await;
+    }
     let (Some(identity), Some(out)) = (flag("--identity"), flag("--out")) else {
-        writeln!(io.out, "Usage: ragon pair signal --identity +NUMBER --out FILE (ragon signal setup runs it)")?;
+        writeln!(io.out, "Usage: ragon pair signal --identity +NUMBER --out FILE (ragon signal setup runs it), or --remove to end the binding")?;
         return Ok(Outcome::done(2));
     };
     let gate = &resolve_gate.await?;

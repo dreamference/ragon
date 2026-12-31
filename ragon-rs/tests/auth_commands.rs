@@ -1509,7 +1509,6 @@ async fn an_account_is_created_only_after_the_replacement_is_agreed() {
 
 /// `ragon signal remove` ends the bridge's binding with this command.
 #[tokio::test]
-#[ignore = "bug #4833"]
 async fn pair_signal_remove_ends_that_signal_binding_only() {
     let (stub, home) = (stub(&[]), tempdir("unbind"));
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
