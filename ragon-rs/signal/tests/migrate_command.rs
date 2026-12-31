@@ -1,8 +1,7 @@
 //! `ragon signal migrate` through the command, on a scratch node: every program it runs (`sudo`,
 //! `ragon`, `ragon-admin`, `install`, `cp`, `date`) is a shell stand-in that is alone on PATH, so
 //! no unit, account or bridge of this machine is touched. The bridge's status file is the one the
-//! command reads under the scratch root. One test, alone in its binary, because it sets PATH, HOME
-//! and CODEX_HOME for the whole process.
+//! command reads under the scratch root. The command fixtures serialize changes to the process environment.
 
 #![cfg(unix)] // This test exercises the systemd user interface.
 
@@ -88,7 +87,7 @@ esac
         program(&bin.join(name), &record(name));
     }
     program(&bin.join("date"), "echo 20261222T000000Z\n");
-    // SAFETY: this binary has this one test, so no other thread reads the environment.
+    // SAFETY: all command fixtures hold ENV_LOCK while accessing the process environment.
     unsafe {
         std::env::set_var("PATH", &bin);
         std::env::set_var("HOME", &home);
@@ -137,8 +136,41 @@ esac
     assert!(!ran.contains("web revoke") && !ran.contains("forget-cookie"), "{ran}");
 }
 
+#[derive(Clone, Copy)]
+enum Retry {
+    Unchanged,
+    BindingReplaced,
+    PortRoundTrip,
+    PortRolledBack,
+    Legacy,
+}
+
 #[test]
 fn retry_accepts_answer_between_runs() {
+    check_retry(Retry::Unchanged);
+}
+
+#[test]
+fn retry_requires_an_answer_for_the_replacement_binding() {
+    check_retry(Retry::BindingReplaced);
+}
+
+#[test]
+fn retry_requires_an_answer_after_a_port_round_trip() {
+    check_retry(Retry::PortRoundTrip);
+}
+
+#[test]
+fn retry_accepts_original_answer_after_rolling_back_port() {
+    check_retry(Retry::PortRolledBack);
+}
+
+#[test]
+fn retry_of_older_binding_requires_a_proof_from_the_upgraded_bridge() {
+    check_retry(Retry::Legacy);
+}
+
+fn check_retry(scenario: Retry) {
     let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ragon-signal-migrate-retry-{}",
@@ -169,15 +201,25 @@ fn retry_accepts_answer_between_runs() {
     };
     let before_switch = now_ms() - 60_000;
     let log = dir.join("ran.log");
+    let backup = dir.join("backup");
+    let fail_probe = dir.join("fail-probe");
     let bridge_exe = env!("CARGO_BIN_EXE_ragon-signal");
     let record = |name: &str| format!("printf '%s %s\\n' {name} \"$*\" >> '{}'\n", log.display());
     program(
         &bin.join("sudo"),
         &format!(
             r#"{record}case "$*" in
-  *" probe --state "*) echo '{{"ok":true}}' ;;
+  *" probe --state "*) [ ! -e '{fail_probe}' ] ;;
+  "cp -a /var/lib/ragon-signal-work "*) /bin/cp -a '{state_dir}' '{backup}' ;;
+  "cp -a "*" /var/lib/ragon-signal-work/bridge.json") /bin/cp -a '{backup}/bridge.json' '{state_dir}/bridge.json' ;;
+  "cp -a "*" /var/lib/ragon-signal-work/binding.json") /bin/cp -a '{backup}/binding.json' '{state_dir}/binding.json' ;;
+  "test -f "*"binding-answer.json") [ -f '{backup}/binding-answer.json' ] ;;
+  "cp -a "*" /var/lib/ragon-signal-work/binding-answer.json") /bin/cp -a '{backup}/binding-answer.json' '{state_dir}/binding-answer.json' ;;
   *" credential --state "*) exec '{bridge_exe}' credential --state '{state_dir}' ;;
   *" account-bind --state "*) exec '{bridge_exe}' account-bind --state '{state_dir}' ;;
+  *" set-port --state "*)
+    '{bridge_exe}' set-port --state '{state_dir}' --port "${{8}}" || exit $?
+    echo '{{"generation":"tentative-generation","answeredMs":1}}' > '{state_dir}/binding-answer.json' ;;
   *" account-unbind --state "*) exec '{bridge_exe}' account-unbind --state '{state_dir}' ;;
   *" forget-cookie --state "*) exec '{bridge_exe}' forget-cookie --state '{state_dir}' ;;
   "systemctl start "*) now=$(($(/bin/date +%s) * 1000 + 3600000))
@@ -189,6 +231,8 @@ esac
             state_dir = state_dir.display(),
             status = status.display(),
             before_switch = before_switch,
+            backup = backup.display(),
+            fail_probe = fail_probe.display(),
         ),
     );
     program(
@@ -215,15 +259,16 @@ esac
         home: None,
         service_home: None,
     };
-    let migrate_once = || {
+    let migrate_once = |extra: &[&str]| {
         let _ = std::fs::remove_file(&log);
-        let line = words(&["migrate", "--name", "work", "--account", "erin", "--wait", "0"]);
+        let mut line = words(&["migrate", "--name", "work", "--account", "erin", "--wait", "0"]);
+        line.extend(words(extra));
         let code = run(&line, &invocation);
         (code, std::fs::read_to_string(&log).unwrap_or_default())
     };
 
     // Initial run installs the binding; an answer predating the switch does not retire the cookie.
-    let (code, ran) = migrate_once();
+    let (code, ran) = migrate_once(&[]);
     assert_eq!(code, ragon_signal::migrate::WAITING, "{ran}");
     assert_eq!(
         ragon_signal::state::load_binding(&state_dir).unwrap().username,
@@ -234,7 +279,7 @@ esac
 
     // A retry while the only recorded answer still predates the switch keeps waiting.
     std::thread::sleep(Duration::from_millis(10));
-    let (code, ran) = migrate_once();
+    let (code, ran) = migrate_once(&[]);
     assert_eq!(code, ragon_signal::migrate::WAITING, "{ran}");
     assert!(ragon_signal::state::load_cookie(&state_dir).is_some());
     assert!(!ran.contains("web revoke") && !ran.contains("forget-cookie"), "{ran}");
@@ -260,54 +305,72 @@ esac
     ragon_signal::state::write_status(&runtime_dir, &answer).unwrap();
     std::thread::sleep(Duration::from_millis(20));
 
-    // A replacement binding can have the same account and port, but its process must answer
-    // for the replacement. A late status write by the previous process cannot retire the cookie.
-    let old_binding = ragon_signal::state::load_binding(&state_dir).unwrap();
-    ragon_signal::state::save_binding(&state_dir, &old_binding).unwrap();
-    let mut stale: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&status).unwrap()).unwrap();
-    stale["bindingAnsweredMs"] = json!(now_ms() + 60_000);
-    ragon_signal::state::write_status(&runtime_dir, &stale).unwrap();
     let assert_waits = |what: &str| {
-        let (code, ran) = migrate_once();
+        let (code, ran) = migrate_once(&[]);
         assert_eq!(code, ragon_signal::migrate::WAITING, "{what}:\n{ran}");
         assert!(ragon_signal::state::load_cookie(&state_dir).is_some());
         assert!(!ran.contains("web revoke") && !ran.contains("forget-cookie"), "{ran}");
     };
-    assert_waits("previous binding's answer was accepted");
-
-    std::fs::write(state_dir.join("binding.json"), &original_binding).unwrap();
-    let mut config = ragon_signal::state::Config::load(&state_dir).unwrap();
-    config.port += 1;
-    config.save(&state_dir).unwrap();
-    config.port -= 1;
-    config.save(&state_dir).unwrap();
-    assert_waits("answer from before the port switched away and back was accepted");
-
-    // Rollback restores both generation components, so the original answer is valid again.
-    std::fs::write(state_dir.join("binding.json"), &original_binding).unwrap();
-    std::fs::write(state_dir.join("bridge.json"), &original_config).unwrap();
-    ragon_signal::state::write_status(&runtime_dir, &answer).unwrap();
-    let (code, ran) = migrate_once();
-    assert_eq!(code, 0, "rollback did not restore the answer's generation:\n{ran}");
-    assert_eq!(ragon_signal::state::load_cookie(&state_dir), None);
-
-    // A prior release's binding has no revision or date. An untagged status is unsafe,
-    // but after the upgraded daemon answers, a subsequent retry can finish it.
-    ragon_signal::state::save_cookie(&state_dir, "ragon_device=scratch").unwrap();
-    std::fs::write(state_dir.join("binding.json"), old_binding.to_json().to_string()).unwrap();
-    if state_dir.join("binding-since").exists() {
-        std::fs::remove_file(state_dir.join("binding-since")).unwrap();
+    let mut stale = answer.clone();
+    stale["bindingAnsweredMs"] = json!(now_ms() + 60_000);
+    match scenario {
+        Retry::Unchanged => {}
+        Retry::BindingReplaced => {
+            let binding = ragon_signal::state::load_binding(&state_dir).unwrap();
+            ragon_signal::state::save_binding(&state_dir, &binding).unwrap();
+            ragon_signal::state::write_status(&runtime_dir, &stale).unwrap();
+            assert_waits("previous binding's answer was accepted");
+            return;
+        }
+        Retry::PortRoundTrip => {
+            let mut config = ragon_signal::state::Config::load(&state_dir).unwrap();
+            config.port += 1;
+            config.save(&state_dir).unwrap();
+            config.port -= 1;
+            config.save(&state_dir).unwrap();
+            ragon_signal::state::write_status(&runtime_dir, &stale).unwrap();
+            assert_waits("answer from before the port switched away and back was accepted");
+            return;
+        }
+        Retry::PortRolledBack => {
+            std::fs::remove_dir_all(&backup).unwrap();
+            std::fs::write(&fail_probe, "").unwrap();
+            let proof_path = state_dir.join("binding-answer.json");
+            let original_proof = json!({
+                "generation": answer["bindingGeneration"],
+                "answeredMs": answered_between_runs,
+            });
+            std::fs::write(&proof_path, original_proof.to_string()).unwrap();
+            let (code, ran) = migrate_once(&["--port", "8790"]);
+            assert_eq!(code, 1, "{ran}");
+            assert!(ran.contains(" port 8790") || ran.contains(" --port 8790"), "{ran}");
+            assert!(ran.contains("/bridge.json /var/lib/ragon-signal-work/bridge.json"), "{ran}");
+            assert!(!ran.contains("web revoke") && !ran.contains("forget-cookie"), "{ran}");
+            assert_eq!(std::fs::read(state_dir.join("binding.json")).unwrap(), original_binding);
+            assert_eq!(std::fs::read(state_dir.join("bridge.json")).unwrap(), original_config);
+            let restored: serde_json::Value = serde_json::from_slice(&std::fs::read(proof_path).unwrap()).unwrap();
+            assert_eq!(restored, original_proof, "rollback did not restore the binding answer");
+            let mut restarted = answer;
+            restarted["bindingGeneration"] = restored["generation"].clone();
+            restarted["bindingAnsweredMs"] = restored["answeredMs"].clone();
+            ragon_signal::state::write_status(&runtime_dir, &restarted).unwrap();
+        }
+        Retry::Legacy => {
+            let binding = ragon_signal::state::load_binding(&state_dir).unwrap();
+            std::fs::write(state_dir.join("binding.json"), binding.to_json().to_string()).unwrap();
+            if state_dir.join("binding-since").exists() {
+                std::fs::remove_file(state_dir.join("binding-since")).unwrap();
+            }
+            stale.as_object_mut().unwrap().remove("bindingGeneration");
+            ragon_signal::state::write_status(&runtime_dir, &stale).unwrap();
+            assert_waits("untagged answer for an older installation was accepted");
+            let mut upgraded = answer;
+            upgraded["bindingGeneration"] = credential()["bindingGeneration"].clone();
+            ragon_signal::state::write_status(&runtime_dir, &upgraded).unwrap();
+        }
     }
-    let mut legacy_answer = stale;
-    legacy_answer.as_object_mut().unwrap().remove("bindingGeneration");
-    ragon_signal::state::write_status(&runtime_dir, &legacy_answer).unwrap();
-    assert_waits("untagged answer for an older installation was accepted");
-    legacy_answer["bindingGeneration"] = credential()["bindingGeneration"].clone();
-    legacy_answer["bindingAnsweredMs"] = json!(answered_between_runs);
-    ragon_signal::state::write_status(&runtime_dir, &legacy_answer).unwrap();
 
-    let (code, ran) = migrate_once();
+    let (code, ran) = migrate_once(&[]);
     assert_eq!(code, 0, "retry ignored answer sent between runs:\n{ran}");
     assert!(!ran.contains("account-bind") && !ran.contains("systemctl"), "{ran}");
     assert!(

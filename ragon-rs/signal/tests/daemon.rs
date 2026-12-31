@@ -752,9 +752,20 @@ async fn a_bound_bridge_answers_with_its_key_and_falls_back_to_the_cookie_when_i
         if refuse {
             assert_eq!(seen_credentials.last().map(String::as_str), Some("ragon_device=test"), "{seen_credentials:?}");
             assert!(status["bindingAnsweredMs"].is_null(), "{status}");
+            assert!(status["bindingGeneration"].is_null(), "fallback reported binding proof");
+            assert!(!state.join("binding-answer.json").exists(), "fallback saved binding proof");
             assert!(status["lastError"].as_str().unwrap_or_default().contains("refused the binding key"), "{status}");
         } else {
             assert_eq!(status["credential"], "binding");
+            let credential = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-signal"))
+                .args(["credential", "--state"]).arg(&state).output().unwrap();
+            assert!(credential.status.success());
+            let credential: Value = serde_json::from_slice(&credential.stdout).unwrap();
+            assert!(status["bindingGeneration"].is_string(), "answer carried no binding generation");
+            assert_eq!(status["bindingGeneration"], credential["bindingGeneration"]);
+            let proof: Value = serde_json::from_slice(&std::fs::read(state.join("binding-answer.json")).unwrap()).unwrap();
+            assert_eq!(proof["generation"], credential["bindingGeneration"]);
+            assert!(proof["answeredMs"].as_u64().unwrap() <= status["bindingAnsweredMs"].as_u64().unwrap());
             assert!(seen_credentials.iter().all(|c| c.starts_with("Bearer ")), "{seen_credentials:?}");
         }
         // Nothing on disk was lost either way.
