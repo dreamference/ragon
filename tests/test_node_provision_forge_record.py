@@ -230,13 +230,7 @@ class MachineSession(FakeSession):
             for line in read.splitlines():
                 key, _, value = line.partition("=")
                 self.machine.state[key] = value
-        return super().run(
-            script,
-            input_text=input_text,
-            terminal=terminal,
-            secret_input=secret_input,
-            timeout=timeout,
-        )
+        return super().run(script, input_text, terminal, secret_input, timeout)
 
     def run_admin(self, arguments, timeout=None, docker=False):
         done = super().run_admin(arguments, timeout, docker)

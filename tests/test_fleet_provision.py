@@ -590,9 +590,9 @@ class FakeSession:
             )
         return subprocess.CompletedProcess(script, 0, "", "")
 
-    def _run_with_model_hashes(self, run, script, input_text=None, **options):
+    def _run_with_model_hashes(self, run, script, input_text=None, *args, **options):
         if "sha256sum" not in script:
-            return run(self, script, input_text=input_text, **options)
+            return run(self, script, input_text, *args, **options)
         checksums = {
             "weights.safetensors": hashlib.sha256(b"weights").hexdigest(),
             "config.json": hashlib.sha256(b"{}").hexdigest(),
@@ -641,7 +641,9 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(
         FakeSession,
         "run",
-        lambda self, script, **options: self._run_with_model_hashes(run, script, **options),
+        lambda self, script, *args, **options: self._run_with_model_hashes(
+            run, script, *args, **options
+        ),
     )
     monkeypatch.setattr(node_provisioner, "FleetSession", FakeSession)
     monkeypatch.setattr(
