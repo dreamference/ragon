@@ -1057,7 +1057,7 @@ class NodePairing:
             LookupError: The node is not on the network; its remembered address was not tried. Or
                 the request has to wait for `check_old_pairing`.
         """
-        bounded: dict[str, float] = {} if wait_s is None else {"wait_s": wait_s}
+        bounded: dict[str, Any] = {} if wait_s is None else {"wait_s": wait_s}
         if known_hosts is None:  # a private pin file is a pairing of now
             cls.check_old_pairing(record, request, **bounded)
         address = cls.resolve(record, **bounded)
@@ -3040,7 +3040,8 @@ class NodePairing:
                 question = cls._question(record)  # finding the node may rewrite its record
             if known_hosts is None:
                 listing = request == LIST_REQUEST and timeout is not None
-                argv = cls.ssh_command(record, request, **({"wait_s": timeout} if listing else {}))
+                bounded: dict[str, Any] = {"wait_s": timeout} if listing else {}
+                argv = cls.ssh_command(record, request, **bounded)
             else:
                 argv = cls.ssh_command(record, request, known_hosts=known_hosts)
             if known_hosts is None and request == INFO_OPERATION and capture and input_text is None:
