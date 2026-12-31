@@ -1,5 +1,5 @@
 # Writes a file so that a write that fails leaves the text it had (patch 0070, tracker #2060). Its own
-# crate without dependencies, because Codex's exec-server calls it and ragon-same-file, which holds
+# crate kept apart from Codex, because Codex's exec-server calls it and ragon-same-file, which holds
 # the other checks of `apply_patch`, depends on exec-server.
 [package]
 name = "ragon-whole-write"
@@ -12,5 +12,5 @@ publish = false
 name = "ragon_whole_write"
 path = "src/lib.rs"
 
-[dev-dependencies]
+[dependencies]
 tempfile = { workspace = true }

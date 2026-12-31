@@ -105,12 +105,11 @@ fn copy_with(source: &Path, target: &Path, marked: bool) -> io::Result<()> {
                     hook();
                 }
             });
-            let copied = std::fs::copy(source, target);
-            // A link to a file that was not there yet stays; half of a new file is no file.
-            if copied.is_err() && std::fs::symlink_metadata(target).is_ok_and(|now| now.is_file()) {
-                let _ = std::fs::remove_file(target);
+            match copy_new(source, target) {
+                // A concurrent writer published first. Use the existing-file copy path.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                result => return result,
             }
-            return copied.map(|_| ());
         }
         // A device or a pipe has no text to keep; for the rest the copy gives the error.
         _ => return std::fs::copy(source, target).map(|_| ()),
@@ -163,6 +162,26 @@ fn copy_with(source: &Path, target: &Path, marked: bool) -> io::Result<()> {
                 .find_map(|folder| keep(folder, old))
         })
     })
+}
+
+/// Stage a new copy beside the destination, then publish it without replacing an existing file.
+fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
+    // Follow dangling links as std::fs::copy would. The link itself is never replaced.
+    let mut place = target.to_path_buf();
+    for _ in 0..40 {
+        match (std::fs::read_link(&place), place.parent()) {
+            (Ok(link), Some(parent)) => place = parent.join(link),
+            _ => break,
+        }
+    }
+
+    let parent = place.parent().filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stage = tempfile::Builder::new().prefix(".ragon-copy-").tempdir_in(parent)?;
+    let file = stage.path().join("copy");
+    std::fs::copy(source, &file)?;
+    tempfile::TempPath::try_from_path(file)?.persist_noclobber(place)?;
+    Ok(())
 }
 
 /// Where Windows keeps the mark of a file from the internet. `CopyFileExW`, which `std::fs::copy`
@@ -692,8 +711,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6254: failed copy removes a file created by another writer"]
-    fn a_failed_copy_leaves_a_file_it_did_not_create() {
+        fn a_failed_copy_leaves_a_file_it_did_not_create() {
         let folder = tempfile::tempdir().unwrap();
         let source = folder.path().join("source");
         let target = folder.path().join("target");
