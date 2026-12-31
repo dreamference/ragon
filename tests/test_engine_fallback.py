@@ -13,7 +13,7 @@ from dreamference.cli import dreamference_cli_controller as controller
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.hardware.model_matrix_registry import ENGINE_RAGON, ENGINE_SGLANG
 from dreamference.vllm_server import DiffusionServerManager, VLLMServerManager
-from dreamference.vllm_server.container_record import LaunchOrigin
+from dreamference.vllm_server.container_record import LaunchOrigin, PortTransition
 
 
 class _Monitor:
@@ -92,6 +92,103 @@ def test_a_default_engine_that_cannot_start_is_replaced_by_sglang_with_one_warni
     assert len(warnings) == 1 and warnings[0].startswith("⚠️")
     assert "--engine ragon" in warnings[0] and "--engine sglang" in warnings[0]
     assert "server_engine" in warnings[0]
+
+
+def test_fatal_default_engine_is_stopped_before_fallback_preflight(monkeypatch):
+    _Harness(monkeypatch, "fatal")
+    running = True
+
+    def stop(manager, port=8000, *, container_id=None):
+        nonlocal running
+        assert container_id == "current"
+        running = False
+        return True
+
+    def start(manager, *, engine, **kwargs):
+        if engine == ENGINE_SGLANG:
+            assert not running, "the failed engine still holds memory during preflight"
+            raise RuntimeError("fallback preflight refused")
+        manager.launched_container_id = "current"
+
+    real_run = subprocess.run
+
+    def docker(command, *args, **kwargs):
+        if command[:2] != ["docker", "inspect"]:
+            return real_run(command, *args, **kwargs)
+        state = "current false 0 true" if running else "current false 143 false"
+        return subprocess.CompletedProcess(command, 0, stdout=state)
+
+    monkeypatch.setattr(VLLMServerManager, "stop_server", stop)
+    monkeypatch.setattr(VLLMServerManager, "start_server", start)
+    monkeypatch.setattr(subprocess, "run", docker)
+    with pytest.raises(RuntimeError, match="fallback preflight refused"):
+        DreamferenceCLIController.run_cli(["server", "start"])
+    assert not running
+
+
+def test_overtaken_fallback_does_not_publish_loading(monkeypatch):
+    from dreamference.node import NodeAdvertiser
+    from dreamference.node.node_service_file import NodeServiceFile
+
+    harness = _Harness(monkeypatch, "pull")
+    prepare = DreamferenceCLIController._prepare_model_load
+    states = []
+    starting = NodeAdvertiser.on_server_starting
+
+    def record(model, port):
+        states.append("loading")
+        starting(model, port)
+
+    def overtaken(manager, *args):
+        if manager.fallback_origin is not None:
+            DreamferenceCLIController.run_cli(["server", "stop"])
+            states.append("stopped")
+        return prepare(manager, *args)
+
+    monkeypatch.setattr(NodeAdvertiser, "on_server_starting", record)
+    monkeypatch.setattr(DreamferenceCLIController, "_prepare_model_load", staticmethod(overtaken))
+    with pytest.raises(SystemExit, match="stopped or replaced"):
+        DreamferenceCLIController.run_cli(["server", "start"])
+    assert states == ["loading", "stopped"]
+    assert NodeServiceFile.read()["state"] == "stopped"
+    assert len(harness.engines) == 1
+
+
+@pytest.mark.parametrize("docker_state", ["current false 137 false", "current true 1 false"])
+def test_memory_guard_exit_cancels_fallback_before_staging(monkeypatch, capsys, docker_state):
+    _Harness(monkeypatch, "stopped")
+    launches = []
+
+    def start(manager, *, engine, **kwargs):
+        launches.append(engine)
+        manager.launched_container_id = "current"
+        if engine == ENGINE_SGLANG:
+            pytest.fail("memory-guard exit reached SGLang preflight")
+
+    real_run = subprocess.run
+
+    def docker(command, *args, **kwargs):
+        if command[:2] != ["docker", "inspect"]:
+            return real_run(command, *args, **kwargs)
+        return subprocess.CompletedProcess(command, 0, stdout=docker_state)
+
+    monkeypatch.setattr(VLLMServerManager, "start_server", start)
+    monkeypatch.setattr(subprocess, "run", docker)
+    with pytest.raises(SystemExit, match="killed or ran out of memory"):
+        DreamferenceCLIController.run_cli(["server", "start"])
+    assert len(launches) == 1
+    assert "serving with SGLang instead" not in capsys.readouterr().out
+
+
+def test_docker_stop_refusal_keeps_current_launch_generation(monkeypatch):
+    with PortTransition.locked(8000) as transition:
+        generation = transition.advance()
+    monkeypatch.setattr(VLLMServerManager, "stop_server", lambda self, port: False)
+    with pytest.raises(SystemExit) as raised:
+        DreamferenceCLIController.run_cli(["server", "stop"])
+    assert raised.value.code == 1
+    with PortTransition.locked(8000) as transition:
+        assert transition.generation() == generation
 
 
 def test_failed_image_preflights_preserve_the_old_server(monkeypatch):
