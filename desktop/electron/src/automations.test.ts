@@ -214,6 +214,65 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  describe("an automation whose ragon.toml cannot be read (bug #6145)", () => {
+    const route = "/api/automations/hand-edited";
+    const broken = 'node = "another-machine"\nmax_minutes = 45\nnotify = "always\n';
+
+    function handEdited(sidecar: string) {
+      const { home, codexHome, cleanup } = tempHome();
+      const request = (method: "GET" | "POST" | "PATCH" | "DELETE", at: string, body?: unknown) => localAutomationsRequest(codexHome, home, method, at, body);
+      request("POST", "/api/automations", {
+        id: "hand-edited",
+        kind: "cron",
+        name: "Hand edited",
+        prompt: "Check alerts.",
+        status: "PAUSED",
+        rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=30",
+        cwds: ["/work/repo"],
+      });
+      const files = [path.join(codexHome, "automations", "hand-edited", "automation.toml"), path.join(codexHome, "ragon-automations", "hand-edited", "ragon.toml")];
+      fs.writeFileSync(files[1], sidecar);
+      return { codexHome, cleanup, request, bytes: () => files.map((file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null)) };
+    }
+
+    it.fails.each([
+      ["broken syntax", broken, /TOML parse error/],
+      ["a value that is not allowed", "max_minutes = 500\n", /max_minutes must be 1\.\.90/],
+    ])("lists it as invalid with the reason: %s", (_what, sidecar, reason) => {
+      const { cleanup, request } = handEdited(sidecar);
+      try {
+        const { automations } = request("GET", "/api/automations") as { automations: { valid: boolean; validation_error: string | null }[] };
+        expect(automations).toHaveLength(1);
+        expect(automations[0].valid).toBe(false);
+        expect(automations[0].validation_error).toMatch(reason);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it.fails.each([
+      ["edit", "PATCH" as const, { name: "Renamed", sidecar: { run_in: "worktree", notify: "findings", max_minutes: 30 } }],
+      ["resume", "PATCH" as const, { status: "ACTIVE" }],
+      ["delete", "DELETE" as const, undefined],
+    ])("refuses to %s it and writes nothing", (_what, method, body) => {
+      const { codexHome, cleanup, request, bytes } = handEdited(broken);
+      try {
+        const before = bytes();
+        let refused: unknown = null;
+        try {
+          request(method, route, body);
+        } catch (err) {
+          refused = err;
+        }
+        expect(bytes()).toEqual(before);
+        expect(refused).toMatchObject({ status: 409, message: expect.stringMatching(/ragon\.toml.*fix the file first/) });
+        expect(fs.existsSync(path.join(codexHome, "automations-trash"))).toBe(false);
+      } finally {
+        cleanup();
+      }
+    });
+  });
+
   it.skipIf(!hasOpenSsl)("forwards to local ragon web when it is running and signed in via a one-time code", async () => {
     const { home, codexHome, cleanup } = tempHome();
     const webDir = privateWebDir(codexHome);
