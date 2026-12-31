@@ -53,6 +53,10 @@ pub const DIR: &str = "session-worktrees";
 const RECORD: &str = "session.json";
 const APPLY_LOCK: &str = "apply.lock";
 
+/// Where the trees of a session's Apply receipt are kept from Git's pruning while the receipt is
+/// outstanding, one ref per tree.
+const RECEIPTS: &str = "refs/ragon/receipts";
+
 /// Where a removed or discarded session's last state is kept, as the desktop app keeps its own.
 const SNAPSHOTS: &str = "refs/ragon/snapshots";
 
@@ -747,6 +751,12 @@ fn keep_commit(session: &Session, commit: &str) -> Result<String, String> {
 /// the folder then. Not with `git worktree prune`, which is for the whole repository: it drops the git
 /// data of every worktree whose folder is gone.
 fn remove(session: &Session) -> Option<String> {
+    // Not while an Apply of this session runs. Without its folder there is no Apply to wait for.
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(session.home.join(APPLY_LOCK)).ok();
+    if let Some(lock) = &lock {
+        let _ = lock.lock();
+    }
+    unpin_receipts(session);
     let checkout = session.checkout.to_string_lossy();
     // Asked while the checkout is there: it is what tells where a moved repository is.
     let repository = repository_of(session);
@@ -758,9 +768,12 @@ fn remove(session: &Session) -> Option<String> {
     let _ = remove_entry();
     let _ = git(&repository, &["branch", "-D", &session.branch], None);
     let names = || std::fs::read_dir(&session.home).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
-    for name in names().filter(|name| name == RECORD || name == APPLY_LOCK || user_pid(name).is_some() || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
+    for name in names().filter(|name| name == RECORD || user_pid(name).is_some() || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
         let _ = std::fs::remove_file(session.home.join(name));
     }
+    // Last, with the record gone: an Apply that waits for it then finds no session.
+    let _ = std::fs::remove_file(session.home.join(APPLY_LOCK));
+    drop(lock);
     match std::fs::remove_dir(&session.home) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
             let mut left: Vec<String> = names().collect();
@@ -1089,23 +1102,28 @@ fn apply_session_locked(session: Session, into: &Path, after_apply: impl FnOnce(
     let branch = session.branch.clone();
     let applied = apply_between_with(&into, &from, &tree, &branch, |patch| {
         let (before, after) = preview_apply(&into, patch)?;
-        session.pending_apply = Some(ApplyReceipt {
+        let receipt = ApplyReceipt {
             destination: canonical(&into).into_os_string(),
             before,
             after,
             tree: tree.clone(),
             commit: commit.clone(),
-        });
+        };
+        if !pin_receipt(&session, &into, &receipt) {
+            return Err(vec!["Not applied: the trees of the Apply receipt could not be kept. Nothing was changed.".into()]);
+        }
+        session.pending_apply = Some(receipt);
         session.write().map_err(|error| vec![format!("Could not write the Apply receipt: {error}.")])
     });
     let mut lines = match applied {
         Ok(lines) => lines,
         Err(mut lines) => {
             // The receipt is on disk and Git failed: with the files as they were, nothing is to recover.
-            if session.pending_apply.take().is_some_and(|receipt| untouched(&into, &receipt))
-                && let Err(error) = session.write()
-            {
-                lines.push(format!("(Could not clear the Apply receipt: {error}.)"));
+            if session.pending_apply.take().is_some_and(|receipt| untouched(&into, &receipt)) {
+                match session.write() {
+                    Ok(()) => unpin_receipts(&session),
+                    Err(error) => lines.push(format!("(Could not clear the Apply receipt: {error}.)")),
+                }
             }
             return Err(lines);
         }
@@ -1117,10 +1135,27 @@ fn apply_session_locked(session: Session, into: &Path, after_apply: impl FnOnce(
     }
     session.applied = Some(tree);
     session.pending_apply = None;
-    if let Err(err) = session.write() {
-        lines.push(format!("(Could not note what was applied in the session record: {err}.)"));
+    match session.write() {
+        Ok(()) => unpin_receipts(&session),
+        Err(err) => lines.push(format!("(Could not note what was applied in the session record: {err}.)")),
     }
     Ok(lines)
+}
+
+/// Keeps the receipt's trees: nothing else may refer to them, and a retry reads them. Each ref is
+/// named by its tree, so keeping a new receipt's trees lets go of none of an earlier one's.
+fn pin_receipt(session: &Session, into: &Path, receipt: &ApplyReceipt) -> bool {
+    [&receipt.before, &receipt.after, &receipt.tree].into_iter().all(|tree| {
+        git(into, &["update-ref", &format!("{RECEIPTS}/{}/{tree}", session.id), tree], None).is_some_and(|output| output.status.success())
+    })
+}
+
+/// Drops the refs of [`pin_receipt`], once no receipt of the session is outstanding.
+fn unpin_receipts(session: &Session) {
+    let pins = git_text(&session.source, &["for-each-ref", "--format=%(refname)", &format!("{RECEIPTS}/{}/", session.id)]);
+    for pin in pins.unwrap_or_default().lines() {
+        let _ = git(&session.source, &["update-ref", "-d", pin], None);
+    }
 }
 
 /// Settles the receipt of an interrupted Apply into `into`: recorded when its files are all there,
@@ -1132,6 +1167,7 @@ fn recover_apply(session: &mut Session, into: &Path, receipt: ApplyReceipt) -> R
         session.applied = Some(receipt.tree);
         session.applied_commit = receipt.commit;
         session.write().map_err(|error| vec![format!("Could not record the recovered Apply: {error}.")])?;
+        unpin_receipts(session);
     } else if changed_paths(into, &receipt.before, &current)?.iter().any(|path| touched.contains(path)) {
         return Err(changed_refusal(into, &receipt.before, &touched));
     }
