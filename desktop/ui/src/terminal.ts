@@ -26,6 +26,9 @@ export interface TerminalSession {
 
 /** The command a tab runs: the configured shell as a login shell, else the user's `$SHELL`. */
 export function shellCommand(shell: string | null, script: string | null = null): string[] {
+  if (shell && /(?:^|[\\/])wsl\.exe$/i.test(shell)) {
+    return script === null ? [shell] : [shell, "-e", "sh", "-lc", script];
+  }
   if (script !== null) return shell ? [shell, "-l", "-c", script] : ["/bin/sh", "-c", `exec "\${SHELL:-/bin/bash}" -l -c "$0"`, script];
   return shell ? [shell, "-l"] : ["/bin/sh", "-c", 'exec "${SHELL:-/bin/bash}" -l'];
 }

@@ -60,7 +60,7 @@ describe("a terminal tab", () => {
     expect(shellCommand(null, "npm start")).toEqual(["/bin/sh", "-c", 'exec "${SHELL:-/bin/bash}" -l -c "$0"', "npm start"]);
   });
 
-  it.fails("opens WSL and runs actions through its Linux shell (#6621)", () => {
+  it("opens WSL and runs actions through its Linux shell (#6621)", () => {
     expect(shellCommand("wsl.exe")).toEqual(["wsl.exe"]);
     const shell = "C:\\Windows\\System32\\WSL.EXE";
     const script = 'printf "%s\\n" "$PWD"';
