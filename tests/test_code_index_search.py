@@ -207,6 +207,8 @@ def test_search_invokes_router_and_formats_records(
         "cwd": str(workspace),
         "capture_output": True,
         "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
         "stdin": subprocess.DEVNULL,
         "timeout": SEARCH_TIMEOUT_S,
     }
