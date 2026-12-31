@@ -1320,3 +1320,63 @@ def test_scheduled_run_from_home_reads_repo_best_of_and_user_autofill(bon, fake_
     assert filled == [2]
     best = NightShiftQueue.read(bon["night"], record["id"])["result"]["best_of"]
     assert (best["n"], best["ran"]) == (2, 2)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6767: every pair gets the first pair's HTTP timeout")
+def test_second_judge_pair_clamps_timeout_to_remaining_window(bon, monkeypatch, tmp_path):
+    from dreamference.night_shift.night_shift_best_of_n import MIN_JUDGE_TIMEOUT_S
+
+    real_time = time.time
+    ahead = [0.0]
+    monkeypatch.setattr(time, "time", lambda: real_time() + ahead[0])
+    window_end = time.time() + 600
+    chats = []
+
+    class Reply:
+        def __init__(self, body):
+            self.body = json.dumps(body).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, limit):
+            return self.body[:limit]
+
+    class Opener:
+        def open(self, req, timeout):
+            if req.full_url.endswith("/models"):
+                return Reply({"data": [{"id": "m"}]})
+            chats.append(timeout)
+            if len(chats) == 1:
+                ahead[0] = window_end - 5 - real_time()  # pair 1 takes all but 5 s
+            return Reply({"choices": [{"message": {"content": "no verdict"}}]})
+
+    monkeypatch.setattr(NightShiftBestOfN, "JUDGE", None)
+    monkeypatch.setattr(NightShiftChooser, "gate_opener", staticmethod(Opener))
+    record = queue(bon["night"], bon["repo"], test=TEST)
+    run = NightShiftBestOfN(
+        bon["night"],
+        record,
+        NightShiftSettings({}),
+        bon["ragon"],
+        time.time() + 60,
+        best_of=3,
+        model_host="http://x",
+        window_end=window_end,
+    )
+    passed = []
+    for attempt in (1, 2, 3):
+        diff = tmp_path / f"a{attempt}.diff"
+        diff.write_text(f"+line {attempt}\n")
+        passed.append(
+            {
+                "attempt": attempt,
+                "status": "candidate",
+                "result": {"test_result": "passed", "diff": str(diff)},
+            }
+        )
+    run._choose(passed)
+    assert 590 <= chats[0] <= 600 and chats[1] == MIN_JUDGE_TIMEOUT_S, chats
