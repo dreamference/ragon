@@ -5364,3 +5364,37 @@ NodeModelSync.receive(sys.argv[1], 0)
     finally:
         for child in other:
             child.communicate(b"\n", timeout=60)
+
+
+def test_receive_on_windows_keeps_an_unmarked_folder_without_signalling(tmp_path, monkeypatch):
+    # On Windows signal 0 is a console control event, not a passive question.
+    from dreamference.node import NodeModelSync
+
+    hub = tmp_path / "hub"
+    staging = hub / ".ragon-sync-999999999"
+    staging.mkdir(parents=True)
+    signalled: list = []
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "win32")
+        patch.setattr(os, "kill", lambda pid, number: signalled.append((pid, number)))
+        NodeModelSync._sweep_staging(hub)
+    assert signalled == []
+    assert staging.is_dir()
+
+
+def test_receive_goes_on_when_another_folders_lock_cannot_be_opened(tmp_path, monkeypatch):
+    hub = tmp_path / "hub"
+    foreign, dead = hub / ".ragon-sync-999999997", hub / ".ragon-sync-999999999"
+    for folder in (foreign, dead):
+        folder.mkdir(parents=True)
+    real = Path.open
+
+    def not_ours(path, *args, **kwargs):
+        if path.name == f"{foreign.name}.lock":
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", not_ours)
+    receive(monkeypatch, hub, [])
+    assert foreign.is_dir()
+    assert not dead.exists()
