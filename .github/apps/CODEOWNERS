@@ -1869,6 +1869,7 @@
 /desktop/electron/src/preview-preload.test.ts     @dreamference/desktop
 /desktop/electron/src/handoff.ts @dreamference/desktop
 /desktop/electron/src/handoff.test.ts @dreamference/desktop
+/runs/2285.sh @dreamference/desktop
 /desktop/electron/src/handoff.appserver.test.ts @dreamference/desktop
 /desktop/electron/src/main-quit.test.ts @dreamference/desktop
 /tests/test_codex_daemon_lifecycle.py        @dreamference/quality
