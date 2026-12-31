@@ -21,11 +21,19 @@ fn tmp() -> PathBuf {
 }
 
 fn server(running: u32) -> String {
+    serving(format!(
+        "sglang:num_running_reqs {running}\nsglang:num_queue_reqs 0\nvllm:num_requests_running {running}\nvllm:num_requests_waiting 0\n"
+    ))
+}
+
+/// A production server whose `/metrics` is this text.
+fn serving(metrics: String) -> String {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
         for c in l.incoming() {
             let Ok(mut c) = c else { continue };
+            let metrics = metrics.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 2048];
                 let n = c.read(&mut buf).unwrap_or(0);
@@ -33,9 +41,7 @@ fn server(running: u32) -> String {
                 let body = if req.contains("/v1/models") {
                     "{\"data\":[{\"id\":\"prod-model\"}]}".to_string()
                 } else {
-                    format!(
-                        "sglang:num_running_reqs {running}\nsglang:num_queue_reqs 0\nvllm:num_requests_running {running}\nvllm:num_requests_waiting 0\n"
-                    )
+                    metrics
                 };
                 write!(
                     c,
@@ -255,4 +261,23 @@ fn a_marker_left_by_a_killed_window_is_logged_alerted_and_does_not_block_the_nex
     assert_eq!(stale["event"], "stale");
     assert_eq!(stale["start"], "2026-01-01T00:00:00Z");
     assert!(!d.join("window.open").exists());
+}
+
+#[test]
+#[ignore = "bug #6769"]
+fn a_window_reads_the_vllm_busy_gauges_and_refuses_an_endpoint_without_any() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let d = tmp();
+    let mut c = cfg(&d, 0);
+    c.url = serving("vllm:num_requests_running 2\nvllm:num_requests_waiting 0\n".into());
+    assert!(matches!(
+        window::run_window(&c, |_| Ok(())),
+        Err(Refusal::Busy(_))
+    ));
+    c.url = serving("sglang:prompt_tokens_total 1\n".into());
+    assert!(matches!(
+        window::run_window(&c, |_| Ok(())),
+        Err(Refusal::Unreachable(why)) if why.contains("gauge")
+    ));
+    nothing_stopped(&d);
 }

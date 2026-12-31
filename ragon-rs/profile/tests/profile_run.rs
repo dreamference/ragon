@@ -736,3 +736,34 @@ fn a_cold_request_that_the_server_had_cached_is_discarded_in_every_shape() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+#[test]
+#[ignore = "bug #6769"]
+fn preflight_reads_either_name_of_the_busy_gauges_and_refuses_an_endpoint_without_them() {
+    let dir = tmp("gauges");
+    let ask = |body: &'static str| {
+        let f = fake(&dir, move |_| body.to_string(), 1);
+        run::preflight(&config(&f, &dir, Shape::OneStream))
+    };
+    for body in [
+        "sglang:prompt_tokens_total 1\n",
+        "sglang:num_running_reqs 0\n",
+        "vllm:num_requests_waiting 0\n",
+    ] {
+        match ask(body) {
+            Err(Refusal::Unreachable(why)) => assert!(why.contains("gauge"), "{why}"),
+            other => panic!("{body:?}: {:?}", other.err()),
+        }
+    }
+    for body in [
+        "vllm:num_requests_running 1\nvllm:num_requests_waiting 0\n",
+        "vllm:num_requests_running 0\nvllm:num_requests_waiting 2\n",
+    ] {
+        match ask(body) {
+            Err(Refusal::Busy(_)) => {}
+            other => panic!("{body:?}: {:?}", other.err()),
+        }
+    }
+    let idle = ask("vllm:num_requests_running 0\nvllm:num_requests_waiting 0\n");
+    assert!(idle.is_ok(), "{:?}", idle.err());
+}
