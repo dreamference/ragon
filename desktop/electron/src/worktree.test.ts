@@ -81,6 +81,47 @@ describe("managed worktrees", () => {
 
     };
 
+    it("copies edited, staged, deleted and renamed tracked files back to Local (#6466)", async () => {
+      const { source, root } = repo();
+      for (const name of ["staged", "deleted", "old"]) fs.writeFileSync(path.join(source, name), name);
+      run(source, "add", "-A");
+      run(source, "commit", "-qm", "four paths");
+      const { root: from } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      fs.writeFileSync(path.join(from, "src/main.py"), "edited");
+      fs.writeFileSync(path.join(from, "staged"), "index");
+      run(from, "add", "staged");
+      fs.writeFileSync(path.join(from, "staged"), "working");
+      fs.unlinkSync(path.join(from, "deleted"));
+      run(from, "mv", "old", "new");
+      const original = bytes(from);
+      const { link } = await worktree.handOff("toLocal", from, source, root, "t1");
+      expect(bytes(from)).toEqual(original);
+      expect(run(source, "show", ":staged")).toBe("index");
+      for (const name of ["src/main.py", "new", "staged"])
+        expect(fs.readFileSync(path.join(source, name))).toEqual(fs.readFileSync(path.join(from, name)));
+      for (const name of ["old", "deleted"]) {
+        expect(fs.existsSync(path.join(source, name))).toBe(false);
+        expect(fs.readFileSync(path.join(link.keptFolder!, name), "utf8")).toBe(name);
+      }
+    });
+
+    it("returns unchanged work and refuses divergent edits with both sides intact (#6466)", async () => {
+      const { source, root } = repo();
+      const tracked = "src/main.py";
+      fs.writeFileSync(path.join(source, tracked), "staged");
+      run(source, "add", tracked);
+      fs.writeFileSync(path.join(source, tracked), "working");
+      fs.writeFileSync(path.join(source, "draft"), "untracked");
+      const { link } = await worktree.handOff("toWorktree", null, source, root, "t1");
+      await worktree.handOff("toLocal", link.checkout, source, root, "t1");
+      expect(run(source, "show", ":" + tracked)).toBe("staged");
+      fs.writeFileSync(path.join(source, tracked), "local edit");
+      fs.writeFileSync(path.join(link.checkout, tracked), "worktree edit");
+      const original = [bytes(source), bytes(link.checkout)];
+      await expect(worktree.handOff("toWorktree", link.checkout, source, root, "t1")).rejects.toThrow(tracked);
+      expect([bytes(source), bytes(link.checkout)]).toEqual(original);
+    });
+
     it("flushes the staged and mixed-line-ending working versions before publishing (#6463)", async () => {
       const { source, root } = repo();
       run(source, "config", "core.autocrlf", "true");
@@ -199,10 +240,11 @@ describe("managed worktrees", () => {
       expect(bytes(from)).toEqual(original);
     });
 
-    it("refuses even a matching ignored destination file before writing another path (#6497)", async () => {
+    it("refuses a differing ignored destination file before writing another path (#6497)", async () => {
       const { source, root } = repo();
       const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
       fs.writeFileSync(path.join(created.root, "draft"), "new");
+      fs.writeFileSync(path.join(source, ".env"), "private");
       const before = [bytes(source), bytes(created.root)];
       await expect(worktree.handOff("toLocal", created.root, source, root, "t1")).rejects.toThrow(".env");
       expect([bytes(source), bytes(created.root)]).toEqual(before);
@@ -336,6 +378,9 @@ describe("managed worktrees", () => {
       expect(fs.readFileSync(path.join(to, "first.txt"), "utf8")).toBe("work");
       expect(bytes(from)).toEqual(original);
       expect(new Prefs(data).read().worktreeThreads).toEqual(beforeLink);
+      await worktree.handOff(direction, created.root, source, root, "thread");
+      expect(fs.readFileSync(path.join(to, "second.txt"), "utf8")).toBe("work");
+      expect(bytes(from)).toEqual(original);
     });
 
     it("a failed file flush leaves the first checkout active and unregisters the new one (#6463, #6440)", async () => {
@@ -623,7 +668,7 @@ describe("managed worktrees", () => {
     const restored = await worktree.restore(source, snapshot!, root);
     const copied = await worktree.create({ sourceCwd: source, base: null, withChanges: true, worktreeRoot: root });
     for (const checkout of [restored.root, copied.root]) expect(fs.readFileSync(path.join(checkout, file))).toEqual(bytes);
-    await expect(worktree.handOff("toWorktree", created.root, source, root, "thread")).rejects.toThrow(file);
+    await worktree.handOff("toWorktree", created.root, source, root, "thread");
     expect(fs.readFileSync(path.join(created.root, file))).toEqual(bytes);
   }, 30_000);
 
@@ -1352,13 +1397,14 @@ import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`
       expect(state(from)).toEqual(before);
     });
 
-    it.each(["unstaged", "staged"])("protects the existing destination file (%s)", async (kind) => {
+    it.each(["unstaged", "staged"])("copies over the clean tracked destination file (%s)", async (kind) => {
       const { from, to, tracked, transfer } = await setup();
       fs.writeFileSync(path.join(from, tracked), "transfer me");
       if (kind === "staged") run(from, "add", "--", tracked);
-      const before = [state(from), state(to)];
-      await expect(transfer()).rejects.toThrow(tracked);
-      expect([state(from), state(to)]).toEqual(before);
+      const before = state(from);
+      await transfer();
+      expect(fs.readFileSync(path.join(to, tracked), "utf8")).toBe("transfer me");
+      expect(state(from)).toEqual(before);
     });
   });
 
