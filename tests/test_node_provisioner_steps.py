@@ -372,7 +372,6 @@ def test_served_model_and_verify_bypass_http_proxy(provisioner, lan_node, monkey
         assert provisioner._verify("127.0.0.1", lan_node, "org/model") == "ok"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6752: an advisor node is told to start a model server")
 def test_an_advisor_node_skips_model_start_and_completes(provisioner, node_runs, web, monkeypatch):
     monkeypatch.setattr(NodeProvisioner, "_wait_for_model", lambda self, host, port: None)
     provisioner.results["node-b"]["probe"] = {"advisor": "1"}

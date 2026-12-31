@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# est_minutes=2 needs=none platform=linux,spark,mac scope=shared kit=none tools=python3.11
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 6752 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+
+cd "$RUN_REPO"
+if ! "$RUN_PYTHON" -c 'import pytest, dreamference.node.node_provisioner'; then
+    prepare_run_python
+fi
+run_pytest 1 \
+    tests/test_node_provisioner_steps.py::test_an_advisor_node_skips_model_start_and_completes
+finish_run

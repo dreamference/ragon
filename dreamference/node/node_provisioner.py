@@ -867,6 +867,10 @@ class NodeProvisioner:
         if self.options.get("no_start"):
             self.results[host].update(state="stopped", complete=True)
             return
+        if FleetProbe.advisor(self._state(host)):
+            # It runs neither a model server nor a search, and `server start` is refused there.
+            self.results[host].update(state="advisor", complete=True)
+            return
         address = self.connect.get(host, host)
         running = self._served_model(address, port)
         if running is None or self.options.get("restart"):
