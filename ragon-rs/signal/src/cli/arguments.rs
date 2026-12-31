@@ -27,7 +27,8 @@ pub(crate) fn validate_arguments(command: &str, rest: &[String]) -> Result<(), A
         ),
         "retool" => (&[], &["--state", "--signal-cli", "--version", "--env"]),
         "bind" | "trust-owner" | "account" | "account-bind" | "account-unbind"
-        | "forget-cookie" | "credential" => (&[], &["--state"]),
+        | "forget-cookie" => (&[], &["--state"]),
+        "credential" => (&["--strict"], &["--state"]),
         "migrate" => (&["--dry-run"], &["--name", "--account", "--port", "--wait"]),
         "probe" | "set-port" => (&[], &["--state", "--port"]),
         "verify-signal-cli" => (&[], &["--file", "--signature"]),

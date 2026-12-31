@@ -1480,7 +1480,7 @@ fn run_remove(args: &[String], host: &Host) -> i32 {
                     eprintln!("❌ {err}");
                     return 1;
                 }
-                let command = setup::as_bridge(&instance, &[unit::BRIDGE_PATH.into(), "credential".into(), "--state".into(), state_dir]);
+                let command = setup::as_bridge(&instance, &[unit::BRIDGE_PATH.into(), "credential".into(), "--state".into(), state_dir, "--strict".into()]);
                 credential = run_command(&command, None).ok().as_deref().and_then(crate::migrate::Credential::parse)
                     .filter(|credential| credential.number == account.number);
                 if credential.is_none() {
