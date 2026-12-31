@@ -36,6 +36,7 @@ export const registered = {
   tabsChanged: undefined as unknown as EventEmitter<void>,
   saved: undefined as unknown as EventEmitter<TextEditor["document"]>,
   executions: [] as { id: string; args: unknown[] }[],
+  externalUrls: [] as string[],
   providers: new Map<string, ContentProvider>(),
   editors: [] as TextEditor[],
   contextEditor: undefined as EditorApi["window"]["activeTextEditor"],
@@ -106,6 +107,10 @@ export class FakeWebviewView {
 export class Uri {
   constructor(readonly path: string, readonly scheme = "file", readonly query = "") {}
   static file(file: string): Uri { return new Uri(file); }
+  static parse(value: string): Uri {
+    const [, scheme, path, query] = /^([a-z][a-z0-9+.-]*):([^?]*)\??(.*)$/i.exec(value)!;
+    return new Uri(path, scheme, query);
+  }
   static from(value: { path: string; scheme: string; query?: string }): Uri {
     return new Uri(value.path, value.scheme, value.query);
   }
@@ -196,6 +201,10 @@ export const env = {
   },
   clipboard: {
     writeText: async (text: string) => void registered.clipboard.push(text),
+  },
+  openExternal: async (uri: Uri) => {
+    registered.externalUrls.push(`${uri.scheme}:${uri.path}${uri.query ? `?${uri.query}` : ""}`);
+    return true;
   },
 };
 
@@ -357,6 +366,7 @@ export function reset(): void {
   registered.clipboard.length = 0;
   registered.commands.clear();
   registered.executions.length = 0;
+  registered.externalUrls.length = 0;
   registered.tabs = [];
   registered.activeGroup = 0;
   registered.saved.dispose();

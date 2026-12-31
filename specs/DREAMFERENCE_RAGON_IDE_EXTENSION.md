@@ -132,7 +132,7 @@ Tried in order; the first that answers wins. The panel shows which one it used.
 1. **The setting `ragon.executable`**, when set. *Interface copied* from the upstream `chatgpt.cliExecutable`, but here it is a normal setting.
 2. **`ragon` on `PATH`** of the extension host. In a remote window that is the remote machine's `PATH`.
 3. **The install locations** the installer uses: `~/.local/bin/ragon`; on macOS also the app bundle's `Contents/Resources/ragon`; on Windows `%LOCALAPPDATA%\Programs\Ragon\ragon.exe`. *The Windows path is unverified* against the Windows installer: row I2 checks it.
-4. **Nothing found:** the panel shows "Ragon is not installed on this machine", the install command, and a link to the release page. The link opens in the user's browser and is the only link the panel offers.
+4. **Nothing found:** the panel shows "Ragon is not installed on this machine", the install command, and a link to the release page. The link opens in the user's browser and is the only link the panel offers of its own. A link in an answer follows §14.6 HM-4.
 
 **A local child already reaches the node.** On a paired client, `ragon` finds its node through the usual tiers, ending in mDNS (AGENTS.md "Nodes"), and talks to the node's gate for the model. The user's files stay on the machine where the editor has them.
 
@@ -151,7 +151,7 @@ Tried in order; the first that answers wins. The panel shows which one it used.
 - `Host` becomes `"web" | "electron" | "ide"` (`bridge.ts:20`). The webview's preload script defines `window.electronBridge.sendMessageFromView` over the editor's `postMessage`, with request ids, and sets `ragonWindowType = "ide"`. This is the transport `bridge.ts` was written to allow: "this page could also run in a browser against another transport" (`bridge.ts:2-4`).
 - **Shown in the `ide` host:** the thread view (Work), meaning conversation, plan, diffs, approvals and composer, plus the thread list, the model picker, the air-gapped chip and the account gate.
 - **Hidden:** nights, docs, pets, previews, terminals, the git bar, plugins, settings pages beyond the extension's own, and the window commands.
-- **Host messages.** `bridge.ts` defines 117 message types. The `ide` host answers the `work/*` family (`work/send`, `work/start`, `work/stop`, `work/target`, `work/airgapped`), the `account/*` family, and `editor/open` / `open/editor` (they open the file in the editor). That is about 15 messages, so for this host the UI gets a list of the messages that exist. *The count is from reading `bridge.ts`, not measured*: row I4's first step is the inventory, written to `desktop/ui/src/host-inventory.json` and checked by a test.
+- **Host messages.** `bridge.ts` defines 117 message types. The `ide` host answers the `work/*` family (`work/send`, `work/start`, `work/stop`, `work/target`, `work/airgapped`), the `account/*` family, and `editor/open` / `open/editor`. §14.6 gives the answers to those two and to `work/attach`, `work/advise`, `work/advisor-status` and `open/url`. That is about 15 messages, so for this host the UI gets a list of the messages that exist. *The count is from reading `bridge.ts`, not measured*: row I4's first step is the inventory, written to `desktop/ui/src/host-inventory.json` and checked by a test.
 - The 37 places that test `host() === "electron"` (the `host()` sites) are read in I4. Each one either keeps the Electron-only branch or gains an `ide` branch.
 - **The CSP** is `default-src 'none'`, with scripts, styles, fonts and images only from the extension's `media/` folder through the editor's webview resource scheme. There is no `connect-src`: the webview can talk only to the extension host.
 
@@ -253,7 +253,7 @@ This row is cut first if the schedule slips.
   - the form calls `account/ragon/signIn`. The errors are `-32001` (wrong credentials), `-32002` (name taken) and `-32003` (accounts unreachable), with the screen's own text (AUTH §5.8).
   - `account/login/start` stays refused, as in the desktop app: no vendor sign-in from the panel.
   - The extension stores no secret. The token lives where `ragon` keeps it.
-- **Air-gapped.** The panel shows the thread's level and changes it as the desktop app does (`work/airgapped`). At `on`, the policy refuses the four requests in §3.4. The extension has no other network path, so it behaves the same with the machine offline. The panel works with no internet as long as the node is reachable, on the LAN or on the same machine.
+- **Air-gapped.** The panel shows the thread's level and changes it as the desktop app does (`work/airgapped`). At `on`, the policy refuses the four requests in §3.4. The extension has no other network path (a link the user opens is the browser's connection, and is refused at `on`: §14.6 HM-4), so it behaves the same with the machine offline. The panel works with no internet as long as the node is reachable, on the LAN or on the same machine.
 - **Egress rule: the extension opens no connection except to the node.** Enforced three ways:
   1. **By construction.** The extension depends on no HTTP library and no telemetry library. Its `package.json` is checked by T4 against a short allowlist of dependencies. It has no `connect-src` (§3.3).
   2. **By the bundle test** (T4). The packed `.vsix` contains no `http://` or `https://` string except the release-page link of §3.2 and the schema URLs in a fixed list.
@@ -481,3 +481,57 @@ Verified means fetched or read on 2026-11-28 by this spec's author. Reported mea
 | Q21 version mismatch | Coordinator default (owner may veto): Warn while the protocol matches |
 | Q22 offline install | Lead default (no answer in the 12-07 round, owner may veto): shipped inside the release |
 | Q23 the extension's languages | ANSWERED: 20 languages (IE-9) |
+
+### 14.6 The answers to six host requests (added 2026-12-31)
+
+`desktop/ui/src/host-inventory.json` marks these six requests as answered in the `ide` host. This section says what the VS Code extension answers.
+
+**The measure** is what the panel's page (`desktop/ui`), the desktop app and the JetBrains plugin do today. Where they differ, VS Code takes the narrower permission, and the row says so. The JetBrains plugin draws its own panel and answers none of these six: it takes no pasted image, asks no advisor, and opens no link except the install page. IE-4 does not ask it to add these. What the measure takes from it is its file rule (`WorkspaceFiles.resolve`).
+
+**For all six:**
+- An answer is sent only for a request from the extension's own page. Unknown fields are ignored; a field of the wrong type is refused.
+- "Refused" means the request is answered with an error of one sentence, in the editor's language (IE-9), and nothing was written, started or opened.
+- "The workspace" means the folders open in this window that are on the extension host's disk. In a remote window that is the remote machine (§3.1).
+
+| Request | Fields | Answer |
+|---|---|---|
+| `work/attach` | `name`, `kind`, `data` (base64) | `{ path, bytes }`: the full path of the stored image and its size |
+| `work/advisor-status` | `cwd`, `thread` | `{ state, node, level }`: `state` is `on`, `off` or `unknown`; `node` a name or null; `level` is `auto`, `verdict`, `off` or null |
+| `work/advise` | `question`, `cwd`, `thread` | `{ ok: true, text }` or `{ ok: false, reason }` |
+| `open/url` | `url`, `thread` | the address that was opened, written out in full |
+| `editor/open` | `root`, `path`, `line`, `editor` | null |
+| `open/editor` | `dir`, `editor` | null |
+
+- **HM-1. Pasted images (`work/attach`).**
+  - *Where:* `$CODEX_HOME/attachments/<YYYYMMDD, UTC>/` on the extension host's machine, where the child can read it. Never in the project. This is the desktop app's folder, and both apps share it. The day folder is private to the user (mode 0700, the file 0600; on Windows the profile folder's own permissions).
+  - *What:* `kind` must be `image`. The desktop app also takes `file`; the page sends only `image`, so VS Code takes the narrower set. The limit is the page's and the desktop app's `IMAGE_CAP`, 20 MB. Empty data is refused.
+  - *Name:* the last part of `name`, cleaned as the desktop app cleans it. An existing file is never overwritten: the new one gets a number.
+  - *How long:* the desktop app's 14 days, counted by the day folder's name. It is not made shorter here: the folder is shared, and a shorter time in VS Code would delete the desktop app's images.
+  - *Who deletes:* whichever app stores the next image first removes the day folders that are more than 14 days old. There is no timer, so old images stay until then. Closing the panel, deleting a thread and signing out remove none. Only folders named by a day are removed; nothing else in `attachments` is touched. The user may delete the folder at any time.
+  - This is the only file one of these six requests writes. D5 stands: no request writes into the project.
+- **HM-2. The advisor's line (`work/advisor-status`).** The extension runs `ragon advise --status` with the `ragon` of §3.2, for at most 10 seconds, and reads its lines as the desktop app does. The request never fails: no `ragon`, an error, the time limit or a folder outside the workspace answers `{ state: "unknown", node: null, level: null }`. It asks the advisor nothing and changes no setting.
+- **HM-3. A question to the advisor (`work/advise`).**
+  - It runs `ragon advise "<question>"` once, and only when the user sends `/advisor <question>`. The extension never sends one by itself and adds nothing to the question: no selection, no file, no diagnostics.
+  - The question is one argument, never text for a shell. A question that starts with `--` gets a space before it, so it cannot be an option.
+  - The launcher decides which node is asked and what the air-gapped level allows. The extension opens no connection (D3) and does not choose or remember a node.
+  - The limit is 10 minutes. No panel, transport or request limit may end it earlier. When the panel closes, the extension ends the run it started.
+  - An empty question, no `ragon`, a refusal, a failure and the time limit all answer `{ ok: false, reason }`, never an error, so the page can put the question back into the composer.
+  - The answer goes to the page only. It is not added to the thread.
+- **The folder and the thread for HM-2 and HM-3.** The run starts in `cwd`, with `thread` in `CODEX_THREAD_ID`, so the project's and the thread's air-gapped level both count. The desktop app takes any folder. VS Code takes the narrower: `cwd` must be a workspace folder or inside one; null means the window's folder. A folder outside answers as above, and nothing runs.
+- **HM-4. A link in an answer (`open/url`).**
+  - The page shows the full address first and sends the request only after the user chose to open it. The extension opens nothing without this request.
+  - The extension checks the address again, with the desktop app's rule (`webUrl`): `http` or `https`, a host, no user name or password, at most 2,048 characters. `file:`, `command:`, `vscode:` and every other scheme are refused.
+  - It reads the air-gapped level at that moment, for the thread, both for the user and in the window's folder. If either is `on` or cannot be read, the link is refused. With no `ragon` found the level cannot be read, so the link is refused; the desktop app opens it there, and VS Code takes the narrower.
+  - In a remote window an address on `localhost` or a loopback address is refused. The editor may open a tunnel to the remote machine for such an address (*unverified*), which is more than opening a page.
+  - It is opened with the editor's `env.openExternal`, in the user's browser. The editor's own question about trusted sites stays. If the editor answers that nothing was opened, the request is refused.
+  - The connection is the browser's, not the extension's: D3 and the egress rule of §6 stand. Nothing is fetched for a preview.
+- **HM-5. Open a file (`editor/open`).**
+  - The file is `path` inside `root`; a `path` that leaves `root` is refused. The page may send the file's own folder as `root`, so `root` gives no permission: the file itself must be in the workspace.
+  - The desktop app opens any file below `root`. VS Code takes the narrower rule, the JetBrains plugin's: with every link followed, the file must still be inside the workspace folder, and no part of its path may be `.git` or another spelling of it. It must be an existing ordinary file.
+  - It opens as a tab of this window, with the editor's `vscode.open`. `line` counts from 1 and puts the cursor there; null, or a number below 1, leaves the cursor alone.
+  - `editor` is ignored: this window is the editor. No other program is started, also not for a document or an image.
+- **HM-6. Open a folder (`open/editor`).** `dir` must be a workspace folder or a folder inside one, by the same link and `.git` rule. The extension shows it in this window's Explorer (`revealInExplorer`). It never opens another window, never adds a folder to the workspace and never replaces it. The desktop app starts an editor on any folder; VS Code takes the narrower. `editor` is ignored.
+
+**Tests.** `ide/vscode/src/extension.test.ts` has one row per request, sent through the panel's bridge to the real dispatcher. Each is expected to fail (#5892) until the extension answers that request.
+
+**Acceptance.** The six rows pass without the mark. Every refusal above has a test that shows nothing was written, started or opened. A pasted image sent from the panel arrives in `turn/start` as a `localImage` with the stored path.

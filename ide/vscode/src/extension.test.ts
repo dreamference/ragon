@@ -3597,3 +3597,68 @@ describe("IE-5: [features] ide_version_check gates work/start", () => {
     expect(harness.children).toHaveLength(0);
   });
 });
+
+// The answers of specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §14.6, through the panel's bridge and the real dispatcher.
+describe.skipIf(process.platform === "win32")("the host requests of spec 14.6 (#5892)", () => {
+  /** A panel over a workspace folder, a home of its own and a `ragon` that notes how it was run. */
+  function hostPanel() {
+    const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-host-requests-")));
+    onTestFinished(() => fs.rmSync(temp, { recursive: true, force: true }));
+    const [home, project, ragon, log] = ["home", "project", "ragon", "runs.log"].map((name) => path.join(temp, name));
+    fs.mkdirSync(home);
+    fs.mkdirSync(path.join(project, "src"), { recursive: true });
+    fs.writeFileSync(path.join(project, "src", "a.ts"), "one\ntwo\nthree\n");
+    fs.writeFileSync(ragon, `#!/bin/sh
+case "$1 $2" in
+  "advise --status") printf 'advisor node: box (recorded)\\nlevel: auto\\n' ;;
+  advise*) printf '%s|%s|%s' "$PWD" "$CODEX_THREAD_ID" "$2" >> '${log}'; echo 'Take the smaller change.' ;;
+  airgapped*) echo '{"level":"off","source":"default"}' ;;
+esac
+`, { mode: 0o755 });
+    registered.workspaceFolders = [{ uri: Uri.file(project) }];
+    const { options } = createHarness({ codexHome: home, ragonPath: ragon });
+    activate(context, { ...options, workspaceFolder: () => project });
+    return { home, project, log, send: connectPreload(openSidebarView().webview).bridge.sendMessageFromView };
+  }
+
+  test.fails("work/attach stores a pasted image under the home folder and answers its path (#5892)", async () => {
+    const { home, send } = hostPanel();
+    const image = Buffer.from("a picture");
+    const answer = (await send({ type: "work/attach", name: "../shot.png", kind: "image", data: image.toString("base64") })) as { path: string; bytes: number };
+    expect(answer.bytes).toBe(image.length);
+    expect(path.relative(path.join(home, "attachments"), answer.path)).toMatch(/^\d{8}\/shot\.png$/);
+    expect(fs.readFileSync(answer.path)).toEqual(image);
+    expect(fs.statSync(answer.path).mode & 0o777).toBe(0o600);
+  });
+
+  test.fails("work/advisor-status answers the launcher's node and level (#5892)", async () => {
+    const { project, send } = hostPanel();
+    expect(await send({ type: "work/advisor-status", cwd: project, thread: null })).toEqual({ state: "on", node: "box", level: "auto" });
+  });
+
+  test.fails("work/advise asks once, in the thread's folder and for its thread (#5892)", async () => {
+    const { project, log, send } = hostPanel();
+    expect(await send({ type: "work/advise", question: "Which way?", cwd: project, thread: "t1" })).toEqual({ ok: true, text: "Take the smaller change." });
+    expect(fs.readFileSync(log, "utf8")).toBe(`${project}|t1|Which way?`);
+  });
+
+  test.fails("open/url opens the address in the browser and answers it (#5892)", async () => {
+    const { send } = hostPanel();
+    expect(await send({ type: "open/url", url: "https://example.com/docs?q=1", thread: null })).toBe("https://example.com/docs?q=1");
+    expect(registered.externalUrls).toEqual(["https://example.com/docs?q=1"]);
+  });
+
+  test.fails("editor/open opens a project file in this window (#5892)", async () => {
+    const { project, send } = hostPanel();
+    expect(await send({ type: "editor/open", root: project, path: "src/a.ts", line: 2, editor: null })).toBeNull();
+    const opened = registered.executions.filter(({ id }) => id === "vscode.open");
+    expect(opened.map(({ args }) => (args[0] as Uri).fsPath)).toEqual([path.join(project, "src", "a.ts")]);
+  });
+
+  test.fails("open/editor shows a project folder in this window's Explorer (#5892)", async () => {
+    const { project, send } = hostPanel();
+    expect(await send({ type: "open/editor", dir: path.join(project, "src"), editor: null })).toBeNull();
+    const shown = registered.executions.filter(({ id }) => id === "revealInExplorer");
+    expect(shown.map(({ args }) => (args[0] as Uri).fsPath)).toEqual([path.join(project, "src")]);
+  });
+});
