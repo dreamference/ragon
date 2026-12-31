@@ -23,11 +23,13 @@ from test_model_gate_claude import Gate  # noqa: E402
 import conformance  # noqa: E402
 from dreamference.vllm_server import model_gate_claude  # noqa: E402
 from dreamference.vllm_server.model_gate_claude_images import ModelGateClaudeImages  # noqa: E402
+from dreamference.vllm_server.model_gate_claude_route import ModelGateClaudeRoute  # noqa: E402
 from dreamference.vllm_server.model_gate_service import ModelGateService  # noqa: E402
 from dreamference.vllm_server.model_gate_tls import CA_CERT, STAGED_DIR, ModelGateTls  # noqa: E402
 
 KEY = "sk-ragon-of-this-node"  # a real node does not know the suite's own
 COMMAND = ROOT / "scripts" / "claude_conformance_node.py"
+NO_IMAGES = "the model of this node takes no images, and the node refuses them as it should"
 
 
 def act(body, stops=True, count=0):
@@ -126,6 +128,61 @@ def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path, monkeypatch
     assert "the node would fetch an image from the web" in said
     after = {path.name for path in gate.state.rglob("*")} - set(before)
     assert after <= {"claude-thinking-keys.json"}, "the command writes nothing on the node"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #920: the refusal of an image on a node without image input has no rule",
+)
+def test_a_node_without_image_input_that_refuses_images_passes(gate, tmp_path):
+    gate.engine.server.vision = False
+    path = tmp_path / "macos.json"
+    code, said = command(gate.port, "--out", str(path), "--platform", "macos")
+    assert code == 0, said
+    report = json.loads(path.read_text())
+    assert "disagree" not in report["rows"] and report["disagreements"] == []
+    assert sum(report["rows"].values()) == len(conformance.load_rows())
+    assert report["not seen here"][NO_IMAGES] > 300, "the rows are counted, with their reason"
+    assert NO_IMAGES in said
+    # A refused image is no proof that the platform takes one.
+    seen = {tuple(key) for key in report["observed_fields"]}
+    for field, proven in (
+        ("messages.<AssistantMessageParam>.content.<TextBlockParam>", True),
+        ("messages.<UserMessageParam>.content.<ImageBlockParam>", False),
+    ):
+        assert (("POST /v1/messages", "body", field) in seen) is proven, field
+
+
+def test_a_platform_that_has_image_input_fails_without_it(gate, tmp_path):
+    gate.engine.server.vision = False
+    code, said = command(gate.port, "--out", str(tmp_path / "x"), "--platform", "dgx-spark")
+    assert code == 1
+    assert "does not take images" in said and " 0 disagree" not in said
+
+
+def test_a_node_that_refuses_the_images_it_says_it_takes_fails(gate, monkeypatch):
+    async def sees(self, *, silent=None):
+        return silent is None  # the model list asks without it, a request with it
+
+    monkeypatch.setattr(ModelGateClaudeRoute, "sees_images", sees)
+    code, said = command(gate.port)
+    assert code == 1
+    assert "does not take images" in said and " 0 disagree" not in said
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #920: a node that says it takes no images may take or drop one unseen",
+)
+def test_a_node_that_takes_the_images_it_says_it_does_not_take_fails(gate, monkeypatch):
+    gate.engine.server.vision = False
+    shows = classmethod(lambda cls, chat: False)
+    monkeypatch.setattr(model_gate_claude.ModelGateClaude, "shows_images", shows)
+    code, said = command(gate.port)
+    assert code == 1
+    assert "though its model list says it takes no images" in said
 
 
 def test_a_model_that_does_not_do_as_asked_fails(gate):
