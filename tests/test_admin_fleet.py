@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
+import json
 import os
 import stat
 from collections.abc import Iterator, Mapping
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
 from dreamference.admin.fleet import Fleet
 from dreamference.admin.fleet_busy_error import FleetBusyError
+from dreamference.node.node_api_route import NodeApiRoute
+from dreamference.node.node_identity import NodeIdentity
 
 NODES = [
     "11111111-1111-4111-8111-111111111111",
@@ -171,3 +177,64 @@ def test_the_catalogue_knows_the_fleet_actions(name: str) -> None:
     from dreamference.admin import catalogue
 
     assert name in catalogue.load_catalogue()["actions"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6309: queued member operation reports Done.")
+def test_member_202_operation_is_polled_and_failed_job_is_not_reported_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    primary, member = NODES[:2]
+    monkeypatch.setattr(NodeIdentity, "read", lambda: primary)
+    credential = tmp_path / "member.api.json"
+    credential.write_text(
+        json.dumps(
+            {"node": member, "url": "https://member.invalid", "ca": "fixture", "key": "fixture"}
+        ),
+        encoding="utf-8",
+    )
+    credential.chmod(0o600)
+    monkeypatch.setattr(NodeApiRoute, "key_path", lambda node: credential)
+
+    operation = "0123456789abcdef"
+    node_route = f"/api/admin/v1/nodes/{member}"
+    submit = ("POST", f"{node_route}/models:download")
+    poll = ("GET", f"{node_route}/operations/{operation}")
+    failure = "The model download failed."
+    calls: list[tuple[str, str]] = []
+
+    def send(
+        held: dict[str, str],
+        method: str,
+        path: str,
+        body: bytes | None,
+        extra: dict[str, str],
+        timeout: float | None = None,
+    ) -> tuple[int, bytes]:
+        calls.append((method, path))
+        if (method, path) == submit:
+            assert held["node"] == member
+            return http.client.ACCEPTED, json.dumps(
+                {"id": operation, "node": member, "action": "model.download", "state": "queued"}
+            ).encode()
+        assert (method, path) == poll
+        return http.client.OK, json.dumps(
+            {
+                "id": operation,
+                "node": member,
+                "action": "model.download",
+                "state": "failed",
+                "error": {"code": "operation_failed", "message": failure},
+            }
+        ).encode()
+
+    monkeypatch.setattr(NodeApiRoute, "send", send)
+    answer = Fleet.run(
+        request("model.download", inputs={"all": True}, nodes=[member]),
+        AdminClusterIndexActions._DefaultFleetTransport(),
+        lists=LISTS,
+    )
+
+    assert calls and calls[0] == submit
+    assert answer["ok"] is False, answer
+    assert calls == [submit, poll]
+    assert answer["nodes"][0]["summary"] == failure
