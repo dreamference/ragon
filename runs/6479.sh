@@ -1,27 +1,12 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux,mac
-set -eu
-
-platform=${RUN_PLATFORM:-unknown}
-head=${RUN_HEAD:-unknown}
-receipt() {
-    status=$?
-    result=FAIL
-    if [ "$status" -eq 0 ]; then result=PASS; fi
-    printf 'RUN-RESULT issue=6479 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
-    if [ "$status" -ne 0 ]; then exit 1; fi
-}
-trap receipt EXIT
-
-repo=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
-head=${RUN_HEAD:-$(git -C "$repo" rev-parse HEAD)}
-if [ -z "${RUN_PLATFORM:-}" ]; then
-    case "$(uname -s)" in
-        Linux) platform=linux ;;
-        Darwin) platform=mac ;;
-        *) exit 1 ;;
-    esac
-fi
-
-cd "$repo/ragon-code-rs"
-cargo test --locked --lib write_cbmignore_preserves_user_bytes
+# est_minutes=3 needs=none platform=linux,mac scope=shared kit=none tools=cargo
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 6479 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+cd "$RUN_REPO"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" CARGO_INCREMENTAL=0
+name=index::tests::write_cbmignore_preserves_user_bytes
+cargo test --locked -j "${CARGO_BUILD_JOBS:-4}" --manifest-path ragon-code-rs/Cargo.toml \
+    --lib "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/code.log"
+expect_cargo_pass "$RUN_EVIDENCE/code.log" "$name"
+finish_run
