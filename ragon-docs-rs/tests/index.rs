@@ -1080,7 +1080,7 @@ fn spreadsheet_budget_xml_stops_reading_after_the_retained_prefix() {
         .any(|u| u.text.contains("rows after the first 100000")));
 }
 
-fn xls_workbook() -> Vec<u8> {
+fn xls_workbook(first_rows: u32, second_rows: u32) -> Vec<u8> {
     fn record(out: &mut Vec<u8>, id: u16, data: &[u8]) {
         out.extend(id.to_le_bytes());
         out.extend((data.len() as u16).to_le_bytes());
@@ -1108,11 +1108,8 @@ fn xls_workbook() -> Vec<u8> {
         book[pointer..pointer + 4].copy_from_slice(&offset.to_le_bytes());
         bof(&mut book, 0x10);
         let mut dim = [0; 14];
-        let (rows, cols) = if sheet == 0 {
-            (5000_u32, 256_u16)
-        } else {
-            (1, 1)
-        };
+        let rows = [first_rows, second_rows][sheet];
+        let cols = if rows == 1 { 1_u16 } else { 256 };
         dim[4..8].copy_from_slice(&rows.to_le_bytes());
         dim[10..12].copy_from_slice(&cols.to_le_bytes());
         record(&mut book, 0x0200, &dim);
@@ -1165,9 +1162,16 @@ fn xls_workbook() -> Vec<u8> {
 
 #[test]
 fn spreadsheet_budget_xls_reports_oversized_sheet_and_preserves_summary() {
-    let units = extract::sheets::sheets(&xls_workbook()).unwrap();
+    let units = extract::sheets::sheets(&xls_workbook(5000, 1)).unwrap();
     assert_eq!(units[0].text, "[sheet Ledger is too large to index]");
     assert_eq!(units[1].text, "175");
+}
+
+#[test]
+fn spreadsheet_budget_xls_counts_retained_sheets_together() {
+    let units = extract::sheets::sheets(&xls_workbook(2300, 2300)).unwrap();
+    assert_eq!(units[0].text, "42");
+    assert_eq!(units[1].text, "[sheet Summary is too large to index]");
 }
 
 fn xlsb_workbook() -> Vec<u8> {
