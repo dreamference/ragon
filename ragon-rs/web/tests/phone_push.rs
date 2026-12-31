@@ -493,7 +493,6 @@ async fn a_browser_that_did_not_ask_or_asked_to_stop_gets_nothing() {
 /// Remote sessions switched off and on again while a browser is subscribed: a turn that then starts and
 /// ends is told, also when the gate names the linked hosts only some seconds after the switch.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "no push")] // bug #888
 async fn a_turn_soon_after_switching_on_again_is_pushed() {
     let runs = [(3, 0), (12, 0), (12, 8)].map(|(turn_s, gate_s)| async move {
         let mut node = Node::listening().await;

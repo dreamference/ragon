@@ -49,6 +49,12 @@ pub(crate) const SUBSCRIPTION_MAX: usize = 4096;
 const TTL_S: u64 = 3600;
 /// How often the listener asks which hosts are linked and which sign-ins are still live.
 const LOOK_EVERY: Duration = Duration::from_secs(30);
+/// How often it looks for the first [`SOON_FOR`] after it was switched on: the gate may hear of the
+/// switch later, and names no host until then.
+const SOON: Duration = Duration::from_secs(2);
+const SOON_FOR: Duration = Duration::from_secs(120);
+/// How often it reads the switches, which are files here, while a browser is subscribed.
+const SWITCH_EVERY: Duration = Duration::from_secs(1);
 const WAIT: Duration = Duration::from_secs(10);
 /// How many loaded threads the listener reads when it connects.
 const BASELINE_MAX: usize = 200;
@@ -487,6 +493,7 @@ impl Drop for Listening {
 /// with the switch or the page off, `/airgapped` on or nobody asking, it connects to nothing.
 pub(crate) async fn listen(server: Arc<Server>) {
     let mut listening: HashMap<Option<String>, Listening> = HashMap::new();
+    let mut switched_on = None;
     loop {
         let wanted = || phone_hosts::on(&server) && !crate::server::public_airgap_on();
         if wanted() {
@@ -496,7 +503,9 @@ pub(crate) async fn listen(server: Arc<Server>) {
                 }
             }
         }
-        if wanted() && !server.push.devices().is_empty() {
+        let on = wanted();
+        switched_on = on.then(|| switched_on.unwrap_or_else(tokio::time::Instant::now));
+        if on && !server.push.devices().is_empty() {
             let linked = phone_hosts::linked(&server).await;
             listening.retain(|host, task| {
                 let gone = match (host, &linked) {
@@ -524,8 +533,16 @@ pub(crate) async fn listen(server: Arc<Server>) {
         } else {
             listening.clear();
         }
+        // A turn that starts and ends before the next look is told to nobody.
+        let switched = async {
+            while server.push.devices().is_empty() || wanted() == on {
+                tokio::time::sleep(SWITCH_EVERY).await;
+            }
+        };
+        let look = if switched_on.is_some_and(|at| at.elapsed() < SOON_FOR) { SOON } else { LOOK_EVERY };
         tokio::select! {
-            _ = tokio::time::sleep(LOOK_EVERY) => {}
+            _ = tokio::time::sleep(look) => {}
+            () = switched => {}
             _ = server.push.changed.notified() => {}
         }
     }
