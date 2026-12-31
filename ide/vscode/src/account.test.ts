@@ -177,6 +177,18 @@ describe("the panel's account messages (vectors/account.json)", () => {
   });
 });
 
+describe("a one-time password in the panel (#6071)", () => {
+  it.fails("a one-time password leads to the new-password step (bug #6071)", async () => {
+    const one = gate({ answer: () => ({ id: 1, result: { type: "ragon", username: "ann", role: "user", mustChangePassword: false } }) });
+    expect(await one.gate.handle({ type: "account/replacePassword", username: "ann", password: SENTINEL, newPassword: "fixture-next" }))
+      .toMatchObject({ ok: true, username: "ann" });
+    expect(one.requests).toEqual([{ method: "account/ragon/signIn", params: { mode: "signIn", username: "ann", password: SENTINEL, newPassword: "fixture-next" } }]);
+    expect(await one.gate.handle({ type: "account/replacePasswordAt", choice: "alpha", certificate: "a1".repeat(32), replace: "no", username: "ann", password: SENTINEL, newPassword: "fixture-next" }))
+      .toMatchObject({ ok: true });
+    expect(one.runs.at(-1)?.args.join(" ")).not.toContain(SENTINEL);
+  });
+});
+
 describe("the vendor's sign-in stays out of the panel", () => {
   const editor = new EditorPrompts({ prompt: null, airgapped: false, askRoot: "/nowhere/ask" });
 
