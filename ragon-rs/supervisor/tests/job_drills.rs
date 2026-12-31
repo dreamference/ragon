@@ -921,7 +921,6 @@ impl Drop for RunnerProcess {
 /// `git worktree remove` itself kills it here, once.
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #6830"]
 fn a_job_killed_while_its_worktree_is_removed_keeps_its_committed_result() {
     use std::os::unix::fs::PermissionsExt;
     let (jobs, commit) = jobs_dir("killed-removal");

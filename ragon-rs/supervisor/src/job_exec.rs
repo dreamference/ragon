@@ -545,7 +545,7 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) 
         Ok(log) => log,
         Err(e) => {
             record.set("note", Value::str(format!("cannot open the output log: {e}")));
-            finish(store, id, &mut record, 1, started);
+            let _ = finish(store, id, &mut record, 1, started);
             return 1;
         }
     };
@@ -556,10 +556,14 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) 
     }
     if jobs::result_unsaved(&record) {
         jobs::note_kept_tree(&mut record, &tree);
-    } else {
-        remove_tree(&repo, &tree);
     }
-    finish(store, id, &mut record, code, started);
+    // Recorded before the worktree goes: this process can be killed while it removes it, and the runner
+    // then removes what is left.
+    match finish(store, id, &mut record, code, started) {
+        Ok(Some(written)) if jobs::result_unsaved(&written) => {}
+        Ok(_) => remove_tree(&repo, &tree),
+        Err(e) => eprintln!("job {id}: {e}"),
+    }
     code
 }
 
@@ -692,11 +696,14 @@ fn stopped(record: &mut Value, note: String) -> i32 {
 }
 
 /// Writes the job's final state: `cancelled` stays (a cancel raced the end), otherwise done or
-/// failed by the code.
-fn finish(store: &Store, id: &str, record: &mut Value, code: i32, started: Instant) {
+/// failed by the code. Returns the record as written.
+///
+/// # Errors
+/// The record could not be written.
+fn finish(store: &Store, id: &str, record: &mut Value, code: i32, started: Instant) -> Result<Option<Value>, String> {
     let wall = started.elapsed().as_secs();
     let finished = now();
-    let _ = store.update(id, |current| {
+    store.update(id, |current| {
         let status = if jobs::status_of(current) == "cancelled" {
             "cancelled"
         } else if code == 0 {
@@ -720,7 +727,7 @@ fn finish(store: &Store, id: &str, record: &mut Value, code: i32, started: Insta
         merged.set("finished", Value::str(finished.clone()));
         merged.set("wall_s", Value::num(wall as f64));
         *current = merged;
-    });
+    })
 }
 
 /// Removes finished jobs whose keep is over: the folder, a worktree left behind, `refs/jobs/<id>`
