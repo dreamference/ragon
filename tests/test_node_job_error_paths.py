@@ -1,8 +1,10 @@
 """NodeJob's OSError and edge paths: a log that cannot be read, a git that cannot start, a follow."""
 
 import json
+import os
 import subprocess
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -201,6 +203,8 @@ def test_a_job_the_other_node_has_pruned_is_no_longer_offered(monkeypatch):
     def sent_at(age: timedelta) -> str:
         job_id = f"{datetime.now() - age:%Y%m%d-%H%M}-abc"
         NodeJobSender._remember(job_id, {"node": "n1"}, "/repo", "repo")
+        then = (datetime.now() - age).timestamp()
+        os.utime(NodeJobSender.sent_dir() / f"{job_id}.json", (then, then))
         return job_id
 
     expired = sent_at(node_job.KEEP_UNFETCHED + timedelta(seconds=node_job.MAX_TIME_S + 3600))
@@ -213,7 +217,7 @@ def test_a_job_the_other_node_has_pruned_is_no_longer_offered(monkeypatch):
         job_id = request.split()[-1] if request.startswith("job-fetched") else None
         rows = "".join(
             json.dumps({"id": one, "status": "done", "out_files": 0}) + "\n"
-            for one in (fetched, just_fetched)
+            for one in (kept, fetched, just_fetched)
         )
         return subprocess.CompletedProcess(request, 0, "" if job_id else rows, "")
 
@@ -223,7 +227,7 @@ def test_a_job_the_other_node_has_pruned_is_no_longer_offered(monkeypatch):
     # The first of the two was fetched two days ago: the node has removed it since.
     record = NodeJobSender.sent_dir() / f"{fetched}.json"
     sent = json.loads(record.read_text())
-    sent["fetched"] = (datetime.now().astimezone() - timedelta(days=2)).isoformat()
+    sent["prune_after"] = (datetime.now().astimezone() - timedelta(days=1)).isoformat()
     record.write_text(json.dumps(sent))
 
     offered = NodeJobSender.sent_ids()
@@ -231,3 +235,93 @@ def test_a_job_the_other_node_has_pruned_is_no_longer_offered(monkeypatch):
     assert kept in offered and just_fetched in offered
     assert expired not in offered and fetched not in offered
     assert (NodeJobSender.sent_dir() / f"{expired}.json").exists()  # only the list leaves it out
+
+
+def _node_lists(monkeypatch, rows: list[dict], code: int = 0) -> None:
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: [{"node": "n1"}]))
+    said = "".join(json.dumps(row) + "\n" for row in rows)
+    monkeypatch.setattr(
+        NodePairing,
+        "run",
+        classmethod(
+            lambda cls, record, request, **kwargs: subprocess.CompletedProcess(
+                request, code, said, ""
+            )
+        ),
+    )
+
+
+def _sent_job(age: timedelta, tail: str = "abc") -> str:
+    job_id = f"{datetime.now() - age:%Y%m%d-%H%M}-{tail}"
+    NodeJobSender._remember(job_id, {"node": "n1"}, "/repo", "repo")
+    then = (datetime.now() - age).timestamp()
+    os.utime(NodeJobSender.sent_dir() / f"{job_id}.json", (then, then))
+    return job_id
+
+
+def _row(job_id: str, prune_after: timedelta | None) -> dict:
+    when = None if prune_after is None else (datetime.now().astimezone() + prune_after).isoformat()
+    status = "running" if prune_after is None else "done"
+    return {"id": job_id, "status": status, "command": ["true"], "prune_after": when}
+
+
+def test_the_nodes_own_keep_time_decides_what_is_offered(monkeypatch):
+    short = _sent_job(timedelta(hours=2), "aaa")
+    # By its id this one looks long expired; the node, which holds it, says otherwise.
+    old_but_kept = _sent_job(timedelta(days=40), "bbb")
+    running = _sent_job(timedelta(days=41), "ccc")
+    _node_lists(
+        monkeypatch,
+        [
+            _row(short, timedelta(minutes=-1)),
+            _row(old_but_kept, timedelta(days=1)),
+            _row(running, None),
+        ],
+    )
+
+    assert NodeJobSender.jobs() == 0
+
+    assert sorted(NodeJobSender.sent_ids()) == sorted([old_but_kept, running])
+
+
+def test_a_job_never_heard_of_is_not_dropped_by_this_machines_clock(monkeypatch):
+    old = _sent_job(timedelta(days=40))
+    _node_lists(monkeypatch, [], code=255)  # the node does not answer
+
+    NodeJobSender.jobs()
+
+    assert NodeJobSender.sent_ids() == [old]
+
+
+def test_a_job_the_node_no_longer_lists_is_dropped_until_it_lists_it_again(monkeypatch):
+    gone = _sent_job(timedelta(days=3), "aaa")
+    sending = _sent_job(timedelta(0), "bbb")  # pushed, the request not arrived yet
+    _node_lists(monkeypatch, [])
+    NodeJobSender.jobs()
+    assert NodeJobSender.sent_ids() == [sending]
+
+    _node_lists(monkeypatch, [_row(gone, None)])
+    NodeJobSender.jobs()
+    assert sorted(NodeJobSender.sent_ids()) == sorted([gone, sending])
+
+
+def test_an_interrupted_note_leaves_the_sent_record_readable(monkeypatch):
+    job_id = _sent_job(timedelta(hours=1))
+    before = NodeJobSender._sent(job_id)
+    whole_write = Path.write_text
+
+    def cut_off(path, text, *args, **kwargs):
+        whole_write(path, text[: len(text) // 2], *args, **kwargs)
+        raise OSError("no space left")
+
+    def no_replace(*args, **kwargs):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(Path, "write_text", cut_off)
+    monkeypatch.setattr(os, "replace", no_replace)
+    _node_lists(monkeypatch, [_row(job_id, timedelta(days=1))])
+
+    NodeJobSender.jobs()
+
+    assert NodeJobSender._sent(job_id) == before
+    assert [one.name for one in NodeJobSender.sent_dir().iterdir()] == [f"{job_id}.json"]
