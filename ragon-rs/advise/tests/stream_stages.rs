@@ -41,6 +41,10 @@ fn words(text: &str) -> String {
 }
 
 fn request(socket: &mut TcpStream) -> String {
+    read_request(socket).1
+}
+
+fn read_request(socket: &mut TcpStream) -> (String, String) {
     let mut bytes = Vec::new();
     let mut part = [0; 4096];
     loop {
@@ -54,7 +58,7 @@ fn request(socket: &mut TcpStream) -> String {
                 .find_map(|line| line.to_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap()))
                 .unwrap_or(0);
             if bytes.len() >= end + 4 + length {
-                return text[end + 4..].to_owned();
+                return (text[..end].to_owned(), text[end + 4..].to_owned());
             }
         }
     }
@@ -666,29 +670,41 @@ fn a_busy_stage_still_reports_busy_with_either_client() {
 
 /// A front that says at `/v1/models` how far the load for a question is, as the pair's front does: it
 /// loads for `loading` after the question came, then takes `answering` for the answer.
-fn loading_front(loading: Duration, answering: Duration) -> String {
+fn loading_front(loading: Duration, answering: Duration, other_loaded: bool) -> String {
     let (listener, url) = listener();
-    let state = std::sync::Arc::new(std::sync::Mutex::new("idle"));
+    let state = std::sync::Arc::new(std::sync::Mutex::new((None::<String>, "idle")));
     thread::spawn(move || {
         for socket in listener.incoming() {
             let (mut socket, state) = (socket.unwrap(), state.clone());
             thread::spawn(move || {
-                let mut first = [0; 4];
-                socket.peek(&mut first).unwrap();
-                let asked = &first == b"POST";
-                request(&mut socket);
-                let body = if asked {
-                    *state.lock().unwrap() = "loading";
+                let (head, request_body) = read_request(&mut socket);
+                let consult = head.lines().filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("x-ragon-advisor-consult"))
+                    .map(|(_, value)| value.trim().to_owned());
+                let body = if head.starts_with("POST ") {
+                    *state.lock().unwrap() = (consult.clone(), "loading");
                     sleep(loading);
-                    *state.lock().unwrap() = "loaded";
+                    *state.lock().unwrap() = (consult, "loaded");
                     sleep(answering);
-                    *state.lock().unwrap() = "idle";
+                    *state.lock().unwrap() = (None, "idle");
+                    if serde_json::from_str::<serde_json::Value>(&request_body).unwrap()["stream"] == true {
+                        let _ = write!(socket, "{HEAD}{}{DONE}", words(&format!("Advice.{META}")));
+                        return;
+                    }
                     json!({"choices": [{"message": {"content": META.trim()}}]})
                 } else {
-                    json!({"data": [{"id": "fixture", "state": "ready", "load": *state.lock().unwrap()}]})
+                    let state = state.lock().unwrap();
+                    let mut model = json!({"id": "fixture", "state": "ready", "consult_load": true});
+                    if consult.is_some() && consult == state.0 {
+                        model["consult"] = json!(consult);
+                        model["load"] = json!(state.1);
+                    } else if other_loaded || consult.is_none() {
+                        // An old or differently routed answer can describe someone else's load.
+                        model["load"] = json!(if other_loaded { "loaded" } else { state.1 });
+                    }
+                    json!({"data": [model]})
                 }
                 .to_string();
-                // The client may have given up.
                 let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
             });
         }
@@ -697,10 +713,10 @@ fn loading_front(loading: Duration, answering: Duration) -> String {
 }
 
 /// Asks by hand with the time limit on and an answer limit of 2 s; also what was shown meanwhile.
-fn ask_a_loading_front(loading: Duration, answering: Duration) -> (bool, Duration, String) {
+fn ask_a_loading_front(loading: Duration, answering: Duration, other_loaded: bool, stream: bool) -> (bool, Duration, String) {
     let home = tempfile::tempdir().unwrap();
-    let mut env = env(home.path(), &loading_front(loading, answering), ms(2000), true);
-    env.stream = false;
+    let mut env = env(home.path(), &loading_front(loading, answering, other_loaded), ms(2000), true);
+    env.stream = stream;
     let (mut shown, began) = (String::new(), Instant::now());
     let answered = ask_answer(&env, "q", home.path(), |text| {
         shown.push_str(text);
@@ -711,7 +727,7 @@ fn ask_a_loading_front(loading: Duration, answering: Duration) -> (bool, Duratio
 
 #[test]
 fn the_time_to_answer_starts_once_the_pair_has_loaded() {
-    let (answered, took, shown) = ask_a_loading_front(ms(3500), ms(300));
+    let (answered, took, shown) = ask_a_loading_front(ms(3500), ms(300), false, false);
     assert!(answered, "a load of 3.5 s and an answer of 0.3 s under a limit of 2 s to answer: ended after {took:?}");
     assert!(shown.contains("loading"), "the load is not said: {shown:?}");
 }
@@ -719,7 +735,7 @@ fn the_time_to_answer_starts_once_the_pair_has_loaded() {
 #[test]
 fn a_load_that_outlasts_its_limit_ends_the_question() {
     let home = tempfile::tempdir().unwrap();
-    let mut env = env(home.path(), &loading_front(LONG, ms(100)), ms(1000), true);
+    let mut env = env(home.path(), &loading_front(LONG, ms(100), false), ms(1000), true);
     env.load_limit = ms(2500);
     env.stream = false;
     let began = Instant::now();
@@ -732,6 +748,20 @@ fn a_load_that_outlasts_its_limit_ends_the_question() {
 
 #[test]
 fn an_answer_that_outlasts_its_limit_after_the_load_ends_the_question() {
-    let (answered, took, _) = ask_a_loading_front(ms(1000), LONG);
+    let (answered, took, _) = ask_a_loading_front(ms(1000), LONG, false, false);
     assert!(!answered && took >= ms(2000) && took < ms(3000) + SOON, "{took:?}");
+}
+
+#[test]
+fn an_overlapping_consults_load_cannot_start_this_streams_answer_clock() {
+    let (answered, took, shown) = ask_a_loading_front(ms(3500), ms(300), true, true);
+    assert!(answered, "another consult was already loaded; this stream ended after {took:?}");
+    assert!(shown.contains("loading"), "{shown:?}");
+}
+
+#[test]
+fn an_overlapping_consults_load_cannot_start_this_completion_answer_clock() {
+    let (answered, took, shown) = ask_a_loading_front(ms(3500), ms(300), true, false);
+    assert!(answered, "another consult was already loaded; this completion ended after {took:?}");
+    assert!(shown.contains("loading"), "{shown:?}");
 }
