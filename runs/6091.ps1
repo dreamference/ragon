@@ -3,7 +3,7 @@
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 
 Invoke-IssueRun '6091' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
-    $checkout = Copy-RunSource @('ragon-rs/update-rollback')
+    $checkout = Copy-RunSource @('ragon-rs/update-rollback', 'ragon-rs/watchdog/src')
     $env:CARGO_TARGET_DIR = Join-Path $fixture 'target'
     $env:CARGO_INCREMENTAL = '0'
     $manifest = Join-Path $checkout 'ragon-rs/update-rollback/Cargo.toml'
