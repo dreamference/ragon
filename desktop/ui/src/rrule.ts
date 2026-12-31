@@ -62,11 +62,16 @@ export const WEEKDAY_LABELS: Record<WeekdayCode, string> = {
 
 const KNOWN_PARTS = new Set([
   "FREQ", "INTERVAL", "COUNT", "UNTIL", "BYSECOND", "BYMINUTE", "BYHOUR",
-  "BYDAY", "BYMONTHDAY", "BYYEARDAY", "BYWEEKNO", "BYMONTH", "BYSETPOS", "WKST",
+  "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS", "WKST",
 ]);
 
 const FREQS = new Set<string>(["MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY"]);
 const WEEKDAY_SET = new Set<string>(WEEKDAY_CODES);
+
+/** The scheduler folds ASCII only, so a look-alike letter stays refused here too. */
+function asciiUpper(raw: string): string {
+  return raw.replace(/[a-z]+/g, (letters) => letters.toUpperCase());
+}
 
 function parseIntList(raw: string, key: string, min: number, max: number, disallowZero = false): number[] {
   const out: number[] = [];
@@ -121,7 +126,7 @@ export function parseRrule(raw: string): ParsedRrule {
       continue;
     }
     if (ruleBody !== null) throw new Error("multiple RRULE lines are not supported");
-    ruleBody = line.startsWith("RRULE:") ? line.slice(6) : line;
+    ruleBody = /^(RRULE|rrule):/.test(line) ? line.slice(6).trim() : line;
   }
 
   if (ruleBody === null || !ruleBody.trim()) throw new Error("missing FREQ in RRULE");
@@ -145,8 +150,9 @@ export function parseRrule(raw: string): ParsedRrule {
     if (!part) throw new Error("empty RRULE part");
     const eq = part.indexOf("=");
     if (eq <= 0) throw new Error(`malformed RRULE part \`${part}\` (missing FREQ or =)`);
-    const key = part.slice(0, eq).toUpperCase();
-    const val = part.slice(eq + 1);
+    // Keys, values and names are trimmed and upper-cased as the scheduler does; list numbers are not.
+    const key = asciiUpper(part.slice(0, eq).trim());
+    const val = part.slice(eq + 1).trim();
     if (!KNOWN_PARTS.has(key)) throw new Error(`unknown RRULE property \`${key}\``);
     if (seenKeys.has(key)) throw new Error(`duplicate RRULE property \`${key}\``);
     seenKeys.add(key);
@@ -154,8 +160,8 @@ export function parseRrule(raw: string): ParsedRrule {
 
     switch (key) {
       case "FREQ":
-        if (!FREQS.has(val)) throw new Error(`unsupported FREQ \`${val}\``);
-        freq = val as RruleFreq;
+        if (!FREQS.has(asciiUpper(val))) throw new Error(`unsupported FREQ \`${val}\``);
+        freq = asciiUpper(val) as RruleFreq;
         break;
       case "INTERVAL": {
         if (!/^[0-9]+$/.test(val) || Number(val) < 1) throw new Error(`INTERVAL must be >= 1 (got \`${val}\`)`);
@@ -168,7 +174,7 @@ export function parseRrule(raw: string): ParsedRrule {
         break;
       }
       case "UNTIL":
-        untilRaw = val;
+        untilRaw = asciiUpper(val);
         break;
       case "BYSECOND": {
         const secs = parseIntList(val, "BYSECOND", 0, 59);
@@ -185,7 +191,7 @@ export function parseRrule(raw: string): ParsedRrule {
       case "BYDAY": {
         const list: ByDaySpec[] = [];
         for (const item of val.split(",")) {
-          const m = /^([+-]?[1-9][0-9]?)?([A-Z]+)$/.exec(item);
+          const m = /^([+-]?[1-9][0-9]?)?([A-Z]+)$/.exec(asciiUpper(item.trim()));
           if (!m || !WEEKDAY_SET.has(m[2])) {
             throw new Error(`invalid weekday \`${item}\` in BYDAY (use MO, TU, WE, TH, FR, SA, SU)`);
           }
@@ -206,8 +212,8 @@ export function parseRrule(raw: string): ParsedRrule {
         bySetPos = parseIntList(val, "BYSETPOS", -366, 366, true);
         break;
       case "WKST":
-        if (!WEEKDAY_SET.has(val)) throw new Error(`invalid WKST \`${val}\``);
-        wkst = val as WeekdayCode;
+        if (!WEEKDAY_SET.has(asciiUpper(val))) throw new Error(`invalid WKST \`${val}\``);
+        wkst = asciiUpper(val) as WeekdayCode;
         break;
       default:
         throw new Error(`unsupported RRULE property \`${key}\``);
@@ -219,6 +225,7 @@ export function parseRrule(raw: string): ParsedRrule {
   if (byDay?.some((d) => d.ordinal !== null) && freq !== "MONTHLY" && freq !== "YEARLY") {
     throw new Error("numeric BYDAY ordinals are only valid with MONTHLY or YEARLY");
   }
+  if (freq === "WEEKLY" && byMonthDay !== null) throw new Error("BYMONTHDAY is not valid with FREQ=WEEKLY");
 
   let untilMs: number | null = null;
   if (untilRaw !== null) {
@@ -226,6 +233,9 @@ export function parseRrule(raw: string): ParsedRrule {
       const y = Number(untilRaw.slice(0, 4));
       const mo = Number(untilRaw.slice(4, 6));
       const d = Number(untilRaw.slice(6, 8));
+      if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo)) {
+        throw new Error(`invalid UNTIL calendar date \`${untilRaw}\``);
+      }
       untilMs = Date.UTC(y, mo - 1, d, 23, 59, 59, 0);
     } else {
       const parsedUntil = parseCompactDateTime(untilRaw, "UNTIL");

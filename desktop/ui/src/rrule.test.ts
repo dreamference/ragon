@@ -86,31 +86,31 @@ describe("the form reads a stored rule as the scheduler does (#6783)", () => {
     previewRrule({ rrule, timezone: "UTC", createdAtMs: from, afterMs: from, limit: 2 }).occurrencesUtc;
   const daily = ["2026-01-01T09:00:00Z", "2026-01-02T09:00:00Z"];
 
-  it.fails("bug #6783: spaces around keys and values", () => {
+  it("bug #6783: spaces around keys and values", () => {
     expect(next("FREQ=DAILY; BYHOUR =9 ;BYMINUTE= 0")).toEqual(daily);
   });
 
-  it.fails("bug #6783: lower-case keys, FREQ, WKST and rrule: prefix", () => {
+  it("bug #6783: lower-case keys, FREQ, WKST and rrule: prefix", () => {
     expect(next("rrule:freq=daily;byhour=9;byminute=0;wkst=su")).toEqual(daily);
   });
 
-  it.fails("bug #6783: spaces and lower case in BYDAY", () => {
+  it("bug #6783: spaces and lower case in BYDAY", () => {
     expect(next("FREQ=WEEKLY;BYDAY=th, fr;BYHOUR=9;BYMINUTE=0")).toEqual(daily);
   });
 
-  it.fails("bug #6783: lower-case UNTIL", () => {
+  it("bug #6783: lower-case UNTIL", () => {
     expect(next("FREQ=DAILY;BYHOUR=9;BYMINUTE=0;UNTIL=20260102t090000z")).toEqual(daily);
   });
 
-  it.fails("bug #6783: WEEKLY with BYMONTHDAY is refused", () => {
+  it("bug #6783: WEEKLY with BYMONTHDAY is refused", () => {
     expect(() => next("FREQ=WEEKLY;BYMONTHDAY=1")).toThrow(/BYMONTHDAY is not valid/);
   });
 
-  it.fails("bug #6783: an UNTIL date that is in no calendar is refused", () => {
+  it("bug #6783: an UNTIL date that is in no calendar is refused", () => {
     expect(() => next("FREQ=DAILY;BYHOUR=9;UNTIL=20261340")).toThrow(/invalid UNTIL calendar date/);
   });
 
-  it.fails("bug #6783: a part the scheduler does not know is called unknown", () => {
+  it("bug #6783: a part the scheduler does not know is called unknown", () => {
     expect(() => next("FREQ=YEARLY;BYYEARDAY=1")).toThrow(/unknown RRULE property/);
   });
 
