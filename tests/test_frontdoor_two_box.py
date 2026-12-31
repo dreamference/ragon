@@ -548,11 +548,6 @@ def test_queue_position_is_red_when_a_waiter_never_gets_its_seat(rig, fill_s, mo
     assert "not within 5 s: an answer once a seat is free" in row["detail"], said
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #5284: a partial routing log record raises JSONDecodeError",
-    raises=json.JSONDecodeError,
-)
 def test_routing_log_keeps_complete_rows_when_the_last_row_is_still_being_written(tmp_path):
     """The log read may include a partial write following the rows the scenario needs."""
     log = tmp_path / "routing.jsonl"

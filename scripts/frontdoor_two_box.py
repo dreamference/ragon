@@ -429,10 +429,9 @@ class Suite:
         return done.stdout
 
     def rows(self) -> list[dict[str, Any]]:
-        """The lines of the primary's routing log."""
-        return [
-            json.loads(line) for line in self.run(self.cluster.routing_log).splitlines() if line
-        ]
+        """The whole lines of the primary's routing log; one still being written is not one yet."""
+        text = self.run(self.cluster.routing_log)
+        return [json.loads(line) for line in text[: text.rfind("\n") + 1].splitlines() if line]
 
     def until(self, what: str, done: Callable[[], Any]) -> Any:  # noqa: ANN401
         """Waits for something and returns it."""
