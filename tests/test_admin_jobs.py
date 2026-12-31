@@ -1799,6 +1799,7 @@ def cancel_during_run(monkeypatch, platform, contained=None):
     """Runs a cancellable job on `platform` and cancels it from inside; returns (answer, stored)."""
     units = jobs_module.NativeJobUnits
     monkeypatch.setattr(units, "platform", classmethod(lambda cls: platform))
+    monkeypatch.setattr(units, "_job_object", None)
     monkeypatch.setattr(units, "limit_run_time", classmethod(lambda cls: None))
     if contained is not None:  # darwin and linux run the real contain_children
         monkeypatch.setattr(units, "contain_children", classmethod(lambda cls: contained))
@@ -1814,18 +1815,7 @@ def cancel_during_run(monkeypatch, platform, contained=None):
 
 
 @pytest.mark.parametrize(
-    ("platform", "contained"),
-    [
-        pytest.param("win32", False, id="windows"),
-        pytest.param(
-            "darwin",
-            None,
-            id="macos",
-            marks=pytest.mark.xfail(
-                strict=True, raises=KeyError, reason="bug #5123: the Mac fixture retains a host Job Object"
-            ),
-        ),
-    ],
+    ("platform", "contained"), [("win32", False), ("darwin", None)], ids=["windows", "macos"]
 )
 def test_cancel_of_an_uncontained_job_says_its_processes_may_still_run(
     manager, monkeypatch, platform, contained
