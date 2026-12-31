@@ -554,4 +554,49 @@ mod tests {
         );
         assert_eq!(fallback.method, Method::Stat);
     }
+
+    #[test]
+    #[should_panic(expected = "bug #6757")]
+    fn failed_git_status_falls_back_to_stat_and_detects_working_tree_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let succeeds = |args: &[&str]| {
+            std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(succeeds(&["init", "-q"]));
+        assert!(succeeds(&["config", "user.email", "test@example.local"]));
+        assert!(succeeds(&["config", "user.name", "test"]));
+        std::fs::write(dir.path().join("a.rs"), "fn a() {}\n").unwrap();
+        assert!(succeeds(&["add", "a.rs"]));
+        assert!(succeeds(&["commit", "-q", "-m", "init"]));
+        let repo = test_repo(dir.path(), true);
+        let stamps = HashMap::from([(
+            "a.rs".to_string(),
+            FileStamp::of(&repo.abs("a.rs")).unwrap(),
+        )]);
+        let commit = git(&repo.root, &["rev-parse", "HEAD"]).unwrap();
+        let commit = commit.trim();
+
+        std::fs::write(dir.path().join("a.rs"), "fn a() { 1 }\n").unwrap();
+        std::fs::write(dir.path().join(".git/index"), "broken").unwrap();
+        // The commits still compare; only the working tree cannot be asked about.
+        assert!(succeeds(&["diff", "--name-only", commit, "HEAD", "--"]));
+        assert!(!succeeds(&["status", "--porcelain"]));
+
+        let mut view = GitView::with_included(&repo, Vec::new());
+        let cs = layer_changes(&repo, &mut view, Some(commit), &[], &stamps, None, &|_| {
+            false
+        });
+        assert!(
+            cs.method == Method::Stat && cs.changed.contains("a.rs"),
+            "bug #6757: method {:?}, changed {:?}",
+            cs.method,
+            cs.changed
+        );
+    }
 }
