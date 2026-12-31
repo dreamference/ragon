@@ -462,7 +462,9 @@ class AccountsAdmin:
         keep = [t for path in args.keep for t in AccountsThreadMove.conversation_threads(path)]
         # A dry run changes nothing, so it takes no lock.
         held = (
-            contextlib.nullcontext() if args.dry_run else AccountsThreadMove.locked(args.home, root)
+            contextlib.nullcontext()
+            if args.dry_run
+            else AccountsThreadMove.locked(args.home, root, create_root=root)
         )
         with cls._handing_back(args.home, [root, backup, manifest]), held:
             plan = AccountsThreadMove.plan(args.home, root, take, keep)

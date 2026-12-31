@@ -183,16 +183,24 @@ class AccountsThreadMove:
 
     @classmethod
     @contextlib.contextmanager
-    def locked(cls, *homes: Path) -> Iterator[None]:
+    def locked(cls, *homes: Path, create_root: Path | None = None) -> Iterator[None]:
         """Holds the homes for one move or restore; a second one is refused.
 
         Args:
-            *homes: The homes it changes; a missing one has nothing to hold.
+            *homes: The homes it changes.
+            create_root: The destination of a move, which must be locked even on its first use.
 
         Raises:
             AccountsError: Another move or restore holds one of them, or something other than a
                 plain file has the lock's name.
         """
+        if create_root is not None:
+            try:
+                create_root.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
+            except OSError as error:
+                raise AccountsError(
+                    f"{create_root} cannot be prepared for the move: {error}"
+                ) from error
         with contextlib.ExitStack() as held:
             for home in sorted({home.resolve() for home in homes if home.is_dir()}):
                 handle = held.enter_context(cls._lock_file(home / LOCK_FILE))
@@ -397,8 +405,11 @@ class AccountsThreadMove:
         if cls._row(root, thread) and not cls._row(home, thread):
             if not cls._leftovers(home, root, thread):
                 return ALREADY
-            held = thread not in facts["keep"] and cls._left_to_remove(home, root, thread)
-            return FINISH if held else PARTLY
+            if thread in facts["keep"] or thread in facts["chat_map"]:
+                return PARTLY
+            if cls._spawn_edges(home, thread):
+                return PARTLY
+            return FINISH if cls._left_to_remove(home, root, thread) else PARTLY
         link = home / "ask" / thread
         checks = (
             (lambda: thread in facts["keep"], "named by both bridges"),
@@ -424,7 +435,8 @@ class AccountsThreadMove:
     @classmethod
     def _leftovers(cls, home: Path, root: Path, thread: str) -> bool:
         """Whether the home still holds anything of a thread whose row is only in the root."""
-        left = cls._items(home, thread)
+        row = cls._row(root, thread) or {}
+        left = cls._items(home, thread, recorded=str(row.get(ROLLOUT_COLUMN) or ""))
         folder = cls._folder(root, thread)  # its link in the home may be gone already
         return bool(
             left["files"]
@@ -441,13 +453,19 @@ class AccountsThreadMove:
         checked against that copy again: a file, a row or an index line the root does not have,
         or an Ask folder another thread links to, keeps everything where it is.
         """
-        item = cls._items(home, thread)
+        row = cls._row(root, thread) or {}
+        recorded = str(row.get(ROLLOUT_COLUMN) or "")
+        rollout = cls._rollout_rel(root, thread, recorded) if row else ""
+        meta = cls._session_meta(root / rollout) if rollout else {}
+        if meta.get("id") != thread or meta.get("originator") not in SIGNAL_ORIGINATORS:
+            return None
+        item = cls._items(home, thread, recorded=recorded)
         folder = item["folder"] or cls._folder(root, thread)
         files = dict(item["files"])
         ask = home / "ask" / folder
+        if folder and set(cls._ask_folders(home).get(folder, [])) - {thread}:
+            return None
         if folder and ask.is_dir() and not ask.is_symlink():  # its link may be gone already
-            if set(cls._ask_folders(home).get(folder, [])) - {thread}:
-                return None
             files.update(cls._tree(home, ask))
         cls._check_rollout_targets({thread: {"files": files}}, home, root)
         for rel, digest in files.items():
@@ -529,11 +547,11 @@ class AccountsThreadMove:
     # ------------------------------------------------------------------ moving
 
     @classmethod
-    def _items(cls, home: Path, thread: str) -> dict[str, Any]:
+    def _items(cls, home: Path, thread: str, *, recorded: str = "") -> dict[str, Any]:
         """What belongs to one thread in a home: files (path -> digest), rows and index lines."""
         row = cls._row(home, thread) or {}
         files: dict[str, str] = {}
-        rollout = cls._rollout_rel(home, thread, str(row.get(ROLLOUT_COLUMN) or ""))
+        rollout = cls._rollout_rel(home, thread, str(row.get(ROLLOUT_COLUMN) or recorded))
         if rollout:
             files[rollout] = cls._digest(home / rollout)
         folder = cls._folder(home, thread)
