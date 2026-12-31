@@ -74,6 +74,26 @@ describe("managed worktrees", () => {
     expect(fs.existsSync(path.join(source, "ordinary.txt"))).toBe(false);
   });
 
+  it.fails("removes a worktree after a locked removal was refused and work continued (#6608)", async () => {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    run(source, "worktree", "lock", checkout);
+    await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow(/locked/i);
+    run(source, "worktree", "unlock", checkout);
+
+    fs.writeFileSync(path.join(checkout, "src", "main.py"), "kept commit\n");
+    run(checkout, "switch", "-qc", "continued");
+    run(checkout, "commit", "-qam", "continue work");
+    fs.writeFileSync(path.join(checkout, "new.txt"), "kept addition\n");
+
+    const saved = await worktree.remove(source, checkout, root, "thread-1");
+    expect(saved).toBeTruthy();
+    expect(fs.existsSync(checkout)).toBe(false);
+    const restored = await worktree.restore(source, saved!, root);
+    expect(fs.readFileSync(path.join(restored.root, "src", "main.py"), "utf8")).toBe("kept commit\n");
+    expect(fs.readFileSync(path.join(restored.root, "new.txt"), "utf8")).toBe("kept addition\n");
+  }, 30_000);
+
   it("restores the intact snapshot after an interrupted worktree removal (#6188)", async () => {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
