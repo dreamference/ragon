@@ -785,7 +785,7 @@ function loadNextDue(codexHome: string): Record<string, number | null> {
 
 function viewItem(item: LoadedItem, machine: string, nextDue: Record<string, number | null>): JsonObject {
   const owner = typeof item.sidecar.node === "string" && item.sidecar.node ? item.sidecar.node : machine;
-  return {
+  const view: JsonObject = {
     id: item.id,
     file: item.file,
     sidecar: item.sidecar,
@@ -795,7 +795,12 @@ function viewItem(item: LoadedItem, machine: string, nextDue: Record<string, num
     validation_error: item.validation_error,
     next_due_ms: nextDue[item.id] ?? null,
   };
+  // As `ragon web` does (api.rs): only the machine that runs a schedule knows the zone of its local times.
+  if (owner === machine) view.timezone = localTimezone();
+  return view;
 }
+
+const localTimezone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** A local write never names another machine as the owner (mirrors `validate_local_sidecar_owner`). */
 function refuseForeignSidecarNode(sidecar: JsonObject, machine: string): void {
@@ -832,6 +837,7 @@ export function localAutomationsRequest(
     const nextDue = loadNextDue(codexHome);
     return {
       machine,
+      timezone: localTimezone(),
       automations: listAll(codexHome, formerName).map((item) => viewItem(item, machine, nextDue)),
     };
   }
