@@ -982,3 +982,36 @@ fn a_job_ends_with_its_killed_runner_and_stays_as_the_next_runner_settled_it() {
     assert!(jobs.join(&id).join("tree").is_dir(), "{}", settled.to_json());
     let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
 }
+
+/// Tracker #6827: the shell that leads the step ends at once on SIGTERM; the programs under it still
+/// have the grace, also one in a session of its own, and what ignores the signal is killed after it.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "bug #6827"]
+fn a_stopped_step_gives_the_programs_under_its_shell_the_grace() {
+    let (jobs, commit) = jobs_dir("grace");
+    let slow = |file: &str| format!("trap \"sleep 1; echo flushed > {file}; exit 0\" TERM; echo ready; while :; do sleep 0.1; done");
+    let line = format!(
+        "sh -c '{}' & setsid sh -c '{}' & setsid {} stubborn 300000 & echo stubborn $!; wait",
+        slow("group.txt"),
+        slow("session.txt"),
+        STANDIN
+    );
+    let id = submit(&jobs, &request(&commit, &["/bin/sh", "-c", &line], &[]));
+    let mut runner = exec_runner(&jobs);
+    let said = || std::fs::read_to_string(jobs.join(&id).join("output.log")).unwrap_or_default();
+    drive(&mut runner, 60, "the programs to be ready", |_| said().lines().filter(|line| *line == "ready").count() == 2);
+    let stubborn: i32 = said().lines().find_map(|line| line.strip_prefix("stubborn ")?.trim().parse().ok()).unwrap();
+    std::fs::write(jobs.join(&id).join("stop"), "stopped by the test\n").unwrap();
+    drive(&mut runner, 30, "the stop", |r| r.active_ids().is_empty());
+    let outlived = alive(stubborn);
+    if outlived {
+        let _ = Command::new("kill").arg("-9").arg(stubborn.to_string()).status();
+    }
+    let rec = record(&jobs, &id);
+    let flushed = |file: &str| std::fs::read_to_string(jobs.join(&id).join("tree").join(file)).unwrap_or_default();
+    assert_eq!((flushed("group.txt").as_str(), flushed("session.txt").as_str()), ("flushed\n", "flushed\n"), "{}", rec.to_json());
+    assert!(!outlived, "the program that ignores SIGTERM still runs");
+    assert_eq!(text(&rec, "status"), "failed", "{}", rec.to_json());
+    let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+}
