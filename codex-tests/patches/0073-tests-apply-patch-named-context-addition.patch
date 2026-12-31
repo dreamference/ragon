@@ -2,12 +2,11 @@ diff --git a/codex-rs/apply-patch/src/file_update_tests.rs b/codex-rs/apply-patc
 index a654598..2c1891d 100644
 --- a/codex-rs/apply-patch/src/file_update_tests.rs
 +++ b/codex-rs/apply-patch/src/file_update_tests.rs
-@@ -187,6 +187,46 @@ async fn test_unified_diff_last_line_replacement() {
+@@ -187,6 +187,45 @@ async fn test_unified_diff_last_line_replacement() {
      assert_eq!(expected, diff);
  }
  
 +#[tokio::test]
-+#[ignore = "bug #6362: addition-only hunk ignores its named @@ context header"]
 +async fn pure_addition_uses_named_context() {
 +    for (mode, ending) in [
 +        (crate::ApplyPatchFileUpdateMode::NormalizeToLf, "\n"),

@@ -1,0 +1,13 @@
+diff --git a/codex-rs/apply-patch/src/file_update.rs b/codex-rs/apply-patch/src/file_update.rs
+index d25f0e0..b517305 100644
+--- a/codex-rs/apply-patch/src/file_update.rs
++++ b/codex-rs/apply-patch/src/file_update.rs
+@@ -137,6 +137,8 @@ fn compute_replacements(
+             // empty line. `SourceFile` only exposes real source lines, so its
+             // insertion point is always after the final line.
+             let insertion_idx = match update_file_mode {
++                // Under an `@@ <context>` header the lines follow that line (#6362).
++                _ if chunk.change_context.is_some() && !chunk.is_end_of_file => line_index,
+                 ApplyPatchFileUpdateMode::NormalizeToLf => {
+                     if original_lines.last().is_some_and(String::is_empty) {
+                         original_lines.len() - 1

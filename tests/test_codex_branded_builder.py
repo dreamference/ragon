@@ -659,6 +659,8 @@ def test_the_patches_stay_small():
     assert sizes.pop("0065-failed-write-delta.patch") <= 3_827
     # Tracker #6360: 0096 has its own allowance, its own size.
     assert sizes.pop("0096-no-replay-of-written-patch.patch") <= 5_480
+    # Tracker #6362: 0097 has its own allowance, its own size.
+    assert sizes.pop("0097-patch-context-addition.patch") <= 834
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
     # `apply_patch` replaces or deletes it. Its allowance is its own size.
     assert sizes.pop("0066-move-to-the-same-file.patch") <= 7_813
