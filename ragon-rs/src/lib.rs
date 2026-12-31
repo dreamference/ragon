@@ -21,6 +21,9 @@
 #[macro_use]
 extern crate ragon_test_home_macros;
 #[cfg(test)]
+#[path = "../telemetry-store/tests/support/writer.rs"]
+mod telemetry_store;
+#[cfg(test)]
 #[path = "../test_home.rs"]
 mod launcher_test_home;
 #[cfg(test)]
@@ -551,6 +554,12 @@ fn validate_codex_args(command: &Command, args: &[OsString]) {
 /// `command` is Codex's root CLI definition, used to find the subcommand. Returns the arguments
 /// unchanged when the command never reaches a model, e.g. `--version`.
 pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Result<Vec<OsString>> {
+    // What `ragon server run` starts to keep the node's telemetry. On a thread of its own: it has its own
+    // runtime, which cannot be entered from this one.
+    if args.get(1).is_some_and(|word| word == ragon_telemetry_store::COMMAND) {
+        let store = std::thread::spawn(|| ragon_telemetry_store::main(args.into_iter().skip(2)));
+        std::process::exit(store.join().unwrap_or(1));
+    }
     // No tool the agent starts reaches `sudo` (RQ-9.2): `main` set the flag before the runtime was
     // built (patch 0014); this repeats it for the thread running here, refusing on failure.
     if no_new_privs::starts_agents(&args) {

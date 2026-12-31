@@ -136,17 +136,21 @@ fn socket(dir: &Path, component: &str) -> PathBuf {
     dir.join(format!("{component}.sock"))
 }
 
-fn connect(dir: &Path, component: &str) -> UnixStream {
+fn open_stream(dir: &Path, component: &str) -> UnixStream {
     let path = socket(dir, component);
     // Unix connect itself can block if a broken receiver fills its listen backlog.
     let (result, bounded) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let _ = result.send(UnixStream::connect(path));
     });
-    let stream = bounded
+    bounded
         .recv_timeout(WAIT)
         .expect("connect exceeded deadline")
-        .unwrap_or_else(|error| panic!("connect to {component}: {error}"));
+        .unwrap_or_else(|error| panic!("connect to {component}: {error}"))
+}
+
+fn connect(dir: &Path, component: &str) -> UnixStream {
+    let stream = open_stream(dir, component);
     stream.set_read_timeout(Some(WAIT)).unwrap();
     stream.set_write_timeout(Some(WAIT)).unwrap();
     stream
@@ -258,6 +262,32 @@ fn assert_drops(dir: &Path, expected: Value) {
         .map(|(reason, count)| (reason.clone(), count.clone()))
         .collect();
     assert_eq!(Value::Object(nonzero), expected, "persisted drop counters");
+}
+
+#[test]
+fn stores_a_record_from_a_sender_that_closed_before_accept() {
+    let (_home, dir) = fixture();
+    let mut store = Store::start(&dir);
+    store.ready();
+
+    // Wait until our child has stopped so accept cannot race the sender's close.
+    let pid = store.child.id() as libc::pid_t;
+    let mut status = 0;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) },
+        pid
+    );
+    assert!(libc::WIFSTOPPED(status));
+    let record = event("app", "desktop.send");
+    let mut sender = connect(&dir, "app");
+    frame(&mut sender, wire(&record).as_bytes()).unwrap();
+    drop(sender);
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+
+    saw_record(&dir, &record);
+    store.stop();
+    assert_eq!(records(&dir), vec![record]);
 }
 
 #[test]
@@ -475,7 +505,9 @@ fn a_connection_flood_cannot_starve_other_components() {
     frame(&mut flood[0], wire(&first).as_bytes()).unwrap();
     saw_record(&dir, &first); // A real same-UID socket was admitted.
     for _ in 1..128 {
-        flood.push(connect(&dir, "app"));
+        // These connections are only read in nonblocking mode. macOS can reject
+        // timeout options with EINVAL after the receiver closes its end.
+        flood.push(open_stream(&dir, "app"));
     }
     // A flooding peer must have been turned away before probing the other endpoints.
     assert!(
@@ -585,26 +617,28 @@ fn occupied_link_is_untouched_and_startup_is_all_or_none() {
 
 #[test]
 fn occupied_live_listener_survives_all_or_none_startup() {
-    let (_home, dir) = fixture();
-    let endpoint = socket(&dir, "sglang");
-    let listener = UnixListener::bind(&endpoint).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let inode = fs::symlink_metadata(&endpoint).unwrap().ino();
-    occupied(
-        &dir,
-        &endpoint,
-        &["listener", "occupied", "in use", "live", "already bound"],
-    );
-    assert_eq!(fs::symlink_metadata(&endpoint).unwrap().ino(), inode);
-    let _probe = connect(&dir, "sglang");
-    assert!(
-        wait_for(|| match listener.accept() {
-            Ok(peer) => Some(peer),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
-            Err(error) => panic!("original listener: {error}"),
-        })
-        .is_some()
-    );
+    for component in ragon_log::telemetry::components() {
+        let (_home, dir) = fixture();
+        let endpoint = socket(&dir, component);
+        let listener = UnixListener::bind(&endpoint).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let inode = fs::symlink_metadata(&endpoint).unwrap().ino();
+        occupied(
+            &dir,
+            &endpoint,
+            &["listener", "occupied", "in use", "live", "already bound"],
+        );
+        assert_eq!(fs::symlink_metadata(&endpoint).unwrap().ino(), inode);
+        let _probe = connect(&dir, component);
+        assert!(
+            wait_for(|| match listener.accept() {
+                Ok(peer) => Some(peer),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
+                Err(error) => panic!("original listener: {error}"),
+            })
+            .is_some()
+        );
+    }
 }
 
 #[test]

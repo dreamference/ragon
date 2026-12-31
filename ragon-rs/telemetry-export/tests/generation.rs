@@ -1,6 +1,9 @@
 //! One generation against collectors on this machine. The resolver is the test's: a real one would
 //! have to name an address of this machine, and those are refused.
 
+#[path = "../../telemetry-store/tests/support/writer.rs"]
+mod telemetry_store;
+
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -9,8 +12,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ragon_log::content_debug::Store;
-use ragon_log::telemetry::{Operation, Outcome, Producer, Record, Severity, TraceContext, Writer};
-use ragon_telemetry_export::export::{Counts, Generation, now_ns};
+use ragon_log::telemetry::otlp::{decode_line, encode_batch};
+use ragon_log::telemetry::{Operation, Outcome, Producer, Record, Severity, TraceContext};
+use ragon_telemetry_export::export::{Counts, Generation, next_line, now_ns};
 use ragon_telemetry_export::net::Net;
 use ragon_telemetry_export::policy::{Closed, Files, Policy, Stamp};
 use ragon_telemetry_export::settings::{NOT_CONFIRMED_FILE, Settings, UNANSWERED_FILE};
@@ -214,10 +218,16 @@ fn start(ca: &str, net: TestNet) -> Bench {
     }
 }
 
+/// A line of the store with these records, which are of one kind.
+fn line(records: &[Record]) -> String {
+    let (spans, events) = encode_batch(records);
+    spans.or(events).unwrap()
+}
+
 fn turn(at: u64) -> String {
     let operation = Operation::registered("web", "web.turn").unwrap();
     let record = Record::event(operation, Severity::Info, at);
-    record.exportable(true).to_json()
+    line(&[record.exportable(true)])
 }
 
 /// One record for each signal.
@@ -226,7 +236,7 @@ fn give_all(generation: &Generation) {
     let span = TraceContext::root().unwrap();
     let span = Record::span(operation, &span, None, now_ns(), 5, Outcome::Ok);
     let span = span.exportable(true);
-    generation.take(span.to_json().as_bytes());
+    generation.take(line(&[span]).as_bytes());
     generation.take(turn(now_ns()).as_bytes());
 }
 
@@ -407,6 +417,25 @@ fn a_toggle_too_fast_to_be_seen_still_ends_the_generation() {
     assert_eq!(b.generation.ended().unwrap(), "the configuration changed");
 }
 
+/// The store hands over whole batches, which are longer than a record may be.
+#[test]
+fn every_record_of_a_batch_is_taken_and_one_that_must_stay_keeps_no_other_back() {
+    let (ca, tls) = certificate(NAME);
+    let (at, _sees) = collector(tls, ok());
+    let b = start(&ca, TestNet::to(at));
+    let operation = Operation::registered("web", "web.turn").unwrap();
+    let event = |n| Record::event(operation, Severity::Info, now_ns()).exportable(n != 7);
+    let batch = line(&(0..40).map(event).collect::<Vec<_>>());
+    assert!(batch.len() > ragon_log::telemetry::RECORD_MAX_BYTES);
+    let text = format!("{batch}\n{}\n", turn(now_ns()));
+    let mut from = text.as_bytes();
+    while let Some(line) = next_line(&mut from) {
+        b.generation.take(&line);
+    }
+    until(|| b.generation.counts().sent == 40);
+    assert_eq!(b.generation.counts().not_admitted, 1);
+}
+
 /// Ruling 1 of #185: whoever made the record has to say that its turn may leave the machine.
 #[test]
 fn a_record_that_does_not_say_its_turn_may_leave_stays_here() {
@@ -414,7 +443,7 @@ fn a_record_that_does_not_say_its_turn_may_leave_stays_here() {
     let (at, _sees) = collector(tls, ok());
     let b = start(&ca, TestNet::to(at));
     let operation = Operation::registered("web", "web.turn").unwrap();
-    let unknown = Record::event(operation, Severity::Info, now_ns()).to_json();
+    let unknown = line(&[Record::event(operation, Severity::Info, now_ns())]);
     b.generation.take(unknown.as_bytes());
     assert_eq!(b.generation.counts().not_admitted, 1);
     thread::sleep(GATHER * 4);
@@ -780,32 +809,56 @@ fn leaks(body: &[u8]) -> Vec<&'static str> {
     WORDS.into_iter().filter(|word| held(word)).collect()
 }
 
-/// Lines with a sentinel, in every form, in the place of each field and in one more.
+/// Lines with a sentinel, in every form, in the place of each value and in one more member of each object.
 fn leaky_lines() -> Vec<String> {
     let operation = Operation::registered("web", "web.submit").unwrap();
     let span = TraceContext::root().unwrap();
     let event = Record::event(operation, Severity::Error, now_ns()).in_span(&span);
     let span = Record::span(operation, &span, None, now_ns(), 5, Outcome::Error);
     // Marked, so that only the text in them keeps them back.
-    let (event, span) = (event.exportable(true), span.exportable(true));
+    let wholes = [event, span].map(|record| {
+        let line = line(&[record.exportable(true)]);
+        serde_json::from_str::<Value>(&line).unwrap()
+    });
     let mut lines = Vec::new();
     for text in sentinels().iter().flat_map(|text| forms(text)) {
-        for record in [&event, &span] {
-            let whole: Value = serde_json::from_str(&record.to_json()).unwrap();
-            let keys = whole.as_object().unwrap().keys().map(String::as_str);
-            for key in keys.chain(["message"]) {
-                let mut line = whole.clone();
-                line[key] = text.as_str().into();
-                lines.push(line.to_string());
-            }
+        for whole in &wholes {
+            lines.extend(leaky(whole, &text).iter().map(Value::to_string));
         }
         lines.push(text.replace('\n', " "));
     }
     lines
 }
 
+/// Every copy of `value` with `text` in one place more.
+fn leaky(value: &Value, text: &str) -> Vec<Value> {
+    let mut copies = Vec::new();
+    match value {
+        Value::Array(items) => {
+            for (at, item) in items.iter().enumerate() {
+                for one in leaky(item, text) {
+                    copies.push(value.clone());
+                    copies.last_mut().unwrap()[at] = one;
+                }
+            }
+        }
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                for one in leaky(field, text) {
+                    copies.push(value.clone());
+                    copies.last_mut().unwrap()[key] = one;
+                }
+            }
+            copies.push(value.clone());
+            copies.last_mut().unwrap()["message"] = text.into();
+        }
+        _ => copies.push(text.into()),
+    }
+    copies
+}
+
 /// Tracker #181 and #182: a turn while the content-debug store keeps its texts, by the way of the
-/// product: producer, writer, the writer's follower, the generation, TLS. The collector decodes
+/// product: producer, store, what the store tells its owner, the generation, TLS. The collector decodes
 /// sizes, and no word of the prompt, the code or the file.
 #[test]
 fn a_decoded_export_holds_no_content_while_the_debug_store_does() {
@@ -814,8 +867,7 @@ fn a_decoded_export_holds_no_content_while_the_debug_store_does() {
     store.switch(true).unwrap();
     let debug = store.begin(now_ns() / 1_000_000).unwrap();
     let place = home.path().join("t");
-    let writer = Writer::start(true, &place).unwrap().unwrap();
-    let lines = writer.follow();
+    let telemetry = telemetry_store::Store::start(&place);
     let producer = Producer::start(true, "web", &place).unwrap();
 
     let (ca, tls) = certificate(NAME);
@@ -838,9 +890,11 @@ fn a_decoded_export_holds_no_content_while_the_debug_store_does() {
         let turn = Record::span(submit, &span, None, now_ns(), 5, Outcome::Error);
         assert!(producer.emit(&turn.bytes(size).exportable(true)));
     }
-    for _ in 0..2 * WORDS.len() {
-        b.generation
-            .take(lines.recv_timeout(SOON).unwrap().as_bytes());
+    let mut told = 0;
+    while told < 2 * WORDS.len() {
+        let line = telemetry.lines.recv_timeout(SOON).unwrap();
+        told += decode_line(line.as_bytes()).unwrap().len();
+        b.generation.take(line.as_bytes());
     }
     until(|| b.generation.counts().sent == 6);
 

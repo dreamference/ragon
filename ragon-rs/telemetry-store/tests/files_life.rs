@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// Only the unix tests need it.
+#[cfg(unix)]
 const DAY_MS: u64 = 86_400_000;
 const T0: u64 = 1_800_000_000_000;
 

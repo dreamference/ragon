@@ -6,18 +6,16 @@
 //! Both sides never block the writer: accept and read say `WouldBlock`.
 
 #[cfg(unix)]
-pub(super) use unix::{Conn, Listener, connect, private_dir};
+pub(super) use unix::{connect, private_dir};
 #[cfg(windows)]
-pub(super) use windows::{
-    Conn, Listener, client_sid, connect, only_this_account, own_sid, pipe, private_dir,
-};
+pub(super) use windows::{client_sid, connect, only_this_account, own_sid, pipe, private_dir};
 
 #[cfg(unix)]
 mod unix {
     use std::fs::{self, DirBuilder, Permissions};
-    use std::io::{self, ErrorKind, Read, Write};
-    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::io::{self, Write};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -27,37 +25,6 @@ mod unix {
     fn own_uid() -> u32 {
         // SAFETY: no arguments, cannot fail.
         unsafe { libc::geteuid() }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn peer_uid(stream: &UnixStream) -> Option<u32> {
-        use std::os::fd::AsRawFd;
-        let mut cred = libc::ucred {
-            pid: 0,
-            uid: u32::MAX,
-            gid: u32::MAX,
-        };
-        let mut len = size_of::<libc::ucred>() as libc::socklen_t;
-        // SAFETY: a valid descriptor and an out-pointer of the size stated.
-        let rc = unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&raw mut cred).cast(),
-                &mut len,
-            )
-        };
-        (rc == 0).then_some(cred.uid)
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn peer_uid(stream: &UnixStream) -> Option<u32> {
-        use std::os::fd::AsRawFd;
-        let (mut uid, mut gid) = (u32::MAX, u32::MAX);
-        // SAFETY: a valid descriptor and two out-pointers.
-        let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
-        (rc == 0).then_some(uid)
     }
 
     /// Makes `dir` this account's own directory of mode 0700, or says why it is not.
@@ -77,64 +44,6 @@ mod unix {
         dir.join(format!("{component}.sock"))
     }
 
-    pub struct Listener {
-        inner: UnixListener,
-        path: PathBuf,
-        allowed: u32,
-    }
-
-    impl Listener {
-        /// The caller holds the writer's lock, so a socket already there is a dead writer's.
-        pub fn bind(dir: &Path, component: &str) -> io::Result<Listener> {
-            let path = socket(dir, component);
-            if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
-                fs::remove_file(&path)?;
-            }
-            let inner = UnixListener::bind(&path)?;
-            let listener = Listener {
-                inner,
-                path,
-                allowed: own_uid(),
-            };
-            fs::set_permissions(&listener.path, Permissions::from_mode(0o600))?;
-            listener.inner.set_nonblocking(true)?;
-            Ok(listener)
-        }
-
-        /// The next peer, `None` when nobody waits, `PermissionDenied` for another account's.
-        pub fn accept(&mut self) -> io::Result<Option<Conn>> {
-            let stream = match self.inner.accept() {
-                Ok((stream, _)) => stream,
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(None),
-                Err(e) => return Err(e),
-            };
-            if peer_uid(&stream) != Some(self.allowed) {
-                return Err(ErrorKind::PermissionDenied.into());
-            }
-            stream.set_nonblocking(true)?;
-            Ok(Some(Conn(stream)))
-        }
-
-        #[cfg(test)]
-        pub fn allow_only(&mut self, uid: u32) {
-            self.allowed = uid;
-        }
-    }
-
-    impl Drop for Listener {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-
-    pub struct Conn(UnixStream);
-
-    impl Read for Conn {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.0.read(buf)
-        }
-    }
-
     pub fn connect(dir: &Path, component: &str) -> io::Result<Box<dyn Write + Send>> {
         let stream = UnixStream::connect(socket(dir, component))?;
         stream.set_write_timeout(Some(STALLED))?;
@@ -144,23 +53,6 @@ mod unix {
     #[cfg(test)]
     mod tests {
         use super::*;
-
-        #[test]
-        fn another_accounts_peer_is_refused_and_the_endpoint_is_private() {
-            let home = tempfile::tempdir().unwrap();
-            let dir = home.path().join("telemetry");
-            private_dir(&dir).unwrap();
-            let mut listener = Listener::bind(&dir, "web").unwrap();
-            let mode = |p: &Path| fs::metadata(p).unwrap().mode() & 0o777;
-            assert_eq!((mode(&dir), mode(&dir.join("web.sock"))), (0o700, 0o600));
-
-            let _own = connect(&dir, "web").unwrap();
-            assert!(listener.accept().unwrap().is_some());
-            listener.allow_only(own_uid().wrapping_add(1));
-            let _other = connect(&dir, "web").unwrap();
-            let refused = listener.accept().map(|_| ()).unwrap_err();
-            assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
-        }
 
         #[test]
         fn a_link_in_the_directorys_place_is_refused() {
@@ -177,41 +69,27 @@ mod unix {
 mod windows {
     use sha2::{Digest, Sha256};
     use std::fs::OpenOptions;
-    use std::io::{self, ErrorKind, Read, Write};
+    use std::io::{self, Write};
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{AsRawHandle, BorrowedHandle, RawHandle};
+    use std::os::windows::io::{AsRawHandle, BorrowedHandle};
     use std::path::Path;
     use std::ptr::null_mut;
     use std::time::Duration;
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-        HANDLE, INVALID_HANDLE_VALUE, LocalFree, PSID,
-    };
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, HANDLE, LocalFree, PSID};
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+        ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
         GetTokenInformation, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        RevertToSelf, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, ReadFile,
-    };
-    use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, ImpersonateNamedPipeClient, PIPE_NOWAIT,
-        PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
-    };
+    use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
     };
 
-    const PIPE_BUFFER: u32 = 64 * 1024;
-
     struct Handle(HANDLE);
-    // SAFETY: a kernel handle may be used from any thread; this type owns it.
-    unsafe impl Send for Handle {}
     impl Drop for Handle {
         fn drop(&mut self) {
             // SAFETY: an open handle this type owns.
@@ -284,10 +162,6 @@ mod windows {
             }
             sid(&token)
         }
-    }
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain([0]).collect()
     }
 
     /// The pipe's name carries a digest of the directory, so two of them do not share an endpoint.
@@ -381,115 +255,6 @@ mod windows {
             }
         }
         Ok(true)
-    }
-
-    pub struct Listener {
-        name: Vec<u16>,
-        sid: String,
-        waiting: Handle,
-    }
-
-    impl Listener {
-        pub fn bind(dir: &Path, component: &str) -> io::Result<Listener> {
-            let (name, sid) = (wide(&pipe(dir, component)), own_sid()?);
-            let waiting = Self::instance(&name, &sid, FILE_FLAG_FIRST_PIPE_INSTANCE)?;
-            Ok(Listener { name, sid, waiting })
-        }
-
-        /// One instance of the pipe: this account and nobody else, no remote client.
-        fn instance(name: &[u16], sid: &str, flags: u32) -> io::Result<Handle> {
-            let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
-            // SAFETY: NUL-terminated names, and a descriptor that lives until the pipe is made.
-            unsafe {
-                let sddl = wide(&format!("D:P(A;;GA;;;{sid})"));
-                if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                    sddl.as_ptr(),
-                    SDDL_REVISION_1,
-                    &mut descriptor,
-                    null_mut(),
-                ) == 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                let attributes = SECURITY_ATTRIBUTES {
-                    nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                    lpSecurityDescriptor: descriptor,
-                    bInheritHandle: 0,
-                };
-                let handle = CreateNamedPipeW(
-                    name.as_ptr(),
-                    PIPE_ACCESS_INBOUND | flags,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                    PIPE_UNLIMITED_INSTANCES,
-                    0,
-                    PIPE_BUFFER,
-                    0,
-                    &attributes,
-                );
-                let error = io::Error::last_os_error();
-                LocalFree(descriptor.cast());
-                if handle == INVALID_HANDLE_VALUE {
-                    return Err(error);
-                }
-                Ok(Handle(handle))
-            }
-        }
-
-        pub fn accept(&mut self) -> io::Result<Option<Conn>> {
-            // SAFETY: an open server end; with PIPE_NOWAIT the call returns at once.
-            if unsafe { ConnectNamedPipe(self.waiting.0, null_mut()) } != 0 {
-                return Ok(None);
-            }
-            // NO_DATA: the client came, wrote and left; what it wrote can still be read.
-            let code = io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
-            if code != ERROR_PIPE_CONNECTED && code != ERROR_NO_DATA {
-                return Ok(None);
-            }
-            let next = Self::instance(&self.name, &self.sid, 0)?;
-            Ok(Some(Conn {
-                pipe: std::mem::replace(&mut self.waiting, next),
-                sid: Some(self.sid.clone()),
-            }))
-        }
-    }
-
-    pub struct Conn {
-        pipe: Handle,
-        /// The account to find at the other end; `None` once it was found there.
-        sid: Option<String>,
-    }
-
-    impl Read for Conn {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let mut read = 0;
-            // SAFETY: an open handle and a buffer of the length given.
-            let ok = unsafe {
-                ReadFile(
-                    self.pipe.0,
-                    buf.as_mut_ptr().cast(),
-                    buf.len() as u32,
-                    &mut read,
-                    null_mut(),
-                )
-            };
-            if ok == 0 {
-                let error = io::Error::last_os_error();
-                return match error.raw_os_error().unwrap_or(0) as u32 {
-                    ERROR_NO_DATA => Err(ErrorKind::WouldBlock.into()),
-                    ERROR_BROKEN_PIPE => Ok(0),
-                    _ => Err(error),
-                };
-            }
-            if let Some(sid) = &self.sid {
-                // SAFETY: the pipe stays open for as long as `self` is borrowed.
-                let pipe = unsafe { BorrowedHandle::borrow_raw(self.pipe.0 as RawHandle) };
-                if client_sid(pipe).ok().as_ref() != Some(sid) {
-                    return Err(ErrorKind::PermissionDenied.into());
-                }
-                self.sid = None;
-            }
-            Ok(read as usize)
-        }
     }
 
     #[test]

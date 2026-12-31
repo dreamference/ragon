@@ -19,6 +19,13 @@ cd "$(dirname "$0")/.." || finish FAIL
 head="$(git rev-parse HEAD 2>/dev/null || echo "${RAGON_RUN_HEAD:-unknown}")"
 work="$(mktemp -d)" || finish FAIL
 case "$platform" in
+    darwin-*)
+        echo "Darwin checks the Rust sender on a Unix socket. The three-producer end-to-end fixture runs on Linux."
+        cp -R ragon-rs "$work/ragon-rs" && rm "$work/ragon-rs/Cargo.toml" || finish FAIL
+        (cd "$work/ragon-rs/log" && cargo test --test telemetry sender_wire::) > "$work/native.log" 2>&1 || { cat "$work/native.log"; finish FAIL; }
+        cat "$work/native.log"
+        grep -Fq 'test result: ok. 4 passed; 0 failed' "$work/native.log" || finish FAIL
+        finish PASS ;;
     linux-*) ;;
     *) echo "This part runs on Linux only."; finish FAIL ;;
 esac

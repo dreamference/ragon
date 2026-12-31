@@ -32,5 +32,8 @@ pub mod timing;
 pub mod unit;
 
 #[cfg(test)]
+#[path = "../../telemetry-store/tests/support/writer.rs"]
+mod telemetry_store;
+#[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod test_support;

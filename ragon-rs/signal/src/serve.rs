@@ -2385,7 +2385,7 @@ done
         for on in [true, false] {
             let dir = exclusive_dir();
             let records = dir.join("t");
-            let _writer = on.then(|| telemetry::Writer::start(true, &records).unwrap());
+            let _writer = on.then(|| crate::telemetry_store::Store::start(&records));
             let (port, mut turns) = turn_envelopes().await;
             let mut daemon = fake_daemon(&dir, port);
             std::fs::write(dir.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
@@ -2416,13 +2416,7 @@ done
             if on {
                 let mut spans: Vec<Value> = Vec::new();
                 for _ in 0..250 {
-                    spans = std::fs::read_dir(records.join("traces"))
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                        .filter(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
-                        .flat_map(|entry| std::fs::read_to_string(entry.path()).unwrap().lines().filter_map(|line| serde_json::from_str(line).ok()).collect::<Vec<Value>>())
-                        .collect();
+                    spans = crate::telemetry_store::records(&records);
                     if spans.len() >= 6 {
                         break;
                     }

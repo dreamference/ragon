@@ -31,5 +31,6 @@ toml = "0.9.5"
 libc = "0.2.182"
 
 [dev-dependencies]
+ragon-telemetry-store = { path = "../telemetry-store" }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 tempfile = "3.23.0"

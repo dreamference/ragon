@@ -870,3 +870,22 @@ fn the_server_and_node_commands_say_it_to_a_person_only() {
         assert_eq!(said(program), 0, "{program:?}");
     }
 }
+
+/// The supervisor of `ragon server run` starts this program as the node's telemetry store. It is given the
+/// folder alone, says when it listens, and leaves when its standard input ends.
+#[test]
+fn telemetry_store_runs_until_its_owner_lets_go() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let store = dir.path().join("t");
+    let mut child = started(dir.path(), &["telemetry-store", "--dir", store.to_str().unwrap()], std::process::Stdio::piped());
+    let end = Instant::now() + Duration::from_secs(20);
+    while std::os::unix::net::UnixStream::connect(store.join("web.sock")).is_err() {
+        assert!(child.try_wait().unwrap().is_none() && Instant::now() < end, "it does not listen");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(child.stdin.take());
+    let run = ended(child);
+    assert_eq!((run.code, run.out.lines().next()), (Some(0), Some("ready")), "{}", run.err);
+    assert!(!store.join("web.sock").exists());
+    assert_eq!(ragon(dir.path(), &["telemetry-store"]).code, Some(2));
+}

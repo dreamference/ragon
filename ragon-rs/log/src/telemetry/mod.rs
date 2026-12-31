@@ -1,49 +1,74 @@
-//! Local telemetry (specs/DREAMFERENCE_OBSERVABILITY.md O1, §2.1, §3): one [`Writer`] per user and
-//! node stores what the [`Producer`]s of the product's processes send it over private OS IPC. Off
-//! unless `[features] telemetry = true`: then nothing is created, no thread, socket or file.
+//! Local telemetry (specs/DREAMFERENCE_OBSERVABILITY.md O1, §2.1, §3): one store per user and node (the
+//! crate `telemetry-store`) keeps what the [`Producer`]s of the product's processes send it over private OS
+//! IPC. Off unless `[features] telemetry = true`: then nothing is created, no thread, socket or file.
 //!
 //! Nothing here blocks a turn. A producer's queue is bounded in bytes and in records; a record
-//! that does not fit, or has no writer to go to, is dropped and counted by reason. The writer reads
-//! a bounded number of records from each connection in turn, so one that floods fills its own queue only.
+//! that does not fit, or has no store to go to, is dropped and counted by reason.
 //!
 //! There is no network here and no exporter (O-E). The records are typed, so no text of a user can
-//! be put in one, and the writer stores its own rendering of what it accepted, never the bytes it was sent.
+//! be put in one, and the store keeps its own rendering of what it accepted, never the bytes it was sent.
 
 mod context;
+mod counters;
 pub mod instrument;
 mod ipc;
 pub mod otlp;
 mod producer;
 mod record;
-mod storage;
 mod turns;
 pub mod view;
-mod writer;
 
 pub use context::{TraceContext, is_producer_id};
+pub use counters::{COUNTERS_FILE, load_counters};
 pub use producer::Producer;
 pub use record::{ErrorKind, OPERATIONS, Operation, Outcome, Record, Severity, components};
-pub use storage::{COUNTERS_FILE, Limits, load_counters};
 pub use turns::{Channel, TurnTraces};
-pub use writer::Writer;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 /// One framed record: a 4-byte big-endian length and the JSON (provisional, §3 Storage budgets).
 pub const RECORD_MAX_BYTES: usize = 4 * 1024;
 /// Everything queued on the node, over all producers (provisional, §3 Storage budgets).
 pub const NODE_QUEUE_MAX_BYTES: usize = 8 * 1024 * 1024;
-/// Connections the writer holds; with [`PRODUCER_QUEUE_MAX_BYTES`] this keeps the node's cap.
+/// Connections the store holds; with [`PRODUCER_QUEUE_MAX_BYTES`] this keeps the node's cap.
 pub const CONNECTIONS_MAX: usize = 128;
 /// One producer's share of the node's queue.
 pub const PRODUCER_QUEUE_MAX_BYTES: usize = NODE_QUEUE_MAX_BYTES / CONNECTIONS_MAX;
 /// One producer's queue in records.
 pub const PRODUCER_QUEUE_MAX_RECORDS: usize = 256;
 
+/// The longest line of a stored file, with its newline: the store closes a batch at 60 KiB.
+pub const LINE_MAX_BYTES: u64 = 60 * 1024 + 1;
+
+/// The storage limits (§3 Storage budgets).
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The diagnostics directory as a whole, this store included.
+    pub diagnostics_bytes: u64,
+    pub trace_bytes: u64,
+    pub max_age: Duration,
+    /// A segment is closed at this size, or when its first record is `segment_age` old.
+    pub segment_bytes: u64,
+    pub segment_age: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            diagnostics_bytes: 256 * 1024 * 1024,
+            trace_bytes: 64 * 1024 * 1024,
+            max_age: Duration::from_secs(14 * 86_400),
+            segment_bytes: 4 * 1024 * 1024,
+            segment_age: Duration::from_secs(86_400),
+        }
+    }
+}
+
 /// Records dropped, by reason. The keys are those of `dreamference/config/trace_storage_budget.py`
-/// and the writer's own: `unavailable`, `invalid_record`, `not_authorized`.
+/// and the store's own: `unavailable`, `invalid_record`, `not_authorized`.
 pub type Drops = BTreeMap<&'static str, u64>;
 
 /// Why a record was dropped.
@@ -149,7 +174,11 @@ pub fn chosen_home() -> Option<&'static Path> {
 pub fn default_config() -> Option<PathBuf> {
     chosen_home()
         .map(Path::to_path_buf)
-        .or_else(|| std::env::var_os("CODEX_HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("CODEX_HOME")
+                .filter(|dir| !dir.is_empty())
+                .map(PathBuf::from)
+        })
         .or_else(|| home().map(|home| home.join(".ragon")))
         .map(|dir| dir.join("config.toml"))
 }

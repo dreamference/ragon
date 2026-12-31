@@ -1145,6 +1145,8 @@
 /ragon-rs/node-locator/                          @dreamference/nodes
 /ragon-rs/node-package/                          @dreamference/release
 /ragon-rs/node-monitor/                          @dreamference/nodes
+/ragon-rs/node-monitor/tests/telemetry_hold.c     @dreamference/nodes
+/ragon-rs/node-monitor/tests/telemetry_switch.rs  @dreamference/nodes
 /ragon-rs/node-monitor/src/child_probe.rs         @dreamference/nodes
 /ragon-rs/node-monitor/src/fleet.rs              @dreamference/nodes
 /ragon-rs/node-monitor/src/paired_probe.rs       @dreamference/nodes
@@ -1154,11 +1156,17 @@
 /ragon-rs/node-monitor/tests/disk_probe.rs @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
 /runs/3709.ps1                                   @dreamference/nodes
+/ragon-rs/supervisor/tests/telemetry_store.rs     @dreamference/nodes
+/ragon-rs/supervisor/tests/telemetry_switch.rs    @dreamference/nodes
 /ragon-rs/telemetry-export/                      @dreamference/nodes
 /ragon-rs/telemetry-store/                       @dreamference/nodes
 /runs/4850-files.sh                               @dreamference/nodes
 /runs/4850-queue.sh                               @dreamference/nodes
 /runs/4850-receiver.sh                            @dreamference/nodes
+/runs/4850-switch.sh                              @dreamference/nodes
+/runs/5727.sh                                     @dreamference/nodes
+/ragon-rs/telemetry-store/tests/child.rs          @dreamference/nodes
+/ragon-rs/telemetry-store/tests/support/process.rs @dreamference/nodes
 /ragon-rs/watchdog/                              @dreamference/nodes
 /ragon-rs/watchdog/src/service/tests/mod.rs        @dreamference/nodes
 /ragon-rs/supervisor/tests/advisor_stage_windows.rs @dreamference/nodes
@@ -2855,3 +2863,4 @@
 /runs/6011.sh                                     @dreamference/agent
 /runs/6014.sh                                     @dreamference/agent
 /runs/5785.sh @dreamference/desktop
+/runs/5788.sh                                    @dreamference/release

@@ -771,9 +771,7 @@ fn supervise_engine(
         // Never `eprintln!` in the loop: it panics when stderr refuses the write (a service's stderr
         // after a console it attached to is gone, a closed pipe), and the log line below is the record.
         let _ = writeln!(std::io::stderr(), "server run: {line}");
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
-            let _ = writeln!(f, "server run: {line}");
-        }
+        append_log(&log, line);
     };
     let mut fleet = crate::sidecar_run::build_with_level(&opts.state_dir, opts.sidecars_dir.as_deref(), hooks.sidecars(), hooks.browser(), hooks.airgap_reader(), &say);
     if let Some(bytes) = hooks.sidecar_available_memory_override() {
@@ -784,7 +782,10 @@ fn supervise_engine(
     let mut airgap_read_at: Option<Instant> = None;
     let mut reported = (String::new(), true);
     let mut told_at = Instant::now();
-    let mut telemetry = crate::telemetry::Lifecycle::of_the_user(&opts.engine);
+    let telemetry = crate::telemetry::Lifecycle::of_the_user(&opts.engine);
+    let mut telemetry = crate::telemetry::Worker::start(telemetry, say.clone())
+        .map_err(|e| say(&format!("telemetry: not started: {e}")))
+        .ok();
     let mut engine_was_healthy = false;
     let mut canary: Option<std::sync::mpsc::Receiver<Result<Duration, String>>> = None;
     loop {
@@ -792,6 +793,10 @@ fn supervise_engine(
             fleet.stop_all();
             crate::sidecar_run::write_status(&opts.state_dir, &fleet, Instant::now(), &mut fleet_lines);
             sup.stop();
+            // After the engine, whose last spans it still takes.
+            if let Some(telemetry) = telemetry.take() {
+                telemetry.finish();
+            }
             let _ = std::fs::remove_file(&stop_file);
             write_status(opts, &url, &sup.snapshot(Instant::now()), None, None);
             hooks.on_state("stopped", false);
@@ -805,7 +810,9 @@ fn supervise_engine(
             sup.resume();
             let _ = req.done.send(swapped);
         }
-        telemetry.tick(Instant::now(), &say);
+        if telemetry.take_if(|worker| worker.has_ended()).is_some() {
+            say("telemetry: its thread ended by a panic: off until this server starts again");
+        }
         let port = hooks.engine_port();
         if port != engine_port {
             say(&match port {

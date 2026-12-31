@@ -7,6 +7,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+use ragon_log::telemetry::otlp::encode_batch;
 use ragon_log::telemetry::{Operation, Record, Severity};
 use ragon_telemetry_export::export::now_ns;
 
@@ -198,11 +199,11 @@ impl Drop for Running {
     }
 }
 
-/// A record made now, as a producer writes it.
+/// A record made now, as a line of the store.
 fn event() -> String {
     let operation = Operation::registered("web", "web.turn").unwrap();
     let record = Record::event(operation, Severity::Info, now_ns());
-    record.exportable(true).to_json()
+    encode_batch(&[record.exportable(true)]).1.unwrap()
 }
 
 fn error(out: &Output) -> String {

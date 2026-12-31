@@ -1,16 +1,14 @@
-//! The exporter's life beside the telemetry writer (specs/DREAMFERENCE_OBSERVABILITY.md O6): one run
-//! of `ragon-telemetry-export`, given what the writer stores from now on. It decides by itself
+//! The exporter's life beside the telemetry store (specs/DREAMFERENCE_OBSERVABILITY.md O6): one run
+//! of `ragon-telemetry-export`, given what the store has stored from now on. It decides by itself
 //! whether anything may be sent and leaves when that changes; this module only starts it again.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
-
-use ragon_log::telemetry::Writer;
+use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 
 const PROGRAM: &str = "ragon-telemetry-export";
-/// Beside the writer's folder; the program's own `enable` writes the file.
+/// Beside the store's folder; the program's own `enable` writes the file.
 const SETTINGS: &str = "telemetry-export/settings.json";
 /// What the program is given of this process's environment: how to find the home folder and the
 /// air-gap policy. No proxy and no variable of an OpenTelemetry SDK.
@@ -32,7 +30,7 @@ pub fn beside_this_program() -> Option<PathBuf> {
     Some(here.with_file_name(format!("{PROGRAM}{}", std::env::consts::EXE_SUFFIX)))
 }
 
-/// Whether an admin has set a collector, for the writer in `dir`.
+/// Whether an admin has set a collector, for the store in `dir`.
 pub fn collector_is_set(dir: &Path) -> bool {
     dir.parent().is_some_and(|logs| logs.join(SETTINGS).is_file())
 }
@@ -47,14 +45,20 @@ pub fn waits_for_the_admin(dir: &Path) -> bool {
     held && !there("air-gap-asked").is_some_and(|found| found.unwrap_or(false))
 }
 
-/// A running exporter; dropping it ends it, and with it its connection and its queue.
+/// A running exporter; dropping it ends it, and with it its connection and its queue. Nothing here waits for
+/// its end.
 pub struct Exporter {
     child: Child,
     said: Receiver<String>,
+    lines: SyncSender<Vec<String>>,
 }
 
+/// How often [`Exporter::give`] may be ahead of an exporter that does not read; each time brings no more than
+/// the store's owner holds.
+const AHEAD_MAX: usize = 8;
+
 impl Exporter {
-    pub fn start(program: &Path, writer: &Writer) -> Result<Exporter, String> {
+    pub fn start(program: &Path) -> Result<Exporter, String> {
         let mut command = Command::new(program);
         command
             .arg("run")
@@ -88,14 +92,26 @@ impl Exporter {
                 lines.take_while(|line| give.send(line.clone()).is_ok()).count()
             });
         }
+        let (lines, given) = sync_channel::<Vec<String>>(AHEAD_MAX);
         if let Some(mut to) = child.stdin.take() {
-            let records = writer.follow();
-            // Ends with the program (a failed write) or with the writer (no more records).
+            // Ends with the program (a failed write) or with this exporter (no more lines).
             std::thread::spawn(move || {
-                records.iter().take_while(|line| writeln!(to, "{line}").is_ok()).count()
+                given.iter().flatten().take_while(|line| writeln!(to, "{line}").is_ok()).count()
             });
         }
-        Ok(Exporter { child, said })
+        Ok(Exporter { child, said, lines })
+    }
+
+    /// Hands on what was stored, without waiting: an exporter that does not read loses it.
+    pub fn give(&self, lines: Vec<String>) {
+        if !lines.is_empty() {
+            let _ = self.lines.try_send(lines);
+        }
+    }
+
+    /// Ends it by force. It is gone, and reaped, once [`Exporter::running`] says so.
+    pub fn end(&mut self) {
+        let _ = self.child.kill();
     }
 
     pub fn running(&mut self) -> bool {
@@ -110,7 +126,6 @@ impl Exporter {
 
 impl Drop for Exporter {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.end();
     }
 }

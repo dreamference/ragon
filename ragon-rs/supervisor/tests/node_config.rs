@@ -31,8 +31,7 @@ fn the_exporter_is_given_it(root: &std::path::Path, web_home: &std::path::Path) 
     let script = format!("#!/bin/sh\nprintf %s \"$CODEX_HOME\" > '{}'\necho done\n", given.display());
     std::fs::write(&program, script).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let writer = ragon_log::telemetry::Writer::start(true, &root.join("t")).unwrap().unwrap();
-    let exporter = ragon_supervisor::telemetry_export::Exporter::start(&program, &writer).unwrap();
+    let exporter = ragon_supervisor::telemetry_export::Exporter::start(&program).unwrap();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while exporter.says().next().is_none() {
         assert!(std::time::Instant::now() < end, "the stand-in said nothing");

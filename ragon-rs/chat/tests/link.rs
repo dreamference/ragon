@@ -2,6 +2,9 @@
 //! (the `ragon-web-server` crate, serving on loopback) and its bridge policy, down to a stand-in
 //! app-server on a Unix socket. No real `ragon`, no model, no messenger.
 
+#[path = "../../telemetry-store/tests/support/writer.rs"]
+mod telemetry_store;
+
 use std::collections::HashMap;
 use std::path::Component;
 use std::path::Path;
@@ -1165,19 +1168,13 @@ async fn another_accounts_binding_key_gets_403_at_the_socket_and_the_chat_is_tol
 async fn stored_spans(dir: &Path, n: usize) -> Vec<Value> {
     let mut found = Vec::new();
     for _ in 0..250 {
-        found.clear();
-        for entry in std::fs::read_dir(dir.join("traces")).into_iter().flatten().flatten() {
-            if entry.path().extension().is_some_and(|e| e == "jsonl") {
-                let text = std::fs::read_to_string(entry.path()).unwrap();
-                found.extend(text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()));
-            }
-        }
+        found = telemetry_store::records(dir);
         if found.len() >= n {
             return found;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the writer stored {found:?}, not {n} spans");
+    panic!("the store holds {found:?}, not {n} spans");
 }
 
 /// A Telegram and a Matrix message through the hub, the link and the real `ragon web` to a stand-in
@@ -1259,7 +1256,7 @@ async fn two_messenger_turns(scratch: &Scratch, on: bool) -> Vec<Value> {
 async fn a_messengers_message_is_one_trace_from_its_acceptance_to_the_web_services_turn() {
     let scratch = scratch("trace-on");
     let dir = scratch.dir.join("t");
-    let _writer = ragon_log::telemetry::Writer::start(true, &dir).unwrap();
+    let _writer = telemetry_store::Store::start(&dir);
     let traces = two_messenger_turns(&scratch, true).await;
     let spans = stored_spans(&dir, 6).await;
     assert_eq!(spans.len(), 6, "{spans:?}");

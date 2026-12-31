@@ -133,6 +133,7 @@ KNOWN: dict[tuple[str, str], tuple[int, str]] = {
     ("ragon-rs/supervisor/src/state_folder.rs", "program"): (1, FIXED),
     ("ragon-rs/supervisor/src/telemetry_export.rs", "program"): (1, OWN),
     ("ragon-rs/sync/src/agent.rs", "&self.ragon"): (1, CALLER),
+    ("ragon-rs/telemetry-store/src/child.rs", "program"): (1, OWN),
     ("ragon-rs/update-rollback/src/boot.rs", "program"): (1, FIXED),
     ("ragon-rs/update-rollback/src/entries.rs", "&args[0]"): (1, RECORDED),
     ("ragon-rs/update-rollback/src/firewall.rs", "program"): (1, SYSTEM_ROOT),

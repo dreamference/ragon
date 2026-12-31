@@ -474,7 +474,7 @@ fn ending(how: &Value) -> Ending {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ragon_log::telemetry::Writer;
+    use crate::telemetry_store::{Store, records};
     use serde_json::json;
     use std::path::Path;
 
@@ -486,29 +486,23 @@ mod tests {
         Tracer::new(Some((config, home.join("t"))))
     }
 
-    /// The records the real writer stored, once there are `n`.
+    /// The records the real store holds, once there are `n`.
     fn stored(home: &Path, n: usize) -> Vec<Value> {
         for _ in 0..200 {
-            let mut found = Vec::new();
-            for entry in std::fs::read_dir(home.join("t/traces")).into_iter().flatten().flatten() {
-                if entry.path().extension().is_some_and(|e| e == "jsonl") {
-                    let text = std::fs::read_to_string(entry.path()).unwrap();
-                    found.extend(text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()));
-                }
-            }
+            let found = records(&home.join("t"));
             if found.len() >= n {
                 return found;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        panic!("the writer did not store {n} records");
+        panic!("the store does not hold {n} records");
     }
 
     #[test]
     fn only_a_turn_whose_folder_was_never_air_gapped_says_that_it_may_leave() {
         crate::airgapped::note_launch_level(ragon_airgapped::Level::Off);
         let home = tempfile::tempdir().unwrap();
-        let _writer = Writer::start(true, &home.path().join("t")).unwrap();
+        let _writer = Store::start(&home.path().join("t"));
         let tracer = tracer(home.path(), true);
         std::fs::write(home.path().join("config.toml"), "[features]\ntelemetry = true\ntelemetry_export = true\n").unwrap();
         let folder = |name: &str, level: &str| {
@@ -552,7 +546,7 @@ mod tests {
     fn a_user_level_air_gap_that_came_and_went_in_a_turn_keeps_the_turn_local() {
         crate::airgapped::note_launch_level(ragon_airgapped::Level::Off);
         let home = tempfile::tempdir().unwrap();
-        let _writer = Writer::start(true, &home.path().join("t")).unwrap();
+        let _writer = Store::start(&home.path().join("t"));
         let tracer = tracer(home.path(), true);
         std::fs::write(home.path().join("config.toml"), "[features]\ntelemetry = true\ntelemetry_export = true\n").unwrap();
         let folder = home.path().join("works-here");
@@ -578,7 +572,7 @@ mod tests {
     #[test]
     fn a_traced_turn_is_a_child_of_the_span_its_request_names() {
         let home = tempfile::tempdir().unwrap();
-        let _writer = Writer::start(true, &home.path().join("t")).unwrap();
+        let _writer = Store::start(&home.path().join("t"));
         let tracer = tracer(home.path(), true);
         tracer.received("t1", Some(IPC)).started("u1");
         tracer.ended("another", || json!(["completed", null]));
@@ -640,7 +634,7 @@ mod tests {
     #[test]
     fn an_exec_turn_is_one_trace_with_its_retry_as_a_child_span_of_its_own() {
         let home = tempfile::tempdir().unwrap();
-        let _writer = Writer::start(true, &home.path().join("t")).unwrap();
+        let _writer = Store::start(&home.path().join("t"));
         let tracer = entry(home.path(), true, "cli.exec");
         // The trace of something else on the request does not name this one.
         tracer.received("t1", Some(IPC)).started("u1");
@@ -668,7 +662,7 @@ mod tests {
         assert!(!child.contains("TRACEPARENT") && !child.contains(&trace.to_ascii_uppercase()));
 
         tracer.ended("u1", || json!(["completed", null]));
-        // The end of an `exec` turn has waited for the writer: the process may exit now.
+        // The end of an `exec` turn has waited for the store: the process may exit now.
         assert!(tracer.state().producers.iter().all(|(_, p)| p.queued() == (0, 0)));
 
         let records = stored(home.path(), 8);
@@ -701,7 +695,7 @@ mod tests {
     #[test]
     fn a_cancelled_turn_ends_everything_in_it_as_cancelled() {
         let home = tempfile::tempdir().unwrap();
-        let _writer = Writer::start(true, &home.path().join("t")).unwrap();
+        let _writer = Store::start(&home.path().join("t"));
         for (root, turn) in [("cli.exec", "u1"), ("cli.turn", "u2")] {
             let tracer = entry(home.path(), true, root);
             tracer.received("t1", None).started(turn);
@@ -714,7 +708,7 @@ mod tests {
             tracer.tool_ends("t1", "call-1", (Outcome::Cancelled, None));
             tracer.answered(lost, Some(OK), true);
             assert!(tracer.state().turns.is_empty());
-            // Of `cli.turn` nothing waits for the writer; its producer goes with its queue sent.
+            // Of `cli.turn` nothing waits for the store; its producer goes with its queue sent.
             tracer.state().producers[0].1.flush(Duration::from_secs(5));
         }
         let records = stored(home.path(), 8);
@@ -731,7 +725,7 @@ mod tests {
     #[test]
     fn a_turn_of_the_app_server_has_the_same_spans_below_its_own() {
         let home = tempfile::tempdir().unwrap();
-        let _writer = Writer::start(true, &home.path().join("t")).unwrap();
+        let _writer = Store::start(&home.path().join("t"));
         let tracer = tracer(home.path(), true);
         tracer.received("t1", Some(IPC)).started("u1");
         let number = tracer.asked("t1").unwrap();

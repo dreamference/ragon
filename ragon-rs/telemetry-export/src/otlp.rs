@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use ragon_log::telemetry::Record;
 use ragon_log::telemetry::instrument::{self, Instrument};
-use ragon_log::telemetry::otlp::encode_batch;
+use ragon_log::telemetry::otlp::{decode_line, encode_batch};
 use serde_json::{Map, Value, json};
 
 /// The operations whose `duration_ns` event is a client's first word (`ragon telemetry` uses the same).
@@ -33,10 +33,13 @@ pub struct Item {
 }
 
 impl Item {
-    /// `None` for a line that is not a record.
-    pub fn read(line: &[u8]) -> Option<Item> {
+    /// The records of a line of the store; `None` for a line that is none of its own.
+    pub fn read(line: &[u8]) -> Option<Vec<Item>> {
         // The schema is the filter: a record holds words of fixed tables, ids and numbers only.
-        let record = Record::from_json(line)?;
+        decode_line(line)?.into_iter().map(Item::of).collect()
+    }
+
+    fn of(record: Record) -> Option<Item> {
         let Ok(Value::Object(fields)) = serde_json::from_str(&record.to_json()) else {
             return None;
         };
@@ -217,7 +220,7 @@ mod tests {
     }
 
     fn item(record: Record) -> Item {
-        Item::read(record.to_json().as_bytes()).unwrap()
+        Item::of(record).unwrap()
     }
 
     #[test]
@@ -225,7 +228,8 @@ mod tests {
         for line in [
             "",
             "{}",
-            r#"{"schema_version":1,"ts":1,"component":"web","operation":"web.turn","severity":"info","message":"secret"}"#,
+            r#"{"schema_version":1,"ts":1,"component":"web","operation":"web.turn","severity":"info"}"#,
+            r#"{"resourceLogs":[{"message":"secret"}]}"#,
         ] {
             assert!(Item::read(line.as_bytes()).is_none(), "{line}");
         }

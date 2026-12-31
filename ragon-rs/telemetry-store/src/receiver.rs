@@ -18,7 +18,7 @@ use ragon_log::telemetry::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -38,14 +38,18 @@ const EXPIRE_EVERY: Duration = Duration::from_secs(3600);
 const RETRY: Duration = Duration::from_secs(1);
 /// How much one connection may still say at a stop. What a peer sent beyond that is neither stored nor
 /// counted.
-const LAST_BYTES: usize = 64 * 1024;
+pub(crate) const LAST_BYTES: usize = 64 * 1024;
 /// What waits for whoever reads the standard output: as much as one batch, so that with the batch that is
 /// being stored it is two.
 const TOLD_MAX_BYTES: usize = 60 * 1024;
 
 /// Runs until it is told to stop, or says why it cannot. Returns one of [`exit`].
-pub(crate) fn serve(config: Config) -> i32 {
-    match life(&config) {
+pub(crate) fn serve(
+    config: Config,
+    leash: impl Read + Send + 'static,
+    owner: impl Write + Send + 'static,
+) -> i32 {
+    match life(&config, leash, owner) {
         Ok(()) => exit::STOPPED,
         Err((code, why)) => {
             fault(format_args!("{}: {why}", config.dir.display()));
@@ -54,7 +58,11 @@ pub(crate) fn serve(config: Config) -> i32 {
     }
 }
 
-fn life(config: &Config) -> Result<(), (i32, String)> {
+fn life(
+    config: &Config,
+    leash: impl Read + Send + 'static,
+    owner: impl Write + Send + 'static,
+) -> Result<(), (i32, String)> {
     let folder = |e: io::Error| (exit::FOLDER, e.to_string());
     let endpoint = |e: io::Error| (exit::ENDPOINT, e.to_string());
     // Held to the end: nobody else touches the endpoints and the files.
@@ -67,13 +75,13 @@ fn life(config: &Config) -> Result<(), (i32, String)> {
         .build()
         .map_err(endpoint)?;
     runtime.block_on(async {
-        let stopping = told_to_stop().map_err(endpoint)?;
+        let stopping = told_to_stop(leash).map_err(endpoint)?;
         let endpoints = components()
             .into_iter()
             .map(|component| Endpoint::bind(config, component))
             .collect::<io::Result<Vec<_>>>()
             .map_err(endpoint)?;
-        if let Err(e) = store(endpoints, files, stopping).await {
+        if let Err(e) = store(endpoints, files, stopping, owner).await {
             fault(format_args!("the counters cannot be saved: {e}"));
         }
         Ok(())
@@ -96,8 +104,8 @@ fn lock(dir: &Path) -> io::Result<Option<File>> {
     }
 }
 
-/// Turns true at the end of the standard input and at a SIGTERM.
-fn told_to_stop() -> io::Result<watch::Receiver<bool>> {
+/// Turns true at the end of the leash and at a SIGTERM.
+fn told_to_stop(mut leash: impl Read + Send + 'static) -> io::Result<watch::Receiver<bool>> {
     let (stop, stopping) = watch::channel(false);
     #[cfg(unix)]
     {
@@ -108,9 +116,9 @@ fn told_to_stop() -> io::Result<watch::Receiver<bool>> {
             stop.send_replace(true);
         });
     }
-    // A read of the standard input cannot be given up, so it has a thread that ends with the process.
+    // A read of the leash cannot be given up, so it has a thread that ends with the process.
     std::thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        let _ = io::copy(&mut leash, &mut io::sink());
         stop.send_replace(true);
     });
     Ok(stopping)
@@ -121,7 +129,13 @@ async fn store(
     endpoints: Vec<Endpoint>,
     files: FileWriter,
     stopping: watch::Receiver<bool>,
+    mut owner: impl Write + Send + 'static,
 ) -> io::Result<()> {
+    // While this write is held nothing is taken from a peer, stored or removed, and the owner, which has not
+    // heard it, may end this process at once. The reader may be gone: the store runs without one.
+    let _ = owner
+        .write_all(format!("{READY}\n").as_bytes())
+        .and_then(|()| owner.flush());
     let intake = Arc::new(Intake {
         queue: Queue::new(WAITING_MAX_BYTES, WAITING_MAX_RECORDS),
         lost: Mutex::default(),
@@ -131,8 +145,7 @@ async fn store(
     for endpoint in endpoints {
         open.spawn(intake.clone().serve(endpoint));
     }
-    let owner = Arc::new(Teller::new(io::stdout(), TOLD_MAX_BYTES));
-    owner.tell(READY.to_owned());
+    let owner = Arc::new(Teller::new(owner, TOLD_MAX_BYTES));
     let (end, ended) = oneshot::channel();
     let (runtime, disk) = (
         Handle::current(),
@@ -312,13 +325,21 @@ impl Intake {
             }
         }
         // Who came before the stop and was not looked at yet has sent its records in good faith.
-        for _ in 0..CONNECTIONS_MAX {
-            let Some(peer) = at_once(endpoint.accept()).await else {
-                break;
-            };
-            let _ = self.admit(peer, endpoint.component, &mut connections);
+        #[cfg(not(windows))]
+        {
+            for _ in 0..CONNECTIONS_MAX {
+                let Some(peer) = at_once(endpoint.accept()).await else {
+                    break;
+                };
+                let _ = self.admit(peer, endpoint.component, &mut connections);
+            }
+            drop(endpoint);
         }
-        drop(endpoint);
+        #[cfg(windows)]
+        {
+            let component = endpoint.component;
+            let _ = self.admit(endpoint.last().await, component, &mut connections);
+        }
         while let Some(ended) = connections.join_next().await {
             pass_panic(ended);
         }
@@ -348,6 +369,23 @@ impl Intake {
         let (mut held, mut last) = (0, 0);
         while last < LAST_BYTES {
             let stopping = *self.stopping.borrow();
+            #[cfg(windows)]
+            if stopping {
+                let mut tail = buffer[..held].to_vec();
+                let result = conn.drain(&mut tail).await;
+                let length = tail.len();
+                let partial = self.take(component, &mut tail, length);
+                if let Err(e) = result {
+                    self.count(if e.kind() == io::ErrorKind::PermissionDenied {
+                        reason::NOT_AUTHORIZED
+                    } else {
+                        reason::UNAVAILABLE
+                    });
+                } else if partial.is_some_and(|n| n != 0) {
+                    self.count(reason::INVALID);
+                }
+                return;
+            }
             let room = if stopping {
                 LAST_BYTES - last
             } else {
@@ -386,12 +424,7 @@ impl Intake {
 
     /// Takes the whole frames of the first `held` bytes, moves the rest to the front and says how much
     /// that is. `None` when a length cannot be one of ours, after which no boundary can be trusted.
-    fn take(
-        &self,
-        component: &str,
-        buffer: &mut [u8; RECORD_MAX_BYTES],
-        held: usize,
-    ) -> Option<usize> {
+    fn take(&self, component: &str, buffer: &mut [u8], held: usize) -> Option<usize> {
         let mut from = 0;
         while let Some(length) = buffer[from..held].first_chunk::<4>() {
             let end = from + 4 + u32::from_be_bytes(*length) as usize;
@@ -475,7 +508,6 @@ fn decode_v1(payload: &[u8]) -> Option<Message> {
 mod tests {
     use super::*;
     use ragon_log::telemetry::Limits;
-    use std::io::Write;
     use std::os::unix::net::UnixStream;
 
     #[tokio::test]
@@ -517,4 +549,56 @@ mod tests {
         assert_eq!(taken, 16);
         assert!(intake.lost().here.is_empty());
     }
+}
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn stop_drains_writes_before_the_pipe_completion_is_dispatched() {
+    use ragon_log::telemetry::{Limits, pipe_name};
+    use std::task::{Context, Waker};
+
+    let home = tempfile::tempdir().unwrap();
+    let config = Config {
+        dir: home.path().to_owned(),
+        limits: Limits::default(),
+        engine_peer_root: false,
+    };
+    let mut endpoint = Endpoint::bind(&config, "app").unwrap();
+    let mut peer = OpenOptions::new()
+        .write(true)
+        .open(pipe_name(home.path(), "app"))
+        .unwrap();
+    let conn = endpoint.accept().await.unwrap().unwrap();
+    let operation = Operation::registered("app", "desktop.send").unwrap();
+    let payload = encode(&Message::Record(Record::event(
+        operation,
+        Severity::Info,
+        1,
+    )));
+    let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
+    let frame = [&length[..], payload.as_bytes()].concat();
+    let records = 8;
+    peer.write_all(&frame.repeat(records)).unwrap();
+
+    let (_stop, stopping) = watch::channel(true);
+    let intake = Arc::new(Intake {
+        queue: Queue::new(WAITING_MAX_BYTES, WAITING_MAX_RECORDS),
+        lost: Mutex::default(),
+        stopping,
+    });
+    let mut drain = Box::pin(intake.clone().read("app", conn));
+    // The writes have returned, but this thread has not dispatched their completion.
+    // Poll through the receiver's initial yield before letting the I/O driver run.
+    let mut cx = Context::from_waker(Waker::noop());
+    if drain.as_mut().poll(&mut cx).is_pending() && drain.as_mut().poll(&mut cx).is_pending() {
+        tokio::time::timeout(Duration::from_secs(2), drain)
+            .await
+            .unwrap();
+    }
+    intake.queue.close();
+    let mut taken = 0;
+    while let Some(batch) = intake.queue.next_batch().await {
+        taken += batch.records.len();
+    }
+    assert_eq!(taken, records);
 }

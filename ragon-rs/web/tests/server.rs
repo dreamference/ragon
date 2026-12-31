@@ -2,6 +2,9 @@
 //! to the router in memory, the WebSocket test talks to a server on an ephemeral loopback port, and
 //! the app-server is a WebSocket on a scratch Unix socket that this test answers itself.
 
+#[path = "../../telemetry-store/tests/support/writer.rs"]
+mod telemetry_store;
+
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -3243,23 +3246,17 @@ async fn traced_tab(server: &Arc<Server>) -> Browser {
     Browser { sink, stream, next: 0 }
 }
 
-/// The spans the real writer stored, once there are `n`.
+/// The records the real store holds, once there are `n`.
 async fn stored_spans(dir: &Path, n: usize) -> Vec<Value> {
     let mut found = Vec::new();
     for _ in 0..250 {
-        found.clear();
-        for entry in std::fs::read_dir(dir.join("traces")).into_iter().flatten().flatten() {
-            if entry.path().extension().is_some_and(|e| e == "jsonl") {
-                let text = std::fs::read_to_string(entry.path()).unwrap();
-                found.extend(text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()));
-            }
-        }
+        found = telemetry_store::records(dir);
         if found.len() >= n {
             return found;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the writer stored {found:?}, not {n} spans");
+    panic!("the store holds {found:?}, not {n} records");
 }
 
 fn turn_request(id: u64, trace: Value) -> Value {
@@ -3270,7 +3267,7 @@ fn turn_request(id: u64, trace: Value) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_names() {
     let scratch = scratch("trace-on");
-    let _writer = ragon_log::telemetry::Writer::start(true, &scratch.dir.join("t")).unwrap();
+    let _writer = telemetry_store::Store::start(&scratch.dir.join("t"));
     let (mut page, mut app_server, dir, server) = traced_page(&scratch, true).await;
     let started = page.call(json!({ "type": "work/start" })).await;
     assert_eq!(started["result"]["telemetry"], true, "{started}");
@@ -3365,7 +3362,7 @@ async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_na
 async fn only_a_turn_in_a_known_folder_without_the_air_gap_says_that_it_may_leave() {
     let _env = AIRGAP_ENV.lock().await;
     let scratch = scratch("trace-export");
-    let _writer = ragon_log::telemetry::Writer::start(true, &scratch.dir.join("t")).unwrap();
+    let _writer = telemetry_store::Store::start(&scratch.dir.join("t"));
     let (mut page, mut app_server, dir, server) = traced_page(&scratch, true).await;
     std::fs::write(server.config.codex_home.join("config.toml"), "[features]\ntelemetry = true\ntelemetry_export = true\n").unwrap();
     page.call(json!({ "type": "work/start" })).await;

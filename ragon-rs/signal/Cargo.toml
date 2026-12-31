@@ -44,3 +44,6 @@ qrcodegen = "1.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.182"
+
+[dev-dependencies]
+ragon-telemetry-store = { path = "../telemetry-store" }

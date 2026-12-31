@@ -18,6 +18,13 @@ finish() {
 }
 version=0.167.0
 case "$platform" in
+    darwin-*)
+        echo "Darwin checks socket delivery, both files and the owner's output. The stock Collector and /proc checks run on Linux."
+        cp -R ragon-rs "$work/ragon-rs" && rm "$work/ragon-rs/Cargo.toml" || finish FAIL
+        (cd "$work/ragon-rs/node-monitor" && cargo test --test telemetry_store records_go_through_the_socket_into_the_files_and_to_the_owner -- --exact) > "$work/native.log" 2>&1 || { cat "$work/native.log"; finish FAIL; }
+        cat "$work/native.log"
+        grep -Fq 'test result: ok. 1 passed; 0 failed' "$work/native.log" || finish FAIL
+        finish PASS ;;
     linux-aarch64) machine=arm64 sum=2d5c09d39b8bfb3d5d86c6d5646388ffbd59c08262129e1efa0e24a969ee14ad ;;
     linux-x86_64) machine=amd64 sum=d18d46290e760f6bdd3bed1a5d867e3431609532f429976d70082f37418872b8 ;;
     *) echo "This part runs on Linux only."; finish FAIL ;;

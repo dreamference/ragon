@@ -13027,6 +13027,7 @@ dependencies = [
  "ragon-primary-store",
  "ragon-safegit",
  "ragon-signal",
+ "ragon-telemetry-store",
  "ragon-web-server",
  "rand 0.9.3",
  "rcgen",
@@ -13168,6 +13169,7 @@ dependencies = [
  "ragon-supervisor",
  "ragon-sync",
  "ragon-telemetry-export",
+ "ragon-telemetry-store",
  "ragon-test-home-macros",
  "ragon-tools",
  "ragon-update-rollback",
@@ -13383,6 +13385,7 @@ dependencies = [
  "ragon-log",
  "ragon-node-locator",
  "ragon-safegit",
+ "ragon-telemetry-store",
  "rand 0.9.3",
  "serde_json",
  "sha2 0.10.9",
@@ -13409,12 +13412,16 @@ dependencies = [
 name = "ragon-supervisor"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "ragon-airgapped",
  "ragon-log",
  "ragon-safegit",
+ "ragon-telemetry-store",
+ "serde_json",
  "sha1 0.10.6",
  "sha2 0.10.9",
  "tar",
+ "tempfile",
  "windows-sys 0.52.0",
 ]
 
@@ -13443,6 +13450,7 @@ dependencies = [
  "libc",
  "ragon-airgapped",
  "ragon-log",
+ "ragon-telemetry-store",
  "rcgen",
  "rustls",
  "rustls-native-certs",
@@ -13513,6 +13521,7 @@ dependencies = [
  "ragon-safegit",
  "ragon-signal",
  "ragon-supervisor",
+ "ragon-telemetry-store",
  "ragon-update-rollback",
  "rand 0.9.3",
  "rcgen",

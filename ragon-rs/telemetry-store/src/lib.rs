@@ -6,17 +6,20 @@
 //!
 //! - `telemetry-store --dir DIR`. It reads no `config.toml`: that it was started is the switch.
 //! - The end of its standard input means "stop cleanly", and so does SIGTERM.
-//! - On its standard output comes the line [`READY`] once every endpoint listens, then what was stored, as
-//!   OTLP lines. What nobody takes in time is only stored.
+//! - On its standard output comes the line [`READY`] once every endpoint listens, and before anything is
+//!   taken from a peer, stored or removed; then what was stored, as OTLP lines. What nobody takes in time is
+//!   only stored.
 //! - On its standard error comes one line for each fault.
 //! - It ends with one of [`exit`].
 //!
-//! Each part has its own file: the receiver, [`Queue`], [`FileWriter`] and, on the owner's side, [`Child`]. The records and their encoding are those of [`ragon_log::telemetry`].
+//! Each part has its own file: the receiver, [`Queue`], [`FileWriter`] and, on the owner's side, [`Child`]
+//! and [`Keeper`]. The records and their encoding are those of [`ragon_log::telemetry`].
 
 mod child;
 mod counters;
 mod endpoint;
 mod files;
+mod keeper;
 mod queue;
 mod receiver;
 mod tell;
@@ -26,12 +29,13 @@ pub use child::{Child, State};
 #[doc(hidden)]
 pub use endpoint::peer_allowed;
 pub use files::FileWriter;
+pub use keeper::{Keeper, WHILE_IT_STOPS};
 pub use queue::{Batch, Full, Queue};
 pub use ragon_log::telemetry::Limits;
 
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use tell::Teller;
@@ -85,7 +89,17 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> i32 {
 
 /// The child's whole life. Returns one of [`exit`]; the caller ends the process with it.
 pub fn run(config: Config) -> i32 {
-    let code = receiver::serve(config);
+    run_on(config, io::stdin(), io::stdout())
+}
+
+/// [`run`] on other streams than the standard ones: `leash`, whose end stops the store, and `owner`, who is
+/// told what the standard output would say.
+pub fn run_on(
+    config: Config,
+    leash: impl Read + Send + 'static,
+    owner: impl Write + Send + 'static,
+) -> i32 {
+    let code = receiver::serve(config, leash, owner);
     FAULTS.finish();
     code
 }

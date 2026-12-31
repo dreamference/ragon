@@ -152,9 +152,7 @@ fn a_turn_with_the_debug_store_on_leaves_no_text_in_the_traces_their_viewer_or_t
     let place = home.path().join("t");
     let config = home.path().join("config.toml");
     std::fs::write(&config, "[features]\ntelemetry = true\n").unwrap();
-    let writer = ragon_log::telemetry::Writer::start(true, &place).unwrap().unwrap();
-    // What the exporter gets; ragon-rs/telemetry-export decodes what it sends of such lines.
-    let exported = writer.follow();
+    let telemetry = crate::telemetry_store::Store::start(&place);
     let tracer: &'static Tracer = Box::leak(Box::new(Tracer::new(Some((config, place.clone())))));
     let store = Store::new(home.path());
     store.switch(true).unwrap();
@@ -166,10 +164,7 @@ fn a_turn_with_the_debug_store_on_leaves_no_text_in_the_traces_their_viewer_or_t
     // The tool of the turn fails with the text of a file in its error.
     tracer.ended("u1", || json!(["failed", { "other": { "message": ARGUMENTS } }]));
 
-    let traces = place.join("traces");
-    let stored = || std::fs::read_dir(&traces).into_iter().flatten().flatten().any(|e| {
-        std::fs::read_to_string(e.path()).is_ok_and(|text| text.contains("app-server.turn"))
-    });
+    let stored = || crate::telemetry_store::records(&place).iter().any(|r| r["operation"] == "app-server.turn");
     for _ in 0..200 {
         if stored() {
             break;
@@ -177,9 +172,8 @@ fn a_turn_with_the_debug_store_on_leaves_no_text_in_the_traces_their_viewer_or_t
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(stored(), "the turn was traced");
-    // The writer keeps its lock file locked, and Windows lets nobody read a locked file. Ended, it has
-    // also stored everything that arrived.
-    drop(writer);
+    // Ended, the store has kept everything that arrived. The lines are what the exporter gets.
+    let exported = telemetry.stop().join("\n");
     let held = holding(home.path());
     assert_eq!(held.len(), 1, "{held:?}");
     assert!(held[0].starts_with(store.dir()));
@@ -192,7 +186,6 @@ fn a_turn_with_the_debug_store_on_leaves_no_text_in_the_traces_their_viewer_or_t
     .concat();
     assert!(shown.contains("app-server.turn"));
     assert!(WORDS.iter().all(|word| !shown.contains(word)), "{shown}");
-    let exported = exported.iter().collect::<Vec<_>>().join("\n");
     assert!(exported.contains("app-server.turn"), "{exported}");
     assert!(WORDS.iter().all(|word| !exported.contains(word)), "{exported}");
 }

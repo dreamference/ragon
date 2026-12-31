@@ -1,4 +1,4 @@
-"""The Python side of the local telemetry writer (specs/DREAMFERENCE_OBSERVABILITY.md O1-O4, §2.1).
+"""The Python side of the local telemetry store (specs/DREAMFERENCE_OBSERVABILITY.md O1-O4, §2.1).
 
 A producer queues finished spans and one thread sends them to the writer's Unix socket, each as a
 length and an OTLP JSON object, in the form of `ragon-rs/log/src/telemetry/otlp.rs`. Nothing here

@@ -2,7 +2,6 @@
 //! tracker #181). The cases are Python's (`tests/test_log_content_free.py`); the sentinels are the
 //! prompt, the code and the file of `telemetry-v1.json`.
 
-use ragon_log::telemetry::{Operation, Outcome, Producer, Record, TraceContext, Writer};
 use ragon_log::{
     ContentFree, Env, Field, FileSink, Formatter, Kind, Level, Logger, Rotation, Sink, Value, content_free,
     output_line,
@@ -201,40 +200,6 @@ fn the_writers_own_notes_are_not_refused() {
     let text = lines.0.lock().unwrap().join("\n");
     assert!(text.contains("log lines suppressed site=\"queue is full\" count="), "{text}");
     assert!(!text.contains("refused"), "{text}");
-}
-
-/// The store of the traces: sizes of the content, and a producer that puts it in is not admitted.
-#[test]
-fn the_trace_store_holds_no_content() {
-    let home = tempfile::tempdir().unwrap();
-    let dir = home.path().join("telemetry");
-    let writer = Writer::start(true, &dir).unwrap().unwrap();
-    let producer = Producer::start(true, "web", &dir).unwrap();
-    let operation = Operation::registered("web", "web.turn").unwrap();
-    for text in sentinels() {
-        let span = TraceContext::root().unwrap();
-        let record = Record::span(operation, &span, None, 1, 2, Outcome::Error).bytes(text.len() as u64);
-        for key in ["operation", "error_kind", "text"] {
-            let mut leaky: Json = serde_json::from_str(&record.to_json()).unwrap();
-            leaky[key] = Json::from(text.as_str());
-            assert!(Record::from_json(leaky.to_string().as_bytes()).is_none(), "{key}");
-        }
-        assert!(producer.emit(&record));
-    }
-    assert!(producer.flush(LONG));
-    let end = std::time::Instant::now() + LONG;
-    let stored = |dir: &Path| files(&dir.join("traces")).into_iter().map(|(_, text)| text).collect::<String>();
-    while stored(&dir).lines().count() < 3 {
-        assert!(std::time::Instant::now() < end, "the records were not stored");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    drop(writer);
-    for size in ["\"bytes\":42", "\"bytes\":34", "\"bytes\":30"] {
-        assert!(stored(&dir).contains(size), "{size}");
-    }
-    for (name, text) in files(&dir) {
-        assert!(leaks(&text).is_empty(), "{name}");
-    }
 }
 
 /// A deliberately leaky emitter: the scan the tests above pass finds every sentinel in every form.
