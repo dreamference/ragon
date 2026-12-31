@@ -719,7 +719,7 @@ async fn a_named_member_gives_the_room_a_task_and_approves_it_with_a_reaction() 
     syncer.handle(&config, &news(ROOM, said(MEMBER, tag("run the tests"))), false).await;
     hub.on_inbound(inbound.try_recv().unwrap()).await;
     let started: Vec<(String, Value)> = std::iter::from_fn(|| requests.try_recv().ok()).collect();
-    assert_eq!(started.iter().find(|(method, _)| method == "turn/start").unwrap().1["input"][0]["text"], "run the tests");
+    assert_eq!(started.iter().find(|(method, _)| method == "turn/start").unwrap().1["input"][0]["text"], "Member 1: run the tests");
     assert_eq!(started.iter().find(|(method, _)| method == "thread/start").unwrap().1["cwd"], folder.path);
 
     hub.on_event(json!({ "id": 61, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "turnId": "tu1", "command": "make test", "cwd": folder.path } })).await;

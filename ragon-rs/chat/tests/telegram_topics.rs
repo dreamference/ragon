@@ -216,7 +216,7 @@ async fn two_members_in_two_topics_are_each_answered_in_their_own() {
     assert_eq!(bridge.topics_of("Noted: this goes in").await, [Some(42)]);
     bridge.answer("member1", "member-turn1", "A language.").await;
     assert_eq!(bridge.topics_of("A language.").await, [Some(41)]);
-    assert_eq!(bridge.questions(), ["what is rust", "what is cargo"]);
+    assert_eq!(bridge.questions(), ["Member 1: what is rust", "Member 2: what is cargo"]);
     bridge.answer("member1", "member-turn2", "A build tool.").await;
     assert_eq!(bridge.topics_of("A build tool.").await, [Some(42)]);
 }
@@ -303,7 +303,7 @@ async fn an_answer_owed_when_the_bridge_restarts_goes_to_its_topic() {
     assert!(bridge.questions().is_empty(), "it waits for the answer that is owed");
     bridge.answer("member1", "member-turn1", "A language.").await;
     assert_eq!(bridge.topics_of("A language.").await, [Some(41)]);
-    assert_eq!(bridge.questions(), ["what is cargo"]);
+    assert_eq!(bridge.questions(), ["Member 2: what is cargo"]);
     // Nothing is owed twice.
     bridge.answer("member1", "member-turn1", "A build tool.").await;
     assert_eq!(bridge.topics_of("A build tool.").await, [Some(42)]);
@@ -328,7 +328,7 @@ async fn an_owed_answer_that_cannot_be_read_back_is_said_in_its_topic_and_holds_
     bridge.hub.on_event(json!({ "method": CONNECTED })).await;
     assert_eq!(bridge.topics_of("That answer was cut off; ask again.").await, [Some(41)]);
     bridge.tag(BEN, "what is cargo", Some(42)).await;
-    assert_eq!(bridge.questions(), ["what is cargo"]);
+    assert_eq!(bridge.questions(), ["Member 2: what is cargo"]);
     assert!(bridge.sent().iter().all(|body| !body["text"].as_str().unwrap().contains("Something else.")), "{:?}", bridge.sent());
 }
 

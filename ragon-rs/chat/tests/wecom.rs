@@ -682,7 +682,7 @@ async fn a_group_message_that_tags_the_bot_is_answered_in_the_group() {
     let rig = default_rig("group").await;
     rig.deliver(callback("req-g", "mg", NAMED, Some(GROUP), "@Ragon what is 2+2?"));
     until("the task", || !rig.turn_starts().is_empty()).await;
-    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "what is 2+2?", "the tag is not part of the task");
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "Member 1: what is 2+2?", "the tag is not part of the task");
     rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": "4", "phase": "final_answer" } }))).unwrap();
     rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
     until("the answer", || rig.stand.texts().iter().any(|t| t == "4")).await;
@@ -719,7 +719,7 @@ async fn a_flood_of_tags_from_an_unnamed_member_costs_one_line_and_never_holds_u
     }
     rig.deliver(callback("req-n", "mn", NAMED, Some(GROUP), "@Ragon real question"));
     until("the named member's task", || !rig.turn_starts().is_empty()).await;
-    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "real question");
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "Member 1: real question");
     assert_eq!(rig.stand.texts().iter().filter(|t| t.starts_with("Only members the owner has named")).count(), 1);
 }
 
@@ -886,7 +886,7 @@ async fn a_message_to_another_member_or_bot_is_not_a_tag_and_reaches_nothing() {
     rig.deliver(callback("req-ok", "mok", NAMED, Some(GROUP), "@Ragon\u{2005}hello"));
     until("the tagged task", || !rig.turn_starts().is_empty()).await;
     assert_eq!(rig.turn_starts().len(), 1);
-    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "hello");
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "Member 1: hello");
 }
 
 #[tokio::test]
@@ -924,7 +924,7 @@ async fn a_bot_name_with_spaces_is_a_tag_and_a_name_that_is_a_prefix_of_it_is_no
     until("the task", || !rig.turn_starts().is_empty()).await;
     settle().await;
     assert_eq!(rig.turn_starts().len(), 1);
-    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "do this");
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "Member 1: do this");
 }
 
 #[tokio::test]

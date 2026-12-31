@@ -397,7 +397,7 @@ async fn a_server_channel_reaches_the_agent_for_named_members_only() {
     events.handle("MESSAGE_CREATE", &tag("43", "a member's task")).await;
     hub.on_inbound(rx.try_recv().unwrap()).await;
     assert_eq!(hub.turn_role("work"), Some(Role::Member));
-    assert!(requests.lock().unwrap().iter().any(|(method, params)| method == "turn/start" && params["input"][0]["text"] == "a member's task"));
+    assert!(requests.lock().unwrap().iter().any(|(method, params)| method == "turn/start" && params["input"][0]["text"] == "Member 1: a member's task"));
 
     events.handle("GUILD_CREATE", &json!({ "id": GUILD, "channels": [{ "id": CHANNEL }] })).await;
     let stop = |sender: &str| json!({ "id": "32", "token": "callback", "type": 3, "context": 0, "guild_id": GUILD, "channel_id": CHANNEL,

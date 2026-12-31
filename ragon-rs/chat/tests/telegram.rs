@@ -3053,7 +3053,7 @@ async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_
     assert_eq!(count("turn/start"), 0);
     poller.handle(&in_topic(222, "@my_ragon_bot what is rust", 41)).await;
     hub.on_inbound(inbound.try_recv().unwrap()).await;
-    assert_eq!(calls.lock().unwrap().iter().find(|(m, _)| m == "turn/start").unwrap().1["input"][0]["text"], "what is rust");
+    assert_eq!(calls.lock().unwrap().iter().find(|(m, _)| m == "turn/start").unwrap().1["input"][0]["text"], "Member 1: what is rust");
     while let Ok(out) = shown.try_recv() {
         renderer.render(out).await;
     }
