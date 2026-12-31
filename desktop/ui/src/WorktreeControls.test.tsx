@@ -11,7 +11,7 @@ vi.mock("./bridge", () => ({ host: () => "electron" }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("the Hand off menu (bug #6475)", () => {
-  it.fails("closes when an entry is chosen (bug #6475)", () => {
+  it("closes when an entry is chosen (bug #6475)", () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
