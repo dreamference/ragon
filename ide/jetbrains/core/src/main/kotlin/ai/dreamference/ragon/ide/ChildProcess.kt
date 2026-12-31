@@ -37,6 +37,9 @@ fun childEnvironment(env: Map<String, String> = System.getenv()): Map<String, St
 /** One message as the protocol carries it: JSON, one line, a newline after. */
 fun encodeLine(message: Any?): String = Json.stringify(message) + "\n"
 
+/** The words `ProcessBuilder` is given to start `command`. */
+fun startCommand(command: List<String>): List<String> = command
+
 /**
  * The process half of the connection to `ragon app-server`, as `desktop/shared/server.ts` does it:
  * spawn the child, frame its stdout as JSON lines, write JSON lines to its stdin, and, when asked,
@@ -72,11 +75,11 @@ class ChildProcess(
     private fun spawnNow() {
         val gen = ++generation
         startedAt = now()
-        val builder = ProcessBuilder(command)
+        val builder = ProcessBuilder()
         cwd?.let { builder.directory(it) }
         env?.let { builder.environment().apply { clear(); putAll(it) } }
         val child = try {
-            builder.start()
+            builder.command(startCommand(command)).start()
         } catch (e: Exception) {
             events.stderr(Messages.text("couldNotStart", "command" to command.first(), "message" to e.message.toString()))
             scheduleAfterExit(null, gen)
