@@ -113,6 +113,61 @@ def test_a_restored_forge_that_starts_late_is_the_forge_with_its_timers(
     assert "not announced" in said and "`ragon-admin forge on`" in said
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6850: a live restored forge is reported as failed")
+@pytest.mark.parametrize("broken", ["timers", "container", "refs"])
+def test_a_restored_forge_that_runs_is_the_forge_whatever_fails_after_its_start(
+    machine,
+    repositories,  # noqa: F811
+    monkeypatch,
+    capsys,
+    broken,
+):
+    hold_a_set(repositories)
+    if broken == "timers":
+        obey = ForgeService.systemctl
+        monkeypatch.setattr(
+            ForgeService,
+            "systemctl",
+            classmethod(
+                lambda cls, *a: (
+                    subprocess.CompletedProcess(a, 1, "", "") if TIMERS[0] in a else obey(*a)
+                )
+            ),
+        )
+    elif broken == "container":
+        monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: False))
+    else:
+        # The set is whole when it is unpacked; a ref differs once the forge runs on it.
+        found = iter([[], ["a/b refs/heads/main"]])
+        monkeypatch.setattr(ForgeBackup, "compare", classmethod(lambda cls, m, d: next(found)))
+    assert ForgeMove.promote(None, yes=True) == 1
+    assert ForgeSettings.role() == "record" and ForgeSettings.enabled()
+    said = capsys.readouterr().out
+    why = {"timers": "timers did not start", "container": "does not run", "refs": "1 refs differ"}
+    assert why[broken] in said
+    assert "is in place and this node is the forge now" in said and "Restore failed" not in said
+    assert "`ragon-admin forge on`" in said and machine["advertised"] == []
+
+
+def test_a_forge_switched_off_while_it_is_restored_is_not_called_the_forge(
+    machine,
+    repositories,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    hold_a_set(repositories)
+
+    def switched_off(cls, seconds=0):
+        ForgeSettings.set_enabled(False)
+        return True
+
+    monkeypatch.setattr(ForgeContainer, "wait_until_answering", classmethod(switched_off))
+    assert ForgeMove.promote(None, yes=True) == 1
+    said = capsys.readouterr().out
+    assert "switched off" in said and "this node is the forge now" not in said
+    assert machine["systemctl"][-1][:2] == ("disable", "--now"), "its timers stay off"
+
+
 @pytest.mark.parametrize("refused", ["admin-token", "state.json"])
 def test_a_restore_that_cannot_write_its_settings_puts_the_node_back(
     machine,
