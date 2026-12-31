@@ -27,9 +27,15 @@ export function PositionRail(props: { container: RefObject<HTMLElement | null>; 
     const element = rail.current;
     const tick = at === null ? undefined : (element?.children[at] as HTMLElement | undefined);
     if (!element || !tick) return;
-    const bottom = tick.offsetTop + tick.offsetHeight;
-    if (tick.offsetTop < element.scrollTop) element.scrollTop = tick.offsetTop;
-    else if (bottom > element.scrollTop + element.clientHeight) element.scrollTop = bottom - element.clientHeight;
+    const reveal = () => {
+      const bottom = tick.offsetTop + tick.offsetHeight;
+      if (tick.offsetTop < element.scrollTop) element.scrollTop = tick.offsetTop;
+      else if (bottom > element.scrollTop + element.clientHeight) element.scrollTop = bottom - element.clientHeight;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(element);
+    return () => observer.disconnect();
   }, [at, props.count]);
   if (props.count < 2) return null;
   return (
