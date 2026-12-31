@@ -831,7 +831,6 @@ async fn a_stopped_bridge_marks_no_report_as_seen() {
 /// marks reports and notices as seen while stopped, and delivers what came in meanwhile once
 /// paired again at the new primary.
 #[tokio::test]
-#[ignore = "bug #5507"]
 async fn a_stopped_bridge_does_not_consume_reports_before_re_pairing() {
     let bound = [
         ("matrix:@ada:x", "ada", "key-ada", "matrix:!a:x"),
