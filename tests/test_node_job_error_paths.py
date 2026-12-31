@@ -3,6 +3,8 @@
 import json
 import os
 import subprocess
+import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -327,3 +329,114 @@ def test_an_interrupted_note_leaves_the_sent_record_readable(monkeypatch):
 
     assert NodeJobSender._sent(job_id) == before
     assert [one.name for one in NodeJobSender.sent_dir().iterdir()] == [f"{job_id}.json"]
+
+
+def test_the_picker_drops_a_job_another_sender_pruned_without_a_list_first(monkeypatch):
+    # A record from before the upgrade carries no word of the node, and nothing else asked yet.
+    old = _sent_job(timedelta(days=3))
+    _node_lists(monkeypatch, [])
+
+    assert old not in NodeJobSender.sent_ids()
+
+
+def test_the_picker_keeps_the_jobs_of_a_node_that_does_not_answer(monkeypatch):
+    old = _sent_job(timedelta(days=3))
+    asked = []
+
+    def silent(cls, record, request, **kwargs):
+        asked.append((request, kwargs.get("timeout")))
+        return subprocess.CompletedProcess(request, 255, "", "timed out")
+
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: [{"node": "n1"}]))
+    monkeypatch.setattr(NodePairing, "run", classmethod(silent))
+
+    assert NodeJobSender.sent_ids() == [old]
+    assert [request for request, _ in asked] == ["job-list"]
+    assert 0 < asked[0][1] <= 10  # a picker does not wait for a node that is off
+
+
+def _answer(rows: list[dict]) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(
+        "job-list", 0, "".join(json.dumps(row) + "\n" for row in rows), ""
+    )
+
+
+def _two_lists(monkeypatch, older: list[dict], newer: list[dict]) -> None:
+    """A list that is sampled first and answers last: the newer one is taken in between."""
+    calls = []
+    _node_lists(monkeypatch, [])
+
+    def run(cls, record, request, **kwargs):
+        calls.append(request)
+        if len(calls) == 1:
+            time.sleep(0.05)  # past the coarsest clock step
+            NodeJobSender.jobs()
+            return _answer(older)
+        return _answer(newer)
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+
+
+def test_an_older_list_does_not_bring_back_a_job_a_newer_one_missed(monkeypatch):
+    job_id = _sent_job(timedelta(days=3))
+    _two_lists(monkeypatch, older=[_row(job_id, timedelta(days=9))], newer=[])
+
+    NodeJobSender.jobs()
+
+    assert NodeJobSender._sent(job_id).get("gone") is True
+
+
+def test_an_older_list_does_not_extend_a_newer_keep_time(monkeypatch):
+    job_id = _sent_job(timedelta(days=3))
+    newer = _row(job_id, timedelta(hours=1))
+    _two_lists(monkeypatch, older=[_row(job_id, timedelta(days=9))], newer=[newer])
+
+    NodeJobSender.jobs()
+
+    assert NodeJobSender._sent(job_id)["prune_after"] == newer["prune_after"]
+
+
+def test_a_list_written_while_another_is_noted_is_not_overwritten(monkeypatch):
+    job_id = _sent_job(timedelta(days=3))
+    rows = [_row(job_id, timedelta(days=9))]
+    write = NodeJobSender._write_sent.__func__
+    others = []
+
+    def interleaved(cls, *args, **kwargs):
+        if not others:
+            time.sleep(0.05)
+            newer = time.time()
+            others.append(
+                threading.Thread(target=NodeJobSender._note_listed, args=("n1", [], newer))
+            )
+            others[0].start()
+            others[0].join(1)  # it has to wait for this write, or it finishes in between
+        write(cls, *args, **kwargs)
+
+    sampled = time.time()
+    monkeypatch.setattr(NodeJobSender, "_write_sent", classmethod(interleaved))
+    NodeJobSender._note_listed("n1", rows, sampled)
+    others[0].join(10)
+
+    assert NodeJobSender._sent(job_id).get("gone") is True
+
+
+def test_the_fetch_keeps_the_keep_time_the_node_stamped(monkeypatch):
+    job_id = _sent_job(timedelta(days=3))
+    # The node's clock is not this machine's: its stamp is what it prunes by.
+    stamped = _row(job_id, timedelta(days=4))
+    unfetched = _row(job_id, timedelta(days=11))
+    confirmed = []
+    _node_lists(monkeypatch, [])
+
+    def run(cls, record, request, **kwargs):
+        if request.startswith("job-fetched"):
+            confirmed.append(request)
+            return subprocess.CompletedProcess(request, 0, "", "")
+        return _answer([{**(stamped if confirmed else unfetched), "out_files": 0}])
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+
+    assert NodeJobSender._receive({"node": "n1"}, job_id, check_out=False)
+
+    assert NodeJobSender._sent(job_id)["prune_after"] == stamped["prune_after"]
