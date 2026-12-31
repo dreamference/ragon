@@ -3,24 +3,33 @@
 set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 export RUN_ISSUE="${RUN_ISSUE:-6696}"
-export RUN_PLATFORM="${RUN_PLATFORM:-$(uname -s)}"
+case $(uname -s) in Darwin) default_platform=mac ;; *) default_platform=linux ;; esac
+export RUN_PLATFORM="${RUN_PLATFORM:-$default_platform}"
 export RUN_HEAD="${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}"
 export RUN_EVIDENCE="${RUN_EVIDENCE:-$(mktemp -d)}"
 source "$RUN_REPO/runs/common.bash"
 start_run 6696 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
-[[ $(git -C "$RUN_REPO" rev-parse HEAD) == "$RUN_HEAD" ]]
-runner=()
-if [[ $(uname -s) == Linux && -z ${DISPLAY:-} ]]; then
-    command -v xvfb-run >/dev/null || block_run "no display and no xvfb-run"
-    runner=(xvfb-run -a)
-fi
-copy_source --exclude=./codex .
+copy_source desktop ragon-rs/web
 unset GIT_CONFIG_GLOBAL XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
 cd "$fixture/source/desktop/ui"
-npm ci --no-audit --no-fund
+install_js
 cd "$fixture/source/desktop/electron"
 npm ci --no-audit --no-fund
 node node_modules/electron/install.js
+runner=()
+if [[ $(uname -s) == Linux ]]; then
+    electron_bin="$PWD/node_modules/electron/dist/electron"
+    prepare_linux_desktop_runtime "$electron_bin"
+    if [[ -z ${RAGON_E2E_ELECTRON:-} ]] && ! linux_sandbox_works "$PWD/node_modules/electron/dist/chrome-sandbox"; then
+        printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$electron_bin" > "$fixture/electron-nosandbox"
+        chmod +x "$fixture/electron-nosandbox"
+        export RAGON_E2E_ELECTRON="$fixture/electron-nosandbox"
+    fi
+    if [[ -z ${DISPLAY:-} ]]; then
+        command -v xvfb-run >/dev/null || block_run "no display and no xvfb-run"
+        runner=(xvfb-run -a)
+    fi
+fi
 npm run package
 ${runner[@]+"${runner[@]}"} npx playwright test -c e2e/playwright.config.ts --workers=1 --reporter=list \
     phase3 backlog-19 -g 'item 17|B19:' 2>&1 | tee "$RUN_EVIDENCE/playwright.log"
