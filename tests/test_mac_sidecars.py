@@ -114,6 +114,7 @@ def test_images_plist_refuses_relative_paths_and_bad_limit():
 
 
 def test_install_writes_all_three_and_bootstraps(tmp_path):
+    _image_weights(tmp_path / "data" / IMAGES)
     layout = make_bundle(tmp_path / "bundle")
     run = PerLabelLaunchctl({})
     out = MacSidecars.install(
@@ -208,6 +209,8 @@ def test_installer_leaves_images_unloaded_without_weights(tmp_path, monkeypatch,
     assert not any(
         c[1] == "bootstrap" and Path(c[3]).stem == mac_sidecars.IMAGES_LABEL for c in run.calls
     )
+    props = plistlib.loads((tmp_path / "ld" / f"{mac_sidecars.IMAGES_LABEL}.plist").read_bytes())
+    assert not props["RunAtLoad"] and not props["KeepAlive"]
     assert "Image search: unavailable (local model weights missing)" in capsys.readouterr().err
     assert "local model weights missing" in MacSidecars.status_lines(run, only=IMAGES)[0]
 
@@ -221,6 +224,7 @@ def test_a_bad_layout_installs_nothing(tmp_path):
 
 
 def test_a_failed_bootstrap_is_reported_per_daemon_and_a_loaded_one_is_booted_out(tmp_path):
+    _image_weights(tmp_path / "data" / IMAGES)
     layout = make_bundle(tmp_path / "bundle")
     run = PerLabelLaunchctl(
         {mac_sidecars.IMAGES_LABEL: RUNNING_TEXT}, {"ai.dreamference.ragon.speech": 5}
@@ -320,6 +324,7 @@ def test_install_waits_for_bootout_unload_and_reports_failures_to_stderr(
     monkeypatch.setattr(mac_sidecars, "DATA_ROOT", tmp_path / "data")
     monkeypatch.setattr(mac_sidecars, "LOG_DIR", tmp_path / "log")
     run = PerLabelLaunchctl({})
+    _image_weights(tmp_path / "data" / IMAGES)
     service = f"system/{mac_sidecars.IMAGES_LABEL}"
     prints = iter([0, 0, 0, 113])
     status = 0
