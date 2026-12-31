@@ -1,0 +1,13 @@
+diff --git a/codex-rs/exec/src/lib.rs b/codex-rs/exec/src/lib.rs
+index cf909a8..ba24d29 100644
+--- a/codex-rs/exec/src/lib.rs
++++ b/codex-rs/exec/src/lib.rs
+@@ -2150,7 +2150,7 @@ fn load_output_schema(path: Option<PathBuf>) -> Option<Value> {
+         }
+     };
+ 
+-    match serde_json::from_str::<Value>(&schema_str) {
++    match serde_json::from_str::<Value>(schema_str.strip_prefix('\u{feff}').unwrap_or(&schema_str)) {
+         Ok(value) => Some(value),
+         Err(err) => {
+             eprintln!(

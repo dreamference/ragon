@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -248,6 +249,9 @@ def images_plist(python: str, model_dir: str, log_dir: str, memory_limit_bytes: 
 
 
 LAUNCHCTL_NOT_FOUND: Final[int] = 113
+LAUNCHCTL_IN_PROGRESS: Final[int] = 36  # Darwin EINPROGRESS
+UNLOAD_WAIT_S: Final[float] = 30.0
+UNLOAD_PAUSE_S: Final[float] = 0.2
 MAX_CONFIG_BYTES: Final[int] = 65536
 
 
@@ -420,9 +424,19 @@ class MacSidecars:
     def _unload(cls, name: str, run: Runner) -> bool:
         service = f"system/{_label(name)}"
         status = run(["launchctl", "print", service]).returncode
-        return status == LAUNCHCTL_NOT_FOUND or (
-            status == 0 and run(["launchctl", "bootout", service]).returncode == 0
-        )
+        if status != 0:
+            return status == LAUNCHCTL_NOT_FOUND
+        bootout = run(["launchctl", "bootout", service]).returncode
+        if bootout not in (0, LAUNCHCTL_IN_PROGRESS):
+            return False
+        deadline = time.monotonic() + UNLOAD_WAIT_S
+        while True:
+            status = run(["launchctl", "print", service]).returncode
+            if status != 0:
+                return status == LAUNCHCTL_NOT_FOUND
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(UNLOAD_PAUSE_S)
 
     @classmethod
     def state(cls, name: str, run: Runner) -> DaemonState:
@@ -503,7 +517,10 @@ def _install(options: dict[str, str], caps: PlatformCaps, run: Runner) -> int:
         _err(f"refused: {exc}")
         return 2
     for name, ok in results.items():
-        _out(f"{_title(name)}: {'bootstrapped' if ok else 'FAILED to bootstrap'}")
+        if ok:
+            _out(f"{_title(name)}: bootstrapped")
+        else:
+            _err(f"{_title(name)}: FAILED to bootstrap")
     return 0 if all(results.values()) else 1
 
 

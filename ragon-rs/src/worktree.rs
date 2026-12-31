@@ -93,6 +93,7 @@ impl Mode {
 /// The setting in force for a new session, and where it came from.
 pub fn mode_now(codex_home: &Path) -> (Mode, String) {
     if let Ok(value) = std::env::var(ENV_VAR)
+        && !value.trim().is_empty()
         && let Some(mode) = Mode::parse(&value)
     {
         return (mode, ENV_VAR.to_string());
@@ -121,10 +122,24 @@ pub fn write_mode(codex_home: &Path, mode: Mode) -> Result<PathBuf, String> {
         .map_err(|err| format!("could not read {}: {err}", path.display()))?;
     let mut document: toml_edit::DocumentMut =
         existing.parse().map_err(|err| format!("{} is not valid TOML: {err}", path.display()))?;
-    if !document.get("desktop").is_some_and(toml_edit::Item::is_table) {
+    // `desktop = { … }` is a table too: replacing it would drop its other keys.
+    if !document.get("desktop").is_some_and(toml_edit::Item::is_table_like) {
         document.insert("desktop", toml_edit::Item::Table(toml_edit::Table::new()));
     }
-    document["desktop"][KEY] = toml_edit::value(mode.value());
+    let Some(desktop) = document["desktop"].as_table_like_mut() else {
+        return Err(format!("{}: {KEY} could not be set", path.display()));
+    };
+    match desktop.get_mut(KEY).and_then(toml_edit::Item::as_value_mut) {
+        // In place, so the spacing and the comment beside the old value stay.
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = mode.value().into();
+            *old.decor_mut() = decor;
+        }
+        None => {
+            desktop.insert(KEY, toml_edit::value(mode.value()));
+        }
+    }
     std::fs::create_dir_all(codex_home).map_err(|err| format!("could not create {}: {err}", codex_home.display()))?;
     let save = || -> std::io::Result<()> {
         use std::io::Write;
@@ -1079,6 +1094,42 @@ mod tests {
         assert_eq!(plain(PathBuf::from(r"\\?\C:\Users\a\repo")), PathBuf::from(r"C:\Users\a\repo"));
         assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share")), PathBuf::from(r"\\server\share"));
         assert_eq!(plain(PathBuf::from("/home/a/repo")), PathBuf::from("/home/a/repo"));
+    }
+
+    #[test]
+    fn write_mode_preserves_inline_desktop_settings() {
+        let fx = Fixture::new("inline-desktop");
+        let home = fx.root.join("home");
+        let config = home.join("config.toml");
+        let inline = "# user's note\ndesktop = { ragon-worktree-mode = \"local\", ragon-language = \"de\", unrelated = 23 } # inline table\n";
+        std::fs::write(&config, inline).unwrap();
+        write_mode(&home, Mode::Worktree).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), inline.replace("\"local\"", "\"worktree\""));
+
+        let table = "[desktop]\nragon-worktree-mode = \"local\" # why\nunrelated = 23\n";
+        std::fs::write(&config, table).unwrap();
+        write_mode(&home, Mode::Worktree).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), table.replace("\"local\"", "\"worktree\""));
+    }
+
+    #[test]
+    fn an_empty_worktree_variable_is_not_a_setting() {
+        const FIXTURE: &str = "RAGON_TEST_WORKTREE_EMPTY_HOME";
+        if let Some(home) = std::env::var_os(FIXTURE) {
+            assert_eq!(mode_now(Path::new(&home)).0, Mode::Worktree);
+            return;
+        }
+        // In a process of its own: the variable is the whole process's.
+        let fx = Fixture::new("empty-variable");
+        let home = fx.root.join("home");
+        write_mode(&home, Mode::Worktree).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "worktree::tests::an_empty_worktree_variable_is_not_a_setting", "--include-ignored"])
+            .env(FIXTURE, &home)
+            .env(ENV_VAR, "")
+            .status()
+            .unwrap();
+        assert!(status.success(), "an empty variable overrode the setting");
     }
 
     /// How many sessions the clean-up at a start keeps, for whatever reason.

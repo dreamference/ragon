@@ -5,7 +5,7 @@ set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6308 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 [[ $(uname -s) == Linux || $(uname -s) == Darwin ]] && [[ ${EUID:-$(id -u)} != 0 ]] || exit 1
-copy_source ragon-rs/update-rollback || exit 1
+copy_source ragon-rs/update-rollback ragon-rs/watchdog/src || exit 1
 export CARGO_TARGET_DIR="$fixture/target" CARGO_INCREMENTAL=0
 manifest=$fixture/source/ragon-rs/update-rollback/Cargo.toml
 undo_case=a_failed_give_back_keeps_the_saved_version

@@ -23,10 +23,32 @@ TEXT_ONLY: Final = "Looked at as text only: LibreOffice is not installed"
 VIEW_IMAGES: Final = "View each image with `view_image` before answering."
 EXTRACT_JSON_LIMIT: Final = 1024 * 1024
 LINE_BREAKS: Final = ("\n", "\r")
+WINDOWS: Final = os.name == "nt"
+# Without this prefix Windows refuses a path of 260 characters or more.
+EXTENDED_PREFIX: Final = "\\\\?\\"
 
 
 class CheckError(Exception):
     """A check stage could not be completed."""
+
+
+def _extended(path: Path) -> Path:
+    """The form of an absolute path that Windows accepts at any length."""
+    text = str(path)
+    if not WINDOWS or text.startswith(EXTENDED_PREFIX):
+        return path
+    text = os.path.abspath(text)
+    if text.startswith("\\\\"):
+        return Path(f"{EXTENDED_PREFIX}UNC\\{text[2:]}")
+    return Path(EXTENDED_PREFIX + text)
+
+
+def _ordinary(path: Path) -> Path:
+    """An extended path as people and other programs write it."""
+    text = str(path)
+    if text.startswith(f"{EXTENDED_PREFIX}UNC\\"):
+        return Path("\\\\" + text[len(EXTENDED_PREFIX) + 4 :])
+    return Path(text.removeprefix(EXTENDED_PREFIX))
 
 
 def _stage(
@@ -111,7 +133,8 @@ def _publish(source: Path, rendered: Path) -> list[Path]:
     images = sorted(rendered.glob("page-*.png"))
     if not images:
         return []
-    directory = Path.cwd()
+    # The folder of a long name, under the task folder, passes Windows' limit.
+    directory = _extended(Path.cwd())
     for component in ("tmp", "check", source.name):
         directory /= component
         if directory.is_symlink() or getattr(directory, "is_junction", lambda: False)():
@@ -120,7 +143,8 @@ def _publish(source: Path, rendered: Path) -> list[Path]:
     # A unique run directory keeps concurrent checks and earlier reports independently usable.
     run = Path(tempfile.mkdtemp(prefix="run-", dir=directory))
     try:
-        return [Path(shutil.move(image, run / image.name)) for image in images]
+        # What is printed stays the ordinary path: Work looks for it under the task folder.
+        return [_ordinary(Path(shutil.move(image, run / image.name))) for image in images]
     except OSError:
         shutil.rmtree(run, ignore_errors=True)
         raise

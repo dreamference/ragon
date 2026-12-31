@@ -1,0 +1,56 @@
+--- a/codex-rs/tui/src/markdown_render_tests.rs
++++ b/codex-rs/tui/src/markdown_render_tests.rs
+@@ -2099,3 +2099,53 @@ fn table_key_value_fallback_preserves_rich_values_and_themed_labels() {
+             .any(|span| span.style.add_modifier.contains(Modifier::UNDERLINED))
+     }));
+ }
++
++/// Tracker #6471: with the default syntax theme on a white terminal, a table's header and a code
++/// block's tokens stay readable (WCAG: 4.5 to 1 for text of normal size).
++#[test]
++fn light_reply_table_and_code_text_meet_contrast() {
++    fn contrast_on_white((r, g, b): (u8, u8, u8)) -> f64 {
++        let linear = |channel: u8| {
++            let channel = f64::from(channel) / 255.0;
++            if channel <= 0.04045 {
++                channel / 12.92
++            } else {
++                ((channel + 0.055) / 1.055).powf(2.4)
++            }
++        };
++        1.05 / (0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) + 0.05)
++    }
++
++    let colors = crate::terminal_probe::DefaultColors {
++        fg: (0, 0, 0),
++        bg: (255, 255, 255),
++    };
++    let text = crate::terminal_palette::with_test_default_colors(colors, || {
++        render_markdown_text(
++            "| Item | Count |\n| --- | --- |\n| a | 1 |\n\n```python\n# a comment\nprint('WEBKIT-CODE')\n```\n",
++        )
++    });
++    let mut coloured = Vec::new();
++    for line in &text.lines {
++        for span in &line.spans {
++            if let Some(ratatui::style::Color::Rgb(r, g, b)) = line.style.patch(span.style).fg
++                && !span.content.trim().is_empty()
++            {
++                coloured.push((span.content.to_string(), (r, g, b)));
++            }
++        }
++    }
++    for wanted in ["Item", "print", "WEBKIT-CODE"] {
++        assert!(
++            coloured.iter().any(|(content, _)| content.contains(wanted)),
++            "{wanted} is not coloured: {coloured:?}"
++        );
++    }
++    for (content, fg) in coloured {
++        assert!(
++            contrast_on_white(fg) >= 4.5,
++            "{content:?} in {fg:?} has {:.2} to 1",
++            contrast_on_white(fg)
++        );
++    }
++}

@@ -143,6 +143,10 @@ pub trait MacHost {
     /// Loads and starts the daemon from the tree now in place and returns once it is healthy; an
     /// error when it is not within the limit.
     fn start_healthy(&self) -> anyhow::Result<()>;
+    /// Starts the candidate version and verifies that it can also complete a request.
+    fn start_verified(&self) -> anyhow::Result<()> {
+        self.start_healthy()
+    }
     /// The new engine folder is in place and the daemon stopped: installs what the engine carries
     /// for the machine (the sidecar daemons). An error is handled as an unhealthy start.
     fn engine_installed(&self, _engine: &Path) -> anyhow::Result<()> {
@@ -379,7 +383,7 @@ fn clear_pending(node: &MacNode) -> anyhow::Result<()> {
 fn finish_swap(node: &MacNode, host: &dyn MacHost, new_version: &str, moved: Moved) -> anyhow::Result<Outcome> {
     let outcome = host
         .engine_installed(&node.engine_dir(new_version))
-        .and_then(|()| host.start_healthy());
+        .and_then(|()| host.start_verified());
     match outcome {
         Ok(()) => {
             clear_pending(node)?;
@@ -433,6 +437,30 @@ impl CommandHost<'_> {
             .output()
             .with_context(|| format!("could not run {}", self.node.ragon().display()))
     }
+
+    fn start_status(&self) -> anyhow::Result<String> {
+        let wait = self.wait_s.to_string();
+        let _ = self.server(&["start", "--wait", wait.as_str()])?;
+        let output = self.server(&["status"])?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            bail!("the node daemon is not healthy after {} s: {}", self.wait_s, String::from_utf8_lossy(&output.stdout).replace('\n', " ").trim())
+        }
+    }
+}
+
+/// Where the canary reaches the engine of `ragon server status`, whose url is the daemon's `--host` as it
+/// was given. On a loopback name the engine listens on every IPv4 interface (`mac_engine::listen_host`).
+fn canary_address(status: &str) -> Option<(&str, u16)> {
+    let address = status.lines().find_map(|line| line.strip_prefix("url: http://"))?.strip_suffix("/v1/models")?;
+    let (host, port) = address.rsplit_once(':')?;
+    let host = match host.trim_start_matches('[').trim_end_matches(']') {
+        "" => return None,
+        "0.0.0.0" | "::" | "localhost" | "::1" => "127.0.0.1",
+        other => other,
+    };
+    Some((host, port.parse().ok()?))
 }
 
 impl MacHost for CommandHost<'_> {
@@ -450,14 +478,16 @@ impl MacHost for CommandHost<'_> {
     }
 
     fn start_healthy(&self) -> anyhow::Result<()> {
-        let wait = self.wait_s.to_string();
-        let _ = self.server(&["start", "--wait", wait.as_str()])?;
-        let output = self.server(&["status"])?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            bail!("the node daemon is not healthy after {} s: {}", self.wait_s, String::from_utf8_lossy(&output.stdout).replace('\n', " ").trim())
-        }
+        self.start_status().map(|_| ())
+    }
+
+    fn start_verified(&self) -> anyhow::Result<()> {
+        use ragon_supervisor::canary;
+        let status = self.start_status()?;
+        let (host, port) = canary_address(&status).context("server status did not report a model endpoint for the canary")?;
+        canary::run(host, port, std::time::Duration::from_secs(canary::TIMEOUT_S))
+            .map(|_| ())
+            .map_err(|why| anyhow::anyhow!("the node completion canary failed: {why}"))
     }
 
     /// `install.sh`'s own step: releases carrying packed sidecars install their daemons from the
@@ -601,6 +631,21 @@ where
     };
     let version = tag.trim_start_matches('v').to_string();
     let tarball = fetch_engine(tag, assets, download, all_sums).await?;
+    // Lock the prefix itself: all versions share the same staging files, and no lock file
+    // needs to be added to the install record. Keep the descriptor until staging and swap end.
+    #[cfg(unix)]
+    let _prefix_lock = {
+        let directory = std::fs::File::open(&node.prefix).context("could not open the node prefix")?;
+        match directory.try_lock() {
+            Ok(()) => directory,
+            Err(std::fs::TryLockError::WouldBlock) => bail!("another update is in progress on this node"),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error).context("could not lock the node prefix"),
+        }
+    };
+    let installed = node_at(&node.prefix).context("the node is no longer installed")?;
+    if installed.version != node.version {
+        bail!("the node changed version during the download; run the update again");
+    }
     let staged_engine = node.staged_engine(&version);
     let staged_ragon = node.staged_ragon();
     let staged_exporter = node.staged_exporter();
@@ -1013,7 +1058,7 @@ mod tests {
     /// logging each call; `status` is the given exit.
     fn script(log: &Path, status_exit: i32, tag: &str) -> Vec<u8> {
         format!(
-            "#!/bin/sh\n# {tag}\nshift\necho \"{tag} $*\" >> '{}'\ncase \"$1 $2\" in\n\"job list\") echo '[]';;\n\"status \") exit {status_exit};;\nesac\nexit 0\n",
+            "#!/bin/sh\n# {tag}\nshift\necho \"{tag} $*\" >> '{}'\ncase \"$1 $2\" in\n\"job list\") echo '[]';;\n\"status \") url=${{0%/*}}/../canary-url; if [ -f \"$url\" ]; then cat \"$url\"; fi; exit {status_exit};;\nesac\nexit 0\n",
             log.display()
         )
         .into_bytes()
@@ -1051,7 +1096,27 @@ mod tests {
             let bytes = bytes.clone();
             async move { anyhow::Ok(bytes) }
         };
-        futures::executor::block_on(update(node, "v0.9.11", &assets, &download, sums.as_bytes(), &binaries))
+        serve_canary(node, true, || {
+            futures::executor::block_on(update(node, "v0.9.11", &assets, &download, sums.as_bytes(), &binaries))
+        }).0
+    }
+
+    #[test]
+    fn a_second_update_cannot_remove_the_first_ones_staged_files() {
+        let (dir, node) = node("mac-concurrent-update");
+        let log = dir.path().join("calls.log");
+        put_script(&node.ragon(), script(&log, 0, "old"));
+        let lock = std::fs::File::open(&node.prefix).unwrap();
+        lock.try_lock().unwrap();
+        std::fs::write(node.staged_ragon(), "first update").unwrap();
+        std::fs::write(node.staged_exporter(), "first exporter").unwrap();
+
+        let result = run_update(&node, script(&log, 0, "second"));
+        assert_eq!(std::fs::read_to_string(node.staged_ragon()).ok().as_deref(), Some("first update"));
+        assert_eq!(std::fs::read_to_string(node.staged_exporter()).ok().as_deref(), Some("first exporter"));
+        assert!(node.staged_engine("0.9.11").join(ENGINE_BIN).is_file());
+        assert!(result.unwrap_err().to_string().contains("another update"));
+        assert!(!log.exists());
     }
 
     #[test]
@@ -1150,6 +1215,91 @@ mod tests {
             assert!(!healthy || named(node.previous_ragon()));
             assert_eq!(node.engine_dir("0.9.11").join(install_record::ENGINE_NAME).is_file(), healthy);
         }
+    }
+
+    #[test]
+    fn an_engine_that_cannot_complete_is_rolled_back() {
+        let (dir, node) = node("mac-canary");
+        let log = dir.path().join("calls.log");
+        put_script(&node.ragon(), script(&log, 0, "old"));
+        put_script(&node.staged_ragon(), script(&log, 0, "new"));
+        let (outcome, requests) = serve_canary(&node, false, || {
+            let host = CommandHost { node: &node, wait_s: 1 };
+            swap(&node, &host, "0.9.11").unwrap()
+        });
+        assert!(matches!(outcome, Outcome::RolledBack { reason, restarted: true }
+            if reason.contains("/v1/responses answered 503")));
+        assert_eq!(requests, ["GET /v1/models HTTP/1.1", "POST /v1/responses HTTP/1.1"]);
+        assert_eq!(std::fs::read_link(node.engine_link()).unwrap(), Path::new("engine-0.9.10"));
+    }
+
+    /// The status address is the daemon's `--host`, which may be every interface or a name.
+    #[test]
+    fn the_canary_reaches_the_engine_at_every_listen_address() {
+        for host in ["0.0.0.0", "localhost", "::", "::1", "[::1]"] {
+            let (dir, node) = node("mac-canary-host");
+            let log = dir.path().join("calls.log");
+            put_script(&node.ragon(), script(&log, 0, "old"));
+            put_script(&node.staged_ragon(), script(&log, 0, "new"));
+            let (outcome, requests) = serve_canary(&node, true, || {
+                let url = node.prefix.join("canary-url");
+                let status = std::fs::read_to_string(&url).unwrap();
+                std::fs::write(&url, status.replace("127.0.0.1", host)).unwrap();
+                let host = CommandHost { node: &node, wait_s: 1 };
+                swap(&node, &host, "0.9.11").unwrap()
+            });
+            assert_eq!(outcome, Outcome::Updated, "{host}");
+            assert_eq!(requests.len(), 2, "{host}");
+        }
+        assert_eq!(canary_address("url: http://node.example:8000/v1/models\n"), Some(("node.example", 8000)));
+        assert_eq!(canary_address("url: http://nowhere/v1/models\n"), None);
+    }
+
+    fn serve_canary<T>(node: &MacNode, complete: bool, action: impl FnOnce() -> T) -> (T, Vec<String>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        std::fs::write(node.prefix.join("canary-url"), format!("url: http://{address}/v1/models\n")).unwrap();
+        let worker = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for mut stream in listener.incoming().flatten() {
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let request = line.trim_end().to_owned();
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("Content-Length: ") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let (status, body) = if request.starts_with("GET ") {
+                    ("200 OK", r#"{"data":[{"id":"fixture"}]}"#)
+                } else if complete {
+                    ("200 OK", concat!(
+                        "data: ",
+                        r#"{"type":"response.completed","response":{"output":[{"type":"function_call","name":"get_weather","call_id":"c1","arguments":"{\"city\":\"Paris\"}"}]}}"#,
+                        "\n\n"
+                    ))
+                } else {
+                    ("503 Service Unavailable", "fixture completion failed")
+                };
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                requests.push(request);
+            }
+            requests
+        });
+        let result = action();
+        drop(std::net::TcpStream::connect(address).unwrap());
+        (result, worker.join().unwrap())
     }
 
     #[test]

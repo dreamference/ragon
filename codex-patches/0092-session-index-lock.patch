@@ -1,0 +1,54 @@
+--- a/codex-rs/rollout/src/session_index.rs
++++ b/codex-rs/rollout/src/session_index.rs
+@@ -5,8 +5,6 @@ use std::io::ErrorKind;
+ use std::io::Write;
+ use std::path::Path;
+ use std::path::PathBuf;
+-use std::sync::LazyLock;
+-use std::sync::Mutex;
+ use std::time::SystemTime;
+ 
+ use crate::reverse_jsonl_scanner::ReverseJsonlScanner;
+@@ -19,7 +17,19 @@ use serde::Serialize;
+ use tokio::io::AsyncBufReadExt;
+ 
+ const SESSION_INDEX_FILE: &str = "session_index.jsonl";
+-static SESSION_INDEX_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
++const SESSION_INDEX_LOCK_FILE: &str = "session_index.lock";
++
++/// Held by whoever changes the index, in any process of this home. Its own file, because a removal
++/// replaces the index. Closing it, or the process ending, lets it go.
++fn lock_session_index(codex_home: &Path) -> std::io::Result<File> {
++    let file = std::fs::OpenOptions::new()
++        .create(true)
++        .truncate(false)
++        .write(true)
++        .open(codex_home.join(SESSION_INDEX_LOCK_FILE))?;
++    file.lock()?;
++    Ok(file)
++}
+ 
+ #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+ pub struct SessionIndexEntry {
+@@ -55,9 +65,7 @@ pub async fn append_session_index_entry(
+     codex_home: &Path,
+     entry: &SessionIndexEntry,
+ ) -> std::io::Result<()> {
+-    let _guard = SESSION_INDEX_LOCK
+-        .lock()
+-        .map_err(|err| std::io::Error::other(err.to_string()))?;
++    let _guard = lock_session_index(codex_home)?;
+     let path = session_index_path(codex_home);
+     let mut file = std::fs::OpenOptions::new()
+         .create(true)
+@@ -75,9 +83,7 @@ pub async fn remove_thread_name_entries(
+     codex_home: &Path,
+     thread_id: ThreadId,
+ ) -> std::io::Result<()> {
+-    let _guard = SESSION_INDEX_LOCK
+-        .lock()
+-        .map_err(|err| std::io::Error::other(err.to_string()))?;
++    let _guard = lock_session_index(codex_home)?;
+     let path = session_index_path(codex_home);
+     let contents = match std::fs::read_to_string(&path) {
+         Ok(contents) => contents,

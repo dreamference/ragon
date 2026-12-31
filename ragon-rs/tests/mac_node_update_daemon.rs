@@ -30,7 +30,7 @@ fn main() {
 #[cfg(unix)]
 mod unix {
     use ragon_launcher::mac_node_update::{CommandHost, MacNode, Outcome, node_at, swap};
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
@@ -79,6 +79,9 @@ mod unix {
             ["status"] => {
                 let reply = ask(&prefix, "health").unwrap_or_else(|| "not running".into());
                 println!("{reply}");
+                if let Ok(port) = std::fs::read_to_string(prefix.join("port")) {
+                    println!("url: http://127.0.0.1:{port}/v1/models");
+                }
                 i32::from(reply != "ok")
             }
             ["stop"] => {
@@ -111,7 +114,12 @@ mod unix {
         });
         for mut stream in listener.incoming().flatten() {
             let mut word = String::new();
-            let _ = (&mut stream).take(16).read_to_string(&mut word);
+            let mut listener = BufReader::new(&mut stream);
+            let _ = listener.read_line(&mut word);
+            if word.starts_with("GET ") || word.starts_with("POST ") {
+                answer_canary(listener, word);
+                continue;
+            }
             let _ = match word.as_str() {
                 "health" => stream.write_all(health.as_bytes()),
                 "version" => stream.write_all(version.as_bytes()),
@@ -119,6 +127,31 @@ mod unix {
                 _ => Ok(()),
             };
         }
+    }
+
+    fn answer_canary(mut reader: BufReader<&mut TcpStream>, request: String) {
+        let mut line = String::new();
+        let mut length = 0;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("Content-Length: ") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        reader.read_exact(&mut vec![0; length]).unwrap();
+        let body = if request.starts_with("GET /v1/models ") {
+            r#"{"data":[{"id":"fixture"}]}"#
+        } else {
+            concat!(
+                "data: ",
+                r#"{"type":"response.completed","response":{"output":[{"type":"function_call","name":"get_weather","call_id":"c1","arguments":"{\"city\":\"Paris\"}"}]}}"#,
+                "\n\n"
+            )
+        };
+        write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     }
 
     /// One word to the running daemon and its answer; `None` when none runs.

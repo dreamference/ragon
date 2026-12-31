@@ -1,0 +1,44 @@
+diff --git a/codex-rs/exec/tests/suite/output_schema.rs b/codex-rs/exec/tests/suite/output_schema.rs
+index be1d256..20bd4c8 100644
+--- a/codex-rs/exec/tests/suite/output_schema.rs
++++ b/codex-rs/exec/tests/suite/output_schema.rs
+@@ -61,6 +61,39 @@ async fn exec_includes_output_schema_in_request() -> anyhow::Result<()> {
+     Ok(())
+ }
+ 
++// Windows PowerShell 5.1 writes `-Encoding UTF8` files with a byte order mark.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn exec_output_schema_accepts_a_utf8_bom() -> anyhow::Result<()> {
++    let test = test_codex_exec();
++    let schema = serde_json::json!({
++        "type": "object",
++        "properties": { "answer": { "type": "string" } },
++        "required": ["answer"],
++        "additionalProperties": false
++    });
++    let schema_path = test.cwd_path().join("schema.json");
++    std::fs::write(&schema_path, format!("\u{feff}{schema}"))?;
++
++    let server = responses::start_mock_server().await;
++    let body = responses::sse(vec![
++        responses::ev_response_created("resp1"),
++        responses::ev_completed("resp1"),
++    ]);
++    let response_mock = responses::mount_sse_once(&server, body).await;
++
++    test.cmd_with_server(&server)
++        .arg("--skip-git-repo-check")
++        .arg("--output-schema")
++        .arg(&schema_path)
++        .arg("tell me a joke")
++        .assert()
++        .success();
++
++    let payload: Value = response_mock.single_request().body_json();
++    assert_eq!(payload["text"]["format"]["schema"], schema);
++    Ok(())
++}
++
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn exec_last_message_write_failure_text() -> anyhow::Result<()> {
+     check_exec_last_message_write_failure(false).await

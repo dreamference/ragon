@@ -1,0 +1,73 @@
+diff --git a/codex-rs/exec/src/event_processor_with_jsonl_output.rs b/codex-rs/exec/src/event_processor_with_jsonl_output.rs
+index 896283d..7ee648f 100644
+--- a/codex-rs/exec/src/event_processor_with_jsonl_output.rs
++++ b/codex-rs/exec/src/event_processor_with_jsonl_output.rs
+@@ -1,5 +1,7 @@
+ use std::collections::HashMap;
++use std::io::Write;
+ use std::path::PathBuf;
++use std::sync::atomic::AtomicBool;
+ use std::sync::atomic::AtomicU64;
+ use std::sync::atomic::Ordering;
+ 
+@@ -65,6 +67,8 @@ pub struct EventProcessorWithJsonOutput {
+     last_critical_error: Option<ThreadErrorEvent>,
+     final_message: Option<String>,
+     emit_final_message_on_shutdown: bool,
++    /// The reader of the events has closed its end.
++    output_closed: AtomicBool,
+ }
+ 
+ #[derive(Debug, Clone)]
+@@ -90,6 +94,7 @@ impl EventProcessorWithJsonOutput {
+             last_critical_error: None,
+             final_message: None,
+             emit_final_message_on_shutdown: false,
++            output_closed: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -101,18 +106,23 @@ impl EventProcessorWithJsonOutput {
+         format!("item_{}", self.next_item_id.fetch_add(1, Ordering::SeqCst))
+     }
+ 
+-    #[allow(clippy::print_stdout)]
+     fn emit(&self, event: ThreadEvent) {
+-        println!(
+-            "{}",
+-            serde_json::to_string(&event).unwrap_or_else(|err| {
+-                json!({
+-                    "type": "error",
+-                    "message": format!("failed to serialize exec json event: {err}"),
+-                })
+-                .to_string()
++        if self.output_closed.load(Ordering::SeqCst) {
++            return;
++        }
++        let line = serde_json::to_string(&event).unwrap_or_else(|err| {
++            json!({
++                "type": "error",
++                "message": format!("failed to serialize exec json event: {err}"),
+             })
+-        );
++            .to_string()
++        });
++        if let Err(err) = writeln!(std::io::stdout(), "{line}") {
++            if err.kind() != std::io::ErrorKind::BrokenPipe {
++                panic!("failed printing to stdout: {err}");
++            }
++            self.output_closed.store(true, Ordering::SeqCst);
++        }
+     }
+ 
+     fn usage_from_last_total(&self) -> Usage {
+@@ -617,6 +627,9 @@ impl EventProcessor for EventProcessorWithJsonOutput {
+         for event in collected.events {
+             self.emit(event);
+         }
++        if self.output_closed.load(Ordering::SeqCst) {
++            return CodexStatus::InitiateShutdown;
++        }
+         collected.status
+     }
+ 

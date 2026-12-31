@@ -121,7 +121,11 @@ fn check_with_office(env: &Env, file: &str, source: &dyn office::OfficeSource, h
         eprintln!("The desk tools are not installed. Run `ragon desk setup` or `ragon desk setup --from <bundle>`.");
         return 2;
     }
-    first_use_office(env, source, host);
+    // A PDF is rendered without LibreOffice.
+    let extension = Path::new(file).extension().and_then(|extension| extension.to_str()).unwrap_or_default();
+    if ["docx", "xlsx", "pptx"].iter().any(|office| extension.eq_ignore_ascii_case(office)) {
+        first_use_office(env, source, host);
+    }
     let mut command = Command::new(python);
     command
         .args(["-I", "-S", "-B"])
@@ -282,6 +286,24 @@ mod tests {
         let never = Office { asked: std::cell::Cell::new(0), accept: true };
         assert_eq!(check_with_office(&gapped, "a.docx", &never, &[]), 0);
         assert_eq!(never.asked.get(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pdf_check_never_offers_the_office_install() {
+        let home = tempfile::tempdir().unwrap();
+        installed_desk(home.path());
+        let endpoint = format!("http://{}:9", std::net::Ipv4Addr::LOCALHOST);
+        let env = env::testing::env(home.path(), false, &endpoint);
+        let source = Office { asked: std::cell::Cell::new(0), accept: false };
+        for file in ["packet.pdf", "PACKET.PDF"] {
+            assert_eq!(check_with_office(&env, file, &source, &[]), 0);
+        }
+        assert_eq!(source.asked.get(), 0, "a PDF is rendered without LibreOffice");
+        for file in ["a.docx", "a.XLSX", "a.pptx"] {
+            assert_eq!(check_with_office(&env, file, &source, &[]), 0);
+        }
+        assert_eq!(source.asked.get(), 3);
     }
 
     #[test]

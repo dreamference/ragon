@@ -4,7 +4,7 @@
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6090 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
-copy_source ragon-rs/update-rollback || exit 1
+copy_source ragon-rs/update-rollback ragon-rs/watchdog/src || exit 1
 export CARGO_TARGET_DIR="$fixture/target" CARGO_INCREMENTAL=0
 name=a_failed_stop_recovers_at_the_next_boot_without_entering_repair
 cargo test --locked --manifest-path "$fixture/source/ragon-rs/update-rollback/Cargo.toml" \

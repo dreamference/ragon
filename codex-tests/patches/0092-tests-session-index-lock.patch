@@ -1,0 +1,51 @@
+--- a/codex-rs/rollout/src/session_index_tests.rs
++++ b/codex-rs/rollout/src/session_index_tests.rs
+@@ -437,3 +437,48 @@ fn scan_index_finds_latest_match_among_mixed_entries() -> std::io::Result<()> {
+     assert_eq!(found_other_by_id, Some(expected_other));
+     Ok(())
+ }
++
++/// Tracker #6374: names saved by one process while another removes a thread's names stay. Runs as
++/// two processes of this test binary that work on one home at once.
++#[tokio::test]
++async fn delete_preserves_name_from_another_process() -> std::io::Result<()> {
++    const HOME: &str = "CODEX_TEST_SESSION_INDEX_HOME";
++    const SAVED: u64 = 400;
++    let id_of = |number: u64| {
++        ThreadId::from_string(&format!("01501d9e-35a4-7942-99ae-{number:012x}"))
++            .expect("a thread id")
++    };
++    if let Some(home) = std::env::var_os(HOME) {
++        for number in 1..=SAVED {
++            append_thread_name(Path::new(&home), id_of(number), "kept").await?;
++        }
++        return Ok(());
++    }
++    let temp = TempDir::new()?;
++    // Large enough that a removal is at work for a good part of the time.
++    let filler: Vec<SessionIndexEntry> = (10_000..30_000)
++        .map(|number| SessionIndexEntry {
++            id: id_of(number),
++            thread_name: "filler".to_string(),
++            updated_at: "2024-01-01T00:00:00Z".to_string(),
++        })
++        .collect();
++    write_index(&session_index_path(temp.path()), &filler)?;
++    let mut other = std::process::Command::new(std::env::current_exe()?)
++        .args(["delete_preserves_name_from_another_process", "--include-ignored"])
++        .env(HOME, temp.path())
++        .stdout(std::process::Stdio::null())
++        .spawn()?;
++    let victim = id_of(0);
++    while other.try_wait()?.is_none() {
++        append_thread_name(temp.path(), victim, "going").await?;
++        remove_thread_name_entries(temp.path(), victim).await?;
++    }
++    assert!(other.wait()?.success());
++
++    let saved: HashSet<ThreadId> = (1..=SAVED).map(id_of).collect();
++    let found = find_thread_names_by_ids(temp.path(), &saved).await?;
++    assert_eq!(found.len(), saved.len(), "names saved meanwhile were dropped");
++    assert_eq!(find_thread_name_by_id(temp.path(), &victim).await?, None);
++    Ok(())
++}

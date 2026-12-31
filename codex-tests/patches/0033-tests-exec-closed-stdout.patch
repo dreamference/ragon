@@ -1,0 +1,56 @@
+diff --git a/codex-rs/exec/tests/suite/closed_stdout.rs b/codex-rs/exec/tests/suite/closed_stdout.rs
+new file mode 100644
+index 0000000..514252d
+--- /dev/null
++++ b/codex-rs/exec/tests/suite/closed_stdout.rs
+@@ -0,0 +1,38 @@
++#![allow(clippy::unwrap_used)]
++
++use core_test_support::responses;
++use core_test_support::test_codex_exec::test_codex_exec;
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_closed_event_reader_ends_the_json_stream_without_a_panic() -> anyhow::Result<()> {
++    let test = test_codex_exec();
++    let server = responses::start_mock_server().await;
++    let body = responses::sse(vec![
++        responses::ev_response_created("resp1"),
++        responses::ev_assistant_message("m1", "fixture hello"),
++        responses::ev_completed("resp1"),
++    ]);
++    responses::mount_sse_once(&server, body).await;
++
++    let (reader, writer) = std::io::pipe()?;
++    // Nobody reads: the first event already meets a closed pipe.
++    drop(reader);
++    let base = serde_json::to_string(&format!("{}/v1", server.uri()))?;
++    let output = std::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex-exec")?)
++        .current_dir(test.cwd_path())
++        .env("CODEX_HOME", test.home_path())
++        .env("CODEX_SQLITE_HOME", test.home_path())
++        .env(codex_login::CODEX_API_KEY_ENV_VAR, "dummy")
++        .arg("-c")
++        .arg(format!("openai_base_url={base}"))
++        .args(["--skip-git-repo-check", "--json", "tell me a joke"])
++        .stdin(std::process::Stdio::null())
++        .stdout(writer)
++        .stderr(std::process::Stdio::piped())
++        .output()?;
++
++    let stderr = String::from_utf8_lossy(&output.stderr);
++    assert!(!stderr.contains("panicked"), "{stderr}");
++    assert!(output.status.success(), "{}: {stderr}", output.status);
++    Ok(())
++}
+diff --git a/codex-rs/exec/tests/suite/mod.rs b/codex-rs/exec/tests/suite/mod.rs
+index 4f7a3ab..b511812 100644
+--- a/codex-rs/exec/tests/suite/mod.rs
++++ b/codex-rs/exec/tests/suite/mod.rs
+@@ -4,6 +4,7 @@ mod agents_md;
+ mod apply_patch;
+ mod approval_policy;
+ mod auth_env;
++mod closed_stdout;
+ #[path = "completion_backfill_tests.rs"]
+ mod completion_backfill;
+ mod ephemeral;

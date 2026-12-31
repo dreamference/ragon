@@ -424,6 +424,11 @@ async fn search(github: &GitHub, words: &[String]) -> Result<Vec<String>, String
         Ok(skills) => found.extend(skills),
         Err(error) => unreachable.push(format!("ClawHub: {error}")),
     }
+    // Nothing answered: that is no search, so no claim that nothing matches.
+    if unreachable.len() == CATALOGUES.len() + 1 {
+        let errors: Vec<String> = unreachable.into_iter().map(|error| format!("Not searched: {error}")).collect();
+        return Err(format!("The skill catalogues are unavailable: none could be searched.\n{}", errors.join("\n")));
+    }
     let width = found.iter().map(|(source, _)| source.len()).max().unwrap_or(0);
     let mut lines: Vec<String> = found
         .iter()
@@ -755,6 +760,18 @@ mod tests {
         assert!(run(&machine, request(&["add", "./mine", "--yes"]), &github, Level::On).await.is_ok());
         assert!(machine.skills_root().join("mine/SKILL.md").is_file());
         assert!(run(&machine, request(&["add", "anthropic/internal-comms", "--yes"]), &github, Level::Off).await.is_ok());
+    }
+
+    #[test]
+    async fn search_reports_unavailable_when_all_catalogues_fail() {
+        let (github, asked) = stand_in_with_status(|_| Some((503, b"Unavailable".to_vec())));
+        let machine = scratch_machine("search-unreachable");
+
+        let (code, message) = run(&machine, request(&["search", "pdf"]), &github, Level::Off).await.expect_err("nothing was searched");
+        assert_eq!(code, 1);
+        assert_eq!(message.matches("Not searched: ").count(), CATALOGUES.len() + 1, "{message}");
+        assert!(!message.contains("No skill"), "{message}");
+        assert_eq!(asked.lock().unwrap().len(), CATALOGUES.len() + 1);
     }
 
     #[test]
