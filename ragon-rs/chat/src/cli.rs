@@ -232,7 +232,9 @@ pub fn chat_setting(text: &str, key: &str) -> Option<u64> {
             && let Some((name, value)) = line.split_once('=')
             && name.trim() == key
         {
-            return value.trim().parse().ok();
+            // Read as TOML reads it: `2_500` is 2500.
+            let parsed = format!("n={}", value.trim()).parse::<toml::Table>().ok()?;
+            return u64::try_from(parsed.get("n")?.as_integer()?).ok();
         }
     }
     None

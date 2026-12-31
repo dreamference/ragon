@@ -26,7 +26,6 @@ use tokio::sync::mpsc;
 const TOKEN: &str = "123456:SECRET-token";
 
 #[test]
-#[ignore = "bug #4832"]
 fn draft_interval_accepts_toml_digit_separators() {
     let dir = tempfile::tempdir().unwrap();
     let config_file = dir.path().join("config.toml");
