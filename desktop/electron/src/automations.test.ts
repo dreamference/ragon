@@ -591,6 +591,42 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  it.fails("refuses a non-string optional field that the scheduler cannot read (bug #6781)", () => {
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      const daily = { id: "typed", kind: "cron", name: "Daily", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] };
+      localAutomationsRequest(codexHome, home, "POST", "/api/automations", daily);
+      const toml = path.join(codexHome, "automations", "typed", "automation.toml");
+      const before = fs.readFileSync(toml, "utf8");
+      for (const key of ["model", "reasoning_effort", "target_thread_id"]) {
+        expect(() => localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/typed", { [key]: 123 }), key)
+          .toThrow(`key '${key}' must be a string`);
+      }
+      expect(fs.readFileSync(toml, "utf8")).toBe(before);
+      // PATCH itself already refuses another destination; a file written by hand is only read.
+      fs.writeFileSync(toml, `${before}destination = 123\n`);
+      expect(localAutomationsRequest(codexHome, home, "GET", "/api/automations")).toMatchObject({
+        automations: [{ id: "typed", valid: false, validation_error: "validation error: key 'destination' must be a string" }],
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.fails("refuses a heartbeat thread id that the scheduler rejects (bug #6781)", () => {
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      const beat = { id: "beat", kind: "heartbeat", name: "Beat", prompt: "p", status: "ACTIVE", rrule: "FREQ=HOURLY", cwds: [] };
+      for (const tid of ["a/b", "a\\b", " abc", "abc ", "a b", "a\u0085b", "a\u3000b", "a\u0001b", ".", "..", "x://y", "a".repeat(129), "é".repeat(65)]) {
+        expect(() => localAutomationsRequest(codexHome, home, "POST", "/api/automations", { ...beat, target_thread_id: tid }), JSON.stringify(tid))
+          .toThrow("invalid heartbeat target_thread_id");
+      }
+      expect(fs.existsSync(path.join(codexHome, "automations", "beat"))).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
   // Bug #3879: as `ragon web` says it (automations-sched/src/api.rs).
   it("says that a requirements file cannot be read where `ragon web` does not answer", async () => {
     const { home, codexHome, cleanup } = tempHome();
