@@ -1559,7 +1559,14 @@ export async function automationsRequest(
     }
   }
 
-  const why = notRunHere(platform, codexHome);
+  let why = notRunHere(platform, codexHome);
+  const webState = path.join(codexHome, "web");
+  // A Mac Web scheduler can leave a recent tick behind when it stops.
+  // Homes without Web state can still use a standalone scheduler's tick.
+  if (why === null && platform === "darwin" && fs.existsSync(path.join(webState, "token")) &&
+      (!fs.existsSync(path.join(webState, "server.json")) || await listenerAbsent(runningWebEndpoint(codexHome).port))) {
+    why = nothingRunsHere(platform);
+  }
   if (webOnly) {
     const ownHome = path.join(homeDir, ".ragon");
     const realHome = (dir: string) => fs.promises.realpath(dir).catch(() => null);

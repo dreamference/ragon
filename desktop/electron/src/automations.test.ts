@@ -434,7 +434,7 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it.fails("refuses a Mac schedule after its Web listener stops despite a recent tick (bug #6620)", async () => {
+  it("refuses a Mac schedule after its Web listener stops despite a recent tick (bug #6620)", async () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
       const daily = { id: "after-stop", kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
@@ -451,6 +451,8 @@ describe("desktop automations bridge", () => {
       fs.mkdirSync(sidecars);
       fs.writeFileSync(path.join(sidecars, "scheduler.json"), JSON.stringify({ last_tick_ms: Date.now() }));
 
+      await expect(save()).rejects.toThrow(message);
+      fs.unlinkSync(path.join(webDir, "server.json"));
       await expect(save()).rejects.toThrow(message);
       expect(fs.existsSync(path.join(codexHome, "automations", daily.id, "automation.toml"))).toBe(false);
     } finally {
