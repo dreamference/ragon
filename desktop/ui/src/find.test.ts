@@ -91,6 +91,28 @@ describe("findRanges across formatting", () => {
     expect(ranges.map((range) => range.toString())).toEqual(["Deploy\nstaging today"]);
   });
 
+  it.each([
+    ["a tight bullet item", "- First: Deploy\n  `staging` today.", "Deploy\nstaging today"],
+    ["a tight numbered item", "1. First: Deploy\n   **staging** today.", "Deploy\nstaging today"],
+    ["a table header", "| First: Deploy   **staging** today. |\n| --- |", "Deploy   staging today"],
+    ["a table cell", "| Steps |\n| --- |\n| First: Deploy   `staging` today. |", "Deploy   staging today"],
+    ["a heading", "## First: Deploy   **staging** today.", "Deploy   staging today"],
+  ])("finds rendered whitespace inside %s (bug #6564)", (_name, markdown, selectedText) => {
+    const ranges = rangesIn(renderMarkdown(markdown), "Deploy staging today");
+    expect(ranges.map((range) => range.toString())).toEqual([selectedText]);
+  });
+
+  it("keeps preformatted code and user message whitespace literal (bug #6564)", () => {
+    const markdown = renderMarkdown("- Example:\n\n  ```\n  Deploy   staging today\n  ```");
+    const user = '<div class="item user">Deploy   staging today</div>';
+    for (const html of [markdown, user]) {
+      expect(rangesIn(html, "Deploy staging today")).toEqual([]);
+      expect(rangesIn(html, "Deploy   staging today").map((range) => range.toString())).toEqual([
+        "Deploy   staging today",
+      ]);
+    }
+  });
+
   it("never joins the text of two blocks, two messages or two lines", () => {
     expect(rangesIn("<p>alpha</p><p>beta</p>", "alphabeta")).toEqual([]);
     expect(rangesIn('<div class="item">alpha</div><div class="item">beta</div>', "alphabeta")).toEqual([]);

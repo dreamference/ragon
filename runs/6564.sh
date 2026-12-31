@@ -20,5 +20,5 @@ copy_source desktop ragon-rs/web ragon-rs/tests/fixtures ragon-rs/vectors
 cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/find.test.ts -t '#6564' --reporter=json --outputFile="$RUN_EVIDENCE/regression.json"
-expect_vitest_passes "$RUN_EVIDENCE/regression.json" 3 '#6564'
+expect_vitest_passes "$RUN_EVIDENCE/regression.json" 9 '#6564'
 finish_run
