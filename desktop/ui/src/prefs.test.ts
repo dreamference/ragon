@@ -268,6 +268,21 @@ describe("browser Workspace preferences of accounts (bug #5922)", () => {
     expect([await signIn("bob"), await signIn("ann")]).toEqual(["steer", "queue"]);
   });
 
+  it("does not hold a sign-in up where IndexedDB never answers", async () => {
+    browser({ followUp: "queue" });
+    vi.stubGlobal("indexedDB", { open: () => ({}) });
+    vi.useFakeTimers();
+    try {
+      let done = false;
+      void prefs.claimOldPrefs?.("ann").then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(done).toBe(true);
+      expect(readWebPrefs("ann").followUp).toBe("steer");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not hand an account what the browser saved since without one", async () => {
     browser();
     await savePrefs(DEFAULT_PREFS, { followUp: "queue" });
