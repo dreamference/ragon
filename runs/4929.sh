@@ -12,8 +12,11 @@ platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)
 python=${PYTHON:-python}
 parts=${PARTS:-python rust}
 work=${WORK_DIR:-$(mktemp -d)}
+complete=0
 finish() {
     local status=$? result=FAIL
+    # A signal (the build queue yields to the GPU) can leave the status 0 with checks still to come.
+    if (( status == 0 && !complete )); then status=1; echo "The run was stopped before its end."; fi
     if (( status == 0 )) && [[ " $parts " == *" python "* && " $parts " == *" rust "* ]]; then result=PASS; fi
     if (( status == 0 )) && [[ $result == FAIL ]]; then echo "The part that ran ($parts) is green; the result needs both."; fi
     if [[ -z ${WORK_DIR:-} ]]; then rm -rf -- "$work"; fi
@@ -74,3 +77,4 @@ PY
         grep -Eq "^test .*$name.* ok$" "$work/cargo.log" || { echo "No green test for $name"; exit 1; }
     done
 fi
+complete=1

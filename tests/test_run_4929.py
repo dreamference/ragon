@@ -13,7 +13,6 @@ pytestmark = pytest.mark.skipif(
 SCRIPT = Path(__file__).resolve().parents[1] / "runs" / "4929.sh"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4929: a stopped run writes result=PASS")
 def test_a_run_that_is_stopped_does_not_write_a_pass(tmp_path):
     python = tmp_path / "python"
     # The build queue stops a run that the GPU takes priority over: the shell gets the signal.
