@@ -1438,7 +1438,7 @@ class AdminBackups:
             info = path.lstat()
             seen = [held_fp, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
             if not CTIME_IS_CHANGE_TIME:
-                # Only the content says that it changed; hashing costs far less than decrypting.
+                # Only the content says that it changed: it is read and hashed, not decrypted again.
                 blob = self._read_bounded(path, MAX_LIST_VERIFY_BYTES)
                 seen.append(hashlib.sha256(blob).hexdigest())
         except (OSError, BackupError):
