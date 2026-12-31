@@ -257,13 +257,38 @@ describe("installBundle, listBundles, removeBundle", () => {
     await removeBundle(codexHome, "notes-search");
     await expect(removeBundle(codexHome, "../x")).rejects.toThrow(/not a bundle name/);
   });
-  it.fails("#6791 sweeps what an interrupted install left, and brings the stranded bundle back", async () => {
+  it("#6791 sweeps what an interrupted install left, and brings the stranded bundle back", async () => {
     await installBundle(bundle(good()), codexHome, places, { expected: "notes-search", values: { root: "/n" }, replace: false, platform: "linux" });
     const root = path.join(codexHome, "mcpb");
     // Cut off between moving the old folder aside and moving the new one in.
     fs.renameSync(path.join(root, "notes-search"), path.join(root, ".notes-search.0b8f6a52-4c1d-4e7a-9a3b-2f6d1c0e9b47.old"));
     fs.mkdirSync(path.join(root, ".notes-search.5d2c9e10-7b3a-4f68-8c21-6a4e0d9f1b35.partial", "server"), { recursive: true });
     expect((await listBundles(codexHome)).map((entry) => entry.name)).toEqual(["notes-search"]);
+    expect(fs.readdirSync(root)).toEqual(["notes-search"]);
+  });
+  it("an install and a removal put a stranded bundle back first", async () => {
+    const options = { expected: "notes-search", values: { root: "/n" }, replace: false, platform: "linux" as const };
+    await installBundle(bundle(good()), codexHome, places, options);
+    const root = path.join(codexHome, "mcpb");
+    const strand = () => fs.renameSync(path.join(root, "notes-search"), path.join(root, ".notes-search.0b8f6a52-4c1d-4e7a-9a3b-2f6d1c0e9b47.old"));
+    strand();
+    await expect(installBundle(bundle(good()), codexHome, places, options)).rejects.toThrow(/installed already/);
+    strand();
+    await removeBundle(codexHome, "notes-search");
+    expect(await listBundles(codexHome)).toEqual([]);
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+  it("a listing during a replacement leaves the folder it moved aside", async () => {
+    const options = { expected: "notes-search", values: { root: "/n" }, replace: false, platform: "linux" as const };
+    await installBundle(bundle(good()), codexHome, places, options);
+    const root = path.join(codexHome, "mcpb");
+    fs.writeFileSync(path.join(root, "notes-search", "left.txt"), "x");
+    const saveConfig = async () => {
+      await listBundles(codexHome);
+      throw new Error("the configuration was not saved");
+    };
+    await expect(installBundle(bundle(good()), codexHome, places, { ...options, replace: true, saveConfig })).rejects.toThrow(/not saved/);
+    expect(fs.existsSync(path.join(root, "notes-search", "left.txt"))).toBe(true);
     expect(fs.readdirSync(root)).toEqual(["notes-search"]);
   });
 });

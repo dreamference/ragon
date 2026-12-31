@@ -454,6 +454,38 @@ export function settingValues(settings: BundleSetting[], given: Record<string, u
 
 type Installed = { name: string; dir: string; server: BundleServer };
 const installing = new Set<string>();
+const lockKey = (dir: string): string => (process.platform === "linux" ? dir : dir.toLowerCase());
+
+/** The folders `installBundle` works in: `.<name>.<uuid>.partial` and `.<name>.<uuid>.old`. */
+const LEFTOVER = /^\.([A-Za-z0-9_-]{1,64})\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(partial|old)$/;
+const recovering = new Map<string, Promise<void>>();
+
+/**
+ * Clears what an install that never finished left (a quit, a crash, a power cut), and puts back a
+ * bundle it had moved aside. Leaves alone the folders of a bundle being installed now.
+ */
+function recoverBundles(root: string): Promise<void> {
+  let running = recovering.get(root);
+  if (!running) {
+    running = sweepLeftovers(root).finally(() => recovering.delete(root));
+    recovering.set(root, running);
+  }
+  return running;
+}
+
+async function sweepLeftovers(root: string): Promise<void> {
+  const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    const match = entry.isDirectory() ? LEFTOVER.exec(entry.name) : null;
+    if (!match) continue;
+    const dir = path.join(root, match[1]!);
+    if (installing.has(lockKey(dir))) continue;
+    const left = path.join(root, entry.name);
+    // What cannot be moved or removed now is tried again the next time.
+    if (match[2] === "old" && !(await exists(dir))) await fs.rename(left, dir).catch(() => null);
+    else await fs.rm(left, { recursive: true, force: true }).catch(() => null);
+  }
+}
 
 /**
  * Installs a bundle read before (`expected` is the name shown). Keeps the old folder until the
@@ -474,7 +506,8 @@ export async function installBundle(file: string, codexHome: string, places: Pla
   const values = settingValues(summary.settings, options.values);
   const root = bundlesFolder(codexHome);
   const dir = path.join(root, summary.name);
-  const lock = process.platform === "linux" ? dir : dir.toLowerCase();
+  const lock = lockKey(dir);
+  await recoverBundles(root);
   if (installing.has(lock)) throw new Error(`a bundle named ${summary.name} is being installed already`);
   installing.add(lock);
 
@@ -550,7 +583,10 @@ export async function unpack(file: string, archive: Archive, into: string): Prom
 /** Removes an installed bundle's folder; nothing when it is not there. */
 export async function removeBundle(codexHome: string, name: string): Promise<void> {
   if (!BUNDLE_NAME.test(name)) throw new Error(`not a bundle name: ${name}`);
-  const dir = path.join(bundlesFolder(codexHome), name);
+  const root = bundlesFolder(codexHome);
+  // First, or a folder left aside would later bring the removed bundle back.
+  await recoverBundles(root);
+  const dir = path.join(root, name);
   const stats = await fs.lstat(dir).catch(() => null);
   if (!stats) return;
   if (!stats.isDirectory()) throw new Error(`${dir} is not a bundle's folder`);
@@ -569,6 +605,7 @@ export interface InstalledBundle {
 /** The bundles under `$CODEX_HOME/mcpb/`, by name. */
 export async function listBundles(codexHome: string): Promise<InstalledBundle[]> {
   const root = bundlesFolder(codexHome);
+  await recoverBundles(root);
   const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
   const found: InstalledBundle[] = [];
   for (const entry of entries) {
