@@ -23,7 +23,7 @@ trap finish EXIT
 
 # Keep the leaf crate outside the launcher's manifest, which requires the Codex workspace.
 work=$(mktemp -d)
-for crate in watchdog airgapped node-monitor update-rollback log monitor node-locator safegit telemetry-store; do
+for crate in watchdog airgapped node-monitor update-rollback log monitor node-locator safegit telemetry-store vectors; do
     cp -R "$root/ragon-rs/$crate" "$work/"
 done
 cargo test --manifest-path "$work/watchdog/Cargo.toml" --target-dir "${CARGO_TARGET_DIR:-$work/target}" -j "${CARGO_BUILD_JOBS:-4}"
