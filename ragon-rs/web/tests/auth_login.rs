@@ -1385,7 +1385,6 @@ async fn renewed_twice(server: &Arc<Server>, rotation: &Rotation) {
 /// The app-server renewed the session past the token the browser holds, then `ragon web` was started
 /// anew: the browser still renews, and its session works.
 #[tokio::test]
-#[ignore = "bug #6347: the hand-over is kept in memory only"]
 async fn handed_over_browser_can_renew_after_web_restart() {
     for (tag, uri, request) in refresh_routes("rt1") {
         let (server, rotation, cookie, dir) = handed_over_with_cookie(&format!("anew-{tag}"), "/api/auth/session").await;
@@ -1403,7 +1402,6 @@ async fn handed_over_browser_can_renew_after_web_restart() {
 /// The same account signs in from another browser: the first one still renews, and the app-server stays
 /// with the later sign-in.
 #[tokio::test]
-#[ignore = "bug #6347: a hand-over replaces the one of every other browser"]
 async fn handed_over_browser_can_renew_after_another_browsers_sign_in() {
     for (tag, uri, request) in refresh_routes("rt1") {
         let (server, rotation, cookie, _dir) = handed_over_with_cookie(&format!("second-{tag}"), "/api/auth/session").await;
@@ -1418,6 +1416,122 @@ async fn handed_over_browser_can_renew_after_another_browsers_sign_in() {
         let told: Value = serde_json::from_str(told.try_recv().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(told["params"]["accessToken"], "at9", "{uri}");
     }
+}
+
+fn sign_ins_file(dir: &Scratch) -> PathBuf {
+    dir.0.join("home/web/sign-ins/browsers.json")
+}
+
+/// A sandboxed command can read the state folder: the file has no token and no cookie in it.
+#[tokio::test]
+async fn the_kept_sign_ins_hold_no_credential_and_are_the_owners_alone() {
+    let (server, rotation, cookie, dir) = handed_over_with_cookie("sealed", "/api/auth/session").await;
+    renewed_twice(&server, &rotation).await;
+    let file = sign_ins_file(&dir);
+    let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!((kept.as_array().unwrap().len(), &kept[0]["account"]), (1, &json!("7")));
+    let secret = cookie.split('=').nth(1).unwrap();
+    let sealed: Vec<u8> = serde_json::from_value(kept[0]["sealed"].clone()).unwrap();
+    for text in [kept.to_string(), String::from_utf8_lossy(&sealed).into_owned()] {
+        assert!(!["rt1", "rt2", "rt3", secret].iter().any(|held| text.contains(held)), "a credential is on disk");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+/// After a restart the cookie and the token are asked for as before: whoever has only one of them gets
+/// nothing of the session. A changed or damaged file opens nothing.
+#[tokio::test]
+async fn a_restart_gives_the_session_to_no_other_browser() {
+    let other = format!("{}={}", server::HANDOFF_COOKIE, "0".repeat(64));
+    for (tag, own, token, change) in [("none", false, "rt1", None), ("spent", true, "rt2", None), ("moved", true, "rt1", Some("account")), ("damaged", true, "rt1", Some("all"))] {
+        let (server, rotation, cookie, dir) = handed_over_with_cookie(&format!("bound-{tag}"), "/api/auth/session").await;
+        renewed_twice(&server, &rotation).await;
+        let file = sign_ins_file(&dir);
+        match change {
+            Some("account") => {
+                let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                kept[0]["account"] = json!("8");
+                std::fs::write(&file, kept.to_string()).unwrap();
+            }
+            Some(_) => std::fs::write(&file, "[{").unwrap(),
+            None => {}
+        }
+        let server = started_anew(server, &dir).await;
+        let cookie = if own { &cookie } else { &other };
+        let (status, body) = call(&server, from_browser("/api/auth/refresh", cookie, json!({ "refresh_token": token }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{tag}: {body}");
+        assert_eq!(rotation.sent().last().unwrap(), token, "{tag}: the session's newer token went out");
+        assert!(!server.login.has_session(), "{tag}");
+    }
+}
+
+/// Lost answers count over a restart too: the browser asks again with the token it asked with last.
+#[tokio::test]
+async fn a_lost_answer_before_the_restart_is_asked_for_again() {
+    let (server, rotation, cookie, dir) = handed_over_with_cookie("lost-anew", "/api/auth/session").await;
+    let ask = || from_browser("/api/auth/refresh", &cookie, json!({ "refresh_token": "rt1" }));
+    assert_eq!(call(&server, ask()).await.0, StatusCode::OK);
+    rotation.now.fetch_add(31, Ordering::Relaxed);
+    let server = started_anew(server, &dir).await;
+    for n in [3, 4] {
+        let (status, body) = call(&server, ask()).await;
+        assert_eq!((status, refresh_token(&body)), (StatusCode::OK, format!("rt{n}")));
+        rotation.now.fetch_add(31, Ordering::Relaxed);
+    }
+}
+
+/// A sign-out, before or after a restart, and a refusal by the accounts service leave nothing on disk;
+/// another browser's sign-in stays.
+#[tokio::test]
+async fn a_kept_sign_in_goes_with_its_session() {
+    for (n, uri) in SESSION_ROUTES.into_iter().enumerate() {
+        for anew in [false, true] {
+            let (mut server, dir) = server_for(&format!("kept-out-{n}-{anew}")).await;
+            let (_, first) = hand_over(&server, uri, &at(1, 5), "").await;
+            let (_, second) = hand_over(&server, uri, &at(1, 6), "").await;
+            let kept = || std::fs::read(sign_ins_file(&dir)).map_or(0, |text| serde_json::from_slice::<Value>(&text).unwrap().as_array().unwrap().len());
+            assert_eq!(kept(), 2, "{uri}");
+            if anew {
+                server = started_anew(server, &dir).await;
+            }
+            sign_out(&server, uri, &at(1, 5), &first).await;
+            assert_eq!(kept(), 1, "{uri}, restarted: {anew}");
+            assert_eq!(server.login.has_session(), !anew, "{uri}: the other sign-in stands");
+            sign_out(&server, uri, &at(1, 6), &second).await;
+            assert!(!sign_ins_file(&dir).exists(), "{uri}, restarted: {anew}");
+        }
+    }
+    let (server, rotation, cookie, dir) = handed_over_with_cookie("kept-refused", "/api/auth/session").await;
+    rotation.chain.lock().unwrap().0 = None;
+    let server = started_anew(server, &dir).await;
+    let (status, body) = call(&server, from_browser("/api/auth/refresh", &cookie, json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(!sign_ins_file(&dir).exists());
+}
+
+/// Sixteen browsers are kept; the one unused the longest makes room.
+#[tokio::test]
+async fn the_seventeenth_browser_takes_the_place_of_the_longest_unused() {
+    let (server, rotation, first, dir) = handed_over_with_cookie("many", "/api/auth/session").await;
+    let (_, second) = hand_over(&server, "/api/auth/session", "at8", "").await;
+    for _ in 0..14 {
+        assert_eq!(hand_over(&server, "/api/auth/session", "at9", "").await.0, StatusCode::OK);
+    }
+    // The first one renews, so the second is now the longest unused.
+    assert_eq!(call(&server, from_browser("/api/auth/refresh", &first, json!({ "refresh_token": "rt1" }))).await.0, StatusCode::OK);
+    assert_eq!(hand_over(&server, "/api/auth/session", "at9", "").await.0, StatusCode::OK);
+    let kept: Value = serde_json::from_slice(&std::fs::read(sign_ins_file(&dir)).unwrap()).unwrap();
+    let hash = |cookie: &str| ragon_web_server::auth::sha256_hex(cookie.split('=').nth(1).unwrap());
+    let has = |cookie: &str| kept.as_array().unwrap().iter().any(|kept| kept["cookie"] == hash(cookie));
+    assert_eq!((kept.as_array().unwrap().len(), has(&first), has(&second)), (16, true, false));
+    rotation.now.fetch_add(31, Ordering::Relaxed);
+    let server = started_anew(server, &dir).await;
+    let (status, body) = call(&server, from_browser("/api/auth/refresh", &first, json!({ "refresh_token": "rt2" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 /// The answer to a browser's refresh is lost on its way: it asks again with the token it has, also

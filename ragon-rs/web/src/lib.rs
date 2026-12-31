@@ -42,6 +42,7 @@ pub mod documents;
 pub mod door;
 pub mod enterprise;
 pub mod invite;
+mod kept_sign_ins;
 pub mod forge;
 pub mod ide_bridge;
 pub mod monitor_status;

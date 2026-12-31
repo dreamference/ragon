@@ -361,7 +361,7 @@ impl Server {
             telemetry: ragon_log::telemetry::Channel::new("web", Some(config.codex_home.join("config.toml"))),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
-            login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),
+            login: Arc::new(crate::web_login::Login::kept_in(&config.accounts_addr, &config.state_dir)),
             admin: crate::admin::Admin::new(),
             automations: crate::automations::Routes::default(),
             node_ca_dir: std::sync::OnceLock::new(),
