@@ -5637,7 +5637,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       {accountGate && !primaryDialog && account !== primaryAnswered ? (
         <AccountGate key={accountFace.kind} state={accountGate} view={accountFace} submit={bridge.account.signIn}
           company={HOST === "electron" ? { start: bridge.account.companyStart, cancel: bridge.account.companyCancel } : undefined} companyEnded={companyEnded}
-          replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}
+          replacePassword={HOST !== "web" ? bridge.account.replacePassword : undefined}
           onSignedIn={() => void accountChanged()} onRetry={() => void readAccount()} onDismiss={() => putAway(true)} onElsewhere={elsewhere} />
       ) : null}
       {!accountGate && installAsk ? (
@@ -5844,7 +5844,7 @@ const PRIMARY_CALLS: PrimaryCalls = {
   look: bridge.account.lookPrimary,
   use: bridge.account.usePrimary,
   signIn: bridge.account.signInAt,
-  replacePassword: HOST === "electron" ? bridge.account.replacePasswordAt : undefined,
+  replacePassword: HOST !== "web" ? bridge.account.replacePasswordAt : undefined,
 };
 
 export function StartupScreen(props: { modes: ReactNode; state: string; stderr: string[]; protocolErrors: string[]; notices: string[]; onRetry: () => void; onPrimary: (choice: string) => void; elsewhere?: { label: string; open: () => void; away?: boolean } | null }) {

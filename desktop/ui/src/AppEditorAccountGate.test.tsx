@@ -146,7 +146,7 @@ describe("Account gate in the editor panel", () => {
     await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>(".composer textarea")?.disabled).toBe(false));
   });
 
-  it.fails("a one-time password in the editor panel offers the new-password step or terminal guidance (bug #6071)", async () => {
+  it("a one-time password in the editor panel offers the new-password step or terminal guidance (bug #6071)", async () => {
     const ide = installIdeHost();
     await act(async () => root.render(<App />));
     await vi.waitFor(() => expect(gate()).not.toBeNull());

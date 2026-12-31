@@ -75,7 +75,7 @@ function gate(options: { answer?: (call: Call) => unknown; status?: unknown; rag
 
 const signInMessage = (mode: string, password: string = SENTINEL) => ({ type: "account/signIn", mode, username: " ann ", password });
 // Messages in policy.json's `desktopAccount` that belong only to Electron (host-inventory.json `"ide": "none"`).
-const ELECTRON_ONLY = new Set(["account/adminState", "account/adminSignIn", "account/companyStart", "account/companyCancel", "account/replacePassword", "account/replacePasswordAt"]);
+const ELECTRON_ONLY = new Set(["account/adminState", "account/adminSignIn", "account/companyStart", "account/companyCancel"]);
 
 describe("the panel's account messages (vectors/account.json)", () => {
   it("answers every accepted case and refuses every other before anything runs, naming no value it carried", async () => {
@@ -110,6 +110,10 @@ describe("the panel's account messages (vectors/account.json)", () => {
           expect(requests, testCase.name).toEqual([{ method: "account/ragon/signIn", params: { mode: message.mode, username: message.username, password: message.password } }]);
           expect(runs, testCase.name).toEqual([]);
           break;
+        case "account/replacePassword":
+          expect(requests, testCase.name).toEqual([{ method: "account/ragon/signIn", params: { mode: "signIn", username: message.username, password: message.password, newPassword: message.newPassword } }]);
+          expect(runs, testCase.name).toEqual([]);
+          break;
         case "account/signOut":
           expect(requests, testCase.name).toEqual([{ method: "account/logout", params: undefined }]);
           break;
@@ -119,6 +123,7 @@ describe("the panel's account messages (vectors/account.json)", () => {
           break;
         case "account/usePrimary":
         case "account/signInAt":
+        case "account/replacePasswordAt":
           expect(requests, testCase.name).toEqual([]);
           expect(runs.map((run) => run.args.slice(0, 5)), testCase.name).toEqual([["login", "--primary", message.choice, "--fingerprint", message.certificate]]);
           break;
@@ -178,7 +183,7 @@ describe("the panel's account messages (vectors/account.json)", () => {
 });
 
 describe("a one-time password in the panel (#6071)", () => {
-  it.fails("a one-time password leads to the new-password step (bug #6071)", async () => {
+  it("a one-time password leads to the new-password step (bug #6071)", async () => {
     const one = gate({ answer: () => ({ id: 1, result: { type: "ragon", username: "ann", role: "user", mustChangePassword: false } }) });
     expect(await one.gate.handle({ type: "account/replacePassword", username: "ann", password: SENTINEL, newPassword: "fixture-next" }))
       .toMatchObject({ ok: true, username: "ann" });

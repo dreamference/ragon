@@ -14,7 +14,7 @@
    "ide": "none"
   },
   "account/replacePassword": {
-   "ide": "none"
+   "ide": "real"
   },
   "account/signIn": {
    "ide": "real"
@@ -35,7 +35,7 @@
    "ide": "real"
   },
   "account/replacePasswordAt": {
-   "ide": "none"
+   "ide": "real"
   },
   "app/home": {
    "ide": "none"

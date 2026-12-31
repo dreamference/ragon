@@ -114,10 +114,16 @@ export class AccountGate {
             (result) => (result.ok ? { user: result.username } : null),
           );
         }
+        case "account/replacePassword":
+          return await this.follower.own(
+            () => signIn(this.host.server, "signIn", accepted.username as string, accepted.password as string, accepted.newPassword as string),
+            (result) => (result.ok ? { user: result.username } : null),
+          );
         case "account/lookPrimary":
           return await primaryMessage({ ...accepted, type: accepted.type }, this.host.ragon(), this.host.locale(), this.host.runWithInput ?? runWithInput, env);
         case "account/usePrimary":
-        case "account/signInAt": {
+        case "account/signInAt":
+        case "account/replacePasswordAt": {
           const taking = { ...accepted, type: accepted.type };
           return await this.follower.own(async () => {
             const answer = await primaryMessage(taking, this.host.ragon(), this.host.locale(), this.host.runWithInput ?? runWithInput, env);
