@@ -38,42 +38,42 @@ HAS_ROOT = "yes"
 LOCK_FILE: Final[str] = "public-route.lock"
 
 
-@contextmanager
-def _only_one() -> Iterator[bool]:
-    """True while this process alone sets the route up or takes it off."""
-    path = RemoteSettings.path(LOCK_FILE)
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with path.open("a+b") as handle:
-        try:
-            FileLock.lock(handle, wait=False)
-        except BlockingIOError:
-            yield False
-            return
-        try:
-            yield True
-        finally:
-            FileLock.unlock(handle)
-
-
-def _alone(command: Callable[..., int]) -> Callable[..., int]:
-    """Refuses a `setup` or `remove` while another one runs on this node."""
-
-    @functools.wraps(command)
-    def run(*args: Any, **kwargs: Any) -> int:  # noqa: ANN401
-        with _only_one() as ours:
-            if ours:
-                return command(*args, **kwargs)
-        print(
-            "❌ Another `ragon-admin web public setup` or `remove` is running on this node: "
-            "run this again when it has finished."
-        )
-        return 1
-
-    return run
-
-
 class RemotePublicSetup:
     """The two commands around `RemotePublicRoute`."""
+
+    @staticmethod
+    @contextmanager
+    def _only_one() -> Iterator[bool]:
+        """True while this process alone sets the route up or takes it off."""
+        path = RemoteSettings.path(LOCK_FILE)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with path.open("a+b") as handle:
+            try:
+                FileLock.lock(handle, wait=False)
+            except BlockingIOError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                FileLock.unlock(handle)
+
+    @staticmethod
+    def _alone(command: Callable[..., int]) -> Callable[..., int]:
+        """Refuses a `setup` or `remove` while another one runs on this node."""
+
+        @functools.wraps(command)
+        def run(*args: Any, **kwargs: Any) -> int:  # noqa: ANN401
+            with RemotePublicSetup._only_one() as ours:
+                if ours:
+                    return command(*args, **kwargs)
+            print(
+                "❌ Another `ragon-admin web public setup` or `remove` is running on this node: "
+                "run this again when it has finished."
+            )
+            return 1
+
+        return run
 
     @staticmethod
     def _target(box: str | None, ssh_to: str | None) -> tuple[str, str | None] | None:
