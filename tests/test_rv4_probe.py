@@ -84,7 +84,7 @@ def test_a_stop_that_outlives_its_client_does_not_end_as_restored(pair):
         driver.terminate()
         driver.wait(200)
         (pair.root / "spark0/server").touch()
-        pair.seen.clear()
+        pair.forget()
     assert up, "the marker is gone and the lock is free, but the server is down"
 
 
@@ -108,7 +108,7 @@ def test_verify_after_hold_keeps_explicit_recovery_pending(pair):
         assert (box / "hold.json").exists() and not (home / "server").exists()
     finally:
         assert pair("restore")[0] == 0
-        pair.seen.clear()
+        pair.forget()
 
 
 def test_hold_with_uninstalled_memory_guard(pair):
@@ -162,4 +162,4 @@ fi""",
         driver.wait(60)
         sf.until(lambda: (home / "stopped").exists(), 15)
         (home / "server").touch()
-        pair.seen.clear()
+        pair.forget()

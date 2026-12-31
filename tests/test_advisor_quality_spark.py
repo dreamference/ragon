@@ -333,18 +333,28 @@ def pair(tmp_path: Path) -> Iterator[Spark]:
     kit = Spark(tmp_path).make()
     code, said = kit("ship")
     assert code == 0, said
-    stop, seen = threading.Event(), []
+    stop, look = threading.Event(), threading.Lock()
+    kit.seen = []
 
-    def watch() -> None:
-        while not stop.wait(0.02):
+    def once() -> None:
+        with look:
             for stage in (0, 1):
                 server = tmp_path / f"spark{stage}/server"
                 if not server.exists() and kit.free(stage) and not server.exists():
-                    seen.append(stage)
+                    kit.seen.append(stage)
+
+    def watch() -> None:
+        while not stop.wait(0.02):
+            once()
+
+    def forget() -> None:
+        """Drop what the watcher saw, also in a look under way. Put the servers back first."""
+        with look:
+            kit.seen.clear()
 
     watcher = threading.Thread(target=watch)
     watcher.start()
-    kit.seen = seen
+    kit.forget = forget
     yield kit
     stop.set()
     watcher.join()
@@ -352,8 +362,34 @@ def pair(tmp_path: Path) -> Iterator[Spark]:
         for pid in kit.processes(name):
             with suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
-    assert not seen, "a lock was free while its server was stopped"
+    assert not kit.seen, "a lock was free while its server was stopped"
     assert not list(tmp_path.glob("spark*/violations"))
+
+
+def test_a_look_under_way_adds_nothing_after_forget(pair: Spark) -> None:
+    """#5031: the watcher saw a stopped server and had not noted it yet when the test forgot."""
+    saw, note = threading.Event(), threading.Event()
+
+    class Slow(list):
+        def append(self, stage: int) -> None:
+            saw.set()
+            note.wait(20)
+            super().append(stage)
+
+    pair.seen = Slow()
+    server = pair.root / "spark1/server"
+    forgetting = threading.Thread(target=pair.forget)
+    try:
+        server.unlink()
+        assert saw.wait(20)
+        server.touch()
+        forgetting.start()
+        forgetting.join(0.3)
+        waited = forgetting.is_alive()
+    finally:
+        note.set()
+    forgetting.join(20)
+    assert waited and not forgetting.is_alive() and not pair.seen
 
 
 def running(kit: Spark, answers: int = 20) -> subprocess.Popen:
@@ -706,7 +742,7 @@ def test_a_server_that_does_not_come_back_is_said_and_can_be_brought_back(
     broken.unlink()
     code, said = pair("restore")
     assert code == 0, said
-    pair.seen.clear()  # a server that does not start cannot keep the lock for ever
+    pair.forget()  # a server that does not start cannot keep the lock for ever
     pair.complete()
 
 
@@ -725,7 +761,7 @@ def test_a_box_without_a_model_server_is_left_without_one(pair: Spark) -> None:
     server = pair.root / "spark1/server"
     path = pair.home / "spark.json"
     server.unlink()
-    pair.seen.clear()
+    pair.forget()
     try:
         assert "/models" not in pair.run(0.6)[1]
         assert not pair.asked(), "a server that should answer did not, and the hold went on"
@@ -739,7 +775,7 @@ def test_a_box_without_a_model_server_is_left_without_one(pair: Spark) -> None:
         assert not server.exists()
     finally:
         server.touch()
-        pair.seen.clear()
+        pair.forget()
 
 
 def test_a_changed_file_or_a_wrong_time_starts_nothing(pair: Spark) -> None:
