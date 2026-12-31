@@ -338,12 +338,29 @@ function tomlCompatibleJson(value: unknown): boolean {
   return false;
 }
 
+const HIDDEN_OR_CONTROL = /[\p{Cc}\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF\u{E0000}-\u{E007F}]/u;
+
+/** `plain_folder` of `ragon-rs/web/src/automation_tool.rs`: the two refuse the same folders. */
+function plainFolder(raw: string): boolean {
+  if (HIDDEN_OR_CONTROL.test(raw)) return false;
+  const dir = raw.trim();
+  const root = /^(?:\/|[A-Za-z]:[/\\])/.exec(dir);
+  if (!root) return false;
+  const rest = dir.slice(root[0].length);
+  if (/^[/\\]/.test(rest)) return false;
+  const parts = rest.split(/[/\\]/);
+  return Array.from(dir).length <= 500 &&
+    parts.some((part) => part.trim() !== "" && part.trim() !== ".") &&
+    !parts.some((part) => part.trim() === ".." || part.startsWith("~"));
+}
+
 function parseCwds(object: Record<string, unknown>): { ok: true; cwds: string[] | null } | { ok: false; error: string } {
   if (object.cwds !== undefined && object.cwds !== null) {
     if (!Array.isArray(object.cwds)) return { ok: false, error: "cwds must be an array of directory strings" };
     const out: string[] = [];
     for (const item of object.cwds) {
       if (typeof item !== "string" || !item.trim()) return { ok: false, error: "cwds must contain non-empty directory strings" };
+      if (!plainFolder(item)) return { ok: false, error: "cwds must contain plain absolute project folder paths" };
       out.push(item);
     }
     if (out.length > MAX_PROJECTS) return { ok: false, error: `at most ${MAX_PROJECTS} projects per automation` };
@@ -351,6 +368,7 @@ function parseCwds(object: Record<string, unknown>): { ok: true; cwds: string[] 
   }
   if (object.cwd !== undefined && object.cwd !== null) {
     if (typeof object.cwd !== "string" || !object.cwd.trim()) return { ok: false, error: "cwd must be a non-empty directory string" };
+    if (!plainFolder(object.cwd)) return { ok: false, error: "cwd must be a plain absolute project folder path" };
     return { ok: true, cwds: [object.cwd] };
   }
   return { ok: true, cwds: null };
@@ -479,7 +497,11 @@ export function parseAutomationCall(
 
     const parsedCwds = parseCwds(args);
     if (!parsedCwds.ok) return parsedCwds;
-    const cwds = parsedCwds.cwds ?? (kind === "cron" && defaultCwd ? [defaultCwd] : []);
+    const fallback = kind === "cron" && defaultCwd?.trim() ? defaultCwd : null;
+    if (parsedCwds.cwds === null && fallback !== null && !plainFolder(fallback)) {
+      return { ok: false, error: "default cwd must be a plain absolute project folder path" };
+    }
+    const cwds = parsedCwds.cwds ?? (fallback === null ? [] : [fallback]);
 
     let model: string | null = null;
     if (args.model !== undefined && args.model !== null) {

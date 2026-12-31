@@ -40,7 +40,7 @@ describe("automation_update tool client logic", () => {
   const daily = { mode: "create", name: "x", prompt: "y", rrule: "FREQ=DAILY;BYHOUR=9" };
   const refused = (error: string) => ({ ok: false, error });
 
-  it.fails("refuses cwds that are not plain absolute folders (bug #6785)", () => {
+  it("refuses cwds that are not plain absolute folders (bug #6785)", () => {
     const bad = ["~/repo", "../repo", "repo", "/", "/.", "/a/../b", "/a/~b", "//host/share", "\\\\host\\share", "C:repo", "/a\u0007", "/a\u200B", `/${"a".repeat(500)}`];
     for (const dir of bad) {
       expect(parseAutomationCall({ ...daily, cwds: [dir] }, null, null), dir).toEqual(refused("cwds must contain plain absolute project folder paths"));
@@ -48,11 +48,11 @@ describe("automation_update tool client logic", () => {
     expect(parseAutomationCall({ mode: "update", id: "a1", cwds: ["~/repo"] }, null, null).ok).toBe(false);
   });
 
-  it.fails("refuses a cwd that is not a plain absolute folder (bug #6785)", () => {
+  it("refuses a cwd that is not a plain absolute folder (bug #6785)", () => {
     expect(parseAutomationCall({ ...daily, cwd: "../repo" }, null, null)).toEqual(refused("cwd must be a plain absolute project folder path"));
   });
 
-  it.fails("refuses a default folder that is not a plain absolute folder (bug #6785)", () => {
+  it("refuses a default folder that is not a plain absolute folder (bug #6785)", () => {
     expect(parseAutomationCall(daily, null, "~/repo")).toEqual(refused("default cwd must be a plain absolute project folder path"));
   });
 
