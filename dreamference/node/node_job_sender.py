@@ -647,11 +647,18 @@ class NodeJobSender:
                 sent = cls._sent(path.stem)
                 if sent is None or sent.get("node") != node or cls._noted_later(sent, sampled):
                     continue
-                with contextlib.suppress(OSError):
-                    written = path.stat().st_mtime
-                    noted = cls._noted(sent, listed.get(path.stem), written)
-                    if noted is not sent:
-                        cls._write_sent(path.stem, {**noted, SEEN: sampled}, written)
+                cls._note_one(path, sent, listed.get(path.stem), sampled)
+
+    @classmethod
+    def _note_one(
+        cls, path: Path, sent: dict[str, Any], row: dict[str, Any] | None, sampled: float
+    ) -> None:
+        """Writes what a list says of one job; a record that cannot be written keeps its note."""
+        with contextlib.suppress(OSError):
+            written = path.stat().st_mtime
+            noted = cls._noted(sent, row, written)
+            if noted is not sent:
+                cls._write_sent(path.stem, {**noted, SEEN: sampled}, written)
 
     @classmethod
     @contextlib.contextmanager
