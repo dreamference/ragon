@@ -261,6 +261,68 @@ async fn a_revoked_account_pairs_again_only_inside_the_limit() {
     assert!(ragon_chat::bindings::Bindings::load(&dir).get("telegram", "111").is_none());
 }
 
+type AirGap = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// An air gap that starts as `on` and can be switched.
+fn switched_gap(on: bool) -> (Arc<std::sync::atomic::AtomicBool>, AirGap) {
+    let gap = Arc::new(std::sync::atomic::AtomicBool::new(on));
+    let read = gap.clone();
+    (gap, Arc::new(move || read.load(std::sync::atomic::Ordering::SeqCst)))
+}
+
+/// Started with the air gap on, the adapter asks Telegram for nothing; when it goes off it sets itself up as
+/// at any start and reads messages.
+#[tokio::test]
+async fn telegram_started_in_the_air_gap_begins_when_it_goes_off() {
+    let (stand, api) = stand_in(Arc::new(|method, body, _| match method {
+        "getMe" => ok(json!({ "id": 1, "username": "my_ragon_bot", "has_topics_enabled": true })),
+        "getUpdates" if body["offset"] == 0 => ok(json!([private_message(111, "hello")])),
+        "getUpdates" => ok(json!([])),
+        "createForumTopic" => ok(json!({ "message_thread_id": 7 })),
+        _ => ok(json!({ "message_id": 900 })),
+    })).await;
+    let (gap, airgapped) = switched_gap(true);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (_to_chat, outbound) = mpsc::unbounded_channel();
+    ragon_chat::telegram::start(api, scratch("gap-start"), hub, outbound, ragon_chat::telegram::Options::default(), airgapped).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(stand.methods(), Vec::<String>::new());
+    gap.store(false, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), inbound.recv()).await.unwrap().unwrap();
+    let asked = stand.methods();
+    for method in ["getMe", "setMyCommands", "setChatMenuButton", "getUpdates", "createForumTopic"] {
+        assert!(asked.iter().any(|m| m == method), "{method}: {asked:?}");
+    }
+}
+
+/// An air gap that comes on later ends the polling, and it goes on by itself afterwards.
+#[tokio::test]
+async fn telegram_stops_polling_while_the_air_gap_is_on() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let (gap, airgapped) = switched_gap(false);
+    let (hub, _inbound) = mpsc::unbounded_channel();
+    let (_to_chat, outbound) = mpsc::unbounded_channel();
+    ragon_chat::telegram::start(api, scratch("gap-later"), hub, outbound, ragon_chat::telegram::Options::default(), airgapped).await.unwrap();
+    let polls = || stand.methods().iter().filter(|m| *m == "getUpdates").count();
+    let polled = async |more_than: usize| {
+        for _ in 0..500 {
+            if polls() > more_than {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no poll");
+    };
+    polled(0).await;
+    gap.store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = polls();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(polls(), before, "nothing is asked while it is on");
+    gap.store(false, std::sync::atomic::Ordering::SeqCst);
+    polled(before).await;
+}
+
 /// A message is judged by who sent it, not by the chat it is in.
 #[tokio::test]
 async fn a_message_from_a_stranger_is_refused_even_in_a_paired_users_chat() {
