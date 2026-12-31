@@ -4,6 +4,7 @@ What a paired node sends is checked before it is kept, a set that does not resto
 the data, and sending is mocked (no ssh, no tar).
 """
 
+import argparse
 import io
 import json
 import os
@@ -26,9 +27,11 @@ from dreamference.forge import (
     ForgeRepositories,
     ForgeSettings,
 )
+from dreamference.forge.forge_command import ForgeCommand
 from dreamference.forge.forge_settings import OWNER, ROLE_MIRROR, ROLE_RECORD
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_primary_only import NodePrimaryOnly
 
 NAME = "forge-20151027-063000"
 
@@ -225,6 +228,28 @@ def test_a_node_that_does_not_answer_in_time_is_reported(tmp_path, monkeypatch, 
     monkeypatch.setattr(subprocess, "run", hung)
     assert ForgeBackup.send(tmp_path / NAME, {"name": "node-b"}) is False
     assert "node-b did not store the backup in time" in capsys.readouterr().out
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6618: manual backup silently succeeds")
+@pytest.mark.parametrize(
+    ("role", "primary", "message"),
+    [
+        (ROLE_MIRROR, None, "Only the forge of record can take a backup"),
+        (ROLE_RECORD, "paired-primary", "only on the primary"),
+    ],
+)
+def test_manual_backup_fails_loudly_when_node_is_not_active_record(
+    monkeypatch, capsys, role, primary, message,
+):
+    ForgeSettings.update_state(role=role)
+    monkeypatch.setattr(NodePrimaryOnly, "primary", classmethod(lambda cls: primary))
+    parser = argparse.ArgumentParser()
+    ForgeCommand.add_parser(parser.add_subparsers())
+    args = parser.parse_args(["forge", "backup"])
+
+    assert ForgeCommand.dispatch(args) == 1
+    assert message in capsys.readouterr().out
+    assert not list(ForgeBackup.local_dir().glob("forge-*"))
 
 
 def test_a_mirror_node_takes_no_backup(monkeypatch):
