@@ -97,11 +97,6 @@ def test_any_other_path_is_a_404():
     assert _get("/nope")[0] == 404
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6636: the Canvas bind asks the reverse resolver",
-)
 def test_the_canvas_binds_without_reverse_dns():
     # A child gets the standard HTTPServer bind, without pytest's Mac-specific fixture.
     result = subprocess.run(
@@ -139,7 +134,7 @@ def test_the_server_binds_loopback_and_runs_in_a_thread(monkeypatch, capsys):
         def serve_forever(self):
             bound.append("served")
 
-    monkeypatch.setattr(web_canvas.http.server, "ThreadingHTTPServer", _Server)
+    monkeypatch.setattr(web_canvas, "CanvasHTTPServer", _Server)
     thread = web_canvas.start_web_canvas_server(port=8123)
     thread.join(timeout=5)
     assert bound[0] == (("127.0.0.1", 8123), CanvasHandler) and bound[1] == "served"

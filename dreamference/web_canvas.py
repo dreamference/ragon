@@ -6,6 +6,7 @@ import sys
 import threading
 from typing import Final
 
+from dreamference.canvas_http_server import CanvasHTTPServer
 from dreamference.context_engine import ContextEngine
 from dreamference.hardware import detect_gb10_hardware
 from dreamference.vllm_server import VLLMServerManager
@@ -316,7 +317,7 @@ class CanvasHandler(http.server.BaseHTTPRequestHandler):
 
 def _canvas_server(port: int) -> http.server.ThreadingHTTPServer:
     # Loopback only: the page reports the workspace path and hardware state.
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), CanvasHandler)
+    server = CanvasHTTPServer(("127.0.0.1", port), CanvasHandler)
     sys.stdout.write(f"🌐 Ragon Web Canvas UI running at: http://localhost:{port}\n")
     return server
 
