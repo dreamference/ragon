@@ -9,6 +9,7 @@ import { AdminPage } from "../../AdminShell";
 import { connectAdmin } from "../../production";
 import type { NodeInfo, Session } from "../../transport";
 import { NightPage } from "./NightPage";
+import { night as en } from "./english";
 import { mockNight } from "./api";
 import { fakeNode, PRIMARY, settled, typeInto } from "../fakeNode.testkit";
 
@@ -260,6 +261,16 @@ describe("a read at a pause's end that is not answered (#6567)", () => {
     expect(buttons()).toContain("Resume");
     return { counted, pass };
   }
+
+  it("says that a read failed until a later one answers (#6567)", async () => {
+    const said = () => [...host.querySelectorAll('[role="status"]')].map(each => each.textContent);
+    const { pass } = await paused(read => read === 1 ? Promise.reject(new Error("no answer")) : Promise.resolve());
+    await pass(2_000);
+    expect(said()).toEqual([en.failed]);
+    await pass(10_000);
+    expect(said()).toEqual([]);
+    expect(buttons()).toContain("Pause");
+  });
 
   it("asks again when a read never answers (#6567)", async () => {
     const { pass } = await paused(read => read === 1 ? new Promise<void>(() => {}) : Promise.resolve());
