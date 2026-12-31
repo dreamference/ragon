@@ -426,7 +426,6 @@ def test_the_agent_check_applies_the_test_patch_and_the_fix_before_the_tests(mac
     assert all(execs[i][execs[i].index("-u") + 1] != "0" for i in applies)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6826: silent timeout is ignored")
 def test_the_agent_check_notes_a_silent_test_command_timeout(machine):
     docker, _ = machine
     plain_exec = docker._exec

@@ -52,9 +52,10 @@ class SweBenchDocker:
                 stdin=None if input_text is not None else subprocess.DEVNULL,
             )
         except subprocess.TimeoutExpired as error:
-            return subprocess.CompletedProcess(
-                ["docker", *args], 124, error.stdout or "", "timed out"
-            )
+            stdout = error.stdout
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode("utf-8", errors="replace")
+            return subprocess.CompletedProcess(["docker", *args], 124, stdout or "", "timed out")
         except OSError as error:
             return subprocess.CompletedProcess(["docker", *args], 127, "", str(error))
 

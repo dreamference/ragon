@@ -630,6 +630,8 @@ class SweBenchImageBuilder:
             )
         finally:
             SweBenchDocker.run(["rm", "-f", name], timeout=120)
+        if result.returncode == 124:
+            return "the test command timed out as the agent's user"
         output = (result.stdout or "") + (result.stderr or "")
         for failure in AGENT_FAILURES:
             if failure in output:
