@@ -44,7 +44,9 @@ def windows_paths(desk_check, monkeypatch):
 
     # Windows leaves an extended path as it is; `tempfile.mkdtemp` passes its result through this.
     abspath = os.path.abspath
-    monkeypatch.setattr(os.path, "abspath", lambda path: path if str(path).startswith(PREFIX) else abspath(path))
+    monkeypatch.setattr(
+        os.path, "abspath", lambda path: path if str(path).startswith(PREFIX) else abspath(path)
+    )
 
     for name, count in (("stat", 1), ("lstat", 1), ("mkdir", 1), ("rename", 2), ("replace", 2)):
         monkeypatch.setattr(os, name, limited(getattr(os, name), count))
@@ -66,4 +68,4 @@ def test_previews_of_a_long_basename_are_published(desk_check, tmp_path, monkeyp
     assert [image.name for image in images] == ["page-1.png", "page-2.png", "page-3.png"]
     # The paths that are printed stay ordinary ones, under the folder Work looks in.
     assert {image.parent.parent for image in images} == {work / "tmp" / "check" / source.name}
-    assert all(os.path.exists(PREFIX + str(image)) for image in images)
+    assert all(Path(PREFIX + str(image)).exists() for image in images)
