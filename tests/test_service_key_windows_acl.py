@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.node import service_key
+from dreamference.node import move_primary, service_key
 from dreamference.node.move_primary import MovePrimary
 
 USER = "S-1-5-21-1-2-3-1001"
@@ -109,3 +109,18 @@ def test_the_primary_file_write_sets_the_mode_and_cleans_up_on_failure(monkeypat
         MovePrimary.write(target, b"b", 0o600)
     assert [p.name for p in tmp_path.iterdir()] == ["key"]
     assert target.read_bytes() == b"a"
+
+
+def test_the_primary_file_write_sets_the_windows_acl_although_fchmod_exists(monkeypatch, tmp_path):
+    """Python 3.13 has `os.fchmod` on Windows too, where it sets no access list."""
+    listed = []
+    monkeypatch.setattr(os, "fchmod", lambda fd, mode: None, raising=False)
+    monkeypatch.setattr(
+        move_primary,
+        "set_windows_acl",
+        lambda path, *, private=True: listed.append((path.parent, path.stat().st_size, private)),
+    )
+    MovePrimary.write(tmp_path / "secret", b"secret", 0o600)
+    MovePrimary.write(tmp_path / "public", b"public", 0o644)
+    # Once, for the private file, on its staging name, before any secret byte.
+    assert listed == [(tmp_path, 0, True)]
