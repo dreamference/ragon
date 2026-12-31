@@ -868,6 +868,94 @@ describe("managed worktrees", () => {
     expect((await worktree.list(source, root)).map((entry) => entry.root)).toEqual([created.root]);
   }, 45_000);
 
+  it.fails("restores a clean checkout at the removed commit and branch (bug #5951)", async () => {
+    const { source, root } = repo();
+    run(source, "switch", "-c", "feature");
+    run(source, "commit", "--allow-empty", "-m", "feature base");
+    const feature = run(source, "rev-parse", "HEAD");
+    run(source, "switch", "main");
+
+    const detached = await worktree.create({ sourceCwd: source, base: "feature", withChanges: false, worktreeRoot: root });
+    const attached = await worktree.create({ sourceCwd: source, base: "feature", withChanges: false, worktreeRoot: root });
+    await worktree.createBranch(attached.root, "work");
+    run(attached.root, "commit", "--allow-empty", "-m", "work checkpoint");
+    const work = run(attached.root, "rev-parse", "HEAD");
+
+    const detachedSnapshot = await worktree.remove(source, detached.root, root, "detached");
+    const attachedSnapshot = await worktree.remove(source, attached.root, root, "attached");
+    // Match the desktop's Restore flow, including its legacy fallback when there is no snapshot.
+    const restore = (saved: string | null) => saved === null
+      ? worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root })
+      : worktree.restore(source, saved, root);
+    const restoredDetached = await restore(detachedSnapshot);
+    const restoredAttached = await restore(attachedSnapshot);
+    expect(run(restoredDetached.root, "rev-parse", "HEAD")).toBe(feature);
+    expect(run(restoredDetached.root, "branch", "--show-current")).toBe("");
+    expect(run(restoredAttached.root, "rev-parse", "HEAD")).toBe(work);
+    expect(run(restoredAttached.root, "branch", "--show-current")).toBe("work");
+  }, 45_000);
+
+  for (const [state, changed] of [["clean", false], ["changed", true]] as const) {
+    (changed ? it : it.fails)(`removes and restores a ${state} checkout where git has no identity (bug #5951)`, async () => {
+      const { source, root } = repo();
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      const file = path.join(created.root, "src", "main.py");
+      if (changed) fs.writeFileSync(file, "print('agent work')\n");
+      const config = process.env.GIT_CONFIG_GLOBAL!;
+      const identified = fs.readFileSync(config, "utf8");
+      const names = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"];
+      const had = new Map(names.map((name) => [name, process.env[name]]));
+      try {
+        for (const name of names) delete process.env[name];
+        // What git says on a machine where it can neither read an identity nor guess one.
+        fs.writeFileSync(config, "[user]\n\tuseConfigOnly = true\n");
+        const kept = await worktree.remove(source, created.root, root, "thread");
+        expect(fs.existsSync(created.root)).toBe(false);
+        const restored = await worktree.restore(source, kept!, root);
+        expect(fs.readFileSync(path.join(restored.root, "src", "main.py"), "utf8")).toBe(
+          changed ? "print('agent work')\n" : "print('hello')\n",
+        );
+      } finally {
+        fs.writeFileSync(config, identified);
+        for (const [name, value] of had) if (value !== undefined) process.env[name] = value;
+      }
+    }, 45_000);
+  }
+
+  it.fails("restores the branch of a clean checkout whose removal was interrupted (bug #5951)", async () => {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    await worktree.createBranch(checkout, "work");
+    run(checkout, "commit", "--allow-empty", "-m", "work checkpoint");
+    const work = run(checkout, "rev-parse", "HEAD");
+    const tracked = path.join(checkout, "src", "main.py");
+    const realGit = gitModule.git;
+    const interrupted = vi.spyOn(gitModule, "git").mockImplementation(async (cwd, args, ...rest) => {
+      if (args[0] === "worktree" && args[1] === "remove") {
+        fs.unlinkSync(tracked);
+        throw new gitModule.GitError("simulated interrupted worktree removal");
+      }
+      return realGit(cwd, args, ...rest);
+    });
+    try {
+      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow("simulated interrupted worktree removal");
+    } finally {
+      interrupted.mockRestore();
+    }
+    expect(fs.existsSync(tracked)).toBe(false);
+    const kept = await worktree.remove(source, checkout, root, "thread-1");
+    expect(kept).toBe(run(source, "rev-parse", "refs/ragon/snapshots/thread-1"));
+    const restored = await worktree.restore(source, kept!, root);
+    expect(restored.branch).toBe("work");
+    expect(run(restored.root, "rev-parse", "HEAD")).toBe(work);
+    expect(run(restored.root, "branch", "--show-current")).toBe("work");
+    expect(run(restored.root, "status", "--porcelain")).toBe("");
+    // A branch that has moved on is not restored at another commit, and leaves no checkout behind.
+    run(restored.root, "commit", "--allow-empty", "-m", "moved on");
+    await expect(worktree.restore(source, kept!, root)).rejects.toThrow("its branch tip has moved");
+    expect((await worktree.list(source, root)).map((entry) => entry.root)).toEqual([restored.root]);
+  }, 45_000);
+
   // Creating, snapshotting, and restoring real Git worktrees can exceed 5 s on macOS x64 CI.
   it("are snapshotted before removal, and Restore brings the work back in a new one", async () => {
     const { source, root } = repo();
