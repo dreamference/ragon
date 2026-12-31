@@ -245,6 +245,11 @@ def test_completed_legacy_rollback_restores_version_and_reports_running_unit(
     assert Updates._stash_current_binary(binary, "1.0.0")
     binary.write_text("new launcher", encoding="utf-8")
     version.write_text("v1.1.0\n", encoding="utf-8")
+    # update.run records what it installed; rollback refuses a backup without that record.
+    kept = Updates._read_state_json("update-previous.json")
+    Updates._write_state_json(
+        "update-previous.json", {**kept, "installedDigests": Updates._installed_digests(binary)}
+    )
 
     def systemctl(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         assert args[:3] == ["systemctl", "--user", "show"]
