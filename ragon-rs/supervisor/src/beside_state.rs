@@ -1667,6 +1667,8 @@ mod tests {
         deaf: Option<&'static str>,
         /// What somebody does once the new folder has its place.
         after: Option<fn(&Drawn)>,
+        /// The run ends for good, as when the power fails, once it looks at the folder it set aside.
+        cut: Cell<bool>,
     }
 
     impl Drawn {
@@ -1707,6 +1709,7 @@ mod tests {
                 save_after_copy: None,
                 deaf: None,
                 after: None,
+                cut: Cell::new(false),
             }
         }
 
@@ -1863,6 +1866,9 @@ mod tests {
         }
 
         fn which(&self, place: &Path) -> Result<Which, String> {
+            if place.ends_with("source") && self.cut.take() {
+                std::panic::resume_unwind(Box::new("cut off"));
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
@@ -2278,6 +2284,77 @@ mod tests {
                 node.prepare(reach()).unwrap();
                 assert!(taken.is_dir() && node.owner(&taken) == SOMEBODY);
             }
+        }
+    }
+
+    /// An update that was cut off while it compared the folder it had set aside with the copy.
+    /// Returns where the two are.
+    fn cut_off(name: &str) -> (Drawn, PathBuf, PathBuf) {
+        let node = Drawn::new(name);
+        node.cut.set(true);
+        let run = std::panic::AssertUnwindSafe(|| node.prepare(stopped()));
+        assert!(std::panic::catch_unwind(run).is_err(), "it was not cut off");
+        let beside = |what: &str| {
+            let name = format!("standin.{what}-{}", std::process::id());
+            node.base.join(name)
+        };
+        let (old, new) = (beside("old"), beside("new"));
+        assert!(!node.home.exists() && old.join("source").is_dir() && new.is_dir());
+        (node, old, new)
+    }
+
+    #[test]
+    #[ignore = "bug #6611"]
+    fn rule_the_one_folder_that_a_cut_off_run_had_set_aside_is_put_back() {
+        for reach in BOTH {
+            let whole = Drawn::new("rule-back");
+            let names: Vec<PathBuf> = whole.all().into_keys().collect();
+            let lists = whole.kept.borrow().clone();
+            let (node, old, _) = cut_off("rule-back");
+            // What was set aside counts, not the copy.
+            std::fs::write(old.join("source").join("file"), "saved last").unwrap();
+            let said = node.prepare(reach()).unwrap();
+            assert!(
+                said.iter().any(|line| line.contains("was put back")),
+                "{said:?}"
+            );
+            let holds = |place: PathBuf| std::fs::read_to_string(place).unwrap();
+            assert_eq!(holds(node.home.join("file")), "saved last");
+            assert_eq!(holds(node.deep()), "kept");
+            assert_eq!(*node.kept.borrow(), lists);
+            assert_eq!(node.all().into_keys().collect::<Vec<_>>(), names);
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #6611"]
+    fn rule_whatever_else_a_cut_off_run_left_is_for_a_person_who_is_told_where_the_data_is() {
+        type Then = fn(&Drawn, &Path, &Path);
+        let others: [Then; 5] = [
+            // A service that started meanwhile made the folder again.
+            |node, _, _| node.make(&node.home).unwrap(),
+            |node, _, _| {
+                let other = node.base.join("standin.old-7");
+                node.make(&other).unwrap();
+                node.make_in(&other.join("source")).unwrap();
+            },
+            |node, _, new| node.remove(new).unwrap(),
+            |node, old, _| node.make_in(&old.join("more")).unwrap(),
+            |node, old, _| {
+                node.lets(old, true, entry(3, USERS, MODIFY));
+            },
+        ];
+        for reach in BOTH {
+            for then in others {
+                let (node, old, new) = cut_off("rule-hand");
+                then(&node, &old, &new);
+                let source = old.join("source").display().to_string();
+                node.refuses(reach(), &["did not finish", &source]);
+            }
+            // What somebody who is no administrator put there is not the node's.
+            let (node, old, new) = cut_off("rule-hand");
+            node.owned(&old, SOMEBODY);
+            node.refuses(reach(), &["did not finish", &new.display().to_string()]);
         }
     }
 
