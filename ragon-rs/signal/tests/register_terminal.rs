@@ -262,6 +262,59 @@ fn a_lock_that_cannot_be_lifted_on_remove_shows_its_pin() {
     assert_eq!(done.code, Some(1), "{}", done.output);
 }
 
+#[test]
+fn setup_never_sets_a_pin_it_cannot_save() {
+    let node = scratch_node("pin-write");
+    std::fs::write(node.0.join("refuse-pin-write"), "").unwrap();
+    let done = signal(&node, &["setup", "--number", NUMBER], &answers("123456"), None);
+    assert_eq!(first_call(&done, "setPin"), None, "PIN set without recovery");
+    assert_eq!(done.code, Some(1), "{}", done.output);
+}
+
+fn removal_keeps_recovery(name: &str, faults: &[&str]) {
+    let web = ragon_web();
+    let node = scratch_node(name);
+    let made = signal(&node, &["setup", "--number", NUMBER], &answers("123456"), Some(web));
+    assert_eq!(made.code, Some(0), "{}", made.output);
+    for fault in faults {
+        std::fs::write(node.0.join(fault), "").unwrap();
+    }
+    let done = signal(&node, &["remove"], "y\n", Some(web));
+    let state = node.0.join("root/var/lib/ragon-signal");
+    assert!(state.join("bridge.json").is_file(), "settings were deleted");
+    assert!(state.join("binding.json").is_file(), "binding was deleted");
+    assert!(first_call(&done, "unregister").is_none(), "number was unregistered");
+    assert_eq!(done.code, Some(1), "{}", done.output);
+}
+
+#[test]
+fn removal_keeps_recovery_when_settings_cannot_be_read() {
+    removal_keeps_recovery("missing-settings", &["refuse-settings"]);
+}
+
+#[test]
+fn removal_keeps_recovery_when_unlock_and_pin_read_fail() {
+    removal_keeps_recovery("missing-pin", &["refuse-unlock", "refuse-pin-read"]);
+}
+
+#[test]
+fn removal_keeps_the_binding_for_the_original_account() {
+    removal_keeps_recovery("switched-account", &["switched-account"]);
+}
+
+#[test]
+fn removal_rejects_an_overlapping_setup_or_remove() {
+    let node = scratch_node("held-setup-lock");
+    let state_parent = std::fs::File::open(node.0.join("root/var/lib")).unwrap();
+    state_parent.lock().unwrap();
+    let done = signal(&node, &["setup", "--number", NUMBER], &answers("123456"), None);
+    assert_eq!(done.code, Some(1), "{}", done.output);
+    assert!(done.calls.is_empty(), "setup ran commands while locked");
+    let done = signal(&node, &["remove"], "y\n", None);
+    assert_eq!(done.code, Some(1), "{}", done.output);
+    assert!(done.output.contains("another Signal setup or removal"), "{}", done.output);
+}
+
 /// A `ragon web` that knows only that the air gap is off: a bridge leaves every message unread until
 /// it has that answer. Returns its port.
 fn ragon_web() -> u16 {

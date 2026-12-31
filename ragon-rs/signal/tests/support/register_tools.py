@@ -176,8 +176,12 @@ def sudo(args):
     if Path(command[0]).name == "signal-cli":
         signal_cli(command[1:])
     elif command[0] == "cat":
+        if (HOME / "refuse-pin-read").exists():
+            sys.exit("fixture could not read PIN")
         print((HOME / "kept" / command[1].lstrip("/")).read_text(), end="")
     elif command[0] == "sh":
+        if (HOME / "refuse-pin-write").exists():
+            sys.exit("fixture could not save PIN")
         target = command[2].split("cat > ", 1)[1]
         kept = HOME / "kept" / target.lstrip("/")
         kept.parent.mkdir(parents=True, exist_ok=True)
@@ -185,6 +189,8 @@ def sudo(args):
     else:
         given = sys.stdin.read().strip() if command[1] == "account-bind" else ""
         note("bridge", *command[1:], *([given] if given else []))
+        if command[1] == "account" and (HOME / "refuse-settings").exists():
+            sys.exit("fixture could not read settings")
         if command[1] == "bind" and (HOME / "refuse-code").exists():
             sys.exit("fixture could not make the owner's code")
         if LIVE:
@@ -206,8 +212,9 @@ elif NAME == "ragon":
         print(f"ragon web is running on port {os.environ.get('REGISTER_WEB_PORT', '3177')}")
     elif ARGS == ["login", "status", "--json"]:
         print(json.dumps({"reachable": True, "accounts": True, "setup": False, "signedIn": True}))
-    elif ARGS[:3] == ["pair", "signal", "--identity"] and ARGS[4:] == ["--remove"]:
-        pass
+    elif ARGS[:3] == ["pair", "signal", "--identity"] and ARGS[4] == "--remove":
+        if (HOME / "switched-account").exists() and ARGS[5:] == ["--owner", "fixture"]:
+            sys.exit("Sign in as fixture to remove the binding.")
     elif ARGS[:2] == ["web", "revoke"]:
         # No setup pairs a `ragon web` device any more, so this is what `ragon web` answers.
         sys.exit(f"No paired device is called {ARGS[2]}; `ragon web devices` lists them.")
