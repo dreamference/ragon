@@ -1,10 +1,12 @@
 """NodeJob's OSError and edge paths: a log that cannot be read, a git that cannot start, a follow."""
 
+import json
 import subprocess
+from datetime import datetime, timedelta
 
 import pytest
 
-from dreamference.node import node_job
+from dreamference.node import NodeJobSender, NodePairing, node_job
 from dreamference.node.node_job import NodeJob
 
 
@@ -191,3 +193,42 @@ def test_a_job_cancelled_while_it_ran_stays_cancelled(monkeypatch, tmp_path):
     )
     NodeJob.execute("j1")
     assert record["status"] == "cancelled"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6197: the picker offers jobs the node has pruned")
+def test_a_job_the_other_node_has_pruned_is_no_longer_offered(monkeypatch):
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: [{"node": "n1"}]))
+
+    def sent_at(age: timedelta) -> str:
+        job_id = f"{datetime.now() - age:%Y%m%d-%H%M}-abc"
+        NodeJobSender._remember(job_id, {"node": "n1"}, "/repo", "repo")
+        return job_id
+
+    expired = sent_at(node_job.KEEP_UNFETCHED + timedelta(seconds=node_job.MAX_TIME_S + 3600))
+    # A job sent 14 days ago may have run for hours, so the node still keeps it.
+    kept = sent_at(node_job.KEEP_UNFETCHED + timedelta(hours=1))
+    fetched = sent_at(timedelta(days=3))
+    just_fetched = sent_at(timedelta(days=2))
+
+    def answer(cls, record, request, **kwargs):
+        job_id = request.split()[-1] if request.startswith("job-fetched") else None
+        rows = "".join(
+            json.dumps({"id": one, "status": "done", "out_files": 0}) + "\n"
+            for one in (fetched, just_fetched)
+        )
+        return subprocess.CompletedProcess(request, 0, "" if job_id else rows, "")
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(answer))
+    for job_id in (fetched, just_fetched):
+        assert NodeJobSender._receive({"node": "n1"}, job_id, check_out=False)
+    # The first of the two was fetched two days ago: the node has removed it since.
+    record = NodeJobSender.sent_dir() / f"{fetched}.json"
+    sent = json.loads(record.read_text())
+    sent["fetched"] = (datetime.now().astimezone() - timedelta(days=2)).isoformat()
+    record.write_text(json.dumps(sent))
+
+    offered = NodeJobSender.sent_ids()
+
+    assert kept in offered and just_fetched in offered
+    assert expired not in offered and fetched not in offered
+    assert (NodeJobSender.sent_dir() / f"{expired}.json").exists()  # only the list leaves it out
