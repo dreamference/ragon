@@ -4,7 +4,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Session } from "./transport";
+import type { Action, AdminTransport, Session } from "./transport";
 import { AdminShell } from "./AdminShell";
 import { areas, en, type Area } from "./english";
 import { dashboardText } from "./pages/dashboard/dashboardText";
@@ -23,14 +23,14 @@ const settle = () => act(async () => { await new Promise(resolve => setTimeout(r
 const currentNode = () => host.querySelector<HTMLSelectElement>('[data-admin-control="target-node"]')!.value;
 const heading = () => host.querySelector("main h1")?.textContent;
 
-async function openDashboard() {
+async function openDashboard(answering: (fleet: AdminTransport) => AdminTransport = fleet => fleet) {
   const { transport } = mockFleet(3, {
     overrides: {
       1: { problems: [{ kind: "disk-full", freeGb: 3 }] },
       2: { state: "offline", up: false },
     },
   });
-  await act(async () => root.render(<AdminShell session={admin} transport={transport} modes={null} />));
+  await act(async () => root.render(<AdminShell session={admin} transport={answering(transport)} modes={null} />));
   await settle();
   expect(heading()).toBe(en.fleetOverview);
   expect(currentNode()).toBe("primary");
@@ -69,6 +69,23 @@ describe("Dashboard Open area buttons", () => {
     await openDashboard();
     await press('[data-problem-kind="disk-full"]', "Open Storage");
     expectShown("storage", "node-01", "Node 01");
+  });
+
+  it.fails("disk_warning_opens_storage_for_the_warned_volume: Storage shows the system disk beside home (#6561)", async () => {
+    const kinds = { models: 1, caches: 1, logs: 1, indexes: 1, sessions: 1 };
+    // The page of a node that lists `storage.usage`, with the answer of one whose home is its own volume.
+    const usage: Action = { id: "storage.usage", area: "storage", label: "Disk use by kind", risk: "read",
+      inputs: {}, effect: () => "", command: () => "" };
+    await openDashboard(fleet => ({
+      ...fleet,
+      catalogue: node => [...fleet.catalogue(node), usage],
+      run: async (request, token) => request.action === "storage.usage"
+        ? { summary: "", fields: { kinds, freeBytes: 900e9, totalBytes: 2000e9, systemFreeBytes: 3e9, systemTotalBytes: 100e9 } }
+        : fleet.run(request, token),
+    }));
+    await press('[data-problem-kind="disk-full"]', "Open Storage");
+    expect(host.textContent).toContain("/: 3.0 GB free of 100.0 GB");
+    expect(host.querySelector('.admin-storage [role="alert"]')?.textContent).toContain("(/) has only 3.0 GB free");
   });
 
   it("opens Nodes from a node's short card on a phone", async () => {
