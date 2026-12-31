@@ -246,7 +246,9 @@ def test_spark_start_guidance_keeps_the_paging_switch_and_explicit_grammars(
         assert stale not in words.lower()
 
 
-@pytest.mark.xfail(sys.platform == "win32", strict=True, reason="bug #6744: red on Windows")
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a Linux docker command with Linux volume paths"
+)
 @pytest.mark.parametrize("structured", [None, "", "0", "1"])
 def test_strix_keeps_its_paged_command_byte_for_byte(monkeypatch, tmp_path, structured):
     # Hold the box-dependent inputs fixed. The release pin supplies the image.

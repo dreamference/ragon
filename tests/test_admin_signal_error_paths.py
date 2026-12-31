@@ -172,7 +172,7 @@ def test_untrusted_identities_merge_the_list_and_the_refusal_count_without_dupli
     assert Sig._untrusted_from_status({"identityRefusals": 0, "untrustedIdentities": "x"}) == []
 
 
-@pytest.mark.xfail(sys.platform == "win32", strict=True, reason="bug #6744: red on Windows")
+@pytest.mark.skipif(sys.platform == "win32", reason="sudo and a /bin/sh stand-in: not on Windows")
 @pytest.mark.parametrize(
     "refusal",
     [
