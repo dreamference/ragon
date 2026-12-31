@@ -477,15 +477,19 @@ class ModelDownloader:
             _say(f"⚠️  Tensorize skipped: {problem} (normal download will be used).")
             return False
 
-        # Copy metadata and tokenizer config files alongside model.tensors, never over it: on some
-        # disks another case is the same file.
+        # Copy metadata and tokenizer config files alongside model.tensors, skipping names and paths
+        # that lead to it.
         for fpath in snapshot_dir.iterdir():
             if (
                 fpath.is_file()
                 and fpath.name.lower() != tensors_file.name
                 and not fpath.name.endswith((".safetensors", ".bin", ".h5", ".ot", ".pt", ".onnx"))
             ):
-                shutil.copy2(fpath, tdir / fpath.name)
+                destination = tdir / fpath.name
+                # copy2 writes into a folder of that name.
+                target = destination / fpath.name if destination.is_dir() else destination
+                if not (target.exists() and target.samefile(tensors_file)):
+                    shutil.copy2(fpath, destination)
 
         size_mb = tensors_file.stat().st_size / (1024 * 1024)
         _say(
