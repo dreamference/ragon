@@ -1484,7 +1484,6 @@ def _defer_at(wall: datetime, monkeypatch: pytest.MonkeyPatch) -> int:
         return NightShiftMigrate.migrate(night_dir, codex_home)["retry_after_s"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6766: a retry during wrap-up waits for tomorrow")
 def test_retry_during_post_window_wrapup_polls_in_one_minute_not_next_day(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

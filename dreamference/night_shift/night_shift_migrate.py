@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 from uuid import uuid4
@@ -58,6 +58,9 @@ SCHEDULER_STALE_MS: Final[int] = 60_000
 SCHEDULER_WAIT_S: Final[float] = 1.5
 SCHEDULER_POLL_S: Final[float] = 0.05
 RETRY_BUFFER_S: Final[int] = 60
+# How long after the window closed a run may still hold `runner.lock` while it wraps up (commits,
+# the last judge call); a deferred migration then tries again soon, not at the next window's end.
+WRAPUP_GRACE_S: Final[int] = 30 * 60
 # `/proc/locks` comes a page at a time; a lock taken or dropped elsewhere between two pages shifts
 # the list, so an entry at a page boundary can be missing from one read (a held lock was missed in
 # 271 of 20,000 reads while five processes took and dropped locks). A lock is held if any of these
@@ -324,7 +327,9 @@ class NightShiftMigrate:
 
         now = datetime.now().astimezone()
         window = cls._window_for_retry(codex_home, unit_dir)
-        end = NightShiftRunner.window_end(now, None, None, window)
+        grace = timedelta(seconds=WRAPUP_GRACE_S)
+        # The first window end after the grace period began: already past means wrap-up.
+        end = NightShiftRunner.window_end(now - grace, None, None, window)
         delay_s = max(RETRY_BUFFER_S, int((end - now).total_seconds()) + RETRY_BUFFER_S)
         # A retry can itself defer again. A new transient unit lets it register while
         # its current unit is still running, without sharing a name with another store.
