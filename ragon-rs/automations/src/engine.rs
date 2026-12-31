@@ -1275,7 +1275,8 @@ fn generate_occurrences(
     };
 
     let mut results = Vec::new();
-    let mut emitted_total: u32 = 0;
+    // A cell: a path that jumps over occurrences adds them to the count itself.
+    let emitted_total = std::cell::Cell::new(0_u32);
     let mut last_seen_ms: Option<i64> = None;
     let mut last_occurrence_ms: Option<i64> = None;
     let floor_ms: Option<i64> = min_interval_minutes.map(|m| i64::from(m.max(1)) * 60_000);
@@ -1300,9 +1301,9 @@ fn generate_occurrences(
             return ControlFlow::Stop;
         }
         last_occurrence_ms = Some(candidate_ms);
-        emitted_total = emitted_total.saturating_add(1);
+        emitted_total.set(emitted_total.get().saturating_add(1));
         if let Some(max_count) = rule.count
-            && emitted_total > max_count
+            && emitted_total.get() > max_count
         {
             return ControlFlow::Stop;
         }
@@ -1318,7 +1319,7 @@ fn generate_occurrences(
             }
         }
         if let Some(max_count) = rule.count
-            && emitted_total == max_count
+            && emitted_total.get() == max_count
         {
             return ControlFlow::Stop;
         }
@@ -1344,8 +1345,12 @@ fn generate_occurrences(
                 } else {
                     anchor_ms
                 };
-                let mut cur = if rule.count.is_none() && after_ms > base_ms {
+                let mut cur = if after_ms > base_ms {
                     let jumps = after_ms.saturating_sub(base_ms).div_euclid(step_ms);
+                    // The grid points jumped over count towards COUNT; one that rounding put
+                    // before the anchor is no occurrence.
+                    let before_anchor = i64::from(jumps > 0 && base_ms < anchor_ms);
+                    emitted_total.set(u32::try_from(jumps - before_anchor).unwrap_or(u32::MAX));
                     base_ms.saturating_add(jumps.saturating_mul(step_ms))
                 } else {
                     base_ms

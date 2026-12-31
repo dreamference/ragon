@@ -1437,7 +1437,6 @@ fn monthly_ordinal_weekday_intersects_negative_month_days() {
 }
 
 #[test]
-#[ignore = "bug #6553"]
 fn next_due_for_counted_minutely_rule_beyond_initial_scan() {
     let ms = |h, m, s| Utc.with_ymd_and_hms(2025, 1, 1, h, m, s).unwrap().timestamp_millis();
     let rule = "FREQ=MINUTELY;INTERVAL=5;COUNT=100";
