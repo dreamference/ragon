@@ -148,6 +148,7 @@ SECRET_FILES: Final[frozenset[str]] = frozenset(
 )
 SQLITE_SIDECARS: Final[tuple[str, ...]] = ("-journal", "-wal", "-shm")
 ACCOUNTS: Final[str] = "accounts"
+ENTERPRISE_KEY: Final[str] = "enterpriseKey"
 # The node steps each part of the move needs; a node with a root helper also needs TICKET_KEY.
 NEEDS: Final[dict[str, tuple[str, ...]]] = {
     "own": (
@@ -1227,18 +1228,26 @@ class MovePrimary:
             "enterpriseKey": base64.b64encode(key).decode("ascii"),
         }
 
+    @staticmethod
+    def accounts_have_company_sign_in(path: Path) -> bool:
+        """Check the staged accounts database for stored company credentials."""
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            return AccountsEnterpriseStore.has_setup(db)
+
     @classmethod
     def node_accounts_take(cls, inputs: Mapping[str, Any]) -> Answer:
-        """Install the accounts and key together, under the move's target snapshot."""
+        """Install accounts, updating the enterprise key only for a move."""
         paths = cls.paths()
-        key_path = paths["enterpriseKey"]
-        key = base64.b64decode(str(inputs.get("enterpriseKey", "")), validate=True)
+        move_key = ENTERPRISE_KEY in inputs
+        key_path = paths[ENTERPRISE_KEY]
+        key = base64.b64decode(str(inputs.get(ENTERPRISE_KEY, "")), validate=True)
         text = str(inputs["accounts"])
         if not text:
             if key:
                 raise ValueError("enterprise key")
             paths["accounts"].unlink(missing_ok=True)
-            key_path.unlink(missing_ok=True)
+            if move_key:
+                key_path.unlink(missing_ok=True)
             return {"ok": True}
         data = base64.b64decode(text, validate=True)
         if len(data) > MAX_ACCOUNTS_BYTES or not data.startswith(b"SQLite format 3\x00"):
@@ -1248,15 +1257,17 @@ class MovePrimary:
         with tempfile.TemporaryDirectory(prefix="ragon-move-") as work:
             staged = Path(work) / "accounts.db"
             cls.write(staged, data, PRIVATE_MODE)
-            with contextlib.closing(sqlite3.connect(staged)) as db:
-                has_setup = AccountsEnterpriseStore.has_setup(db)
-            if has_setup and not key:
-                return {"ok": False, "summary": TEXT["company_key_missing"]}
-            if key:
-                cls.write(key_path, key, PRIVATE_MODE)
-            else:
-                key_path.unlink(missing_ok=True)
-            cls.sqlite_copy(staged, paths["accounts"], PRIVATE_MODE)
+            try:
+                has_setup = move_key and cls.accounts_have_company_sign_in(staged)
+                if has_setup and not key:
+                    return {"ok": False, "summary": TEXT["company_key_missing"]}
+                if key:
+                    cls.write(key_path, key, PRIVATE_MODE)
+                elif move_key:
+                    key_path.unlink(missing_ok=True)
+                cls.sqlite_copy(staged, paths["accounts"], PRIVATE_MODE)
+            except sqlite3.DatabaseError as error:
+                raise ValueError("accounts") from error
         return {"ok": True, "companySignInCarried": has_setup}
 
     @classmethod
