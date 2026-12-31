@@ -802,9 +802,14 @@ def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
     assert asked == ["http://127.0.0.1:8000"]  # started is not enough: it must answer
 
 
+@pytest.mark.parametrize(
+    "gate_args", [[], ["--base-only"], ["--adapter-list", "adapters-8215.json"]]
+)
 @pytest.mark.parametrize("which_action", ["update", "services"])
 @pytest.mark.parametrize("has_gate", [True, False])
-def test_model_server_restart_uses_installed_server_lifecycle(monkeypatch, which_action, has_gate):
+def test_model_server_restart_uses_installed_server_lifecycle(
+    monkeypatch, which_action, has_gate, gate_args
+):
     from dreamference.admin.update_power_actions import AdminUpdatePowerActions
     from dreamference.node.node_identity import NodeIdentity
 
@@ -816,7 +821,10 @@ def test_model_server_restart_uses_installed_server_lifecycle(monkeypatch, which
         if command[:2] == ["docker", "ps"]:
             return subprocess.CompletedProcess(command, 0, f"{name}\n" if has_gate else "", "")
         if command[:2] == ["docker", "inspect"]:
-            return subprocess.CompletedProcess(command, 0, "sha256:gate-image\n", "")
+            image = "sha256:gate-image"
+            if "{{json .Args}}" in command[3]:
+                image += " " + json.dumps(gate_args)
+            return subprocess.CompletedProcess(command, 0, image + "\n", "")
         if command[0] == "systemctl":
             return subprocess.CompletedProcess(command, 1, "", "Unit not found")
         return subprocess.CompletedProcess(command, 0, "", "")
@@ -847,6 +855,10 @@ def test_model_server_restart_uses_installed_server_lifecycle(monkeypatch, which
         assert replacement[:3] == ["docker", "run", "-d"]
         assert replacement[replacement.index("--name") + 1] == name
         assert "sha256:gate-image" in replacement
+        assert ("--base-only" in replacement) == ("--base-only" in gate_args)
+        assert ("--adapter-list" in replacement) == ("--adapter-list" in gate_args)
+        if "--adapter-list" in gate_args:
+            assert replacement[replacement.index("--adapter-list") + 1] == gate_args[1]
     else:
         assert "ragon-admin server start" in result["summary"]
         assert len(calls) == 1

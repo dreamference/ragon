@@ -2984,6 +2984,7 @@
 /runs/4781.sh                                   @dreamference/agent
 /runs/4783.sh                                   @dreamference/agent
 /runs/6342.sh @dreamference/quality
+/runs/4839.sh @dreamference/quality
 /runs/5679.sh @dreamference/quality
 /runs/6109.sh @dreamference/agent
 /runs/6561.sh @dreamference/web
@@ -3212,7 +3213,6 @@
 /runs/6367.sh                                     @dreamference/agent
 /runs/6387.sh                                    @dreamference/desktop
 /runs/6336.sh                                    @dreamference/desktop
-/runs/6706.sh                                     @dreamference/release
 /runs/6706.sh                                     @dreamference/release
 /runs/4851.sh                                    @dreamference/local-index
 /runs/4852.sh                                    @dreamference/local-index
