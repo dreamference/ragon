@@ -1,0 +1,13 @@
+Microsoft Visual C++ runtime: msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll
+
+These three files are Microsoft's, (c) Microsoft Corporation. They are not part of Ragon and
+Ragon's licence does not cover them. They are unmodified copies from the redistributable folder of
+Visual Studio 2022 and are "Distributable Code" under the Microsoft Software License Terms for
+Visual Studio 2022. You may use them only as part of Ragon, under terms that protect them at least
+as much as Microsoft's terms do: no modification, no use of Microsoft's trademarks to suggest
+endorsement, and no distribution of them under a licence that requires source code to be disclosed
+or lets others modify it.
+
+Licence terms: https://visualstudio.microsoft.com/license-terms/vs2022-ga-proenterprise/
+List of redistributable files: https://aka.ms/vs/17/redistribution
+

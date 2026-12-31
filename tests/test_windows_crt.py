@@ -174,7 +174,6 @@ def test_packed_advisor_names_missing_program(tmp_path, advisor_build) -> None:
     )
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6461: the desk check skips addons")
 def test_the_desk_bundle_check_step_refuses_an_addon_without_its_runtime(tmp_path: Path) -> None:
     """Run the desk-bundles workflow's own check command over a bundle tree."""
     workflow = (ROOT / ".github/workflows/desk-bundles.yml").read_text(encoding="utf-8")

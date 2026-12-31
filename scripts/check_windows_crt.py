@@ -77,10 +77,11 @@ def pe_imports(path: Path) -> list[str]:
         return imports
 
 
-def check(path: Path, show_imports: bool = False) -> int:
-    """Check a shipped executable or every executable in a staged payload."""
+def check(path: Path, show_imports: bool = False, addons: bool = False) -> int:
+    """Check a shipped executable or every executable (and, if asked, Node addon) in a payload."""
+    suffixes = (".exe", ".node") if addons else (".exe",)
     programs = (
-        sorted(file for file in path.rglob("*") if file.suffix.lower() == ".exe" and file.is_file())
+        sorted(file for file in path.rglob("*") if file.suffix.lower() in suffixes and file.is_file())
         if path.is_dir()
         else [path]
     )
@@ -116,9 +117,10 @@ def main() -> int:
     parser.add_argument("path", type=Path)
     parser.add_argument("--client-target", choices=("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"))
     parser.add_argument("--show-imports", action="store_true")
+    parser.add_argument("--addons", action="store_true", help="also check every .node addon")
     args = parser.parse_args()
     if args.client_target is None:
-        return check(args.path, args.show_imports)
+        return check(args.path, args.show_imports, args.addons)
 
     # The client ships .gz files containing exactly one executable each, and no DLLs.
     suffix = f"-{args.client_target}.gz"

@@ -159,7 +159,6 @@ def _stage(tmp: Path, target: str) -> Path:
 WINDOWS_RUNTIME: Final = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6461: no runtime beside the addon")
 def test_the_windows_bundle_ships_the_visual_cpp_runtime_beside_its_addons(tmp_path: Path) -> None:
     """Node looks for an addon's libraries beside the addon, not beside node.exe."""
     pins, offline = make_fixtures(tmp_path, B.WINDOWS)
@@ -182,6 +181,29 @@ def test_the_windows_bundle_ships_the_visual_cpp_runtime_beside_its_addons(tmp_p
     licence = (beside / "MICROSOFT-VC-RUNTIME-LICENSE.txt").read_text(encoding="utf-8")
     assert "14.0.0-test" in licence and "https://aka.ms/vs/17/redistribution" in licence
     assert licence.strip() in (root / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_real_windows_build_takes_the_runtime_from_the_named_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: bool
+) -> None:
+    """Outside the offline fixtures the folder comes from the variable, and its absence refuses."""
+    node = tmp_path / "node"
+    (node / "node_modules" / "addon").mkdir(parents=True)
+    (node / "node_modules" / "addon" / "addon.node").write_bytes(b"MZ")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    for name in (*WINDOWS_RUNTIME, "VERSION.txt"):
+        (runtime / name).write_bytes(b"x")
+    source = B.Source(None, tmp_path / "cache")
+    if named:
+        monkeypatch.setenv("RAGON_DESK_WINDOWS_CRT", str(runtime))
+        B.ship_windows_crt(node, source)
+        assert (node / "node_modules" / "addon" / "vcruntime140_1.dll").read_bytes() == b"x"
+    else:
+        monkeypatch.delenv("RAGON_DESK_WINDOWS_CRT", raising=False)
+        with pytest.raises(B.GateError, match="RAGON_DESK_WINDOWS_CRT"):
+            B.ship_windows_crt(node, source)
 
 
 def test_darwin_wheel_platforms_do_not_exceed_macos_12_floor() -> None:

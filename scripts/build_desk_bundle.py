@@ -115,6 +115,11 @@ NODE_LICENSE: Final[str] = "MIT"
 EXCEPTION_STATUS: Final[str] = "approved_exception"
 REVIEWED_WHEELS: Final[frozenset[str]] = frozenset({"numpy", "reportlab"})
 PIP_REMOVALS: Final[tuple[str, ...]] = ("pip", "ensurepip")
+# Microsoft's runtime, shipped beside each native addon of the Windows bundle. Never committed: the
+# folder named by this variable is filled from an installed Visual Studio toolset (desk-bundles.yml).
+WINDOWS_CRT_VARIABLE: Final[str] = "RAGON_DESK_WINDOWS_CRT"
+WINDOWS_CRT: Final[tuple[str, ...]] = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+WINDOWS_CRT_LICENSE: Final[str] = "MICROSOFT-VC-RUNTIME-LICENSE.txt"
 LICENSE_NAMES: Final[re.Pattern[str]] = re.compile(r"(licen[sc]e|notice|copying)", re.IGNORECASE)
 
 
@@ -488,6 +493,32 @@ def assemble_bin(root: Path, target: str, source: Source, compiler: str) -> None
         shutil.copy2(binary, bin_dir / f"{command}.exe")
 
 
+def ship_windows_crt(node: Path, source: Source) -> None:
+    """Put the Visual C++ runtime and its licence text beside every native addon.
+
+    Node loads an addon with the addon's folder in place of the program's in the DLL search, so a
+    copy beside ``node.exe`` would not be found.
+    """
+    addons = sorted({path.parent for path in (node / "node_modules").rglob("*.node")})
+    if not addons:
+        return
+    if source.offline_dir is not None:
+        runtime = source.offline_dir / "windows-crt"
+    elif os.environ.get(WINDOWS_CRT_VARIABLE):
+        runtime = Path(os.environ[WINDOWS_CRT_VARIABLE])
+    else:
+        raise GateError(f"{WINDOWS_CRT_VARIABLE} names no folder with the Visual C++ runtime")
+    missing = [name for name in (*WINDOWS_CRT, "VERSION.txt") if not (runtime / name).is_file()]
+    if missing:
+        raise GateError(f"the Visual C++ runtime folder lacks {', '.join(missing)}")
+    licence = (DESK_ENV / "windows-crt-licence.txt").read_text(encoding="utf-8")
+    licence += (runtime / "VERSION.txt").read_text(encoding="utf-8-sig")
+    for folder in addons:
+        for name in WINDOWS_CRT:
+            shutil.copyfile(runtime / name, folder / name)
+        (folder / WINDOWS_CRT_LICENSE).write_text(licence, encoding="utf-8")
+
+
 def license_texts(root: Path) -> str:
     """Collect the upstream licence files of the runtimes and npm packages."""
     parts = ["\n## Upstream licence texts\n"]
@@ -670,6 +701,8 @@ def stage_bundle(target: str, pins: Path, source: Source, work: Path, compiler: 
     node = json.loads((pins / "node.json").read_text(encoding="utf-8"))["archives"][target]
     extract_archive(source.archive(node["url"], node["sha256"]), root / "node")
     install_node_modules(source, pins, target, root / "node", work / "npm")
+    if target == WINDOWS:
+        ship_windows_crt(root / "node", source)
     assemble_bin(root, target, source, compiler)
     (root / "extra").mkdir()
     (root / ".conversion.lock").write_bytes(b"")
