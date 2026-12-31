@@ -5,6 +5,8 @@ export type Decision = "taken" | "dropped";
 export interface NightState {
   nodeId: string;
   status?: NightStatus; order: string[]; message?: string; report?: string;
+  /** The status read asked last failed. Said beside what was said of an action, never in its place. */
+  unread?: boolean;
   confirm?: { id: string; decision: Decision };
 }
 
@@ -39,7 +41,6 @@ export class NightController {
 
   /** The status reads asked so far: they answer in any order, and only the one asked last counts. */
   private asked = 0;
-  private readFailed = false;
   private async status(accept: (status: NightStatus) => void) {
     const mine = ++this.asked, { nodeId } = this.state, api = this.api;
     const current = () => mine === this.asked && this.state.nodeId === nodeId && this.api === api;
@@ -47,13 +48,11 @@ export class NightController {
       const status = await api.status();
       if (!current()) return;
       // A later read that answers takes back the failure said of an earlier one.
-      if (this.readFailed && this.state.message === en.failed) this.set({ message: undefined });
-      this.readFailed = false;
+      if (this.state.unread) this.set({ unread: false });
       accept(status);
     } catch {
       if (!current()) return;
-      this.readFailed = true;
-      this.set({ message: en.failed });
+      this.set({ unread: true });
     }
   }
 

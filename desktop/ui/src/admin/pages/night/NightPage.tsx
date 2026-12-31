@@ -35,13 +35,14 @@ function HoursForm({ status, setWindow }: { status: NightStatus; setWindow(windo
 }
 
 /** Draws the area from a status; no state of its own beyond the form fields. */
-export function NightView({ status, order, node, message, report, confirm, handlers, controls }: {
-  status: NightStatus; order: string[]; node: string; message?: string; report?: string;
+export function NightView({ status, order, node, message, unread, report, confirm, handlers, controls }: {
+  status: NightStatus; order: string[]; node: string; message?: string; unread?: boolean; report?: string;
   confirm?: { id: string; decision: "taken" | "dropped" }; handlers: NightHandlers; controls?: { order: boolean; report: boolean; decide: boolean; hours: boolean; pause: boolean; resume: boolean };
 }) {
   const queue = order.map(id => status.queue.find(task => task.id === id)).filter(task => task !== undefined);
   return <section aria-label={en.title} {...askAnchor("night", "night.status")}>
     {message && <p role="status">{message}</p>}
+    {unread && message !== en.failed && <p role="status">{en.failed}</p>}
     <p>{status.enabled ? en.enabled : en.disabled}{status.pausedUntil && ` ${en.pausedUntil(status.pausedUntil)}`}</p>
     <h2>{en.queue}</h2>
     {queue.length === 0 ? <p>{en.queueEmpty}</p> : <ol>{queue.map((task, index) => <li key={task.id}>
@@ -74,16 +75,20 @@ export function NightPage({ api, node, nodeId, offers }: { api: NightApi; node: 
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot, controller.snapshot);
   useEffect(() => { void controller.load(); }, [controller, api, nodeId]);
   // Read again when the pause shown runs out. A browser ahead of the node's clock still reads the pause
-  // then, and asks again a little later. A read that fails or is overtaken leaves the pause shown: it is
+  // then, and asks again a little later. A read that fails, is overtaken or is not answered leaves the pause shown: it is
   // asked again, after twice as long each time and at most a minute, for as long as the page is open.
   useEffect(() => {
     const end = Date.parse(state.status?.pausedUntil ?? "");
     if (Number.isNaN(end)) return;
     const left = end - Date.now(), shown = state.status;
-    let open = true, again = 5_000, timer: ReturnType<typeof setTimeout>;
+    let open = true, again = 5_000, patience = 60_000, timer: ReturnType<typeof setTimeout>;
     const wait = (ms: number) => {
       timer = setTimeout(async () => {
-        await controller.reread();
+        // A read that is not answered is given up on, and each time the next one is waited for twice as long.
+        await Promise.race([controller.reread(), new Promise<void>(resolve => {
+          timer = setTimeout(() => { patience *= 2; resolve(); }, patience);
+        })]);
+        clearTimeout(timer);
         if (!open || controller.snapshot().status !== shown) return;
         wait(again);
         again = Math.min(again * 2, 60_000);
@@ -95,7 +100,7 @@ export function NightPage({ api, node, nodeId, offers }: { api: NightApi; node: 
       clearTimeout(timer);
     };
   }, [controller, state.status]);
-  if (!state.status) return <p role="status">{state.message ?? en.loading}</p>;
+  if (!state.status) return <p role="status">{state.message ?? (state.unread ? en.failed : en.loading)}</p>;
   const handlers: NightHandlers = {
     moveTask: (index, by) => controller.moveTask(index, by),
     saveOrder: () => void controller.saveOrder(),
@@ -105,6 +110,6 @@ export function NightPage({ api, node, nodeId, offers }: { api: NightApi; node: 
     decide: (id, decision) => void controller.decide(id, decision),
   };
   return <NightView {...{ node, handlers }} controls={offers && { order: !!api.reorder, report: !!api.report, decide: !!api.decide,
-    hours: offers("night.enable"), pause: offers("night.pause"), resume: offers("night.resume") }} status={state.status} order={state.order} message={state.message}
+    hours: offers("night.enable"), pause: offers("night.pause"), resume: offers("night.resume") }} status={state.status} order={state.order} message={state.message} unread={state.unread}
     report={state.report} confirm={state.confirm} />;
 }
