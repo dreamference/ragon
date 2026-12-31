@@ -62,7 +62,6 @@ def _renamed(monkeypatch, *, another: bool) -> _Docker:
     return docker
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4249: stop goes to the name, not to the server")
 @pytest.mark.parametrize("another", [True, False])
 def test_server_stop_stops_a_renamed_server(monkeypatch, another):
     docker = _renamed(monkeypatch, another=another)
@@ -70,7 +69,6 @@ def test_server_stop_stops_a_renamed_server(monkeypatch, another):
     assert docker.running == set()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4249: a refusal by the renamed server is not heard")
 def test_a_refused_stop_of_a_renamed_server_is_not_reported_as_stopped(monkeypatch, capsys):
     docker = _renamed(monkeypatch, another=False)
     docker.refuses.add(SERVER)
@@ -78,7 +76,6 @@ def test_a_refused_stop_of_a_renamed_server_is_not_reported_as_stopped(monkeypat
     assert "stopped." not in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4249: remove goes to the name, not to the server")
 @pytest.mark.parametrize("another", [True, False])
 def test_server_remove_removes_a_renamed_server(monkeypatch, another):
     docker = _renamed(monkeypatch, another=another)
@@ -86,14 +83,12 @@ def test_server_remove_removes_a_renamed_server(monkeypatch, another):
     assert docker.names == {}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4249: a new start leaves the renamed server running")
 def test_a_new_start_removes_a_renamed_old_engine(monkeypatch):
     docker = _renamed(monkeypatch, another=False)
     VLLMServerManager()._replace_old_engine(NAME, 8000)
     assert docker.names == {}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4249: the renamed server is never asked to go")
 def test_a_renamed_server_that_docker_keeps_is_not_reported_as_removed(monkeypatch):
     docker = _renamed(monkeypatch, another=False)
     docker.refuses.add(SERVER)

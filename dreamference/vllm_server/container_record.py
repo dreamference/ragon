@@ -35,6 +35,15 @@ class ContainerRecord:
         return Path.home() / ".local/state/ragon/containers" / f"{name}.cid"
 
     @classmethod
+    def targets(cls, name: str) -> list[str]:
+        """What to stop or remove for the server `name`: the container on record, then the name.
+
+        Under either one there may be a server: a renamed one keeps its ID, and one that was
+        started without a record has only the name.
+        """
+        return [*filter(None, [cls.read(name)]), name]
+
+    @classmethod
     def prepare(cls, name: str) -> None:
         """Makes the folder and closes it to every other account. Leaves an earlier record in place.
 

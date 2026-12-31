@@ -49,7 +49,7 @@ from dreamference.hardware.model_matrix_registry import (
     ModelMatrixRegistry,
     require_pinned_image,
 )
-from dreamference.vllm_server.container_record import ContainerRecord
+from dreamference.vllm_server.container_record import FULL_CONTAINER_ID, ContainerRecord
 from dreamference.vllm_server.docker_unavailable_error import DockerUnavailableError
 from dreamference.vllm_server.launch_origin import LaunchOrigin
 from dreamference.vllm_server.port_transition import PortTransition
@@ -3427,8 +3427,10 @@ class VLLMServerManager:
         )
         if removed.returncode == 0:
             return ""
+        by_id = FULL_CONTAINER_ID.fullmatch(container_name)
+        wanted = f"id={container_name}" if by_id else f"name=^/{container_name}$"
         listed = subprocess.run(
-            ["docker", "ps", "-a", "-q", "--filter", f"name=^/{container_name}$"],
+            ["docker", "ps", "-a", "-q", "--filter", wanted],
             capture_output=True,
             text=True,
             check=False,
@@ -3491,8 +3493,11 @@ class VLLMServerManager:
             bool: Whether the new engine's ID can be written down; False on a host without a memory
                 guard, which needs no record.
         """
+        targets = ContainerRecord.targets(container_name)  # Before the record is set aside.
         recorded = self._prepare_record(container_name)
         try:
+            for renamed in targets[:-1]:
+                self._remove_old_engine(renamed, port)
             self._remove_old_engine(container_name, port)
             self.replaced_engine = True
         except BaseException:
@@ -3661,19 +3666,19 @@ class VLLMServerManager:
         AdapterServing.settle(port, lambda: self._runs(container_name))
         # Disarmed only once docker says that it is gone: a stop can be refused or cut off, and the
         # server then runs on. Pressure that lasts through a stop still ends the container.
-        result = subprocess.run(
-            ["docker", "stop", container_id or container_name],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        reason = (result.stderr or "").strip()
-        if result.returncode and _NO_SUCH_CONTAINER not in reason.lower():
-            # Docker refused: the server keeps running, so say so and leave its gate up.
-            _say(
-                f"❌ Container {container_name} is still running: {reason or 'docker stop failed'}"
+        for target in [container_id] if container_id else ContainerRecord.targets(container_name):
+            result = subprocess.run(
+                ["docker", "stop", target],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
             )
-            return False
+            reason = (result.stderr or "").strip()
+            if result.returncode and _NO_SUCH_CONTAINER not in reason.lower():
+                # Docker refused: the server keeps running, so say so and leave its gate up.
+                why = reason or "docker stop failed"
+                _say(f"❌ Container {container_name} is still running: {why}")
+                return False
         if result.returncode and container_id is not None:
             # This launch's container is gone. Its name and gate may belong to another launch.
             return True
@@ -3698,11 +3703,12 @@ class VLLMServerManager:
 
         # First: once this has ended the engine, nobody can tell whether it ever ran.
         AdapterServing.settle(port, lambda: self._runs(container_name))
-        if problem := self._remove_container(container_name):
-            raise SystemExit(
-                f"❌ The container {container_name} was not removed. Docker said: {problem}. "
-                f"Run `ragon-admin server remove --port {port}` again."
-            )
+        for target in ContainerRecord.targets(container_name):
+            if problem := self._remove_container(target):
+                raise SystemExit(
+                    f"❌ The container {container_name} was not removed. Docker said: {problem}. "
+                    f"Run `ragon-admin server remove --port {port}` again."
+                )
         self._disarm(container_name)
         from dreamference.vllm_server.model_gate import ModelGate
 
