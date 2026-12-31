@@ -4171,9 +4171,7 @@ def test_client_app_swap_failure_reports_error_and_exits_nonzero(tmp_path, relea
         encoding="utf-8",
     )
     mv.chmod(0o755)
-    result = run_install(
-        tmp_path, release_server(mac_release()), uname_s="Darwin", uname_m="arm64"
-    )
+    result = run_install(tmp_path, release_server(mac_release()), uname_s="Darwin", uname_m="arm64")
     assert (tmp_path / ".local/bin/ragon").is_symlink()
     assert not (tmp_path / "Applications/Ragon.app").exists()
     assert result.returncode == 1, result.stdout + result.stderr
