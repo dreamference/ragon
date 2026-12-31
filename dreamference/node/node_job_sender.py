@@ -464,10 +464,8 @@ class NodeJobSender:
             _say(f"⚠️  The complete result has not arrived. {retry}")
             return False
         confirmed = NodePairing.run(record, f"job-fetched {job_id}").returncode == 0
-        if confirmed:
-            # The node has just stamped its shorter keep: take its word, not this clock.
-            cls._refresh(record)
-        else:
+        # The node stamps its shorter keep by its own clock; the next list carries it here.
+        if not confirmed:
             _say(f"⚠️  The result arrived, but the node did not confirm receipt. {retry}")
         return confirmed
 
