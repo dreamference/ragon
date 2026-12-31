@@ -98,6 +98,7 @@ class Placement:
         group: str | None = None,
         *,
         waited_out: bool = False,
+        moves_home: bool = True,
     ) -> tuple[int, PlacementStep]:
         """A request arrived.
 
@@ -114,6 +115,7 @@ class Placement:
                 is a session of its own.
             waited_out: It is a client's repetition of a request whose longest wait has ended: it
                 is sent in this step, to any node, or it expires in this step.
+            moves_home: False for a request that goes to the home without setting one.
 
         Returns:
             The request's id for the later events, and the step.
@@ -133,6 +135,7 @@ class Placement:
         )
         request.waited_out = waited_out
         request.parent = fork.parent if fork else None
+        request.moves_home = moves_home
         return request.request_id, self._enqueue(request, now)
 
     def occupy(self) -> int:
@@ -479,6 +482,8 @@ class Placement:
         self._sessions.setdefault(request.user, Counter())[_session_slot(request)] += 1
         self._gives += 1
         self._given[node_id] = self._gives
+        if not request.moves_home:
+            return
         if request.session is not None:
             self._table.put(
                 request.user, request.session, node_id, self._gives, self._running_sessions()

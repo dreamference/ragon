@@ -211,6 +211,7 @@ class FrontDoor:
             asked.klass,
             asked.group,
             waited_out=before is not None,
+            moves_home=asked.forward.path != TOKENIZE_PATH,
         )
         turn = self._expect(request_id, asked, before or 0.0)
         told = retries = 0

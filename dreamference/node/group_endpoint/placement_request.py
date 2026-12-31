@@ -30,6 +30,8 @@ class PlacementRequest:
         start: The start of its conversation, for a request without a history key, or None. The user
             cap does not count it.
         parent: The history key of the session its session was forked from, or None.
+        moves_home: Whether the node it is sent to becomes the home of its history. A token count
+            runs no model, so it leaves the home where it is.
     """
 
     request_id: int
@@ -45,3 +47,4 @@ class PlacementRequest:
     waited_out: bool = False
     start: ConversationStart | None = None
     parent: str | None = None
+    moves_home: bool = True
