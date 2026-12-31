@@ -1012,10 +1012,7 @@ def test_the_lifecycle_script_says_why_docker_did_not_start(tmp_path):
         assert said in done.stderr
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #6329: remove deletes local Matrix state and reports accounts deleted when docker volume rm fails",
-)
+# Tracker #6329.
 def test_remove_fails_and_keeps_admin_state_when_docker_volume_rm_fails(
     machine, monkeypatch, capsys
 ):
@@ -1053,3 +1050,29 @@ def test_remove_fails_and_keeps_admin_state_when_docker_volume_rm_fails(
     assert rc == 1, f"expected remove() to fail when docker volume rm failed (rc={rc}, out={out!r})"
     assert "are deleted" not in out
     assert admin_kept and config_kept and state_kept
+
+
+@pytest.mark.parametrize(
+    ("said", "code"),
+    [
+        ("Cannot connect to the Docker daemon", 1),
+        ("Error response from daemon: No such container", 0),
+    ],
+)
+def test_stop_says_stopped_only_when_docker_stopped_it_or_there_is_no_container(
+    machine, monkeypatch, capsys, said, code
+):
+    base_run = machine.run
+
+    def run(argv, timeout=120, env=None):
+        if argv[:2] == ["docker", "stop"]:
+            return subprocess.CompletedProcess(argv, 1, "", said)
+        return base_run(argv, timeout, env)
+
+    monkeypatch.setattr(machine, "run", run)
+    monkeypatch.setattr(
+        MatrixHomeserver, "_run", classmethod(lambda cls, argv, timeout=120, env=None: run(argv))
+    )
+
+    assert MatrixHomeserver.stop() == code
+    assert ("are kept" in capsys.readouterr().out) == (code == 0)

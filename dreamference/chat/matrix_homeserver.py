@@ -819,6 +819,12 @@ class MatrixHomeserver:
         else:
             cls._run(["tailscale", "serve", "--https=443", "off"], timeout=60)
 
+    @staticmethod
+    def _gone(done: subprocess.CompletedProcess) -> bool:
+        """Returns whether Docker succeeded or reported that the object was already absent."""
+        absent_errors = ("no such container", "no such volume")
+        return done.returncode == 0 or any(error in done.stderr.lower() for error in absent_errors)
+
     @classmethod
     def stop(cls) -> int:
         """Turns the homeserver off until the next `start`.
@@ -830,7 +836,10 @@ class MatrixHomeserver:
         cls._take_down_front()
         cls._run(["systemctl", "--user", "disable", "--now", PROXY_SOCKET_UNIT], timeout=60)
         cls._run(["systemctl", "--user", "stop", PROXY_SERVICE_UNIT], timeout=60)
-        cls._run(["docker", "stop", MATRIX_CONTAINER], timeout=660)
+        stopped = cls._run(["docker", "stop", MATRIX_CONTAINER], timeout=660)
+        if not cls._gone(stopped):
+            _say(f"❌ The Matrix homeserver's container was not stopped: {stopped.stderr.strip()}")
+            return 1
         _say("✅ The Matrix homeserver is stopped; its accounts and messages are kept.")
         return 0
 
@@ -904,8 +913,18 @@ class MatrixHomeserver:
         cls._take_down_front()
         cls._run(["systemctl", "--user", "disable", "--now", PROXY_SOCKET_UNIT], timeout=60)
         cls._run(["systemctl", "--user", "stop", PROXY_SERVICE_UNIT], timeout=60)
-        cls._run(["docker", "rm", "-f", MATRIX_CONTAINER], timeout=660)
-        cls._run(["docker", "volume", "rm", MATRIX_VOLUME], timeout=120)
+        for argv, timeout in (
+            (["docker", "rm", "-f", MATRIX_CONTAINER], 660),
+            (["docker", "volume", "rm", MATRIX_VOLUME], 120),
+        ):
+            done = cls._run(argv, timeout=timeout)
+            if not cls._gone(done):
+                # The state files stay: a second run needs them, and the accounts are still there.
+                _say(
+                    "❌ The Matrix homeserver is not deleted, its accounts and messages are kept: "
+                    f"{done.stderr.strip()}"
+                )
+                return 1
         cls._run(["docker", "network", "rm", MATRIX_NETWORK], timeout=60)
         for name in ("matrix.json", "matrix-admin.json", "matrix-state.json"):
             with contextlib.suppress(FileNotFoundError):
