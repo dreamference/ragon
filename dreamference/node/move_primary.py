@@ -43,7 +43,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO, Any, ClassVar, Final
 
@@ -1235,6 +1235,41 @@ class MovePrimary:
             return AccountsEnterpriseStore.has_setup(db)
 
     @classmethod
+    @contextlib.contextmanager
+    def enterprise_key_installed(cls, key: bytes) -> Iterator[None]:
+        """The company sign-in key in place (removed when empty), put back if the block fails."""
+        path = cls.paths()[ENTERPRISE_KEY]
+        before = path.read_bytes() if path.is_file() else None
+        try:
+            if key:
+                cls.write(path, key, PRIVATE_MODE)
+            else:
+                path.unlink(missing_ok=True)
+            yield
+        except BaseException:
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                cls.write(path, before, PRIVATE_MODE)
+            raise
+
+    @classmethod
+    def _install_accounts(cls, staged: Path, target: Path, key: bytes | None) -> None:
+        """The live database and, for a move, its key: both are installed, or neither.
+
+        None for `key` leaves the key file alone.
+        """
+        new = not target.exists()
+        with contextlib.nullcontext() if key is None else cls.enterprise_key_installed(key):
+            try:
+                cls.sqlite_copy(staged, target, PRIVATE_MODE)
+            except BaseException:
+                # Only an empty file: another process may have opened and filled it.
+                if new and target.is_file() and not target.stat().st_size:
+                    target.unlink()
+                raise
+
+    @classmethod
     def node_accounts_take(cls, inputs: Mapping[str, Any], target: Path | None = None) -> Answer:
         """Install accounts (or into `target`), updating the enterprise key only for a move."""
         paths = cls.paths()
@@ -1262,11 +1297,11 @@ class MovePrimary:
                 has_setup = move_key and cls.accounts_have_company_sign_in(staged)
                 if has_setup and not key:
                     return {"ok": False, "summary": TEXT["company_key_missing"]}
-                if key:
-                    cls.write(key_path, key, PRIVATE_MODE)
-                elif move_key:
-                    key_path.unlink(missing_ok=True)
-                cls.sqlite_copy(staged, target, PRIVATE_MODE)
+                # A copy built aside leaves this node's key alone.
+                if target == paths["accounts"]:
+                    cls._install_accounts(staged, target, key if move_key else None)
+                else:
+                    cls.sqlite_copy(staged, target, PRIVATE_MODE)
             except sqlite3.DatabaseError as error:
                 raise ValueError("accounts") from error
         return {"ok": True, "companySignInCarried": has_setup}

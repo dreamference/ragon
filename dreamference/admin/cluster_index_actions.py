@@ -1047,7 +1047,15 @@ class AdminClusterIndexActions:
         staged = Path(name)
         try:
             answer = MovePrimary.node_accounts_take(inputs, staged)
-            with contextlib.suppress(OSError):
+            if not answer.get("ok"):
+                return answer
+            key = base64.b64decode(inputs.get(ENTERPRISE_KEY, ""))
+            with (
+                contextlib.suppress(OSError),
+                MovePrimary.enterprise_key_installed(key)
+                if ENTERPRISE_KEY in inputs
+                else contextlib.nullcontext(),
+            ):
                 store.hardlink_to(staged)
                 return answer
             return None

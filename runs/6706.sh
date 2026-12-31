@@ -1,26 +1,24 @@
 #!/usr/bin/env bash
+# Run script for tracker #6706: a fleet file carries the company sign-in key, and a failed import keeps the old one.
 # est_minutes=3 needs=none platform=linux,spark,mac scope=shared kit=none
-# A fleet file carries the company sign-in key with the accounts, and a file without it says that
-# company sign-in must be set up again (tracker #6706). It works in a home of its own.
-set -u
-cd -- "$(dirname -- "$0")/.." || exit 1
-head=$(git rev-parse HEAD) || exit 1
-platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-result=FAIL
-rc=1
-work=$(mktemp -d) || exit 1
-trap 'rm -rf -- "$work"' EXIT
-python=.venv/bin/python
-if [[ ! -x "$python" ]]; then python=python3; fi
-if ! "$python" -c 'import dreamference, pytest' 2>/dev/null; then
-    python3 -m venv "$work/venv" &&
-        "$work/venv/bin/pip" install --quiet -e '.[dev,sdk]' pytest
-    python="$work/venv/bin/python"
-fi
-if "$python" -m pytest -q -p no:cacheprovider tests/test_admin_x14_4.py -k 'fleet'; then
-    result=PASS
-    rc=0
-fi
-printf 'RUN-RESULT issue=6706 result=%s platform=%s head=%s needs=none\n' \
-    "$result" "$platform" "$head"
-exit "$rc"
+# Accounts in a home of its own: no model, no GPU, no network beyond the test packages.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 6706 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+prepare_run_python || exit 1
+# The runner's checkout is read only.
+copy_source . || exit 1
+cd "$fixture/source"
+file=tests/test_admin_x14_4.py
+run_pytest 15 \
+    "$file::test_fleet_import_restores_account_sign_in" \
+    "$file::test_fleet_import_preserves_the_local_company_key" \
+    "$file::test_fleet_import_damaged_accounts_preserves_existing_store" \
+    "$file::test_fleet_import_carries_the_company_sign_in_key" \
+    "$file::test_fleet_import_of_a_file_without_the_key_says_to_set_company_sign_in_up_again" \
+    "$file::test_a_failed_accounts_copy_keeps_the_company_key" \
+    "$file::test_a_failed_first_accounts_copy_leaves_the_key_as_it_was" \
+    "$file::test_accounts_built_aside_leave_the_live_company_key_alone" \
+    "$file::test_a_failed_accounts_take_puts_the_key_back_and_leaves_no_new_database" \
+    "$file::test_a_failed_import_on_a_disk_without_links_leaves_the_key_as_it_was"
+finish_run

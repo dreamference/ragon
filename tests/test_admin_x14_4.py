@@ -840,10 +840,12 @@ def _company_fleet_file() -> tuple[dict[str, Any], str]:
 
 
 def _opened_client_secret() -> str:
-    state = AccountsEnterpriseStore(AccountsStore(AccountsStore.default_path(), "primary"))
-    config = state.staged_or_active()
-    assert config is not None
-    return state.client_secret(config)
+    store = AccountsStore(AccountsStore.default_path(), "primary")
+    with contextlib.closing(store.db):
+        state = AccountsEnterpriseStore(store)
+        config = state.staged_or_active()
+        assert config is not None
+        return state.client_secret(config)
 
 
 @pytest.mark.parametrize(
@@ -918,9 +920,6 @@ def _break_the_copy(monkeypatch: pytest.MonkeyPatch, folder: Path, error: Except
 COPY_ERRORS = [sqlite3.OperationalError("disk I/O error"), OSError(28, "No space left on device")]
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6706: a failed copy loses the company key"
-)
 @pytest.mark.parametrize("error", COPY_ERRORS, ids=["database", "disk"])
 def test_a_failed_accounts_copy_keeps_the_company_key(
     cluster_home: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
@@ -937,9 +936,6 @@ def test_a_failed_accounts_copy_keeps_the_company_key(
     assert _opened_client_secret() == secret
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6706: a failed copy loses the company key"
-)
 @pytest.mark.parametrize(
     "old_key", [None, os.urandom(SECRET_KEY_BYTES)], ids=["no-key", "another-key"]
 )
@@ -964,9 +960,6 @@ def test_a_failed_first_accounts_copy_leaves_the_key_as_it_was(
     assert not path.exists()
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6706: a failed copy loses the company key"
-)
 def test_accounts_built_aside_leave_the_live_company_key_alone(cluster_home: Path) -> None:
     from dreamference.node.move_primary import MovePrimary
 
@@ -979,9 +972,6 @@ def test_accounts_built_aside_leave_the_live_company_key_alone(cluster_home: Pat
     assert key.read_bytes() == before
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6706: a failed copy loses the company key"
-)
 @pytest.mark.parametrize("error", COPY_ERRORS, ids=["database", "disk"])
 def test_a_failed_accounts_take_puts_the_key_back_and_leaves_no_new_database(
     cluster_home: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
@@ -1006,9 +996,6 @@ def test_a_failed_accounts_take_puts_the_key_back_and_leaves_no_new_database(
     assert not path.exists()
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6706: a failed copy loses the company key"
-)
 def test_a_failed_import_on_a_disk_without_links_leaves_the_key_as_it_was(
     cluster_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
