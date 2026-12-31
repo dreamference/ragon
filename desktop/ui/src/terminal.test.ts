@@ -162,3 +162,34 @@ describe("a tab's output as text", () => {
     expect(plainTail("\x1b(B\x1b[mdone\x1b=\x1b>\x1b7 ok\x1b8\x1b]0;title\x07")).toBe("done ok");
   });
 });
+
+describe("a terminal on a Windows folder", () => {
+  // Bug #6339: with no shell set, a tab and every environment action asked for /bin/sh.
+  const argv = async (cwd: string, shell: string | null, script: string | null = null) => {
+    const server = new ScriptedServer({ "command/exec": () => new Promise(() => {}), "command/exec/resize": () => ({}) });
+    const hub = new TerminalHub(server.client);
+    const session = hub.start({ threadId: null, cwd, profile: null, shell, script }, () => {});
+    await hub.resize(session.processId, 24, 100);
+    return (server.sent[0].params as { command: string[] }).command;
+  };
+
+  it.fails.each(["C:\\work\\app", "d:/work/app", "\\\\host\\share\\app"])("names Windows' own shell, not /bin/sh (bug #6339, %s)", async (cwd) => {
+    expect(await argv(cwd, null)).toEqual(["powershell.exe", "-NoLogo"]);
+    expect(await argv(cwd, null, "npm start")).toEqual(["powershell.exe", "-NoLogo", "-Command", "npm start"]);
+  });
+
+  it.fails("does not hand cmd.exe or PowerShell a login flag (bug #6339)", async () => {
+    const cmd = "C:\\Windows\\System32\\cmd.exe";
+    expect(await argv("C:\\work", cmd)).toEqual([cmd]);
+    expect(await argv("C:\\work", cmd, "npm start")).toEqual([cmd, "/d", "/s", "/c", "npm start"]);
+    expect(await argv("C:\\work", "pwsh")).toEqual(["pwsh"]);
+    expect(await argv("C:\\work", "pwsh", "npm start")).toEqual(["pwsh", "-NoLogo", "-Command", "npm start"]);
+  });
+
+  it("keeps a set Git Bash a login shell, and a POSIX folder as before", async () => {
+    const bash = "C:\\Program Files\\Git\\bin\\bash.exe";
+    expect(await argv("C:\\work", bash)).toEqual([bash, "-l"]);
+    expect(await argv("C:\\work", bash, "npm start")).toEqual([bash, "-l", "-c", "npm start"]);
+    expect((await argv("/w/app", null))[0]).toBe("/bin/sh");
+  });
+});
