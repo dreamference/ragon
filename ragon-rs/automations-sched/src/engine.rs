@@ -1248,6 +1248,8 @@ impl Scheduler {
             if let Err(err) = written {
                 // This run and those behind it wait for the next tick.
                 failed = Some(err);
+                // It gives its place back, so that the next tick asks for one at once.
+                pending.in_line = false;
                 keep.push(pending);
                 break;
             }
