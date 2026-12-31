@@ -883,9 +883,9 @@ pub fn listing(repo: &Repo, decisions: &[Submodule]) -> Vec<String> {
     let mut lines = Vec::new();
     for submodule in decisions {
         let decision = if submodule.indexed {
-            "indexed"
+            "included in indexing policy"
         } else {
-            "not indexed"
+            "excluded from indexing policy"
         };
         lines.push(format!(
             "{}  {decision} ({})  {}",
@@ -955,9 +955,9 @@ pub fn change(repo: &Repo, settings: &Settings, verb: &str, wanted: &str) -> Res
         "{}  {} ({})",
         now.path,
         if now.indexed {
-            "indexed"
+            "included in indexing policy"
         } else {
-            "not indexed"
+            "excluded from indexing policy"
         },
         now.reason.label()
     )];

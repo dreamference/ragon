@@ -628,7 +628,7 @@ fn a_choice_in_a_held_repository_promises_no_re_index() {
 
     let (code, out) = f.run(&["submodules", "include", "vendored"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("vendored  indexed (included by you)"), "{out}");
+    assert!(out.contains("vendored  included in indexing policy (included by you)"), "{out}");
     assert!(out.contains("more than 1 files, never indexed"), "{out}");
     assert!(!out.contains("re-index:"), "{out}");
     assert!(!requests.exists(), "queued: {out}");
@@ -647,15 +647,15 @@ fn the_user_decides_and_the_choice_lives_outside_the_workspace() {
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains(
-            "ours  indexed (yours)  namespace example.com/acme; 3 of 3 commits yours; 2 files"
+            "ours  included in indexing policy (yours)  namespace example.com/acme; 3 of 3 commits yours; 2 files"
         ),
         "{out}"
     );
-    assert!(out.contains("vendored  not indexed (third-party)"), "{out}");
+    assert!(out.contains("vendored  excluded from indexing policy (third-party)"), "{out}");
 
     let (code, out) = f.run(&["submodules", "include", "vendored"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("vendored  indexed (included by you)"), "{out}");
+    assert!(out.contains("vendored  included in indexing policy (included by you)"), "{out}");
     let file = f.home.join(".ragon/ragon-code.toml");
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("vendored = \"include\""), "{text}");
@@ -676,17 +676,17 @@ fn the_user_decides_and_the_choice_lives_outside_the_workspace() {
     assert!(requests.lines().all(|l| l == "index"), "{requests}");
 
     let (_, out) = f.run(&["submodules", "exclude", "ours"]);
-    assert!(out.contains("ours  not indexed (excluded by you)"), "{out}");
+    assert!(out.contains("ours  excluded from indexing policy (excluded by you)"), "{out}");
     let (_, out) = f.run(&["submodules"]);
     assert!(
-        out.contains("vendored  indexed (included by you)")
-            && out.contains("ours  not indexed (excluded by you)"),
+        out.contains("vendored  included in indexing policy (included by you)")
+            && out.contains("ours  excluded from indexing policy (excluded by you)"),
         "{out}"
     );
 
     // `auto` removes the override: the tests decide again.
     let (_, out) = f.run(&["submodules", "auto", "vendored"]);
-    assert!(out.contains("vendored  not indexed (third-party)"), "{out}");
+    assert!(out.contains("vendored  excluded from indexing policy (third-party)"), "{out}");
     f.run(&["submodules", "auto", "ours"]);
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(
@@ -725,7 +725,7 @@ fn where_codex_home_cannot_be_written_the_choice_is_refused() {
         &[("CODEX_HOME", &locked.to_string_lossy())],
     );
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("vendored  not indexed (third-party)"), "{out}");
+    assert!(out.contains("vendored  excluded from indexing policy (third-party)"), "{out}");
 }
 
 #[test]
@@ -748,7 +748,7 @@ fn a_choice_recorded_inside_the_repository_changes_nothing() {
         ),
     );
     let (_, out) = f.run(&["submodules"]);
-    assert!(out.contains("vendored  not indexed (third-party)"), "{out}");
+    assert!(out.contains("vendored  excluded from indexing policy (third-party)"), "{out}");
 }
 
 #[test]
@@ -774,8 +774,8 @@ fn every_answer_and_the_prompt_block_say_what_is_left_out() {
     );
     let (_, out) = f.run(&["status"]);
     assert!(
-        out.contains("submodule ours: indexed (yours)")
-            && out.contains("submodule vendored: not indexed (third-party)"),
+        out.contains("submodule ours: included in indexing policy (yours)")
+            && out.contains("submodule vendored: excluded from indexing policy (third-party)"),
         "{out}"
     );
     // With nothing left out there is no line.
@@ -1232,8 +1232,8 @@ fn a_choice_for_one_path_never_reaches_a_submodule_named_like_it() {
     f.run(&["submodules", "exclude", "other"]);
     let (_, out) = f.run(&["submodules"]);
     assert!(
-        out.contains("lib  indexed (included by you)")
-            && out.contains("other  not indexed (excluded by you)"),
+        out.contains("lib  included in indexing policy (included by you)")
+            && out.contains("other  excluded from indexing policy (excluded by you)"),
         "{out}"
     );
 }
@@ -1758,7 +1758,6 @@ fn a_submodule_checkout_is_its_own_main_worktree() {
 }
 
 #[test]
-#[ignore = "bug #6511: policy is presented as an existing index"]
 fn policy_does_not_claim_an_index_in_fresh_repo() {
     let f = with_submodules();
     std::fs::remove_file(&f.graph_db).unwrap();

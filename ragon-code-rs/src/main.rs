@@ -248,7 +248,7 @@ fn run(command: Command, out: &mut impl Write) -> anyhow::Result<ExitCode> {
                     writeln!(
                         out,
                         "{}",
-                        held.unwrap_or_else(|| "repository: indexed".into())
+                        held.unwrap_or_else(|| "repository: eligible for indexing".into())
                     )?;
                     return Ok(ExitCode::SUCCESS);
                 }

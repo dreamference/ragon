@@ -2058,9 +2058,9 @@ impl Context {
                 "submodule {}: {} ({})",
                 submodule.path,
                 if submodule.indexed {
-                    "indexed"
+                    "included in indexing policy"
                 } else {
-                    "not indexed"
+                    "excluded from indexing policy"
                 },
                 submodule.reason.label()
             ));
