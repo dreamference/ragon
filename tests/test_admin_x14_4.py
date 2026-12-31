@@ -937,11 +937,6 @@ def test_a_failed_accounts_copy_keeps_the_company_key(
     assert _opened_client_secret() == secret
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6706: the old company key cannot be put back on a full disk",
-)
 def test_a_failed_accounts_copy_puts_the_company_key_back_on_a_full_disk(
     cluster_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

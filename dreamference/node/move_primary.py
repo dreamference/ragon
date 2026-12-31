@@ -1237,21 +1237,32 @@ class MovePrimary:
     @classmethod
     @contextlib.contextmanager
     def enterprise_key_installed(cls, key: bytes) -> Iterator[None]:
-        """The company sign-in key in place (removed when empty), put back if the block fails."""
+        """The company sign-in key in place (removed when empty), put back if the block fails.
+
+        The old key's file is made beside its place first: putting it back is a rename, which a full
+        disk allows.
+        """
         path = cls.paths()[ENTERPRISE_KEY]
         before = path.read_bytes() if path.is_file() else None
-        try:
-            if key:
-                cls.write(path, key, PRIVATE_MODE)
-            else:
-                path.unlink(missing_ok=True)
-            yield
-        except BaseException:
-            if before is None:
-                path.unlink(missing_ok=True)
-            else:
-                cls.write(path, before, PRIVATE_MODE)
-            raise
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix=f".{path.name}.", dir=path.parent, ignore_cleanup_errors=True
+        ) as aside:
+            kept = Path(aside) / path.name
+            if before is not None:
+                cls.write(kept, before, PRIVATE_MODE)
+            try:
+                if key:
+                    cls.write(path, key, PRIVATE_MODE)
+                else:
+                    path.unlink(missing_ok=True)
+                yield
+            except BaseException:
+                if before is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    kept.replace(path)
+                raise
 
     @classmethod
     def _install_accounts(cls, staged: Path, target: Path, key: bytes | None) -> None:
