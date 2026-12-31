@@ -34,3 +34,36 @@ diff --git a/codex-rs/tui/src/chatwidget/tests/slash_commands.rs b/codex-rs/tui/
 +    );
 +}
  
+diff --git a/codex-rs/tui/src/tooltips/keybinding_tests.rs b/codex-rs/tui/src/tooltips/keybinding_tests.rs
+--- a/codex-rs/tui/src/tooltips/keybinding_tests.rs
++++ b/codex-rs/tui/src/tooltips/keybinding_tests.rs
+@@ -5,6 +5,29 @@ use super::*;
+ use pretty_assertions::assert_eq;
+ use serde_json::json;
+ 
++#[test]
++#[ignore = "bug #6512"]
++fn startup_tips_name_only_offered_commands() {
++    let keymap = RuntimeKeymap::defaults();
++    let offered: Vec<_> = crate::slash_command::built_in_slash_commands()
++        .into_iter()
++        .map(|(name, _)| name)
++        .collect();
++    let tips: Vec<_> = resolved_tooltips(Some(&keymap)).collect();
++    assert!(tips.iter().any(|tip| tip.contains("**/hooks**")));
++    let hidden: Vec<_> = tips
++        .iter()
++        .flat_map(|tip| tip.split("**/").skip(1))
++        .filter_map(|rest| rest.split([' ', '*']).next())
++        .filter(|name| !offered.contains(name))
++        .collect();
++    assert_eq!(
++        hidden,
++        Vec::<&str>::new(),
++        "startup tips advertise commands this build hides"
++    );
++}
++
+ #[test]
+ fn configured_shortcut_tips_render_at_narrow_width() {
+     let config = serde_json::from_value(json!({
