@@ -343,15 +343,19 @@ fn patient<T>(mut work: impl FnMut() -> Result<T>) -> Result<T> {
     work()
 }
 
+/// Windows fills some classes only on an 8-byte boundary, also where their structure asks for 4.
+#[repr(C, align(8))]
+struct Answer<T>(T);
+
 fn info<T>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> Result<T> {
     // SAFETY: only called with the plain structure of `class`, which the system fills.
     unsafe {
-        let mut found: T = std::mem::zeroed();
+        let mut found: Answer<T> = std::mem::zeroed();
         let size = size_of::<T>() as u32;
-        if GetFileInformationByHandleEx(raw(file), class, (&raw mut found).cast(), size) == 0 {
+        if GetFileInformationByHandleEx(raw(file), class, (&raw mut found.0).cast(), size) == 0 {
             return Err(Error::last_os_error());
         }
-        Ok(found)
+        Ok(found.0)
     }
 }
 
@@ -1341,7 +1345,6 @@ mod tests {
     /// Windows answers 998 for this class where the buffer is off an 8-byte boundary. Where a build puts a
     /// value that asks for less is up to its stack, so buffers of bytes of sixteen sizes are asked with too.
     #[test]
-    #[ignore = "bug #6711"]
     fn a_local_volume_is_recognised_wherever_the_stack_puts_the_answer() {
         let root = tempfile::tempdir().unwrap();
         let file = File::create(root.path().join("document.txt")).unwrap();
