@@ -219,6 +219,137 @@ fn album_part(n: usize, caption: &str) -> Value {
     update
 }
 
+/// Two albums of one chat whose parts come interleaved, one of them with its caption on a later
+/// photo, are two questions, each whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn interleaved_albums_of_one_chat_stay_whole() {
+    let answer: Answer = Arc::new(|method, body, index| match method {
+        "getFile" => ok(json!({ "file_id": body["file_id"], "file_path": format!("photos/{}.jpg", body["file_id"].as_str().unwrap()) })),
+        "getUpdates" if index == 0 => ok(json!([
+            part_of("77", None, 0, ""),
+            part_of("88", None, 1, "and these"),
+            part_of("77", None, 2, "compare these"),
+            part_of("88", None, 3, "")
+        ])),
+        "getUpdates" => {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            ok(json!([]))
+        }
+        _ => ok(json!({ "message_id": 1 })),
+    });
+    let (_stand, api) = stand_in(answer).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let running = tokio::spawn(Poller::new(api, scratch("album-interleaved"), hub).run());
+    let mut questions = Vec::new();
+    while let Ok(Some(next)) = tokio::time::timeout(std::time::Duration::from_secs(3), inbound.recv()).await {
+        questions.push(next);
+    }
+    running.abort();
+    assert_eq!(seen(&questions), [("telegram:111", "compare these", 2), ("telegram:111", "and these", 2)]);
+}
+
+/// Albums are kept by topic too: the same group id in two topics is two albums, and a message in one
+/// topic does not cut the album of another.
+#[tokio::test]
+async fn an_album_is_not_mixed_with_or_cut_by_another_topic() {
+    let answer: Answer = Arc::new(|method, body, _| match method {
+        "getFile" => ok(json!({ "file_id": body["file_id"], "file_path": "photos/p.jpg" })),
+        _ => ok(json!({ "message_id": 1 })),
+    });
+    let (_stand, api) = stand_in(answer).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api, scratch("album-topics"), hub);
+    let text = |topic: i64, text: &str| {
+        let mut update = private_message(111, text);
+        update["message"]["chat"]["type"] = json!("private");
+        update["message"]["is_topic_message"] = json!(true);
+        update["message"]["message_thread_id"] = json!(topic);
+        update
+    };
+    poller.handle(&part_of("77", Some(5), 0, "five")).await;
+    poller.handle(&part_of("77", Some(6), 1, "six")).await;
+    poller.handle(&text(6, "in six")).await;
+    poller.handle(&part_of("77", Some(5), 2, "")).await;
+    poller.handle(&text(5, "in five")).await;
+    let questions: Vec<Inbound> = std::iter::from_fn(|| inbound.try_recv().ok()).collect();
+    assert_eq!(
+        seen(&questions),
+        [("telegram:111/6", "six", 1), ("telegram:111/6", "in six", 0), ("telegram:111/5", "five", 2), ("telegram:111/5", "in five", 0)]
+    );
+}
+
+/// One poll that fails between two parts does not cut the album: the next one still brings the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_poll_does_not_cut_an_album() {
+    let answer: Answer = Arc::new(|method, body, index| match method {
+        "getFile" => ok(json!({ "file_id": body["file_id"], "file_path": "photos/p.jpg" })),
+        "getUpdates" if index == 0 => ok(json!([part_of("77", None, 0, "compare these")])),
+        "getUpdates" if index == 1 => (StatusCode::BAD_GATEWAY, json!({ "ok": false, "description": "Bad Gateway" })),
+        "getUpdates" if index == 2 => ok(json!([part_of("77", None, 1, "")])),
+        "getUpdates" => {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            ok(json!([]))
+        }
+        _ => ok(json!({ "message_id": 1 })),
+    });
+    let (_stand, api) = stand_in(answer).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let running = tokio::spawn(Poller::new(api, scratch("album-poll-error"), hub).run());
+    let mut questions = Vec::new();
+    while let Ok(Some(next)) = tokio::time::timeout(std::time::Duration::from_secs(4), inbound.recv()).await {
+        questions.push(next);
+    }
+    running.abort();
+    assert_eq!(seen(&questions), [("telegram:111", "compare these", 2)]);
+}
+
+/// A stop while the poll waits to be retried still hands on the album it holds: Telegram already
+/// counts its parts as read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_while_the_poll_retries_still_hands_on_the_album() {
+    let answer: Answer = Arc::new(|method, body, index| match method {
+        "getFile" => ok(json!({ "file_id": body["file_id"], "file_path": "photos/p.jpg" })),
+        "getUpdates" if index == 0 => ok(json!([part_of("77", None, 0, "compare these")])),
+        "getUpdates" => (StatusCode::BAD_GATEWAY, json!({ "ok": false, "description": "Bad Gateway" })),
+        _ => ok(json!({ "message_id": 1 })),
+    });
+    let (stand, api) = stand_in(answer).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let running = tokio::spawn(Poller::new(api, scratch("album-stop-retry"), hub).with_stop(stopped).run());
+    while stand.bodies("getUpdates").len() < 2 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    stop.send(true).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), running).await.unwrap().unwrap();
+    let questions: Vec<Inbound> = std::iter::from_fn(|| inbound.try_recv().ok()).collect();
+    assert_eq!(seen(&questions), [("telegram:111", "compare these", 1)]);
+}
+
+/// A chat, text and number of attachments for each thing the hub was handed.
+fn seen(questions: &[Inbound]) -> Vec<(&str, &str, usize)> {
+    questions
+        .iter()
+        .map(|question| match question {
+            Inbound::Media { chat, text, attachments, .. } => (chat.as_str(), text.as_str(), attachments.len()),
+            Inbound::Text { chat, text } => (chat.as_str(), text.as_str(), 0),
+            other => panic!("not a question: {other:?}"),
+        })
+        .collect()
+}
+
+/// One photo of the album `group` in the paired private chat, in `topic` when given.
+fn part_of(group: &str, topic: Option<i64>, n: usize, caption: &str) -> Value {
+    let mut update = album_part(n, caption);
+    update["message"]["media_group_id"] = json!(group);
+    if let Some(topic) = topic {
+        update["message"]["is_topic_message"] = json!(true);
+        update["message"]["message_thread_id"] = json!(topic);
+    }
+    update
+}
+
 /// A photo (its largest size) and its caption reach the hub as media; what the bridge does not
 /// take is named, never silently lost, and never sent on as an empty message.
 #[tokio::test]
@@ -2954,6 +3085,31 @@ fn telegram_groups_need_both_switches_on() {
     assert!(!groups("messenger_groups = false", "telegram_groups = true"));
     assert!(!groups("messenger_groups = true", "telegram_groups = \"true\""));
     assert!(groups("messenger_groups = true", "telegram_groups = true"));
+}
+
+/// In a group an album's files are not read, so it starts nothing twice: only the captioned part,
+/// here the second, names the bot.
+#[tokio::test]
+async fn a_group_album_with_its_caption_on_a_later_photo_is_one_question() {
+    let (stand, api) = stand_in(group_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-album");
+    let part = |n: usize, caption: &str| {
+        let mut message = group_message(111, "", None);
+        message.as_object_mut().unwrap().remove("text");
+        message["media_group_id"] = json!("77");
+        message["photo"] = json!([{ "file_id": format!("p{n}"), "width": 1080, "height": 1920 }]);
+        if !caption.is_empty() {
+            message["caption"] = json!(caption);
+            message["caption_entities"] = json!([{ "type": "mention", "offset": 0, "length": "@my_ragon_bot".len() }]);
+        }
+        update(message)
+    };
+    poller.handle(&part(0, "")).await;
+    poller.handle(&part(1, "@my_ragon_bot compare these")).await;
+    poller.handle(&part(2, "")).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("111", "compare these\n\n[left out, not read: attachments]"));
+    assert!(inbound.try_recv().is_err());
+    assert!(stand.bodies("getFile").is_empty());
 }
 
 #[tokio::test]
