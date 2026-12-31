@@ -61,6 +61,8 @@ let prefsStore: Prefs;
 let desktopConfig: Record<string, string | number | boolean>;
 let requests: Request[];
 let started: { id: string; cwd: string }[];
+let beforeAutomaticRemoval: (() => void) | null;
+let missingConfig: boolean;
 
 function syncConfigToml(): void {
   fs.mkdirSync(codexHome, { recursive: true });
@@ -106,6 +108,8 @@ beforeEach(() => {
   syncConfigToml();
   requests = [];
   started = [];
+  beforeAutomaticRemoval = null;
+  missingConfig = false;
 }, 60_000);
 
 afterEach(async () => {
@@ -169,7 +173,7 @@ async function open(): Promise<void> {
       case "turn/start":
         return { turn: { id: `turn-${started.length}`, items: [], status: "completed", error: null } };
       case "config/read":
-        return { config: { desktop: { ...desktopConfig } } };
+        return missingConfig ? {} : { config: { desktop: { ...desktopConfig } } };
       case "config/value/write": {
         const keyPath = String(params.keyPath ?? "");
         if (keyPath.startsWith("desktop.")) {
@@ -209,6 +213,11 @@ async function open(): Promise<void> {
       return undefined;
     }
     return null;
+  }, (message) => {
+    if (message.type !== "worktree/remove" && message.type !== "worktree/cleanup") return;
+    const save = beforeAutomaticRemoval;
+    beforeAutomaticRemoval = null;
+    save?.();
   });
 
   window.location.hash = "#work";
@@ -293,7 +302,7 @@ async function drainCleanup(): Promise<void> {
   }
 }
 
-async function twoChatsLoadedInSecondWindow(): Promise<{ one: string; oneId: string; two: string; twoId: string }> {
+async function twoChatsLoadedInSecondWindow(pinOldest = false): Promise<{ one: string; oneId: string; two: string; twoId: string }> {
   await open();
   const one = await startWorktreeChat("first worktree");
   const oneId = started[0].id;
@@ -306,6 +315,8 @@ async function twoChatsLoadedInSecondWindow(): Promise<{ one: string; oneId: str
     expect(Boolean(links?.[oneId] && links?.[twoId])).toBe(true);
   });
   await drainCleanup();
+
+  if (pinOldest) prefsStore.write({ pinnedThreads: [oneId] });
 
   // Open the second window on the same project after both chats and keep=2 are saved.
   act(() => root.unmount());
@@ -330,6 +341,38 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
     await drainCleanup();
     expect(fs.existsSync(path.join(two, "a.txt"))).toBe(true);
     expect(fs.existsSync(path.join(three, "a.txt"))).toBe(true);
+  });
+
+  it.each(["disable", "raise the limit", "pin", "missing config", "damaged preferences"] as const)(
+    "rechecks protection at the removal boundary: %s (#6318)", async (change) => {
+      const { one, oneId, two } = await twoChatsLoadedInSecondWindow();
+      beforeAutomaticRemoval = () => {
+        switch (change) {
+          case "disable": saveDesktopSetting("worktree-auto-cleanup-enabled", false); break;
+          case "raise the limit": saveDesktopSetting("worktree-keep-count", 3); break;
+          case "pin": prefsStore.write({ pinnedThreads: [oneId] }); break;
+          case "missing config": missingConfig = true; break;
+          case "damaged preferences": fs.writeFileSync(path.join(dir, "prefs", "prefs.json"), "{"); break;
+        }
+      };
+      const three = await startWorktreeChat("third worktree");
+      await vi.waitFor(() => expect(beforeAutomaticRemoval).toBeNull(), { timeout: 15_000 });
+      await drainCleanup();
+      expect(checkedOut()).toContain(one);
+      expect(checkedOut()).toContain(three);
+      if (change === "pin") expect(checkedOut()).not.toContain(two);
+      else expect(checkedOut()).toContain(two);
+    },
+  );
+
+  it("uses a saved unpin despite the initiating window's stale pin (#6318)", async () => {
+    const { one, two } = await twoChatsLoadedInSecondWindow(true);
+    prefsStore.write({ pinnedThreads: [] });
+    const three = await startWorktreeChat("third worktree");
+    await drainCleanup();
+    expect(checkedOut()).not.toContain(one);
+    expect(checkedOut()).toContain(two);
+    expect(checkedOut()).toContain(three);
   });
 
   it("automatic cleanup obeys disabling auto-cleanup saved in another window (bug #6318)", async () => {
