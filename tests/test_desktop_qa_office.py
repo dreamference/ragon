@@ -97,6 +97,9 @@ def test_a_broken_soffice_leaves_out_exactly_the_office_cases_and_says_why(tmp_p
     ]
 
 
+SOURCE_HEAD = "a" * 40
+
+
 def mark(name: str, status: str) -> str:
     line = json.dumps({"name": name, "status": status, "detail": "d", "seconds": 1})
     return f"echo 'QA-RESULT {line}'"
@@ -115,6 +118,7 @@ def drive(
     tools = tmp_path / "tools"
     tools.mkdir()
     desktop = mark(SKIP_NAME, "skip") if desktop_skips else mark("ragon --version", "pass")
+    desktop += f"; echo QA-SOURCE-HEAD {SOURCE_HEAD}"
     calls = tmp_path / "calls"
     stand_in(
         tools,
@@ -212,15 +216,17 @@ def test_a_desktop_that_ran_the_cases_itself_needs_no_guest(tmp_path):
 def test_the_guest_script_passes_only_when_all_three_cases_passed(tmp_path, summary, code, status):
     tools = tmp_path / "tools"
     tools.mkdir()
-    # `git clone ... <dir>`: a checkout holding only the pins the script installs from.
+    # `git init <dir>`: a checkout holding only the pins the script installs from.
     stand_in(
         tools,
         "git",
         'for dir in "$@"; do :; done\n'
-        'if [ "$1" = clone ]; then\n'
+        'if [ "$1" = init ]; then\n'
         '  mkdir -p "$dir/ragon-rs/desk-env/pins"\n'
         '  echo "pypdf==1.0 --hash=sha256:0" > "$dir/ragon-rs/desk-env/pins/'
         'python-$(uname -m)-unknown-linux-gnu.txt"\n'
+        'elif [ "$3" = rev-parse ]; then\n'
+        f'  echo "{SOURCE_HEAD}"\n'
         "fi\n",
     )
     venv_python = tmp_path / "venv-python"
@@ -246,7 +252,7 @@ def test_the_guest_script_passes_only_when_all_three_cases_passed(tmp_path, summ
     keep = home / ".cache/ragon-qa/office/keep"
     keep.parent.mkdir(parents=True)
     keep.touch()
-    env = {"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin"}
+    env = {"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin", "QA_SOURCE_HEAD": SOURCE_HEAD}
     done = subprocess.run(
         ["/bin/bash", "-s"],
         input=GUEST.read_text(encoding="utf-8"),

@@ -24,15 +24,21 @@ mkdir -p "$CACHE" && WORK="$(mktemp -d "$CACHE/office.XXXXXX")" || finish fail "
 trap 'rm -rf "$WORK"' EXIT
 export PIP_CACHE_DIR="$WORK/pip" PIP_DISABLE_PIP_VERSION_CHECK=1
 
+[[ ${QA_SOURCE_HEAD:-} =~ ^[0-9a-f]{40}$ ]] || finish fail "missing or invalid desktop source commit"
 src="$WORK/src"
-git clone -q --depth 1 "$REPO_URL" "$src" 2>&1 || finish fail "git clone of main failed"
+git init -q "$src" &&
+    git -C "$src" fetch -q --depth 1 "$REPO_URL" "$QA_SOURCE_HEAD" &&
+    git -C "$src" checkout -q --detach FETCH_HEAD ||
+    finish fail "could not check out desktop source commit $QA_SOURCE_HEAD"
+[[ $(git -C "$src" rev-parse HEAD) == "$QA_SOURCE_HEAD" ]] ||
+    finish fail "guest checkout differs from desktop source commit $QA_SOURCE_HEAD"
 python3 -m venv "$WORK/venv" || finish fail "no virtualenv on the guest"
 py="$WORK/venv/bin/python"
 # The desk bundle's own package versions, without the Python package and its PyTorch: these cases
 # run the shipped desk tool and import nothing of it.
 pins="$src/ragon-rs/desk-env/pins/python-$(uname -m)-unknown-linux-gnu.txt"
 mapfile -t packages < <(sed -nE 's/^([A-Za-z0-9_.-]+==[^ ]+).*/\1/p' "$pins" 2>/dev/null)
-[[ ${#packages[@]} -gt 0 ]] || finish fail "main has no desk package pins for $(uname -m)"
+[[ ${#packages[@]} -gt 0 ]] || finish fail "desktop source commit has no desk package pins for $(uname -m)"
 out="$(timeout 900 "$py" -m pip install -q pytest "${packages[@]}" 2>&1)" \
     || finish fail "pip install failed: $(tail -3 <<< "$out")"
 

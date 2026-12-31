@@ -198,10 +198,6 @@ def _install_qa_stand_ins(tmp_path: Path, origin: Path) -> Path:
     return tools
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #5494: office guest clones main again instead of checking out the desktop commit",
-)
 def test_office_guest_runs_the_commit_the_desktop_tested(tmp_path: Path) -> None:
     origin = tmp_path / "origin"
     commit_a = _init_origin(origin)

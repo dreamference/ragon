@@ -3634,3 +3634,4 @@
 /runs/5487.sh @dreamference/release
 /tests/test_desktop_qa.py @dreamference/quality
 /runs/5490.sh @dreamference/quality
+/runs/5494.sh @dreamference/quality

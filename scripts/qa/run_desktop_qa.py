@@ -29,6 +29,7 @@ import argparse
 import contextlib
 import datetime
 import json
+import re
 import shlex
 import shutil
 import socket
@@ -167,15 +168,26 @@ def held(host: str) -> str:
     return said or f"the booking check exited {done.returncode} with no output"
 
 
-def run_office_guest(host: str | None, memory: str, cpu: str) -> tuple[list[dict[str, Any]], str]:
+def run_office_guest(
+    host: str | None, memory: str, cpu: str, source_head: str
+) -> tuple[list[dict[str, Any]], str]:
     """The office cases on the guest: exactly one pass or fail check, and the guest's output."""
     output, checks, code = "", [], None
     if not host:
         why = "no guest was named (--office-guest)"
+    elif not source_head:
+        why = "the desktop did not report its source commit"
     elif why := held(host):
         why = f"the guest may not be reached: {why}"
     else:
-        code, output = run_remote(host, "linux", memory, cpu, {}, OFFICE_GUEST_SCRIPT.read_bytes())
+        code, output = run_remote(
+            host,
+            "linux",
+            memory,
+            cpu,
+            {"QA_SOURCE_HEAD": source_head},
+            OFFICE_GUEST_SCRIPT.read_bytes(),
+        )
         checks = [check for check in results(output) if check.get("name") == OFFICE_ON_GUEST]
         if code == SSH_FAILED:
             why = "could not reach the guest"
@@ -197,6 +209,10 @@ def markdown(report: dict[str, Any]) -> str:
         "",
         f"Result: **{report['result']}** (ssh exit {report['ssh_exit']}, {report['minutes']} min)",
         "",
+    ]
+    if report.get("source_head"):
+        lines += [f"Source commit `{report['source_head']}`", ""]
+    lines += [
         "| Check | Result | Seconds | Detail |",
         "| --- | --- | --- | --- |",
     ]
@@ -245,8 +261,12 @@ def main() -> int:
     }
     code, output = run_remote(args.host, args.platform, args.memory, args.cpu, env)
     checks = results(output)
+    source_match = re.search(r"^QA-SOURCE-HEAD ([0-9a-f]{40})$", output, re.MULTILINE)
+    source_head = source_match.group(1) if source_match else ""
     if any(c.get("name") == OFFICE_SKIPPED and c.get("status") == SKIP for c in checks):
-        guest, guest_output = run_office_guest(args.office_guest, args.memory, args.cpu)
+        guest, guest_output = run_office_guest(
+            args.office_guest, args.memory, args.cpu, source_head
+        )
         checks += guest
         output += f"\n== the office guest\n{guest_output}"
     failed = [check["name"] for check in checks if check.get("status") == FAIL]
@@ -266,6 +286,8 @@ def main() -> int:
         "minutes": round((datetime.datetime.now(datetime.UTC) - started).total_seconds() / 60, 1),
         "checks": checks,
     }
+    if source_head:
+        report["source_head"] = source_head
     args.report_dir.mkdir(parents=True, exist_ok=True)
     (args.report_dir / f"{stamp}.json").write_text(json.dumps(report, indent=2) + "\n")
     (args.report_dir / f"{stamp}.md").write_text(markdown(report))

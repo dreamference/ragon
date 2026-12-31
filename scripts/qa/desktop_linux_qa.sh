@@ -307,6 +307,7 @@ if ! git clone -q --depth 1 "$REPO_URL" "$src" 2>&1; then
     result "Python package: test suite" skip "no clone" 0
     result "Desktop dictation: speech sidecar" skip "no clone" 0
 else
+    printf 'QA-SOURCE-HEAD %s\n' "$(git -C "$src" rev-parse HEAD)"
     log "main at $(git -C "$src" log --oneline -1)"
     python3 -m venv "$WORK/venv"
     py="$WORK/venv/bin/python"
