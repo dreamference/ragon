@@ -32,6 +32,17 @@ it.each(["Windows", "macOS"])("T27 exposes the grey reason from a %s member", as
   expect(transport.jobs("member")).toEqual([]);
 });
 
+it("explains the missing Windows node identity before opening Admin", async () => {
+  const reason = "This Windows Web home has no node identity. Open Admin on the node's Web service.";
+  const failure = await connectAdmin(async ({ type }) => type === "admin/nodes"
+    ? { status: 503, body: { refused: "node_identity_missing", error: reason } }
+    : { status: 200, body: { actions: {} } }, false).catch((error: unknown) => error);
+  const props = { failed: true, modes: null, failure };
+  const page = render(h(AdminConnecting, props));
+  expect(page).toContain("This Windows Web home has no node identity.");
+  expect(page).not.toContain("Primary unreachable");
+});
+
 describe("T15 shared renderer", () => {
   it("keeps Admin out of the switch unless the host attests access", () => {
     for (const session of [null, { ...admin, role: "user" }, { ...admin, signedIn: false },
