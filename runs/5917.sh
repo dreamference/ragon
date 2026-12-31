@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # est_minutes=40 needs=none platform=linux,spark scope=shared kit=none tools=git,cargo,node
 set -euo pipefail
-source "${RUN_REPO:?}/runs/common.bash" || exit 1
+export RUN_REPO=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd -P)}
+export RUN_ISSUE=5917 RUN_PLATFORM=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
+export RUN_HEAD=${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}
+if [[ -z ${RUN_EVIDENCE:-} ]]; then
+    export RUN_EVIDENCE=$(mktemp -d)
+    cleanup_run() { rm -rf -- "$RUN_EVIDENCE"; }
+fi
+source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 5917 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 export_codex || exit 1
 export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
