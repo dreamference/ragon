@@ -24,7 +24,8 @@ pin=$(git ls-tree HEAD codex | awk '{print $3}')
 # The bridges in the standalone workspace of the messenger workflow, against stand-in system
 # programs and a stand-in signal-cli: nothing of this machine or of Signal is touched.
 mkdir "$work/bridge"
-git archive HEAD ragon-rs .github/workflows/messengers-e2e.yml | tar -x -C "$work/bridge"
+# Use extraction times so Cargo sees changes when the target cache is reused.
+git archive HEAD ragon-rs .github/workflows/messengers-e2e.yml | tar -xm -C "$work/bridge"
 (
     cd "$work/bridge"
     sed -n '/cat > ragon-rs\/Cargo.toml/,/^          TOML$/s/^          //p' .github/workflows/messengers-e2e.yml | bash -e
