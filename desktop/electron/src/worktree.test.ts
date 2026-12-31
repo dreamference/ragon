@@ -113,7 +113,7 @@ describe("managed worktrees", () => {
       run(source, "commit", "-qm", "text files");
       run(source, "config", "core.autocrlf", "true");
       for (const name of run(source, "ls-files", "-z").split("\0").filter(Boolean)) fs.unlinkSync(path.join(source, name));
-      run(source, "checkout-index", "--all");
+      run(source, "checkout-index", "--all", "--index");
       const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
       const [from, to] = direction === "toLocal" ? [checkout, source] : [source, checkout];
       makeRoomForIncludes(to);
@@ -130,7 +130,9 @@ describe("managed worktrees", () => {
       await expect(worktree.handOff(direction, checkout, source, root, "t1")).rejects.toThrow(tracked);
       expect(fs.readFileSync(path.join(to, tracked), "utf8")).toBe(mixed);
       expect(bytes(from)).toEqual(original);
-      fs.writeFileSync(path.join(to, tracked), clean);
+      fs.unlinkSync(path.join(to, tracked));
+      run(to, "checkout-index", "--index", "--", tracked);
+      expect(run(to, "status", "--porcelain", "--untracked-files=no")).toBe("");
 
       const { link } = await worktree.handOff(direction, checkout, source, root, "t1");
       expect(bytes(from)).toEqual(original);
@@ -153,7 +155,7 @@ describe("managed worktrees", () => {
       run(source, "add", ".gitattributes");
       run(source, "commit", "-qm", "filtered text");
       for (const name of run(source, "ls-files", "-z").split("\0").filter(Boolean)) fs.unlinkSync(path.join(source, name));
-      run(source, "checkout-index", "--all");
+      run(source, "checkout-index", "--all", "--index");
       const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
       fs.writeFileSync(path.join(checkout, tracked), "edited\r\n");
       const started = path.join(path.dirname(source), "filter-started");
