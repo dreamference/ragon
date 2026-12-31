@@ -482,6 +482,21 @@ mod tests {
         assert!(text.ends_with("under the session's sandbox."), "{text}");
     }
 
+    /// #6246: `ragon skill show` does not open a licence file that is a pipe.
+    #[cfg(unix)]
+    #[test]
+    fn show_does_not_open_a_licence_pipe() {
+        let fixture = Fixture::new("report-fifo-licence");
+        let dir = fixture.skill(".ragon/skills/deploy", "deploy", "license: MIT\n");
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("LICENSE")).status().unwrap().success());
+        let machine = fixture.machine();
+        let entry = plan(&machine, &Settings::default()).find("deploy").cloned().expect("the skill");
+        let (done, shown) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(show(&entry, &machine).join("\n")));
+        let text = shown.recv_timeout(std::time::Duration::from_secs(10)).expect("show blocked on the pipe");
+        assert!(text.contains("Licence:     MIT"), "{text}");
+    }
+
     #[test]
     fn show_prints_what_the_model_sees_and_what_the_skill_ships() {
         let fixture = Fixture::new("report-show");

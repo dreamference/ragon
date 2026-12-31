@@ -1431,4 +1431,36 @@ mod tests {
         let hashes = hashed.recv_timeout(std::time::Duration::from_secs(10)).expect("hashing blocked on the pipe");
         assert_eq!(hashes.keys().collect::<Vec<_>>(), vec!["SKILL.md", "p"]);
     }
+
+    /// Runs `work` beside a time limit: opening a pipe nobody writes blocks for ever.
+    #[cfg(unix)]
+    fn within<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(work()));
+        result.recv_timeout(std::time::Duration::from_secs(10)).expect(what)
+    }
+
+    /// #6246: `ragon skill add` of a folder holding a pipe is refused, not stuck in the copy.
+    #[cfg(unix)]
+    #[test]
+    fn adding_a_folder_with_a_pipe_does_not_open_it() {
+        let dir = scratch("fifo-add");
+        let source = dir.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("SKILL.md"), SKILL).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(source.join("p")).status().unwrap().success());
+        let (from, to) = (source.clone(), dir.join("staged"));
+        let copied = within("copying blocked on the pipe", move || copy_local(&from, &to));
+        assert!(copied.as_ref().is_err_and(|error| error.contains("not a regular file")), "{copied:?}");
+    }
+
+    /// #6246: a `SKILL.md` that is a pipe is no skill.
+    #[cfg(unix)]
+    #[test]
+    fn a_skill_md_pipe_is_not_opened() {
+        let dir = scratch("fifo-skill-md");
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("SKILL.md")).status().unwrap().success());
+        let checked = dir.clone();
+        assert!(within("validating blocked on the pipe", move || validate(&checked).is_err()));
+    }
 }
