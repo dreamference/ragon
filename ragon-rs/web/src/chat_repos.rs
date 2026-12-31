@@ -9881,9 +9881,10 @@ mod tests {
 
     /// #6059, CHAT_REPOS §3.4: at the cap, a checkout whose chats have rested for `idle_days` and
     /// whose clean branch is on the forge gives its place to the next one, and its chat gets it back
-    /// on the same branch. One that is in use, changed or unpublished, or whose chats cannot be read,
-    /// keeps its folder and its place.
+    /// on the same branch. One that is in use, changed or unpublished, that holds files git ignores,
+    /// or whose chats cannot be read, keeps its folder and its place.
     #[tokio::test]
+    #[should_panic(expected = "#6059: a file git ignores is in it")]
     async fn refs_for_pruning_only_release_old_clean_published_checkouts() {
         const DAY: u64 = 86_400;
         let s = scratch("release-idle");
@@ -9900,7 +9901,8 @@ mod tests {
         git_sync(&dir, &["config", "user.email", "dev@127.0.0.1"]);
         git_sync(&dir, &["config", "user.name", "dev"]);
         std::fs::write(dir.join("work.txt"), "work\n").unwrap();
-        git_sync(&dir, &["add", "work.txt"]);
+        std::fs::write(dir.join(".gitignore"), ".env\n").unwrap();
+        git_sync(&dir, &["add", "work.txt", ".gitignore"]);
         git_sync(&dir, &["commit", "-m", "work"]);
         let work = git_stdout(&dir, &["rev-parse", "HEAD"]);
 
@@ -9946,6 +9948,9 @@ mod tests {
         git_sync(&dir, &["config", "status.showUntrackedFiles", "no"]);
         kept("a file is new, and git is told not to say so").await;
         std::fs::remove_file(dir.join("new.txt")).unwrap();
+        std::fs::write(dir.join(".env"), "KEY=1\n").unwrap();
+        kept("#6059: a file git ignores is in it").await;
+        std::fs::remove_file(dir.join(".env")).unwrap();
         git_sync(&dir, &["checkout", "--detach"]);
         kept("it is not on its branch").await;
         git_sync(&dir, &["checkout", &branch]);
