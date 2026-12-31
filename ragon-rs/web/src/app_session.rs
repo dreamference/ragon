@@ -78,7 +78,7 @@ pub(crate) fn scheduled_view_on(codex_home: &Path) -> bool {
 /// Whose session it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Holder {
-    /// Accounts are off on this node: whoever runs programs as this user.
+    /// Accounts are off on this node, or it is a Mac that keeps none: whoever runs programs as this user.
     NoAccounts,
     /// One sign-in of one account.
     SignIn { user_id: String, sid: u64 },
@@ -144,9 +144,15 @@ pub(crate) async fn ask(upstream: &mut crate::app_server::Upstream, id: &str, me
     None
 }
 
+/// Whether no account can hold the app's session: accounts are off, or this is a Mac without a
+/// primary, which keeps none.
+fn nobody_signs_in(server: &Server) -> bool {
+    !accounts_on(server.config.user_config.as_deref()) || server.primary.alone_without_accounts()
+}
+
 /// Who the app is by this machine's own files; nothing is asked of the accounts service.
 fn recorded_holder(server: &Server) -> Option<Holder> {
-    if !accounts_on(server.config.user_config.as_deref()) {
+    if nobody_signs_in(server) {
         return Some(Holder::NoAccounts);
     }
     recorded_sign_in(&server.config.codex_home).map(|(holder, _)| holder).filter(|holder| serves(server, holder))
@@ -163,7 +169,7 @@ fn serves(server: &Server, holder: &Holder) -> bool {
 /// confirms it as a person's session of the account this server serves. A service that cannot be
 /// reached confirms nobody.
 async fn holder(server: &Server) -> Option<Holder> {
-    if !accounts_on(server.config.user_config.as_deref()) {
+    if nobody_signs_in(server) {
         return Some(Holder::NoAccounts);
     }
     let (holder, token) = recorded_here(server)?;

@@ -86,6 +86,11 @@ fn role_beside(node: Option<String>, home: &Path) -> Role {
 /// The primary's id when this machine is a node without Python that serves its primary alone, as
 /// [`primary_only::primary`] says it; empty when it is not known which. Asked at each request.
 fn node_primary(home: &Path, installed: fn() -> Installed) -> Option<String> {
+    // A test that says which system it runs on is not the node installed on the build host.
+    #[cfg(test)]
+    if crate::cli::says_its_system() {
+        return None;
+    }
     let without_python = cfg!(any(windows, target_os = "macos"));
     let primary = started_or_told(supervised(), installed, home, &usual_places(), without_python)?;
     say_unread(primary.as_ref().err());
@@ -369,6 +374,12 @@ impl Primary {
         self.no_accounts.store(true, Ordering::Relaxed);
     }
 
+    /// Whether nobody can sign in here: [`Primary::keep_no_accounts`], and the machine has no
+    /// primary now. Read now: a Mac that is paired later sends its people there.
+    pub(crate) fn alone_without_accounts(&self) -> bool {
+        self.no_accounts.load(Ordering::Relaxed) && matches!(self.role(), Role::Single | Role::Primary)
+    }
+
     /// Names the home whose settings and certificate say what this server serves. Without it (a
     /// server made by a test) this is a single node.
     pub fn follow(&self, home: &Path) {
@@ -514,6 +525,25 @@ fn brings_a_code(request: &Request<Body>) -> bool {
     }
 }
 
+/// Whether a request, whatever it accepts, would be answered with a sign-in page or handed to the
+/// accounts service: what a Mac that keeps no accounts refuses. `/login` with the desktop app's header
+/// or a bridge's `bridge=1` is one of this machine's own programs, and the node's certificate is a file.
+fn needs_accounts(request: &Request<Body>) -> bool {
+    let path = request.uri().path();
+    match path {
+        "/" | "/index.html" | "/account" | "/status" | "/signin" | "/device" | "/codex/device" | "/invite" => true,
+        "/login" => {
+            !request.headers().contains_key(crate::auth::APP_HEADER)
+                && !request.uri().query().is_some_and(|query| query.split('&').any(|pair| pair == "bridge=1"))
+        }
+        "/ragon/v1/ca.pem" => false,
+        _ => {
+            path.starts_with("/api/auth/") && sends(request)
+                || ["/oauth/", "/ragon/v1/", "/auth/enterprise/"].iter().any(|routes| path.starts_with(routes))
+        }
+    }
+}
+
 /// Refuses a call that this node neither serves nor hands on, naming the primary: a program's on a node
 /// that accepts only its primary (R59), a sign-in, and what would cross the network in the clear.
 async fn refuse(primary: &Primary, id: &str) -> Response {
@@ -545,8 +575,7 @@ pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server
         Role::Unpaired => return primary.waits(),
         Role::Single | Role::Primary => match primary.closed() {
             Some(id) if !here => return refuse(primary, &id).await,
-            _ if primary.no_accounts.load(Ordering::Relaxed)
-                && (asks_for_a_page(&request) || request.uri().path().starts_with("/api/auth/") && sends(&request)) =>
+            _ if primary.alone_without_accounts() && (asks_for_a_page(&request) || needs_accounts(&request)) =>
             {
                 return plain(StatusCode::FORBIDDEN, NO_ACCOUNTS);
             }
@@ -572,6 +601,9 @@ pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server
 /// The same in front of the whole public page, its sign-in included. That page ends with the restart;
 /// until then the internet learns no address of the cluster.
 pub(crate) async fn before_public(State(server): State<Arc<crate::server::Server>>, request: Request<Body>, next: Next) -> Response {
+    if server.primary.alone_without_accounts() {
+        return plain(StatusCode::FORBIDDEN, NO_ACCOUNTS);
+    }
     match server.primary.role() {
         Role::Secondary(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "Ragon's web UI is not served here."),
         Role::Unpaired => server.primary.waits(),

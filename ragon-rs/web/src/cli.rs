@@ -1331,7 +1331,7 @@ pub async fn run_cli_with_runner_gate(
         }
         Some("open") if words.contains(&"--print-url") => print_login_url(&state),
         Some("open") => open(&state, words.contains(&"--no-browser")),
-        Some("pair") => pair(&state),
+        Some("pair") => pair(&state, &environment.home),
         Some("phone") => phone_command(&words[1..], &environment),
         Some("owner-pairing") => owner_pairing_command(&words[1..], &environment),
         Some("devices") if words.get(1) == Some(&"--scope") => match (words.get(2), words.get(3).copied().and_then(auth::Scope::parse)) {
@@ -1386,6 +1386,19 @@ fn system() -> &'static str {
 /// primary whatever this says.
 fn keeps_no_accounts(system: &str, named: bool) -> bool {
     system == "macos" && !named && std::env::var_os("RAGON_ACCOUNTS_URL").is_none()
+}
+
+/// Whether nobody can sign in to the web UI of the machine at `home`: [`keeps_no_accounts`], and it has
+/// no primary.
+fn nobody_signs_in(home: &Path) -> bool {
+    use crate::primary_only::Role;
+    keeps_no_accounts(system(), false) && matches!(crate::primary_only::role(home), Role::Single | Role::Primary)
+}
+
+/// Whether a test says which system it runs on.
+#[cfg(test)]
+pub(crate) fn says_its_system() -> bool {
+    tests::SYSTEM.get().is_some()
 }
 
 /// The sign-in back end of a Windows node, made ready: the pinned primary, a TLS configuration
@@ -2091,9 +2104,7 @@ fn start(args: &[String], environment: &Environment) -> i32 {
     }
     #[cfg(target_os = "linux")]
     let port = if port == 0 { running_port(&environment.state_dir()) } else { port };
-    let role = crate::primary_only::role(&environment.home);
-    let alone = matches!(role, crate::primary_only::Role::Single | crate::primary_only::Role::Primary);
-    let sign_in = if alone && keeps_no_accounts(system(), false) {
+    let sign_in = if nobody_signs_in(&environment.home) {
         // It runs on for the scheduled tasks.
         crate::primary_only::NO_ACCOUNTS
     } else {
@@ -2188,8 +2199,8 @@ fn open(state: &Path, no_browser: bool) -> i32 {
 
 /// `ragon web pair`: a browser or a phone no longer pairs (it signs in with the account's username
 /// and password); the code is only for another computer's sync agent, when the hub is on.
-fn pair(state: &Path) -> i32 {
-    println!("{}", crate::server::PAIRING_REPLACED);
+fn pair(state: &Path, home: &Path) -> i32 {
+    println!("{}", if nobody_signs_in(home) { crate::primary_only::NO_ACCOUNTS } else { crate::server::PAIRING_REPLACED });
     if !crate::sync_store::enabled(state.parent().unwrap_or(state)) {
         return 0;
     }
@@ -2240,7 +2251,11 @@ fn phone_command(args: &[&str], environment: &Environment) -> i32 {
         return 1;
     }
     let port = running_port(&state);
-    println!("{}", phone_lines(&state, port, probe(&state, port).as_ref()));
+    if crate::phone::page_on(&state) && nobody_signs_in(&environment.home) {
+        println!("{}", crate::primary_only::NO_ACCOUNTS);
+    } else {
+        println!("{}", phone_lines(&state, port, probe(&state, port).as_ref()));
+    }
     0
 }
 
