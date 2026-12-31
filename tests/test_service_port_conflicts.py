@@ -658,11 +658,6 @@ def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
         assert str(port) in capsys.readouterr().out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #5481: an inspect error removes the healthy sidecar",
-    raises=AssertionError,
-)
 def test_failed_inspect_does_not_remove_running_sidecar(monkeypatch, capsys):
     """Docker reports a brief inspection error for a sidecar that has its port."""
     from dreamference.hardware.model_matrix_registry import (
@@ -703,6 +698,32 @@ def test_failed_inspect_does_not_remove_running_sidecar(monkeypatch, capsys):
 
     assert container not in removed, capsys.readouterr().out
     assert started
+
+
+@pytest.mark.parametrize(
+    ("error", "ended"),
+    [
+        ("Error: No such object: abc", True),
+        ("daemon temporarily unavailable", False),
+        ("dial unix /var/run/docker.sock: connect: no such file or directory", False),
+    ],
+)
+def test_a_sidecar_is_ended_only_when_docker_says_so(monkeypatch, error, ended):
+    """A container that is gone is reported; a daemon that never answers leaves it starting."""
+    from dreamference.vllm_server import diffusion_server_manager
+
+    def docker(command, **_):
+        if command[1] == "logs":
+            return subprocess.CompletedProcess(command, 0, "loading", "")
+        return subprocess.CompletedProcess(command, 1, "", error)
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(diffusion_server_manager, "START_POLL_S", 0)
+    monkeypatch.setattr(diffusion_server_manager, "START_WAIT_S", 0.05)
+
+    found = diffusion_server_manager.DiffusionServerManager._has_its_port("abc")
+
+    assert found == ((False, "loading") if ended else (False, ""))
 
 
 def test_gate_bridge_port(tmp_path):
