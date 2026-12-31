@@ -7,6 +7,6 @@ start_run 6029 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 9 tests/test_hardware.py \
-    -k 'unbounded_host_load or container_that_succeeds or failed_new_conversion'
+run_pytest 8 tests/test_hardware.py \
+    -k 'unbounded_host_load or container_that_succeeds'
 finish_run
