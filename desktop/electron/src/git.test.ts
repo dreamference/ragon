@@ -513,6 +513,63 @@ describe("window-side git", () => {
     }
   });
 
+  /** A clone on branch `feature`, one commit ahead of the `origin/main` it tracks, and a second remote `fork`. */
+  function featureTrackingMain(): { dir: string; root: string; origin: string; fork: string; refs: (remote: string) => string } {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-push-"));
+    const [root, origin, fork] = ["local", "origin.git", "fork.git"].map((name) => path.join(dir, name));
+    run(dir, "init", "-q", root);
+    for (const [name, remote] of [["origin", origin], ["fork", fork]]) {
+      run(dir, "init", "-q", "--bare", remote);
+      run(root, "remote", "add", name, remote);
+    }
+    run(root, "commit", "-qm", "base", "--allow-empty");
+    run(root, "push", "-q", "-u", "origin", "main");
+    run(root, "switch", "-q", "-c", "feature", "--track", "origin/main");
+    run(root, "commit", "-qm", "feature change", "--allow-empty");
+    return { dir, root, origin, fork, refs: (remote) => run(remote, "for-each-ref", "--format=%(refname) %(objectname)") };
+  }
+
+  it.fails.each([false, true])("does not push a branch onto an upstream of another name, force %s (#5942)", async (force) => {
+    const { dir, root, origin, refs } = featureTrackingMain();
+    try {
+      const before = refs(origin);
+      const refused = await git.push(root, force).then(() => null, (error: Error) => error.message);
+      expect(refs(origin)).toBe(before);
+      expect(refused).toContain("refs/heads/feature");
+      expect(refused).toContain("origin refs/heads/main");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["upstream", "tracking"])("pushes onto an upstream of another name with push.default=%s (#5942)", async (mode) => {
+    const { dir, root, origin, refs } = featureTrackingMain();
+    try {
+      run(root, "config", "push.default", mode);
+      await git.push(root, false);
+      expect(refs(origin)).toBe(`refs/heads/main ${run(root, "rev-parse", "HEAD")}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["branch.feature.pushRemote", "remote.pushDefault"])("pushes the branch to the remote %s names (#5942)", async (key) => {
+    const { dir, root, origin, fork, refs } = featureTrackingMain();
+    try {
+      const before = refs(origin);
+      run(root, "config", key, "fork");
+      await git.push(root, false);
+      expect(refs(origin)).toBe(before);
+      expect(refs(fork)).toBe(`refs/heads/feature ${run(root, "rev-parse", "HEAD")}`);
+      run(root, "commit", "-q", "--amend", "-m", "feature rewritten", "--allow-empty");
+      await git.push(root, true);
+      expect(refs(origin)).toBe(before);
+      expect(refs(fork)).toBe(`refs/heads/feature ${run(root, "rev-parse", "HEAD")}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("refuses to push a detached HEAD, and builds the forge's pull-request page", async () => {
     const root = repo();
     run(root, "checkout", "-q", "--detach");
