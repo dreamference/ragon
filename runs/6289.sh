@@ -7,7 +7,7 @@ start_run 6289 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 require_linux
 prepare_run_python
 cd "$RUN_REPO"
-run_pytest 3 \
+run_pytest 2 \
     tests/test_accounts_thread_move.py::test_move_preserves_unicode_line_separators_in_index_files \
     tests/test_accounts_thread_move.py::test_restore_accepts_legacy_unicode_index_counts
 finish_run
