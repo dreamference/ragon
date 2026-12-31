@@ -109,6 +109,38 @@ def test_forge_restore_requires_check_true_at_the_command_boundary(repositories)
     assert "--check" in str(restore) or "check=true" in str(restore), restore
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6386: pruning unlinks local backups and active dumps")
+def test_disk_pruning_preserves_latest_backup_and_active_dump(
+    repositories,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    from dreamference.forge.forge_service import ForgeService
+    from dreamference.forge.forge_storage import ForgeStorage
+
+    folder = ForgeBackup.local_dir() / NAME
+    make_set(folder, repositories)
+    assert ForgeBackup.check(folder) == 0
+    capsys.readouterr()
+
+    staging = ForgeSettings.data_dir() / "dumps" / "forge-20151028-063000.tar.gz"
+    staging.parent.mkdir(parents=True)
+    monkeypatch.setattr(ForgeStorage, "free_gb", lambda: 0.0)
+    monkeypatch.setattr(ForgeStorage, "night_running", lambda: False)
+    with staging.open("wb") as dump:
+        dump.write(b"dump in progress")
+        dump.flush()
+        ForgeService.housekeeping()
+        dump_survived = staging.is_file()
+    lines = capsys.readouterr().out
+    assert "below the floor" in lines, lines
+    check_exit = ForgeBackup.check(folder)
+    check_log = capsys.readouterr().out
+    assert check_exit == 0 and dump_survived, (
+        f"Backup check exit={check_exit}, active dump present={dump_survived}: {check_log}"
+    )
+
+
 @pytest.mark.parametrize("manifest", ["[]", '{"set": "x"}', '{"refs": ["owner/demo"]}'])
 def test_a_set_whose_manifest_lists_no_refs_does_not_restore(
     tmp_path,
