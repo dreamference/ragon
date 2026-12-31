@@ -318,6 +318,20 @@ mod tests {
         assert_eq!(Settings::parse(&text, None).exclude, [abs("w/secret")]);
     }
 
+    /// #6843: whoever holds the lock may write back what they read before it.
+    #[ignore = "bug #6843"]
+    #[test]
+    fn exclude_writes_nothing_while_the_users_settings_stay_held() {
+        let config = scratch("kept-held").join(".config/dreamference/config.toml");
+        let held = ragon_airgapped::hold_user_config(&config).unwrap();
+        std::fs::write(&config, "from = \"before\"\n").unwrap();
+        let told = add_exclude(&config, &abs("w/secret"));
+        assert!(told.is_err(), "{told:?}");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "from = \"before\"\n");
+        drop(held);
+        assert_eq!(add_exclude(&config, &abs("w/secret")), Ok(true));
+    }
+
     #[test]
     fn exclude_adds_a_folder_once_and_keeps_the_rest_of_the_file() {
         let dir = scratch("exclude");
