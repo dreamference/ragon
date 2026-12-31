@@ -1,7 +1,7 @@
 # est_minutes=3 needs=none platform=windows scope=platform-specific kit=none
 # #6488: the check of a long Windows path, run against the real filesystem.
 #
-#   runs\6488.ps1 [-Python <python.exe>]     an interpreter with pytest; this checkout is what is tested
+#   runs\6488.ps1 [-Python <python.exe>]     a test interpreter with pytest and the Desk PDF packages
 param([string]$Python = 'python')
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -15,9 +15,9 @@ try {
     $Said = & git rev-parse HEAD 2>$null
     if ($LASTEXITCODE -eq 0) { $Head = "$Said" }
   }
-  & $Python -m pytest -q -p no:cacheprovider 'tests/test_desk_check_long_paths.py::test_previews_of_a_long_basename_are_published' |
+  & $Python -m pytest -q -p no:cacheprovider 'tests/test_desk_check_long_paths.py::test_a_short_input_publishes_three_real_previews_twice' |
     Tee-Object -Variable Lines | Out-Host
-  if (@($Lines | Where-Object { "$_" -match '^(=+ )?1 passed( in |,? \d+ warnings? in )' }).Count -eq 1) { $Result = 'PASS' }
+  if ($LASTEXITCODE -eq 0 -and @($Lines | Where-Object { "$_" -match '^(=+ )?1 passed( in |,? \d+ warnings? in )' }).Count -eq 1) { $Result = 'PASS' }
 } finally {
   Pop-Location
 }
