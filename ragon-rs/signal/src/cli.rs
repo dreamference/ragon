@@ -958,10 +958,17 @@ fn other_accounts(instance: &Instance, host: &Host) -> Vec<(Instance, setup::Bri
 /// A setup that failed half-way leaves no half instance (§18.4): its unit, state and account go,
 /// and the shared runtime stays if another instance uses it. Never `unregister`: the number may be
 /// the owner's own, or another instance's.
-fn abandon(instance: &Instance, host: &Host, linked: bool) {
+fn abandon(instance: &Instance, host: &Host, linked: bool, made: &Made) {
     let others: Vec<Instance> = host.instances().into_iter().filter(|other| other != instance).collect();
     eprintln!("\nUndoing what this setup made for `{instance}`, so nothing half set up is left:");
-    for step in setup::remove_plan(instance, std::env::consts::ARCH, None, true, &others) {
+    let arch = std::env::consts::ARCH;
+    let mut plan = setup::remove_plan(instance, arch, None, true, &others);
+    // Both go after the bridge is stopped and before its state is deleted.
+    let unlock = made.lock.as_ref().map(|(number, _)| setup::unlock_step(instance, arch, number));
+    for (at, step) in unlock.iter().cloned().chain(made.bound.as_deref().map(setup::unbind_step)).enumerate() {
+        plan.insert(1 + at, step);
+    }
+    for step in plan {
         // The `ragon web` device was never paired if setup stopped before pairing; a failure is fine.
         let mut command = step.command.clone();
         if step.root {
@@ -970,6 +977,11 @@ fn abandon(instance: &Instance, host: &Host, linked: bool) {
         println!("🔑 {}", step.display());
         if let Err(output) = run_command(&command, None) {
             eprintln!("   ({})", output.trim());
+            if let Some((number, pin)) = &made.lock
+                && unlock.as_ref().is_some_and(|unlock| unlock.command == step.command)
+            {
+                keep_the_pin(number, pin);
+            }
         }
     }
     if linked {
@@ -1108,18 +1120,33 @@ fn run_setup(args: &[String], invocation: &Invocation) -> i32 {
         if let Err(output) = run_command(&command, step.stdin.as_deref()) {
             eprintln!("❌ That step failed:\n{output}");
             let _ = std::fs::remove_dir_all(&work);
-            abandon(&instance, host, false);
+            abandon(&instance, host, false, &Made::default());
             return 1;
         }
     }
     let _ = std::fs::remove_dir_all(&work);
-    match finish_setup(&instance, host, args, number, port, &user) {
+    let mut made = Made::default();
+    match finish_setup(&instance, host, args, number, port, &user, &mut made) {
         Ok(()) => 0,
         Err(Abandon { linked_device }) => {
-            abandon(&instance, host, linked_device);
+            abandon(&instance, host, linked_device, &made);
             1
         }
     }
+}
+
+/// What `finish_setup` has done outside this machine, so that undoing the setup undoes it too.
+#[derive(Default)]
+struct Made {
+    /// The registered number and the PIN of the registration lock set on it.
+    lock: Option<(String, String)>,
+    /// The Signal account the node now binds to the user.
+    bound: Option<String>,
+}
+
+/// The lock is still on the number and its PIN is about to be deleted with the bridge's state.
+fn keep_the_pin(number: &str, pin: &str) {
+    eprintln!("⚠️  The registration lock PIN of {number} is {pin}. Keep it: registering the number again asks for it.");
 }
 
 /// Why `finish_setup` stopped: the instance is then removed again.
@@ -1130,12 +1157,12 @@ struct Abandon {
 
 /// After the install: link or register, check that no other instance holds the account, pair
 /// with the user's `ragon web`, write the settings and start the unit.
-fn finish_setup(instance: &Instance, host: &Host, args: &[String], number: Option<String>, port: u16, user: &str) -> Result<(), Abandon> {
+fn finish_setup(instance: &Instance, host: &Host, args: &[String], number: Option<String>, port: u16, user: &str, made: &mut Made) -> Result<(), Abandon> {
     let arch = std::env::consts::ARCH;
     let linked = number.is_none();
     let node = run_command(&["hostname".to_string()], None).unwrap_or_default().trim().to_string();
     let (account, own_uuid, own_device) = if let Some(number) = number {
-        if !register(instance, arch, &number, has(args, "--voice")) {
+        if !register(instance, arch, &number, has(args, "--voice"), &mut made.lock) {
             return Err(Abandon { linked_device: false });
         }
         (number, None, None)
@@ -1158,6 +1185,7 @@ fn finish_setup(instance: &Instance, host: &Host, args: &[String], number: Optio
         Ok(binding) => binding,
         Err(()) => return Err(Abandon { linked_device: linked }),
     };
+    made.bound = Some(account.clone());
     let bridge_bin = unit::BRIDGE_PATH.to_string();
     let state_dir = instance.state_dir();
     let mut init = vec![
@@ -1258,7 +1286,7 @@ pub(crate) fn account_binding_with(program: &Path, number: &str, parent: &Path) 
 
 /// Dedicated mode: registers the number (a CAPTCHA if Signal wants one, then the SMS or voice
 /// code), sets the registration lock, the profile name, and number discovery off.
-fn register(instance: &Instance, arch: &str, number: &str, voice: bool) -> bool {
+fn register(instance: &Instance, arch: &str, number: &str, voice: bool, lock: &mut Option<(String, String)>) -> bool {
     let mut register: Vec<&str> = vec!["register"];
     if voice {
         register.push("--voice");
@@ -1287,6 +1315,8 @@ fn register(instance: &Instance, arch: &str, number: &str, voice: bool) -> bool 
         return false;
     }
     let pin = format!("{:08}", rand::random_range(0..100_000_000u32));
+    // Noted before `setPin`: a call that reports a failure may still have set the lock.
+    *lock = Some((number.to_string(), pin.clone()));
     for (what, args) in [
         ("registration lock", vec!["setPin", pin.as_str()]),
         ("profile name", vec!["updateProfile", "--given-name", "Ragon"]),
@@ -1418,8 +1448,18 @@ fn run_remove(args: &[String], host: &Host) -> i32 {
             command.insert(0, "sudo".to_string());
         }
         if let Err(output) = run_command(&command, None) {
+            // A bridge that signs in with an account binding never had a `ragon web` device.
+            if step.command.starts_with(&["ragon", "web", "revoke"].map(String::from)) && output.contains("No paired device is called") {
+                continue;
+            }
             eprintln!("⚠️  {} failed:\n{output}", step.display());
             failed = true;
+            if let Some(found) = found.as_ref().filter(|found| setup::unlock_step(&instance, arch, &found.number).command == step.command) {
+                let pin = [String::from("cat"), format!("{}/pin", instance.state_dir())];
+                if let Ok(pin) = run_command(&setup::as_bridge(&instance, &pin), None) {
+                    keep_the_pin(&found.number, pin.trim());
+                }
+            }
         }
     }
     if failed { 1 } else { 0 }

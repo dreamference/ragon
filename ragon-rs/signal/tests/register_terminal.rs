@@ -200,7 +200,6 @@ fn first_call(done: &Outcome, word: &str) -> Option<usize> {
 }
 
 #[test]
-#[ignore = "bug #4833"]
 fn a_refused_account_pair_does_not_leave_a_registration_lock() {
     let node = scratch_node("refused-pair");
     std::fs::write(node.0.join("refuse-pair"), "").unwrap();
@@ -214,7 +213,6 @@ fn a_refused_account_pair_does_not_leave_a_registration_lock() {
 }
 
 #[test]
-#[ignore = "bug #4833"]
 fn a_lock_that_cannot_be_lifted_after_a_failed_setup_shows_its_pin() {
     let node = scratch_node("kept-lock");
     std::fs::write(node.0.join("refuse-pair"), "").unwrap();
@@ -225,7 +223,6 @@ fn a_lock_that_cannot_be_lifted_after_a_failed_setup_shows_its_pin() {
 }
 
 #[test]
-#[ignore = "bug #4833"]
 fn a_setup_that_fails_after_the_binding_ends_the_binding() {
     let node = scratch_node("failed-after-binding");
     std::fs::write(node.0.join("refuse-code"), "").unwrap();
@@ -249,7 +246,6 @@ fn set_up_then_remove(name: &str, unlock_refused: bool) -> Outcome {
 }
 
 #[test]
-#[ignore = "bug #4833"]
 fn removing_a_dedicated_bridge_lifts_the_lock_and_ends_the_binding() {
     let done = set_up_then_remove("remove-bound", false);
     let removed = first_call(&done, "removePin").expect("remove deleted the only PIN and left the lock");
@@ -259,7 +255,6 @@ fn removing_a_dedicated_bridge_lifts_the_lock_and_ends_the_binding() {
 }
 
 #[test]
-#[ignore = "bug #4833"]
 fn a_lock_that_cannot_be_lifted_on_remove_shows_its_pin() {
     let done = set_up_then_remove("remove-locked", true);
     let pin = done.signal_cli().iter().find(|args| args[0] == "setPin").expect("the lock is set")[1].clone();

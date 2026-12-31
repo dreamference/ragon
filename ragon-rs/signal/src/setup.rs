@@ -326,6 +326,18 @@ pub fn refresh_plan(bridge: &Path, work: &Path, arch: &str, java_present: bool, 
     steps
 }
 
+/// Lifts the registration lock setup puts on a dedicated number. The bridge's state holds the only
+/// copy of its PIN, so this runs before that state is deleted.
+pub fn unlock_step(instance: &Instance, arch: &str, number: &str) -> Step {
+    let command = signal_cli_command(instance, arch, number, &["removePin"]);
+    Step { what: format!("Lift the registration lock on {number}"), command, root: false, stdin: None }
+}
+
+/// Ends the binding of the bridge's Signal account to this user's Ragon account on the node.
+pub fn unbind_step(number: &str) -> Step {
+    Step::user("End the bridge's binding to your Ragon account", &["ragon", "pair", "signal", "--identity", number, "--remove"])
+}
+
 /// `remove` (§6, §18.3) of one instance: stop and disable its unit, take its number off Signal,
 /// end its `ragon web` pairing, delete its data, its account, and its unit file. `others` are the
 /// instances that stay: the template unit is deleted only with the last further instance, and the
@@ -340,11 +352,13 @@ pub fn refresh_plan(bridge: &Path, work: &Path, arch: &str, java_present: bool, 
 pub fn remove_plan(instance: &Instance, arch: &str, account: Option<&str>, linked: bool, others: &[Instance]) -> Vec<Step> {
     let mut steps = vec![Step::root("Stop and disable the bridge", &["systemctl", "disable", "--now", &instance.unit_name()])];
     if let Some(account) = account.filter(|_| !linked) {
+        steps.push(unlock_step(instance, arch, account));
         let command = signal_cli_command(instance, arch, account, &["unregister"]);
         // `signal_cli_command` already starts with sudo -u; run it as given.
         steps.push(Step { what: format!("Take {account} off Signal (unregister)"), command, root: false, stdin: None });
     }
     steps.push(Step::user("End the bridge's pairing with `ragon web`", &["ragon", "web", "revoke", &instance.device_name()]));
+    steps.extend(account.map(unbind_step));
     steps.push(Step::root("Delete the bridge's data: keys, state, the device cookie", &["rm", "-rf", "--one-file-system", &instance.state_dir()]));
     if instance.is_first() || others.iter().all(Instance::is_first) {
         let what = if instance.is_first() { "Delete the unit" } else { "Delete the unit further bridges run from (this was the last)" };
@@ -669,7 +683,8 @@ mod tests {
         let plan = remove_plan(&first(), "aarch64", Some("+15550000"), false, &[]);
         let shown: Vec<String> = plan.iter().map(Step::display).collect();
         assert_eq!(shown[0], "sudo systemctl disable --now ragon-signal.service");
-        assert!(shown[1].starts_with("sudo -u ragon-signal env ") && shown[1].ends_with("-a +15550000 unregister"), "{}", shown[1]);
+        assert!(shown[1].starts_with("sudo -u ragon-signal env ") && shown[1].ends_with("-a +15550000 removePin"), "{}", shown[1]);
+        assert!(shown[2].starts_with("sudo -u ragon-signal env ") && shown[2].ends_with("-a +15550000 unregister"), "{}", shown[2]);
         for line in &shown {
             if line.contains("rm ") {
                 assert!(
