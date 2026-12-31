@@ -178,3 +178,43 @@ def test_stop_and_remove_reach_only_the_container_on_the_port_asked_for(monkeypa
         ["docker", "rm", "-f", "dreamference-diffusion-8012"],
         ["docker", "rm", "-f", "dreamference-diffusion-8013"],
     ]
+
+
+@pytest.mark.parametrize(
+    ("docker_status", "docker_error", "exit_code"),
+    [
+        (0, "", 0),
+        (1, "Error response from daemon: No such container: dreamference-diffusion-8012", 0),
+        pytest.param(
+            1,
+            "Error response from daemon: permission denied",
+            1,
+            marks=pytest.mark.xfail(strict=True, reason="bug #6697: Docker refusal is ignored"),
+        ),
+    ],
+)
+def test_server_remove_reports_the_diffusion_container_outcome(
+    monkeypatch, capsys, docker_status, docker_error, exit_code
+):
+    calls = []
+
+    def docker(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, docker_status, "", docker_error)
+
+    monkeypatch.setattr(dsm.subprocess, "run", docker)
+    monkeypatch.setattr(ModelMatrixRegistry, "diffusion_enabled", classmethod(lambda cls: True))
+    monkeypatch.setattr(DreamferenceCLIController, "_end_model_server", lambda *a, **k: None)
+    monkeypatch.setattr(DreamferenceCLIController, "_end_node_sidecars", lambda *a, **k: None)
+    status = 0
+    try:
+        DreamferenceCLIController.run_cli(["server", "remove", "--diffusion-port", "8012"])
+    except SystemExit as error:
+        status = error.code
+
+    assert calls == [["docker", "rm", "-f", "dreamference-diffusion-8012"]]
+    assert status == exit_code
+    out = capsys.readouterr().out
+    if exit_code:
+        assert "was not removed" in out
+        assert docker_error in out
