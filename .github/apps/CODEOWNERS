@@ -3855,6 +3855,10 @@
 /runs/6839.sh @dreamference/desktop
 /codex-tests/proof.bash @dreamference/agent
 /runs/5585.sh @dreamference/agent
+/runs/5182.sh @dreamference/nodes
+/runs/5439.sh @dreamference/nodes
+/runs/6864.sh                                    @dreamference/messengers
+/runs/6722.sh                                      @dreamference/security
 /runs/6863.sh                                    @dreamference/messengers
 /runs/6865.sh                                    @dreamference/messengers
 /runs/6866.sh                                    @dreamference/messengers
