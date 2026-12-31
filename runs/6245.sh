@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux,spark,macos scope=shared kit=none tools=git,cargo
+# est_minutes=3 needs=none platform=linux,spark,mac scope=shared kit=none tools=git,cargo
 set -euo pipefail
 export RUN_REPO=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 export RUN_HEAD=${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}
