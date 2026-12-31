@@ -5638,6 +5638,10 @@ mod tests {
                     let _ = write!(writer, "{}\0", json!({"id": id, "result": {}}));
                     break;
                 }
+                // A browser that never answers a dialog's dismissal.
+                if method == "Page.handleJavaScriptDialog" {
+                    continue;
+                }
                 if let Some(reply) =
                     self.handle_cmd(id, &method, session_id.as_deref(), &params, &mut writer)
                     && write!(writer, "{reply}\0").is_err()
@@ -9983,6 +9987,36 @@ mod tests {
         rig.open(false);
         let notes = rig.dispatcher.session().lock().unwrap().take_notes();
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    /// The dismissal is sent and the browser stays silent: the result still names a way out.
+    #[test]
+    fn a_dismissal_without_an_answer_keeps_the_way_out_in_the_result() {
+        let rig = Bu29::new(false);
+        rig.open(false);
+        let tab = {
+            let session = rig.dispatcher.session().lock().unwrap();
+            session.tabs[session.active_tab.unwrap()].session_id.clone()
+        };
+        let event = |method: &str| {
+            let event = json!({"method": method, "sessionId": tab,
+                "params": {"type": "alert", "message": "Fixture alert"}});
+            write!(rig.started.lock().unwrap()[0].injector, "{event}\0").unwrap();
+        };
+        let snapshot = || Bu29::text(&rig.call("browser_snapshot", json!({})));
+        event("Page.javascriptDialogOpening");
+        for _ in 0..2 {
+            let text = snapshot();
+            assert!(text.contains("an alert dialog") && text.contains("browser_close"), "{text}");
+        }
+        event("Page.javascriptDialogClosed");
+        let text = snapshot();
+        assert!(!text.contains("dialog"), "{text}");
+        event("Page.javascriptDialogOpening");
+        assert!(snapshot().contains("an alert dialog"));
+        rig.call("browser_close", json!({}));
+        let text = Bu29::text(&rig.open(false));
+        assert!(!text.contains("dialog"), "{text}");
     }
 
     #[test]
