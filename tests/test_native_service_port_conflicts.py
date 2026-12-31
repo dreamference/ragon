@@ -254,7 +254,14 @@ def test_native_sidecar_conflict(service, tmp_path, built_example):
             command = [binary, "--port", number, "--data", tmp_path, "--device", "cpu"]
         else:
             command = chat_command(service, binary, number, tmp_path)
-        advice(result(command, port, tmp_path), port)
+        if service == "chat-hooks":
+            # The chat service stays up and tries its hooks listener again; the advice is in its log.
+            with pytest.raises(StillServingError) as kept:
+                result(command, port, tmp_path)
+            output = str(kept.value).partition(": ")[2]
+        else:
+            output = result(command, port, tmp_path)
+        advice(output, port)
 
 
 @pytest.mark.parametrize("held", ["public", "tunnel"])
