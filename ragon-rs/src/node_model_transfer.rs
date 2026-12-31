@@ -380,6 +380,61 @@ mod tests {
         assert_eq!(status(Err("boom".into())), 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #5513"]
+    fn powershell_refusal_falls_back_to_the_legacy_model_receiver() -> Result<()> {
+        use crate::night_send::tests::{NODE, OldPairing};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let pairing = OldPairing::new();
+        let home = node_pairing::home().unwrap();
+        let jobs = ragon_supervisor::job_cli::default_jobs_dir();
+        let key = ModelRegistry::bundled()?.default_model;
+        let models = jobs.with_file_name("models");
+        let hash = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5";
+        for (repo, revision) in wanted(&key)? {
+            let folder = models.join(repo.split_once('/').unwrap().1);
+            fs::create_dir_all(&folder)?;
+            fs::write(folder.join("part"), b"payload")?;
+            fs::write(
+                folder.join(".ragon-model.tsv"),
+                format!("{repo}\t{revision}\npart\t{hash}\t7\n"),
+            )?;
+        }
+        let mut record = pairing.record();
+        record["checked_after_upgrade"] = true.into();
+        fs::write(
+            node_pairing::nodes_dir(&home).join(format!("{NODE}.json")),
+            serde_json::to_vec(&record)?,
+        )?;
+        let ssh = home.join("bin/ssh");
+        fs::write(
+            &ssh,
+            r#"#!/bin/sh
+for request; do :; done
+case "$request" in
+    "model-sync-version "*) cat "$HOME/refusal" >&2; exit 1 ;;
+    "model-receive "*) cat > "$HOME/received" ;;
+    *) exit 99 ;;
+esac
+"#,
+        )?;
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755))?;
+
+        let refusal = home.join("refusal");
+        let received = home.join("received");
+        fs::write(&refusal, "unrelated SSH failure\n")?;
+        assert!(send(NODE, &key).is_err());
+        assert!(!received.exists(), "an unrelated exit 1 must not start a copy");
+
+        fs::write(&refusal, format!("{}\n", node_pairing::REFUSAL))?;
+        let sent = send(NODE, &key);
+        assert!(sent.is_ok(), "the PowerShell refusal did not fall back: {sent:?}");
+        assert!(!fs::read(received)?.is_empty(), "the legacy receiver got no archive");
+        Ok(())
+    }
+
     #[test]
     fn paired_sender_streams_an_adopted_model_over_pipes() -> Result<()> {
         const HASH: &str = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5";
