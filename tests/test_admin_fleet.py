@@ -243,6 +243,50 @@ def test_member_202_operation_is_polled_and_failed_job_is_not_reported_done(
     assert answer["nodes"][0]["summary"] == failure
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6805: member step runs locally")
+def test_fleet_sends_member_step_without_a_local_node_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    member = NODES[1]
+    if NodeIdentity.read() is not None:
+        pytest.fail("The test home must have no node identity.")
+    monkeypatch.setattr(AdminRunner, "platform_name", lambda: "linux")
+    monkeypatch.setattr(AdminClusterIndexActions, "STOP_INDEX_SCOPES", lambda: None)
+    credential = tmp_path / "member.api.json"
+    credential.write_text(
+        json.dumps(
+            {"node": member, "url": "https://member.invalid", "ca": "fixture", "key": "fixture"}
+        ),
+        encoding="utf-8",
+    )
+    credential.chmod(0o600)
+    monkeypatch.setattr(NodeApiRoute, "key_path", lambda node: credential)
+
+    calls: list[tuple[str, str, str]] = []
+
+    def send(
+        held: dict[str, str],
+        method: str,
+        path: str,
+        body: bytes | None,
+        extra: dict[str, str],
+        timeout: float | None = None,
+    ) -> tuple[int, bytes]:
+        calls.append((held["node"], method, path))
+        return http.client.OK, b'{"summary":"Member indexing paused."}'
+
+    monkeypatch.setattr(NodeApiRoute, "send", send)
+    answer = Fleet.run(
+        request("index.pause", nodes=[member]),
+        AdminClusterIndexActions._DefaultFleetTransport(),
+        lists=LISTS,
+    )
+
+    assert calls == [(member, "POST", f"/api/admin/v1/nodes/{member}/index:pause")]
+    assert not AdminClusterIndexActions._pause_marker().exists()
+    assert answer["ok"] is True, answer
+
+
 @pytest.mark.parametrize("queued", [False, True], ids=["inline", "queued"])
 def test_changing_fleet_run_succeeds_on_primary_inline_and_as_queued_job(
     queued: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
