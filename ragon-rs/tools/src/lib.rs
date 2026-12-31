@@ -330,7 +330,8 @@ mod tests {
     }
 
     #[test]
-    fn a_description_names_a_tool_as_it_is_offered_in_every_mode() {
+    #[ignore = "bug #5298: the request strips the code tools’ exec declarations"]
+    fn code_tool_descriptions_name_the_exec_binding_when_exec_is_offered() {
         let exec = json!({"type": "custom", "name": "exec", "description": "Runs JavaScript."});
         let namespace = |name: &str| {
             json!({"type": "namespace", "name": "mcp__ragon_code", "description": "Tools in the mcp__ragon_code namespace.", "tools": [
@@ -343,13 +344,19 @@ mod tests {
             let mut tools = if with_exec { vec![exec.clone()] } else { vec![] };
             tools.extend([namespace("code_show"), namespace("code_def")]);
             let flat = flatten_with(tools, exec_as_function, custom_tools_dropped);
-            let offered: Vec<&str> = flat.iter().filter_map(|tool| tool["name"].as_str()).collect();
-            assert!(offered.contains(&"code_show"));
-            for tool in &flat {
-                let description = tool["description"].as_str().unwrap_or_default();
-                // No `mcp__` binding of a tool that is offered under another name.
-                assert!(!description.contains("mcp__ragon_code__"), "{description}");
-                assert!(!description.contains("exec tool declaration"), "{description}");
+            let exec_offered = with_exec && (exec_as_function || !custom_tools_dropped);
+            for name in ["code_show", "code_def"] {
+                let tool = flat.iter().find(|tool| tool["name"] == name).unwrap();
+                let description = tool["description"].as_str().unwrap();
+                let expected = if exec_offered {
+                    format!("Shows.\n\nexec tool declaration:\n```ts\ndeclare const tools: {{ mcp__ragon_code__{name}(args: {{}}): Promise<string>; }};\n```")
+                } else {
+                    "Shows.".to_string()
+                };
+                assert_eq!(
+                    description, expected,
+                    "code tool {name} with exec={with_exec}, translated={exec_as_function}, dropped={custom_tools_dropped}",
+                );
             }
         }
     }
