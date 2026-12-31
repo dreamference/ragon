@@ -324,6 +324,29 @@ class _OneMail:
         pass
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6338: IMAP errors are swallowed")
+@pytest.mark.parametrize("failure", ["search-timeout", "search-no", "fetch-timeout", "fetch-no"])
+def test_search_reports_imap_failure_alongside_other_accounts(monkeypatch, failure):
+    class BrokenMail(_OneMail):
+        def uid(self, command, *args):
+            if command.lower() != failure.split("-")[0]:
+                return super().uid(command, *args)
+            if failure.endswith("-timeout"):
+                raise TimeoutError("mailbox timed out")
+            return "NO", [b"mailbox unavailable"]
+
+    connections = {
+        "failed@example.com": BrokenMail(b"Subject: failed\r\n\r\n"),
+        "available@example.com": _OneMail(b"Subject: available\r\n\r\n"),
+    }
+    monkeypatch.setattr(
+        GmailSearchService, "_open_mailboxes", classmethod(lambda cls: (connections, None, []))
+    )
+    answer = GmailSearchService.search("invoice", 5)
+    assert [message["subject"] for message in answer["messages"]] == ["available"]
+    assert [failure["account"] for failure in answer.get("errors", [])] == ["failed@example.com"]
+
+
 @pytest.mark.parametrize("subject", ["=?no-such-charset?Q?x?=", "=?utf-8?B?a?="])
 def test_a_header_that_does_not_decode_costs_that_account_not_the_search(monkeypatch, subject):
     connections = {
