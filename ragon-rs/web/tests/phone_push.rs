@@ -664,7 +664,6 @@ async fn a_long_session_opens_with_what_its_approval_needs() {
 /// A live event of more than the page takes in one message reaches it cut, from this node and from a
 /// linked host, and an approval about a large change can still be given.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "a large live event is cut")] // Strict expected failure, bug #6803.
 async fn a_large_live_event_reaches_the_phone_cut() {
     const PAGE_TAKES: usize = 1 << 20; // MAX_FRAME of phone.js
     let node = Node::start().await;

@@ -1,12 +1,13 @@
-//! What the phone page gets of a session's past. It takes no message over 1 MiB (`MAX_FRAME` of
-//! phone.js), and a single turn can be larger. So it asks for the newest turn only, and this side
-//! leaves out what the page does not use: of that turn it keeps what an open approval is about, and
-//! of older turns the messages, cut. The relay's own check of an answer still reads all of the turn.
+//! What the phone page gets of a session: its past, and each live event. The page takes no message
+//! over 1 MiB (`MAX_FRAME` of phone.js), and a single turn can be larger. So it asks for the newest
+//! turn only, and this side leaves out what the page does not use: of that turn, and of a large live
+//! event, it keeps what an open approval is about, and of older turns the messages, cut. The relay's
+//! own check of an answer still reads all of the turn and of the event.
 
 use serde_json::Value;
 use serde_json::json;
 
-/// The most bytes of items in one answer; the page's limit is twice that.
+/// The most bytes of items in one answer, and of a live event; the page's limit is twice that.
 const ITEMS_MAX: usize = 512 << 10;
 /// The most bytes of one older message.
 const TEXT_MAX: usize = 16 << 10;
@@ -57,6 +58,37 @@ pub(crate) fn trim(answer: &mut Value) {
     }
 }
 
+/// Leaves of a live message of `length` bytes what the page uses, when it is a large one. The relay has
+/// read all of it by then: what is left tells the page the same of an approval, or that it is not known.
+pub(crate) fn live(message: &mut Value, length: usize) {
+    if length <= ITEMS_MAX {
+        return;
+    }
+    let Some(method) = message.get("method").and_then(Value::as_str) else { return };
+    match method {
+        "item/started" | "item/completed" => {
+            if let Some(item) = message.pointer_mut("/params/item") {
+                *item = of_approval(item).unwrap_or_default();
+            }
+        }
+        "item/fileChange/patchUpdated" => without_text(message.pointer_mut("/params/changes")),
+        "turn/started" | "turn/completed" => {
+            for item in message.pointer_mut("/params/turn/items").and_then(Value::as_array_mut).into_iter().flatten() {
+                *item = of_approval(item).unwrap_or_default();
+            }
+        }
+        _ => {}
+    }
+    if message.to_string().len() > ITEMS_MAX {
+        let mut stub = crate::sync_live::cut(message.pointer("/params/threadId").and_then(Value::as_str).unwrap_or_default(), message, length);
+        // Two commands of one item are two questions.
+        if let Some(call) = message.pointer("/params/approvalId") {
+            stub["params"]["approvalId"] = call.clone();
+        }
+        *message = stub;
+    }
+}
+
 /// The turns with what `kept` leaves of each item, from the first or, `newest_last`, from the last one
 /// on. An item there is no room for says no more than its kind and id, which closes it to approval.
 fn turns(turns: Option<&mut Value>, newest_last: bool, kept: fn(&mut Value) -> Option<Value>) -> Vec<Value> {
@@ -94,12 +126,16 @@ fn of_approval(item: &mut Value) -> Option<Value> {
             kept[field] = value.take();
         }
     }
-    for change in kept.get_mut("changes").and_then(Value::as_array_mut).into_iter().flatten() {
+    without_text(kept.get_mut("changes"));
+    Some(kept)
+}
+
+fn without_text(changes: Option<&mut Value>) {
+    for change in changes.and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(diff) = change.get_mut("diff").filter(|diff| diff.is_string()) {
             *diff = json!("");
         }
     }
-    Some(kept)
 }
 
 /// A message of the user or the agent, as text.

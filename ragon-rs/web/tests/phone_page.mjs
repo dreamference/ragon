@@ -389,7 +389,7 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
   const p = await page({ browser: on(), hash: "#thread=t2" });
   await flush(); await flush();
   assert.deepEqual(resumed(p), ["t2"]);
-  assert.deepEqual(p.socket.sent[0].message, { type: "work/start" });
+  assert.deepEqual(p.socket.sent[0].message, { type: "work/start", bounded: true });
 }
 {
   const p = await page({ browser: phone({ permission: "granted" }), hash: "#thread=t2" });
@@ -410,7 +410,7 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
   assert.deepEqual([p.context.location.hash, p.context.location.reloads], ["", 1]);
   // Loaded again at the address Back left, in the same browser: this node's list, no thread open, no Back.
   const list = await page({ browser: on({ node: { linked: new Set(["h1"]) } }), hash: p.context.location.hash });
-  assert.deepEqual(list.socket.sent[0].message, { type: "work/start" });
+  assert.deepEqual(list.socket.sent[0].message, { type: "work/start", bounded: true });
   assert.deepEqual(list.els.sessions.children.map((row) => row.textContent), ["one", "two"]);
   assert.deepEqual(resumed(list), []);
   assert.equal(list.els.back.hidden, true);
@@ -422,7 +422,7 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
 {
   const p = await page({ browser: on(), hash: "#host=h2&thread=t2" });
   await flush(); await flush();
-  assert.deepEqual(p.socket.sent[0].message, { type: "work/start" });
+  assert.deepEqual(p.socket.sent[0].message, { type: "work/start", bounded: true });
   assert.deepEqual(resumed(p), []);
 }
 // An open page and a tap for another computer: it loads again there, and only if the node allows it.
@@ -613,14 +613,8 @@ async function takes_large_events_cut() {
   assert.doesNotMatch(text(p.els.approvals), /Approve|Decline/);
   p.socket.emit({ method: "serverRequest/resolved", params: { requestId: "huge" } });
   assert.equal(p.els.approvals.children.length, 0);
-  assert.equal(p.socket.sent.find((f) => f.message.type === "work/start").message.bounded, true, "the page asks for events cut to what it takes");
 }
-if (process.env.RAGON_PROVE_RED === "6803") {
-  await takes_large_events_cut();
-} else {
-  // Strict expected failure, bug #6803. An unrelated error or an unexpected pass fails the test.
-  await assert.rejects(takes_large_events_cut, (error) => error.code === "ERR_ASSERTION" && error.message.startsWith("a cut approval needs an answer elsewhere"));
-}
+await takes_large_events_cut();
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/approval-scope.json", import.meta.url), "utf8"));
 for (const { name, method, params, ran, changes, approve, shown } of vectors.cases) {

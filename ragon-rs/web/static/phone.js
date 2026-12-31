@@ -503,7 +503,7 @@
   function onMessage(m) {
     const before = changes;
     // One that a newer question took the place of has no card any more, whatever the newer one is.
-    const oversized = m.id !== undefined && APPROVALS.includes(m.method) && JSON.stringify(m).length > 8192;
+    const oversized = m.id !== undefined && APPROVALS.includes(m.method) && (JSON.stringify(m).length > 8192 || !absent(m.params?.truncated));
     for (const id of take(m, oversized)) drop(id);
     if (m.id !== undefined && m.method && !APPROVALS.includes(m.method) && !ELSEWHERE.includes(m.method)) drop(m.id);
     route(m, oversized);
@@ -595,7 +595,8 @@
       };
       ws.onopen = async () => {
         try {
-          await call(host === null ? { type: "work/start" } : { type: "work/start", host });
+          // `bounded`: the relay cuts a live event to what this page takes, as it always does for a linked computer.
+          await call(host === null ? { type: "work/start", bounded: true } : { type: "work/start", host });
           await send("initialize", { clientInfo: { name: "ragon-phone", title: "Ragon phone page", version: "1" },
             // Without it the app-server leaves `additionalPermissions` out of what it asks.
             capabilities: { experimentalApi: true } });

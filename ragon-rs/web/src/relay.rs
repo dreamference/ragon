@@ -19,6 +19,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -100,6 +101,8 @@ pub struct Shared {
     asked: Mutex<Asked>,
     /// The phone page's requests for a session's past, by id: their answers are cut to what it takes.
     past: Mutex<HashSet<String>>,
+    /// Whether this tab is the phone page, which takes no large message: `bounded` of its `work/start`.
+    bounded: AtomicBool,
     /// Internal request IDs (`turn/steer`, `turn/interrupt`) issued by this tab and awaiting a response.
     pub internal_ids: Mutex<HashSet<i64>>,
     /// Thread openers whose new thread works in an Ask folder, by request id: answered, the folder
@@ -166,6 +169,7 @@ impl Shared {
             pending: Mutex::new(HashSet::new()),
             asked: Mutex::default(),
             past: Mutex::default(),
+            bounded: AtomicBool::new(false),
             internal_ids: Mutex::new(HashSet::new()),
             openers: Mutex::new(HashMap::new()),
             answer_threads: Mutex::default(),
@@ -724,7 +728,10 @@ impl Tab {
             "work/start" => match message.get("host").filter(|host| !host.is_null()) {
                 Some(host) => self.start_host(host.as_str().unwrap_or_default()).await,
                 None if self.host.is_some() => Err("This page is open on a linked computer. Reload it for this one.".into()),
-                None => self.start().await,
+                None => {
+                    self.shared.bounded.store(message["bounded"] == true, Ordering::Relaxed);
+                    self.start().await
+                }
             },
             "work/send" if self.host.is_some() => {
                 self.send_host(message.get("message").unwrap_or(&Value::Null)).map(|()| Value::Null)
@@ -906,6 +913,8 @@ impl Tab {
                 drop(pending);
                 if past {
                     phone_history::trim(&mut value);
+                } else {
+                    phone_history::live(&mut value, text.len());
                 }
                 let _ = out.send(event("work://message", value));
             }
@@ -1716,6 +1725,8 @@ pub fn deliver(
     }
     if past {
         phone_history::trim(&mut value);
+    } else if shared.bounded.load(Ordering::Relaxed) {
+        phone_history::live(&mut value, text.len());
     }
     out.send(event("work://message", value)).is_ok()
 }
