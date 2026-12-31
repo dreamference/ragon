@@ -280,6 +280,21 @@ def _installed_limit(name: str) -> int | None:
         return None
 
 
+def unstated_cap(name: str) -> int:
+    """The cap of a daemon whose registration does not say it: one made before the option.
+
+    Args:
+        name (str): The sidecar.
+
+    Returns:
+        int: What its installed plist holds, which the registry's entry was written into, else the
+            built-in cap; 0 off macOS.
+    """
+    if sys.platform != DARWIN:
+        return 0
+    return _installed_limit(name) or DEFAULT_CAPS[name]
+
+
 def _write_plist(path: Path, content: bytes) -> None:
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)

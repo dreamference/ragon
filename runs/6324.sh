@@ -10,9 +10,9 @@ copy_source . || exit 1
 cd "$fixture/source"
 # The footprint reading itself runs on a Mac only.
 if [[ $(uname -s) == Darwin ]]; then
-    run_pytest 7 tests/test_footprint_watchdog.py
+    run_pytest 11 tests/test_footprint_watchdog.py
 else
-    run_pytest 6 tests/test_footprint_watchdog.py \
+    run_pytest 10 tests/test_footprint_watchdog.py \
         --deselect tests/test_footprint_watchdog.py::test_a_mac_reads_its_own_footprint
 fi
 finish_run

@@ -300,7 +300,12 @@ def main(argv: list[str]) -> int:
     if model_dir and not Path(model_dir).is_absolute():
         sys.stderr.write("--model-dir must be an absolute path\n")
         return 2
-    footprint_watchdog.start(int(options.get(footprint_watchdog.LIMIT_OPTION, 0)))
+    cap = options.get(footprint_watchdog.LIMIT_OPTION)
+    if cap is None:
+        from dreamference.chat import mac_sidecars
+
+        cap = mac_sidecars.unstated_cap(mac_sidecars.SPEECH)
+    footprint_watchdog.start(int(cap))
     server = make_server(FasterWhisper(model_dir=model_dir), port=port)
     try:
         server.serve_forever()
