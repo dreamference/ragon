@@ -12,7 +12,8 @@ $request = ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($bytes
 # Windows PowerShell cannot marshal NLM's GUID results through IDispatch.
 # Use the typed COM vtable for those two calls. Slots follow the Windows SDK's
 # netlistmgr.idl through GetAdapterId and GetNetworkId.
-Add-Type -TypeDefinition @'
+if (-not ('Ragon.NetworkSetup.Ids' -as [type])) {
+    Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
@@ -49,6 +50,7 @@ namespace Ragon.NetworkSetup {
     }
 }
 '@
+}
 
 # NLM identifies the Windows profile independently of the adapter GUID. A shared
 # NLM network has one category for all its connections and cannot be changed here.

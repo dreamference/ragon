@@ -12,10 +12,37 @@ for ($i = 0; $i -lt $bytes.Length; $i++) {
 $request = ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($bytes))
 
 function Get-SetupNetwork {
+    # Windows PowerShell cannot marshal NLM's GUID results through IDispatch, so the identifier is
+    # read through the typed COM interface, as in network_setup_windows.ps1. The slots follow the
+    # Windows SDK's netlistmgr.idl up to GetNetworkId.
+    if (-not ('Ragon.HostSetup.Ids' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace Ragon.HostSetup {
+    [ComImport, Guid("DCB00002-570F-4A9B-8D69-199FDBA5723B")]
+    [InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    interface INetwork {
+        [return: MarshalAs(UnmanagedType.BStr)] string GetName();
+        void SetName([MarshalAs(UnmanagedType.BStr)] string name);
+        [return: MarshalAs(UnmanagedType.BStr)] string GetDescription();
+        void SetDescription([MarshalAs(UnmanagedType.BStr)] string description);
+        Guid GetNetworkId();
+    }
+
+    public static class Ids {
+        public static Guid Network(object network) {
+            return ((INetwork)network).GetNetworkId();
+        }
+    }
+}
+'@
+    }
     $nlm = [Activator]::CreateInstance([type]::GetTypeFromCLSID([guid]'DCB00C01-570F-4A9B-8D69-199FDBA5723B'))
     # 3: the connected and the known networks.
     foreach ($network in $nlm.GetNetworks(3)) {
-        if ([guid]$network.GetNetworkId() -eq [guid]$request.network) { return $network }
+        if ([Ragon.HostSetup.Ids]::Network($network) -eq [guid]$request.network) { return $network }
     }
 }
 
