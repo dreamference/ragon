@@ -51,6 +51,7 @@ from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
 from dreamference.swe_bench.swe_bench_hooks import GATE_DIRECTORY, GATE_MOUNT, SweBenchHooks
 from dreamference.swe_bench.swe_bench_issue_gate import CONDITIONS_FILE
 from dreamference.swe_bench.swe_bench_issue_targets import SweBenchIssueTargets
+from dreamference.swe_bench.swe_bench_node_route import SweBenchNodeRoute
 from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
 from dreamference.swe_bench.swe_bench_runtime import CONTAINER_MOUNT
 from dreamference.swe_bench.swe_bench_scratch import SweBenchScratch
@@ -494,6 +495,8 @@ class SweBenchInstanceRun:
         self.settings = settings
         self.runtime_dir = runtime_dir
         self.model_url = model_url
+        # The authority that server has to prove before the agent sends its key; None without accounts.
+        self.node_fingerprint: str | None = None
         self.deadline = deadline
         self.extra_env = dict(extra_env or {})
         self.code_index = code_index
@@ -1394,7 +1397,7 @@ class SweBenchInstanceRun:
             "CODEX_HOME": f"{SCRATCH_MOUNT}/codex-home",
             "SCRATCH": SCRATCH_MOUNT,
             "BASE_COMMIT": self.base_commit,
-            "DREAMFERENCE_VLLM_HOST": self.model_url,
+            **SweBenchNodeRoute(self.model_url, self.node_fingerprint).environment(),
             **ServiceKey.environment(),
             # The base unless the arm names an adapter in `extra_env`: never the user's default.
             ADAPTER_ENV: "",

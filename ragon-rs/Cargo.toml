@@ -41,6 +41,7 @@ codex-hooks = { workspace = true }
 codex-models-manager = { workspace = true }
 # The desktop approval reviewer answers with Codex's own decision types (src/approval_review.rs).
 codex-protocol = { workspace = true }
+codex-rollout = { workspace = true }
 # Codex's compaction prompt, which summary_cap.rs bounds in length.
 codex-prompts = { workspace = true }
 # The daemon's control socket, on every platform (src/daemon_update.rs).
@@ -106,6 +107,8 @@ rcgen = { workspace = true }
 # The guards' rules on commands and last messages (src/guard.rs).
 regex-lite = { workspace = true }
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls-native-roots"] }
+rusqlite = { version = "0.39", features = ["bundled"] }
+zstd = { workspace = true }
 rustls = { workspace = true }
 semver = { workspace = true }
 # The Metal recipes file (src/metal_recipe.rs).

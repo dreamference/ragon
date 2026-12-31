@@ -1495,11 +1495,14 @@ def test_the_other_unattended_callers_name_it_too():
     repo = Path(__file__).resolve().parent.parent
     for path in (
         "dreamference/audit/egress_audit.py",
-        "dreamference/swe_bench/swe_bench_instance_run.py",
+        "dreamference/swe_bench/swe_bench_node_route.py",
         "dreamference/runner/codex_runner.py",
         "dreamference/runner/codex_test_runner.py",
     ):
         assert "DREAMFERENCE_VLLM_HOST" in (repo / path).read_text(encoding="utf-8"), path
+    # The container's environment comes from that route, so a task never runs without the server's name.
+    run = (repo / "dreamference/swe_bench/swe_bench_instance_run.py").read_text(encoding="utf-8")
+    assert "**SweBenchNodeRoute(self.model_url, self.node_fingerprint).environment()," in run
 
 
 def test_a_start_that_fails_does_not_leave_the_node_saying_loading(monkeypatch):

@@ -114,6 +114,13 @@ def test_windows_yml_updates_the_published_release_to_the_programs_it_packaged()
     assert test is not None
     source = (ROOT / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
     assert f"mod {test[1]} {{" in source and f"fn {test[2]}()" in source
+    # Whatever version the run has, the candidate is newer, or the updater has nothing to refuse (#6501).
+    assert (
+        '$tag = "v999.0.0"' in run and "CANDIDATE" not in run and "inputs.version" not in str(step)
+    )
+    assert 'throw "the updater was offered nothing newer than' in run
+    assert run.index("was offered nothing newer") < run.index("was not refused for its signature")
+    assert 'println!("⬆️  Updating Ragon {current} → {latest}")' in source
     # The launcher's harness clears the environment of every test but the variables it names.
     given = set(re.findall(r"\$env:(RAGON_UPDATE_TEST_\w+) =", run))
     harness = (ROOT / "ragon-rs" / "test_home.rs").read_text(encoding="utf-8")

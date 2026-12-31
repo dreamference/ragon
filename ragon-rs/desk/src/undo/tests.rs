@@ -16,7 +16,9 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = TempDir::new().expect("tempdir");
-        let user_home = root.path().join("home");
+        // By its full name, as the store keeps the folder: a draft named by a short one (`RUNNER~1`
+        // in TEMP on Windows) counts as outside it.
+        let user_home = workspace::os::canonicalize(root.path()).expect("full name").join("home");
         let ragon_home = user_home.join(".ragon");
         let folder = user_home.join("Documents").join("DeskTask");
         fs::create_dir_all(&folder).expect("create desk folder");

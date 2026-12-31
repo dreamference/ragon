@@ -159,7 +159,7 @@ def grade(docker: Docker, container: str, language: str) -> tuple[bool, str]:
 
 
 def agent(
-    docker: Docker, container: str, text: str, resume: bool, model_host: str, ragon: str
+    docker: Docker, container: str, text: str, resume: bool, node: dict[str, str], ragon: str
 ) -> int:
     """One `ragon exec` attempt in the container; its exit status (124 when cut at the limit)."""
     tail = ["resume", "--last", text] if resume else [text]
@@ -169,8 +169,7 @@ def agent(
         "/work",
         "-e",
         "CODEX_HOME=/codex-home",
-        "-e",
-        f"DREAMFERENCE_VLLM_HOST={model_host}",
+        *(word for name, value in node.items() for word in ("-e", f"{name}={value}")),
         "-e",
         "DREAMFERENCE_RAGON_PROMPT=default",
         container,
@@ -197,7 +196,7 @@ def run_exercise(
     run_dir: Path,
     args: argparse.Namespace,
     docker: Docker,
-    model_host: str,
+    node: dict[str, str],
 ) -> dict:
     """One exercise, up to `--tries` attempts; its record."""
     files = files_of(exercise)
@@ -241,7 +240,7 @@ def run_exercise(
     try:
         text = instructions(exercise, files["solution"])
         for attempt in range(args.tries):
-            rc = agent(docker, name, text, attempt > 0, model_host, args.ragon)
+            rc = agent(docker, name, text, attempt > 0, node, args.ragon)
             install_tests(exercise, work, files["test"], language)
             passed, output = grade(docker, name, language)
             record["outcomes"].append(passed)
@@ -328,11 +327,12 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _runtime_and_model_host(args: argparse.Namespace) -> tuple[str, str, str | None, int]:
+def _runtime_and_node(args: argparse.Namespace) -> tuple[str, dict[str, str], str | None, int]:
     """The resolved runtime folder, model host and subnet, or the exit status to stop with.
 
     Returns:
-        (runtime, model_host, subnet, status); when status is not 0 the others are unusable.
+        (runtime, node, subnet, status); `node` is the variables that name the model server.
+        When status is not 0 the others are unusable.
     """
     if not args.runtime:
         from dreamference.swe_bench.swe_bench_runtime import SweBenchRuntime
@@ -345,30 +345,31 @@ def _runtime_and_model_host(args: argparse.Namespace) -> tuple[str, str, str | N
             f"❌ No runtime copy of ragon in {args.runtime}: run `ragon-admin swe-bench smoke` once.",
             file=sys.stderr,
         )
-        return args.runtime, "", None, 2
-    model_host, subnet = args.model_host, None
-    if not model_host:
-        model_host, subnet, status = _model_host_and_subnet()
+        return args.runtime, {}, None, 2
+    node, subnet = {"DREAMFERENCE_VLLM_HOST": args.model_host}, None
+    if not args.model_host:
+        node, subnet, status = _node_and_subnet()
         if status:
-            return args.runtime, "", None, status
-    return args.runtime, model_host, subnet, 0
+            return args.runtime, {}, None, status
+    return args.runtime, node, subnet, 0
 
 
-def _model_host_and_subnet() -> tuple[str, str | None, int]:
-    """The gateway model host and the network's subnet, or the exit status to stop with.
+def _node_and_subnet() -> tuple[dict[str, str], str | None, int]:
+    """This node's model server at the gateway and the network's subnet, or the exit status to stop with.
 
     Returns:
-        (model_host, subnet, status); when status is not 0 the others are unusable.
+        (node, subnet, status); when status is not 0 the others are unusable.
     """
     from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
+    from dreamference.swe_bench.swe_bench_node_route import SweBenchNodeRoute
 
     gateway = SweBenchDocker.ensure_network(NETWORK)
     if not gateway:
         print(  # noqa: T201 - error on stderr
             f"❌ Could not make the internal network {NETWORK}.", file=sys.stderr
         )
-        return "", None, 2
-    return f"http://{gateway}:8000", SweBenchDocker.subnet(NETWORK), 0
+        return {}, None, 2
+    return SweBenchNodeRoute.local(gateway, 8000).environment(), SweBenchDocker.subnet(NETWORK), 0
 
 
 def main(argv: list[str] | None = None, docker: Docker | None = None) -> int:
@@ -380,7 +381,7 @@ def main(argv: list[str] | None = None, docker: Docker | None = None) -> int:
     if not root.exists():
         print(f"❌ No exercises in {root}: run setup_cache.py polyglot first.", file=sys.stderr)  # noqa: T201 - error on stderr
         return 2
-    _, model_host, subnet, status = _runtime_and_model_host(args)
+    _, node, subnet, status = _runtime_and_node(args)
     if status:
         return status
     todo = exercises(root, args.languages.split(","), args.limit)
@@ -398,7 +399,7 @@ def main(argv: list[str] | None = None, docker: Docker | None = None) -> int:
         def one(exercise: Path) -> dict:
             language = exercise.parts[-4]
             record = run_exercise(
-                exercise, language, runs / language / exercise.name, args, docker, model_host
+                exercise, language, runs / language / exercise.name, args, docker, node
             )
             if hold:
                 hold.advance()

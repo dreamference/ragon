@@ -92,23 +92,24 @@ fn process_home(is_windows: bool) -> Option<PathBuf> {
     }
 }
 
-fn admin_program_in(dir: &Path, name: &str, windows: bool) -> Option<PathBuf> {
-    let candidate = dir.join(name);
-    if !candidate.is_file() {
-        return None;
-    }
-    // The Windows Advisor bundles a program of this name for its own CLI, with no Admin runner.
-    let advisor = |path: &Path| {
-        path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("ragon-admin.exe"))
-            && path.with_file_name("advisor-runtime").is_dir()
-    };
-    if windows && (advisor(&candidate) || candidate.canonicalize().is_ok_and(|path| advisor(&path))) {
-        return None;
-    }
-    Some(candidate)
+/// Whether `program` is a `ragon-admin.exe` with an `advisor-runtime` beside it: the Advisor's
+/// (scripts/package_windows_advisor.py). Windows reads names without regard to case.
+fn is_advisor_program(program: &Path) -> bool {
+    program.file_name().is_some_and(|name| name.eq_ignore_ascii_case("ragon-admin.exe"))
+        && program.with_file_name("advisor-runtime").is_dir()
 }
 
-/// The Admin runner to use. An explicit `RAGON_ADMIN_BIN` either resolves or returns an error.
+/// The `name` in `dir`, if it may serve Admin mode. On Windows the Advisor's program, or a link to it, may
+/// not: its Python runner is made for Linux nodes, so it serves the command line only.
+fn admin_program_in(dir: &Path, name: &str, is_windows: bool) -> Option<PathBuf> {
+    let candidate = Some(dir.join(name)).filter(|candidate| candidate.is_file())?;
+    let refused = is_windows
+        && (is_advisor_program(&candidate) || candidate.canonicalize().is_ok_and(|file| is_advisor_program(&file)));
+    (!refused).then_some(candidate)
+}
+
+/// The `ragon-admin` to run. One that the user named is that file or an error with its name: another
+/// installation never stands in for it.
 pub(super) fn resolve_admin_executable_for(
     home: &Path,
     launcher: &Path,
@@ -183,11 +184,9 @@ pub(super) fn resolve_admin_executable_for(
     if is_windows && launcher.is_absolute() && launcher.is_file() {
         return Ok(launcher.to_path_buf());
     }
-    let missing = home.join(".local/bin").join(names[0]);
-    if is_windows && missing.is_file() {
-        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "No Admin runner was found"));
-    }
-    Ok(missing)
+    let last = home.join(".local/bin").join(names[0]);
+    // The search looked here too, so a file here is one that it refused: name a path below it, where no file can be.
+    Ok(if is_windows && last.is_file() { last.join(names[0]) } else { last })
 }
 
 pub(crate) fn resolve_admin_executable(home: &Path, launcher: &Path) -> std::io::Result<PathBuf> {
@@ -2857,6 +2856,197 @@ exec "$HOME/runner-tests" --exact admin::runtime::tests::native_admin_worker_fix
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #6465: the sidecar archive puts the Advisor's `ragon-admin.exe` into the node's `bin`, which
+    /// install.ps1 also puts on `PATH`. A Python for Linux nodes runs behind it: it never serves Admin mode.
+    struct AdvisorNode {
+        root: tempfile::TempDir,
+        home: PathBuf,
+        launcher: PathBuf,
+        program: PathBuf,
+    }
+
+    fn advisor_node() -> AdvisorNode {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+        let bin = root.path().join("current/bin");
+        std::fs::create_dir_all(bin.join("advisor-runtime")).unwrap();
+        std::fs::write(bin.join("advisor-runtime/python.exe"), "mz").unwrap();
+        let program = bin.join("ragon-admin.exe");
+        std::fs::write(&program, "mz").unwrap();
+        AdvisorNode { home, launcher: bin.join("ragon.exe"), program, root }
+    }
+
+    #[test]
+    fn windows_admin_mode_skips_the_advisor_program_beside_the_launcher() {
+        let node = advisor_node();
+        let elsewhere = node.root.path().join("elsewhere/ragon.exe");
+        let without = resolve_admin_executable_for(&node.home, &elsewhere, None, None, true).unwrap();
+        assert!(!without.is_file());
+        assert_eq!(resolve_admin_executable_for(&node.home, &node.launcher, None, None, true).unwrap(), without);
+    }
+
+    #[test]
+    fn windows_admin_mode_skips_the_advisor_program_on_path() {
+        let node = advisor_node();
+        let elsewhere = node.root.path().join("elsewhere/ragon.exe");
+        let without = resolve_admin_executable_for(&node.home, &elsewhere, None, None, true).unwrap();
+        let bin = node.program.parent().unwrap();
+        for launcher in [&elsewhere, &node.launcher] {
+            assert_eq!(resolve_admin_executable_for(&node.home, launcher, None, Some(bin.as_os_str()), true).unwrap(), without);
+        }
+        // A Python install further on in PATH is still found.
+        let venv = node.root.path().join("venv/Scripts");
+        std::fs::create_dir_all(&venv).unwrap();
+        std::fs::write(venv.join("ragon-admin.exe"), "mz").unwrap();
+        let path = format!("{};{}", bin.display(), venv.display());
+        assert_eq!(
+            resolve_admin_executable_for(&node.home, &node.launcher, None, Some(OsStr::new(&path)), true).unwrap(),
+            venv.join("ragon-admin.exe")
+        );
+    }
+
+    #[test]
+    fn windows_admin_mode_takes_the_program_that_the_user_names_beside_the_advisor() {
+        let node = advisor_node();
+        let named = node.root.path().join("mine/ragon-admin.exe");
+        std::fs::create_dir_all(named.parent().unwrap()).unwrap();
+        std::fs::write(&named, "mz").unwrap();
+        // The Advisor's own program too, when it is named.
+        for chosen in [&named, &node.program] {
+            assert_eq!(
+                &resolve_admin_executable_for(&node.home, &node.launcher, Some(chosen.as_os_str()), None, true).unwrap(),
+                chosen
+            );
+        }
+    }
+
+    #[test]
+    fn windows_admin_mode_takes_a_python_install_beside_the_advisor() {
+        let node = advisor_node();
+        let venv = node.home.join(".local/share/dreamference/venv/Scripts/ragon-admin.exe");
+        std::fs::create_dir_all(venv.parent().unwrap()).unwrap();
+        std::fs::write(&venv, "mz").unwrap();
+        let path = node.program.parent().unwrap().as_os_str();
+        assert_eq!(resolve_admin_executable_for(&node.home, &node.launcher, None, Some(path), true).unwrap(), venv);
+    }
+
+    #[test]
+    fn windows_admin_mode_names_no_file_when_the_advisor_program_is_in_the_users_own_bin() {
+        let node = advisor_node();
+        let bin = node.home.join(".local/bin");
+        std::fs::create_dir_all(bin.join("advisor-runtime")).unwrap();
+        std::fs::write(bin.join("ragon-admin.exe"), "mz").unwrap();
+        for path in [None, Some(bin.as_os_str())] {
+            let answer = resolve_admin_executable_for(&node.home, &node.launcher, None, path, true).unwrap();
+            assert!(!answer.is_file(), "PATH {path:?}: {answer:?}");
+        }
+        // A Python install is still found, and so is what the user names.
+        let venv = node.home.join(".local/share/dreamference/venv/Scripts/ragon-admin.exe");
+        std::fs::create_dir_all(venv.parent().unwrap()).unwrap();
+        std::fs::write(&venv, "mz").unwrap();
+        assert_eq!(resolve_admin_executable_for(&node.home, &node.launcher, None, None, true).unwrap(), venv);
+        let named = bin.join("ragon-admin.exe");
+        assert_eq!(resolve_admin_executable_for(&node.home, &node.launcher, Some(named.as_os_str()), None, true).unwrap(), named);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_admin_mode_skips_a_link_to_the_advisor_program() {
+        use std::os::unix::fs::symlink;
+        let node = advisor_node();
+        let shouted = node.root.path().join("shouted/Ragon-Admin.EXE");
+        std::fs::create_dir_all(shouted.with_file_name("advisor-runtime")).unwrap();
+        std::fs::write(&shouted, "mz").unwrap();
+        let python = node.root.path().join("python/ragon-admin.exe");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "mz").unwrap();
+        let elsewhere = node.root.path().join("elsewhere/ragon.exe");
+        for dir in [".local/share/dreamference/venv/Scripts", ".local/bin"] {
+            let link = node.home.join(dir).join("ragon-admin.exe");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            for program in [&node.program, &shouted] {
+                symlink(program, &link).unwrap();
+                let answer = resolve_admin_executable_for(&node.home, &elsewhere, None, None, true).unwrap();
+                assert!(!answer.is_file(), "{link:?} to {program:?}: {answer:?}");
+                // Linux and Mac follow the link as before, and so does Windows when the user names it.
+                let unix = link.with_file_name("ragon-admin");
+                symlink(program, &unix).unwrap();
+                let path = unix.parent().unwrap().as_os_str();
+                assert_eq!(resolve_admin_executable_for(&node.home, &elsewhere, None, Some(path), false).unwrap(), unix);
+                assert_eq!(resolve_admin_executable_for(&node.home, &elsewhere, Some(link.as_os_str()), None, true).unwrap(), link);
+                std::fs::remove_file(&unix).unwrap();
+                std::fs::remove_file(&link).unwrap();
+            }
+            // A link to a Python install's program is taken.
+            symlink(&python, &link).unwrap();
+            assert_eq!(resolve_admin_executable_for(&node.home, &elsewhere, None, None, true).unwrap(), link);
+            std::fs::remove_file(&link).unwrap();
+        }
+    }
+
+    #[test]
+    fn linux_and_mac_admin_mode_look_at_no_advisor_runtime() {
+        let node = advisor_node();
+        let program = node.program.with_file_name("ragon-admin");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        let elsewhere = node.root.path().join("elsewhere/ragon");
+        let path = program.parent().unwrap().as_os_str();
+        assert_eq!(resolve_admin_executable_for(&node.home, &node.launcher, None, None, false).unwrap(), program);
+        assert_eq!(resolve_admin_executable_for(&node.home, &elsewhere, None, Some(path), false).unwrap(), program);
+    }
+
+    /// What the page gets: with the Advisor's program there, the answers of a node without any `ragon-admin`.
+    #[tokio::test]
+    async fn windows_admin_mode_answers_beside_the_advisor_as_without_a_ragon_admin() {
+        let node = advisor_node();
+        let id = "11111111-1111-4111-8111-111111111111";
+        std::fs::write(node.home.join(".config/dreamference/node-id"), id).unwrap();
+        let started = node.root.path().join("started");
+        std::fs::write(&node.program, format!(
+            "#!/bin/sh\n: > '{}'\n[ \"$2\" = --read-worker ] && exit 2\necho '{{\"ok\":false,\"summary\":\"This node runs Windows; this action needs Linux for now.\"}}'\n",
+            started.display()
+        )).unwrap();
+        std::fs::set_permissions(&node.program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let bin = node.program.parent().unwrap().to_path_buf();
+        let elsewhere = node.root.path().join("elsewhere/ragon.exe");
+        let mut without = None;
+        for (launcher, path) in [(elsewhere.clone(), None), (node.launcher.clone(), None), (elsewhere, Some(bin))] {
+            let server = Server::new(Config::for_test(&node.home, launcher.clone(), 3100)).unwrap();
+            let place = format!("{launcher:?}, PATH {path:?}");
+            let home = node.home.clone();
+            let resolver: super::super::warm_worker::ExecutableResolver = Arc::new(move || {
+                resolve_admin_executable_for(&home, &launcher, None, path.as_deref().map(Path::as_os_str), true)
+            });
+            let runtime = LocalRuntime {
+                home: node.home.clone(),
+                resolver: resolver.clone(),
+                catalogue: server.policy.admin_actions.clone(),
+                member_reads: Arc::new(Semaphore::new(MEMBER_PLACES)),
+                member_changes: Arc::new(Semaphore::new(MEMBER_PLACES)),
+                locks: server.admin.shared_state(),
+                read_worker: Arc::new(super::super::warm_worker::WarmReadWorker::with_resolver(node.home.clone(), resolver, ACTION_TIMEOUT)),
+            };
+            let mut said = Vec::new();
+            // As the page asks (with a key) and as another part of the server does.
+            for (action, key) in [("server.options", ""), ("server.options", "fixture-request"), ("airgap.set", "fixture-request")] {
+                let request = RunRequest {
+                    node: id.into(), action: action.into(), inputs: json!({}), risk: "read".into(), job: false, step_up: false,
+                    request_key: key.into(), admin_id: "sample".into(), admin_name: "sample".into(),
+                };
+                said.push(match runtime.run(request).await {
+                    RunAnswer::Unavailable => "unavailable".to_string(),
+                    RunAnswer::Failed { reason } => format!("failed: {reason}"),
+                    RunAnswer::Done { result } => format!("done: {result}"),
+                    _ => "another answer".to_string(),
+                });
+            }
+            assert_eq!(&said, without.get_or_insert_with(|| said.clone()), "{place}");
+            assert!(matches!(runtime.board_list(None).await, Err(JobError::Unavailable)), "{place}");
+            assert!(!started.exists(), "the Advisor's program was started: {place}");
+        }
     }
 
     /// What the user named, and only that: another installation never stands in for it.

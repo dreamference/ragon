@@ -340,7 +340,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($lib -notcontains "test cli::tests::$button ... ok") { throw "$button did not run" }
       # The files of one user's sandbox setup and another's, between two real accounts that the tests make
-      # and take away: an administrator, so GitHub's runner only. Names and results are all it prints.
+      # and take away: an administrator, so GitHub's runner only. A failed test's text may hold those
+      # accounts' credentials, so the script prints names, results and known reasons, never a line of it.
       - name: Sandbox files of two accounts
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
         shell: pwsh
@@ -348,16 +349,30 @@ jobs:
           Set-Location $env:RAGON_EXPORT
           $said = cargo test --release -p ragon-launcher --lib sandbox_share::two_accounts:: -- --ignored 2>&1 | Out-String -Stream
           $code = $LASTEXITCODE
-          $said | Select-String '^(test |error)' | ForEach-Object { $_.Line }
-          if ($code -ne 0) { exit $code }
-          if (-not ($said -match "^test result: ok\. 4 passed")) { throw "not all four tests ran" }
+          $said | python "$env:GITHUB_WORKSPACE/.github/scripts/two_account_results.py" $code
+          exit $LASTEXITCODE
       - name: Launcher tests
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           Set-Location $env:RAGON_EXPORT
-          cargo test --release -p ragon-launcher
+          cargo test --release -p ragon-launcher | Tee-Object -Variable launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # cargo is green for tests that are gone or that a filter misses, so those of #6501 are named.
+          foreach ($name in "code_index::tests::a_session_that_already_configures_the_server_gets_no_second_copy",
+                            "code_index::tests::the_index_is_offered_as_an_mcp_server_for_this_session_only",
+                            "docs_index::tests::the_tools_are_offered_only_with_a_collection_and_the_users_setting_wins",
+                            "node_pairing::tests::no_key_is_authorised_while_this_programs_full_path_is_unknown",
+                            "update::tests::the_advisors_program_is_for_a_dgx_spark_and_not_for_every_linux",
+                            "worktree::tests::discard_is_refused_while_the_folder_is_gone_and_the_git_data_has_a_submodule_commit",
+                            "worktree::tests::discard_keeps_the_draft_in_a_submodule_of_a_checkout_renamed_inside_the_session_folder",
+                            "worktree::tests::discarding_a_session_whose_folder_is_gone_leaves_the_git_data_of_another",
+                            "worktree::tests::the_next_start_keeps_a_session_whose_folder_is_gone_while_its_git_data_has_a_submodule_commit",
+                            "worktree::tests::the_next_start_keeps_the_draft_in_a_submodule_of_a_checkout_renamed_inside_the_session_folder",
+                            "worktree::tests::the_refusal_for_a_session_without_its_folder_names_the_git_data_and_its_steps_free_the_session",
+                            "worktree::tests::the_refusal_names_the_folder_and_the_git_data_of_a_submodule_and_its_steps_free_the_session") {
+            if ($launcher -notcontains "test $name ... ok") { throw "$name did not run" }
+          }
           # `ragon server start|status|stop` and the restarts, the supervisor over its stand-in engine.
           # Their folders are beside the checkout: the build leaves C: of GitHub's runner with less than
           # the 10 GB that a node keeps free when it takes in a model (tracker #2268).
@@ -425,7 +440,6 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE: ${{ inputs.version }}
           TARGET: ${{ matrix.target }}
         run: |
           $ErrorActionPreference = "Stop"
@@ -434,8 +448,9 @@ jobs:
           $bin = Join-Path $work "Ragon\bin"
           $published = (Invoke-RestMethod "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/latest" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }).tag_name
           if (-not $published) { throw "no published release to update from" }
-          # A build without a version is newer than any release.
-          $tag = if ($env:CANDIDATE) { "v$env:CANDIDATE" } else { "v999.0.0" }
+          # Newer than any release, whatever version this run has: a dry run's is older than the published
+          # one, and the updater then has nothing to do and checks no signature.
+          $tag = "v999.0.0"
           $env:RAGON_INSTALL_DIR = $bin
           & powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Version $published -NoPath -NoSandbox -NoApp -NoWeb
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Version $published failed (exit $LASTEXITCODE)" }
@@ -477,7 +492,9 @@ jobs:
             } finally { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
             $after = Get-Programs
             if ($case -ne "signed") {
-              if ($code -eq 0 -or -not ($said -match "not updated: .*signature")) { throw "a candidate changed after signing was not refused for its signature" }
+              # What the updater says before it downloads anything; a failed test shows it, and this one must fail.
+              if ($code -eq 0 -or -not ($said -match "Updating Ragon .*$([regex]::Escape($tag.TrimStart('v')))")) { throw "the updater was offered nothing newer than $published ($tag, exit $code), so no signature was checked" }
+              if (-not ($said -match "not updated: .*signature")) { throw "a candidate changed after signing was not refused for its signature" }
               foreach ($name in @($before.Keys) + @($after.Keys)) {
                 if ($before[$name] -ne $after[$name]) { throw "a refused candidate changed $name" }
               }
@@ -508,8 +525,16 @@ jobs:
           cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Undo moves the user's files: its private store and its junction checks run here (#1076).
-          cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --lib -- undo snapshot
+          cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --lib -- undo snapshot | Tee-Object -Variable desk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # cargo is green for tests that are gone or that a filter misses, so those of #6501 are named.
+          foreach ($name in "undo::tests::provenance_requires_a_matching_task_creation_receipt_and_live_identity",
+                            "undo::tests::task_draft_provenance_tracks_files_made_in_task",
+                            "undo::tests::task_provenance_fails_closed_on_evicted_baseline_and_dotdot_traversals",
+                            "undo::tests::trusted_draft_stays_private_until_its_parent_is_reverified",
+                            "undo::windows_tests::others_can_no_longer_write_in_the_desk_folder") {
+            if ($desk -notcontains "test $name ... ok") { throw "$name did not run" }
+          }
 
   # install.ps1, the air gap and the egress audit, from the build the ragon job uploaded, on GitHub's
   # runners: they need an administrator (the sandbox's accounts, the firewall rule, ETW), which the
@@ -776,7 +801,8 @@ jobs:
             if ($after -eq $before) { throw "the other user's passwords file was not updated" }
             if ($after -ne (Get-Content -Raw (Join-Path $home1 $files[1]))) { throw "the other user's passwords file differs from this user's" }
             $rights = (Get-Acl $secrets).GetSecurityDescriptorSddlForm("Owner, Access")
-            if ($rights -ne "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$($account.SID.Value))") { throw "the other user's passwords file has other rights than its setup gives" }
+            # `AI` only says that Windows' own call wrote the list; `P` and the entries are the rights.
+            if ($rights.Replace("D:PAI(", "D:P(") -ne "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$($account.SID.Value))") { throw "the other user's passwords file has other rights than its setup gives: $rights" }
             $echo = & $ragon sandbox -- cmd.exe /c echo shared 2>&1 | Out-String
             if ($echo -notmatch "shared") { throw "this user's sandbox did not run after the setup: $echo" }
           } finally {

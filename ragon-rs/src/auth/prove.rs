@@ -49,13 +49,7 @@ impl Candidate {
             None => crate::proxy::trusting(base(), &pin::trust(machine.as_bytes(), &info.node_id, gate)),
         };
         let client = builder.build()?;
-        let Some(verified) = super::fetch_info(&client, gate).await else {
-            let host = super::node_label(gate);
-            // A certificate names the primary and no address.
-            anyhow::ensure!(host.parse::<std::net::IpAddr>().is_err(),
-                "Ragon cannot check the certificate at the address {host}. Reach your primary by its name, not by a number: ragon login --primary https://<name>:8000");
-            bail!("The primary could not prove its authority.");
-        };
+        let verified = super::fetch_info(&client, gate).await.context("The primary could not prove its authority.")?;
         anyhow::ensure!(verified.node_id == info.node_id && verified.primary_id == info.primary_id, "The primary's identity changed.");
         anyhow::ensure!(verified.node_id == verified.primary_id && verified.follows.is_none(), "This node follows another primary.");
         let previous = store::primary(home)?;
@@ -69,8 +63,13 @@ impl Candidate {
             // Remember a machine authority only after both sides confirm the association.
             attested_machine = door.attested_machine(id).await.ok();
         } else if overlay.is_none() && !pin::is_door(gate)
-            && let Some(door) = super::door_shown(gate, home, &verified.node_name).await
+            && let Some(mut door) = super::door_shown(gate, home, &verified.node_name).await
+            // Behind a relay the door at this address is another machine's, and says nothing about this one.
+            && door.info.node_id == verified.node_id
+            && let Some(at) = ragon_node_locator::door_of(gate)
         {
+            // The door is asked on the route just taken: a name of the node may not resolve from here.
+            door.gate = at;
             let attested = door.attested_machine(id).await?;
             // The gate shows the machine's own certificate, or its cluster's as the door does.
             anyhow::ensure!(pin::same(&attested, &machine) || pin::same(&door.presented, &machine), "The cluster did not confirm the gate's authority.");
@@ -133,9 +132,12 @@ impl Candidate {
     /// Confirm a first contact using the displayed fingerprint or the local node's installed trust.
     pub fn confirm(self, fingerprint: Option<&str>) -> anyhow::Result<Proven> {
         anyhow::ensure!(!self.overlay, "Confirm the machine authority at the cluster door before using its VPN name.");
-        let full = pin::fingerprint(&self.authority);
         let fp = fingerprint.map(|s| s.trim().replace([':', '-'], ""));
-        let confirmed = fp.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&full) || s.eq_ignore_ascii_case(&full[..20]));
+        // The machine's own authority counts too once it has vouched for its cluster's, as in `matches`.
+        let confirmed = fp.as_deref().is_some_and(|s| [Some(&self.authority), self.attested_machine.as_ref()].into_iter().flatten().any(|pem| {
+            let full = pin::fingerprint(pem);
+            s.eq_ignore_ascii_case(&full) || s.eq_ignore_ascii_case(&full[..20])
+        }));
         anyhow::ensure!(confirmed || (fp.is_none() && self.own_authority()), "Confirm {} ({}) before signing in.", self.info.primary_name, self.fingerprint());
         let binding = self.binding();
         Ok(Proven { peer: self, binding: Arc::new(RwLock::new(binding)) })

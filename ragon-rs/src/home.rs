@@ -28,6 +28,9 @@ pub const RAGON_HOME_DIR: &str = ".ragon";
 /// Written into `~/.ragon` after the first-run copy, listing what was carried over.
 pub const MIGRATION_MARKER: &str = ".migrated-from-codex";
 
+#[path = "migrated_rollouts.rs"]
+mod migrated_rollouts;
+
 /// Entries carried over from `~/.codex` on first run. An allow-list, so that `auth.json`, and
 /// anything a later Codex adds, is left behind unless named here.
 const CARRY_OVER: &[&str] = &[
@@ -102,20 +105,47 @@ fn set_codex_home() {
     let Some(ragon_home) = resolve(raw_codex_home.as_deref(), &home) else {
         return;
     };
-    if !ragon_home.exists() && create_private_dir(&ragon_home).is_ok() {
-        let upstream = home.join(".codex");
-        if upstream.is_dir()
-            && let Ok(carried) = migrate(&upstream, &ragon_home)
-            && carried > 0
-        {
-            eprintln!(
-                "ragon: copied your session history from {} to {} ({carried} items). \
-                 No cloud sign-in was copied: Ragon signs in to your node instead.",
-                upstream.display(),
-                ragon_home.display()
-            );
+    let upstream = home.join(".codex");
+    if !ragon_home.exists() {
+        if upstream.is_dir() {
+            // Publish a whole first-run copy. A stopped copy must not look like a migrated home.
+            match publish_first_home(&home, &upstream, &ragon_home) {
+                Ok(carried) if carried > 0 => eprintln!(
+                    "ragon: copied your session history from {} to {} ({carried} items). \
+                     No cloud sign-in was copied: Ragon signs in to your node instead.",
+                    upstream.display(),
+                    ragon_home.display()
+                ),
+                Err(err) if !ragon_home.exists() => {
+                    let notice = format!(
+                        "Import failed: {err}. Earlier sessions are whole and untouched in {}. \
+                         To import again, move {} away and start Ragon.",
+                        upstream.display(), ragon_home.display()
+                    );
+                    let mut builder = std::fs::DirBuilder::new();
+                    #[cfg(unix)]
+                    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+                    match builder.create(&ragon_home) {
+                        Ok(()) => {
+                            eprintln!("ragon: {notice}");
+                            if let Err(failure) = std::fs::OpenOptions::new().write(true)
+                                .create_new(true).open(ragon_home.join(".codex-import-failed"))
+                                .and_then(|mut file| io::Write::write_all(&mut file, notice.as_bytes()))
+                            {
+                                eprintln!("ragon: could not record the failed import: {failure}");
+                            }
+                        }
+                        Err(failure) if failure.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(failure) => eprintln!("ragon: {notice} Could not create the private home: {failure}"),
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            let _ = create_private_dir(&ragon_home);
         }
     }
+    migrated_rollouts::repair(&upstream, &ragon_home, &ragon_home);
     if let Some(old) = ragon_airgapped::old_home_dir() {
         tell_of_old_home(&old, &ragon_home, std::io::stderr().is_terminal(), &mut std::io::stderr());
     }
@@ -124,6 +154,16 @@ fn set_codex_home() {
     unsafe {
         std::env::set_var("CODEX_HOME", &ragon_home);
     }
+}
+
+fn publish_first_home(parent: &Path, old: &Path, home: &Path) -> io::Result<usize> {
+    let staging = tempfile::Builder::new().prefix(".ragon-import-").tempdir_in(parent)?;
+    let directory = staging.path().join("home");
+    create_private_dir(&directory)?;
+    let carried = migrate(old, &directory)?;
+    migrated_rollouts::repair_databases(old, &directory, home).map_err(io::Error::other)?;
+    std::fs::rename(directory, home)?;
+    Ok(carried)
 }
 
 /// In `~/.ragon`: the old home folder that the user was told of, here or by the desktop app.
