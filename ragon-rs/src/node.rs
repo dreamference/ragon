@@ -3292,6 +3292,29 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6523: an overlong DNS label reaches the primary lookup"]
+    fn an_explicit_invalid_dns_label_does_not_wait() {
+        let browser = Fixed::new(vec![]);
+        let resolve_host = |host: String| {
+            let inputs = Inputs { configured: Some(host), ..Inputs::default() };
+            resolve(&inputs, &browser)
+        };
+        let invalid = format!("http://{}.localhost:8000", "x".repeat(64));
+        assert!(
+            matches!(resolve_host(invalid), Resolution::Refused(message) if message.contains("DNS label")),
+            "the configured DNS label must be rejected before attempting to connect"
+        );
+        for valid in [
+            format!("http://{}.localhost:8000", "x".repeat(63)),
+            format!("http://{}:8000", std::net::Ipv4Addr::LOCALHOST),
+            format!("http://[{}]:8000", std::net::Ipv6Addr::LOCALHOST),
+        ] {
+            assert_eq!(resolve_host(valid.clone()), Resolution::Host(valid));
+        }
+        assert!(browser.asked.borrow().is_empty());
+    }
+
+    #[test]
     fn a_blank_host_is_no_setting() {
         let browser = Fixed::new(vec![spark1()]);
         let inputs = Inputs { configured: Some(" ".into()), is_node: true, ..Inputs::default() };
