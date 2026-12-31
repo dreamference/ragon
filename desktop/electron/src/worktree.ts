@@ -569,6 +569,11 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
   if (await commonDir(root, historyEnv) !== sourceCommon || !(await userFs.samePath(path.resolve(admin, backlink), path.join(root, ".git")))) {
     throw new GitError("cannot verify the managed worktree's Git directory");
   }
+  // Git refuses a locked worktree with one --force, before removing any files.
+  // Leave the interrupted-removal record for attempts that can reach deletion.
+  const locked = await userFs.present(path.join(admin, "locked"));
+  if (locked === "unknown") throw new GitError(`cannot tell whether ${checkout} is locked: it is not removed`);
+  if (locked) throw new GitError(`${checkout} is a locked worktree: it is not removed`);
   const removal: Removal = { paths: [root, admin], inspected: new Set([admin]), checkoutLinks: new Set() };
   const marker = path.join(admin, "ragon-removing");
   const pending = name ? await userFs.readText(marker).catch((error: NodeJS.ErrnoException) => {

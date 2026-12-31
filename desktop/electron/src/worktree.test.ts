@@ -74,7 +74,7 @@ describe("managed worktrees", () => {
     expect(fs.existsSync(path.join(source, "ordinary.txt"))).toBe(false);
   });
 
-  it.fails("removes a worktree after a locked removal was refused and work continued (#6608)", async () => {
+  it("removes a worktree after a locked removal was refused and work continued (#6608)", async () => {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
     run(source, "worktree", "lock", checkout);
