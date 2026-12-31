@@ -513,12 +513,13 @@ impl Store {
         Err(format!("cannot write {}: {}", target.display(), last.map(|e| e.to_string()).unwrap_or_default()))
     }
 
-    /// Reads, changes and writes a record under the job's lock (a folder, created atomically),
+    /// Reads, changes and writes a record under the job's lock ([`RecordLock`]),
     /// so the runner, the job's own process and a `cancel` never lose each other's change.
     /// Returns the record as written, or None when there is no such job.
     pub fn update<F: FnOnce(&mut Value)>(&self, id: &str, change: F) -> Result<Option<Value>, String> {
         let dir = self.job_dir(id)?;
-        let _lock = DirLock::take(&dir.join("record.lock"))?;
+        // Not `record.lock`, the folder that earlier versions made as their lock.
+        let _lock = RecordLock::take(&dir.join("record.flock"))?;
         let Some(mut record) = self.read(id) else { return Ok(None) };
         change(&mut record);
         self.write(&record)?;
@@ -631,37 +632,36 @@ impl Store {
     }
 }
 
-/// A lock held while a folder exists. A lock older than a minute is from a dead process and is
-/// taken over.
-pub struct DirLock(PathBuf);
+/// The system's lock on a file, which ends with the process that holds it, so nobody has to judge
+/// whether a lock is stale. The file stays: a removed one could still be locked beside a new one.
+struct RecordLock(std::fs::File);
 
-impl DirLock {
-    pub fn take(path: &Path) -> Result<DirLock, String> {
+impl RecordLock {
+    fn take(path: &Path) -> Result<RecordLock, String> {
+        // Another account's file can be locked by who may only read it.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .or_else(|_| std::fs::File::open(path))
+            .map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
         for _ in 0..500 {
-            match std::fs::create_dir(path) {
-                Ok(()) => return Ok(DirLock(path.to_path_buf())),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let old = std::fs::metadata(path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age > Duration::from_secs(60));
-                    if old {
-                        let _ = std::fs::remove_dir(path);
-                        continue;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
+            match file.try_lock() {
+                Ok(()) => return Ok(RecordLock(file)),
+                Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+                Err(std::fs::TryLockError::Error(e)) => return Err(format!("cannot lock {}: {e}", path.display())),
             }
         }
         Err(format!("{} stayed locked", path.display()))
     }
 }
 
-impl Drop for DirLock {
+impl Drop for RecordLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir(&self.0);
+        // Closing alone does not end it while a child that is being started holds a copy.
+        let _ = self.0.unlock();
     }
 }
 
@@ -885,7 +885,6 @@ mod tests {
     /// Tracker #6835: several writers find the lock that a dead process left; one at a time gets in.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6835"]
     fn a_lock_left_by_a_dead_process_lets_one_writer_in_at_a_time() {
         use std::sync::Barrier;
         use std::sync::atomic::{AtomicUsize, Ordering};
