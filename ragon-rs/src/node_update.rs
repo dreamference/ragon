@@ -334,12 +334,12 @@ fn recover_swap(install: &NodeInstall, host: &dyn NodeHost) -> anyhow::Result<()
             host.sidecar_restore()?;
             std::fs::remove_dir_all(&failed)?;
         }
-        host.start_healthy()?;
-        if advisor {
+        let started = host.start_healthy();
+        if started.is_ok() && advisor {
             host.tell(&after_failure(install, host, Tree::Old));
         }
         std::fs::remove_file(&journal)?;
-        Ok(())
+        started
     })();
     host.start_pages(&pages);
     recovered
@@ -491,7 +491,14 @@ fn swap_stopped(
     }
     let swap_id = begin_swap(install, advisor).map_err(|error| restart(format!("could not record the node swap: {error:#}")))?;
     let journal = install.root.join(SWAP_RECORD);
+    let failed = install.root.join("failed");
+    let clear_settled_rollback = || {
+        if !failed.exists() && !ragon_node_package::models::pending(&install.models()) {
+            let _ = std::fs::remove_file(&journal);
+        }
+    };
     if let Err(e) = host.rename(&current, &previous) {
+        clear_settled_rollback();
         return Err(restart(format!("could not move the current version aside: {e}")));
     }
     if let Err(e) = host.rename(&staging, &current) {
@@ -504,6 +511,7 @@ fn swap_stopped(
                 previous.display()
             );
         }
+        clear_settled_rollback();
         return Err(restart(format!("could not put the new version in place: {e}")));
     }
     // The new tree's sidecars are prepared before anything of it runs; unprepared, it is not started.
@@ -525,7 +533,6 @@ fn swap_stopped(
             if let Err(e) = host.end_pages(pages) {
                 eprintln!("⚠️  {e:#}");
             }
-            let failed = install.root.join("failed");
             let _ = std::fs::remove_dir_all(&failed);
             // Whatever happens below, the service is started again from a `current` folder and
             // the error says which version that is.
@@ -591,9 +598,7 @@ fn swap_stopped(
                 }
             };
             let restarted = start && host.start_healthy().is_ok();
-            if restarted && !failed.exists() && !ragon_node_package::models::pending(&install.models()) {
-                let _ = std::fs::remove_file(&journal);
-            }
+            clear_settled_rollback();
             Ok(Outcome::RolledBack { reason: format!("{error:#}"), restarted })
         }
     }
@@ -1472,7 +1477,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6610: a settled rollback leaves a journal when the old service cannot start"]
     fn retry_clears_swap_journal_when_restored_old_version_cannot_start() {
         for (name, renames, starts) in [
             ("old-version-unhealthy", &[][..], &[1, 2][..]),
@@ -1498,7 +1502,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6610: interrupted recovery leaves the journal after restoring the old tree"]
     fn interrupted_recovery_clears_swap_journal_even_when_the_old_service_stays_down() {
         let install = node("interrupted-unhealthy-old-version");
         let mut updating = host(&install, 0, &[]);
