@@ -552,9 +552,10 @@ jobs:
         working-directory: desktop/electron
         shell: bash -eo pipefail {0}
         run: |
-          # python3-pil: phase3's pictures are put together with it. bubblewrap: an office file's preview
-          # (backlog-31) converts under it with the network unshared.
-          sudo apt-get install -y --no-install-recommends xvfb bubblewrap python3-pil
+          # phase3 calls python3 from setup-python to assemble preview screenshots.
+          python3 -m pip install Pillow
+          # An office file's preview (backlog-31) converts under bubblewrap with the network unshared.
+          sudo apt-get install -y --no-install-recommends xvfb bubblewrap
           # Ubuntu 24.04 refuses bwrap a user namespace without a profile. The one `ragon-admin host setup`
           # installs, for bwrap alone: turning the restriction off for the machine would also take it
           # from the packaged-app steps below, which are there to pass under it.
