@@ -4081,6 +4081,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// Tracker #4977: a job index or request receipts that cannot be read are not written over.
+    #[test]
+    #[should_panic(expected = "bug #4977")]
+    fn jobs_4977_an_unreadable_store_is_refused_and_left_as_it_is() {
+        let node = "11111111-1111-4111-8111-111111111111";
+        let row = json!({ "id": "0123456789abcdef", "node": node, "action": "chat.stop",
+            "admin": { "id": "u1", "username": "ana" },
+            "started": "2026-12-01T00:00:00Z", "ended": null, "state": "running" });
+        let key = "ab".repeat(32);
+        let start = |request_key: Option<&str>| {
+            let mut request = json!({ "op": "job.start", "node": node, "action": "diag.bundle",
+                "inputs": { "node": node }, "admin": { "id": "u1", "username": "ana" } });
+            if let Some(key) = request_key {
+                request["requestKey"] = json!(key);
+            }
+            request
+        };
+        let cases = [
+            ("index.json", "not JSON", json!({ "op": "job.index", "record": row })),
+            ("index.json", "{}", start(None)),
+            ("receipts.json", "not JSON", json!({ "op": "job.index", "record": row, "requestKey": key })),
+            ("receipts.json", "[]", start(Some(&key))),
+            ("receipts.json", "not JSON", json!({ "op": "job.reserve", "node": node, "action": "diag.bundle",
+                "inputs": { "node": node }, "requestKey": key })),
+            ("receipts.json", "not JSON", json!({ "op": "job.claimed", "requestKey": key })),
+            ("receipts.json", "not JSON", json!({ "action": "model.list", "inputs": {}, "requestKey": key })),
+        ];
+        let mut wrong = Vec::new();
+        for (file, damaged, request) in cases {
+            let home = temp_home("unreadable-store");
+            let path = jobs_dir(&home).join(file);
+            std::fs::create_dir_all(jobs_dir(&home)).unwrap();
+            std::fs::write(&path, damaged).unwrap();
+            let answer = run_one(&home, &request);
+            let kept = std::fs::read_to_string(&path).unwrap() == damaged;
+            // A refused start leaves no job record behind.
+            let records = std::fs::read_dir(jobs_dir(&home)).unwrap().filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name().into_string().unwrap();
+                name.len() == 21 && name.ends_with(".json")
+            });
+            let records = records.count();
+            if answer["ok"] != false || answer["summary"] != BUSY_UNREADABLE_MSG || !kept || records != 0 {
+                wrong.push(format!("{request} on {file} holding {damaged}: kept={kept} records={records}: {answer}"));
+            }
+            let _ = std::fs::remove_dir_all(&home);
+        }
+        assert!(wrong.is_empty(), "bug #4977:\n{}", wrong.join("\n"));
+    }
+
     /// Tracker #6151.
     #[test]
     fn jobs_6151_writers_at_once_lose_no_row_no_end_and_no_receipt() {
