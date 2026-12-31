@@ -702,6 +702,8 @@ mod platform {
                 .as_ref()
                 .and_then(crate::remote_join::untrust_lines),
             watchdog: watchdog_program(),
+            systemctl: Some("systemctl".into()),
+            docker: Some("docker".into()),
         };
         run_with_paths(ragon_node_locator::home_dir().as_deref(), options, bin, codex_home, paths)
     }
@@ -713,6 +715,9 @@ mod platform {
         system_trust: Option<(String, String)>,
         /// Root's copy of the primary's watchdog, and the program that gives root's rights.
         watchdog: Option<(PathBuf, PathBuf)>,
+        /// `systemctl` and `docker`, for the user units and containers that no `ragon-admin` step takes down.
+        systemctl: Option<PathBuf>,
+        docker: Option<PathBuf>,
     }
 
     fn watchdog_program() -> Option<(PathBuf, PathBuf)> {
@@ -1004,6 +1009,13 @@ mod platform {
         run_with_paths(Some(home), options, bin, Some(&home.join(".ragon")), paths)
     }
 
+    /// The same with a `systemctl` and a `docker` of the caller's.
+    #[cfg(test)]
+    pub fn run_with_host(home: &Path, options: &Options, bin: &Path, systemctl: PathBuf, docker: PathBuf) -> i32 {
+        let paths = UninstallPaths { systemctl: Some(systemctl), docker: Some(docker), ..UninstallPaths::default() };
+        run_with_paths(Some(home), options, bin, Some(&home.join(".ragon")), paths)
+    }
+
     /// The same with a `RAGON_VENV` of the caller's.
     #[cfg(test)]
     pub fn run_with_venv(home: &Path, options: &Options, bin: &Path, venv: PathBuf) -> i32 {
@@ -1277,7 +1289,7 @@ mod platform {
 #[cfg(not(windows))]
 pub use platform::{not_an_install, run_at};
 #[cfg(all(test, not(windows)))]
-use platform::{DOOR_BY_HAND, run_with_venv, run_with_watchdog, stop_node};
+use platform::{DOOR_BY_HAND, run_with_host, run_with_venv, run_with_watchdog, stop_node};
 
 /// The closing lines when a step of the node failed: what the next run needs is still there, as on a Mac.
 #[cfg(not(windows))]
@@ -2272,6 +2284,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(code, 0);
         assert!(!advisor_left, "the recorded advisor binary survived node uninstall");
+    }
+
+    /// #5006: the user units and containers of the node. What runs from this install goes, while its venv
+    /// is still there; what someone set up apart from it, or whose origin cannot be told, stays and the
+    /// run does not report a clean removal.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "bug #5006"]
+    fn a_node_uninstall_stops_every_service_the_install_started() {
+        use std::os::unix::fs::PermissionsExt;
+        for foreign in [false, true] {
+            let (home, bin) = node_home(if foreign { "units-foreign" } else { "units" }, "no such command");
+            let venv = home.join(".local/share/dreamference/venv");
+            let units = home.join(".config/systemd/user");
+            std::fs::create_dir_all(&units).unwrap();
+            let unit = |name: &str, exec: Option<String>| {
+                let exec = exec.map(|exec| format!("[Service]\nExecStart={exec}\n")).unwrap_or_default();
+                std::fs::write(units.join(name), format!("[Unit]\nDescription=x\n{exec}")).unwrap();
+            };
+            // As the package writes them: by the link, by the venv's python, by the client; a timer
+            // a path and a socket unit go with the service of their name.
+            unit("ragon-forge.service", Some(format!("{} forge run", home.join(".local/bin/ragon-admin").display())));
+            unit("ragon-accounts.service", Some(format!("{}/bin/python -m dreamference.accounts.accounts_service", venv.display())));
+            unit("ragon-app-server.service", Some(format!("\"{}\" app-server", bin.join("ragon").display())));
+            unit("ragon-forge-mirror.service", Some("%h/.local/bin/ragon-admin forge github-mirror --run".to_string()));
+            unit("ragon-forge-mirror.path", None);
+            unit("ragon-forge-tick.service", Some(format!("{}/bin/ragon-admin forge tick", venv.display())));
+            unit("ragon-forge-tick.timer", None);
+            unit("ragon-accounts.socket", None);
+            let ours = ["ragon-accounts.service", "ragon-accounts.socket", "ragon-app-server.service", "ragon-forge-mirror.path", "ragon-forge-mirror.service", "ragon-forge-tick.service", "ragon-forge-tick.timer", "ragon-forge.service"];
+            let theirs: &[&str] = if foreign { &["ragon-matrix-tls.service", "ragon-night.service", "ragon-night.timer"] } else { &[] };
+            if foreign {
+                unit("ragon-matrix-tls.service", Some("socat TCP-LISTEN:1 TCP:127.0.0.1:2".to_string()));
+                unit("ragon-night.service", Some("/opt/other/venv/bin/ragon-admin night run".to_string()));
+                unit("ragon-night.timer", None);
+            }
+            let program = |name: &str, body: String| {
+                let path = home.join(name);
+                std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                path
+            };
+            let log = home.join("host.log");
+            let admin = venv.join("bin/ragon-admin");
+            let systemctl = program("systemctl", format!(
+                "[ -x '{}' ] || echo 'after the venv went' >> '{log}'\necho \"systemctl $*\" >> '{log}'\n",
+                admin.display(), log = log.display()));
+            let containers = if foreign { "mine\\t\\nother\\tnode-2\\nours\\tnode-1\\n" } else { "ours\\tnode-1\\n" };
+            let docker = program("docker", format!(
+                "echo \"docker $*\" >> '{log}'\nif [ \"$1\" = ps ]; then printf '{containers}'; fi\n", log = log.display()));
+            let options = Options { node: true, yes: true, ..Options::default() };
+            let code = run_with_host(&home, &options, &bin, systemctl, docker);
+            let log = std::fs::read_to_string(&log).unwrap_or_default();
+            let left: Vec<_> = ours.iter().filter(|name| units.join(name).exists()).collect();
+            assert!(left.is_empty(), "units of this install are still there: {left:?}");
+            for name in ours {
+                assert!(log.contains(&format!("systemctl --user disable --now {name}\n")), "{name}: {log}");
+            }
+            for name in theirs {
+                assert!(units.join(name).exists() && !log.contains(name), "{name} is not this install's: {log}");
+            }
+            assert!(!log.contains("after the venv went"), "{log}");
+            assert!(log.contains("docker rm -f ours\n"), "{log}");
+            assert!(!log.contains("rm -f mine") && !log.contains("rm -f other"), "{log}");
+            assert_eq!(code, i32::from(foreign), "what stays is named, and the run says so: {log}");
+            assert!(!venv.join("bin/ragon-admin").exists() && !bin.join("ragon").exists(), "what is not ours holds nothing up");
+            let _ = std::fs::remove_dir_all(&home);
+        }
     }
 
     /// The watchdog goes before the services that it would start again, through its own uninstall.
