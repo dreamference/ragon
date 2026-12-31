@@ -432,10 +432,17 @@ def signing(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in tools are shell scripts")
+@pytest.mark.xfail(
+    sys.platform == "darwin",
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6581: BSD grep misses the signature marker in a UTF-8 locale",
+)
 def test_a_built_tarball_is_signed_whole_and_nothing_of_it_is_started(
     tmp_path, signing, monkeypatch
 ):
     """#3944: the signing job has the identity, so no program of the tarball may run there."""
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
     monkeypatch.setenv("MAC_SIGN_IDENTITY", "ABCDEF")
     monkeypatch.setenv("MAC_SIGN_KEYCHAIN", "/tmp/k.keychain")
     with tarfile.open(signing) as tar:
