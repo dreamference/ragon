@@ -33,7 +33,7 @@ def _start(monkeypatch, cmd, docker=None, pressure=None, mgr=None, **kwargs):
     """
     mgr = mgr or VLLMServerManager()
     runs, popens = [], []
-    docker = docker or (lambda c: subprocess.CompletedProcess(c, 0))
+    docker = docker or (lambda c: subprocess.CompletedProcess(c, 0, "", ""))
     monkeypatch.setattr(mgr, "is_docker_available", lambda: True)
     monkeypatch.setattr(mgr, "ensure_docker_image", lambda img=DEFAULT_VLLM_IMAGE: True)
     monkeypatch.setattr("dreamference.hardware.download_model", lambda *a, **k: None)
