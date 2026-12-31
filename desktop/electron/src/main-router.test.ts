@@ -1489,7 +1489,7 @@ it("cleans up no checkout that another window has reserved (bug #6311)", async (
   expect(left()).toEqual(["moving", "sending", "started"]);
 });
 
-it.fails("refuses another window's Send while the clean-up removes its checkout (bug #6311)", async () => {
+it("refuses another window's Send while the clean-up removes its checkout (bug #6311)", async () => {
   const { handle, other, links, cleanUp, left } = await cleanupFixture(["unused", "started"], 1);
   const { checkout } = links.unused;
   const use = (id: string | null, roots: string[]) => handle({ type: "worktree/reservation", operation: "use", thread: id, roots }, other);

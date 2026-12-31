@@ -112,7 +112,8 @@ export class WorktreeCleanup {
     readConfig: () => Promise<unknown>,
     resolveRoot: (root: string | null) => string,
     readThread: (threadId: string) => Promise<unknown>,
-    inUse: (threadId: string, checkout: string) => boolean,
+    /** Holds the chat and its checkout against a send or a hand-off until the answer is called; null while they are in use. */
+    claim: (threadId: string, checkout: string) => (() => void) | null,
     /** The agent home whose sessions keep the checkout they work in. */
     home: string | null,
   ): Promise<CleanupResult> {
@@ -167,20 +168,23 @@ export class WorktreeCleanup {
           break;
         }
         // The chat may be open in another window, and a turn, a send or a hand-off may have started after the window's list was made, or while the reply was on its way.
-        if (status.state === "active" || inUse(owner, checkout)) continue;
-        // An unknown status uses up its slot, so a newer checkout is not removed in its place.
-        excess -= 1;
-        if (status.state === "unknown") {
-          if (!statusFailureShown) result.errors.push(status.reason);
-          statusFailureShown = true;
-          continue;
-        }
+        const release = status.state === "active" ? null : claim(owner, checkout);
+        if (!release) continue;
         try {
+          // An unknown status uses up its slot, so a newer checkout is not removed in its place.
+          excess -= 1;
+          if (status.state === "unknown") {
+            if (!statusFailureShown) result.errors.push(status.reason);
+            statusFailureShown = true;
+            continue;
+          }
           const snapshot = await worktree.remove(sourceRoot, checkout, root, owner, home);
           saved.worktreeThreads[owner] = { ...saved.worktreeThreads[owner], snapshot };
           result.removed.push({ thread: owner, checkout: saved.worktreeThreads[owner].checkout, snapshot });
         } catch (error) {
           result.errors.push(error instanceof Error ? error.message : String(error));
+        } finally {
+          release();
         }
       }
       if (result.removed.length) {

@@ -200,7 +200,7 @@ async function open(): Promise<void> {
     if (message.type === "worktree/cleanup") {
       return cleanup.run(message as unknown as CleanupRequest, prefsStore,
         async () => answers("config/read", {}), (root) => root ?? checkouts,
-        async (threadId) => ({ result: answers("thread/read", { threadId, includeTurns: false }) }), () => false, path.join(dir, "no-agent-home"));
+        async (threadId) => ({ result: answers("thread/read", { threadId, includeTurns: false }) }), () => () => undefined, path.join(dir, "no-agent-home"));
     }
     if (message.type === "prefs/read") return prefsStore.read();
     if (message.type === "prefs/write") return prefsStore.write(message.values);

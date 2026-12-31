@@ -924,7 +924,7 @@ export function createMessageHandler({
   /** Settles when the handoff in progress has ended; null while there is none. */
   let handoffInProgress: Promise<void> | null = null;
   const checkoutReservations = new Map<string, {
-    owner: BrowserWindow; operation: "move" | "use"; thread: string | null; roots: string[];
+    owner: BrowserWindow; operation: "move" | "use" | "cleanup"; thread: string | null; roots: string[];
     moving: boolean; release: () => void;
   }>();
   const rootKey = (root: string) => process.platform === "win32" ? path.normalize(root).toLowerCase() : root;
@@ -1320,9 +1320,15 @@ export function createMessageHandler({
         return worktreeCleanup.run(message, prefs, async () => {
           const reply = await server.request("config/read", {}) as { result?: unknown; error?: unknown };
           return reply.error ? null : reply.result;
-        }, worktreeRoot, (threadId) => server.request("thread/read", { threadId, includeTurns: false }), (threadId, checkout) =>
-          server.isWorking(threadId) || hub.owner(threadId) !== null ||
-          [...checkoutReservations.values()].some((entry) => entry.thread === threadId || entry.roots.includes(rootKey(checkout))), codexHome());
+        }, worktreeRoot, (threadId) => server.request("thread/read", { threadId, includeTurns: false }), (threadId, checkout) => {
+          const root = rootKey(checkout);
+          if (server.isWorking(threadId) || hub.owner(threadId) !== null ||
+            [...checkoutReservations.values()].some((entry) => entry.thread === threadId || entry.roots.includes(root))) return null;
+          const id = crypto.randomUUID();
+          const release = () => { checkoutReservations.delete(id); };
+          checkoutReservations.set(id, { owner: own, operation: "cleanup", thread: threadId, roots: [root], moving: false, release });
+          return release;
+        }, codexHome());
       case "worktree/remove":
         return worktreeCleanup.remove(message, prefs, folder, worktreeRoot, codexHome());
       case "worktree/restore":
@@ -1389,6 +1395,7 @@ export function createMessageHandler({
         for (const [id, entry] of checkoutReservations) {
           if (id === message.reservation || (message.operation === "use" && entry.operation === "use")) continue;
           if (!(message.thread && message.thread === entry.thread) && !roots.some((root) => entry.roots.includes(root))) continue;
+          if (entry.operation === "cleanup") throw new Error("This checkout is being cleaned up. Try again when the clean-up finishes.");
           throw new Error(entry.operation === "move"
             ? "This checkout is being handed off. Try again when the move finishes."
             : "Stop the turn in this checkout before handing the chat off.");

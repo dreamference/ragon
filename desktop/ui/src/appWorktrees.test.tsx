@@ -179,7 +179,7 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
         } catch (error) {
           return { error: { code: error instanceof Error && "code" in error ? error.code : -32000, message: error instanceof Error ? error.message : String(error) } };
         }
-      }, (threadId) => busy.isWorking(threadId), path.join(dir, "no-agent-home"));
+      }, (threadId) => (busy.isWorking(threadId) ? null : () => undefined), path.join(dir, "no-agent-home"));
     }
     if (message.type === "test/wait-for-source-git") return sourceGit;
     if (message.type === "prefs/read") return { ...storedPrefs };
