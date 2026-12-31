@@ -150,7 +150,9 @@ def test_an_existing_pdf_at_a_long_ordinary_path_is_opened(
 def test_a_file_that_cannot_be_read_names_the_filesystem_error(desk_check, tmp_path, capsys):
     missing = tmp_path / "gone.pdf"
 
-    assert desk_check.check([str(missing)], root=tmp_path, worker_command=None, docs_command=None) == 2
+    assert (
+        desk_check.check([str(missing)], root=tmp_path, worker_command=None, docs_command=None) == 2
+    )
 
     assert f"Could not open gone.pdf: {os.strerror(2)}." in capsys.readouterr().out
 
