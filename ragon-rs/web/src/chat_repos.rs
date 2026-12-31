@@ -3298,8 +3298,8 @@ async fn release_idle_checkouts(server: &Server, settings: &ChatReposSettings, l
 }
 
 /// Removes the worktree of `record` when it is certain that its threads have rested since
-/// `idle_before`, that nothing in it is uncommitted and that the forge has its commits. `None`: kept,
-/// also when any of these cannot be read. Caller holds the repository's mutex.
+/// `idle_before`, that nothing in it is uncommitted or ignored by git and that the forge has its commits.
+/// `None`: kept, also when any of these cannot be read. Caller holds the repository's mutex.
 async fn release_checkout(server: &Server, record: &CheckoutRecord, forge_repo: &ForgeRepo, idle_before: u64) -> Option<()> {
     let codex_home = &server.config.codex_home;
     let dir = Path::new(&record.dir);
@@ -3310,7 +3310,7 @@ async fn release_checkout(server: &Server, record: &CheckoutRecord, forge_repo: 
     if record.branch.is_some() && checkout_branch_mismatch(server, dir, record.branch.as_deref()).await.is_some() {
         return None;
     }
-    let status = ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"];
+    let status = ["status", "--porcelain", "--untracked-files=all", "--ignored", "--ignore-submodules=none"];
     if !run_git_checked(server, Some(dir), &status, false).await.ok()?.trim().is_empty() {
         return None;
     }
@@ -3326,7 +3326,11 @@ async fn release_checkout(server: &Server, record: &CheckoutRecord, forge_repo: 
     if !load_index(codex_home).contains(record) {
         return None;
     }
-    // Without `--force` git itself refuses a worktree that is no longer clean.
+    // Without `--force` git itself refuses a worktree that is no longer clean, but it deletes ignored
+    // files without a word, so those are looked for again.
+    if !run_git_checked(server, Some(dir), &status, false).await.ok()?.trim().is_empty() {
+        return None;
+    }
     run_git_checked(server, Some(&base_git), &["worktree", "remove", &record.dir], false).await.ok()?;
     server.chat_repos.revoke_full_access(&record.thread);
     Some(())
@@ -9884,7 +9888,6 @@ mod tests {
     /// on the same branch. One that is in use, changed or unpublished, that holds files git ignores,
     /// or whose chats cannot be read, keeps its folder and its place.
     #[tokio::test]
-    #[should_panic(expected = "#6059: a file git ignores is in it")]
     async fn refs_for_pruning_only_release_old_clean_published_checkouts() {
         const DAY: u64 = 86_400;
         let s = scratch("release-idle");
