@@ -205,6 +205,19 @@ describe("Revert the turn, in the repository the chat's folder is in (#2804)", {
     return run(folder, "diff");
   };
 
+  it.fails("#5881 keeps turn history when the reverted change is staged", async () => {
+    const repo = repository(path.join(dir, "repo"));
+    const diff = edited(repo, "a.txt");
+    run(repo, "add", "a.txt");
+    await revert(repo, diff);
+    await until(() => host.textContent?.includes("Unstage") && host.textContent?.includes("try Revert again")
+      || requests.some((request) => request.method === "thread/revert"), "the revert result");
+    expect(requests.map((request) => request.method)).not.toContain("thread/revert");
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha, edited\n");
+    expect(run(repo, "show", ":a.txt")).toBe("alpha, edited\n");
+    expect(host.textContent).toContain("Unstage the related changes");
+  });
+
   it("changes nothing in a repository below a folder that is in none", async () => {
     const child = repository(path.join(dir, "folder", "child"));
     const diff = edited(child, "a.txt");
