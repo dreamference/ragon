@@ -247,6 +247,20 @@ pub async fn call(addr: &str, method: &str, path: &str, headers: &[(&str, &str)]
     Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
 }
 
+/// Delivers a counts-only observation to the node's local accounts service.
+pub(crate) async fn report_sessions(addr: &str, service_key: &str, refresh: &str, count: usize) {
+    if !addr.parse::<std::net::SocketAddr>().is_ok_and(|addr| addr.ip().is_loopback())
+        || !service_key.starts_with("sk-ragon-")
+    {
+        return;
+    }
+    let authorization = format!("Bearer {service_key}");
+    let headers = [("Authorization", authorization.as_str()), ("X-Ragon-Web-Session", refresh)];
+    let body = json!({ "sessions": count }).to_string();
+    let request = call(addr, "POST", "/internal/usage/web-sessions", &headers, Some(("application/json", &body)));
+    let _ = tokio::time::timeout(Duration::from_millis(500), request).await;
+}
+
 /// The `Retry-After` of a raw answer: the seconds a sign-in limit asks the caller to wait.
 pub fn retry_after(raw: &[u8]) -> Option<String> {
     let head = String::from_utf8_lossy(raw.windows(4).position(|window| window == b"\r\n\r\n").map_or(raw, |end| &raw[..end])).into_owned();
@@ -750,6 +764,34 @@ fn refuses(status: u16, answer: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn usage_sender_posts_only_the_count_to_loopback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let stub = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"{\"sessions\":2}") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").await.unwrap();
+            String::from_utf8(request).unwrap()
+        };
+        let report = super::report_sessions(&addr, "sk-ragon-fixture", "opaque-fixture", 2);
+        let ((), request) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(report, stub)
+        }).await.unwrap();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("POST /internal/usage/web-sessions HTTP/1.1\r\n"));
+        assert!(head.contains("\r\nAuthorization: Bearer sk-ragon-fixture\r\n"));
+        assert!(head.contains("\r\nX-Ragon-Web-Session: opaque-fixture\r\n"));
+        assert_eq!(body, r#"{"sessions":2}"#);
+        assert!(!crate::accounts_forward::forwarded("/internal/usage/web-sessions"));
+    }
+
+
     use super::*;
 
     #[test]

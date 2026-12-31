@@ -60,6 +60,7 @@ struct Inner {
     change_gate: Option<Arc<tokio::sync::Notify>>,
     /// The client address every grant was counted against, in order.
     peers: Vec<IpAddr>,
+    session_counts: Vec<(String, usize)>,
     /// Accounts whose right password the listener must refuse (another account than the served one).
     others: Vec<String>,
     /// Refresh tokens whose session the primary ended (a reset, a password change, a revoke there).
@@ -151,6 +152,11 @@ impl Accounts for StandIn {
                 }),
                 _ => Grant::Denied,
             }
+        })
+    }
+    fn report_sessions<'a>(&'a self, refresh: &'a str, count: usize) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.inner.lock().unwrap().session_counts.push((refresh.to_string(), count));
         })
     }
     fn dummy_grant<'a>(&'a self, _password: &'a str) -> BoxFuture<'a, ()> {
@@ -266,6 +272,19 @@ fn rig_with(limits: public_limits::Config, sessions: public_session::Config, flo
 fn rig() -> Rig {
     let limits = public_limits::Config { signin_per_addr_per_min: 10_000, api_per_session_per_min: 10_000, ..Default::default() };
     rig_with(limits, public_session::Config::default(), 500)
+}
+
+#[tokio::test]
+async fn successful_public_signins_report_the_live_web_session_count() {
+    let r = rig();
+    let peer = IpAddr::from([192, 0, 2, 1]);
+    assert_eq!(r.svc.signin(peer, "ann", GOOD).await.1, Why::Signed);
+    assert_eq!(r.svc.signin(peer, "ann", GOOD).await.1, Why::Signed);
+    assert_ne!(r.svc.signin(peer, "ann", "a wrong password!").await.1, Why::Signed);
+    let primary = r.accts.inner.lock().unwrap();
+    let counts: Vec<_> = primary.session_counts.iter().map(|(_, count)| *count).collect();
+    assert_eq!(counts, [1, 2]);
+    assert!(primary.session_counts.iter().all(|(credential, _)| credential.starts_with("refresh-secret-")));
 }
 
 impl Rig {

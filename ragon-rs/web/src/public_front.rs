@@ -160,6 +160,14 @@ impl Accounts for LiveAccounts {
         })
     }
 
+    fn report_sessions<'a>(&'a self, refresh: &'a str, count: usize) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let Some(config) = &self.server.config.user_config else { return };
+            let Ok(key) = std::fs::read_to_string(config.with_file_name("service-key")) else { return };
+            crate::web_login::report_sessions(&self.server.config.accounts_addr, key.trim(), refresh, count).await;
+        })
+    }
+
     fn dummy_grant<'a>(&'a self, _password: &'a str) -> BoxFuture<'a, ()> {
         // The accounts service checks unknown names against its own dummy record; the listener's
         // answer floor (`public_signin::DEFAULT_FLOOR_MS`) evens out the rest.

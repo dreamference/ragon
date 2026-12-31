@@ -169,6 +169,10 @@ pub trait Accounts: Send + Sync + 'static {
     /// The password grant of AUTH §5.4 for the canonical name, counted at the primary against the
     /// internet client's address `addr` (its persistent limits, PW-43), never as the node itself.
     fn grant<'a>(&'a self, addr: IpAddr, account: &'a str, password: &'a str) -> BoxFuture<'a, Grant>;
+    /// Reports an observation over the node's local accounts connection, when available.
+    fn report_sessions<'a>(&'a self, _refresh: &'a str, _count: usize) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
     /// The same work as `grant` against a dummy record, whose answer is discarded.
     fn dummy_grant<'a>(&'a self, password: &'a str) -> BoxFuture<'a, ()>;
     /// Changes the password after checking the old one; false when refused. The store enforces
@@ -767,11 +771,19 @@ impl Service {
         }
     }
 
+    async fn report_usage(&self) {
+        let counts = lock(&self.store).usage_counts(self.now());
+        for (refresh, count) in counts {
+            self.accounts.report_sessions(&refresh, count).await;
+        }
+    }
+
     /// Ends every session past a lifetime and revokes their tokens: run it on a timer, so a session
     /// nobody touches is revoked too (PW-30).
     pub async fn sweep(&self) -> usize {
         let n = lock(&self.store).sweep(self.now());
         self.flush_revocations().await;
+        self.report_usage().await;
         n
     }
 
@@ -912,6 +924,7 @@ impl Service {
                     // The tokens were queued for revocation by the store.
                     return (Reply::failure(401, None), Why::StoreFull);
                 };
+                self.report_usage().await;
                 let notice = lock(&self.limiter).record_success(addr, name, self.now());
                 let mut body = json!({ "username": view.account, "role": view.role, "csrf": view.csrf, "must_change": view.must_change });
                 if let Some(n) = notice {

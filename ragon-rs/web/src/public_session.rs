@@ -233,6 +233,16 @@ impl Store {
         Ok((id, view))
     }
 
+    /// One opaque refresh credential and the number of unexpired sessions for each account.
+    pub(crate) fn usage_counts(&self, now: u64) -> Vec<(String, usize)> {
+        let mut counts = BTreeMap::new();
+        for entry in self.sessions.values().filter(|entry| !self.over(&entry.view, now.max(self.high))) {
+            let (_, count) = counts.entry(&entry.view.account).or_insert((&entry.tokens.refresh, 0));
+            *count += 1;
+        }
+        counts.into_values().map(|(refresh, count)| (refresh.clone(), count)).collect()
+    }
+
     /// The live session of a cookie id, with its idle time restarted. An expired session is ended
     /// and its tokens queued for revocation.
     pub fn lookup(&mut self, id: &str, now: u64) -> Option<View> {
