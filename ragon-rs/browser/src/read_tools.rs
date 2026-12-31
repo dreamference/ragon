@@ -10023,7 +10023,12 @@ mod tests {
                 "params": {"type": "alert", "message": "Fixture alert"}});
             write!(rig.started.lock().unwrap()[0].injector, "{event}\0").unwrap();
         };
-        let snapshot = || Bu29::text(&rig.call("browser_snapshot", json!({})));
+        // What `serve` adds to a result: the harness's own call path leaves it out.
+        let added = || crate::mcp::with_session_lines(&rig.dispatcher, ToolOutput::ok("")).text;
+        let snapshot = || {
+            rig.call("browser_snapshot", json!({}));
+            added()
+        };
         event("Page.javascriptDialogOpening");
         for _ in 0..2 {
             let text = snapshot();
@@ -10035,7 +10040,8 @@ mod tests {
         event("Page.javascriptDialogOpening");
         assert!(snapshot().contains("an alert dialog"));
         rig.call("browser_close", json!({}));
-        let text = Bu29::text(&rig.open(false));
+        rig.open(false);
+        let text = added();
         assert!(!text.contains("dialog"), "{text}");
     }
 
