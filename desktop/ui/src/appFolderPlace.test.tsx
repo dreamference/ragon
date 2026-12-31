@@ -12,6 +12,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as realGit from "../../electron/src/git";
+import { Prefs } from "../../electron/src/prefs";
+import { WorktreeCleanup, type CleanupRequest } from "../../electron/src/worktree-cleanup";
 import { installMain, settled, sent, type Sent } from "./desktopMain.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -103,12 +105,31 @@ async function open({ chats, target = null, desktop = {}, main = () => undefined
       default: return {};
     }
   };
+  const cleanup = new WorktreeCleanup();
+  const retention = new Prefs(path.join(dir, "retention-prefs"));
+  const save = (values: unknown) => {
+    if (refuseWrites) throw new Error("the preferences cannot be written");
+    stored = { ...stored, ...(values as Record<string, unknown>) };
+    return { ...stored };
+  };
   installMain(path.join(dir, "home"), async (message) => {
     if (message.type === "prefs/read") return { ...stored };
-    if (message.type === "prefs/write") {
-      if (refuseWrites) throw new Error("the preferences cannot be written");
-      stored = { ...stored, ...(message.values as Record<string, unknown>) };
-      return { ...stored };
+    if (message.type === "prefs/write") return cleanup.serialize(() => save(message.values));
+    if (message.type === "worktree/cleanup") {
+      return cleanup.run(message as unknown as CleanupRequest, {
+        readWorktreeProtection: () => {
+          retention.write({
+            pinnedThreads: stored.pinnedThreads ?? [],
+            permanentWorktrees: stored.permanentWorktrees ?? [],
+            worktreeThreads: stored.worktreeThreads ?? {},
+          });
+          return retention.readWorktreeProtection();
+        },
+        write: (values) => {
+          save(values);
+          return retention.write(values);
+        },
+      }, async () => answers("config/read", {}), (root) => root ?? path.join(dir, "checkouts"));
     }
     if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: path.join(dir, "ask") };
     if (message.type === "work/target") return target ? { cwd: target.cwd, thread: target.id } : { cwd: null };
