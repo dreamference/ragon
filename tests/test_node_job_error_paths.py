@@ -238,7 +238,7 @@ def test_a_job_the_other_node_has_pruned_is_no_longer_offered(monkeypatch):
 
 
 def _node_lists(monkeypatch, rows: list[dict], code: int = 0) -> None:
-    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: [{"node": "n1"}]))
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: [{"node": "n1", "name": "box"}]))
     said = "".join(json.dumps(row) + "\n" for row in rows)
     monkeypatch.setattr(
         NodePairing,
