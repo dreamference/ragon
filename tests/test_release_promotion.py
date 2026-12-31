@@ -159,3 +159,34 @@ def test_resume_requires_one_release_at_the_proven_commit(tmp_path, phase):
     else:
         assert result.returncode == 0
         assert output.read_text().strip() == f"phase={phase}"
+
+
+def test_the_plan_pin_holds_in_a_checkout_with_crlf(tmp_path, monkeypatch):
+    """#5088: a Windows checkout can end the hashed helpers with CRLF."""
+    (tmp_path / "scripts").mkdir()
+    for path in (ROOT / "scripts").iterdir():
+        if path.is_file():
+            data = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+            (tmp_path / "scripts" / path.name).write_bytes(data)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+    test_release_cannot_build()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "test_verify_private_draft",
+        "test_resume_requires_one_release_at_the_proven_commit",
+    ],
+)
+def test_a_windows_machine_skips_the_linux_promotion_script_tests(monkeypatch, name):
+    """#5088: the bash promotion tests skip on Windows even when jq is installed."""
+    import runpy
+    import shutil
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(shutil, "which", lambda _cmd: r"C:\Program Files\jq\jq.exe")
+    loaded = runpy.run_path(__file__)
+    marks = [mark for mark in loaded[name].pytestmark if mark.name == "skipif"]
+    assert len(marks) == 1 and marks[0].args == (True,)
