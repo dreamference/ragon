@@ -1190,6 +1190,18 @@ async fn an_older_direct_chat_that_somebody_else_left_is_not_given_to_who_stays(
     assert!(sent.len() == 1 && sent[0].contains("cannot tell") && sent[0].contains("new direct chat"), "{sent:?}");
 }
 
+/// One person is allowed, but somebody else was in the room and left: whose it was is not shown (#2676).
+#[tokio::test]
+#[ignore = "bug #2676"]
+async fn bug_2676_an_older_direct_chat_that_somebody_left_is_not_given_to_the_one_allowed_person() {
+    let mut rig = older_chat("older-one-left", &[EVE]).await;
+    rig.stand.set(&[(BOT, "join"), (OWNER, "leave"), (EVE, "join")]);
+    rig.renderer.render(answer()).await;
+    assert_eq!(rig.sent(), Vec::<String>::new());
+    rig.says("!older:x", EVE, "what was it?").await;
+    assert_eq!((rig.heard(), rig.left("!older:x"), whose(&rig)), (vec![], 1, None));
+}
+
 /// With groups on, a room whose history the bot cannot close is a group, and the bot says so once.
 #[tokio::test]
 async fn a_room_later_joiners_can_read_is_a_group_from_the_start() {
