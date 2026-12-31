@@ -594,7 +594,132 @@ The launcher stops refusing `login` and `logout` (`ragon-rs/src/lib.rs:148-154`,
 - Role user, marked "service" in `list`, cannot sign in at the screen (the password grant refuses it with `invalid_grant`).
 - Its key sits in a file under the node's state dir, mode `0600`, readable by the node's login user whose units run the nights.
 - Readers: Night Shift (`dreamference/night_shift/night_shift_task_run.py:932`, `:1020`), the SWE-bench harness (`swe_bench_instance_run.py:1385`), the egress audit (`dreamference/audit/egress_audit.py:358`), the Codex test runner (`codex_test_runner.py:91`, `:531`; `codex_runner.py:78`) and the first-run check (`first_run.py:189`). Each sets `RAGON_API_KEY` from the file for the `ragon` it starts.
-- Bots are service accounts only; there are no human-like bot users (owner 2026-11-19).
+- Bots are service accounts only; there are no human-like bot users (owner 2026-11-19). One exception since 0.9.13: the hidden test account (§13.1).
+
+### 13.1 The hidden test account
+
+**Status:** specified for 0.9.13 (tracker #6846), nothing built. What the account is used for is in [RAGON_CHAT, Self-test](./DREAMFERENCE_RAGON_CHAT.md#self-test) (rules ST-1 to ST-39). This section settles what the account is, what it may do and how it stays hidden.
+
+**The account.**
+
+| Rule | Text |
+|---|---|
+| **HA-1** | **Name.** `ragon_healthcheck`. It passes today's rule for user names, 1 to 32 characters of `[A-Za-z0-9._-]`, which includes the underscore (`dreamference/accounts/accounts_store.py:55`, checked at `:363`; the same rule in `ragon-rs/src/auth/screen.rs:201`, `desktop/ui/src/account.ts:208`, `desktop/shared/policy.ts:406`, `ragon-rs/web/src/policy.rs:1203`, `dreamference/admin/catalogue.py:55`). No rule has to change for it. |
+| **HA-2** | **Its own file.** The account is not a row of `users` and not in the accounts database. It is one row (name, random user id, time) in `self-test/self-test.sqlite3` in the node's state folder, folder `0700`, file `0600`, beside the tables for runs, results and incidents. The accounts service on the primary writes it; bridges and Admin ask the service. **When it is made:** at each start of the accounts service on a primary or single node, when the file is not there. That covers a new node, an update from an older version, accounts that are switched on later, a secondary that becomes the primary, and a deleted file. It needs no person, no admin and no question, and it does not count as the node's first account (§8.6). |
+| **HA-3** | **Why.** 13 places read `users` without looking at the `service` mark (table below), and backup, move and archive copy the accounts database as a whole. A mark on a row would need a filter in each of them and in each later one. An account that is not in the database is in none of them. An older version ignores the file. |
+| **HA-4** | **No way to sign in.** The account has no password, API key, session, browser device, pairing, invitation, company link, directory record, group, role or home folder. The tables for these things point to a row in `users`, and there is none. The server refuses by "no such user", not by a hidden button. |
+| **HA-5** | **No admin command reaches it.** `remove`, `reset`, `promote`, `demote`, `key`, `bind`, `move-threads`, `home`, groups, limits and invitations take a name from `users` and answer `No user named ragon_healthcheck.` There is no command to switch it off, delete it or rename it. When its file is deleted by hand, the service makes a new one at its next start. |
+
+**What it may do.**
+
+| Rule | Text |
+|---|---|
+| **HA-6** | **The run ticket.** `POST /ragon/v1/self-test/runs` gives a ticket `rst-<32 random bytes>` for one run. Two credentials may ask, and only from the node itself: the node's service key, which `ragon chat` already reads (`ragon-rs/chat/src/bindings.rs:530`), and the live binding key of a Signal bridge. The Signal bridge runs as its own system user and cannot read the service key; its binding key gets a ticket for `bridge:signal:<its instance>` and for nothing else. A person's token or own key, an admin's too, gets `403`. Someone who copies a binding key gains only the right to ask the sum of ST-7. The ticket is kept as SHA-256, is valid for 15 minutes and ends with the run (`DELETE` on the same route, with the result). |
+| **HA-7** | **One at a time.** One open run on a node. A second request gets `409` with the time to wait; for an hourly run less than 50 minutes after a finished one of the same bridge, `409` with that result. Opening and closing are one database transaction each. |
+| **HA-8** | **A ticket names its path**, in 0.9.13 always `bridge:<messenger>` or `bridge:signal:<instance>`. #6848 adds paths, for example a sign-in from a secondary, without a new kind of credential. A secondary passes the ticket to the primary with its credential check of §7, as it does with a key. |
+| **HA-9** | **At the gate.** A request with `ragon_self_test` in its metadata is checked with the accounts service. The token of the agent server is checked first, as in every request: when it is refused, the run fails, as a person's question would. A valid ticket: the request belongs to the hidden account and not to the account whose token the agent server sent; it is outside every user, group and shared limit; its tokens are added to the run's row. At most 4 model requests, 60,000 tokens read and 2,000 tokens written for one ticket. An unknown, ended or used-up ticket: `403 self_test_ticket`; it is never booked to the other account. The gate removes the field before the engine, a log or another node's gate sees it; a request placed on another node carries the primary's own mark instead. |
+| **HA-10** | **At `ragon web`.** A ticket opens `/ws` and nothing else: no page, no `/api` route, no upload, no Admin. It may send, once each, `initialize`, `thread/start`, `thread/name/set` and `turn/start`, and also `turn/interrupt` and the notification `initialized`, on its own thread only. The input of `turn/start` must be the question of ST-7, letter for letter. Everything else gets an error and ends the run. `ragon web` removes `ragon_self_test` from the metadata of every other client. |
+
+Where the server turns a credential into an account, and what happens there:
+
+| Place | file:line | With a ticket |
+|---|---|---|
+| API key | `accounts_store.py:1117` (`verify_key`) | not found; `rst-` is not a key |
+| User by id or name | `accounts_store.py:378`, `:896`, `:909` | not found, also for the hidden id |
+| New: ticket | `self_test_account.py` (new), `verify_ticket(ticket, path)` | the hidden account, or nothing |
+| `ragon web`, guard | `ragon-rs/web/src/server.rs:1267` | new: accepted for `/ws` only, whichever account is served |
+| Gate, live check | `model_gate_service.py` (credential check of §10) | new: HA-9 |
+| `/ragon/v1/users/me` and every other route of the accounts service | `accounts_oauth.py:1145` | `401` |
+
+**The name is reserved.**
+
+| Rule | Text |
+|---|---|
+| **HA-11** | **What is reserved.** A name is reserved when its simplified form is `ragonhealthcheck`. The simplified form: small letters; `.`, `_` and `-` taken out; `0` read as `o`, `1` and `i` as `l`, `3` as `e`, `4` as `a`, `7` as `t`, `9` as `g`. This covers any letter case and look-alikes such as `Ragon-HealthCheck`, `rag0n_healthcheck` and `ragon_heaIthcheck` with a capital I. Letters of other alphabets that look the same are refused by the rule of HA-1 already. `ragon_healthcheck_1` is not reserved. |
+| **HA-12** | **Where it is refused,** always in the server, by one function `is_reserved`. Text: `This name is reserved for the node.` New account at the screen, by invitation, by an admin (`accounts_store.py:411`); first sign-in with the company account (`accounts_enterprise_links.py:552`); bringing back a removed account, which gets the new name of HA-13 (`lifecycle.py:288`); import, the same (`accounts_store.py:1281`). A directory record with this name (`accounts_scim_store.py:51`) stays a record of the directory; the person chooses another name at the first sign-in. |
+
+**A person who has the name.**
+
+| Rule | Text |
+|---|---|
+| **HA-13** | **When.** At every start of the accounts service, before it answers, and after a restore: a live or removed person in `users` whose name is `ragon_healthcheck` in any letter case is renamed to `ragon_healthcheck_1`. When that is taken, the first free number is used. Only this exact name is renamed. A person with a look-alike name keeps it; only new ones are refused. |
+| **HA-14** | **The person keeps everything:** user id, password, role, keys, sessions, pairings, groups, limits, usage, threads, home and files. Nobody is signed out. Tokens that were given out before still show the old name until they are renewed, at most an hour; the server goes by the user id. |
+| **HA-15** | **The update never stops for it.** There is no question and no error exit. When a step of the renaming fails, the service starts all the same, logs the step and tries again at each start and each hour. The bridge tests run meanwhile, because the hidden account does not need the name to be free in `users`. |
+| **HA-16** | **One notice to the admin,** in Admin and through the notices of ST-38's reader: "The user name ragon_healthcheck is now reserved for the node. The account that had it is now called ragon_healthcheck_1. Nothing else changed. Please tell this person the new name." It is written once for each renaming. The audit has one line `rename`, with the old and the new name. |
+
+No function renames an account today; the only rename is that of a directory record (`accounts_scim_store.py:51`). The new `account_rename.py` does it in this order. It does steps 1 to 4; `ragon web` and the bridges do 5 to 7 themselves when they next see the new name, and work with the old one until then. It notes each finished step in `self-test/rename.json` and goes on from there after a crash. Every step can run twice.
+
+| # | Store that holds the name | file:line | What the step does |
+|---|---|---|---|
+| 1 | `users.username`, `username_lower`; `pairing_requests.admin_name`; `browser_password_attempts`, `browser_password_failures`; `lock_notes`, `unlocks`; `lifecycle_removed.username`; `invites.issued_by`; `enterprise_deny.username` | `accounts_store.py:82`, `:197`, `:749`; `accounts_unlocks.py:15`; `lifecycle.py:94`; `invites.py:57`; `accounts_enterprise_links.py:54` | one transaction in the accounts database |
+| 2 | groups and limits of `groups.json`; the file of budgets | `groups.py:103`, `:169`; `usage_budgets.py:52` | replace the name, write the file whole |
+| 3 | names barred from internet sign-in | `dreamference/remote/remote_public_web_store.py:324` | replace, so that a barred person stays barred |
+| 4 | feedback, open Admin jobs, Admin keys | `accounts_feedback_store.py:61`; `dreamference/admin/jobs.py:859`; `ragon-rs/web/src/admin/keys.rs:230` | replace |
+| 5 | the account a home belongs to: `served-account.json` | `accounts_home.py:131`, `ragon-rs/web/src/server.rs:593` | not done by the accounts service: the home can belong to another system user. The `ragon web` of that home does it itself. When a checked credential has the user id of the served account and another name, it writes the file whole: the new name, and the old one in a new field `folder` |
+| 6 | the project folder with the person's name | `ragon-rs/web/src/project_folders.rs:116` | no folder is moved. `account_segment` takes `folder` first, then the name. The projects stay where they are, before, during and after the renaming |
+| 7 | the bridges' own copies | `ragon-rs/chat/src/bindings.rs:186`, `ragon-rs/signal/src/state.rs:264` | the bridge takes the new name from the answer to its check of the binding. It compares owners by user id when both sides have one, because the name may be old on one side (`ragon-rs/chat/src/hub.rs:1602`) |
+| 8 | Matrix and Forgejo | `dreamference/chat/matrix_homeserver.py:519`, `dreamference/forge/forge_oauth_client.py:82` | nothing: a Matrix name cannot change, and Forgejo links by user id. Both keep the old name inside, and sign-in there works |
+| 9 | journal, Admin audit, cloud task records | `accounts_store.py:339`, `dreamference/audit/admin_audit.py:229`, `dreamference/vllm_server/model_gate_cloud.py:731` | nothing: history is not changed |
+
+| Rule | Text |
+|---|---|
+| **HA-17** | **Restore, move, downgrade.** A backup, a move of the primary, an archive and an export do not contain `self-test/`; the new or restored node makes its own hidden account at the first start. An older backup with a person of that name: HA-13 runs after the restore, before the service answers. After a downgrade the older version does not know the file, runs no self-test and shows nothing; a renamed person keeps the new name. A person may then take the reserved name again; the next update renames them. |
+| **HA-18** | **Audit.** Runs write no line in the accounts audit; their record is the run's row. A refused ticket and a refused reserved name write one line each, without the ticket. |
+
+**Every place that lists or counts accounts.** "None" means: the place reads `users` or a table that points to it, so the hidden account cannot be there, and nothing has to change. Each test makes a node with an admin, a person and finished runs, and looks for the name, the hidden id and one more in a count. Tests without a file are in `tests/test_self_test_hidden.py`.
+
+| Place | file:line | Change | Test |
+|---|---|---|---|
+| Base list of accounts | `accounts_store.py:1234` | none | `test_list_users_does_not_name_it` |
+| `node user list`, `--sessions` | `accounts_admin.py:279` | none | `test_the_command_line_does_not_name_it` |
+| `node user usage`, `legacy-sessions`, `rekey-bridges` | `accounts_admin.py:562`, `:577`, `:401`; `refresh_rotation.py:323`; `accounts_bindings.py:263` | none | the same, one case each |
+| `node user export` and `import`; the archive's `users.json` | `accounts_store.py:1264`, `:1281`; `dreamference/node/cluster_export.py:113` | import: HA-12 | `test_an_export_does_not_name_it`, `test_an_import_renames_the_person` |
+| `node user log`, Admin audit and logs | `accounts_admin.py:635`; `dreamference/admin/runner.py:4502`, `:569` | HA-18 | `test_the_audit_has_no_line_of_a_run` |
+| REST `GET /ragon/v1/users` and the list in Admin's REST | `accounts_oauth.py:1068`; `ragon-rs/web/src/admin/rest_adapters.rs:805` | none | `test_rest_does_not_name_it` |
+| REST `/ragon/v1/usage`; own usage | `accounts_oauth.py:1652`; `accounts_usage.py:38` | none | `test_no_persons_usage_changes` |
+| `/users` in the terminal | `ragon-rs/src/auth/slash.rs:160` | none | `test_rest_does_not_name_it` |
+| Account page: users table | `ragon-rs/web/static/account.js:326` | none | `ragon-rs/web/tests/selftest_hidden.rs::the_account_page_does_not_name_it` |
+| Admin, Accounts: people, count, removed people | `dreamference/admin/accounts.py:401`, `:602`; `desktop/ui/src/admin/pages/accounts/AccountsPage.tsx:265` | none | `test_admin_lists_do_not_name_it` |
+| Admin pickers for user, device, session, key; Admin Ask | `dreamference/admin/accounts.py:203`, `:218`; `accounts_store.py:943`; `ragon-rs/web/src/admin/mod.rs:259`, `:2009` | none | `test_no_picker_offers_it` |
+| Groups: members and checkboxes | `groups.py:64`; `AccountsPage.tsx:841` | none | `test_no_group_can_take_it` |
+| Admin, Keys | `dreamference/admin/accounts.py:491`; `desktop/ui/src/admin/pages/keys/KeysPage.tsx:126` | none | `test_admin_lists_do_not_name_it` |
+| Admin, Usage page; its export; daily counters; tokens from the gate's request log | `accounts/usage.py:83`, `:186`, `:231`, `:273`; `desktop/ui/src/admin/pages/usage/usage.ts:47`; `dreamference/admin/local_reads.py:487`; `dreamference/node/group_endpoint/routing_log.py:61` | the gate writes no line of a ticket to the request log; one separate line, below | `test_no_persons_usage_changes`, `test_admin_shows_one_line_self_tests` |
+| Tokens for each key, raw usage rows, requests without a credential | `model_gate_key_usage.py:72`; `model_gate_service.py:2354`; `accounts_usage.py:96` | no row for a ticket | `tests/test_self_test_gate.py::test_a_ticket_writes_no_other_count` |
+| Sessions of each user in `ragon web` | `ragon-rs/web/src/usage.rs:116`, `web_login.rs:251` | a ticket is not noted | `ragon-rs/web/tests/selftest_ticket.rs::a_run_is_no_session` |
+| Company sign-in: preview, links, denied people, re-check, password policy | `accounts_enterprise_preview.py:132`; `accounts_enterprise_links.py:165`, `:199`; `accounts_enterprise_recheck.py:609`; `accounts_password_policy.py:131`; `desktop/ui/src/admin/pages/signin/SigninPage.tsx:206` | none | `test_the_company_sign_in_lists_do_not_name_it` |
+| Directory (SCIM) | `accounts_scim_store.py:59` | none | `test_the_directory_does_not_name_it` |
+| Sign-in locks | `accounts_limiter.py:181`; `accounts_limit_routes.py:106` | somebody may type the reserved name at sign-in; it is then not shown as an account | `test_a_typed_name_makes_no_account_in_the_locks` |
+| Who may sign in from the internet | `dreamference/remote/remote_public_web_accounts.py:62` | none | `test_no_picker_offers_it` |
+| "Has this node people", first admin, last admin | `dreamference/node/cluster_upgrade.py:29`, `unpaired_node.py:33`; `accounts_store.py:386` | none | `test_a_new_node_still_has_no_people` |
+| Names shown before a node joins, archive list | `dreamference/node/cluster_join.py:76`, `cluster_archive.py:73` | none | `test_an_export_does_not_name_it` |
+| Backup, restore, move of the primary, archive of whole folders | `dreamference/admin/backups.py:1590`, `:2075`; `dreamference/node/move_primary.py:1288`; `cluster_archive.py:55`; `dreamference/admin/cluster_index_actions.py:839` | `self-test/` is on no list of files | `test_backup_move_and_archive_do_not_contain_it` |
+| `/whoami` and `/sessions` in the chats | `ragon-rs/chat/src/hub.rs:2667`, `:2681` | none | `ragon-rs/chat/tests/selftest.rs::no_chat_list_names_the_run` |
+| Sharing with another account | no picker exists today; a new one reads the base list | none | `test_no_picker_offers_it` |
+
+**The one separate line.** Admin, Usage has, below the table of people and outside its sums, the line `self-tests: 72 runs, 216 requests, 4,100 tokens` for the period shown. Its export has one row of the same name. `ragon-admin node user usage` prints the same line at the end. The numbers come from the runs table. Nobody but an admin sees it.
+
+**Tests by rule** (`tests/test_self_test_account.py`, unless a file is named):
+
+| Rule | Test |
+|---|---|
+| HA-1 | `test_the_name_passes_the_user_name_rule_everywhere` (each copy of the rule) |
+| HA-2, HA-3 | `test_the_file_is_private_and_not_in_the_accounts_database`, `test_the_account_is_made_at_every_kind_of_first_start` (one case each) |
+| HA-4 | `test_no_password_key_link_or_directory_entry_reaches_it` (one case for each way in, against the running service) |
+| HA-5 | `test_no_admin_command_reaches_the_account` (every command and Admin action that takes a name), `test_a_deleted_file_is_made_again` |
+| HA-6 | `test_only_the_service_key_and_a_signal_binding_get_a_ticket`, `test_a_ticket_ends` |
+| HA-7 | `test_one_open_run`, and `tests/test_self_test_state.py::test_two_processes_make_one_run` |
+| HA-8 | `test_a_ticket_names_its_path` |
+| HA-9 | `tests/test_self_test_gate.py::test_a_ticket_books_to_self_tests`, `::test_a_bad_ticket_is_refused_and_booked_to_nobody`, `::test_the_ticket_is_in_no_log_and_not_sent_to_the_engine`, `::test_a_ticket_has_a_ceiling`, `tests/test_self_test_limits.py::test_a_ticket_is_outside_every_budget` |
+| HA-10 | `ragon-rs/web/tests/selftest_ticket.rs::a_ticket_opens_one_socket_and_no_route`, `::any_other_question_or_request_ends_the_run`, `::another_client_cannot_send_the_ticket_field` |
+| HA-11 | `test_the_name_is_reserved_in_any_form` |
+| HA-12 | `test_every_way_to_make_an_account_refuses_the_name` (screen, invitation, admin, company sign-in, return of a removed account, import) |
+| HA-13 | `test_the_person_is_renamed_at_the_first_start`, `test_the_next_free_number_is_used`, `test_a_look_alike_person_keeps_the_name` |
+| HA-14 | `test_the_person_keeps_everything` (compares every store of the table before and after; the old session still works; the person's chat still answers), `ragon-rs/web/tests/selftest_hidden.rs::the_projects_stay_after_a_renaming` (a home of another system user) |
+| HA-15 | `test_the_update_goes_on_when_a_step_fails`, `test_a_crash_after_each_step_is_finished_at_the_next_start` |
+| HA-16 | `test_one_notice_for_one_renaming` |
+| HA-17 | `test_an_older_backup_with_the_name_is_renamed`, `test_an_older_version_reads_the_accounts_database` |
+| HA-18 | `test_a_refused_ticket_is_logged_without_the_ticket` |
+| The separate line | `tests/test_self_test_hidden.py::test_admin_shows_one_line_self_tests` |
 
 ## 14. Bindings: phones and chats, Forgejo, Night Shift, local tools
 

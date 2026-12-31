@@ -698,3 +698,285 @@ The current hub owns a per-chat thread map and silence clock. Signal has its own
 | KakaoTalk | `ragon-rs/chat/src/kakao.rs` (`route`, `started`) tracks each chat's outbox and displayed approval choices. Move the pending answer and approval state along with the hub's session selection. Callback delivery remains platform-specific. |
 | WeChat | `ragon-rs/chat/src/wechat_ilink.rs` (`handle`, `read_approval_reply`) maps chat-local open approval codes to choices and passes input to the hub. Move pending decisions and the hub's private-session state. |
 | WeCom | `ragon-rs/chat/src/wecom.rs` (`handle`, `read_approval_reply`, `send_to_hub`) distinguishes group and private input and maps open approval codes. Move session bindings and pending decisions, keeping the group isolated. |
+
+## Self-test
+
+**Status:** specified for 0.9.13 (tracker #6846), nothing built. The hidden account behind it is in [AUTH §13.1](./DREAMFERENCE_AUTH.md#131-the-hidden-test-account). The node's other user paths follow in 0.9.14 (#6848).
+
+**Why it is here.** This spec already holds what all messengers share ("messengers are views of one thing"). The rules below bind every bridge: the six adapters of `ragon chat` (Telegram, Matrix, Discord, WeChat, KakaoTalk, WeCom) and every instance of the Signal bridge ([SIGNAL](./DREAMFERENCE_RAGON_SIGNAL.md)). BRIDGES_ON_PRIMARY only says where a bridge runs, and SIGNAL and TELEGRAM_MOONSHOT each cover one messenger.
+
+**Why it exists.** For a week a bridge answered every question with one fixed error sentence (#5397). The bridge was running, connected and quick, so every state said "on". Only a real question with a checked answer shows this fault.
+
+**The feature in one paragraph.** At its start, after every update and once an hour, each bridge that is switched on asks itself one small sum as the hidden test user `ragon_healthcheck`. The question takes the way of a real message, from the point where the messenger's own transport hands a message over, to the model and back to the point where the answer would be sent. It is never sent to the messenger. The bridge also checks that it reaches the messenger's service and that its links to `ragon web` are accepted. A failure is shown on the node, and the admin gets one message.
+
+### ST-A. What one run does
+
+| Rule | Text |
+|---|---|
+| **ST-1** | **Inside the node.** The run happens in the running bridge process. There is no second messenger account, and no test message is sent to a messenger. |
+| **ST-2** | **Way in.** The run builds the messenger's own message object, as the transport would deliver it, and gives it to the adapter's normal receiving function (table ST-B). From there the running hub (for Signal, the running event loop) handles it with the same functions as a person's message. |
+| **ST-3** | **The same requests.** The run opens the ordinary `/ws` of `ragon web` and sends what a paired chat's first message sends, built by the same code: `initialize` with its capabilities, `thread/start` with the prompt `chat` and the window tools, `thread/name/set`, `turn/start` (`ragon-rs/chat/src/agent.rs:422`, `hub.rs:2814`, `hub.rs:3184`; Signal: `ragon-rs/signal/src/serve.rs:1395`, `agent.rs:871`). A separate test path or a shorter request is not allowed: it would have stayed green during #5397. |
+| **ST-4** | **Only the identity differs.** A person's link carries the binding key. The run's link carries a run ticket (AUTH HA-6). `ragon web` accepts it, whichever account it serves. |
+| **ST-5** | **What `ragon web` adds** to a ticket's `thread/start`: `ephemeral: true` (the thread is not written to disk) and a scratch folder `ask/selftest-<random>`. To its `turn/start`: the turn metadata of ST-6. It changes nothing else. |
+| **ST-6** | **To the model.** The turn carries `responsesapiClientMetadata` with `ragon_class: background` (as an automation's turn does, `ragon-rs/automations-runner/src/run.rs:1032`) and `ragon_self_test: <ticket>`. The gate checks the ticket, books the request to the hidden account and removes the ticket before the engine or a log sees it (AUTH HA-9). |
+| **ST-7** | **The question** is `What is 40 plus N? Answer with the number only.` N is a random whole number from 10 to 59, new in each run. The right number is not in the question, so an error that repeats the question does not pass. |
+| **ST-8** | **Way out.** The answer goes through the adapter's normal formatting and splitting. The run's adapter is made by the same constructor as the real one, with a capturing client in the place of the network client: it takes the finished request to the messenger, records it for the check and answers "sent". |
+| **ST-9** | **No tools.** `ragon web` interrupts the turn when the model asks for a command, a file change, a search or any other tool. The run then failed with `asked_for_a_tool`. |
+| **ST-10** | **Time limit.** 180 s from `turn/start` to the finished answer; 30 s for each step before it. KakaoTalk keeps its own shorter limit of 150 s. |
+
+### ST-B. Entry and capture for each bridge
+
+"Test identity" is a sender that the transport cannot deliver. The function that takes messages from the network drops any message with that identity, so nobody outside can start a run or speak as the test user (**ST-11**).
+
+| Bridge | Way in | Way out, captured before | Test identity |
+|---|---|---|---|
+| Telegram | `Poller::handle`, `chat/src/telegram.rs:809` | the Bot API call in `deliver`, `telegram.rs:1354` | user and chat id `0` |
+| Discord | `handle` with `MESSAGE_CREATE`, `chat/src/discord.rs:678` | `post`, `discord.rs:1156` | user and channel id `0` |
+| Matrix | `handle` with a sync body, `chat/src/matrix.rs:711` | `deliver_checked`, `matrix.rs:932` | user and room under the server name `self-test.invalid` |
+| WeChat | `handle`, `chat/src/wechat_ilink.rs:868` | the send call behind the renderer, `wechat_ilink.rs:1215` | `ragon_healthcheck` |
+| KakaoTalk | `handle` with a request body, `chat/src/kakao.rs:877` | `post`, `kakao.rs:870` | `ragon_healthcheck` |
+| WeCom | `handle`, `chat/src/wecom.rs:809` | the send call behind the renderer, `wecom.rs:1151` | `ragon_healthcheck` |
+| Signal, each instance | `on_signal`, `signal/src/serve.rs:1113` | the `send` request made by `send_params`, `serve.rs:1203` | the all-zero account id |
+
+- **ST-12. Pairing.** The receiving function asks who is paired. For the test identity the running test itself answers "paired"; no pairing file, binding or code is written. Outside a run the test identity is not paired.
+- **ST-13. The Signal conversation.** The Signal bridge holds one conversation. A run gets its own conversation state and its own link beside it, in the same event loop. It never reads or changes the owner's conversation, queue or status line.
+- **ST-14. State in memory only.** The hub keeps the run's thread and turn in memory. It skips the run in `threads.json`, `unfinished.json`, `open-cards.json`, the browser marks, the message log and the group log. The run's thread is never Coordinator, gets no session number and is no view. When Views (#6314) lands, a person's plain message continues Coordinator; the run then sends what the first message after `/new` sends, which is the same `thread/start`.
+
+### ST-C. The two checks beside the question
+
+- **ST-15. The messenger's service is reached.** The bridge does not call the service for this. It notes the time of the last good exchange that it makes anyway, and compares it with a limit:
+
+| Bridge | Good exchange | Limit |
+|---|---|---|
+| Telegram, WeChat | an answered long poll | 5 min |
+| Discord | the gateway is connected and the last heartbeat was confirmed | 5 min |
+| Matrix | an answered sync with the node's own homeserver | 5 min |
+| Signal | `signal-cli` answers and reports no lost connection or refused device | 5 min |
+| KakaoTalk | the relay link is up, or the listener for the public address is up | 5 min |
+| WeCom | the listener is up and the last access-token request worked | 3 h |
+
+A bridge without a good exchange inside the limit has the state `service_not_reached`. The question still runs, so Admin can say which of the two parts is broken.
+
+- **ST-16. The links of paired people.** The question uses the ticket, so it cannot see a refused binding key (`ragon-rs/chat/src/agent.rs:50`, the 403 of a wrong account). The bridge therefore keeps, for each link that it already holds, the last result: accepted, refused, not reached. When every link of a messenger is refused, the state is `links_refused`. When only some are, Admin shows the number and the bridge is not called broken. No question is asked in a person's name.
+
+### ST-D. What counts as an answer, and what as a failure
+
+**ST-17. Passed** means all of this: the turn ended as completed; the captured output is one or more messages of the kind "answer" (`Outbound::Message`, for Signal `Action::Reply`); no message of the kind "line from the bridge" (`Notice`) came; and the text, without Markdown and spaces, is at most 200 characters long and holds the right number as a whole number and no other number except 40 and N.
+
+**ST-18. Everything else is a failure or no verdict.** The result has one code:
+
+| Code | When | Verdict |
+|---|---|---|
+| `bridge_line` | the bridge sent one of its own lines, for example "Ragon is not reachable right now", "Could not start the answer", "The answer failed" or "Couldn't open the thread" | failed |
+| `wrong_answer` | an answer came without the right number. This is also the fixed error sentence that looks like an answer | failed |
+| `silence` | nothing came inside the time limit | failed |
+| `refused` | `ragon web`, the agent server or the gate refused a request of the run | failed |
+| `asked_for_a_tool` | ST-9 | failed |
+| `not_formatted` | the adapter could not turn the answer into a message | failed |
+| `web_not_reached` | `ragon web` did not answer and could not be started | failed |
+| `service_not_reached`, `links_refused` | ST-15, ST-16 | failed |
+| `person_came` | a person's request arrived during the run and the time limit passed | no verdict; the run waits again |
+| `model_off`, `benchmark` | the gate says that no model runs, or that a benchmark holds it (SIGNAL §17.3) | no verdict; see ST-23 |
+| `ended_early` | the bridge stopped during the run | no verdict |
+
+**ST-19. The reason is logged.** Every failure writes one line to the bridge's log and to the result: time, bridge, code, step (`open`, `thread/start`, `turn/start`, `answer`, `format`) and the error text, with secrets removed and cut at 200 characters. #5397 logged no reason.
+
+**ST-20. Second try.** After a failed run the state is `failing` at once and is shown at once. The bridge tries again after 5 minutes. When that run fails too, the state is `broken`, and only then the admin gets the message and people see the line. (Open point 1.)
+
+### ST-E. When it runs
+
+- **ST-21. Times.** At the bridge's start, as soon as its adapters are up; after an update (an update restarts the bridge; when only `ragon web` changed, the bridge sees a new version at its next connection and runs again); then once an hour, at a minute that is fixed for each bridge and different between bridges. Several due runs of one bridge become one run.
+- **ST-22. People first.** A run starts only when the gate has served no person's request for 10 s. A "person's request" is a model request that is running or waiting, has no self-test ticket and is not of the class `background` (`dreamference/node/group_endpoint/door_request.py:116`). Night Shift, automations and other background work do not hold a run back. The gate answers this in a new field of its status on loopback; it says yes or no and names nobody. The bridge looks every 30 s. A person who comes during a run is served first where the gate has a queue, because the run is `background`.
+- **ST-23. When it cannot run.** It waits, and the state says since when and why: `waiting: the model serves people`, `waiting: a benchmark holds the model`, `waiting: the model server is off`. None of these is a failure of the bridge and none sends a message. After 24 h without a finished run the state is `not tested`, and Admin and the node's health show it as a warning. (Open point 2.)
+- **ST-24. A bridge that is switched off** is not tested and has no state but "off". Switching it on starts a run.
+- **ST-25. No off switch.** There is no setting, flag, environment variable, command, button or REST call that stops, skips or delays self-tests. An unknown setting of such a name changes nothing.
+- **ST-26. Several bridges, two processes.** One run at a time on a node. The accounts service gives out one ticket at a time (AUTH HA-7). A second bridge, or a second process of the same bridge, is told to wait. A second process that asks for an hourly run less than 50 minutes after a finished one gets that result and does not run again.
+- **ST-27. Nodes.** A single node and a primary run it. A secondary runs no bridge (BRIDGES_ON_PRIMARY §2), so it runs no self-test, and its status says "Messenger bridges and their self-tests run on the primary." When the primary has the model on another node, the run is placed there like any other request.
+- **ST-28. A node without accounts.** The bridge signs in to `ragon web` with its own device cookie, as today, and marks the connection as a self-test. The mark only takes rights away: `ragon web` applies ST-5, ST-9 and AUTH HA-10 to it. The gate counts the requests as self-tests. The accounts service and its ticket are not needed; the lock file `self-test/run.lock` in the node's state folder gives one run at a time. On a node **with** accounts a Signal bridge can still have only the old device cookie. It cannot get a ticket; its state is `not tested: pair this bridge with an account` (`ragon signal migrate`), shown as a warning.
+- **ST-29. Air gap.** At `/airgapped on`, Telegram, Discord, WeChat, KakaoTalk and WeCom are paused and answer nobody. Their state is `paused by the air gap`; they are not tested and nothing is called broken. Matrix is tested as always. Signal follows its own air-gap rule (SIGNAL §11): paused there means paused here. When the air gap goes off, the bridge runs a test.
+
+### ST-F. What is stored, and what is removed
+
+- **ST-30. Stored:** one row for each run in `self-test/self-test.sqlite3` in the node's state folder (AUTH HA-2): bridge, cause (start, update, hourly, second try), start, end, code, step, error text, number of model requests and tokens. No question, no answer. Rows go after 30 days.
+- **ST-31. Removed at the end of every run,** passed or not: the thread (closing the link ends it, because it was never on disk), the folder `ask/selftest-<random>` and the link `ask/<thread id>` (`ragon-rs/web/src/ask.rs:44`, `:101`), the ticket, the captured messages.
+- **ST-32. After a crash.** `ragon web` at its start and every hour removes every `ask/selftest-*` folder and its link when no open run owns it. The bridge at its start ends its own open run as `ended_early`. A ticket ends by itself after 15 minutes. The folders and databases that a normal thread touches are the ones in `dreamference/accounts/accounts_thread_move.py:42-84`; the crash test looks into each of them and finds nothing.
+
+### ST-G. How the state is shown
+
+| Rule | Place | What it shows |
+|---|---|---|
+| **ST-33** | Admin, Overview | a problem line while a bridge is `broken`, a warning while it is `not tested` (`dreamference/admin/runner.py:2754`, `desktop/ui/src/admin/pages/dashboard/dashboardModel.ts:311`) |
+| **ST-34** | Admin, the page of the messengers | for each bridge: passed or failing, time of the last run and of the last good run, the code in words, the logged error text, the state of the service and of the links. No button to switch it off |
+| **ST-35** | `ragon chat status`, `ragon signal status` | one line for each bridge, for example `Telegram self-test: failed at 14:05 (the agent server refused thread/start: …); last good at 09:05` |
+| **ST-36** | node health | one item for each bridge in the node monitor (`ragon-rs/node-monitor/src/lib.rs:162`). `ragon-admin monitor status`, the desktop app's status button (`desktop/electron/src/monitor.ts:35`) and the primary's health view read it from there. States are those of NODE_HEALTH N10 |
+| **ST-37** | the page and the desktop app, for people who use the broken bridge | the line below, only for an account that is paired with that messenger |
+| **ST-38** | a message to the admin | see below |
+
+**ST-37, the line:** "Telegram cannot answer at the moment. You can ask here instead. Your administrator can see the reason." An admin sees "Open Admin to see the reason." in the place of the last sentence. It goes away after the next passed run. It names no error, no account and no other person.
+
+**ST-38, the message:** "The self-test of the Telegram bridge failed on this node. People get no answers there. Open Admin to see the reason."
+
+- It goes to each admin who has a paired private chat on a bridge that still works. "Still works" means that it can deliver a fixed text: switched on, service reached (ST-15), able to send first (`pushable`, `ragon-rs/chat/src/hub.rs:242`), not paused by the air gap, and the admin's binding confirmed by the primary at that moment (`hub.rs:1611`). A bridge whose last run passed comes first. When none passed, a bridge whose question failed carries the text too, also the broken bridge itself: a fixed text needs no model. All `ragon chat` messengers share one hub, so a fault like #5397 breaks all of them at once, and a stricter rule would then tell nobody. (Open point 5.) On a node without accounts it goes to the owner's paired private chats.
+- Each admin gets it once, on one bridge: the first that works in the order Matrix, Signal, Discord, Telegram, WeChat. Never in a group.
+- It is a fixed text. The error text is not in it, because a messenger's server may read it.
+- One message for one incident. The incident begins with `broken` and ends with the first passed run. Before it sends, the bridge waits until the due runs of the other bridges are finished, at most 10 minutes. Bridges that broke in this time are named in the same message: "The self-tests of the Telegram and Signal bridges failed on this node. …" A new incident of the same bridge inside 24 h is shown in Admin and sends nothing. Two bridges cannot both send it: the sender claims the incident in the database first.
+- This message goes to one chat, and not to every paired messenger and into Coordinator as other node alerts do (Views, "What gets delivered"): the owner asked for one message.
+- When no bridge works, no message is sent; ST-33 to ST-37 still show it.
+- Today a stored notice for admins exists (`ragon-node-monitor notice-add`, `ragon-rs/node-monitor/src/main.rs:303`, read at `/api/monitor/notices`), but no bridge reads it (#6898). Reading it is part of this work (piece 6).
+
+**ST-39. Nothing leaves the node.** The question, the answer, the state and the error text stay on the node. The bridge makes no extra call to a messenger's service. Runs are left out of telemetry export, device sync and phone notifications. There is one exception, which the owner asked for: the fixed text of ST-38, which passes the servers of the messenger that carries it. (Open point 3.) On an air-gapped node only Matrix can carry it.
+
+### ST-H. Every place that lists or counts threads
+
+An ephemeral thread is not on disk, so places that read the disk or the thread database cannot see it. Places that listen to live events, count requests or look into folders need their own rule. "New" means that code must change. All tests are in `ragon-rs/web/tests/selftest_hidden.rs` unless a file is named.
+
+| Place | file:line | How the run stays out | Test |
+|---|---|---|---|
+| `ragon threads`, resume list, `ragon resume` | `ragon-rs/src/threads.rs:72` | not on disk | `no_rollout_and_no_row_after_a_run` |
+| Thread list and search of page and desktop app | `desktop/ui/src/App.tsx:1118`, `:1613`; archived `:3017` | not on disk | `thread_list_and_search_do_not_name_the_run` |
+| Phone page, recent threads | `ragon-rs/web/static/phone.js:682`, `web/src/phone_hosts.rs:143` | not on disk | the same |
+| List over several nodes | `dreamference/vllm_server/model_gate_router.py:1650` | not on disk | `tests/test_self_test_hidden.py::test_the_merged_thread_list_does_not_name_the_run` |
+| Live events to other tabs and apps | `ragon-rs/web/src/relay.rs:1518` | new: events of a self-test thread go only to the link that owns it | `other_links_get_no_event_of_a_run` |
+| Desktop app on the agent server's own socket: sidebar, pet, status changes | `desktop/ui/src/store.ts:328`, `threads.ts:18`, `desktop/electron/src/pet.ts:86` | new: one filter at the point where the app receives events; it drops ephemeral threads in a folder `selftest-*` | `desktop/electron/src/selftest-filter.test.ts::a_self_test_thread_reaches_no_view` |
+| Bell, activity, notices, quick window, summaries, same-folder check | `attention.ts:25`, `ActivityView.tsx:104`, `notices.ts:69`, `quick.ts:146`, `summaries.ts:75`, `checkouts.ts:22` | they drop ephemeral threads today, and get none after the filter | the same test, one case each |
+| Phone notifications | `ragon-rs/web/src/phone_push.rs:362` | drops ephemeral threads today | `no_phone_notification_for_a_run` |
+| Device sync, live sync, sync notices | `ragon-rs/sync/src/scan.rs:66`, `live.rs:89`, `desktop/electron/src/sync-host.ts:573` | not on disk; live part drops ephemeral threads | `ragon-rs/sync/tests/selftest.rs::a_run_is_not_synced` |
+| Ask files and folders | `ragon-rs/web/src/server.rs:2496`, `ask.rs:44` | new: `selftest-*` is never listed; removed by ST-31 | `ask_files_do_not_list_a_run` |
+| Mark "a session is running" for Night Shift, and the count of running turns | `ragon-rs/web/src/server.rs:1046`, `relay.rs:211` | new: a self-test link is not counted, so a run does not stop Night Shift | `a_run_does_not_pause_night_shift` |
+| `/threads`, `/use` in the chats, shared session list (Views) | `ragon-rs/chat/src/hub.rs:2528`, `store.rs:692`; `ragon-rs/signal/src/bridge.rs:1958`, `state.rs:178` | ST-13, ST-14 | `ragon-rs/chat/tests/selftest.rs::no_chat_list_names_the_run`, `ragon-rs/signal/tests/selftest.rs::the_owners_conversation_is_unchanged` |
+| Message log and group log in Admin | `ragon-rs/chat/src/hub.rs:1852`, `grouplog.rs:136`, `web/src/admin/messages.rs:168` | ST-14 | `ragon-rs/chat/tests/selftest.rs::the_message_log_has_no_line_of_a_run` |
+| Traces in Admin and telemetry export | `ragon-rs/web/src/relay.rs:1616`, `chat/src/agent.rs:341`, `log/src/telemetry/turns.rs:202`, `telemetry-export/src/export.rs:195`, `dreamference/vllm_server/model_gate_trace.py:85` | new: no trace is begun for a run | `ragon-rs/chat/tests/selftest.rs::a_run_leaves_no_trace`, `tests/test_self_test_hidden.py::test_the_gate_begins_no_trace_for_a_ticket` |
+| Memories made from old threads | `ragon-rs/src/memories.rs:57` | not on disk | `no_rollout_and_no_row_after_a_run` |
+| Insights in the desktop app | `desktop/electron/src/insights.ts:97` | reads the disk | the same |
+| A paired device that only watches | `ragon-rs/web/src/relay.rs:1180` | not on disk; `thread/loaded/list` is answered without the run (new) | `a_watching_device_does_not_see_a_run` |
+| Remote sessions, projects over SSH | `desktop/electron/src/remote-sessions.ts:322`, `ssh-project.ts:169` | they ask the agent server of the other node: not on disk | `thread_list_and_search_do_not_name_the_run` |
+| Snapshot before an update | `ragon-rs/update-rollback/src/stores.rs` | copies the databases of the home, where a run writes nothing | `no_rollout_and_no_row_after_a_run` |
+| Export of one person's data, erasing an account | `dreamference/accounts/lifecycle.py:348`, `:407` | reads the person's home: not on disk | `tests/test_self_test_hidden.py::test_a_personal_export_has_nothing_of_a_run` |
+| Storage page, backup of private folders, copy at an account move | `dreamference/admin/local_reads.py:665`, `backup_folders.py:64`, `accounts_thread_move.py:155` | not on disk; new: the backup skips `ask/selftest-*`, for a backup during a run | `tests/test_self_test_hidden.py::test_a_backup_during_a_run_has_no_self_test_folder` |
+| Night report over old sessions | `dreamference/night_shift/night_shift_compaction_audit.py:125` | not on disk | `no_rollout_and_no_row_after_a_run` |
+| Request logs and counts for each account | see AUTH HA-9 and its table | booked to self-tests | see AUTH |
+| Speed and load of the engine: node health, charts, `requests served` | `ragon-rs/node-monitor/src/metrics.rs:118`, `dreamference/admin/runner.py:2905`, `dreamference/vllm_server/vllm_server_manager.py:115` | **included on purpose.** They show the work of the machine, not of people, and name nobody. At most a few short requests an hour | `tests/test_self_test_hidden.py::test_engine_totals_name_no_account` |
+
+**Not read for this list:** the inside of the agent server beyond the start of an ephemeral thread; the bodies of the export of a person's data; the desktop app's remote control of a phone; IDE extensions; Forgejo's and Matrix's own user tables. `test_nothing_is_left` of the release test searches the whole node after the runs, so a forgotten place turns it red.
+
+### ST-I. Limits that must not stop or slow a run
+
+| Limit | file:line | Rule for a run | Test (`tests/test_self_test_limits.py`) |
+|---|---|---|---|
+| Sessions at the same time for one user | `dreamference/node/group_endpoint/placement.py:298`, `:461` | not counted, not refused | `test_a_ticket_passes_the_session_limit` |
+| User, group and shared budgets, slow lane, hard stop | USAGE_LIMITS §5, `dreamference/vllm_server/model_gate_usage_policy.py:113` | not charged, not slowed, not stopped | `test_a_ticket_is_outside_every_budget` |
+| The limit of an account in `ragon web` | `ragon-rs/web/src/relay.rs:211`, `limits.rs:141` | not counted | `ragon-rs/web/tests/selftest_ticket.rs::a_run_takes_no_slot_of_an_account` |
+| Sessions kept free for people by automations | `ragon-rs/automations-sched/src/engine.rs:977` | a run takes none of the two and does not stop an automation | `test_a_run_takes_no_seat_of_people` |
+| Limits of the bridge: answers for strangers, groups, queue, time | `ragon-rs/chat/src/limits.rs`, `hub.rs:829` | own counters in ST-10; takes no place in a queue | `ragon-rs/chat/tests/selftest.rs::a_run_takes_no_place_in_a_queue` |
+| Sign-in locks | `dreamference/accounts/accounts_limiter.py:181` | no sign-in happens | `test_a_run_never_touches_the_sign_in_locks` |
+
+### ST-J. What the self-test does not show
+
+- That a real message reaches the node: the messenger, the phone and the pairing are outside. ST-15 and ST-16 cover the parts that the node can see. The live test with real accounts stays (tracker #6832, #6836).
+- Faults of one person's account, model choice, repository or air-gapped thread; photos, voice, files, approvals, groups and long answers.
+- A fault that shows only in a thread that is written to disk, or only when an existing thread is opened again (`thread/resume`). That is the normal way of Coordinator, so the bound round trip in the release needs its own case for it (tracker #6832).
+
+### ST-K. Tests by rule
+
+`C` = `ragon-rs/chat/tests/selftest.rs`, `S` = `ragon-rs/signal/tests/selftest.rs`, `W` = `ragon-rs/web/tests/selftest_ticket.rs`, `P` = `tests/test_self_test_state.py`.
+
+| Rule | Test |
+|---|---|
+| ST-1, ST-8 | `C::no_request_reaches_the_messenger_during_a_run` (one case for each adapter), `S::nothing_is_sent_to_signal` |
+| ST-2, ST-11 | `C::the_question_enters_by_the_receiving_function`, `C::a_network_message_with_the_test_identity_is_dropped`, `S::the_zero_account_from_the_network_is_dropped` |
+| ST-3 | `C::a_run_sends_what_a_first_message_sends`, `S::a_run_sends_what_a_first_message_sends`: record both and compare method by method. They must fail when `experimentalApi` is taken out of either one |
+| ST-4, ST-5, ST-6 | `W::a_ticket_opens_the_ordinary_socket`, `W::only_ephemeral_folder_and_metadata_are_added` |
+| ST-7, ST-17 | `C::the_right_number_passes`, `C::an_error_that_repeats_the_question_fails` |
+| ST-9 | `W::a_tool_request_ends_the_run` |
+| ST-10 | `C::silence_fails_at_the_time_limit` |
+| ST-12, ST-14 | `C::no_file_of_the_bridge_changes_in_a_run` (compares the whole folder before and after) |
+| ST-13 | `S::the_owners_conversation_is_unchanged` |
+| ST-15, ST-16 | `C::an_old_good_exchange_means_not_reached`, `C::the_check_makes_no_call_of_its_own`, `C::all_links_refused_is_a_failure`, `C::one_refused_link_is_a_number_only`, `S::a_refused_device_is_not_reached` |
+| ST-18 | `C::each_result_code` (one case for each row), `C::a_fixed_error_sentence_fails_as_answer_and_as_bridge_line` |
+| ST-19 | `C::a_refused_thread_start_logs_its_reason` |
+| ST-20 | `P::test_the_second_failure_makes_it_broken` |
+| ST-21 | `C::start_new_web_version_and_hour_each_cause_one_run` |
+| ST-22 | `tests/test_self_test_room.py::test_a_person_holds_a_run_back_and_background_work_does_not`, `C::a_run_waits_and_then_runs` |
+| ST-23 | `P::test_waiting_is_never_broken`, `P::test_a_day_without_a_run_is_not_tested` |
+| ST-24, ST-25 | `C::a_bridge_that_is_off_is_not_tested`, `C::no_setting_or_variable_stops_a_run`, `P::test_admin_has_no_action_that_stops_self_tests` |
+| ST-26 | `P::test_two_processes_make_one_run`, `P::test_two_bridges_run_one_after_the_other` |
+| ST-27, ST-28 | `C::a_secondary_runs_none_and_says_so`, `C::a_node_without_accounts_runs_with_its_cookie`, `W::the_cookie_mark_only_takes_rights_away` |
+| ST-29 | `C::the_air_gap_pauses_only_messengers_off_the_node`, `S::the_air_gap_pauses_the_run` |
+| ST-30, ST-31 | `P::test_a_row_has_no_question_and_no_answer`, `W::the_folder_and_its_link_go_with_the_link` |
+| ST-32 | `W::a_killed_run_leaves_nothing_after_the_next_start`, `C::a_killed_bridge_ends_its_run_as_ended_early` |
+| ST-33, ST-34 | `P::test_the_overview_shows_broken_and_not_tested`, `desktop/ui/src/admin/pages/messengers/selftest.test.tsx::shows_reason_and_no_switch` |
+| ST-35 | `C::the_status_line_of_each_state`, `S::the_status_line_of_each_state` |
+| ST-36 | `ragon-rs/node-monitor/tests/selftest_item.rs::one_item_for_each_bridge` |
+| ST-37 | `W::only_people_of_the_broken_bridge_see_the_line` |
+| ST-38 | `C::the_admin_is_told_once_on_a_bridge_that_works`, `C::two_bridges_do_not_both_tell`, `C::no_second_message_inside_a_day`, `C::nobody_is_told_when_no_bridge_works`, `S::the_admin_is_told_on_signal` |
+| ST-39 | `tests/test_bridge_self_test_release.py::test_nothing_leaves_the_node` |
+
+**The blocking release test:** `tests/test_bridge_self_test_release.py`, in the release build beside `tests/test_messenger_round_trip.py`. It uses the programs of the release: `ragon`, `ragon web`, the agent server, the gate, the accounts service with an admin, a second person and paired chats. Each test sets the wait of ST-20 and the times of ST-21 by a clock that only a test build accepts. Only the model and the messenger's server are stand-ins; the stand-in server speaks Telegram's Bot API, Discord's API with its gateway, or Matrix. Signal uses the stand-in `signal-cli` of its tests. The Telegram case needs an address setting for the Bot API that only a test build accepts. A skipped case is a red case.
+
+1. `test_a_healthy_bridge_passes_at_its_start` (Telegram, Discord, Matrix, Signal).
+2. `test_a_refused_thread_start_is_seen`: `ragon web` drops `experimentalApi`, the fault of #5397. This breaks every bridge. Order: Telegram and Matrix start, both runs fail, both second runs fail, both are `broken`; then the admin gets exactly one message, on Matrix, that names both; the logs have the reason; the paired person sees the line on the page. A second case breaks only the Telegram adapter's formatting: the message comes on Matrix and names Telegram alone.
+3. `test_a_fixed_error_sentence_is_seen`: the stand-in model gives one sentence to every question.
+4. `test_a_stopped_messenger_server_is_seen`: `service_not_reached`, while the question still passes.
+5. `test_nothing_is_left`: after the runs, no list, export, backup, usage table or folder of the node has the name, the id or a thread of the test user.
+6. `test_nothing_leaves_the_node`: the stand-in server's record has no test question, no answer and no more calls than a bridge without self-test makes; only the text of ST-38 is new.
+
+### ST-L. Pieces of work, in order
+
+S is up to 200 changed lines, M up to 600, L more. Each piece lands with its tests.
+
+| # | Piece | Size | Files | Needs |
+|---|---|---|---|---|
+| 1 | Reserved name, hidden account, its file, tickets, renaming of an existing person (AUTH HA-1 to HA-8, HA-11 to HA-18) | L | `dreamference/accounts/self_test_account.py` (new), `account_rename.py` (new), `accounts_store.py`, `accounts_oauth.py`, `accounts_service.py`, `lifecycle.py`, `accounts_enterprise_links.py`, `dreamference/admin/backups.py` | none |
+| 2 | Gate: check of the ticket, booking, limits, "is a person served" | M | `dreamference/vllm_server/model_gate_service.py`, `model_gate_trace.py`, `dreamference/node/group_endpoint/door_request.py`, `placement.py`, `front_door.py` | 1 |
+| 3 | `ragon web`: ticket at the socket, allowed requests, additions, event filter, clean-up | M | `ragon-rs/web/src/server.rs`, `web_login.rs`, `relay.rs`, `policy.rs`, `web/policy.json`, `ask.rs`, `desktop/electron/src` (one filter) | 1 |
+| 4 | Shared run logic and the six adapters | L | `ragon-rs/chat/src/selftest.rs` (new), `hub.rs`, `agent.rs`, `cli.rs`, the adapters of ST-B | 2, 3 |
+| 5 | Signal | M | `ragon-rs/signal/src/selftest.rs` (new), `serve.rs`, `cli.rs` | 4 |
+| 6 | States and messages: status commands, node monitor, Admin, usage line, the line for people, reading admin notices in both bridges | L | `ragon-rs/node-monitor/src/lib.rs`, `ragon-rs/web/src/server.rs`, `chat/src/hub.rs`, `signal/src/serve.rs`, `dreamference/admin/runner.py`, `accounts.py`, `desktop/ui/src` | 4, 5 |
+| 7 | Release test and its place in the release build | M | `tests/test_bridge_self_test_release.py` (new), `.github/workflows/release-build.yml` | 1 to 6 |
+| 8 | User docs (ST-M) and one line in SIGNAL, USAGE_LIMITS §4.2 and ENTERPRISE_AUTH §11.4 that points here | S | `docs/apps/messengers/overview.md`, the three specs | 6 |
+
+Two facts must be proved first, because the design rests on them. Piece 2 starts with a test against the built agent server that **every** model request between `thread/start` and the end of the turn carries the turn's metadata, also a request that warms up the model (`tests/test_self_test_gate.py::test_every_request_of_a_run_carries_the_ticket`). Piece 3 starts with `no_rollout_and_no_row_after_a_run`. If the first is false, the writer reports it before going on. If the second is false, the thread is written and then deleted with `thread/delete` by `ragon web`. Then every row of ST-H that says "not on disk" needs a filter by the folder `selftest-*` for the time of the run, and its test looks during the run and after it.
+
+### ST-M. Text for the user docs
+
+For `docs/apps/messengers/overview.md`:
+
+> **The node tests its messengers**
+>
+> Every messenger that is switched on tests itself: when it starts, after an update and once an hour. The node asks itself a small sum, such as "What is 40 plus 23?", and checks the answer. It waits while the model works for a person.
+>
+> The question is asked by a built-in user, `ragon_healthcheck`. Nobody can sign in as this user or use it, and you do not see it in lists. The name is reserved. The test cannot be switched off, but a messenger that is switched off is not tested.
+>
+> The question, the answer and the result stay on your node. The test counts for nobody's limits. Admin shows it in one line, "self-tests".
+>
+> If a test fails, Admin shows the reason, people who use that messenger see a short line in the app, and the administrator gets one message through another messenger that still works. That message says only which messenger failed.
+
+### ST-N. The owner's words and where they are
+
+| The owner's words (tracker #6846) | Where | Test |
+|---|---|---|
+| Every bridge tests itself periodically with a hidden test user, in 0.9.13 | ST-1, ST-21, ST-B | release test 1 |
+| The self-test runs inside the node; the question enters where a real message would, as the hidden user, and goes the real way to the model and back | ST-2 to ST-8 | `a_run_sends_what_a_first_message_sends` |
+| Separately the bridge checks that it reaches the messenger's service; no second messenger account | ST-15, ST-1 | release test 4 |
+| Hourly, at bridge start and after every update | ST-21 | `start_new_web_version_and_hour_each_cause_one_run` |
+| It waits while the model is busy with a person | ST-22 | `test_a_person_holds_a_run_back_and_background_work_does_not` |
+| Admin page, status commands and desktop app show a failure with the logged reason | ST-19, ST-33 to ST-36 | release test 2 |
+| The admin gets one message through any bridge that still works | ST-38 | `the_admin_is_told_once_on_a_bridge_that_works` |
+| People who use the broken bridge see a plain line in the app or web | ST-37 | `only_people_of_the_broken_bridge_see_the_line` |
+| Nothing leaves the node | ST-39 | release test 6 |
+| Fully hidden: no listing, no password, no sign-in, only the test question, threads removed after each run, name reserved | ST-H, ST-31; AUTH HA-3, HA-4, HA-10, HA-11 | release test 5 and the tests of AUTH §13.1 |
+| "Admin should not be able to switch off test user": no off switch; an admin cannot disable, delete, rename or sign in as it | ST-25; AUTH HA-5 | `no_setting_or_variable_stops_a_run`, `test_no_admin_command_reaches_the_account` |
+| A bridge that is switched off is not tested | ST-24 | `a_bridge_that_is_off_is_not_tested` |
+| "Test user name needs to be ragon_healthcheck"; reserved in any letter case; the underscore is checked | AUTH HA-1, HA-11 | `test_the_name_is_reserved_in_any_form` |
+| Bridges in 0.9.13, the other paths with the same user in 0.9.14 | Status line; AUTH HA-8 | `test_a_ticket_names_its_path` |
+| A person who has the name keeps everything and becomes `ragon_healthcheck_1`; one notice to the admin; the update never stops for it | AUTH HA-13 to HA-15 | `test_the_person_keeps_everything` |
+| One short section in the user docs | ST-M | `tests/test_docs_self_test.py::test_the_section_says_the_three_facts` |
+| Exempt from every user, group and shared limit; in no person's usage; one line "self-tests" in Admin with its count | ST-I; AUTH HA-9 | `test_a_ticket_is_outside_every_budget`, `test_admin_shows_one_line_self_tests` |
+
+### ST-O. Open points for the owner
+
+1. **When is the admin told?** A: after the second failed test, 5 minutes after the first; Admin shows the first failure at once. B: at the first failure. Recommended: A, because one short hiccup then sends nobody a message.
+2. **A bridge could not be tested for 24 hours, because the model was busy with people or off.** A: Admin shows a warning, no message. B: the admin also gets a message. Recommended: A, because nothing is known to be broken.
+3. **The one message to the admin may pass the servers of Telegram, Discord, Signal or WeChat.** A: allowed, with a fixed text without the reason. B: only through Matrix, which stays on the node; most nodes then send no message. Recommended: A.
+4. **The person who had the name `ragon_healthcheck` types the old name at the next sign-in.** A: the sign-in fails like any unknown name, and the admin, who got the notice, tells them the new name. B: with the right password the sign-in page tells them the new name. Recommended: A, because it is simpler and such a person is very rare.
+5. **One fault can break the question on every bridge at once.** A: a bridge that still reaches its messenger may carry the message to the admin, although its own question failed. B: only a bridge whose own test passed may carry it; in such a case nobody gets a message. Recommended: A. The text above is written for A.
