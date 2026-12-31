@@ -626,9 +626,7 @@ pub fn unit_text_on(ragon: &Path, lan: bool, port: u16) -> String {
          Description=Ragon web server (ragon web)\n\
          \n\
          [Service]\n\
-         Type=notify\n\
-         Environment=RAGON_WEB_SYSTEMD_READY=1\n\
-         TimeoutStartSec=30s\n\
+         Type=simple\n\
          SyslogIdentifier=ragon-web\n\
          EnvironmentFile=-%h/.config/dreamference/log.env\n\
          LogExtraFields=RAGON_COMPONENT=web\n\
@@ -1097,11 +1095,43 @@ fn install_and_restart(environment: &Environment, lan: bool, port: u16) -> Resul
     } else {
         systemctl(&["daemon-reload"])
             .and_then(|()| systemctl(&["restart", UNIT_NAME]))
+            .and_then(|()| wait_for_web_service(&environment.state_dir(), port))
             .map_err(|why| format!("{why}. See `journalctl --user -u {UNIT_NAME}` for startup errors."))
     }
 }
 
-// Only the unit written by web start requests readiness from this command.
+/// A simple unit also runs older binaries. The start command checks readiness itself.
+#[cfg(not(windows))]
+fn wait_for_web_service(state: &Path, port: u16) -> Result<(), String> {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < until {
+        let output = ragon_safegit::programs::start("systemctl")
+            .args(["--user", "show", "--property=MainPID", "--value", UNIT_NAME])
+            .output()
+            .map_err(|err| format!("could not run systemctl: {err}"))?;
+        if !output.status.success() {
+            return Err(format!("could not read the web service's main PID ({})", output.status));
+        }
+        let pid = String::from_utf8_lossy(&output.stdout).trim().parse::<u64>().unwrap_or(0);
+        if pid == 0 {
+            return Err("The web service exited before it became ready".into());
+        }
+        // The server writes its record after binding. Do not send the owner token to an
+        // unrelated listener that still holds the requested port.
+        if server_pid(state).map(u64::from) == Some(pid) {
+            let effective_port = running_port(state);
+            if (port == 0 || port == effective_port)
+                && probe(state, effective_port).and_then(|health| health["pid"].as_u64()) == Some(pid)
+            {
+                return Ok(());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Err("The web service did not become ready within 30 seconds".into())
+}
+
+// Keep readiness notification for previously generated Type=notify units.
 #[cfg(target_os = "linux")]
 fn notify_systemd_ready() -> std::io::Result<()> {
     use std::os::linux::net::SocketAddrExt;
@@ -1637,8 +1667,20 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports and states come from its
     // state file, read by the server at each request (node_sidecars.rs).
     let node_dir = crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR));
+    // The supervisor should only see an open LAN port after TLS is ready.
+    let tls_dir = environment.home.join(crate::tls::TLS_DIR);
     let label = node_label();
     let start = start_names(&environment.home, &label, || held_overlay_name(&environment.home));
+    let names = start.certificate;
+    let OpenListeners { listeners, tls, names } = match open_listeners(port, lan, makes_own_certificate(std::env::consts::OS, lan), &tls_dir, &label, &names).await {
+        Ok(opened) => opened,
+        Err(why) => {
+            eprintln!("{why}");
+            return 1;
+        }
+    };
+    let port = listeners[0].local_addr().map_or(port, |addr| addr.port());
+    // Match the router's allowed addresses to the port the listener actually bound.
     let config = Config {
         codex_home: environment.codex_home.clone(),
         state_dir: state.clone(),
@@ -1687,17 +1729,6 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             .ok();
         server.set_supervised(crate::node_sidecars::Supervisor { node_dir, state_dir });
     }
-    // The supervisor should only see an open LAN port after TLS is ready.
-    let tls_dir = environment.home.join(crate::tls::TLS_DIR);
-    let names = start.certificate;
-    let OpenListeners { listeners, tls, names } = match open_listeners(port, lan, makes_own_certificate(std::env::consts::OS, lan), &tls_dir, &label, &names).await {
-        Ok(opened) => opened,
-        Err(why) => {
-            eprintln!("{why}");
-            return 1;
-        }
-    };
-    let port = listeners[0].local_addr().map_or(port, |addr| addr.port());
     let https_urls = if tls.is_some() { https_urls(port, &names) } else { Vec::new() };
     let urls: Vec<String> = std::iter::once(format!("http://127.0.0.1:{port}/"))
         .chain(https_urls.iter().cloned())
@@ -2669,7 +2700,6 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
     }
 
     #[test]
-    #[ignore = "bug #6614: the generated unit waits for a notification older binaries cannot send"]
     fn linux_unit_text_allows_pre_notify_binary() {
         let text = unit_text(Path::new("/x/ragon"), false);
         assert!(text.contains("Type=simple\n"), "the unit must start a binary without systemd notification");
@@ -2992,12 +3022,14 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::create_dir_all(home.join(".ragon")).unwrap();
         let systemctl = home.join("bin/systemctl");
-        // Type=simple acknowledges the restart independently of the child. For Type=notify the
-        // manager waits and reports failure when the real serving command exits before readiness.
+        // A simple unit acknowledges the restart independently of the child. Run the real
+        // serving command into the occupied port before returning that acknowledgement.
         std::fs::write(&systemctl, r#"#!/bin/sh
-if [ "$2" = restart ] && /bin/grep -qx 'Type=notify' "$RAGON_WEB_READINESS_TEST_HOME/.config/systemd/user/$3"; then
+if [ "$2" = restart ]; then
     RAGON_WEB_READINESS_TEST_SERVE=1 "$RAGON_WEB_READINESS_TEST_EXE" cli::tests::linux_web_start_fails_when_service_never_becomes_ready --exact --include-ignored --nocapture
-    exit $?
+    test "$?" -eq 1 || exit 2
+elif [ "$2" = show ]; then
+    echo 0
 fi
 exit 0
 "#).unwrap();
@@ -3019,22 +3051,32 @@ exit 0
         assert_eq!(output.status.code(), Some(1), "{stdout}{stderr}");
         assert!(!stdout.contains("Ragon web server started"), "{stdout}");
         assert!(stderr.contains("Could not listen on port"), "{stderr}");
+        assert!(stderr.contains("exited before it became ready"), "{stderr}");
     }
 
     /// Bug #2662: `ragon web start` and `stop` with another `CODEX_HOME` leave the user's own agent or
     /// unit alone. The real commands, in a child process whose only `launchctl` and `systemctl` are
     /// stand-ins that write down what they were asked.
     #[cfg(unix)]
-    #[test]
-    fn start_and_stop_with_another_codex_home_leave_the_users_own_server_alone() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn start_and_stop_with_another_codex_home_leave_the_users_own_server_alone() {
         use std::os::unix::fs::PermissionsExt;
         const CHILD: &str = "RAGON_WEB_START_TEST_CHILD";
         if let Some(home) = std::env::var_os(CHILD).map(PathBuf::from) {
             let environment = |codex_home: PathBuf| Environment { codex_home, home: home.clone(), ragon: home.join("bin/ragon"), child_env: Vec::new() };
-            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
-            let args = ["--port".to_string(), port];
+            let args = ["--port".to_string(), "0".to_string()];
             let asked = || std::fs::read_to_string(home.join("asked")).unwrap_or_default();
             let own = environment(home.join(".ragon"));
+            // The Linux fixture's service manager reports the PID of this real server.
+            #[cfg(target_os = "linux")]
+            let serving = tokio::spawn({
+                let own = own.clone();
+                let args = args.clone();
+                async move {
+                    let gate = RunnerGate::for_ragon_path(own.ragon.clone());
+                    serve_command(&args, &own, gate).await
+                }
+            });
             assert_eq!(start(&args, &own), 0);
             let (before, service) = (asked(), if cfg!(target_os = "macos") { launchd_plist_path(&home) } else { home.join(".config/systemd/user").join(UNIT_NAME) });
             let written = std::fs::read(&service).unwrap();
@@ -3045,6 +3087,8 @@ exit 0
             assert_eq!(stop(&other), 1, "stopped: {}", asked());
             assert_eq!((asked(), std::fs::read(&service).unwrap()), (before, written));
             assert_eq!(stop(&own), 0);
+            #[cfg(target_os = "linux")]
+            serving.abort();
             return;
         }
         let home = scratch("start-other-home");
@@ -3053,12 +3097,15 @@ exit 0
         }
         for tool in ["launchctl", "systemctl"] {
             let path = home.join("bin").join(tool);
-            std::fs::write(&path, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", home.join("asked").display())).unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$2\" = show ]; then echo \"$PPID\"; fi\n", home.join("asked").display())).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["cli::tests::start_and_stop_with_another_codex_home_leave_the_users_own_server_alone", "--exact", "--nocapture"])
             .env(CHILD, &home)
+            .env("HOME", &home)
+            .env_remove("RAGON_NODE_DIR")
+            .env_remove("RAGON_WEB_SYSTEMD_READY")
             .env("PATH", home.join("bin"))
             .output()
             .unwrap();
