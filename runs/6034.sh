@@ -25,7 +25,7 @@ fi
 cd "$fixture/src/codex-rs"
 for name in an_unfinished_sink_leaves_nothing_under_the_final_name \
     a_download_is_kept_where_rename_flags_are_refused \
-    a_download_is_kept_where_hard_links_are_refused_too; do
+    a_download_is_refused_where_no_name_can_be_published; do
     cargo test -p ragon-browser -j "${RAGON_RUN_JOBS:-4}" \
         --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" \
         --lib "downloads::tests::$name" -- --exact | tee "$fixture/test.log"

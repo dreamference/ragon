@@ -703,11 +703,17 @@ mod tests {
         }
     }
 
+    // Taking the name with an empty file first would leave that file there if the process ended
+    // before the move, so such a folder gets an error instead.
     #[test]
-    fn a_download_is_kept_where_hard_links_are_refused_too() {
-        for errno in [Errno::PERM, Errno::NOTSUP] {
+    fn a_download_is_refused_where_no_name_can_be_published() {
+        for errno in [Errno::PERM, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS] {
             let (home, saved) = saved_where_names_are_refused(Errno::INVAL, Some(errno));
-            assert_published_beside(home.path(), saved);
+            let err = saved.expect_err("no name can be published without a replace");
+            assert_eq!(err.kind(), io::ErrorKind::Unsupported, "{err}");
+            let folder = home.path().join("Downloads/Ragon");
+            assert_eq!(std::fs::read(folder.join("report.txt")).unwrap(), b"kept");
+            assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1, "nothing is left behind");
         }
     }
 
