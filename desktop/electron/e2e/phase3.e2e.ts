@@ -823,7 +823,6 @@ test("item 13's order: folders and projects keep their place as threads get busy
 });
 
 test("item 17: Activity opens on what needs you, a waiting thread first, filters, Mark all as read", async () => {
-  test.fail(true, "bug #6696: the spec is behind the window");
   const { page, close } = await open();
   try {
     await mode(page, "Work");
@@ -842,7 +841,7 @@ test("item 17: Activity opens on what needs you, a waiting thread first, filters
     await page.keyboard.press("Escape");
     await fromMore(page, "Activity");
     const activity = page.getByRole("dialog", { name: "Activity" });
-    const rows = activity.getByRole("list", { name: "What needs you" }).getByRole("listitem");
+    const rows = activity.getByRole("list", { name: "Needs you" }).getByRole("listitem");
     await expect(rows.first()).toContainText("Fix the flaky retry test");
     await expect(rows.first()).toContainText("Waiting for you");
     await expect(rows.filter({ hasText: "Log every retry" })).toContainText("Unread");

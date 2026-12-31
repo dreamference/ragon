@@ -18,18 +18,17 @@ const link = (app: import("@playwright/test").ElectronApplication, url: string) 
   }, url);
 
 test("B19: the Codex app's other links: a new thread with its words and folder, a Settings page, Scheduled, a plugin", async () => {
-  test.fail(true, "bug #6696: the spec is behind the window");
   const { app, page, home, close } = await open();
   try {
     const fetcher = projectFolders(home).fetcher;
     await link(app, `ragon://threads/new?prompt=${encodeURIComponent("Bump the retry limit")}&path=${encodeURIComponent(fetcher)}`);
     await expect(page.locator(".composer textarea")).toHaveValue("Bump the retry limit");
     await expect(page.getByRole("button", { name: "fetcher", exact: true })).toBeVisible();
-    // A folder that is not there is ignored: the words come, the folder named before stays.
+    // A folder that is not there is not replaced by the one named before: the words come, the chat waits for a choice (#3874).
     await link(app, `ragon://new?path=${encodeURIComponent(fetcher + "-gone")}&prompt=x`);
     await expect(page.locator(".composer textarea")).toHaveValue("x");
-    await page.waitForTimeout(300);
-    await expect(page.getByRole("button", { name: "fetcher", exact: true })).toBeVisible();
+    await expect(page.getByText(`The folder the link names is not there: ${fetcher}-gone.`)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Choose project", exact: true })).toBeVisible();
     await link(app, "ragon://settings/notifications");
     const settings = page.getByRole("region", { name: "Settings" });
     await expect(settings.getByRole("group", { name: "On this computer" })).toBeVisible();
