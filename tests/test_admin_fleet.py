@@ -251,13 +251,18 @@ def test_changing_fleet_run_succeeds_on_primary_inline_and_as_queued_job(
     monkeypatch.setattr(NodeIdentity, "read", lambda: primary)
     monkeypatch.setattr(AdminAccounts, "owns_primary", lambda self: True)
     monkeypatch.setattr(AdminRunner, "platform_name", lambda: "linux")
-    restarted: list[str] = []
+    replaced: list[dict[str, Any]] = []
 
-    def restart(unit: str) -> tuple[bool, str]:
-        restarted.append(unit)
-        return True, ""
+    def restart_gate(fields: dict[str, Any]) -> dict[str, Any]:
+        replaced.append(dict(fields))
+        return {
+            "ok": True,
+            "summary": "Replaced the model gate.",
+            "fields": {**fields, "changed": True},
+        }
 
-    monkeypatch.setattr(AdminUpdatePowerActions, "SERVICE_RESTART", restart)
+    # `server` replaces the gate's container; Docker itself has its own tests.
+    monkeypatch.setattr(AdminUpdatePowerActions, "_restart_gate", restart_gate)
     inputs = request("update.restart", inputs={"which": "server"}, nodes=[primary])
 
     if queued:
@@ -272,4 +277,4 @@ def test_changing_fleet_run_succeeds_on_primary_inline_and_as_queued_job(
         )
         assert answer["ok"] is True, answer
 
-    assert restarted == ["ragon-model-gate.service"]
+    assert replaced == [{"which": "server"}]
