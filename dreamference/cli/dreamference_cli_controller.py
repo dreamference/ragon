@@ -6628,12 +6628,15 @@ class DreamferenceCLIController:
                 cls.display_header()
                 cls._end_model_server(args.port, remove=True)
                 cls._end_node_sidecars(remove=True)
+                sidecar_removed = True
                 if ModelMatrixRegistry.diffusion_enabled():
-                    DiffusionServerManager(
+                    sidecar_removed = DiffusionServerManager(
                         host=f"http://localhost:{args.diffusion_port}"
                     ).remove_server(port=args.diffusion_port)
                 else:
                     DiffusionServerManager.remove_leftover(args.diffusion_port)
+                if sidecar_removed is False:
+                    sys.exit(1)
             elif args.server_command == _ARG_GUARD:
                 PsiGuardUnit.tell()
             elif args.server_command == _ARG_LOGS:

@@ -185,12 +185,7 @@ def test_stop_and_remove_reach_only_the_container_on_the_port_asked_for(monkeypa
     [
         (0, "", 0),
         (1, "Error response from daemon: No such container: dreamference-diffusion-8012", 0),
-        pytest.param(
-            1,
-            "Error response from daemon: permission denied",
-            1,
-            marks=pytest.mark.xfail(strict=True, reason="bug #6697: Docker refusal is ignored"),
-        ),
+        (1, "Error response from daemon: permission denied", 1),
     ],
 )
 def test_server_remove_reports_the_diffusion_container_outcome(

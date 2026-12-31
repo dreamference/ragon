@@ -518,16 +518,25 @@ class DiffusionServerManager:
             stderr=subprocess.DEVNULL,
         )
 
-    def remove_server(self, port: int = DEFAULT_DIFFUSION_PORT) -> None:
+    def remove_server(self, port: int = DEFAULT_DIFFUSION_PORT) -> bool:
         """Removes the diffusion sidecar container.
 
         Args:
             port (int): Port the sidecar was started on.
+
+        Returns:
+            bool: False when Docker refused to remove the container.
         """
         container_name = f"dreamference-diffusion-{port}"
         _say(f"🗑️ Removing diffusion container: {container_name}")
-        subprocess.run(
+        result = subprocess.run(
             ["docker", "rm", "-f", container_name],
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
         )
+        reason = (result.stderr or "").strip()
+        if result.returncode and not GONE.search(reason):
+            _say(f"❌ Container {container_name} was not removed: {reason or 'docker rm failed'}")
+            return False
+        return True
