@@ -16,7 +16,7 @@ done
 check_ci release-dry-run.yml 5ef475399b380b706a9de8c83c0ea1d0ab08ea99 \
     'build / ragon@ubuntu-24.04-arm|~Install the code indexers and their sandbox|~Test the code index router' \
     --source '.github/workflows/release-dry-run.yml#build|uses: ./.github/workflows/release-build.yml' \
-    '.github/workflows/release-build.yml#ragon#Install the code indexers and their sandbox|sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap' \
+    '.github/workflows/release-build.yml#ragon#Install the code indexers and their sandbox|bash scripts/ci/userns_profiles.sh bwrap' \
     '.github/workflows/release-build.yml#ragon#Install the code indexers and their sandbox|sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' \
     '.github/workflows/release-build.yml#ragon#Test the code index router|export RAGON_REQUIRE_INDEXERS=1' || exit 1
 finish_run
