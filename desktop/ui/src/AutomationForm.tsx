@@ -139,8 +139,9 @@ export function AutomationForm(props: AutomationFormProps) {
             status,
             rrule: effectiveRrule.trim(),
             cwds,
-            ...(model.trim() ? { model: model.trim() } : {}),
-            ...(effort ? { reasoning_effort: effort } : {}),
+            // Emptied is sent as null: what is not sent stays as it was.
+            model: model.trim() || null,
+            reasoning_effort: effort || null,
             extra: { execution_environment: runIn },
             sidecar,
           },
@@ -390,7 +391,7 @@ export function AutomationForm(props: AutomationFormProps) {
             </select>
           </label>
           {(file?.model && !model.trim()) || (file?.reasoning_effort && !effort) ? (
-            <p className="planned-note">The automation keeps its model and effort when these are empty. To go back to the default, remove the line from its <code>automation.toml</code>.</p>
+            <p className="planned-note">Left empty, the model and the effort are the default ones.</p>
           ) : null}
           <label className="schedule-row">
             <span>Notify</span>
