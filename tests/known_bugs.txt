@@ -29,7 +29,3 @@
 5892 ide/vscode/src/extension.test.ts::open/url opens the address in the browser and answers it (bug #5892)
 5892 ide/vscode/src/extension.test.ts::editor/open opens a project file in this window (bug #5892)
 5892 ide/vscode/src/extension.test.ts::open/editor shows a project folder in this window's Explorer (bug #5892)
-6751 tests/test_node_provisioner_steps.py::test_served_model_and_verify_bypass_http_proxy
-6752 tests/test_node_provisioner_steps.py::test_an_advisor_node_skips_model_start_and_completes
-6770 tests/test_node_provisioner_steps.py::test_an_immediate_node_start_failure_does_not_wait_for_timeout
-6765 tests/test_node.py::test_model_sync_receive_rejects_corrupt_40_hex_git_blob
