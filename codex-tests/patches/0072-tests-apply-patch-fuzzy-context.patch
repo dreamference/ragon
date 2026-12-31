@@ -1,0 +1,46 @@
+diff --git a/codex-rs/apply-patch/src/file_update_tests.rs b/codex-rs/apply-patch/src/file_update_tests.rs
+index 968082e..a654598 100644
+--- a/codex-rs/apply-patch/src/file_update_tests.rs
++++ b/codex-rs/apply-patch/src/file_update_tests.rs
+@@ -106,6 +106,41 @@ async fn test_unified_diff_first_line_replacement() {
+     assert_eq!(expected, diff);
+ }
+ 
++#[tokio::test]
++#[ignore = "bug #6364: fuzzy context match overwrites unchanged lines in default mode"]
++async fn default_update_preserves_fuzzy_context_text() {
++    let dir = tempdir().unwrap();
++    let path = dir.path().join("quotes.txt");
++    fs::write(&path, "say \u{201c}hello\u{201d}\n    keep_indent();\nbefore\n").unwrap();
++
++    let patch = wrap_patch(concat!(
++        "*** Update File: quotes.txt\n",
++        "@@\n",
++        " say \"hello\"\n",
++        " keep_indent();\n",
++        "-before\n",
++        "+after",
++    ));
++
++    let mut stdout = Vec::new();
++    let mut stderr = Vec::new();
++    apply_patch(
++        &patch,
++        &PathUri::from_host_native_path(dir.path()).expect("absolute test path"),
++        &mut stdout,
++        &mut stderr,
++        LOCAL_FS.as_ref(),
++        /*sandbox*/ None,
++    )
++    .await
++    .expect("fuzzy context patch should apply");
++
++    assert_eq!(
++        fs::read_to_string(&path).unwrap(),
++        "say \u{201c}hello\u{201d}\n    keep_indent();\nafter\n"
++    );
++}
++
+ #[tokio::test]
+ async fn test_unified_diff_last_line_replacement() {
+     // Replace the very last line of the file.
