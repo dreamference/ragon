@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# est_minutes=30 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo,python3,git
+# covers: the writers of config.toml at the start of a session keep a linked file a link; Unix links only.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 6204 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 RUSTC_WRAPPER=
+copy_source ragon-rs
+# The crate builds outside the Codex workspace.
+rm "$fixture/source/ragon-rs/Cargo.toml"
+for name in tests::a_start_keeps_a_linked_config_toml; do
+    log="$RUN_EVIDENCE/skills-${name##*::}.log"
+    (cd "$fixture/source/ragon-rs/skills" && CARGO_TARGET_DIR="${RUN_TARGET_CACHE:-$fixture}/target-skills" cargo test --lib "$name" -- --exact) 2>&1 | tee "$log"
+    expect_cargo_pass "$log" "$name" || exit 1
+done
+
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 RUSTC_WRAPPER=
+export_codex
+for name in \
+    tests::configure_codex_home_preserves_config_symlink \
+    compaction::tests::a_session_hook_registration_keeps_a_linked_config \
+    advise::tests::an_advisor_registration_keeps_a_linked_config; do
+    log="$RUN_EVIDENCE/launcher-${name##*::}.log"
+    (cd "$fixture/src/codex-rs" && CARGO_TARGET_DIR="${RUN_TARGET_CACHE:-$fixture}/target" cargo test -p ragon-launcher --lib "$name" -- --exact) 2>&1 | tee "$log"
+    expect_cargo_pass "$log" "$name" || exit 1
+done
+finish_run
