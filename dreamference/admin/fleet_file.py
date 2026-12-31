@@ -280,15 +280,28 @@ class FleetFile:
         undo: list[Callable[[], None]] = []
         try:
             for name in (n for n in APPLY_ORDER if n in sections):
-                if name in savers:
-                    undo.append(savers[name]())
-                appliers[name](sections[name])
+                put_back = savers[name]() if name in savers else None
+                if put_back:
+                    undo.append(put_back)
+                cls._apply_noted(appliers[name], sections[name], put_back)
                 done.append(name)
         except BaseException:
             for put_back in reversed(undo):
                 cls._put_back(put_back)
             raise
         return done
+
+    @staticmethod
+    def _apply_noted(
+        applier: Applier, payload: object, put_back: Callable[[], None] | None
+    ) -> None:
+        """Applies one section; a saver that can tell another writer's change notes what was left."""
+        try:
+            applier(payload)
+        finally:
+            wrote = getattr(put_back, "wrote", None)
+            if wrote:
+                wrote()
 
     @staticmethod
     def _put_back(put_back: Callable[[], None]) -> None:

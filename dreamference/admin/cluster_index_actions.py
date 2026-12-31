@@ -6,6 +6,7 @@ import base64
 import contextlib
 import http.client
 import json
+import logging
 import os
 import re
 import secrets
@@ -51,6 +52,9 @@ from dreamference.vllm_server.model_gate_placement import MAINTENANCE_FILE, PLAC
 from dreamference.vllm_server.model_gate_settings import SETTINGS_FILE, GateSettings
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
+
+LOG = logging.getLogger(__name__)
+
 
 INDEX_STATUS: Final[str] = "index.status"
 INDEX_PAUSE: Final[str] = "index.pause"
@@ -1013,16 +1017,35 @@ class AdminClusterIndexActions:
 
     @classmethod
     def _save_files(cls, paths: list[Path]) -> Callable[[], None]:
-        """Notes these files as they are; the result puts them back, removing the new ones."""
-        before = {path: path.read_bytes() if path.is_file() else None for path in paths}
+        """Notes these files as they are; the result puts them back, removing the new ones.
+
+        Its `wrote` notes them as the import left them: when one differs from that later, another
+        writer has been at them and the whole group stays.
+        """
+
+        def read() -> dict[Path, bytes | None]:
+            return {path: path.read_bytes() if path.is_file() else None for path in paths}
+
+        before = read()
+        left: dict[Path, bytes | None] = {}
 
         def put_back() -> None:
+            if left and read() != left:
+                LOG.warning("%s changed after the fleet import wrote; left as it is.", paths)
+                return
+            failed: OSError | None = None
             for path, data in before.items():
-                if data is None:
-                    path.unlink(missing_ok=True)
-                elif not path.is_file() or path.read_bytes() != data:
-                    cls._replace_bytes(path, data)
+                try:
+                    if data is None:
+                        path.unlink(missing_ok=True)
+                    elif not path.is_file() or path.read_bytes() != data:
+                        cls._replace_bytes(path, data)
+                except OSError as error:
+                    failed = failed or error
+            if failed:
+                raise failed
 
+        setattr(put_back, "wrote", lambda: left.update(read()))  # noqa: B010
         return put_back
 
     @staticmethod
@@ -1066,14 +1089,17 @@ class AdminClusterIndexActions:
 
     @classmethod
     def _save_accounts(cls) -> Callable[[], None]:
-        """SQLite's backup leaves a database it fails on as it was; only a new one is removed."""
+        """SQLite's backup leaves a database it fails on as it was; a new one stays empty.
+
+        So only a new, empty file is removed: one with content is another writer's.
+        """
         from dreamference.node.move_primary import MovePrimary
 
         store = MovePrimary.paths()["accounts"]
         existed = store.exists()
 
         def put_back() -> None:
-            if not existed:
+            if not existed and store.is_file() and not store.stat().st_size:
                 store.unlink(missing_ok=True)
 
         return put_back
@@ -1087,30 +1113,38 @@ class AdminClusterIndexActions:
         if blob is None:
             return cls._refused("This is not a fleet file.")
         try:
-            applied = FleetFile.restore(
-                blob,
-                str(inputs.get("passphrase") or ""),
-                {
-                    "settings": cls._apply_settings,
-                    "nodes": cls._apply_nodes,
-                    "placement": cls._apply_placement,
-                    ACCOUNTS: cls._apply_accounts,
-                },
-                {
-                    "settings": cls._check_settings,
-                    "nodes": cls._check_nodes,
-                    "placement": cls._check_placement,
-                    ACCOUNTS: cls._check_accounts,
-                },
-                {
-                    "settings": lambda: cls._save_files([ConfigPathResolver.user_path()]),
-                    "nodes": cls._save_nodes,
-                    ACCOUNTS: cls._save_accounts,
-                    "placement": lambda: cls._save_files(
-                        [GateSettings().gate_dir / name for name in (SETTINGS_FILE, PLACEMENT_FILE)]
-                    ),
-                },
-            )
+            # One import at a time: putting back a refused one must not touch another's records.
+            state = cls._state_dir()
+            state.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
+            with (state / "fleet-import.lock").open("a+b") as lock:
+                FileLock.lock(lock)
+                applied = FleetFile.restore(
+                    blob,
+                    str(inputs.get("passphrase") or ""),
+                    {
+                        "settings": cls._apply_settings,
+                        "nodes": cls._apply_nodes,
+                        "placement": cls._apply_placement,
+                        ACCOUNTS: cls._apply_accounts,
+                    },
+                    {
+                        "settings": cls._check_settings,
+                        "nodes": cls._check_nodes,
+                        "placement": cls._check_placement,
+                        ACCOUNTS: cls._check_accounts,
+                    },
+                    {
+                        "settings": lambda: cls._save_files([ConfigPathResolver.user_path()]),
+                        "nodes": cls._save_nodes,
+                        ACCOUNTS: cls._save_accounts,
+                        "placement": lambda: cls._save_files(
+                            [
+                                GateSettings().gate_dir / name
+                                for name in (SETTINGS_FILE, PLACEMENT_FILE)
+                            ]
+                        ),
+                    },
+                )
         except (OSError, ValueError) as err:
             return cls._refused(str(err))
         return {
