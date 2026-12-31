@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from tests.built_ragon import built_here
 
 pty = pytest.importorskip("pty")  # there is none on Windows
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
@@ -48,6 +49,7 @@ def _in_a_terminal(argv, env, cwd):
 
 
 @pytest.mark.installed_binary
+@built_here(RAGON)
 @pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt is macOS's sandbox")
 def test_a_sandboxed_command_types_nothing_into_the_terminal_or_is_not_started(tmp_path):
     if not Path(RAGON).exists():
