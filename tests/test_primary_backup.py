@@ -752,6 +752,36 @@ def test_linked_session_destination_is_reported_before_any_section_is_written(
         assert (linked / "rollout.jsonl").read_text(encoding="utf-8") == "backed-up session"
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6389: custom CODEX_HOME sessions are silently omitted")
+def test_backup_includes_or_reports_custom_codex_home_history(
+    standalone_backups, tmp_path, monkeypatch
+):
+    backups = standalone_backups
+    custom_home = tmp_path / "custom-history"
+    monkeypatch.setenv("CODEX_HOME", str(custom_home))
+    session = custom_home / SESSION
+    session.parent.mkdir(parents=True)
+    session.write_text("custom session", encoding="utf-8")
+
+    result = backups.run()
+    assert result["ok"], result
+    name = result["fields"]["file"]
+    sections = backups.open((backups.own_folder / name).read_bytes(), None)
+    assert "identity" in sections, "fixture did not take a primary backup"
+    restored = BackupFolders(tmp_path / "restored")
+    if "folders" in sections:
+        archive, key = backups._folders_entry(sections["folders"])
+        restored.restore(backups.own_folder, archive, key)
+    recovered = restored.root / SESSION
+    if recovered.is_file():
+        assert recovered.read_text(encoding="utf-8") == "custom session"
+    else:
+        summary = result["summary"].lower()
+        assert ("codex_home" in summary or custom_home.name in summary) and any(
+            phrase in summary for phrase in ("left out", "not in", "omitted", "skipped")
+        ), f"Custom session missing from the archive and omission report: {result['summary']}"
+
+
 def test_users_with_a_home_of_their_own_are_named_as_left_out(first, tmp_path, monkeypatch):
     for name in ("u1", "u2"):
         (tmp_path / "homes" / name).mkdir(parents=True)
