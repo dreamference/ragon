@@ -1407,6 +1407,98 @@ fn a_file_that_hangs_or_kills_the_extractor_fails_alone() {
     assert_eq!(host.started.lock().unwrap().len(), 3);
 }
 
+/// A stand-in OCR worker: the first time it starts on a document and is then stopped from
+/// outside (SIGTERM, as `server start`'s stop of the scope does); every later run, and every
+/// other command, is the real binary.
+#[cfg(unix)]
+fn stopped_ocr_worker(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join("stopped-ragon-docs");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, signal, sys
+real, once = {real:?}, {once:?}
+if sys.argv[1] == "ocr-worker" and not os.path.exists(once):
+    open(once, "w").close()
+    with open(sys.argv[2]) as jobs:
+        job = json.loads(jobs.readline())
+    with open(sys.argv[3], "a") as f:
+        f.write(json.dumps({{"event": "start", "id": job["id"]}}) + "\n")
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGTERM)
+os.execv(real, [real] + sys.argv[1:])
+"#,
+            real = exe(),
+            once = dir.join("stopped-once")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #6705"]
+fn an_ocr_scope_stopped_from_outside_leaves_the_scan_waiting() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let root = home.join("Documents");
+    std::fs::create_dir_all(&root).unwrap();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([200, 200, 200]))
+        .save(root.join("receipt.png"))
+        .unwrap();
+    // SAFETY: the tests of this file take turns (TURN).
+    unsafe { std::env::set_var("RAGON_DOCS_TEST_OCR", "fake") };
+    let mut docs = DocsToml::default();
+    docs.ensure_defaults(&home);
+    docs.save().unwrap();
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let env = env(&host, &home, stopped_ocr_worker(&home));
+    let counts = || {
+        let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+            .unwrap()
+            .unwrap();
+        ragon_docs::store::counts(&conn).unwrap()
+    };
+    let stopped = index::run(&env, &docs, None, false).unwrap();
+    let after_stop = counts();
+    let ocr_status = ragon_docs::store::get_meta(
+        &ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+            .unwrap()
+            .unwrap(),
+        "ocr_last_status",
+    )
+    .unwrap();
+    let again = index::run(&env, &docs, None, false).unwrap();
+    let after_again = counts();
+    // SAFETY: the tests of this file take turns (TURN).
+    unsafe { std::env::remove_var("RAGON_DOCS_TEST_OCR") };
+
+    assert_eq!(
+        (after_stop.ocr_failed_documents, after_stop.needs_ocr_pages),
+        (0, 1),
+        "a stop from outside blames no file: {after_stop:?}"
+    );
+    // The run stays `Ok` (the text layers are written); the OCR stage records its own outcome.
+    assert_eq!(stopped[0].1, Outcome::Ok);
+    assert_eq!(
+        ocr_status.as_deref(),
+        Some("deferred: stopped (a model load?)")
+    );
+    assert_eq!(again[0].1, Outcome::Ok);
+    assert_eq!(
+        (after_again.ocr_pages, after_again.needs_ocr_pages),
+        (1, 0),
+        "the next run reads the scan: {after_again:?}"
+    );
+}
+
 /// A stand-in `ragon-fetch --download <file> --max-bytes N <url>`: copies `<dir>/<last segment of
 /// the URL>` into the file, or fails as the real one does. Each run adds its URL to
 /// `<dir>/fetched.log`.
