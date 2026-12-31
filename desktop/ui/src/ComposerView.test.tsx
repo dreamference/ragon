@@ -236,7 +236,7 @@ describe("the model and effort menu", () => {
 describe("editing a queued message (bug #6549)", () => {
   const noop = () => {};
 
-  it.fails("a queued message keeps its lines after an edit (bug #6549)", async () => {
+  it("a queued message keeps its lines after an edit (bug #6549)", async () => {
     const onEditQueued = vi.fn();
     const text = "first line\nAttached file (in this thread's folder):\n- notes.txt";
     const item = { id: "queued-1", input: [{ type: "text", text, text_elements: [] }] } as unknown as ComposerProps["queue"][number];

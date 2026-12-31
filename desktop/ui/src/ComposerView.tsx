@@ -305,10 +305,10 @@ export function Composer(props: ComposerProps) {
             <div key={item.id} className="queued">
               <Icon name="clock" size={14} />
               {editingQueued?.id === item.id ? (
-                <input className="queued-edit" value={editingQueued.text} aria-label={desktopText("queuedMessage")} autoFocus
+                <textarea className="queued-edit" rows={1} value={editingQueued.text} aria-label={desktopText("queuedMessage")} autoFocus
                   onChange={(event) => setEditingQueued({ id: item.id, text: event.target.value })}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter") {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                       event.preventDefault();
                       const edited = editingQueued;
                       Promise.resolve(props.onEditQueued(item, edited.text)).then(

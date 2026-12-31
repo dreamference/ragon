@@ -2984,7 +2984,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     if (choice === "ask" || choice === "later") {
       requestAnimationFrame(() => {
-        const composer = document.querySelector<HTMLTextAreaElement>(".composer:not([inert]) textarea:not(:disabled)");
+        const composer = document.querySelector<HTMLTextAreaElement>(".composer:not([inert]) textarea:not(:disabled):not(.queued-edit)");
         (composer ?? document.querySelector<HTMLButtonElement>(".rail .rail-button"))?.focus();
       });
     }
@@ -3056,7 +3056,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (!bridge.preview.available()) return notice("The preview tab is the desktop app's: open the page in your browser.");
       openPreview("");
     },
-    focusMainChat: () => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(),
+    focusMainChat: () => document.querySelector<HTMLTextAreaElement>(".composer textarea:not(.queued-edit)")?.focus(),
     searchFiles: () => {
       if (!composeRoot) return notice(view === "ask" ? "Search files looks in a question's folder: open a question first." : "Search files looks in a chat's folder: open a chat in Work, or name a project folder.");
       setFileSearch((open) => (open === null ? "" : null));
@@ -5521,7 +5521,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             if (!claim.resolve({ folder })) return;
             modeKnown.current.picked = true;
             setNewChoice((choice) => ({ ...choice, mode: "local", cloudEnvironment: null }));
-            document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+            document.querySelector<HTMLTextAreaElement>(".composer textarea:not(.queued-edit)")?.focus();
           }} />
       ) : null}
       {showWorkspaceTabs ? (
@@ -5750,7 +5750,7 @@ function turnsDone(view: ThreadView | null): number {
 function editableFocus(): boolean {
   const element = document.activeElement as HTMLElement | null;
   if (!element) return false;
-  if (element instanceof HTMLTextAreaElement) return element.value.trim() !== "";
+  if (element instanceof HTMLTextAreaElement) return element.value.trim() !== "" || element.classList.contains("queued-edit");
   return element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element.isContentEditable;
 }
 
