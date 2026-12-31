@@ -44,6 +44,7 @@ from dreamference.forge.forge_settings import (
     WEEKLY_KEPT,
     ForgeSettings,
 )
+from dreamference.forge.forge_state_error import ForgeStateError
 from dreamference.forge.forge_storage import ForgeStorage
 
 SET_NAME: Final[re.Pattern] = re.compile(r"forge-\d{8}-\d{6}")
@@ -99,6 +100,8 @@ TAKE_FAULTS: Final = (
     tarfile.TarError,
 )
 STATUS_NAME: Final[str] = "backup-status.json"
+# Beside the data folder while a restore swaps it: which folders it moves, and whose set it is.
+SWAP_JOURNAL: Final[str] = "restore-journal.json"
 DENYLIST_KEY: Final[str] = "anonymity-denylist"
 BUNDLE_LIMIT_BYTES: Final[int] = 200 * 1000**2
 UNISTR_ESCAPE: Final[re.Pattern] = re.compile(
@@ -1059,7 +1062,9 @@ class ForgeBackup:
         Raises:
             OSError: The set could not be put in place, as on a full disk; the data folder of
                 before is back.
+            ForgeStateError: As `settle_swap`; nothing was changed.
         """
+        cls.settle_swap()
         data = ForgeSettings.data_dir()
         building = data.with_name(f"data.restoring-{int(time.time())}")
         try:
@@ -1074,20 +1079,97 @@ class ForgeBackup:
         if data.exists():
             aside = data.with_name(f"data.before-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}")
         try:
+            cls._write_journal(folder, building, aside)
             if aside:
                 Path(data).replace(aside)
             Path(building).replace(data)
             cls.restore_secrets(folder)
             ForgeAppIni.write(data, cls.host_name(), ROLE_RECORD)
+            cls._drop_journal()
         except OSError:
             if building.exists():
-                shutil.rmtree(building, ignore_errors=True)
                 if aside and aside.exists():
                     aside.replace(data)
+                # Before the new data goes: the next start would finish with what is left of it.
+                cls._drop_journal()
+                shutil.rmtree(building, ignore_errors=True)
             else:
                 cls.put_data_back(aside)
+                cls._drop_journal()
             raise
         return manifest, aside
+
+    @classmethod
+    def _write_journal(cls, folder: Path, building: Path, aside: Path | None) -> None:
+        """Keep on the disk what `install_data` is about to move, for `settle_swap`.
+
+        Args:
+            folder: The set.
+            building: The set's data, verified; it is on the disk before the journal is.
+            aside: Where the data of before goes, or None when there is none.
+        """
+        cls._flush_tree(building)
+        journal = ForgeSettings.share_dir() / SWAP_JOURNAL
+        written = journal.with_name(f"{SWAP_JOURNAL}.new")
+        swap = {
+            "set": str(folder.absolute()),
+            "building": building.name,
+            "aside": aside.name if aside else None,
+        }
+        written.write_text(json.dumps(swap), encoding="utf-8")
+        cls._flush(written)
+        written.replace(journal)
+        cls._flush(journal.parent)
+
+    @classmethod
+    def _drop_journal(cls) -> None:
+        """Forget the swap, once the renames it names are on the disk."""
+        journal = ForgeSettings.share_dir() / SWAP_JOURNAL
+        cls._flush(journal.parent)
+        journal.unlink(missing_ok=True)
+        cls._flush(journal.parent)
+
+    @classmethod
+    def settle_swap(cls) -> None:
+        """Finish a restore that a power cut or a kill broke off while it swapped the data folder.
+
+        The set's data goes in place when it is still there; otherwise the data of before comes
+        back. The forge must be stopped, and does not start before this returns.
+
+        Raises:
+            OSError: A folder or a secret could not be written; the next call tries again.
+            ForgeStateError: The journal cannot be read.
+        """
+        journal = ForgeSettings.share_dir() / SWAP_JOURNAL
+        # A restore holds the lock from its first rename to its last.
+        with ForgeSettings.state_lock():
+            if not journal.exists():
+                return
+            data = ForgeSettings.data_dir()
+            try:
+                swap = json.loads(journal.read_text(encoding="utf-8"))
+                folder = Path(swap["set"])
+                building = data.with_name(swap["building"])
+                aside = data.with_name(swap["aside"]) if swap["aside"] else None
+            except (ValueError, KeyError, TypeError) as error:
+                raise ForgeStateError(
+                    f"{journal} cannot be read, so the restore it is about is not finished"
+                ) from error
+            undone = data.with_name(f"data.undone-{time.time_ns()}")
+            # A start prepares an empty data folder; a set's always holds this one (`unpack`).
+            in_place = (data / "git" / "repositories").is_dir() and (not aside or aside.exists())
+            if building.is_dir():
+                if data.exists():
+                    data.replace(aside if aside and not aside.exists() else undone)
+                building.replace(data)
+                in_place = True
+            elif aside and aside.exists() and not in_place:
+                if data.exists():
+                    data.replace(undone)
+                aside.replace(data)
+            if in_place:
+                cls.restore_secrets(folder)
+            cls._drop_journal()
 
     @classmethod
     def put_data_back(cls, aside: Path | None) -> None:

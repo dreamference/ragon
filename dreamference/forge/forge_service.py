@@ -619,14 +619,17 @@ class ForgeService:
         if refusal := cls.primary_refusal():
             print(f"💡 {refusal}")
             return 0
+        from dreamference.forge.forge_backup import ForgeBackup
+
         try:
+            ForgeBackup.settle_swap()
             state = ForgeSettings.decided_state()
             if not state.get("role") and state.get("told_record"):
                 raise ForgeStateError(f"This node's forge waits: {WAITS}.")
             if state.get("role") != ROLE_RECORD or not ForgeSettings.enabled():
                 return 0
             ForgeContainer.prepare_start()
-        except ForgeStateError as error:
+        except OSError as error:
             print(f"❌ {error}", file=sys.stderr)
             return 1
         if not ForgeContainer.ensure_network() or not ForgeContainer.ensure_image():

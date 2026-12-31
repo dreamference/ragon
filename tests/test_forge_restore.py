@@ -382,12 +382,8 @@ def beside(data, kind):
 
 RESTORED = {"old": False, "restored": True, "password": "p" * 24}
 FORMER = {"old": True, "restored": False, "password": "of-this-node"}
-UNJOURNALED = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6760: the data swap keeps no journal"
-)
 
 
-@UNJOURNALED
 @pytest.mark.parametrize("prepared", [False, True])
 @pytest.mark.parametrize("at", ["before the renames", "between the renames", "after the renames"])
 def test_interrupted_swap_finishes_move(broken_off, at, prepared):
@@ -403,7 +399,6 @@ def test_interrupted_swap_finishes_move(broken_off, at, prepared):
     assert broken_off.start() == [{**RESTORED, "password": "changed-since"}], "it is done once"
 
 
-@UNJOURNALED
 @pytest.mark.parametrize("prepared", [False, True])
 def test_interrupted_swap_restores_former_directory(broken_off, prepared):
     broken_off.cut("between the renames")
@@ -416,7 +411,6 @@ def test_interrupted_swap_restores_former_directory(broken_off, prepared):
     assert broken_off.start() == [FORMER]
 
 
-@UNJOURNALED
 def test_a_swap_that_cannot_be_settled_keeps_the_forge_stopped(broken_off, monkeypatch, capsys):
     broken_off.cut("between the renames")
 
@@ -430,7 +424,6 @@ def test_a_swap_that_cannot_be_settled_keeps_the_forge_stopped(broken_off, monke
     assert broken_off.start() == [RESTORED], "the next start tries again"
 
 
-@UNJOURNALED
 def test_a_second_restore_first_settles_the_one_that_was_broken_off(broken_off, monkeypatch):
     broken_off.cut("between the renames")
     seen = []
