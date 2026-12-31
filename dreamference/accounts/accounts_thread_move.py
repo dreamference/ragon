@@ -61,6 +61,9 @@ SESSION_META: Final[str] = "session_meta"
 AFTER_CONTENT: Final[str] = "afterContent"
 # Only in the manifest of a move that has not finished: what the root holds during the removal.
 ROOT_CONTENT: Final[str] = "rootContent"
+# What a refused restore says of a home or root, after its path.
+USED: Final[str] = "was used since the move; nothing was restored"
+DATABASE_FACTS: Final[tuple[str, ...]] = ("user_version", "application_id")
 ALREADY: Final[str] = "already"
 # A stopped removal whose leftovers are all in the root: the next run finishes it.
 FINISH: Final[str] = "finish"
@@ -358,7 +361,8 @@ class AccountsThreadMove:
         home, root = Path(record["home"]), Path(record["root"])
         with cls.locked(home, root):
             if manifest is not None:
-                record = json.loads(manifest.read_text(encoding="utf-8"))
+                record.clear()  # the caller's record too: it names the threads put back
+                record.update(json.loads(manifest.read_text(encoding="utf-8")))
                 if (Path(record["home"]), Path(record["root"])) != (home, root):
                     raise AccountsError(f"{manifest} changed while it was read: run this again")
             backup = Path(record["backup"])
@@ -405,42 +409,67 @@ class AccountsThreadMove:
         if record.get("after"):
             for top, key in ((home, "home"), (root, "root")):
                 if cls.manifest(top) != record["after"][key]:
-                    raise AccountsError(f"{top} was used since the move; nothing was restored")
+                    raise AccountsError(f"{top} {USED}")
         if AFTER_CONTENT in record and state != record[AFTER_CONTENT]:
             raise AccountsError("One of the homes was used since the move; nothing was restored.")
-        if not record.get("after") and AFTER_CONTENT not in record:
-            cls._verify_stopped_removal(record, home, root)
+        if AFTER_CONTENT not in record:
+            if record.get("after"):  # an older manifest: its counts miss an edit of the owner's
+                cls._verify_only_removed(record, home)
+            else:
+                cls._verify_stopped_removal(record, home, root)
 
     @classmethod
     def _verify_stopped_removal(cls, record: dict[str, Any], home: Path, root: Path) -> None:
-        """Checks that only the move's own removal, whole or in part, changed anything since.
-
-        Every database and index file of the owner's home must equal its backup or what the removal
-        makes of that backup, and no file may be missing but a moved one.
-        """
-        used = "was used since the move was stopped; nothing was restored"
+        """Checks that only the move's own removal, whole or in part, changed anything since."""
         if ROOT_CONTENT not in record:
             raise AccountsError("the manifest of this stopped move cannot be checked")
         if cls._content(root) != record[ROOT_CONTENT]:
-            raise AccountsError(f"{root} {used}")
-        backup, moved = Path(record["backup"]), record["moved"]
-        with tempfile.TemporaryDirectory(prefix=".removed-", dir=backup.parent) as folder:
-            removed = Path(folder)
-            for path in cls._databases(backup):
-                cls._copy_database(path, removed / path.name)
-            for name, _ in INDEX_FILES:
-                if (backup / name).exists():
-                    shutil.copy2(backup / name, removed / name)
-            cls._remove(removed, moved)
-            stages = [cls._parts(top) for top in (home, backup, removed)]
-        for name, part in stages[0].items():
-            if part not in (stages[1][name], stages[2][name]):
-                raise AccountsError(f"{home / name} {used}")
+            raise AccountsError(f"{root} {USED}")
+        cls._verify_only_removed(record, home)
+        moved = record["moved"]
         before, now = record["before"]["home"]["files"], cls._manifest_files(home)
         may_go = {rel for item in moved.values() for rel in item["files"]}
         for rel in before.keys() | now.keys():
             if now.get(rel) != before.get(rel) and (rel in now or rel not in may_go):
-                raise AccountsError(f"{home / rel} {used}")
+                raise AccountsError(f"{home / rel} {USED}")
+
+    @classmethod
+    def _verify_only_removed(cls, record: dict[str, Any], home: Path) -> None:
+        """Checks each database and index file of the owner's home against its backup.
+
+        Each must equal the backup, or the backup without the moved threads that it no longer
+        names: a removal takes them all at once, a second run takes them one by one.
+        """
+        backup, moved = Path(record["backup"]), record["moved"]
+        kept, now = cls._parts(backup), cls._parts(home)
+        for name in (name for name in now if now[name] != kept[name]):
+            gone = [t for t in moved if now[name] and not cls._names_thread(home, name, t)]
+            if not kept[name] or cls._part_without(backup / name, gone) != now[name]:
+                raise AccountsError(f"{home / name} {USED}")
+
+    @classmethod
+    def _part_without(cls, saved: Path, threads: list[str]) -> str:
+        """The digest a backup's database or index file has once the threads are taken from it."""
+        with tempfile.TemporaryDirectory(prefix=".removed-", dir=saved.parent.parent) as folder:
+            copy = Path(folder) / saved.name
+            if saved.name in DATABASES:
+                cls._copy_database(saved, copy)
+            else:
+                shutil.copy2(saved, copy)
+            cls._remove_from(copy, threads)
+            return cls._part(copy)
+
+    @classmethod
+    def _names_thread(cls, home: Path, name: str, thread: str) -> bool:
+        """Whether a database or an index file of a home still has a row or line of a thread."""
+        if name not in DATABASES:
+            text = cls._read(home / name)
+            return bool(cls._index_lines(text, dict(INDEX_FILES)[name], thread)[0])
+        with contextlib.closing(cls._open(home / name, read_only=True)) as db:
+            return any(
+                db.execute(f'SELECT 1 FROM "{table}" WHERE "{column}"=?', (thread,)).fetchone()
+                for table, column in cls._thread_tables(db)
+            )
 
     @classmethod
     def _content(cls, home: Path) -> str:
@@ -450,25 +479,31 @@ class AccountsThreadMove:
 
     @classmethod
     def _parts(cls, home: Path) -> dict[str, str]:
-        """A digest for each database (of its rows) and each index file of a folder."""
-        parts = {name: cls._rows_digest(home / name) for name in DATABASES}
-        return {**parts, **{name: cls._digest(home / name) for name, _ in INDEX_FILES}}
+        """A digest for each database (of its schema and rows) and each index file of a folder."""
+        return {name: cls._part(home / name) for name in (*DATABASES, *dict(INDEX_FILES))}
 
     @classmethod
-    def _rows_digest(cls, path: Path) -> str:
-        """A digest of a database's rows, whatever its pages look like; "" without a database."""
+    def _part(cls, path: Path) -> str:
+        """A digest of an index file's bytes, or of a database whatever its pages look like."""
+        if path.name not in DATABASES:
+            return cls._digest(path)
         if not path.exists():
             return ""
-        tables: dict[str, str] = {}
         with contextlib.closing(cls._open(path, read_only=True)) as db:
-            names = cls._tables(db)
-            db.text_factory = bytes  # a text that is not UTF-8 counts too
-            for table in names:
+            query = (
+                "SELECT type='table', name, tbl_name, sql, type FROM sqlite_master ORDER BY 2, 5"
+            )
+            schema = db.execute(query).fetchall()
+            facts = [db.execute(f"PRAGMA {name}").fetchone() for name in DATABASE_FACTS]
+            # Not decoded, as a text may not be UTF-8, and marked: a blob of its bytes differs.
+            db.text_factory = lambda value: ("text", value)
+            tables: dict[str, str] = {}
+            for table in (name for is_table, name, *_ in schema if is_table):
                 total = 0  # a sum, so the order the rows come in does not count
                 for row in db.execute(f'SELECT * FROM "{table}"'):
                     total += int.from_bytes(hashlib.sha256(repr(row).encode()).digest(), "big")
                 tables[table] = f"{total:x}"
-        return hashlib.sha256(json.dumps(tables, sort_keys=True).encode()).hexdigest()
+        return hashlib.sha256(json.dumps([schema, facts, tables]).encode()).hexdigest()
 
     @classmethod
     def _restore_state(cls, home: Path, root: Path) -> dict[str, str]:
@@ -873,13 +908,23 @@ class AccountsThreadMove:
     def _remove(cls, home: Path, items: dict[str, dict[str, Any]]) -> None:
         """Removes the moved threads from the owner's home: rows, index lines, then files."""
         cls._delete_rows(home, list(items))
-        for name, key in INDEX_FILES:
+        for name, _ in INDEX_FILES:
             if (home / name).exists():
-                text = cls._lines(cls._read(home / name))
-                for thread in items:
-                    text = cls._index_lines("\n".join(text), key, thread)[1]
-                cls._write_private(home / name, "".join(f"{line}\n" for line in text))
+                cls._remove_from(home / name, list(items))
         cls._unlink(home, items)
+
+    @classmethod
+    def _remove_from(cls, path: Path, threads: list[str]) -> None:
+        """Removes the threads' rows from one database, or their lines from one index file."""
+        if path.name in DATABASES:
+            with contextlib.closing(cls._open(path)) as db, db:
+                for (table, column), thread in itertools.product(cls._thread_tables(db), threads):
+                    db.execute(f'DELETE FROM "{table}" WHERE "{column}"=?', (thread,))
+            return
+        text = cls._lines(cls._read(path))
+        for thread in threads:
+            text = cls._index_lines("\n".join(text), dict(INDEX_FILES)[path.name], thread)[1]
+        cls._write_private(path, "".join(f"{line}\n" for line in text))
 
     @classmethod
     def _verify_after(
@@ -1162,9 +1207,7 @@ class AccountsThreadMove:
     def _delete_rows(cls, home: Path, threads: list[str]) -> None:
         """Deletes the threads' rows from every database of a home, one transaction each."""
         for path in cls._databases(home):
-            with contextlib.closing(cls._open(path)) as db, db:
-                for (table, column), thread in itertools.product(cls._thread_tables(db), threads):
-                    db.execute(f'DELETE FROM "{table}" WHERE "{column}"=?', (thread,))
+            cls._remove_from(path, threads)
 
     @classmethod
     def _copy_database(cls, source: Path, target: Path) -> None:

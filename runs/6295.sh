@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux scope=shared kit=none tools=python3.11
+# est_minutes=10 needs=none platform=linux scope=shared kit=none tools=python3.11
 # covers: move-threads --restore writes nothing over a home or root used since the move.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
@@ -7,7 +7,7 @@ start_run 6295 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 require_linux
 prepare_run_python
 cd "$RUN_REPO"
-run_pytest 26 \
+run_pytest 46 \
     tests/test_accounts_thread_move.py::test_restore_refuses_without_writing_when_home_or_root_changed_since_move \
     tests/test_accounts_thread_move.py::test_a_stopped_restore_and_a_record_without_after_can_still_be_restored \
     tests/test_accounts_thread_move.py::test_restore_preserves_same_count_edits \
@@ -16,5 +16,7 @@ run_pytest 26 \
     tests/test_accounts_thread_move.py::test_a_second_run_keeps_what_the_root_does_not_hold \
     tests/test_accounts_thread_move.py::test_a_killed_move_is_not_undone_over_later_work \
     tests/test_accounts_thread_move.py::test_a_restore_reads_the_manifest_again_when_it_holds_the_homes \
+    tests/test_accounts_thread_move.py::test_a_retry_that_finished_one_of_two_threads_can_be_undone \
+    tests/test_accounts_thread_move.py::test_an_older_manifest_does_not_undo_a_same_count_edit_of_the_owner \
     tests/test_accounts_thread_move.py::test_a_move_killed_during_the_removal_is_finished_by_a_second_run
 finish_run

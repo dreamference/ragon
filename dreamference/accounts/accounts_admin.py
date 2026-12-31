@@ -224,7 +224,7 @@ class AccountsAdmin:
             "--restore",
             type=Path,
             default=None,
-            help="Undo the move this manifest records (only while the owner's home was not used since)",
+            help="Undo the move this manifest records (refused once either home was used since)",
         )
 
     @staticmethod

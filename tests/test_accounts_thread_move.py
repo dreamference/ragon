@@ -550,9 +550,24 @@ def _edit_file(top, thread):
     next((top / "sessions").rglob(f"rollout-*-{thread}.jsonl")).unlink()
 
 
+def _edit_schema(top, _thread):
+    _db(top / "state_5.sqlite", "CREATE INDEX later ON threads(title);")
+
+
+def _edit_type(top, thread):
+    with contextlib.closing(sqlite3.connect(top / "state_5.sqlite")) as db, db:
+        db.execute("UPDATE threads SET title=CAST(title AS BLOB) WHERE id=?", (thread,))
+
+
+def _edit_version(top, _thread):
+    _db(top / "state_5.sqlite", "PRAGMA user_version=7;")
+
+
 @pytest.mark.parametrize("finished", [False, True])
 @pytest.mark.parametrize("side", ["home", "root"])
-@pytest.mark.parametrize("edit", [_edit_title, _edit_index, _edit_file])
+@pytest.mark.parametrize(
+    "edit", [_edit_title, _edit_index, _edit_file, _edit_schema, _edit_type, _edit_version]
+)
 def test_a_killed_move_is_not_undone_over_later_work(tmp_path, capsys, finished, side, edit):
     home, store, _, again, restore = _killed_move(tmp_path, 1)
     root = tmp_path / "root"
@@ -565,9 +580,73 @@ def test_a_killed_move_is_not_undone_over_later_work(tmp_path, capsys, finished,
     before = [AccountsThreadMove._content(path) for path in (home, root)]
     capsys.readouterr()
     assert _admin(store, restore) == 1
-    assert "was used since the move was stopped" in "".join(capsys.readouterr())
+    assert "was used since the move" in "".join(capsys.readouterr())
     assert [AccountsThreadMove._content(path) for path in (home, root)] == before
     assert not list(tmp_path.glob(".removed-*"))
+
+
+# Runs the command in a process that dies between two databases of the removal.
+KILLED_BETWEEN_DATABASES = KILLED_MOVE.replace(
+    "AccountsThreadMove._unlink = die",
+    """
+delete, databases = AccountsThreadMove._delete_rows, AccountsThreadMove._databases
+
+def die_after_one(home, threads):
+    AccountsThreadMove._databases = lambda top: databases(top)[:1]
+    delete(home, threads)
+    os._exit(9)
+
+AccountsThreadMove._delete_rows = die_after_one
+""",
+)
+
+
+@pytest.mark.parametrize("later", [None, _edit_title, _edit_index, _edit_schema])
+def test_a_retry_that_finished_one_of_two_threads_can_be_undone(tmp_path, capsys, later):
+    home, root = _home(tmp_path), tmp_path / "root"
+    store, move = _move_command(tmp_path, home)
+    _conversation(tmp_path / "theirs.json", THEIR_SIGNAL, THEIR_OLDER)
+    before = AccountsThreadMove.manifest(home)
+    manifest = tmp_path / "m1.json"
+    args = [*move, "--manifest", str(manifest), "--backup", str(tmp_path / "b1")]
+    killed = subprocess.run(
+        [sys.executable, "-c", KILLED_BETWEEN_DATABASES, str(tmp_path / "a.db"), "0", *args],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert killed.returncode == 9, killed.stderr
+    AccountsThreadMove.finish(home, root, [THEIR_OLDER])  # and then the second run dies too
+    logs = AccountsThreadMove._rows(home, THEIR_SIGNAL)
+    assert logs and not AccountsThreadMove._rows(home, THEIR_OLDER)
+    if later is not None:
+        later(home, OWNER_SIGNAL)
+    kept = AccountsThreadMove._content(home)
+    capsys.readouterr()
+    restored = _admin(store, ["user", "move-threads", "erin", "--restore", str(manifest)])
+    if later is None:
+        assert restored == 0
+        assert set(json.loads(capsys.readouterr().out)["restored"]) == {THEIR_SIGNAL, THEIR_OLDER}
+        assert AccountsThreadMove.manifest(home) == before
+    else:
+        assert restored == 1
+        assert "was used since the move" in "".join(capsys.readouterr())
+        assert AccountsThreadMove._content(home) == kept
+
+
+@pytest.mark.parametrize("edit", [_edit_title, _edit_index, _edit_schema, _edit_type])
+def test_an_older_manifest_does_not_undo_a_same_count_edit_of_the_owner(tmp_path, edit):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    del record["afterContent"]
+    edit(home, OWNER_SIGNAL)
+    kept = AccountsThreadMove._content(home)
+    with pytest.raises(AccountsError, match="was used since the move"):
+        AccountsThreadMove.restore(record)
+    assert AccountsThreadMove._content(home) == kept
 
 
 def test_a_restore_reads_the_manifest_again_when_it_holds_the_homes(tmp_path, capsys):
