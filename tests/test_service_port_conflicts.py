@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import ExitStack, contextmanager
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -600,6 +601,96 @@ def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
             )
         assert not containers
         assert str(port) in capsys.readouterr().out
+
+
+def _run_with_late_gate_bind(port, late_holder, containers, enabled, active, command, **_):
+    status, stdout, stderr = 0, "", ""
+    if command[:3] == ["docker", "rm", "-f"]:
+        containers.discard(command[3])
+        if command[3] == f"dreamference-vllm-{port}":
+            late_holder.bind((LOCAL, port))
+            late_holder.listen()
+    elif command[:2] == ["docker", "run"] and "--listen" in command:
+        assert late_holder.getsockname()[1] == port
+        status, stderr = 1, "address already in use"
+    elif command[:2] == ["docker", "run"]:
+        pytest.fail("the engine tried to take the port after the gate lost it")
+    elif command[:2] == ["docker", "inspect"]:
+        status = 1
+    elif command[:2] == ["docker", "ps"]:
+        stdout = "\n".join(sorted(containers))
+    elif command[:2] == ["docker", "stop"]:
+        containers.discard(command[2])
+    elif command[:4] == ["systemctl", "--user", "disable", "--now"]:
+        enabled.discard(command[-1])
+        active.discard(command[-1])
+    return subprocess.CompletedProcess(command, status, stdout, stderr)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=StartupReportedError,
+    reason="bug #5479: a failed second gate start disables shared units",
+)
+def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(tmp_path, monkeypatch, capsys):
+    """Losing a new port after preflight leaves the running gate's shared services alone."""
+    from dreamference.accounts import accounts_service
+    from dreamference.node import gate_web_service
+    from dreamference.vllm_server.model_gate import ModelGate
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+    from tests.test_model_gate import _quiet_start
+
+    manager = VLLMServerManager()
+    start, remove = ModelGate.start, ModelGate.remove
+    _quiet_start(monkeypatch, manager, gate_starts=False)
+    monkeypatch.setattr(ModelGate, "start", start)
+    monkeypatch.setattr(ModelGate, "remove", remove)
+    monkeypatch.setattr(ModelGate, "stage_tls", classmethod(lambda cls: None))
+    monkeypatch.setattr(ModelGate, "app_server_launcher", classmethod(lambda cls: None))
+
+    units = {accounts_service.UNIT, gate_web_service.UNIT}
+    enabled, active = units.copy(), units.copy()
+    for service, unit in (
+        (accounts_service.AccountsService, accounts_service.UNIT),
+        (gate_web_service.GateWebService, gate_web_service.UNIT),
+    ):
+        monkeypatch.setattr(service, "unit_dir", classmethod(lambda cls: tmp_path))
+        (tmp_path / unit).touch()
+
+    with socket.socket() as existing, socket.socket() as late_holder:
+        existing.bind((LOCAL, 0))
+        existing.listen()
+        existing_port = existing.getsockname()[1]
+        with socket.socket() as candidate:
+            candidate.bind((LOCAL, 0))
+            port = candidate.getsockname()[1]
+        live = {ModelGate.container_name(existing_port), f"dreamference-vllm-{existing_port}"}
+        containers = live.copy()
+
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            partial(_run_with_late_gate_bind, port, late_holder, containers, enabled, active),
+        )
+        ModelGate.require_ports(port)
+        with pytest.raises(SystemExit) as error:
+            manager._launch(
+                ["docker", "run", "image"],
+                {
+                    "port": port,
+                    "hf_token": None,
+                    "model": "qwen3.8-27b-nvfp4-dflash2",
+                    "docker_image": "image",
+                },
+                revision=None,
+                gate=True,
+                background=False,
+            )
+        assert error.value.code == 1
+        assert str(port) in capsys.readouterr().out
+        assert containers == live
+        if enabled != units or active != units:
+            raise StartupReportedError(f"the running gate lost shared units: {units - active}")
 
 
 def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
