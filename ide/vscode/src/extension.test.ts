@@ -3621,7 +3621,7 @@ esac
     return { home, project, log, send: connectPreload(openSidebarView().webview).bridge.sendMessageFromView };
   }
 
-  test.fails("work/attach stores a pasted image under the home folder and answers its path (#5892)", async () => {
+  test.fails("work/attach stores a pasted image under the home folder and answers its path (bug #5892)", async () => {
     const { home, send } = hostPanel();
     const image = Buffer.from("a picture");
     const answer = (await send({ type: "work/attach", name: "../shot.png", kind: "image", data: image.toString("base64") })) as { path: string; bytes: number };
@@ -3631,31 +3631,32 @@ esac
     expect(fs.statSync(answer.path).mode & 0o777).toBe(0o600);
   });
 
-  test.fails("work/advisor-status answers the launcher's node and level (#5892)", async () => {
+  test.fails("work/advisor-status answers the launcher's node and level (bug #5892)", async () => {
     const { project, send } = hostPanel();
     expect(await send({ type: "work/advisor-status", cwd: project, thread: null })).toEqual({ state: "on", node: "box", level: "auto" });
   });
 
-  test.fails("work/advise asks once, in the thread's folder and for its thread (#5892)", async () => {
+  test.fails("work/advise asks once, in the thread's folder and for its thread (bug #5892)", async () => {
     const { project, log, send } = hostPanel();
     expect(await send({ type: "work/advise", question: "Which way?", cwd: project, thread: "t1" })).toEqual({ ok: true, text: "Take the smaller change." });
     expect(fs.readFileSync(log, "utf8")).toBe(`${project}|t1|Which way?`);
   });
 
-  test.fails("open/url opens the address in the browser and answers it (#5892)", async () => {
+  test.fails("open/url opens the address in the browser and answers it (bug #5892)", async () => {
     const { send } = hostPanel();
     expect(await send({ type: "open/url", url: "https://example.com/docs?q=1", thread: null })).toBe("https://example.com/docs?q=1");
     expect(registered.externalUrls).toEqual(["https://example.com/docs?q=1"]);
   });
 
-  test.fails("editor/open opens a project file in this window (#5892)", async () => {
+  test.fails("editor/open opens a project file in this window (bug #5892)", async () => {
     const { project, send } = hostPanel();
     expect(await send({ type: "editor/open", root: project, path: "src/a.ts", line: 2, editor: null })).toBeNull();
     const opened = registered.executions.filter(({ id }) => id === "vscode.open");
     expect(opened.map(({ args }) => (args[0] as Uri).fsPath)).toEqual([path.join(project, "src", "a.ts")]);
+    expect(opened[0]?.args[1]).toEqual({ selection: expect.objectContaining({ startLine: 1, startCharacter: 0, endLine: 1, endCharacter: 0 }) });
   });
 
-  test.fails("open/editor shows a project folder in this window's Explorer (#5892)", async () => {
+  test.fails("open/editor shows a project folder in this window's Explorer (bug #5892)", async () => {
     const { project, send } = hostPanel();
     expect(await send({ type: "open/editor", dir: path.join(project, "src"), editor: null })).toBeNull();
     const shown = registered.executions.filter(({ id }) => id === "revealInExplorer");
