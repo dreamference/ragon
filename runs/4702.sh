@@ -8,15 +8,14 @@ grep -Fq 'cargo test --release -p ragon-launcher -p ragon-supervisor' "$RUN_REPO
 prepare_run_python
 openssl version | tee "$RUN_EVIDENCE/openssl.log"
 export_codex || exit 1
+python3 -m pip install -q --no-deps -e "$fixture/source"
 for file in mac_node_update signin_area_tests; do
     cmp "$RUN_REPO/ragon-rs/src/$file.rs" "$fixture/src/codex-rs/ragon/src/$file.rs"
 done
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
 cd "$fixture/src/codex-rs"
-# A short path, for the tests' sockets; its name holds "older", as a Mac's own temporary folder does.
-short=$(mktemp -d /tmp/folder.XXXXXX)
-trap 'code=$?; rm -rf "$short"; end_run "$code"' EXIT
-export TMPDIR="$short"
+# The Mac's own temporary folder, as in the workflow: the tests' sockets must fit below it.
+TMPDIR=$(getconf DARWIN_USER_TEMP_DIR)
 cargo test --release --no-fail-fast -p ragon-launcher -p ragon-supervisor 2>&1 | tee "$RUN_EVIDENCE/tests.log"
 for name in \
     mac_node_update::tests::an_update_of_a_node_without_an_install_record_begins_one \
