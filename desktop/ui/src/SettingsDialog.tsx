@@ -904,23 +904,41 @@ function Personalization(props: SettingsProps) {
   const [editing, setEditing] = useState(false);
   // Edit waits for the file: before it is read (or when reading failed) the box would be empty, and saving it would erase the file.
   const [loaded, setLoaded] = useState(false);
-  useEffect(() => {
-    bridge.readPersonal().then((answer) => {
-      setText(answer?.text ?? "");
-      setLoaded(true);
-    }).catch(notice);
-  }, [notice]);
+  const [version, setVersion] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const load = useCallback(() => bridge.readPersonal().then((answer) => {
+    setText(answer?.text ?? "");
+    setVersion(answer?.version ?? "");
+    setLoaded(true);
+  }), []);
+  useEffect(() => { load().catch(notice); }, [load, notice]);
+  const save = async (next: string) => {
+    setSaving(true);
+    try {
+      const changed = await bridge.writePersonal(next, version) === "changed";
+      await load();
+      setRefused(changed);
+      // A refused edit stays in the box.
+      if (!changed) { setSaved(true); setEditing(false); }
+    } catch (error) {
+      notice(error);
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <>
       <h3>{t("pagePersonalization")}</h3>
       <MemoryBlock {...props} />
       <SettingCard title={t("customInstructions")}>
         <SettingRow title={t("personalInstructions")} note={saved ? t("personalSaved") : t("personalNote")}>
-          <button aria-label={t("editPersonal")} disabled={!loaded} onClick={() => setEditing(true)}>{text ? t("editKey") : t("write")}</button>
+          <button aria-label={t("editPersonal")} disabled={!loaded} onClick={() => { setRefused(false); setEditing(true); }}>{text ? t("editKey") : t("write")}</button>
         </SettingRow>
       </SettingCard>
       {editing ? <Kept note><TextDialog title={t("personalInstructions")} note={t("personalDialogNote")} value={text} placeholder={t("personalExample")}
-        onSave={(next) => void bridge.writePersonal(next).then(() => { setText(next); setSaved(true); setEditing(false); }).catch(notice)} onClose={() => setEditing(false)} /></Kept> : null}
+        saving={saving} warning={refused ? "The personal instructions changed. Your edit was not saved; it is still in the box. Cancel and then Edit shows the new text, Save replaces it." : null}
+        onSave={(next) => void save(next)} onClose={() => setEditing(false)} /></Kept> : null}
     </>
   );
 }
@@ -949,14 +967,14 @@ function SetUp({ commands }: { commands: string[] }) {
 }
 
 /** A longer text of a setting, written in a dialog of its own; what is typed is asked about before it is dropped. */
-function TextDialog({ title, note, value, placeholder, onSave, onClose }: { title: string; note: string; value: string; placeholder: string; onSave: (text: string) => void; onClose: () => void }) {
+function TextDialog({ title, note, value, placeholder, saving = false, warning = null, onSave, onClose }: { title: string; note: string; value: string; placeholder: string; saving?: boolean; warning?: string | null; onSave: (text: string) => void; onClose: () => void }) {
   const { text: t } = useDesktopText();
   const dialog = useRef<HTMLDialogElement>(null);
   const [text, setText] = useState(value);
   const known = useContext(AccountKnown);
   // A modal dialog that is only not displayed would keep the rest of the window from being used.
   useEffect(() => { if (known) dialog.current?.showModal?.(); else dialog.current?.close?.(); }, [known]);
-  const leave = () => { if (text === value || window.confirm(t("closeWithoutSaving"))) onClose(); };
+  const leave = () => { if (saving) return; if (text === value || window.confirm(t("closeWithoutSaving"))) onClose(); };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || !dialog.current?.open) return;
@@ -976,10 +994,11 @@ function TextDialog({ title, note, value, placeholder, onSave, onClose }: { titl
       onClose={() => { if (known && !dialog.current?.open) onClose(); }}>
       <h2>{title}</h2>
       <p className="dialog-note">{note}</p>
-      <textarea rows={12} aria-label={title} value={text} placeholder={placeholder} onChange={(event) => setText(event.target.value)} />
+      <textarea rows={12} aria-label={title} value={text} placeholder={placeholder} readOnly={saving} onChange={(event) => setText(event.target.value)} />
+      {warning ? <p className="dialog-note" role="alert">{warning}</p> : null}
       <div className="buttons dialog-buttons">
-        <button type="button" onClick={leave}>{t("cancel")}</button>
-        <button type="button" onClick={() => onSave(text)}>{t("save")}</button>
+        <button type="button" disabled={saving} onClick={leave}>{t("cancel")}</button>
+        <button type="button" disabled={saving} onClick={() => onSave(text)}>{t("save")}</button>
       </div>
     </dialog>
   );

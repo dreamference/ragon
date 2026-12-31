@@ -241,7 +241,7 @@ export type FromView =
   /** Scheduled automations (`automation_update`, automations.ts): through local `ragon web` or `$CODEX_HOME`. */
   | { type: "automations/request"; method: "GET" | "POST" | "PATCH" | "DELETE"; path: string; body?: unknown }
   | { type: "personal/read" }
-  | { type: "personal/write"; text: string }
+  | { type: "personal/write"; text: string; version: string }
   | { type: "dialog/open-folder" }
   /** A thread's export (desktop/ui/src/exportthread.ts): a save dialog, then the text written there. */
   | { type: "dialog/save-text"; name: string; text: string }

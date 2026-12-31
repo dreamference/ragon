@@ -81,7 +81,7 @@ describe("the profile's statistics", () => {
     try {
       fs.writeFileSync(target, "Existing instructions.\n");
       fs.symlinkSync(target, file);
-      expect(() => writePersonal(home, "Replacement instructions.\n")).toThrow("symbolic link");
+      expect(() => writePersonal(home, "Replacement instructions.\n", readPersonal(home).version)).toThrow("symbolic link");
       expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
       expect(fs.readFileSync(target, "utf8")).toBe("Existing instructions.\n");
     } finally {
@@ -91,10 +91,31 @@ describe("the profile's statistics", () => {
 
   it("read and write the personal AGENTS.md", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-personal-"));
-    expect(readPersonal(home)).toBe("");
-    writePersonal(home, "Answer in British English.\n");
-    expect(readPersonal(home)).toBe("Answer in British English.\n");
-    expect(() => writePersonal(home, 42)).toThrow("at most 256 KB");
+    const none = readPersonal(home);
+    expect(none.text).toBe("");
+    expect(writePersonal(home, "Answer in British English.\n", none.version)).toBeNull();
+    expect(readPersonal(home).text).toBe("Answer in British English.\n");
+    expect(() => writePersonal(home, 42, readPersonal(home).version)).toThrow("at most 256 KB");
+  });
+
+  it("bug #6543: refuse a save over a file made, removed or changed in bytes the text does not show", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-personal-changed-"));
+    const file = path.join(home, "AGENTS.md");
+    try {
+      const none = readPersonal(home);
+      fs.writeFileSync(file, Buffer.from([0x61, 0xff]));
+      expect(writePersonal(home, "Edited.\n", none.version)).toBe("changed");
+      const shown = readPersonal(home);
+      fs.writeFileSync(file, Buffer.from([0x61, 0xfe]));
+      expect(readPersonal(home).text).toBe(shown.text);
+      expect(writePersonal(home, "Edited.\n", shown.version)).toBe("changed");
+      expect([...fs.readFileSync(file)]).toEqual([0x61, 0xfe]);
+      fs.rmSync(file);
+      expect(writePersonal(home, "Edited.\n", shown.version)).toBe("changed");
+      expect(fs.readdirSync(home)).toEqual([]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

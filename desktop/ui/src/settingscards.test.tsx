@@ -22,7 +22,7 @@ vi.mock("./bridge", async (original) => ({
   recall: { available: () => true },
   memoryFiles: { available: () => true, list: vi.fn(async () => [{ name: "memory_summary.md", about: "the summary", text: "- Prefers tabs.", cut: false, version: "v1" }]), save: vi.fn() },
   worktrees: { list: vi.fn(async () => []) },
-  writePersonal: vi.fn(async () => {}),
+  writePersonal: vi.fn(async () => null),
   openConfig: vi.fn(async () => {}),
   nodes: { list: vi.fn(async () => ({ thisMachine: "client", nodes: [], rememberedAway: null, hint: null })), use: vi.fn() },
   statusText: vi.fn(async () => "Signal: not set up"),
@@ -262,14 +262,14 @@ describe("every Settings group is the one card", () => {
     await press("Edit the personal instructions");
     await choose(main().querySelector("dialog textarea")!, "Small commits.", "input");
     await act(async () => [...main().querySelectorAll<HTMLButtonElement>("dialog button")].find((button) => button.textContent === "Save")!.click());
-    expect(bridge.writePersonal).toHaveBeenCalledWith("Small commits.");
+    expect(bridge.writePersonal).toHaveBeenCalledWith("Small commits.", "");
     expect(main().textContent).toContain("Saved. New chats read it.");
   });
 
-  it.fails("bug #6543: personal instructions that changed keep what was typed and show the new text on the next Edit", async () => {
+  it("bug #6543: personal instructions that changed keep what was typed and show the new text on the next Edit", async () => {
     const personal = (text: string) => ({ path: "/home/you/.ragon/AGENTS.md", text, version: `v:${text}` });
     vi.mocked(bridge.readPersonal).mockResolvedValueOnce(personal("shown")).mockResolvedValueOnce(personal("newest"));
-    vi.mocked(bridge.writePersonal).mockResolvedValueOnce("changed" as never);
+    vi.mocked(bridge.writePersonal).mockResolvedValueOnce("changed");
     await show("personalization");
     const box = () => main().querySelector<HTMLTextAreaElement>("dialog textarea");
     const save = () => act(async () => [...main().querySelectorAll<HTMLButtonElement>("dialog button")].find((button) => button.textContent === "Save")!.click());

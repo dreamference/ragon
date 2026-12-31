@@ -850,8 +850,8 @@ const cases = {
   },
   "notify/test": () => [{}, value(null, () => expect(desktop.notify).toHaveBeenCalledOnce())],
   "insights": () => [{}, value(expect.objectContaining({ sessions: 0 }))],
-  "personal/read": ({ agent }) => [{}, value({ path: path.join(agent, "AGENTS.md"), text: "" })],
-  "personal/write": ({ agent }) => [{ text: "fixture instructions" }, value(null, () => {
+  "personal/read": ({ agent }) => [{}, value({ path: path.join(agent, "AGENTS.md"), text: "", version: createHash("sha256").update("").digest("hex") })],
+  "personal/write": ({ agent }) => [{ text: "fixture instructions", version: createHash("sha256").update("").digest("hex") }, value(null, () => {
     expect(fs.readFileSync(path.join(agent, "AGENTS.md"), "utf8")).toBe("fixture instructions");
   })],
   "recall/index": ({ agent }) => {
@@ -1513,7 +1513,7 @@ it("#6356 saves over a memory file at the size cap with a byte that is not UTF-8
   expect(fs.readFileSync(file, "utf8")).toBe("short");
 });
 
-it.fails("bug #6543: refuses personal instructions over a file that changed since it was shown", async () => {
+it("bug #6543: refuses personal instructions over a file that changed since it was shown", async () => {
   const { agent, handle, own } = fixture();
   const file = path.join(agent, "AGENTS.md");
   fs.writeFileSync(file, "Shown.\n");

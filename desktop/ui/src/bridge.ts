@@ -704,8 +704,9 @@ export const testNotification = () => send<null>({ type: "notify/test" });
 /** Settings › Profile: statistics from this machine's session files (desktop/electron/src/insights.ts). */
 export const insights = () => send<Insights | null>({ type: "insights" });
 /** Settings › Personalization: `$CODEX_HOME/AGENTS.md`, the instructions every thread on this machine reads. */
-export const readPersonal = () => send<{ path: string; text: string } | null>({ type: "personal/read" });
-export const writePersonal = (text: string) => send<null>({ type: "personal/write", text });
+export const readPersonal = () => send<{ path: string; text: string; version: string } | null>({ type: "personal/read" });
+/** Answers "changed", with nothing saved, when the file is no longer the version that was read. */
+export const writePersonal = (text: string, version: string) => send<null | "changed">({ type: "personal/write", text, version });
 export interface NightTask {
   id: string;
   repo: string;

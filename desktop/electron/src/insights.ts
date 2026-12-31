@@ -7,6 +7,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { versionOf } from "./memoryfiles";
+
 export interface Insights {
   sessions: number;
   days: number;
@@ -133,24 +135,33 @@ export function insights(codexHome: string, now: number = Date.now()): Insights 
 /** The personal instructions every thread on this machine reads: `$CODEX_HOME/AGENTS.md`. */
 export const PERSONAL_MAX = 256 * 1024;
 
-export function readPersonal(codexHome: string): string {
+/** The text and its version (memoryfiles.ts `versionOf`); a file that is not there reads as an empty one. */
+export function readPersonal(codexHome: string): { text: string; version: string } {
+  let bytes = Buffer.alloc(0);
   try {
-    return fs.readFileSync(path.join(codexHome, "AGENTS.md"), "utf8");
+    bytes = fs.readFileSync(path.join(codexHome, "AGENTS.md"));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
+  return { text: bytes.toString("utf8"), version: versionOf(bytes) };
 }
 
-export function writePersonal(codexHome: string, text: unknown): void {
+/** Saves the instructions, unless the file is no longer the `version` that was read: then nothing is written. */
+export function writePersonal(codexHome: string, text: unknown, version: string): null | "changed" {
   if (typeof text !== "string" || text.length > PERSONAL_MAX) throw new Error("the instructions must be text of at most 256 KB");
   const file = path.join(codexHome, "AGENTS.md");
   if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new Error("Personal instructions are a symbolic link. Edit the linked file directly.");
   }
-  readPersonal(codexHome);
   fs.mkdirSync(codexHome, { recursive: true });
   const temporary = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, text);
-  fs.renameSync(temporary, file);
+  try {
+    fs.writeFileSync(temporary, text);
+    // Compared last, right before the new text takes the file's place.
+    if (readPersonal(codexHome).version !== version) return "changed";
+    fs.renameSync(temporary, file);
+    return null;
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
 }

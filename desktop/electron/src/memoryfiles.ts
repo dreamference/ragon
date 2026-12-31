@@ -22,7 +22,7 @@ export const MEMORY_FILE_CAP = 256 * 1024;
 const known = (name: unknown): name is MemoryFileName => MEMORY_FILES.some((file) => file.name === name);
 
 /** Names the exact bytes of a file: two that read back as the same text are still two versions. */
-const versionOf = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+export const versionOf = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 /** The memory files that exist, with their text (cut at the cap), its version and when they changed. */
 export async function listMemoryFiles(codexHome: string): Promise<{ name: MemoryFileName; about: string; text: string; modified: number; cut: boolean; version: string }[]> {

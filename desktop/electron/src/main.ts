@@ -1157,13 +1157,13 @@ export function createMessageHandler({
       }
       case "personal/read": {
         const home = codexHome();
-        return home ? { path: path.join(home, "AGENTS.md"), text: readPersonal(home) } : null;
+        return home ? { path: path.join(home, "AGENTS.md"), ...readPersonal(home) } : null;
       }
       case "personal/write": {
         const home = codexHome();
         if (!home) throw new Error("there is no CODEX_HOME");
-        writePersonal(home, message.text);
-        return null;
+        if (typeof message.version !== "string") throw new Error("Read the personal instructions before saving them");
+        return writePersonal(home, message.text, message.version);
       }
       case "ask/upload":
         return server.upload(message);
