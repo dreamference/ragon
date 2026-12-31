@@ -2128,5 +2128,6 @@
   "admin.shell.en.browserOnlyAdmin": "このノードの Admin は、ノード自体のブラウザーで開きます。",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used}（上限 {capacity}）",
   "admin.shell.en.messengerThreadHelp": "既定では、間が空いても現在のスレッドが続きます。新しく始めるには /new を送信してください。時間制限を有効にするには、ノードのユーザー設定の [chat] セクションで new_thread_after_hours に正の数を設定してください。",
-  "admin.backups.backupsText.jobUnread": "このジョブの進行状況を読み取れません。どのように終了したかはジョブで確認してください。"
+  "admin.backups.backupsText.jobUnread": "このジョブの進行状況を読み取れません。どのように終了したかはジョブで確認してください。",
+  "admin.traces.tracesText.charts.ragon.engine.sessions": "実行中のセッション"
 }

@@ -2128,5 +2128,6 @@
   "admin.shell.en.browserOnlyAdmin": "Usimamizi wa nodi hii hufunguliwa kwenye kivinjari kwenye nodi yenyewe.",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (uwezo {capacity})",
   "admin.shell.en.messengerThreadHelp": "Kwa kawaida, ukisitisha kwa muda mazungumzo ya sasa yanaendelea. Tuma /new ili kuanza upya. Ili kuwasha kikomo cha muda, weka new_thread_after_hours kuwa nambari chanya katika sehemu ya [chat] ya usanidi wa mtumiaji wa nodi.",
-  "admin.backups.backupsText.jobUnread": "Maendeleo ya kazi hii hayawezi kusomwa. Angalia Kazi kuona jinsi ilivyoisha."
+  "admin.backups.backupsText.jobUnread": "Maendeleo ya kazi hii hayawezi kusomwa. Angalia Kazi kuona jinsi ilivyoisha.",
+  "admin.traces.tracesText.charts.ragon.engine.sessions": "Vizunguko vinavyoendelea"
 }
