@@ -863,6 +863,33 @@ describe("managed worktrees", () => {
     expect(run(created.root, "rev-parse", "HEAD")).toBe(chosen);
   }, 30_000);
 
+  // Windows' path limit would take far more files to get over the limit.
+  describe.skipIf(process.platform === "win32")("with more ignored file names than one git answer may hold (bug #6717)", () => {
+    function manyIgnored() {
+      const made = repo();
+      const folder = path.join("build", ...Array.from({ length: 3 }, () => "d".repeat(200)));
+      fs.mkdirSync(path.join(made.source, folder), { recursive: true });
+      const count = Math.ceil(gitModule.MAX_OUTPUT / 800) + 1;
+      for (let i = 0; i < count; i++) fs.writeFileSync(path.join(made.source, folder, `${i}-`.padEnd(200, "f")), "");
+      return { ...made, count };
+    }
+
+    it.fails("are created, with the included files copied (#6717)", async () => {
+      const { source, root } = manyIgnored();
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      expect(created.included).toEqual([".env", "AGENTS.override.md"]);
+      expect(fs.readFileSync(path.join(created.root, ".env"), "utf8")).toBe("TOKEN=local\n");
+      expect(fs.existsSync(path.join(created.root, "build"))).toBe(false);
+    }, 60_000);
+
+    it.fails("are created by a hand-off, which counts the files left behind (#6717)", async () => {
+      const { source, root, count } = manyIgnored();
+      const { link } = await worktree.handOff("toWorktree", null, source, root, "t1");
+      expect(fs.readFileSync(path.join(link.checkout, ".env"), "utf8")).toBe("TOKEN=local\n");
+      expect(link.ignoredLeft).toBe(count + 1);
+    }, 60_000);
+  });
+
   it("restores a binary snapshot larger than the diff display buffer (bug #6183)", async () => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
