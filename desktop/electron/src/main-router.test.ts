@@ -26,6 +26,7 @@ import { createMessageHandler } from "./main";
 import { McpSignin } from "./mcp-signin";
 import { MONITOR_PATH } from "./monitor";
 import { PetStatus } from "./pet";
+import { programOnPath } from "./platform";
 import { Prefs } from "./prefs";
 import { Previews } from "./preview";
 import { DEFAULT_SHORTCUT } from "./quick";
@@ -1674,14 +1675,16 @@ it("tells of a cut-off handoff in every window that is opened, until it is dismi
 it.each(["Archive", "Delete"])("%s removes only the leaving chat's worktree and saves its snapshot (#6466)", async (action) => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   const originalPath = process.env.PATH;
+  // By its place: Windows would run the fixture's empty `git.exe`, which lies in the working folder, for the bare name.
+  const realGit = programOnPath("git")!;
   const f = fixture();
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
   vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(f.home, "gitconfig"));
-  const run = (...args: string[]) => actual.execFileSync("git", args, {
+  const run = (...args: string[]) => actual.execFileSync(realGit, args, {
     cwd: f.home, env: { ...process.env, PATH: originalPath }, encoding: "utf8",
   }).trim();
   desktop.execFile.mockImplementation((_file, args, options, reply) =>
-    actual.execFile("git", args, { ...options, env: { ...options.env, PATH: originalPath } }, reply));
+    actual.execFile(realGit, args, { ...options, env: { ...options.env, PATH: originalPath } }, reply));
   run("init", "-q");
   run("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
   const root = path.join(f.agent, "worktrees");
