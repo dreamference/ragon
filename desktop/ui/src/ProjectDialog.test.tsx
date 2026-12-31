@@ -408,6 +408,25 @@ describe("ProjectDialog", () => {
     expect(props.onSaved).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Close", () => button("Close").click()],
+    ["Escape", () => field("Name").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))],
+    ["the backdrop", () => host.querySelector<HTMLElement>(".dialog-backdrop")!.click()],
+    ["the window closing the dialog", () => { root.unmount(); root = createRoot(host); }],
+  ])("bug #6487: leaving by %s during folder creation still makes the project (#3874)", async (_way, leave) => {
+    let finishFolder!: (folder: string) => void;
+    folders.create.mockReturnValueOnce(new Promise((resolve) => { finishFolder = resolve; }));
+    const props = renderDialog();
+    type("Name", "Delta");
+    await act(async () => button("Create project").click());
+    act(() => void leave());
+
+    await act(async () => finishFolder(SAMPLE.roots[0].path));
+    expect(request).toHaveBeenCalledWith("project/create", expect.objectContaining({ name: "Delta" }));
+    expect(folders.remove).not.toHaveBeenCalled();
+    expect(props.onSaved).toHaveBeenCalledOnce();
+  });
+
   it("takes the empty folder back when the project could not be made", async () => {
     request.mockRejectedValueOnce(new RpcError(-32600, "refused"));
     const props = renderDialog();
