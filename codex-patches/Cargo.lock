@@ -13349,6 +13349,7 @@ dependencies = [
  "anyhow",
  "codex-exec-server",
  "codex-utils-path-uri",
+ "same-file",
  "tempfile",
  "tokio",
  "unicode-normalization",

@@ -13,6 +13,7 @@ use codex_exec_server::CopyOptions;
 use codex_exec_server::ExecutorFileSystem;
 use codex_exec_server::FileSystemSandboxContext;
 use codex_exec_server::GetMetadataOptions;
+use codex_exec_server::LOCAL_FS;
 use codex_exec_server::ReadFileOptions;
 use codex_exec_server::RemoveOptions;
 use codex_exec_server::WriteFileOptions;
@@ -159,7 +160,7 @@ pub async fn compare(
 }
 
 /// Before the first write of a patch: refuses it when one of its steps would replace or delete what
-/// another one wrote or still needs. Hard links and second mounts do not show here.
+/// another one wrote or still needs.
 pub async fn ensure_nothing_lost(
     steps: &[Step],
     fs: &dyn ExecutorFileSystem,
@@ -188,6 +189,8 @@ pub async fn ensure_nothing_lost(
     }
     // The files that hold what an earlier step wrote, and those an earlier step took away.
     let (mut written, mut gone): (Vec<&File>, Vec<&File>) = (Vec::new(), Vec::new());
+    // The names an earlier step took away: what is written there later is a file of its own.
+    let mut renewed: Vec<&File> = Vec::new();
     for (index, (step, (source, target))) in steps.iter().zip(&ends).enumerate() {
         let moves = matches!(step, Step::Move(..)) && !disk.same(source, target).await?;
         let mut lost = !matches!(step, Step::Edit(_))
@@ -219,6 +222,28 @@ pub async fn ensure_nothing_lost(
              Send the steps as separate patches.",
             name.inferred_native_path_string()
         );
+        let own_link = moves && disk.linked(source, target).await?;
+        let replaces = (moves && !own_link) || matches!(step, Step::Add(_));
+        if replaces && target.exists && !disk.among(target, &renewed).await? {
+            let later = steps.iter().zip(&ends).skip(index + 1);
+            let needed = later
+                .filter(|(step, _)| matches!(step, Step::Edit(_) | Step::Move(..)))
+                .map(|(_, (source, _))| source);
+            for other in written.iter().copied().chain(needed) {
+                let lost =
+                    !disk.among(other, &renewed).await? && disk.linked(target, other).await?;
+                anyhow::ensure!(
+                    !lost,
+                    "Nothing was changed: {name} and {} are two names of one file (hard links), and content would \
+                     be lost. To make {name} a file of its own, delete it in a step before the one that writes it.",
+                    other.path.inferred_native_path_string(),
+                    name = name.inferred_native_path_string(),
+                );
+            }
+        }
+        if (moves && !own_link) || matches!(step, Step::Delete(_)) {
+            renewed.push(source);
+        }
         if moves || matches!(step, Step::Delete(_)) {
             written = disk.without(written, source).await?;
             gone.push(source);
@@ -304,6 +329,49 @@ impl Disk<'_> {
         let spelling = !case || cased(&a) != cased(&b);
         Ok((!case || self.ignores_case(&one.path).await)
             && (!spelling || self.ignores_spelling(one, other).await?))
+    }
+
+    /// Whether two names are hard links of one file, or lead to it over two mounts: what is written
+    /// under one of them is in the other as well (tracker #6250).
+    async fn linked(&self, one: &File, other: &File) -> anyhow::Result<bool> {
+        if !one.exists || !other.exists || self.same(one, other).await? {
+            return Ok(false);
+        }
+        let options = GetMetadataOptions {
+            follow_symlinks: true,
+        };
+        let (Ok(found), Ok(found_other)) = (
+            self.fs.get_metadata(&one.path, options, self.sandbox).await,
+            self.fs
+                .get_metadata(&other.path, options, self.sandbox)
+                .await,
+        ) else {
+            return Ok(false);
+        };
+        if !found.is_file || found != found_other {
+            return Ok(false);
+        }
+        // Only this machine tells the device and the inode (on Windows the file index), so they count
+        // when the files are here.
+        let here = [
+            LOCAL_FS.get_metadata(&one.path, options, None).await,
+            LOCAL_FS.get_metadata(&other.path, options, None).await,
+        ];
+        if here
+            .iter()
+            .all(|here| here.as_ref().is_ok_and(|here| *here == found))
+            && let (Ok(one), Ok(other)) = (one.path.to_abs_path(), other.path.to_abs_path())
+            && let Ok(linked) = same_file::is_same_file(one.as_path(), other.as_path())
+        {
+            return Ok(linked);
+        }
+        // Elsewhere two files of one age, to the millisecond, and one content are taken for one.
+        let read = ReadFileOptions {
+            follow_symlinks: true,
+        };
+        let content = self.fs.read_file(&one.path, read, self.sandbox).await;
+        let other = self.fs.read_file(&other.path, read, self.sandbox).await;
+        Ok(matches!((content, other), (Ok(content), Ok(other)) if content == other))
     }
 
     async fn among(&self, file: &File, files: &[&File]) -> anyhow::Result<bool> {
@@ -641,7 +709,6 @@ mod tests {
     use codex_exec_server::ExecutorFileSystemFuture;
     use codex_exec_server::FileMetadata;
     use codex_exec_server::FileSystemReadStream;
-    use codex_exec_server::LOCAL_FS;
     use codex_exec_server::ReadDirectoryEntry;
     use codex_exec_server::WalkOptions;
     use codex_exec_server::WalkOutcome;
@@ -724,7 +791,6 @@ mod tests {
     }
 
     /// `left.txt` and `right.txt` are hard links of `note`: what is written to one of the names is in all three.
-    #[ignore = "bug #6250"]
     #[tokio::test]
     async fn two_moves_to_hard_linked_targets_are_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -737,6 +803,10 @@ mod tests {
         let folder = PathUri::from_host_native_path(dir.path()).unwrap();
         let at = |name: &str| folder.join(name).unwrap();
         let go = |from: &str, to: &str| Step::Move(at(from), at(to));
+        let elsewhere = LostAfterRefusal {
+            elsewhere: true,
+            ..Default::default()
+        };
         for (steps, refused) in [
             (vec![go("a", "left.txt"), go("b", "right.txt")], true),
             (vec![Step::Add(at("left.txt")), go("b", "right.txt")], true),
@@ -770,14 +840,16 @@ mod tests {
             (vec![Step::Edit(at("note")), go("note", "left.txt")], false),
             (vec![go("a", "left.txt"), Step::Edit(at("b"))], false),
         ] {
-            let result = ensure_nothing_lost(&steps, LOCAL_FS.as_ref(), None).await;
-            assert_eq!(result.is_err(), refused, "{steps:?}: {result:?}");
-            if let Err(error) = result {
-                let error = error.to_string();
-                assert!(
-                    error.contains("left.txt") && error.contains("right.txt"),
-                    "{error}"
-                );
+            for fs in [LOCAL_FS.as_ref(), &elsewhere] {
+                let result = ensure_nothing_lost(&steps, fs, None).await;
+                assert_eq!(result.is_err(), refused, "{steps:?}: {result:?}");
+                if let Err(error) = result {
+                    let error = error.to_string();
+                    assert!(
+                        error.contains("left.txt") && error.contains("right.txt"),
+                        "{error}"
+                    );
+                }
             }
         }
     }
@@ -809,6 +881,8 @@ mod tests {
     #[derive(Default)]
     struct LostAfterRefusal {
         lost: std::sync::atomic::AtomicBool,
+        /// Its files are not those this machine has under the same names.
+        elsewhere: bool,
     }
 
     impl ExecutorFileSystem for LostAfterRefusal {
@@ -849,7 +923,11 @@ mod tests {
             options: GetMetadataOptions,
             sandbox: Option<&'a FileSystemSandboxContext>,
         ) -> ExecutorFileSystemFuture<'a, FileMetadata> {
-            LOCAL_FS.get_metadata(path, options, sandbox)
+            Box::pin(async move {
+                let mut found = LOCAL_FS.get_metadata(path, options, sandbox).await?;
+                found.created_at_ms += i64::from(self.elsewhere);
+                Ok(found)
+            })
         }
 
         fn remove<'a>(

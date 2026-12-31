@@ -9,7 +9,7 @@ diff --git a/codex-rs/apply-patch/tests/suite/same_file.rs b/codex-rs/apply-patc
 new file mode 100644
 --- /dev/null
 +++ b/codex-rs/apply-patch/tests/suite/same_file.rs
-@@ -0,0 +1,993 @@
+@@ -0,0 +1,1018 @@
 +//! Ragon (tracker #1999): no patch may lose a file because two of its names mean one file.
 +
 +use codex_apply_patch::AppliedPatchDelta;
@@ -405,6 +405,31 @@ new file mode 100644
 +    );
 +    let (_, delta) = result.expect("a plain edit");
 +    assert!(is_a_plain_edit(&delta), "{delta:?}");
++}
++
++#[tokio::test]
++async fn moves_onto_two_hard_links_of_one_file_change_nothing() {
++    let dir = folder(&[("a.txt", "one\n"), ("b.txt", "two\n"), ("note.txt", RED)]);
++    for link in ["left.txt", "right.txt"] {
++        fs::hard_link(dir.path().join("note.txt"), dir.path().join(link)).expect("hard link");
++    }
++    let before = files(dir.path());
++    let steps = [
++        update("a.txt", "left.txt", "one", "first"),
++        update("b.txt", "right.txt", "two", "second"),
++    ];
++    let error = apply(dir.path(), &steps).await.expect_err("refused");
++    assert!(error.contains("left.txt") && error.contains("right.txt"), "{error}");
++    assert_eq!(files(dir.path()), before);
++
++    // As the message says: a link that is deleted first becomes a file of its own.
++    let [first, second] = steps;
++    let steps = [first, "*** Delete File: right.txt".to_string(), second];
++    apply(dir.path(), &steps).await.expect("applied");
++    assert_eq!(
++        files(dir.path()),
++        listing(&[("left.txt", "first\n"), ("note.txt", "first\n"), ("right.txt", "second\n")])
++    );
 +}
 +
 +#[tokio::test]
