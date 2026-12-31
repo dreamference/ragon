@@ -1482,7 +1482,8 @@ impl Daemon {
                 let input = agent::turn_input(&text, &[]);
                 self.request("turn/steer", json!({ "threadId": thread, "input": input, "expectedTurnId": turn }), Pending::Other).await;
             }
-            Action::ResumeThread(thread) => self.request("thread/resume", json!({ "threadId": thread }), Pending::OpenThread).await,
+            // Signal needs the thread ID to continue, and does not render its saved turns.
+            Action::ResumeThread(thread) => self.request("thread/resume", json!({ "threadId": thread, "excludeTurns": true }), Pending::OpenThread).await,
             Action::Upload { thread, attachments } => {
                 let uploads = self.upload(&thread, &attachments).await;
                 let actions = self.bridge.on_agent(AgentEvent::Uploaded { thread, uploads }, now_ms());
@@ -2388,7 +2389,7 @@ done
     }
 
     /// A stand-in for `ragon web`: every thread is off the air gap; `/ws` answers each request and
-    /// hands each `work/send` envelope of a turn to the test. The second turn is refused, the third
+    /// hands turn and resume envelopes to the test. The second turn is refused, the third
     /// has no answer: the connection closes.
     async fn turn_envelopes() -> (u16, UnboundedReceiver<Value>) {
         use futures::{SinkExt, StreamExt};
@@ -2478,7 +2479,6 @@ done
     }
 
     #[tokio::test]
-    #[ignore = "bug #6434: Signal resumes with the full saved history"]
     async fn signal_resumes_a_saved_thread_without_requesting_its_history() {
         let dir = exclusive_dir();
         let (port, mut requests) = turn_envelopes().await;
