@@ -13,7 +13,7 @@ git apply -p2 "$RUN_REPO/codex-tests/patches/0030-tests-tui-ragon-branding.patch
 cleanup_run() {
     git apply -p2 --reverse "$RUN_REPO/codex-tests/patches/0030-tests-tui-ragon-branding.patch"
 }
-cargo test --release -p codex-tui -p ragon-launcher --lib bug_5600 |
+cargo test --release -p codex-tui -p ragon-launcher --lib -- bug_5600 exec_history_cell_wraps_with_two_space_indent |
     tee "$RUN_EVIDENCE/regression.log"
 grep -Eq '^test result: ok\. 3 passed' "$RUN_EVIDENCE/regression.log"
 grep -Eq '^test result: ok\. 1 passed' "$RUN_EVIDENCE/regression.log"

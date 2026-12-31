@@ -241,20 +241,11 @@ diff --git a/codex-rs/tui/src/bottom_pane/approval_overlay.rs b/codex-rs/tui/src
 -                "No, and tell Codex what to do differently".to_string(),
 +                "No, and tell Ragon what to do differently".to_string(),
              ]
-@@ -2301,5 +2301,5 @@
- 
-     #[test]
--    fn exec_history_cell_wraps_with_two_space_indent() {
-+    fn bug_5600_command_approval_history_names_ragon() {
-         let command = vec![
-             "/bin/zsh".into(),
-@@ -2323,5 +2323,5 @@
-             .collect();
+@@ -2325,3 +2325,3 @@
          let expected = vec![
 -            "✔ You approved codex to run".to_string(),
 +            "✔ You approved Ragon to run".to_string(),
              "  git add tui/src/render/".to_string(),
-             "  mod.rs tui/src/render/".to_string(),
 diff --git a/codex-rs/cloud-tasks/src/lib.rs b/codex-rs/cloud-tasks/src/lib.rs
 --- a/codex-rs/cloud-tasks/src/lib.rs
 +++ b/codex-rs/cloud-tasks/src/lib.rs
