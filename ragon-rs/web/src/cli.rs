@@ -3884,11 +3884,11 @@ for line in sys.stdin:
         }
     }
 
-    #[cfg_attr(windows, ignore = "bug #6737")]
     #[test]
     fn an_overlay_record_that_cannot_be_used_is_said_and_the_certificate_keeps_its_name() {
         let home = scratch("overlay-unusable");
-        let file = home.join(".config/dreamference/remote/remote.json");
+        // Part by part: the message names the path with this system's separators.
+        let file = home.join(".config").join("dreamference").join("remote").join("remote.json");
         assert_eq!(recorded_overlay_name(&home, false, None), Ok(None));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let name = "ragon-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
@@ -3914,11 +3914,11 @@ for line in sys.stdin:
         std::fs::remove_dir_all(&home).unwrap();
     }
 
-    #[cfg_attr(windows, ignore = "bug #6737")]
     #[test]
     fn an_overlay_field_of_the_wrong_type_is_said_and_the_certificate_stays_in_place() {
         let home = scratch("overlay-wrong-type");
-        let file = home.join(".config/dreamference/remote/remote.json");
+        // Part by part: the message names the path with this system's separators.
+        let file = home.join(".config").join("dreamference").join("remote").join("remote.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let name = "ragon-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
         let write = |peer: &str, overlay: &str| {
