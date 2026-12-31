@@ -120,7 +120,7 @@ describe("an answer stopped inside a code block (bug #6558)", () => {
 });
 
 describe("an exported page's writing direction", () => {
-  it.fails("right-to-left paragraphs carry their direction (bugs #6574 #6575)", () => {
+  it("right-to-left paragraphs carry their direction (bugs #6574 #6575)", () => {
     const text = "# مرحبا\n\nجملة عربية!\n\n- بند\n\n| عمود |\n| --- |\n| خلية |\n\n```\nls -l\n```\n\nشغل `npm test` الآن";
     const chat = { ...source, turns: [{ items: [{ type: "agentMessage", id: "m", text }] } as never] };
     const html = threadHtml(chat, DEFAULT_EXPORT);

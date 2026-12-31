@@ -113,6 +113,13 @@ export function threadMarkdown(source: ExportSource, options: ExportOptions): st
 
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char);
 
+/**
+ * Each block of text takes the direction of its own first letters; code is left to right and, having a
+ * direction of its own, does not count towards its paragraph's. The renderer writes no raw HTML, so
+ * every tag matched here is one of its own.
+ */
+const directed = (html: string) => html.replace(/<(p|h[1-6]|li|th|td)(?=[\s>])/g, '<$1 dir="auto"').replace(/<(pre|code)(?=>| class="file-chip")/g, '<$1 dir="ltr"');
+
 /** The thread as one self-contained HTML page (no script, no remote resource), from the same Markdown. */
 export function threadHtml(source: ExportSource, options: ExportOptions, pictures: ReadonlyMap<string, string> = new Map()): string {
   const markdown = threadMarkdown(source, options);
@@ -130,11 +137,11 @@ blockquote { color: #59636e; border-left: 3px solid #d1d9e0; margin: 0; padding-
 @media (prefers-color-scheme: dark) { body { color: #ececec; background: #212121; } pre { background: #2f2f2f; } blockquote { color: #b4b4b4; border-color: #444; } }
 </style></head>
 <body>
-${renderMarkdown(markdown).replace(/<img class="found-image" src="([^"]*)" alt="([^"]*)"[^>]*>/g, (_, address: string, alt: string) => {
+${directed(renderMarkdown(markdown).replace(/<img class="found-image" src="([^"]*)" alt="([^"]*)"[^>]*>/g, (_, address: string, alt: string) => {
     // The page loads nothing: a picture is inside it, or the page says that it is not.
     const data = pictures.get(address);
     return data ? `<img src="${data}" alt="${alt}">` : `<span>[Picture not included: ${alt}]</span>`;
-  })}
+  }))}
 </body></html>
 `;
 }
