@@ -179,6 +179,48 @@ async fn disable_turns_the_hub_off_stops_the_unit_and_keeps_the_store_and_the_pa
 }
 
 #[tokio::test]
+#[ignore = "bug #6684"]
+async fn disable_ends_an_agent_started_by_hand_and_one_started_later_runs() {
+    let (dir, node, hub) = enabled_node("disable-by-hand").await;
+    let home = dir.join("home");
+    let laptop = dir.join("laptop");
+    std::fs::create_dir_all(&laptop).unwrap();
+    let (id, secret) = auth::add_device_of(&hub.server.config.state_dir, "laptop", auth::DeviceKind::Sync).unwrap();
+    DeviceFile { device: id, name: "laptop".into(), secret, port: hub.port, local: false }.save(&laptop).unwrap();
+    let env = environment(&laptop, &home, false);
+    let start = || {
+        let env = env.clone();
+        tokio::spawn(async move { run_cli(&args(&["agent"]), env).await })
+    };
+    let store = hub.server.sync_store().unwrap();
+    let uploaded = async |thread: &str| {
+        for _ in 0..100 {
+            if store.record(thread).is_some() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("the running agent never published {thread}");
+    };
+    // No unit: `ragon sync agent` in a terminal, the only way on a Mac.
+    let running = start();
+    rollout(&laptop, KEPT, "/home/u/app");
+    uploaded(KEPT).await;
+
+    assert_eq!(run_cli(&args(&["disable"]), env.clone()).await, 0);
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), running).await;
+    assert_eq!(ended.expect("the agent went on after `ragon sync disable`").unwrap(), 0);
+    assert!(DeviceFile::load(&laptop).is_some(), "the pairing is kept");
+    assert!(sync_store::enabled(&node), "the node's hub is not this device's to turn off");
+
+    // Only the agents that ran are ended: one started afterwards syncs.
+    let later = start();
+    rollout(&laptop, SECRET, "/home/u/app");
+    uploaded(SECRET).await;
+    later.abort();
+}
+
+#[tokio::test]
 async fn forget_on_the_node_deletes_the_store_and_the_pairing_and_revokes_its_own_agent() {
     let (dir, node, hub) = enabled_node("forget-node").await;
     let local = DeviceFile::load(&node).unwrap();
