@@ -15,6 +15,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Final, Self
 
+from .filtered_tool_choice_error import FilteredToolChoiceError
+
 PATHS: Final[tuple[str, ...]] = ("/v1/responses", "/v1/chat/completions", "/v1/completions")
 PASSED_HEADERS: Final[tuple[str, ...]] = ("accept",)
 MEDIA_TYPES: Final[re.Pattern[str]] = re.compile(r"[a-z*]+/[a-z*+-]+(?:, ?[a-z*]+/[a-z*+-]+)*")
@@ -46,6 +48,8 @@ PASSED_FIELDS: Final[frozenset[str]] = frozenset(
 )
 # Tools of other types run on a hosted service and may hold its token; the engine drops them anyway.
 PASSED_TOOLS: Final[tuple[str, ...]] = ("function", "custom")
+REQUIRED_TOOL_CHOICE: Final[str] = "required"
+ALLOWED_TOOLS: Final[str] = "allowed_tools"
 # Which drafter serves a request fastest: the one hint the engine reads from a client's metadata.
 WORKLOADS: Final[tuple[str, ...]] = ("work", "ask", "phone", "swe-bench", "night", "general")
 WORKLOAD_KEY: Final[str] = "ragon_workload"
@@ -145,15 +149,57 @@ class ForwardRequest:
             if isinstance(sent.get(name), list):
                 sent[name] = [cls._item(item) for item in sent[name]]
         if isinstance(sent.get("tools"), list):
-            sent["tools"] = [
+            offered = sent["tools"]
+            kept = [
                 tool
-                for tool in sent["tools"]
+                for tool in offered
                 if isinstance(tool, dict) and tool.get("type", "function") in PASSED_TOOLS
             ]
+            sent["tools"] = kept
+            if len(kept) != len(offered):
+                cls._fit_tool_choice(sent)
         workload = cls._workload(record)
         if workload:
             sent["ragon"] = {"workload": workload}
         return sent
+
+    @classmethod
+    def _fit_tool_choice(cls, sent: dict[str, Any]) -> None:
+        """Make the choice agree with the filtered tools, or refuse one they cannot satisfy."""
+        kept = [cls._tool_key(tool) for tool in sent["tools"]]
+        choice = sent.get("tool_choice")
+        refused = choice == REQUIRED_TOOL_CHOICE and not kept
+        if isinstance(choice, dict) and choice.get("type") == ALLOWED_TOOLS:
+            nested = choice.get(ALLOWED_TOOLS)  # the chat form; the Responses form is flat
+            rule = nested if isinstance(nested, dict) else choice
+            listed = rule.get("tools")
+            left = [
+                tool
+                for tool in (listed if isinstance(listed, list) else [])
+                if isinstance(tool, dict) and cls._tool_key(tool) in kept
+            ]
+            fitted = {**rule, "tools": left}
+            sent["tool_choice"] = {**choice, ALLOWED_TOOLS: fitted} if rule is nested else fitted
+            if not left:  # the model may use none of the tools that are sent
+                refused = rule.get("mode") == REQUIRED_TOOL_CHOICE
+                sent["tool_choice"] = "none"
+        elif isinstance(choice, dict):
+            key = cls._tool_key(choice)
+            refused = not isinstance(key[1], str) or key not in kept
+        if refused:
+            raise FilteredToolChoiceError(
+                "tool_choice selects a tool that FrontDoor cannot forward"
+            )
+        if not kept:  # engines refuse a choice beside an empty list
+            del sent["tools"]
+            sent.pop("tool_choice", None)
+
+    @staticmethod
+    def _tool_key(tool: dict[str, Any]) -> tuple[object, object]:
+        """Get the type and name from a Chat Completions or Responses tool."""
+        kind = tool.get("type", "function")
+        details = tool.get(kind) if isinstance(kind, str) else None
+        return kind, details.get("name") if isinstance(details, dict) else tool.get("name")
 
     @staticmethod
     def _item(item: object) -> object:

@@ -129,7 +129,7 @@ pub fn run(args: &[String], exec_prefix: &[String]) -> i32 {
         },
         "notify-test" => match &config.notify_command {
             Some(command) => {
-                if notify(command, "monitor: test alert; checks run every 5 min") {
+                if notify(command, "monitor: test alert; checks run every 5 min", Instant::now() + Duration::from_secs(30)) {
                     println!("✅ sent");
                     0
                 } else {
@@ -160,7 +160,7 @@ pub fn run(args: &[String], exec_prefix: &[String]) -> i32 {
 /// What a check needs from the machine beyond files: replaced in tests.
 pub trait Probe {
     fn claude_alive(&self) -> bool;
-    fn send(&self, command: &str, text: &str) -> bool;
+    fn send(&self, command: &str, text: &str, deadline: Instant) -> bool;
     fn git(&self, dir: &Path, args: &[&str]) -> Option<String>;
 }
 
@@ -174,8 +174,8 @@ impl Probe for SystemProbe {
         })
     }
 
-    fn send(&self, command: &str, text: &str) -> bool {
-        notify(command, text)
+    fn send(&self, command: &str, text: &str, deadline: Instant) -> bool {
+        notify(command, text, deadline)
     }
 
     fn git(&self, dir: &Path, args: &[&str]) -> Option<String> {
@@ -185,7 +185,11 @@ impl Probe for SystemProbe {
 }
 
 /// Runs the notify command with the message as its one argument; gives up after 30 seconds.
-fn notify(command: &str, text: &str) -> bool {
+fn notify(command: &str, text: &str, deadline: Instant) -> bool {
+    let deadline = deadline.min(Instant::now() + Duration::from_secs(30));
+    if Instant::now() >= deadline {
+        return false;
+    }
     let Ok(mut child) = ragon_safegit::programs::spawn_given(command, |command| {
         command
             .arg(text)
@@ -195,11 +199,12 @@ fn notify(command: &str, text: &str) -> bool {
     }) else {
         return false;
     };
-    let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
-            Ok(None) if started.elapsed() < Duration::from_secs(30) => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())));
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -367,7 +372,20 @@ fn peak_rss_kb() -> u64 {
 
 /// One check: read, check, alert, summarise, save. Returns a one-line account.
 pub fn check(config: &Config, zone: &Zone, now: i64, probe: &dyn Probe, dry_run: bool) -> Result<String, String> {
-    let started = Instant::now();
+    check_started(config, zone, now, probe, dry_run, Instant::now())
+}
+
+fn check_started(config: &Config, zone: &Zone, now: i64, probe: &dyn Probe, dry_run: bool, started: Instant) -> Result<String, String> {
+    // Keep the lock file in place: removing it would let another process lock a different file.
+    let _state_lock = if dry_run {
+        None
+    } else {
+        std::fs::create_dir_all(&config.state_dir).map_err(|error| error.to_string())?;
+        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+            .open(config.state_dir.join("check.lock")).map_err(|error| error.to_string())?;
+        lock.lock().map_err(|error| format!("could not lock monitor state: {error}"))?;
+        Some(lock)
+    };
     let state_path = config.state_dir.join("state.json");
     let loaded = load_state(&state_path);
     let first = loaded.is_none();
@@ -398,8 +416,10 @@ pub fn check(config: &Config, zone: &Zone, now: i64, probe: &dyn Probe, dry_run:
     let outbox = state.alerts.step(&findings, now, quiet, config.max_alerts_per_hour, first);
     let mut sent = 0;
     if !dry_run && let Some(command) = &config.notify_command {
+        // Leave time in the unit's 120 seconds to publish the summaries and state.
+        let deadline = started + Duration::from_secs(60);
         for text in &outbox {
-            if probe.send(command, &format!("monitor: {text}")) {
+            if Instant::now() < deadline && probe.send(command, &format!("monitor: {text}"), deadline) {
                 sent += 1;
             } else {
                 state.alerts.unsend(text);
@@ -586,7 +606,7 @@ mod tests {
         fn claude_alive(&self) -> bool {
             true
         }
-        fn send(&self, _command: &str, text: &str) -> bool {
+        fn send(&self, _command: &str, text: &str, _deadline: Instant) -> bool {
             self.sent.borrow_mut().push(text.to_string());
             true
         }
@@ -656,6 +676,99 @@ mod tests {
         assert_eq!(std::fs::read_dir(&project).unwrap().count(), inputs_before + 1);
         assert_eq!(std::fs::metadata(&transcript).unwrap().modified().unwrap(), mtime);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn overlapping_checks_keep_the_summary_formats_and_send_once() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        struct PausedSend {
+            entered: std::sync::mpsc::Sender<()>,
+            resume: std::sync::mpsc::Receiver<()>,
+        }
+        impl Probe for PausedSend {
+            fn claude_alive(&self) -> bool { true }
+            fn send(&self, _command: &str, _text: &str, _deadline: Instant) -> bool {
+                self.entered.send(()).unwrap();
+                self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
+                true
+            }
+            fn git(&self, _dir: &Path, _args: &[&str]) -> Option<String> { None }
+        }
+
+        let root = std::env::temp_dir().join(format!("ragon-monitor-overlap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join(".claude/projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut config = Config::defaults(&root);
+        config.notify_command = Some("/bin/true".into());
+        let zone = Zone::fixed("Europe/Lisbon", 0);
+        let probe = FakeProbe { sent: RefCell::new(Vec::new()), log: String::new() };
+        check(&config, &zone, ts("2015-10-27T10:00:00Z"), &probe, false).unwrap();
+        write_limit(&project.join("session.jsonl"), "2015-10-27T10:01:00Z");
+        let now = ts("2015-10-27T10:02:00Z");
+
+        let (entered_tx, entered_rx) = channel();
+        let (resume_tx, resume_rx) = channel();
+        let (done_tx, done_rx) = channel();
+        let overlap = std::thread::scope(|scope| {
+            let cfg = &config;
+            let first = scope.spawn(move || {
+                let probe = PausedSend { entered: entered_tx, resume: resume_rx };
+                let zone = Zone::fixed("Europe/Lisbon", 0);
+                check(cfg, &zone, now, &probe, false)
+            });
+            entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let second = scope.spawn(move || {
+                let probe = FakeProbe { sent: RefCell::new(Vec::new()), log: String::new() };
+                let zone = Zone::fixed("Europe/Lisbon", 0);
+                let result = check(cfg, &zone, now, &probe, false);
+                done_tx.send(()).unwrap();
+                (result, probe.sent.into_inner())
+            });
+            let while_first_was_paused = done_rx.recv_timeout(Duration::from_secs(1));
+            resume_tx.send(()).unwrap();
+            first.join().unwrap().unwrap();
+            let (result, sent) = second.join().unwrap();
+            result.unwrap();
+            (while_first_was_paused, sent)
+        });
+
+        let md = std::fs::read_to_string(config.state_dir.join("summary.md")).unwrap();
+        let json = std::fs::read_to_string(config.state_dir.join("summary.json")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(md.contains("usage limit (session) hit"), "{md}");
+        assert!(serde_json::from_str::<serde_json::Value>(&json).unwrap().is_object());
+        assert_eq!(overlap.0, Err(RecvTimeoutError::Timeout), "second check finished while the first was sending");
+        assert!(overlap.1.is_empty(), "second check sent {:?}", overlap.1);
+    }
+
+    #[test]
+    fn slow_notifications_do_not_stop_the_check_from_saving() {
+        let root = std::env::temp_dir().join(format!("ragon-monitor-notify-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join(".claude/projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut config = Config::defaults(&root);
+        config.notify_command = Some("/bin/true".into());
+        let zone = Zone::fixed("Europe/Lisbon", 0);
+        let probe = FakeProbe { sent: RefCell::new(Vec::new()), log: String::new() };
+        check(&config, &zone, ts("2015-10-27T10:00:00Z"), &probe, false).unwrap();
+        write_limit(&project.join("session.jsonl"), "2015-10-27T10:01:00Z");
+        let now = ts("2015-10-27T10:02:00Z");
+        let started = Instant::now() - Duration::from_secs(90);
+
+        check_started(&config, &zone, now, &probe, false, started).unwrap();
+        let sent_after_deadline = probe.sent.borrow().len();
+        let state = load_state(&config.state_dir.join("state.json")).unwrap();
+        let summary = std::fs::read_to_string(config.state_dir.join("summary.md")).unwrap();
+        check(&config, &zone, now + 60, &probe, false).unwrap();
+        let sent_on_retry = probe.sent.borrow().len();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(sent_after_deadline, 0, "a notification ran after the check's send budget expired");
+        assert_eq!(state.last_check, now);
+        assert!(summary.contains("usage limit (session) hit"), "{summary}");
+        assert_eq!(sent_on_retry, 1, "the deferred alert was not retried");
     }
 
     #[test]

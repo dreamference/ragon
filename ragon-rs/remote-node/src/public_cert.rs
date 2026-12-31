@@ -707,6 +707,13 @@ pub fn due(dirs: &RemoteDirs, dns_name: &str) -> bool {
         || reload_pending(dirs).exists()
 }
 
+/// [`due`], or a control plane that runs without presenting the certificate on disk: a version before
+/// the marker left none after a reload that failed. One that is stopped reads the files at its start.
+fn reload_due(dirs: &RemoteDirs, dns_name: &str, control: &mut dyn ControlPlane) -> bool {
+    let presents = |der: Option<Vec<u8>>| der.is_some_and(|der| fingerprint(&der) == fingerprint_file(&served_files(dirs).0));
+    due(dirs, dns_name) || (control.running() && !presents(control.served_der(dns_name)))
+}
+
 /// The marker [`serve`] keeps beside the served pair while a reload is not confirmed (it holds the
 /// expected certificate's SHA-256).
 pub fn reload_pending(dirs: &RemoteDirs) -> PathBuf {
@@ -734,7 +741,7 @@ pub fn renew_control_plane(
     control: &mut dyn ControlPlane,
 ) -> Result<Renewal, String> {
     obtain(dirs, dns_name, false, pin, token_path, base_env, seams)?;
-    if !due(dirs, dns_name) {
+    if !reload_due(dirs, dns_name, control) {
         let days = describe(&files(dirs, dns_name, false).0, SystemTime::now()).map(|d| d.days);
         return Ok(Renewal::NotDue(days));
     }

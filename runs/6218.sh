@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=35 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo
+# est_minutes=35 needs=none platform=linux,spark,mac scope=platform-specific kit=none tools=cargo
 # covers: a rerun of remote setup that fails on the box leaves a tunnel that worked switched on and running; a failed control-plane stage leaves it off and says so.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1

@@ -519,6 +519,78 @@ mod tests {
     }
 
     #[test]
+    fn a_weekly_limit_outlives_event_pruning_and_reports_its_reset() {
+        let hit = ts("2015-10-25T05:00:00Z");
+        let reset = hit + 7 * 24 * 3600;
+        let mut table = Table::default();
+        table.events.push(Event {
+            ts: hit,
+            agent: "s".into(),
+            kind: EventKind::Limit(Limit {
+                kind: "weekly".into(),
+                reset: Some(reset),
+                reset_text: "Nov 1, 5am".into(),
+                reset_of: None,
+                seen_day: String::new(),
+            }),
+        });
+        let config = Config::defaults(Path::new("/unused"));
+        for (now, expected) in [
+            (reset - 60, vec!["usage-limit"]),
+            (reset + 60, vec!["limit-lifted"]),
+            (reset + 3600, vec![]),
+        ] {
+            table.settle(now);
+            let kinds: Vec<_> = run(&table, &config, now, &env())
+                .into_iter().filter(|finding| finding.check == "C3").map(|finding| finding.kind).collect();
+            assert_eq!(kinds, expected, "at {now}");
+        }
+        assert!(table.events.is_empty());
+    }
+
+    #[test]
+    fn a_limit_lifted_early_stays_lifted_after_the_agent_leaves_the_table() {
+        let hit = ts("2015-10-25T05:00:00Z");
+        let mut table = Table::default();
+        let limit = Limit { kind: "weekly".into(), reset: Some(hit + 7 * 24 * 3600), reset_text: "Nov 1, 5am".into(), reset_of: None, seen_day: String::new() };
+        // Works on an hour after the hit: the limit was raised or the account switched.
+        let mut a = agent("s", false, hit + 3600);
+        a.last = Last::Result;
+        table.agents.insert("s".into(), a);
+        table.events.push(Event { ts: hit, agent: "s".into(), kind: EventKind::Limit(limit) });
+        let config = Config::defaults(Path::new("/unused"));
+        let now = hit + 26 * 3600;
+        table.settle(now);
+        assert!(table.agents.is_empty());
+        assert!(run(&table, &config, now, &env()).iter().all(|f| f.check != "C3"));
+    }
+
+    #[test]
+    fn agents_that_resume_from_a_limit_on_different_days_do_not_reopen_it() {
+        let hit = ts("2015-10-25T05:00:00Z");
+        let mut table = Table::default();
+        let limit = Limit { kind: "weekly".into(), reset: Some(hit + 7 * 24 * 3600), reset_text: "Nov 1, 5am".into(), reset_of: None, seen_day: String::new() };
+        let config = Config::defaults(Path::new("/unused"));
+        // The first works on and leaves the table while the second is still stopped.
+        let mut first = agent("first", false, hit + 3600);
+        first.last = Last::Result;
+        table.agents.insert("first".into(), first);
+        table.events.push(Event { ts: hit, agent: "first".into(), kind: EventKind::Limit(limit.clone()) });
+        let mut second = agent("second", false, hit + 10 * 3600);
+        second.last = Last::Limit(limit.key());
+        table.agents.insert("second".into(), second);
+        table.events.push(Event { ts: hit + 10 * 3600, agent: "second".into(), kind: EventKind::Limit(limit) });
+        table.settle(hit + 26 * 3600);
+        assert_eq!(run(&table, &config, hit + 26 * 3600, &env()).iter().filter(|f| f.check == "C3").count(), 1);
+        // The second works on too, then leaves.
+        let second = table.agents.get_mut("second").unwrap();
+        second.last = Last::Result;
+        second.last_ts = hit + 30 * 3600;
+        table.settle(hit + 55 * 3600);
+        assert!(run(&table, &config, hit + 55 * 3600, &env()).iter().all(|f| f.check != "C3"));
+    }
+
+    #[test]
     fn a_limit_every_stopped_agent_has_worked_past_is_not_open() {
         let now = ts("2015-10-28T13:00:00Z");
         let mut table = Table::default();

@@ -646,8 +646,22 @@ impl Table {
             let oldest = now - HOURS_KEPT * 3600;
             agent.hours.retain(|hour, _| *hour >= oldest);
         }
+        // An agent about to leave the table that has worked past a limit takes its hit with it:
+        // without the agent, C3 could no longer tell that the limit was lifted early.
+        let agents = &self.agents;
+        self.events.retain(|event| {
+            let EventKind::Limit(limit) = &event.kind else { return true };
+            !agents.get(&event.agent).is_some_and(|agent| {
+                agent.last_ts < now - 24 * 3600 && agent.last != Last::Limit(limit.key()) && agent.last_ts > event.ts + 60
+            })
+        });
         self.agents.retain(|_, agent| agent.last_ts >= now - 24 * 3600);
-        self.events.retain(|event| event.ts >= now - 48 * 3600);
+        self.events.retain(|event| {
+            event.ts >= now - 48 * 3600
+                || matches!(&event.kind, EventKind::Limit(limit)
+                    if limit.reset_of.is_none()
+                        && limit.reset.is_some_and(|reset| reset.saturating_add(3600) > now))
+        });
     }
 }
 

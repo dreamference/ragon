@@ -10,7 +10,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Key
 import { commandText, noteText } from "./i18n/commandText";
 import { DesktopLanguageSetting, desktopLabel, desktopLine, useDesktopText } from "./i18n/desktop";
 import type { DesktopMessage } from "./i18n/desktopMessages";
-import type { AdminLocale } from "./i18n";
+import { createAdminI18n, type AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
 import { Icon, RagonMark, type IconName } from "./icons";
 import { AccountKnown, Kept } from "./Kept";
@@ -108,7 +108,7 @@ const PAGES: { id: SettingsPage; label: DesktopMessage; group: Group; desktopOnl
   { id: "documents", label: "pageDocuments", group: "Personal" },
   { id: "profile", label: "pageProfile", group: "Personal", desktopOnly: true, words: "statistics" },
   { id: "suggestions", label: "pageSuggestions", group: "Personal" },
-  { id: "connections", label: "pageConnections", group: "Integrations", desktopOnly: true, words: "node nodes pairing pair device remote access phone web air-gapped" },
+  { id: "connections", label: "pageConnections", group: "Integrations", desktopOnly: true, words: "ssh node nodes pairing pair device remote access phone web air-gapped" },
   { id: "import", label: "pageImport", group: "Integrations", desktopOnly: true, words: "bring over another agent setup instructions skills sessions" },
   { id: "browser", label: "pageBrowser", group: "Integrations", desktopOnly: true },
   { id: "approvals", label: "pageCommandReview", group: "Coding", desktopOnly: true, reviewSettings: true, words: "approval policy reviewer permissions" },
@@ -119,6 +119,77 @@ const PAGES: { id: SettingsPage; label: DesktopMessage; group: Group; desktopOnl
   { id: "archived", label: "pageArchived", group: "Archived" },
 ];
 
+/**
+ * The displayed names of each page's cards and settings: a search in the chosen language finds the page by them
+ * (tracker #5785). settingsLanguage.test.tsx opens every page and fails for a name that is not here.
+ */
+const CONTROLS: Partial<Record<SettingsPage, readonly DesktopMessage[]>> = {
+  general: [
+    "composerCard", "enterBehaviour", "followUpBehaviour", "preventSleep", "openBeside", "longPastes", "offerDeny", "textSize", "filesAndTerminals",
+    "fileOpen", "terminalLocation", "terminalShell", "agentReadsTerminals", "commandOutput", "quickEntry", "quickEntryShortcut", "keepInTray",
+    "quickEntryAsk",
+  ],
+  appearance: [
+    "lightOrDark", "themeFile", "accent", "accentColour", "background", "backgroundColour", "foreground", "foregroundColour", "interfaceFont", "codeFont",
+    "readableFont", "importTheme", "copyToFile", "backToRagonsOwn",
+    "themeMode",
+  ],
+  voice: [
+    "dictationCard", "speakInstead", "dictionary", "wordsToSpell",
+  ],
+  configuration: [
+    "approvalPolicy", "sandboxSettings", "webSearch", "openConfig",
+  ],
+  personalization: [
+    "memoryCard", "memories", "useMemories", "addToMemories", "includeOutside", "searchEarlier", "deleteMemories", "correctOrForget", "nothingRemembered",
+    "customInstructions", "personalInstructions",
+    "whatIsRemembered",
+  ],
+  pets: [
+    "showPet", "petSizeRow",
+    "petLook",
+  ],
+  notifications: [
+    "onThisComputer", "turnNotifications", "permissionNotifications", "questionNotifications", "testNotification", "messengerBridges",
+    "status",
+  ],
+  documents: [
+    "addAFolder", "fullPath",
+  ],
+  suggestions: [
+    "predictNext", "summarizeChats",
+    "finishedSummaries",
+  ],
+  connections: [
+    "keepAwake", "nodesHeading", "pairingAndRemote", "paneComputer", "paneDevices", "controlThis", "allowRemote", "pairADevice", "pairingCode",
+    "pairedDevices", "controlOthers", "internetSessions",
+    "status",
+  ],
+  import: [
+    "earlierImports", "settings", "pageHooks", "memoryCard",
+    "importInstructions", "importSkills", "importPlugins", "importMcp", "importSubagents", "importCommands", "importSessions",
+  ],
+  browser: [
+    "internetSites", "noSites", "siteToBlock", "developerMode", "previewDevTools", "dataCard", "browsingData",
+  ],
+  approvals: [
+    "reviewer", "whenToAsk",
+  ],
+  git: [
+    "branchPrefix", "forcePush", "draftPulls", "reviewDelivery", "pullTab", "commitInstructions", "pullInstructions",
+  ],
+  worktrees: [
+    "worktreeRoot", "autoDelete", "autoDeleteLimit", "acrossRepos", "yourWorktrees",
+    "groupGeneral",
+  ],
+  agents: [
+    "subagentBoard",
+  ],
+  archived: [
+    "removedProjects",
+  ],
+};
+
 /** The shortcuts page's name; the English message is the Help menu's, with a capital S. */
 const shortcutsTitle = (locale: AdminLocale | null): string => (locale && locale !== "en" ? desktopLabel("keyboardShortcuts", locale) : "Keyboard shortcuts");
 
@@ -128,10 +199,17 @@ const GROUP_NAMES = { Personal: "groupPersonal", Integrations: "groupIntegration
 /** The pages a search leaves (R17): the label or a word of the page contains the query; groups with none are dropped. */
 export function settingsNavigation(query: string, desktop: boolean, locale: AdminLocale | null = null, reviewSettings = false, webProfile = false): { group: Group; pages: { id: SettingsPage; label: string }[] }[] {
   const q = query.trim().toLowerCase();
+  /** What the page shows, in the chosen language and in English. */
+  const shown = (id: SettingsPage) => [...new Set([locale ?? "en", "en" as const])].flatMap((each) => [
+    ...(CONTROLS[id] ?? []).map((key) => desktopLabel(key, each)),
+    ...(id === "appearance" && desktop && locale ? [createAdminI18n(each).t("admin.shell.en.language")] : []),
+    ...(id === "shortcuts" ? KEYMAP.flatMap((action) => Object.values(commandText(action, each))) : []),
+  ]);
   const pages = PAGES
     .filter((page) => (!page.desktopOnly || desktop || (page.id === "profile" && webProfile)) && (!page.reviewSettings || reviewSettings))
     .map((page) => ({ ...page, label: page.id === "shortcuts" ? shortcutsTitle(locale) : desktopLabel(page.label, locale) }))
-    .filter((page) => !q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q));
+    // A separator, so that no match runs from one name into the next.
+    .filter((page) => !q || [page.label, page.words ?? "", ...shown(page.id)].join("\n").toLowerCase().includes(q));
   return GROUPS.map((group) => ({ group, pages: pages.filter((page) => page.group === group) })).filter((entry) => entry.pages.length);
 }
 

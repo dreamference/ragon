@@ -72,6 +72,7 @@ KEY_TYPE: Final[str] = "EC256"
 LEGO_TIMEOUT_S: Final[int] = 600
 RELOAD_WAIT_S: Final[float] = 90.0
 RELOAD_POLL_S: Final[float] = 2.0
+RELOAD_PENDING: Final[str] = "server/tls.reload-pending"
 CAA_ISSUER: Final[str] = "letsencrypt.org"
 CAA_TYPE: Final[str] = "CAA"
 CAA_MAX_FLAGS: Final[int] = 255
@@ -718,9 +719,13 @@ class RemotePublicCertificate:
         Returns:
             bool: True when the control plane presents that certificate on loopback.
         """
+        # Kept until the new certificate is seen on loopback, so `due` stays true after a restart that
+        # failed or a stop on the way here (the native `public_cert::serve` keeps the same file).
+        pending = RemoteSettings.write_private(RELOAD_PENDING, "pending\n")
         RemoteSettings.write_private("server/tls.crt", certificate)
         RemoteSettings.write_private("server/tls.key", key)
         if not RemoteControlPlane.running():
+            pending.unlink()
             return True
         if not RemoteControlPlane.restart():
             return False
@@ -729,6 +734,7 @@ class RemotePublicCertificate:
         while time.monotonic() < deadline:
             served = cls._served_der("127.0.0.1", CONTROL_PLANE_PORT, dns_name)
             if served is not None and cls.fingerprint(served) == expected:
+                pending.unlink()
                 return True
             time.sleep(RELOAD_POLL_S)
         LOG.error("❌ The control plane did not come back with the new certificate.")
@@ -736,15 +742,36 @@ class RemotePublicCertificate:
 
     @classmethod
     def due(cls, dns_name: str) -> bool:
-        """Whether the control plane serves something other than lego's current certificate.
+        """Whether lego's current certificate still has to be put in front of the control plane.
 
         Args:
             dns_name: The box's public DNS name.
 
         Returns:
-            bool: True when lego's certificate and the served one differ.
+            bool: True when lego's certificate or key and the served one differ, or the running
+            control plane does not present the certificate: an older version left no marker after a
+            reload that failed, only files that match.
         """
-        return cls.fingerprint(cls.files(dns_name)[0]) != cls.fingerprint(cls.served_files()[0])
+        if RemoteSettings.path(RELOAD_PENDING).exists():
+            return True
+        (certificate, key), (served, served_key) = cls.files(dns_name), cls.served_files()
+        expected = cls.fingerprint(certificate)
+        if expected != cls.fingerprint(served):
+            return True
+        if key.is_file() and not cls._same_text(key, served_key):
+            return True
+        if not RemoteControlPlane.running():
+            return False  # it reads the files when it starts
+        presented = cls._served_der("127.0.0.1", CONTROL_PLANE_PORT, dns_name)
+        return presented is None or cls.fingerprint(presented) != expected
+
+    @staticmethod
+    def _same_text(one: Path, other: Path) -> bool:
+        """Whether two files hold the same, but for white space around it (a missing one does not)."""
+        try:
+            return one.read_bytes().strip() == other.read_bytes().strip()
+        except OSError:
+            return False
 
     # -- the renewal timer ------------------------------------------------------------------------
 

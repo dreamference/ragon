@@ -13,7 +13,7 @@ import { desktopMessages } from "./i18n/desktopMessages";
 import { settingsEnglish } from "./i18n/settingsMessages";
 import { DEFAULT_PREFS, READABLE_FONT } from "./prefs";
 import { SettingsDialog, settingsNavigation, type SettingsPage, type SettingsProps } from "./SettingsDialog";
-import { AvatarMenu } from "./SidebarParts";
+import { AvatarMenu, SearchPalette } from "./SidebarParts";
 
 const { calls } = vi.hoisted(() => ({ calls: { remote: null as null | ((event: unknown) => void) } }));
 vi.mock("./bridge", async (original) => {
@@ -266,6 +266,70 @@ describe("Settings in the chosen language", () => {
     expect(find(desktopMessages.pt.pageArchived)).toEqual(["archived"]);
     expect(find("auto-delete")).toEqual(["worktrees"]);
   });
+});
+
+/** The names a page shows: its headings, its cards and its settings, without the test's own data. */
+const NOT_A_NAME = /^(MEMORY\.md|memory_summary\.md|a\.b|p1|k[1-4]|Em 01234567)$/;
+/** What a name says of this machine or of one project: a key, a folder. */
+const PLACE = / (?:para (?:todos os projetos|p1)|com Ctrl\+Alt\+Space)$/;
+const shownNames = () => [...document.querySelectorAll(".settings-page :is(h3, h4, .setting-card-title, .setting-title)")]
+  .map((node) => [...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.textContent).join("").trim().replace(PLACE, ""))
+  .filter((name) => name && !NOT_A_NAME.test(name));
+
+it.each(views)("%s is found by every name it shows in the chosen language (bug #5785)", async (_name, page, extra, then) => {
+  await show("pt", dialog(page, { language: { locale: "pt", choice: "pt" }, ...extra }));
+  await then?.(desktopMessages.pt);
+  const names = shownNames();
+  if (extra?.customize !== null) expect(names).not.toEqual([]);
+  const finds = (query: string) => settingsNavigation(query, true, "pt", true).some(({ pages }) => pages.some(({ id }) => id === page));
+  expect(names.filter((name) => !finds(name))).toEqual([]);
+});
+
+it("finds a setting by its name in every language, and by its English name (bug #5785)", async () => {
+  for (const locale of Object.keys(desktopMessages) as AdminLocale[]) {
+    await loadAdminLocale(locale);
+    const find = (query: string) => settingsNavigation(query, true, locale).flatMap(({ pages }) => pages.map(({ id }) => id));
+    for (const query of [desktopMessages[locale].accent, "Accent"]) expect(find(query), `${locale} ${query}`).toContain("appearance");
+    expect(find(desktopMessages[locale].branchPrefix), locale).toContain("git");
+  }
+});
+
+it("finds Appearance by the displayed language control (bug #5785)", async () => {
+  await loadAdminLocale("de");
+  const find = (query: string) => settingsNavigation(query, true, "de").flatMap(({ pages }) => pages.map(({ id }) => id));
+  expect(find("auto-delete")).toEqual(["worktrees"]);
+  await show("de", dialog("appearance", { language: { locale: "de", choice: "de" } }));
+  const search = host.querySelector<HTMLInputElement>(".settings-search input")!;
+  const selection = () => host.querySelector('.settings-nav [aria-current="page"]');
+  const appearance = selection();
+  expect(appearance).not.toBeNull();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+      .set!.call(search, "Sprache");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(search.value).toBe("Sprache");
+  expect(selection()).toBe(appearance);
+});
+
+it("opens Settings from a translated chat palette query (bug #5785)", async () => {
+  await loadAdminLocale("de");
+  const open = vi.fn();
+  const onQuery = vi.fn();
+  await show("de", <SearchPalette chats={[]} found={[]} actions={[]} onQuery={onQuery} onOpenChat={vi.fn()} onSettings={open} onClose={vi.fn()} />);
+  const input = host.querySelector<HTMLInputElement>(".palette-field input")!;
+  const search = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await search("Settings");
+  expect(host.querySelector(".palette-option")).not.toBeNull();
+  await search("Einstellungen");
+  expect(onQuery).toHaveBeenLastCalledWith("Einstellungen");
+  const result = host.querySelector<HTMLButtonElement>(".palette-option");
+  expect(result?.textContent).toBe("Einstellungen");
+  await act(async () => result!.click());
+  expect(open).toHaveBeenCalledOnce();
 });
 
 it("the avatar menu speaks the chosen language, and keeps its own English", async () => {
