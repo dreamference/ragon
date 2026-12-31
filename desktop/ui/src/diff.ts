@@ -214,7 +214,9 @@ export function editPatch(file: FileDiff, index: number, edited: string): string
   const hunk = file.hunks[index];
   if (!hunk || !editable(file, index)) return null;
   const before = hunkNewText(hunk);
-  const after = edited.replace(/\r\n/g, "\n").replace(/\n$/, "");
+  const typed = edited.replace(/\r\n/g, "\n");
+  // A blank last line shows as the text's final newline and is kept; only a newline typed after another line is dropped.
+  const after = before.endsWith("\n") ? typed : typed.replace(/\n$/, "");
   if (after === before) return null;
   const oldLines = newSide(hunk);
   // An all-deletion hunk has no current lines, so use the removed lines to infer CRLF.

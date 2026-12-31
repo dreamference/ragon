@@ -310,7 +310,7 @@ describe("saving an edited hunk whose last line is blank", () => {
     cwd, input, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull },
   });
 
-  it.fails.each([["LF", "\n"], ["CRLF", "\r\n"]])("preserves the final blank line when saving a hunk (bug #6320, %s)", (_name, eol) => {
+  it.each([["LF", "\n"], ["CRLF", "\r\n"]])("preserves the final blank line when saving a hunk (bug #6320, %s)", (_name, eol) => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-hunk-blank-"));
     try {
       const target = path.join(repo, "a.txt");
