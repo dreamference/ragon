@@ -67,7 +67,8 @@ export function ServerPage({ node, session, transport, openJob }: {
   const { check: logs, run: runLogs } = useCheck<ServerLogs>("pending");
   const refreshSummary = useCallback((mode: CheckMode = "interactive") => runSummary(async () => {
     const fields = asFields(await transport.read(node.id, "status", {}));
-    if (!fields || typeof fields.health !== "string") throw new Error(en.serverUnavailable);
+    // A node whose monitor cannot be read still names its port: Stop needs it, and health shows as unavailable.
+    if (!fields || (typeof fields.health !== "string" && typeof fields.port !== "number")) throw new Error(en.serverUnavailable);
     return fields;
   }, mode), [node.id, transport, runSummary]);
   const refreshLogs = useCallback((mode: CheckMode = "interactive") => runLogs(async () => {

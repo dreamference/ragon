@@ -118,6 +118,16 @@ describe("while the web server refuses a start", () => {
     await until(() => expect(commands(host)[0]).toBe("ragon-admin server start --port 8124"));
   });
 
+  it("configured_stop_survives_unavailable_health: a status with the port alone keeps Stop and Restart (#6557)", async () => {
+    status = { port: 8123 };
+    await show();
+    expect(button(host, "Stop server").disabled).toBe(false);
+    expect(commands(host)[1]).toBe("ragon-admin server stop --port 8123 && ragon-admin server start --port 8123");
+    await press(host, "Stop server");
+    await confirm();
+    await until(() => expect(fake.received).toEqual([{ action: "server.stop", inputs: { port: 8123 } }]));
+  });
+
   it("stops the server on the set port only after the confirmation", async () => {
     await show();
     expect(host.textContent).not.toContain("Server lifecycle jobs are unavailable on this node.");

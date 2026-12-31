@@ -2,6 +2,8 @@
 // context, and the table and the code agree on which actions have a handler.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import guide from "../../../docs/dev/desktop.md?raw";
+import electronSpec from "../../../specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md?raw";
 import { KEYMAP, chordOf, conflicts, keyAction, keyLabel, matches, matchesChord, parseChord, setMacKeys, shortcutLabel } from "./keymap";
 
 // The table as Linux and Windows read it, whatever machine runs the tests; the Mac's own test sets it.
@@ -128,5 +130,15 @@ describe("on a Mac", () => {
     setMacKeys(false);
     expect(matches(key("p", { ctrlKey: true }), keyAction("searchFiles"))).toBe(true);
     expect(shortcutLabel("searchFiles")).toBe("Ctrl+P");
+  });
+});
+
+describe("the Desktop guide (bug #6495)", () => {
+  it("desktop docs use the New Window binding (bug #6495)", () => {
+    const elsewhere = shortcutLabel("newWindow");
+    setMacKeys(true);
+    const onMac = shortcutLabel("newWindow");
+    expect(guide).toContain(`File › New Window, ${elsewhere}; ${onMac} on a Mac`);
+    expect(electronSpec).toContain(`File › New Window (${elsewhere}; ${onMac} on a Mac;`);
   });
 });

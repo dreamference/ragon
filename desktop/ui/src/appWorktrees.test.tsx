@@ -4263,9 +4263,9 @@ describe("worktrees", { timeout: 120_000 }, () => {
       await openChatNamed("thread-0");
       await until(() => host.querySelector('button[aria-label^="Edit"].icon, .queued button.icon'), "the queued message is shown");
       await click(host.querySelector(".queued button.icon"), "Edit");
-      const box = host.querySelector<HTMLInputElement>(".queued-edit")!;
+      const box = host.querySelector<HTMLTextAreaElement>(".queued-edit")!;
       await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, words);
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, words);
         box.dispatchEvent(new Event("input", { bubbles: true }));
         box.focus();
       });
@@ -4273,7 +4273,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
       expect(inSight(box)).toBe(false);
       act(() => box.blur());
       await readAgain(as("ann"));
-      expect(host.querySelector<HTMLInputElement>(".queued-edit")?.value).toBe(words);
+      expect(host.querySelector<HTMLTextAreaElement>(".queued-edit")?.value).toBe(words);
       expect(inSight(box)).toBe(true);
       expect(document.activeElement).toBe(box);
     });

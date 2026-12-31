@@ -172,3 +172,61 @@ describe("ExportDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("an answer's pictures (bug #6562)", () => {
+  it("the saved HTML holds the answer's picture (bug #6562)", async () => {
+    const address = "/images/0123456789abcdef.jpg";
+    const gone = "/images/fedcba9876543210.jpg";
+    const fetched = vi.fn(async (from: string) => from === address
+      ? new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), { headers: { "content-type": "image/jpeg" } })
+      : new Response("", { status: 404 }));
+    vi.stubGlobal("fetch", fetched);
+    try {
+      vi.mocked(bridge.host).mockReturnValue("electron");
+      vi.mocked(bridge.saveText).mockResolvedValue("/tmp/chat.html");
+      const answer = { type: "agentMessage", id: "m1", text: `![a cat](${address})\n\n![a dog](${gone})` };
+      await mount(async () => ({ data: [{ id: "t1", items: [answer] }], nextCursor: null }));
+      // Redaction of paths is on by default: the app's own picture address is not a path of the user's.
+      expect(preview()).toContain(`![a cat](${address})`);
+      const format = host.querySelector<HTMLSelectElement>('select[aria-label="Format"]')!;
+      await act(async () => {
+        format.value = "html";
+        format.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await vi.waitFor(() => expect(button("Save…").disabled).toBe(false));
+      await act(async () => button("Save…").click());
+      const saved = vi.mocked(bridge.saveText).mock.calls[0][1];
+      expect(saved).toContain('<img src="data:image/jpeg;base64,/9j/2Q==" alt="a cat">');
+      expect(saved).toContain("[Picture not included: a dog]");
+      expect(saved).not.toContain("/images/");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("a long chat's export", () => {
+  const turn = (page: number) => ({ items: [{ type: "agentMessage", id: `m${page}`, text: `answer ${page}` }] });
+
+  it("reads past fifty pages (bug #6573)", async () => {
+    let page = 0;
+    await mount(async () => {
+      page++;
+      return { data: [turn(page)], nextCursor: page < 51 ? `c${page}` : null };
+    });
+    await vi.waitFor(() => expect(button("Save…").disabled).toBe(false));
+    expect(request).toHaveBeenCalledTimes(51);
+    expect(preview()).toContain("answer 51");
+  });
+
+  it("says the chat could not be read when a cursor comes again (bug #6573)", async () => {
+    let page = 0;
+    await mount(async () => {
+      page++;
+      return { data: [turn(page)], nextCursor: "again" };
+    });
+    await vi.waitFor(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(button("Save…").disabled).toBe(true);
+  });
+});

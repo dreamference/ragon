@@ -98,3 +98,35 @@ describe("an export's date", () => {
     }
   });
 });
+
+describe("an answer stopped inside a code block (bug #6558)", () => {
+  const user = (id: string, text: string) => ({ type: "userMessage", id, content: [{ type: "text", text, text_elements: [] }] });
+  const chat = (answer: string): ExportSource => ({
+    ...source,
+    turns: [{ items: [{ type: "agentMessage", id: "m1", text: answer }, user("u2", "Next question")] } as never],
+  });
+
+  it("an unfinished fence ends with its message (bug #6558)", () => {
+    for (const [answer, closing] of [["```sh\necho a", "```"], ["Run:\n\n~~~~\necho a\n~~~\n", "~~~~"]]) {
+      expect(threadMarkdown(chat(answer), DEFAULT_EXPORT)).toContain(`\n${closing}\n\n### You\n\nNext question`);
+      expect(threadHtml(chat(answer), DEFAULT_EXPORT)).toContain(`<p dir="auto">Next question</p>`);
+    }
+    // A closed block, and one a list holds (the next heading ends the list), stay as they are.
+    for (const answer of ["```sh\necho a\n```", "- step\n\n  ```sh\n  echo a"]) {
+      expect(threadMarkdown(chat(answer), DEFAULT_EXPORT)).toContain(`${answer}\n\n### You`);
+      expect(threadHtml(chat(answer), DEFAULT_EXPORT)).toContain(`<p dir="auto">Next question</p>`);
+    }
+  });
+});
+
+describe("an exported page's writing direction", () => {
+  it("right-to-left paragraphs carry their direction (bugs #6574 #6575)", () => {
+    const text = "# مرحبا\n\nجملة عربية!\n\n- بند\n\n| عمود |\n| --- |\n| خلية |\n\n```\nls -l\n```\n\nشغل `npm test` الآن";
+    const chat = { ...source, turns: [{ items: [{ type: "agentMessage", id: "m", text }] } as never] };
+    const html = threadHtml(chat, DEFAULT_EXPORT);
+    for (const tag of ["h1", "p", "li", "th", "td"]) expect(html).toMatch(new RegExp(`<${tag} dir="auto">`));
+    expect(html).not.toMatch(/<(p|li|th|td|h[1-6])>/);
+    expect(html).toContain('<pre dir="ltr">');
+    expect(html).toContain('<code dir="ltr">npm test</code>');
+  });
+});

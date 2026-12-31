@@ -188,9 +188,9 @@ describe("an edit of a queued message the server refuses stays in its field", ()
     await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: { method: "thread/queue/changed", params: { threadId: "thread-1" } } } })); });
     const edit = await vi.waitFor(() => { const button = host.querySelector<HTMLButtonElement>('.queued button[aria-label="Edit the queued message"]'); expect(button).not.toBeNull(); return button!; });
     await act(async () => edit.click());
-    const field = () => host.querySelector<HTMLInputElement>(".queued-edit")!;
+    const field = () => host.querySelector<HTMLTextAreaElement>(".queued-edit")!;
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(), "an edited follow-up");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field(), "an edited follow-up");
       field().dispatchEvent(new Event("input", { bubbles: true }));
     });
     await press("Enter", field());

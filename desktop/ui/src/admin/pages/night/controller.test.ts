@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mockNight, type NightApi } from "./api";
 import { NightController } from "./controller";
 import { night as en } from "./english";
@@ -33,6 +33,20 @@ describe("NightController", () => {
     const n2 = api();
     c.target("beta", n2);
     expect(c.snapshot()).toEqual({ nodeId: "beta", order: [] });
+  });
+
+  it("reread keeps an order moved and not saved, and otherwise takes the node's (#6567)", async () => {
+    const node = mockNight();
+    const c = page(node);
+    await c.load();
+    await node.reorder(["t3", "t1", "t2"]);
+    await c.reread();
+    expect(c.state.order).toEqual(["t3", "t1", "t2"]);
+    c.moveTask(1, -1);
+    node.state.queue.push({ id: "t4", text: "fourth", status: "queued" });
+    node.state.queue = node.state.queue.filter(task => task.id !== "t2");
+    await c.reread();
+    expect(c.state.order).toEqual(["t1", "t3", "t4"]);
   });
 
   it("moveTask swaps one entry and clamps at the ends", async () => {
@@ -123,5 +137,52 @@ describe("NightController", () => {
     await pending;
     expect(c.state.nodeId).toBe("beta");
     expect(c.state.order).toEqual(["t1", "t2", "t3"]);
+  });
+});
+
+describe("status reads that answer out of order (#6567)", () => {
+  it("drops the read at a pause's end that answers after a newer reload (#6567)", async () => {
+    const node = mockNight();
+    const real = node.status.bind(node);
+    const c = page(node);
+    await c.load();
+    const held: { resolve(): void; reject(): void }[] = [];
+    node.status = async () => {
+      const taken = await real();
+      await new Promise<void>((resolve, reject) => held.push({ resolve, reject: () => reject(new Error("no answer")) }));
+      return taken;
+    };
+    for (const fails of [false, true]) {
+      await node.pause("8h");
+      const old = c.reread();
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      await node.resume();
+      const newer = c.load();
+      await vi.waitFor(() => expect(held).toHaveLength(2));
+      held[1].resolve();
+      await newer;
+      if (fails) held[0].reject(); else held[0].resolve();
+      await old;
+      expect(c.state.status?.pausedUntil).toBeUndefined();
+      expect(c.state.message).toBeUndefined();
+      held.length = 0;
+    }
+  });
+});
+
+describe("a failed status read beside a failed action (#6567)", () => {
+  it.each(["read, then save", "save, then read"])("keeps what was said of the save once a read answers: %s fails (#6567)", async order => {
+    const node = mockNight();
+    const real = node.status.bind(node);
+    const c = page(node);
+    await c.load();
+    let down = true;
+    node.status = async () => { if (down) throw new Error("no answer"); return real(); };
+    node.reorder = async () => { throw new Error("refused"); };
+    if (order === "read, then save") { await c.reread(); await c.saveOrder(); }
+    else { await c.saveOrder(); await c.reread(); }
+    down = false;
+    await c.reread();
+    expect(c.state.message).toBe(en.failed);
   });
 });

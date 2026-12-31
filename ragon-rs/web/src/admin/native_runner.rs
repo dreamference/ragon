@@ -1028,7 +1028,8 @@ fn disk_problem(free: u64, total: u64) -> Option<Value> {
     })
 }
 
-fn host_memory_gb() -> (f64, f64) {
+/// `(used, installed)` in GB; None when this machine cannot be measured.
+fn host_memory_gb() -> Option<(f64, f64)> {
     #[cfg(target_os = "linux")]
     {
         if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
@@ -1046,11 +1047,46 @@ fn host_memory_gb() -> (f64, f64) {
             {
                 let total_gb = (t as f64) / 1_000_000.0;
                 let used_gb = (t.saturating_sub(a) as f64) / 1_000_000.0;
-                return ((used_gb * 10.0).round() / 10.0, (total_gb * 10.0).round() / 10.0);
+                return Some(((used_gb * 10.0).round() / 10.0, (total_gb * 10.0).round() / 10.0));
             }
         }
     }
-    (0.0, 64.0)
+    #[cfg(target_os = "macos")]
+    if let Some((used, total)) = mac_memory_bytes() {
+        let gb = |bytes: u64| (bytes as f64 / 100_000_000.0).round() / 10.0;
+        return Some((gb(used), gb(total)));
+    }
+    None
+}
+
+/// `(used, installed)`, "used" as Activity Monitor counts it: app, wired and compressed memory.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // libc points `mach_host_self` to the mach2 crate
+fn mac_memory_bytes() -> Option<(u64, u64)> {
+    let mut total: u64 = 0;
+    let mut size = std::mem::size_of::<u64>();
+    // SAFETY: `total` is the u64 that `hw.memsize` writes and `size` its length.
+    let read = unsafe {
+        libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut total).cast(), &mut size, std::ptr::null_mut(), 0)
+    };
+    let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    // Each `mach_host_self` hands out one more reference to the host port: asked once per process.
+    static HOST: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+    // SAFETY: no arguments; it returns this task's name for the host port.
+    let host = *HOST.get_or_init(|| unsafe { libc::mach_host_self() });
+    // SAFETY: `stats` is a vm_statistics64 and `count` its size in integers.
+    let asked = unsafe {
+        libc::host_statistics64(host, libc::HOST_VM_INFO64, (&raw mut stats).cast(), &mut count)
+    };
+    // SAFETY: sysconf only reads a system constant.
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    if read != 0 || asked != 0 || total == 0 {
+        return None;
+    }
+    let app = u64::from(stats.internal_page_count).saturating_sub(u64::from(stats.purgeable_count));
+    let pages = app + u64::from(stats.wire_count) + u64::from(stats.compressor_page_count);
+    Some((pages.saturating_mul(page).min(total), total))
 }
 
 fn read_fleet_tags(home: &Path) -> Option<BTreeMap<String, Vec<String>>> {
@@ -1135,11 +1171,16 @@ fn action_dashboard_summary(home: &Path) -> Value {
 }
 
 fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
+    dashboard_summary_of(home, chip, host_memory_gb())
+}
+
+fn dashboard_summary_of(home: &Path, chip: Option<&str>, memory: Option<(f64, f64)>) -> Value {
     let node_id = read_node_id(home).unwrap_or_default();
     let port = model_port(home);
     let server_up = model_port_online(port);
     let (free_bytes, total_bytes) = host_disk_bytes(home);
-    let (used_gb, total_gb) = host_memory_gb();
+    // Zero installed memory is the dashboard's "not measured", as the Python runner answers it.
+    let (used_gb, total_gb) = memory.unwrap_or((0.0, 0.0));
     let level = node_airgap_level(home);
     let has_src = has_source_tree(home);
     let fleet_tags = read_fleet_tags(home).unwrap_or_default();
@@ -1177,10 +1218,14 @@ fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
 }
 
 fn action_server_status(home: &Path) -> Value {
+    server_status_of(home, host_memory_gb())
+}
+
+fn server_status_of(home: &Path, memory: Option<(f64, f64)>) -> Value {
     let port = model_port(home);
     let online = model_port_online(port);
-    let (free_mem_gb, total_mem_gb) = host_memory_gb();
-    let avail_bytes = ((total_mem_gb - free_mem_gb).max(0.0) * 1_000_000_000.0) as u64;
+    // Unknown is null, never a figure someone could take for enough.
+    let avail_bytes = memory.map(|(used, total)| ((total - used).max(0.0) * 1_000_000_000.0) as u64);
     ok_answer(
         if online {
             "Model server readings"
@@ -2961,6 +3006,54 @@ mod cancel_tests;
 
 #[cfg(test)]
 mod tests {
+    /// Bug #6462: each `mach_host_self` hands out one more reference to the host port.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reading_the_memory_again_keeps_no_further_host_port_reference() {
+        unsafe extern "C" {
+            static mach_task_self_: u32;
+            fn mach_port_get_refs(task: u32, name: u32, right: u32, refs: *mut u32) -> i32;
+        }
+        /// `MACH_PORT_RIGHT_SEND`.
+        const SEND: u32 = 0;
+        #[allow(deprecated)] // the measurement itself asks libc for the port
+        // SAFETY: no arguments; it returns this task's name for the host port.
+        let host = unsafe { libc::mach_host_self() };
+        let held = || {
+            let mut refs = 0;
+            // SAFETY: the task's own port, a name it holds and a u32 to write the count to.
+            assert_eq!(unsafe { mach_port_get_refs(mach_task_self_, host, SEND, &raw mut refs) }, 0);
+            refs
+        };
+        super::mac_memory_bytes().expect("this Mac's memory");
+        let before = held();
+        for _ in 0..50 {
+            super::mac_memory_bytes().expect("this Mac's memory");
+        }
+        assert_eq!(held(), before);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_reports_its_own_memory_and_what_is_in_use() {
+        let asked = std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().unwrap();
+        let installed: f64 = String::from_utf8_lossy(&asked.stdout).trim().parse::<f64>().unwrap() / 1e9;
+        let (used, total) = super::host_memory_gb().expect("a Mac can be measured");
+        assert!((total - installed).abs() <= 0.1, "total {total} GB, installed {installed} GB");
+        assert!(used > 1.0 && used <= total, "used {used} GB of {total} GB");
+    }
+
+    #[test]
+    fn a_machine_that_cannot_be_measured_reports_no_memory_figure() {
+        use serde_json::{Value, json};
+
+        let home = tempfile::tempdir().unwrap();
+        let card = super::dashboard_summary_of(home.path(), None, None);
+        assert_eq!(card["fields"]["memory"], json!({"usedGb": 0.0, "totalGb": 0.0}));
+        let server = super::server_status_of(home.path(), None);
+        assert_eq!(server["fields"]["mem_available_bytes"], Value::Null);
+    }
+
     #[test]
     fn native_alerts_lists_the_active_disk_cleanup() {
         use serde_json::json;

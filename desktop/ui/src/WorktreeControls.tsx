@@ -202,8 +202,8 @@ export function WorktreeHeader(props: {
           <button className="link-button" disabled={!props.canHandOff} title={props.canHandOff ? "Move this chat and its work to the other checkout" : "Wait for the turn to end"} onClick={() => setMenu(menu === "handoff" ? null : "handoff")}>Hand off</button>
           {menu === "handoff" ? (
             <span className="menu" role="menu" aria-label="Hand off">
-              <button role="menuitem" disabled={!inWorktree} onClick={() => props.onHandOff("toLocal")}>To the local checkout</button>
-              <button role="menuitem" disabled={inWorktree} onClick={() => props.onHandOff("toWorktree")}>To {link ? "its" : "a new"} worktree</button>
+              <button role="menuitem" disabled={!inWorktree} onClick={() => { props.onHandOff("toLocal"); setMenu(null); }}>To the local checkout</button>
+              <button role="menuitem" disabled={inWorktree} onClick={() => { props.onHandOff("toWorktree"); setMenu(null); }}>To {link ? "its" : "a new"} worktree</button>
             </span>
           ) : null}
         </span>

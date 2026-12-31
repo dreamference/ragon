@@ -8,6 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminPage } from "../../AdminShell";
 import { connectAdmin } from "../../production";
 import type { NodeInfo, Session } from "../../transport";
+import { NightPage } from "./NightPage";
+import { night as en } from "./english";
+import { mockNight } from "./api";
 import { fakeNode, PRIMARY, settled, typeInto } from "../fakeNode.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -162,5 +165,139 @@ describe("Pause and Resume of the Night Shift (#3428)", () => {
     expect(fake.received.slice(1)).toEqual([{ action: "night.resume", inputs: {} }]);
     expect(state()).toBe("Night Shift is on.");
     expect(buttons()).toEqual(["Set hours", "Pause"]);
+  });
+});
+
+describe("a pause that runs out on an open page (#6567)", () => {
+  // The node names a pause only while it is in force, so the read after its end has none.
+  const forgetEndedPause = () => Object.defineProperty(schedule, "pausedUntil", {
+    enumerable: true, configurable: true, get: () => Date.now() < end ? new Date(end).toISOString() : undefined });
+  let end = 0;
+  const until = async (name: string) => {
+    for (let turn = 0; turn < 100 && !buttons().includes(name); turn += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+    }
+  };
+
+  it("expired_pause_switches_back_to_pause (#6567)", async () => {
+    end = Date.now() + 1500;
+    schedule.enabled = true;
+    forgetEndedPause();
+    await show();
+    expect(buttons()).toContain("Resume");
+    await until("Pause");
+    expect(buttons()).toContain("Pause");
+    expect(buttons()).not.toContain("Resume");
+  }, 20_000);
+});
+
+describe("a read at a pause's end that fails (#6567)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("asks again after a failed read, and then offers Pause (#6567)", async () => {
+    vi.useFakeTimers();
+    let paused = true, fail = 0;
+    schedule.enabled = true;
+    Object.defineProperty(schedule, "pausedUntil", { enumerable: true, configurable: true,
+      get: () => paused ? new Date(Date.now() + 1000).toISOString() : undefined });
+    await show();
+    fake.events.length = 0;
+    expect(buttons()).toContain("Resume");
+    paused = false;
+    const kept = schedule;
+    // The node does not answer the first two reads.
+    fail = 2;
+    Object.defineProperty(kept, "queue", { enumerable: true, configurable: true, get: () => {
+      if (fail > 0) { fail -= 1; throw new Error("no answer"); }
+      return [];
+    } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(fail).toBe(0);
+    expect(buttons()).toContain("Pause");
+    expect(buttons()).not.toContain("Resume");
+    expect(host.querySelector('section[aria-label="Night Shift"] [role="status"]')).toBeNull();
+    // Once read, nothing more is asked.
+    expect(fake.events.filter(event => event === "read:night.status")).toHaveLength(3);
+  });
+
+  it("asks no more once the page is closed between two tries (#6567)", async () => {
+    vi.useFakeTimers();
+    let fail = false;
+    schedule.enabled = true;
+    schedule.pausedUntil = new Date(Date.now() + 1000).toISOString();
+    await show();
+    const queue: object[] = [];
+    Object.defineProperty(schedule, "queue", { enumerable: true, configurable: true,
+      get: () => { if (fail) throw new Error("no answer"); return queue; } });
+    fail = true;
+    fake.events.length = 0;
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(fake.events).toEqual(["read:night.status"]);
+    await act(async () => root.unmount());
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+    expect(fake.events).toEqual(["read:night.status"]);
+  });
+});
+
+describe("a read at a pause's end that is not answered (#6567)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** The page over a node paused for a second; `reply` says how the read number `read` after the first answers. */
+  async function paused(reply: (read: number) => Promise<void>) {
+    vi.useFakeTimers();
+    const api = mockNight({ enabled: true, pausedUntil: new Date(Date.now() + 1000).toISOString() });
+    const real = api.status.bind(api);
+    const counted = { reads: 0 };
+    api.status = async () => {
+      const read = counted.reads++;
+      const taken = structuredClone(await real());
+      if (read === 0) return taken;
+      await reply(read);
+      return { ...taken, pausedUntil: undefined };
+    };
+    await act(async () => root.render(<NightPage api={api} node="Primary" nodeId={PRIMARY} />));
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await pass(0);
+    expect(buttons()).toContain("Resume");
+    return { counted, pass };
+  }
+
+  it("says that a read failed until a later one answers (#6567)", async () => {
+    const said = () => [...host.querySelectorAll('[role="status"]')].map(each => each.textContent);
+    const { pass } = await paused(read => read === 1 ? Promise.reject(new Error("no answer")) : Promise.resolve());
+    await pass(2_000);
+    expect(said()).toEqual([en.failed]);
+    await pass(10_000);
+    expect(said()).toEqual([]);
+    expect(buttons()).toContain("Pause");
+  });
+
+  it("asks again when a read never answers (#6567)", async () => {
+    const { pass } = await paused(read => read === 1 ? new Promise<void>(() => {}) : Promise.resolve());
+    await pass(10 * 60_000);
+    expect(buttons()).toContain("Pause");
+    expect(buttons()).not.toContain("Resume");
+  });
+
+  it("shows a node that is slow to answer every time (#6567)", async () => {
+    const { pass } = await paused(() => new Promise<void>(resolve => setTimeout(resolve, 200_000)));
+    await pass(30 * 60_000);
+    expect(buttons()).toContain("Pause");
+    expect(buttons()).not.toContain("Resume");
+  });
+
+  it("asks no more once the page is closed while a read is unanswered (#6567)", async () => {
+    const { counted, pass } = await paused(() => new Promise<void>(() => {}));
+    await pass(2_000);
+    expect(counted.reads).toBe(2);
+    await act(async () => root.unmount());
+    await pass(60 * 60_000);
+    expect(counted.reads).toBe(2);
+  });
+
+  it("waits no more than some minutes for a read, however many went unanswered before (#6567)", async () => {
+    const { pass } = await paused(read => read <= 8 ? new Promise<void>(() => {}) : Promise.resolve());
+    await pass(45 * 60_000);
+    expect(buttons()).toContain("Pause");
   });
 });

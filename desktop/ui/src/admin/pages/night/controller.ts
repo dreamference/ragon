@@ -5,6 +5,8 @@ export type Decision = "taken" | "dropped";
 export interface NightState {
   nodeId: string;
   status?: NightStatus; order: string[]; message?: string; report?: string;
+  /** The status read asked last failed. Said beside what was said of an action, never in its place. */
+  unread?: boolean;
   confirm?: { id: string; decision: Decision };
 }
 
@@ -37,7 +39,31 @@ export class NightController {
     } catch { if (this.state.nodeId === nodeId && this.api === api) this.set({ message: en.failed }); }
   }
 
-  load = () => this.guarded(api => api.status(), status => this.set({ status, order: status.queue.map(task => task.id) }));
+  /** The status reads asked so far: they answer in any order, and only the one asked last counts. */
+  private asked = 0;
+  private async status(accept: (status: NightStatus) => void) {
+    const mine = ++this.asked, { nodeId } = this.state, api = this.api;
+    const current = () => mine === this.asked && this.state.nodeId === nodeId && this.api === api;
+    try {
+      const status = await api.status();
+      if (!current()) return;
+      // A later read that answers takes back the failure said of an earlier one.
+      if (this.state.unread) this.set({ unread: false });
+      accept(status);
+    } catch {
+      if (!current()) return;
+      this.set({ unread: true });
+    }
+  }
+
+  load = () => this.status(status => this.set({ status, order: status.queue.map(task => task.id) }));
+  /** The read when a pause has run out. Nobody asked for it, so an order moved and not yet saved stays. */
+  reread = () => this.status(status => {
+    const ids = status.queue.map(task => task.id), { order } = this.state;
+    const moved = order.join() !== this.state.status?.queue.map(task => task.id).join();
+    const kept = order.filter(id => ids.includes(id));
+    this.set({ status, order: moved ? [...kept, ...ids.filter(id => !kept.includes(id))] : ids });
+  });
   private act(work: (api: NightApi) => Promise<void>, ok: string) {
     return this.guarded(work, () => { this.set({ message: ok }); return this.load(); });
   }

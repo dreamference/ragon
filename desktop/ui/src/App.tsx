@@ -2984,7 +2984,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     if (choice === "ask" || choice === "later") {
       requestAnimationFrame(() => {
-        const composer = document.querySelector<HTMLTextAreaElement>(".composer:not([inert]) textarea:not(:disabled)");
+        const composer = document.querySelector<HTMLTextAreaElement>(".composer:not([inert]) textarea:not(:disabled):not(.queued-edit)");
         (composer ?? document.querySelector<HTMLButtonElement>(".rail .rail-button"))?.focus();
       });
     }
@@ -3056,7 +3056,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (!bridge.preview.available()) return notice("The preview tab is the desktop app's: open the page in your browser.");
       openPreview("");
     },
-    focusMainChat: () => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(),
+    focusMainChat: () => document.querySelector<HTMLTextAreaElement>(".composer textarea:not(.queued-edit)")?.focus(),
     searchFiles: () => {
       if (!composeRoot) return notice(view === "ask" ? "Search files looks in a question's folder: open a question first." : "Search files looks in a chat's folder: open a chat in Work, or name a project folder.");
       setFileSearch((open) => (open === null ? "" : null));
@@ -3447,9 +3447,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     quickChat: () => { const front = destination.asks(); showView(front, "ask"); newQuestion(front); },
     // File > New Temporary Chat (Codex's Ctrl+Shift+N): an Ask question that is never saved, where the app can keep one so.
     temporaryChat: () => { const front = destination.asks(); showView(front, "ask"); newQuestion(front); setOpened(null); if (bridge.incognito.available()) { incognitoSwitches.current++; setIncognitoNext(true); } },
-    // The last fenced block of the chat on screen, copied as plain text.
+    // The last fenced block of an answer on screen, copied as plain text: command output is a `pre` too.
     copyLastCodeBlock: () => {
-      const blocks = document.querySelectorAll<HTMLElement>(".thread-pane .turns pre");
+      const blocks = document.querySelectorAll<HTMLElement>(".thread-pane .turns .item.agent .markdown pre");
       const text = blocks.length ? (blocks[blocks.length - 1].innerText ?? "") : "";
       if (text) void copyText(text.replace(/\n$/, "")).then((copied) => notice(desktopText(copied ? "codeBlockCopied" : "copyFailed")));
     },
@@ -4077,7 +4077,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         }
         case "copy": {
           const last = [...(selected?.turns ?? [])].reverse().flatMap((turn) => [...turn.items].reverse()).find((item) => item.type === "agentMessage");
-          if (last && last.type === "agentMessage") await copyText(last.text);
+          if (last && last.type === "agentMessage" && !(await copyText(last.text))) notice(desktopText("copyFailed"));
           return;
         }
         case "resume":
@@ -5521,7 +5521,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             if (!claim.resolve({ folder })) return;
             modeKnown.current.picked = true;
             setNewChoice((choice) => ({ ...choice, mode: "local", cloudEnvironment: null }));
-            document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+            document.querySelector<HTMLTextAreaElement>(".composer textarea:not(.queued-edit)")?.focus();
           }} />
       ) : null}
       {showWorkspaceTabs ? (
@@ -5750,7 +5750,7 @@ function turnsDone(view: ThreadView | null): number {
 function editableFocus(): boolean {
   const element = document.activeElement as HTMLElement | null;
   if (!element) return false;
-  if (element instanceof HTMLTextAreaElement) return element.value.trim() !== "";
+  if (element instanceof HTMLTextAreaElement) return element.value.trim() !== "" || element.classList.contains("queued-edit");
   return element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element.isContentEditable;
 }
 

@@ -8,6 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
+import { desktopLabel } from "./i18n/desktop";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -176,6 +177,31 @@ describe("chat commands typed into the composer", () => {
     await vi.waitFor(() => expect(sent(requests, "turn/start")).toHaveLength(1));
     expect(sent(requests, "thread/start").map((params) => params.cwd)).toEqual([FOLDER]);
     expect(sent(requests, "turn/start").map((params) => params.threadId)).toEqual(["thread-2"]);
+  });
+
+  it("says a failed copy for /copy when the clipboard refuses (bug #6577)", async () => {
+    window.location.hash = "#work";
+    const thread = asked(chat("thread-1", 1), "the first task");
+    thread.turns[0].items.push({ type: "agentMessage", id: "a1", text: "the answer" } as never);
+    const requests = fakeBridge({
+      target: { cwd: FOLDER, thread: "thread-1" }, list: [chat("thread-1", 1)], stored: STORED,
+      answers: { "thread/resume": { thread } },
+    });
+    const writeText = vi.fn(async () => { throw new Error("refused"); });
+    vi.stubGlobal("navigator", Object.create(window.navigator, { clipboard: { value: { writeText } } }));
+    const execCommand = vi.fn(() => false);
+    Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
+    try {
+      await openWindow(requests);
+      await vi.waitFor(() => expect(questions()).toEqual(["the first task"]));
+      await typeInComposer("/copy");
+      await press("Enter", composer());
+      await vi.waitFor(() => expect(execCommand).toHaveBeenCalledWith("copy"));
+      expect(writeText).toHaveBeenCalledWith("the answer");
+      await vi.waitFor(() => expect(host.textContent).toContain(desktopLabel("copyFailed", "en")));
+    } finally {
+      delete (document as { execCommand?: unknown }).execCommand;
+    }
   });
 
   it("asks the app-server to compact the chat in front for /compact, and sends it as no message (#3261)", async () => {
