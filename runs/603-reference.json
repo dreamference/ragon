@@ -1,0 +1,61 @@
+{
+  "engine": "8ba8dac8f184b3ce4e402a1eed70b74099c6e54d",
+  "source_sha256": "ded309d059b186bba9043fc20ad252893fd4cb17f91d48747310bc4bddb6efae",
+  "prompts_sha256": "edda22baf6b25a66a8136ee291e1f2bcb822c9225a73c52f4ebf7b7108d0f165",
+  "capture": "pareto:0",
+  "effort": "low",
+  "max_new": 2048,
+  "rows": [
+    {
+      "id": "short-00",
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is 17 * 23? Answer with the number only."
+        }
+      ],
+      "ids": [
+        99419,
+        9,
+        99619,
+        284,
+        220,
+        101294,
+        16,
+        154842,
+        101294,
+        16,
+        154827
+      ],
+      "stop": "stop",
+      "render": {
+        "n_tokens": 26,
+        "ids_sha256": "ecd97131ec72f5df63f762c0044edc345a1bfe068ba08ad75052dcd3301dc7f0",
+        "text_sha256": "6c59c52ee819e64f5f056c83f5f1e182d2cd801def5113cb60135f589661fa70"
+      }
+    },
+    {
+      "id": "short-01",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Name the capital of Australia in one word."
+        }
+      ],
+      "ids": [
+        6713,
+        61901,
+        154842,
+        6713,
+        61901,
+        154827
+      ],
+      "stop": "stop",
+      "render": {
+        "n_tokens": 21,
+        "ids_sha256": "99f4a56c2d85c7f3d33d5c61e7f0e51e0c262f65bd8d2374bbdf1727e3b4026b",
+        "text_sha256": "5e9a16e2137748b38a34e96f7fef4efdc9a1a79a2ccc0bd1525fd058d32b9cbd"
+      }
+    }
+  ]
+}

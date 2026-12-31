@@ -3320,3 +3320,7 @@
 /runs/6755.sh                                     @dreamference/code-index
 /runs/6756.sh                                     @dreamference/code-index
 /tests/test_swe_bench_verdict_one_attempt.py @dreamference/quality
+/runs/603-reference.json @dreamference/nodes
+/scripts/advisor_pair_reference.py @dreamference/nodes
+/tests/test_advisor_pair_reference.py @dreamference/nodes
+/tests/fixtures/advisor/spark_pair_http_603.jsonl @dreamference/nodes
