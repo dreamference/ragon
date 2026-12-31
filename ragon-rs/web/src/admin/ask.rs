@@ -4118,15 +4118,15 @@ mod tests {
         let missing = checked(reference, &catalogue, &invite, r#"{"answer":"x","propose":{"action":"node.user.invite","inputs":{"role":"user"}}}"#);
         assert_eq!(missing.body["needs"], json!(["expires"]));
         // A group edit offers the named limit alone; padding that would clear the rest is no proposal (bug #6377).
-        let limit = question("accounts", "Set the group team-Beta to sessions 8.");
+        let limit = question("accounts", "Set the group team-beta to sessions 8.");
         let edit = |inputs: Value| {
             let raw = json!({ "answer": "Review it.", "propose": { "action": "node.group.set", "inputs": inputs } }).to_string();
             checked(reference, &catalogue, &limit, &raw).proposal.map(|proposal| proposal.inputs)
         };
-        let named = json!({ "group": "team-Beta", "sessions": 8 });
+        let named = json!({ "group": "team-beta", "sessions": 8 });
         assert_eq!(edit(named.clone()), Some(named));
-        assert_eq!(edit(json!({ "group": "team-Beta", "sessions": 8, "tokensPerDay": null })), None);
-        assert_eq!(edit(json!({ "group": "team-Beta", "sessions": 8, "members": [] })), None);
+        assert_eq!(edit(json!({ "group": "team-beta", "sessions": 8, "tokensPerDay": null })), None);
+        assert_eq!(edit(json!({ "group": "team-beta", "sessions": 8, "members": [] })), None);
     }
 
     #[test]
