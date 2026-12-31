@@ -97,9 +97,16 @@ class RemotePublicSetup:
             RemotePublicRoute.names(control, public_name)
         except PublicRouteError as error:
             return str(error)
-        saved = RemotePublicRecord.read() or RemotePublicRecord.read(pending=True)
-        if saved is not None and saved.box != control:
-            return f"The public route is on {saved.box}: run `ragon-admin web public remove` first."
+        for saved in (RemotePublicRecord.read(), RemotePublicRecord.read(pending=True)):
+            if saved is None:
+                continue
+            if saved.box != control:
+                return f"The public route is on {saved.box}: run `ragon-admin web public remove` first."
+            if (saved.ssh or saved.box) != (destination or control):
+                return (
+                    "The public route has a different SSH destination: run "
+                    "`ragon-admin web public remove` first."
+                )
         return RemoteAccess.ssh_destination_problem(destination) if destination else None
 
     @classmethod
@@ -169,22 +176,6 @@ class RemotePublicSetup:
             return f"{control} has no ed25519 host key to pin for the tunnel."
         return None
 
-    @staticmethod
-    def _recorded_route() -> PublicRouteRecord | None:
-        """The route `remove` takes off: the latest attempt's when a setup did not finish.
-
-        Raises:
-            RemoteRecordError: No record that is there can be used.
-        """
-        try:
-            pending = RemotePublicRecord.read(pending=True)
-        except RemoteRecordError:
-            active = RemotePublicRecord.read()
-            if active is None:
-                raise
-            return active
-        return pending or RemotePublicRecord.read()
-
     @classmethod
     @RemoteRecordError.said
     @_alone
@@ -199,9 +190,11 @@ class RemotePublicSetup:
             int: The exit status: 0 when nothing is left.
         """
         try:
-            route = cls._recorded_route()
+            pending = RemotePublicRecord.read(pending=True)
+            active = RemotePublicRecord.read()
         except RemoteRecordError as error:
             return cls._remove_unusable(error, yes, box_gone)
+        route = pending or active
         if route is None:
             print("No public route is set up.")
             return 0
@@ -211,14 +204,21 @@ class RemotePublicSetup:
         # First: its tunnel would ask the box for ports it no longer allows, again and again.
         if not cls._page_closed():
             return 1
-        if not box_gone and not RemotePublicRoute.remove(route.box, route.ssh):
-            print(
-                f"❌ {route.box} did not report the public route removed. Run this again; when the "
-                "box no longer exists, add --box-gone."
-            )
-            return 1
+        routes = [route]
+        if active is not None and (
+            (active.box, active.ssh or active.box) != (route.box, route.ssh or route.box)
+        ):
+            routes.append(active)
+        if not box_gone:
+            for recorded in routes:
+                if not RemotePublicRoute.remove(recorded.box, recorded.ssh):
+                    print(
+                        f"❌ {recorded.box} did not report the public route removed. Run this again; "
+                        "when the box no longer exists, add --box-gone."
+                    )
+                    return 1
         cls._forget()
-        restored = box_gone or cls._remote_access_restored(route)
+        restored = box_gone or cls._remote_access_restored(active or route)
         if restored:
             print(f"✅ The public route is off {route.box}.")
         return 0 if restored else 1
