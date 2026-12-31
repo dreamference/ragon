@@ -104,8 +104,8 @@ export function ProjectDialog(props: {
   const [saving, setSaving] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const pendingCreation = useRef<AbortController | null>(null);
-  useEffect(() => () => pendingCreation.current?.abort(), []);
-  const close = () => {
+  // Only Cancel stops a creation. Leaving the dialog any other way only closes it: the project is still made (#3874).
+  const cancel = () => {
     pendingCreation.current?.abort();
     props.onClose();
   };
@@ -256,10 +256,10 @@ export function ProjectDialog(props: {
   const takesFiles = !project || ownFolder !== null;
   const title = project ? t.editTitle : t.newTitle;
   return (
-    <div className="dialog-backdrop" onClick={close}>
+    <div className="dialog-backdrop" onClick={props.onClose}>
       <section className="dialog project-dialog" role="dialog" aria-label={title} onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => !isImeKey(event.nativeEvent) && event.key === "Escape" && close()}>
-        <header><h2>{title}</h2><button className="icon" aria-label={t.close} title={t.close} onClick={close}><Icon name="x" size={16} /></button></header>
+        onKeyDown={(event) => !isImeKey(event.nativeEvent) && event.key === "Escape" && props.onClose()}>
+        <header><h2>{title}</h2><button className="icon" aria-label={t.close} title={t.close} onClick={props.onClose}><Icon name="x" size={16} /></button></header>
         <label className="field">
           <span>{t.name}</span>
           <input value={name} autoFocus placeholder={t.namePlaceholder} aria-label={t.name} aria-invalid={error === t.needsName || undefined}
@@ -319,7 +319,7 @@ export function ProjectDialog(props: {
         ) : null}
         {error ? <p className="dialog-note warning" role="alert">{error}</p> : null}
         <div className="buttons project-buttons">
-          <button onClick={close}>{submitted ? t.close : t.cancel}</button>
+          <button onClick={submitted ? props.onClose : cancel}>{submitted ? t.close : t.cancel}</button>
           <button className="primary" disabled={saving} onClick={() => void save()}>{project ? t.save : t.create}</button>
         </div>
       </section>
