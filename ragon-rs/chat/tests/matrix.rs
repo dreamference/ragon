@@ -57,6 +57,8 @@ struct Stand {
     limit: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     /// How many of the next messages the homeserver refuses with a 503.
     unavailable: Arc<Mutex<u32>>,
+    /// The errcode of those 503s, when not the server's timeout.
+    unavailable_as: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl Stand {
@@ -142,7 +144,7 @@ async fn handle(State(stand): State<Stand>, method: Method, uri: Uri, body: Byte
         let mut unavailable = stand.unavailable.lock().unwrap();
         if *unavailable > 0 {
             *unavailable -= 1;
-            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "errcode": "M_SERVER_TIMEOUT" })));
+            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "errcode": stand.unavailable_as.lock().unwrap().unwrap_or("M_SERVER_TIMEOUT") })));
         }
     }
     let answer = if path.ends_with("/sync") {
@@ -1375,6 +1377,7 @@ async fn matrix_answer_with_two_refused_parts_is_warned_about_once() {
     let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, to_hub);
     deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
     *stand.unavailable.lock().unwrap() = 1;
+    *stand.unavailable_as.lock().unwrap() = Some("M_UNKNOWN");
     let markdown = format!("{}\n\n{} TOOBIG", "a".repeat(15_000), "b".repeat(15_000));
     renderer.render(Outbound::Message { chat: "matrix:!dm:x".into(), markdown }).await;
     // Twice: what the hub says on hearing of a refusal is rendered by the second round.
@@ -1393,6 +1396,7 @@ async fn matrix_answer_worded_like_a_report_is_still_warned_about() {
     hub.push_automation_reports().await;
     deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
     *stand.unavailable.lock().unwrap() = 1;
+    *stand.unavailable_as.lock().unwrap() = Some("M_UNKNOWN");
     renderer.render(Outbound::Message { chat: "matrix:!dm:x".into(), markdown: "The nightly check found one failure.".into() }).await;
     // Twice: what the hub says on hearing of a refusal is rendered by the second round.
     deliver_queued(&mut hub, &renderer, &mut outbound, &mut back).await;
