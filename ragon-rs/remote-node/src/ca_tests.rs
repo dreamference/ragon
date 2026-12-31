@@ -661,3 +661,27 @@ fn empty_ca_certificate_is_not_left_behind_or_recovers_on_setup() {
     ensure_at(&scratch.dirs, &hosts, SystemTime::now()).unwrap();
     assert!(certificate.is_file() && key.is_file());
 }
+
+#[test]
+fn an_existing_damaged_ca_certificate_is_remade_only_while_nothing_was_issued() {
+    let hosts = ["remote.example.org", "relay.example.org"];
+    for keep in [0, 100] {
+        let scratch = Scratch::new();
+        ensure(&scratch.dirs, &hosts).unwrap();
+        let certificate = ca_certificate(&scratch.dirs);
+        let whole = fs::read(&certificate).unwrap();
+        // What an interrupted write left beside the key.
+        fs::write(&certificate, &whole[..keep]).unwrap();
+        ensure(&scratch.dirs, &hosts).unwrap();
+        issue(&scratch.dirs, "relay", &["remote.example.org"]).unwrap();
+        // A CA that is whole keeps its identity.
+        let held = (fs::read(&certificate).unwrap(), fs::read(ca_key(&scratch.dirs)).unwrap());
+        ensure(&scratch.dirs, &hosts).unwrap();
+        assert_eq!((fs::read(&certificate).unwrap(), fs::read(ca_key(&scratch.dirs)).unwrap()), held);
+        // Once a certificate was issued under it, clients may trust it: it is not replaced.
+        fs::write(&certificate, &held.0[..keep]).unwrap();
+        ensure(&scratch.dirs, &hosts).unwrap();
+        assert_eq!(fs::read(ca_key(&scratch.dirs)).unwrap(), held.1);
+        assert_eq!(fs::read(&certificate).unwrap().len(), keep);
+    }
+}
