@@ -2976,7 +2976,8 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
             let cookie = login.split(&format!("{}=", auth::APP_COOKIE)).nth(1).and_then(|rest| rest.split(';').next()).unwrap_or("none");
             let cookie = format!("Cookie: {}={cookie}", auth::APP_COOKIE);
             let list = http(port, "GET", "/api/automations", &[&cookie]);
-            let create = http(port, "POST", "/api/automations", &[&cookie]);
+            // The app's main process names the server's own origin with what it changes.
+            let create = http(port, "POST", "/api/automations", &[&cookie, &format!("Origin: http://127.0.0.1:{port}")]);
             drop(held);
             (login, list, create)
         })
