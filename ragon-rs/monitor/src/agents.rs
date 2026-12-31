@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
+use std::fs::File;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::io::Read;
@@ -217,6 +218,9 @@ pub struct Event {
 pub struct FileMark {
     pub inode: u64,
     pub offset: u64,
+    #[cfg(windows)]
+    #[serde(default)]
+    windows_id: Option<(u64, [u8; 16])>,
 }
 
 /// How the lines read in one check were classed (for `doctor` and the format-drift check).
@@ -322,6 +326,34 @@ fn inode_of(_meta: &std::fs::Metadata) -> u64 {
     0
 }
 
+#[cfg(windows)]
+fn windows_file_id(file: &File) -> std::io::Result<(u64, [u8; 16])> {
+    use std::mem::{MaybeUninit, size_of};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx,
+    };
+
+    let handle = file.as_raw_handle() as isize;
+    let mut extended = MaybeUninit::<FILE_ID_INFO>::uninit();
+    let mut legacy = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: the File owns the live handle and each API initializes its buffer on success.
+    unsafe {
+        if GetFileInformationByHandleEx(handle, FileIdInfo, extended.as_mut_ptr().cast(), size_of::<FILE_ID_INFO>() as u32) != 0 {
+            let info = extended.assume_init();
+            return Ok((info.VolumeSerialNumber, info.FileId.Identifier));
+        }
+        // Some filesystems only support the older file index.
+        if GetFileInformationByHandle(handle, legacy.as_mut_ptr()) != 0 {
+            let info = legacy.assume_init();
+            let index = (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow);
+            return Ok((u64::from(info.dwVolumeSerialNumber), index.to_le_bytes()));
+        }
+    }
+    Err(std::io::Error::last_os_error())
+}
+
 fn hash_of(text: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
@@ -417,15 +449,27 @@ impl Table {
         let mut lines = Vec::new();
         for source in sources {
             let name = source.path.to_string_lossy().into_owned();
-            let Ok(meta) = std::fs::metadata(&source.path) else {
+            let Ok((mut file, meta)) = File::open(&source.path)
+                .and_then(|file| file.metadata().map(|meta| (file, meta)))
+            else {
                 self.counts.unreadable.push(name);
                 continue;
             };
-            let inode = inode_of(&meta);
+            #[cfg(windows)]
+            let Ok(windows_id) = windows_file_id(&file) else {
+                self.counts.unreadable.push(name);
+                continue;
+            };
+            let mut current = FileMark {
+                inode: inode_of(&meta),
+                offset: 0,
+                #[cfg(windows)]
+                windows_id: Some(windows_id),
+            };
             let len = meta.len();
             let mark = self.files.get(&name).copied();
             let mut offset = match mark {
-                Some(mark) if mark.inode == inode && mark.offset <= len => mark.offset,
+                Some(mark) if mark.offset <= len && FileMark { offset: 0, ..mark } == current => mark.offset,
                 Some(_) => {
                     // Shrunk or replaced: read again from the start, as a new agent.
                     self.agents.remove(&source.key);
@@ -440,7 +484,7 @@ impl Table {
                 }
             };
             if offset < len {
-                match read_complete_lines(&source.path, offset, len) {
+                match read_complete_lines(&mut file, offset, len) {
                     Ok((text, consumed)) => {
                         offset += consumed;
                         for raw in text.lines() {
@@ -470,7 +514,8 @@ impl Table {
                     Err(_) => self.counts.unreadable.push(name.clone()),
                 }
             }
-            self.files.insert(name, FileMark { inode, offset });
+            current.offset = offset;
+            self.files.insert(name, current);
         }
         lines
     }
@@ -667,8 +712,7 @@ impl Table {
 
 /// Reads `[offset, len)` and returns the text up to its last newline and the bytes consumed. A
 /// line still being written is left for the next check.
-fn read_complete_lines(path: &Path, offset: u64, len: u64) -> std::io::Result<(String, u64)> {
-    let mut file = std::fs::File::open(path)?;
+fn read_complete_lines(file: &mut File, offset: u64, len: u64) -> std::io::Result<(String, u64)> {
     file.seek(std::io::SeekFrom::Start(offset))?;
     let mut bytes = Vec::with_capacity((len - offset) as usize);
     file.take(len - offset).read_to_end(&mut bytes)?;
@@ -832,7 +876,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6018: Windows does not check the transcript file identity"]
     fn a_same_length_replacement_is_read_from_the_start() {
         let dir = scratch("same-length-replacement");
         let mut source = source();
@@ -1071,12 +1114,13 @@ mod tests {
         let dir = scratch("lines");
         let file = dir.join("t.jsonl");
         std::fs::write(&file, "one\ntwo\npart").unwrap();
-        let len = std::fs::metadata(&file).unwrap().len();
-        let (text, used) = read_complete_lines(&file, 0, len).unwrap();
+        let mut file = File::open(file).unwrap();
+        let len = file.metadata().unwrap().len();
+        let (text, used) = read_complete_lines(&mut file, 0, len).unwrap();
         assert_eq!((text.as_str(), used), ("one\ntwo\n", 8));
-        let (text, used) = read_complete_lines(&file, 4, len).unwrap();
+        let (text, used) = read_complete_lines(&mut file, 4, len).unwrap();
         assert_eq!((text.as_str(), used), ("two\n", 4));
-        assert!(read_complete_lines(&dir.join("missing"), 0, 1).is_err());
+        drop(file);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
