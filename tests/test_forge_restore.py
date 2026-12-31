@@ -6,6 +6,7 @@ answers stops the restore. systemd, docker and the network are stand-ins; the ba
 restore and the stored state are real.
 """
 
+import errno
 import json
 import subprocess
 import sys
@@ -17,7 +18,8 @@ from test_forge_service import finished_setup  # noqa: F401  (a fixture)
 
 from dreamference.forge import ForgeBackup, ForgeContainer, ForgeRepositories, ForgeSettings
 from dreamference.forge.forge_move import ForgeMove
-from dreamference.forge.forge_service import ForgeService
+from dreamference.forge.forge_service import TIMERS, ForgeService
+from dreamference.forge.forge_settings import UNIT
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_primary_only import NodePrimaryOnly
@@ -89,6 +91,69 @@ def test_a_former_mirror_restores_and_starts_again_on_request(
     assert ForgeSettings.role() == "record" and "record_node" not in ForgeSettings.state()
     assert machine["advertised"] == ["record"]
     assert ForgeService.primary_refusal() is None
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #6674: a restored forge that starts late is half set up"
+)
+def test_a_restored_forge_that_starts_late_is_the_forge_with_its_timers(
+    machine,
+    person,
+    repositories,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    hold_a_set(repositories)
+    monkeypatch.setattr(ForgeContainer, "wait_until_answering", classmethod(lambda cls, s=0: False))
+    assert ForgeMove.promote(None) == 1, "it does not answer yet"
+    assert ForgeSettings.role() == "record", "the set is in place"
+    assert ("enable", "--now", *TIMERS) in machine["systemctl"], "its nightly backup is on"
+    said = capsys.readouterr().out
+    assert "this node is the forge now" in said and "did not start" in said
+    assert machine["advertised"] == [], "its push hooks are not in place yet"
+    assert "not announced" in said and "`ragon-admin forge on`" in said
+
+
+@pytest.mark.parametrize("refused", ["admin-token", "state.json"])
+@pytest.mark.xfail(
+    strict=True, reason="bug #6674: a restore on a full disk leaves the forge half set up"
+)
+def test_a_restore_that_cannot_write_its_settings_puts_the_node_back(
+    machine,
+    person,
+    repositories,  # noqa: F811
+    monkeypatch,
+    capsys,
+    refused,
+):
+    hold_a_set(repositories)
+    secrets = {"owner-password": "of-the-set", "admin-token": "of-the-set"}
+    held = ForgeBackup.received_dir() / NAME / "secrets.json"
+    held.write_text(json.dumps(secrets), encoding="utf-8")
+    ForgeSettings.update_state(role="mirror", record_node=OLD)
+    ForgeSettings.set_enabled(False)
+    ForgeSettings.write_secret("owner-password", "of-this-node")
+    data = ForgeSettings.data_dir()
+    data.mkdir(parents=True)
+    (data / "old").write_text("before", encoding="utf-8")
+    state = ForgeSettings.state()
+    actual = ForgeSettings.write_secret
+
+    def full_disk(cls, name, value):
+        if name == refused:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return actual(name, value)
+
+    monkeypatch.setattr(ForgeSettings, "write_secret", classmethod(full_disk))
+    assert ForgeMove.promote(None) == 1
+    assert "No space left on device" in capsys.readouterr().out
+    assert [item.name for item in data.iterdir()] == ["old"], "the old data is back"
+    assert [item.name for item in data.parent.glob("data.*")] == []
+    assert ForgeSettings.state() == state and not ForgeSettings.enabled()
+    assert ForgeSettings.read_secret("owner-password") == "of-this-node"
+    assert ForgeSettings.read_secret("admin-token") is None
+    assert machine["systemctl"][-1] == ("start", UNIT), "the forge of before runs again"
+    assert machine["advertised"] == []
 
 
 def test_turning_the_forge_on_by_hand_starts_a_former_mirror(finished_setup, monkeypatch, capsys):  # noqa: F811

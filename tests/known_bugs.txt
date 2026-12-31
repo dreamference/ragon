@@ -41,3 +41,5 @@
 4857 ragon-docs-rs/src/requests.rs::drain_keeps_concurrent_rebuild
 4758 tests/test_release_install.py::test_install_stops_before_a_download_when_the_shared_update_lock_is_held
 4446 ragon-rs/image-search/src/config.rs::unnamed_image_search_does_not_take_a_port_from_either_of_two_services
+6674 tests/test_forge_restore.py::test_a_restored_forge_that_starts_late_is_the_forge_with_its_timers
+6674 tests/test_forge_restore.py::test_a_restore_that_cannot_write_its_settings_puts_the_node_back
