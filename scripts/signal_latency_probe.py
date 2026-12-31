@@ -57,6 +57,7 @@ class Args:
     seed: int = 1
     variants: list[str] = field(default_factory=lambda: ["without", "with"])
     timeout_s: float = 600.0
+    model: str = ""  # what the server lists; main() asks once, before any stream
 
 
 def parse_args(argv: list[str]) -> Args:
@@ -131,9 +132,17 @@ def text(rng: random.Random, tokens: int) -> str:
     return " ".join(rng.choice(WORDS) for _ in range(tokens))
 
 
-def chat(url: str, messages: list[dict], key: str | None, max_tokens: int, timeout: float) -> tuple[float, float, str]:
+def served_model(url: str) -> str:
+    """The first model the server lists; empty when it lists none or does not answer."""
+    try:
+        with urllib.request.urlopen(url + "/v1/models", timeout=5) as resp:
+            return str(json.load(resp)["data"][0]["id"] or "")
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return ""
+
+def chat(url: str, model: str, messages: list[dict], key: str | None, max_tokens: int, timeout: float) -> tuple[float, float, str]:
     """One streamed chat call: (seconds to first token, total seconds, reply)."""
-    body = {"model": "m", "messages": messages, "max_tokens": max_tokens, "stream": True, "temperature": 0,
+    body = {"model": model, "messages": messages, "max_tokens": max_tokens, "stream": True, "temperature": 0,
             "chat_template_kwargs": {"enable_thinking": False}}
     if key:
         body["prompt_cache_key"] = key
@@ -161,7 +170,7 @@ def worker(args: Args, n: int, keyed: bool, stop: threading.Event) -> None:
     messages = [{"role": "system", "content": text(rng, 4000)}, {"role": "user", "content": text(rng, args.prompt_tokens)}]
     while not stop.is_set():
         try:
-            _, _, reply = chat(args.url, messages, key, 120, args.timeout_s)
+            _, _, reply = chat(args.url, args.model, messages, key, 120, args.timeout_s)
         except OSError:
             stop.wait(1.0)
             continue
@@ -186,7 +195,7 @@ def run_variant(args: Args, variant: str, log=lambda line: None) -> list[Sample]
         messages = [{"role": "system", "content": system}, {"role": "user", "content": text(rng, max(1, args.prompt_tokens // 4))}]
         for q in range(args.questions):
             for c in range(args.calls):
-                ttft, total, reply = chat(args.url, messages, key, 150, args.timeout_s)
+                ttft, total, reply = chat(args.url, args.model, messages, key, 150, args.timeout_s)
                 samples.append(Sample(variant, q, c, ttft, total))
                 log(f"{variant} q{q} c{c} ttft {ttft:.2f}s total {total:.2f}s")
                 messages += [{"role": "assistant", "content": reply or "ok"}, {"role": "user", "content": text(rng, 200)}]
@@ -208,6 +217,10 @@ def render(summary: dict[str, dict[str, dict[str, float]]]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    args.model = served_model(args.url)
+    if not args.model:
+        print(f"{args.url}/v1/models lists no model: nothing was measured", file=sys.stderr)
+        return 1
     samples: list[Sample] = []
     for variant in args.variants:
         samples += run_variant(args, variant, lambda line: print(line, file=sys.stderr, flush=True))
