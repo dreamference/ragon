@@ -2493,3 +2493,19 @@ fn on_windows_add_and_resume_say_that_nothing_runs_until_a_scheduler_runs() {
     assert!(!paused("nightly"));
     drop(scheduler);
 }
+
+// Bug #2661: an import saves automations too.
+#[test]
+#[ignore = "bug #2661"]
+fn on_windows_nothing_is_imported_while_no_scheduler_runs() {
+    let h = Harness::new();
+    let from = h.env.cwd.join("upstream");
+    std::fs::create_dir_all(&from).unwrap();
+    let args: Vec<String> = ["import", "--from", "upstream"].iter().map(|s| (*s).to_string()).collect();
+    let answer = ragon_automations_cli::run_with_env_on("windows", &args, &h.env);
+    assert_eq!(answer.exit_code, 1, "{}", answer.stdout);
+    assert!(answer.stderr.contains("Nothing on this PC runs scheduled automations now"), "{}", answer.stderr);
+    let _scheduler = ragon_automations_sched::host::acquire_instance_lock(&h.store().sidecars_root().join(".scheduler.lock")).expect("no other scheduler");
+    let answer = ragon_automations_cli::run_with_env_on("windows", &args, &h.env);
+    assert_eq!(answer.exit_code, 0, "{}", answer.stderr);
+}
