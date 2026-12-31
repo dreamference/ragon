@@ -114,6 +114,12 @@ export function wrapFocus<T>(items: readonly T[], active: unknown, back: boolean
 
 const firstMode = (view: AccountView): FormMode => (view.kind === "createFirst" ? "create" : "signIn");
 
+export interface GateStopTurn {
+  label: string;
+  run: () => void;
+  onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
+}
+
 export function AccountGate(props: {
   state: AccountState;
   view: AccountView;
@@ -122,6 +128,7 @@ export function AccountGate(props: {
   onSignedIn: () => void;
   onRetry: () => void;
   onDismiss: () => void;
+  stopTurn?: GateStopTurn;
   /** The company-account choice; absent in a browser and an editor. */
   company?: Company;
   /** The server's `account/login/completed`, as the window saw it: a number that changes and whether it worked. */
@@ -189,6 +196,8 @@ export function AccountGate(props: {
 
   const close = dismissible(view) ? props.onDismiss : props.onCancel ?? null;
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
+    props.stopTurn?.onKeyDown(event);
+    if (event.defaultPrevented) return;
     if (event.key === "Tab") {
       const items = [...event.currentTarget.querySelectorAll<HTMLElement>("input:not([disabled]), button:not([disabled])")];
       const next = wrapFocus(items, document.activeElement, event.shiftKey);
@@ -237,6 +246,7 @@ export function AccountGate(props: {
           <div className="buttons dialog-buttons">
             <button ref={note} className="primary" onClick={props.onRetry}>{say(text, "RetryAction")}</button>
             {view.kind === "unreachable" && props.onElsewhere ? <button onClick={props.onElsewhere}>{say(text, "SignInElsewhereAction")}</button> : null}
+            {props.stopTurn ? <button type="button" onClick={props.stopTurn.run}>{props.stopTurn.label}</button> : null}
             <button onClick={props.onDismiss}>{say(text, "NotNowAction")}</button>
           </div>
         </section>
@@ -293,6 +303,7 @@ export function AccountGate(props: {
             </div>
           </form>
         )}
+        {props.stopTurn ? <div className="buttons dialog-buttons"><button type="button" onClick={props.stopTurn.run}>{props.stopTurn.label}</button></div> : null}
         {companyOffered && !status.askEmpty ? (
           <div className="account-company">
             {companyStatus.code ? (

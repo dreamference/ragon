@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { say, type AccountState, type FormMode } from "./account";
-import { AccountGate, wrapFocus } from "./AccountGate";
+import { AccountGate, wrapFocus, type GateStopTurn } from "./AccountGate";
 import { RagonMark } from "./icons";
 import { primaryStep, shortFingerprint, stateAt, type PrimaryAnswer, type PrimaryChoice, type PrimaryKind, type PrimaryLook } from "./primary";
 
@@ -35,6 +35,7 @@ export function PrimaryDialog(props: {
   calls: PrimaryCalls;
   onTaken: (taken: PrimaryTaken) => void;
   onDismiss: () => void;
+  stopTurn?: GateStopTurn;
 }) {
   const { choice, calls } = props;
   const text = props.state?.text ?? {};
@@ -80,7 +81,7 @@ export function PrimaryDialog(props: {
         submit={async (mode, username, password) => answered(await calls.signIn(to, mode, username, password))}
         replacePassword={calls.replacePassword ? async (username, password, next) => answered(await calls.replacePassword!(to, username, password, next)) : undefined}
         onSignedIn={() => props.onTaken(taken.current ?? { name, unlinked: [] })}
-        onRetry={() => {}} onDismiss={props.onDismiss} onCancel={props.onDismiss} />
+        onRetry={() => {}} onDismiss={props.onDismiss} onCancel={props.onDismiss} stopTurn={props.stopTurn} />
     );
   }
 
@@ -107,7 +108,7 @@ export function PrimaryDialog(props: {
             : say(text, kind === "changed" ? "IdentityChangedAsk" : "FirstTrustAsk", name);
   const goes = step === "use" || step === "signIn";
   return (
-    <NoteDialog title={say(text, TITLES[kind], name)} body={body} busy={busy || looking} error={error} onDismiss={() => { if (!busy) props.onDismiss(); }} dismissLabel={say(text, "NotNowAction")}
+    <NoteDialog stopTurn={props.stopTurn} title={say(text, TITLES[kind], name)} body={body} busy={busy || looking} error={error} onDismiss={() => { if (!busy) props.onDismiss(); }} dismissLabel={say(text, "NotNowAction")}
       action={goes ? { label: say(text, kind === "changed" ? "SignInAgainAction" : step === "signIn" || kind === "there" ? "SignInAction" : "ContinueAction"), run: () => { if (step === "use") void use(); else setForm(true); } }
         : !looking && !known ? { label: say(text, "RetryAction"), run: () => setAttempt(attempt + 1) } : null}>
       {goes || step === "terminal" || step === "setup" ? <PrimaryFacts text={text} print={print} current={step === "setup" ? null : known?.current ?? null} /> : null}
@@ -138,10 +139,14 @@ export function UnlinkedDialog({ text, taken, onDismiss }: { text: Record<string
 export function NoteDialog(props: {
   title: string; body: string | null; busy: boolean; error: string | null; children?: ReactNode;
   action: { label: string; run: () => void } | null; dismissLabel: string; onDismiss: () => void;
+  stopTurn?: GateStopTurn;
 }) {
   const no = useRef<HTMLButtonElement>(null);
-  useEffect(() => { if (!props.busy) no.current?.focus(); }, [props.busy]);
+  const canFocus = !props.busy || Boolean(props.stopTurn);
+  useEffect(() => { if (canFocus) no.current?.focus(); }, [canFocus]);
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
+    props.stopTurn?.onKeyDown(event);
+    if (event.defaultPrevented) return;
     if (event.key === "Tab") {
       const next = wrapFocus([...event.currentTarget.querySelectorAll<HTMLElement>("button:not([disabled])")], document.activeElement, event.shiftKey);
       if (!next) return;
@@ -163,6 +168,7 @@ export function NoteDialog(props: {
         {props.error ? <p id="account-error" className="account-error" role="alert">{props.error}</p> : null}
         <div className="buttons dialog-buttons">
           {props.action ? <button disabled={props.busy} onClick={props.action.run}>{props.action.label}</button> : null}
+          {props.stopTurn ? <button type="button" onClick={props.stopTurn.run}>{props.stopTurn.label}</button> : null}
           <button ref={no} className="primary" onClick={props.onDismiss}>{props.dismissLabel}</button>
         </div>
       </section>

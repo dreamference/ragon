@@ -151,7 +151,7 @@ import { firstRunToShow, parseFirstRun, withSeen, type BrowserFirstRun } from ".
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { ACCOUNT_TOKEN_KEY, accountConfirmed, accountKey, windowOwner, accountView, behindTheGate, chipText, dismissible, gateShut, isGate, nodeName, primaryLine, say, SIGN_IN_FIRST, ACCOUNT_UNREAD, OTHER_ACCOUNT, type AccountState, type AdminState } from "./account";
-import { AccountGate } from "./AccountGate";
+import { AccountGate, type GateStopTurn } from "./AccountGate";
 import { NoteDialog, PrimaryDialog, UnlinkedDialog, type PrimaryCalls, type PrimaryTaken } from "./PrimaryDialog";
 import type { PrimaryKind } from "./primary";
 import { usePromptEstimate } from "./contextRing";
@@ -4647,8 +4647,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setPrimaryPicking(false);
     setPrimaryAsked({ choice, kind: account?.fingerprint ? "there" : "first" });
   };
+  const gateStopTurn: GateStopTurn | undefined =
+    accountGate && (accountFace.kind === "unreachable" || accountFace.kind === "replaced")
+      && !known && composerHere && selected?.activeTurnId ? {
+        label: sharedText("admin.sidecars.sidecarsText.stop"),
+        run: stop,
+        onKeyDown: (event) => {
+          if (event.defaultPrevented || isImeKey(event.nativeEvent) || !matches(event, keyAction("stopTurn"))) return;
+          event.preventDefault();
+          stop();
+        },
+      } : undefined;
   const primaryDialog = primaryQuestion ? (
-    <PrimaryDialog key={`${primaryQuestion.kind} ${primaryQuestion.choice}`} state={account} choice={primaryQuestion.choice} kind={primaryQuestion.kind} calls={PRIMARY_CALLS}
+    <PrimaryDialog key={`${primaryQuestion.kind} ${primaryQuestion.choice}`} state={account} choice={primaryQuestion.choice} kind={primaryQuestion.kind} calls={PRIMARY_CALLS} stopTurn={gateStopTurn}
       onTaken={(taken) => {
         setPrimaryAsked(null);
         setPrimaryAnswered(account);
@@ -5703,7 +5714,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <AccountGate key={accountFace.kind} state={accountGate} view={accountFace} submit={bridge.account.signIn}
           company={HOST === "electron" ? { start: bridge.account.companyStart, cancel: bridge.account.companyCancel } : undefined} companyEnded={companyEnded}
           replacePassword={HOST !== "web" ? bridge.account.replacePassword : undefined}
-          onSignedIn={() => void accountChanged()} onRetry={() => void readAccount()} onDismiss={() => putAway(true)} onElsewhere={elsewhere} />
+          onSignedIn={() => void accountChanged()} onRetry={() => void readAccount()} onDismiss={() => putAway(true)} onElsewhere={elsewhere} stopTurn={gateStopTurn} />
       ) : null}
       {!accountGate && installAsk ? (
         <InstallQuestionPage question={installAsk} list={bridge.nodes.list}
