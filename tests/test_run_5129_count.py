@@ -6,12 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6814: runs/5129.sh expects 18 cases and 19 run")
 def test_the_executor_gate_script_expects_every_case_it_selects() -> None:
     script = (ROOT / "runs/5129.sh").read_text(encoding="utf-8").replace("\\\n", " ")
     call = re.search(r"^run_pytest (.+)$", script, re.MULTILINE)

@@ -16,7 +16,7 @@ find "$(dirname "$launcher")" -maxdepth 1 -type f -exec cp -- {} "$installed/" \
 test -x "$installed/ragon" || exit 1
 export RAGON_TEST_EXEC_REGISTRY_BINARY="$installed/ragon"
 cd "$RUN_REPO"
-run_pytest 18 tests/test_exec_server_sign_in.py \
+run_pytest 19 tests/test_exec_server_sign_in.py \
     tests/test_model_gate_exec_registry.py::test_pinned_executor_reads_remote_fixture_and_reconnects \
     tests/test_model_gate_exec_registry.py::test_forward_registers_a_running_executor_until_the_forwarder_exits \
     tests/test_model_gate_exec_registry.py::test_forward_registers_nothing_with_the_switch_off \
