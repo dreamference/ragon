@@ -35,6 +35,20 @@ describe("NightController", () => {
     expect(c.snapshot()).toEqual({ nodeId: "beta", order: [] });
   });
 
+  it("reread keeps an order moved and not saved, and otherwise takes the node's (#6567)", async () => {
+    const node = mockNight();
+    const c = page(node);
+    await c.load();
+    await node.reorder(["t3", "t1", "t2"]);
+    await c.reread();
+    expect(c.state.order).toEqual(["t3", "t1", "t2"]);
+    c.moveTask(1, -1);
+    node.state.queue.push({ id: "t4", text: "fourth", status: "queued" });
+    node.state.queue = node.state.queue.filter(task => task.id !== "t2");
+    await c.reread();
+    expect(c.state.order).toEqual(["t1", "t3", "t4"]);
+  });
+
   it("moveTask swaps one entry and clamps at the ends", async () => {
     const c = page();
     await c.load();
