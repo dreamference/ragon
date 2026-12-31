@@ -15,7 +15,6 @@ import re
 import shutil
 import sqlite3
 import subprocess
-import sys
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date
 from pathlib import Path
@@ -712,7 +711,10 @@ class AdminLocalReads:
             system = shutil.disk_usage("/")
         except OSError:
             return {}
-        if sys.platform == MACOS_PLATFORM and AdminLocalReads._is_one_mac_disk(
+        from dreamference.admin.runner import AdminRunner
+
+        platform = AdminRunner.current_platform() or AdminRunner.platform_name()
+        if platform == MACOS_PLATFORM and AdminLocalReads._is_one_mac_disk(
             home, system.total, system.free
         ):
             return {}
