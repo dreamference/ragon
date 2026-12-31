@@ -487,6 +487,32 @@ describe("window-side git", () => {
     expect(branch.diff).toContain("+++ b/new.txt");
   });
 
+  it.fails("pushes only the current upstream with push.default=matching (#5942)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-push-"));
+    const root = path.join(dir, "local");
+    const remote = path.join(dir, "remote.git");
+    try {
+      run(dir, "init", "-q", root);
+      run(dir, "init", "-q", "--bare", remote);
+      run(root, "remote", "add", "origin", remote);
+      run(root, "commit", "-qm", "base", "--allow-empty");
+      run(root, "branch", "other");
+      run(root, "push", "-q", "-u", "origin", "main", "other");
+      const otherBefore = run(remote, "rev-parse", "refs/heads/other");
+      run(root, "config", "push.default", "matching");
+      run(root, "switch", "-q", "other");
+      run(root, "commit", "-qm", "other change", "--allow-empty");
+      run(root, "switch", "-q", "main");
+      run(root, "commit", "-qm", "main change", "--allow-empty");
+
+      await git.push(root, false);
+      expect(run(remote, "rev-parse", "refs/heads/main")).toBe(run(root, "rev-parse", "HEAD"));
+      expect(run(remote, "rev-parse", "refs/heads/other")).toBe(otherBefore);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("refuses to push a detached HEAD, and builds the forge's pull-request page", async () => {
     const root = repo();
     run(root, "checkout", "-q", "--detach");
