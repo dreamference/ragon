@@ -77,9 +77,21 @@ def test_arguments_parse_with_the_phone_like_defaults_and_refuse_bad_ones():
 
 class Stub(BaseHTTPRequestHandler):
     bodies: ClassVar[list] = []
+    models: ClassVar[list[dict[str, str]]] = [{"id": "stub-model"}]
 
     def log_message(self, *a):
         pass
+
+    def do_GET(self):
+        if self.path != "/v1/models":
+            self.send_error(404)
+            return
+        body = json.dumps({"data": Stub.models}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -132,3 +144,12 @@ def test_a_run_against_a_stub_server_keys_only_the_keyed_variant(server, capsys)
     phone = [b for b in Stub.bodies if b.get("max_tokens") == 150]
     assert len(phone) == 2 * 2 * 2  # two variants, two questions, two calls
     assert sum("prompt_cache_key" in b for b in phone) == 4
+
+
+def test_a_run_refuses_an_empty_model_list(server, monkeypatch, capsys):
+    monkeypatch.setattr(Stub, "models", [])
+
+    argv = [server, "--workers", "0", "--questions", "1", "--calls", "1", "--warmup", "0"]
+    assert probe.main(argv) == 1
+    assert "/v1/models lists no model" in capsys.readouterr().err
+    assert Stub.bodies == []
