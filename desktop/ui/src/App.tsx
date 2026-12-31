@@ -509,7 +509,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
   const [connectAttempt, setConnectAttempt] = useState(0);
-  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; attempt: number; transport: AdminTransport | null | undefined; ask?: AskPorts; lastSuccess?: number; state?: AdminState | null }>();
+  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; attempt: number; transport: AdminTransport | null | undefined; ask?: AskPorts; lastSuccess?: number; state?: AdminState | null; failure?: unknown }>();
   const attempted = connectedAdmin?.principal === principal && connectedAdmin?.attempt === connectAttempt;
   const adminTransport = previewTransport ?? (attempted ? connectedAdmin?.transport : undefined);
   // The Ask ports are built once per connection, beside the transport: a new object per render would
@@ -533,12 +533,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // The host's send goes to connectAdmin alone: its gate is then on every Admin message, Ask's included.
     void connectAdmin(HOST === "electron" ? bridge.adminMessage : webAdminMessage, adminAccounts === true)
       .then(transport => { if (active) setConnectedAdmin({ principal, attempt: connectAttempt, transport, ask: connectAsk(transport), lastSuccess: Date.now() }); })
-      .catch(async () => {
+      .catch(async (failure: unknown) => {
         // After a restart or a sign-in in the terminal the app has no Admin grant yet: ask for the password, not for a retry.
         const state = HOST === "electron" && adminAccounts === true
           ? await bridge.account.adminState().catch(() => null) : null;
         if (active) setConnectedAdmin(previous => ({
-          principal, attempt: connectAttempt, transport: null, state,
+          principal, attempt: connectAttempt, transport: null, state, failure,
           lastSuccess: previous?.principal === principal ? previous.lastSuccess : undefined,
         }));
       });
@@ -4756,6 +4756,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
       return <AdminConnecting failed={adminTransport === null} modes={modes} browserOnly={adminInBrowser}
+        failure={adminTransport === null ? connectedAdmin?.failure : undefined}
         state={adminTransport === null ? connectedAdmin?.state : null} signIn={bridge.account.adminSignIn}
         lastSuccess={connectedAdmin?.principal === principal ? connectedAdmin?.lastSuccess : undefined}
         retry={() => setConnectAttempt(attempt => attempt + 1)} />;

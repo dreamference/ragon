@@ -621,8 +621,9 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   </div>;
 }
 /** Admin before its transport is in: already in Admin's language and direction, as the shell will be. */
-export function AdminConnecting({ failed, modes, lastSuccess, retry, state, signIn, browserOnly }: {
+export function AdminConnecting({ failed, modes, lastSuccess, retry, state, signIn, browserOnly, failure }: {
   failed: boolean;
+  failure?: unknown;
   /** The node has no accounts: Admin of it is opened in the browser on the node itself (adminOnlyInBrowser). */
   browserOnly?: boolean; modes: ReactNode; lastSuccess?: number; retry?: () => void;
   /** What the desktop app's Admin lacks to open, when a person can say it or should know it. */
@@ -632,6 +633,8 @@ export function AdminConnecting({ failed, modes, lastSuccess, retry, state, sign
   useLayoutEffect(() => applyAdminDocument(adminLocale()), []);
   const { lang, dir } = adminLocaleAttributes(adminLocale());
   return <main className="admin-shell" lang={lang} dir={dir === "rtl" ? "rtl" : undefined}><aside>{modes}</aside>{browserOnly ? <section><h1>{en.admin}</h1><p data-admin-state="browser-only">{en.browserOnlyAdmin}</p></section>
+    : failure instanceof AdminAnswerError && failure.status === 503 && failure.refused === "node_identity_missing" && failure.said
+      ? <section><h1>{en.admin}</h1><p role="status">{failure.said}</p></section>
     : state?.wants === "company" ? <section><h1>{en.admin}</h1><p data-admin-state="company-account">{en.companyAccount}</p></section>
     : state?.wants === "password" && signIn ? <AdminPassword key={state.binding} account={state.account} node={state.node} signIn={password => signIn(password, state.binding)} done={() => retry?.()} />
     : <AdminConnection failed={failed} lastSuccess={lastSuccess} retry={retry} />}</main>;
