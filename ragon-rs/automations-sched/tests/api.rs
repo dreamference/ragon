@@ -788,7 +788,6 @@ fn a_discard_that_could_not_remove_the_entry_can_be_tried_again() {
 
 /// #6685: a discard that could not delete the branch keeps what it saved: the next one does not move that ref.
 #[test]
-#[ignore = "bug #6685"]
 fn a_second_discard_after_a_failed_branch_delete_keeps_the_first_snapshot() {
     let (rig, repo, first) = run_whose_branch_could_not_be_deleted();
     assert_discarded(&rig.0, &repo);
@@ -797,7 +796,6 @@ fn a_second_discard_after_a_failed_branch_delete_keeps_the_first_snapshot() {
 
 /// #6685: the same when the branch has a new commit by then: the snapshot and that commit both keep a ref.
 #[test]
-#[ignore = "bug #6685"]
 fn a_second_discard_keeps_the_first_snapshot_and_a_newer_branch_tip() {
     let (rig, repo, first) = run_whose_branch_could_not_be_deleted();
     let branch = "refs/heads/automation/fix-answer/run-42";

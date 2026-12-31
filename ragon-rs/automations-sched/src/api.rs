@@ -1397,10 +1397,10 @@ impl Api {
         } else if let (Some(root), Some(branch)) = (repo_root.as_deref(), record.branch.as_deref()) {
             let branch_ref = format!("refs/heads/{branch}");
             if let Ok(sha) = git_trimmed(root, &["rev-parse", "--verify", "--quiet", &branch_ref]) {
-                if let Err(err) = git_trimmed(root, &["update-ref", &snapshot_ref_name, &sha]) {
-                    return error(500, format!("not discarded: could not snapshot branch ({err})"));
+                match keep_branch_tip(root, &snapshot_ref_name, &sha) {
+                    Ok(kept) => snapshot_sha = Some(kept),
+                    Err(err) => return error(500, format!("not discarded: could not snapshot branch ({err})")),
                 }
-                snapshot_sha = Some(sha);
             }
         }
 
@@ -1992,6 +1992,27 @@ fn git_worktrees(wt: &Path) -> Option<Vec<PathBuf>> {
 
 fn main_worktree_of(wt: &Path) -> Option<PathBuf> {
     git_worktrees(wt)?.into_iter().next()
+}
+
+/// Keeps the tip of the branch of a run whose folder is gone, without moving a snapshot an earlier
+/// discard wrote before it could not delete the branch. Answers what `reference` names then.
+fn keep_branch_tip(root: &Path, reference: &str, tip: &str) -> Result<String, String> {
+    let resolve = |name: &str| git_trimmed(root, &["rev-parse", "--verify", "--quiet", name]).ok();
+    let Some(earlier) = resolve(reference) else {
+        git_trimmed(root, &["update-ref", reference, tip])?;
+        return Ok(tip.to_string());
+    };
+    if !git_ok(root, &["merge-base", "--is-ancestor", tip, &earlier]) {
+        // The branch moved since: its tip gets the first free name of its own.
+        let mut name = format!("{reference}-branch");
+        let mut number = 1;
+        while resolve(&name).is_some_and(|kept| kept != tip) {
+            number += 1;
+            name = format!("{reference}-branch-{number}");
+        }
+        git_trimmed(root, &["update-ref", &name, tip])?;
+    }
+    Ok(earlier)
 }
 
 /// A bare store without HEAD is invisible to Git, and ignored files are left out of the snapshot.
