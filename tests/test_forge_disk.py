@@ -55,6 +55,14 @@ def linux(tmp_path, monkeypatch):
     return Machine
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6588: Windows cannot create Linux block-device paths")
+def test_linux_device_fixture_skips_on_windows(monkeypatch, request):
+    monkeypatch.setattr("sys.platform", "win32")
+    linux = request.getfixturevalue("linux")
+    with pytest.raises(pytest.skip.Exception, match="Linux block-device paths"):
+        linux.disk("8:1", "sda", "sda1")
+
+
 def test_two_partitions_of_one_disk_are_one_disk(linux):
     linux.disk("8:0", "sda")
     linux.disk("8:1", "sda", "sda1")
