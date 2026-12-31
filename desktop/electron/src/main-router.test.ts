@@ -1489,6 +1489,28 @@ it("cleans up no checkout that another window has reserved (bug #6311)", async (
   expect(left()).toEqual(["moving", "sending", "started"]);
 });
 
+it.fails("refuses another window's Send while the clean-up removes its checkout (bug #6311)", async () => {
+  const { handle, other, links, cleanUp, left } = await cleanupFixture(["unused", "started"], 1);
+  const { checkout } = links.unused;
+  const use = (id: string | null, roots: string[]) => handle({ type: "worktree/reservation", operation: "use", thread: id, roots }, other);
+  const program = desktop.execFile.getMockImplementation()!;
+  const answers: string[] = [];
+  desktop.execFile.mockImplementation((file, args: string[], options, reply) => {
+    if (!args.includes("worktree") || !args.includes("remove")) return program(file, args, options, reply);
+    // The snapshot is made and nothing is deleted yet: what a turn writes from here on is in neither.
+    void Promise.all([use("unused", []), use(null, [checkout]), use("started", [links.started.checkout])].map((claim) =>
+      claim.then(() => "granted", (error: Error) => error.message))).then((found) => {
+      answers.push(...found);
+      program(file, args, options, reply);
+    });
+    return { stdin: null };
+  });
+  await expect(cleanUp()).resolves.toMatchObject({ errors: [], removed: [{ thread: "unused" }] });
+  expect(left()).toEqual(["started"]);
+  expect(answers).toEqual([expect.stringContaining("being cleaned up"), expect.stringContaining("being cleaned up"), "granted"]);
+  await expect(use("unused", [checkout])).resolves.toEqual(expect.any(String));
+});
+
 it("cleans up no checkout whose chat is open in another window (bug #6318)", async () => {
   const { handle, other, cleanUp, left } = await cleanupFixture(["open", "unused", "started"], 2);
   await handle({ type: "window/showing", view: "work", thread: "open" }, other);
