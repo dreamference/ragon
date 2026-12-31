@@ -47,6 +47,10 @@ KakaoTalk reaches the node through a second public name, `hooks.<the box's paren
 - `ragon-admin remote hooks on [--name <name>] [--staging]` makes the DNS record, the certificate, the box's haproxy rule and the tunnel's second port. `--staging` tests against Let's Encrypt's staging CA and serves nothing.
 - `ragon-admin remote hooks off` closes the name: the box and tunnel first, then the records and certificate.
   It says closed only when `remote.json` and `hooks.json` both do. What only `hooks.json` has stays there with `"enabled": null` (the listener is closed) until the box, the tunnel and the DNS records are confirmed, so a repeated `off` checks them again.
+  When the DNS zone of a name cannot be found with this machine's Cloudflare token, `off` says that this is why the records are not closed.
+  When the cleanup record in `remote.json` has no name, `off` says which fields to mend. Follow it as written and never make up a `marker`: `off` tells ragon's DNS records from others by it.
+  `off` takes the recorded name for confirmed only by saved DNS records, `hooks.json`, the certificate or the marker on a DNS record, and never when it is the relay's or the public page's name. With nothing to confirm it, `off` deletes nothing of it, keeps what `remote.json` says and says how to go on. It keeps that state too while the DNS records cannot be read. The certificate is removed last, so a repeated `off` can still confirm the name.
+- `ragon-admin remote setup` for another box closes the hooks name first. Its plan lists each name it closes, also one that only `hooks.json` or the cleanup record has. When the names, or the box they are closed on, are no longer what the plan showed once you have answered, setup stops with nothing changed.
 - `ragon-admin remote hooks status` says whether the name is open and presents this node's current certificate.
 
 Without `hooks on` the bridge opens no socket; `ragon chat kakao setup` says so and no Kakao request can arrive.
