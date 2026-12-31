@@ -22,6 +22,7 @@ from unittest.mock import patch
 import pytest
 
 from dreamference.config.ports import NODE_LINK_PORT_OFFSET
+from dreamference.vllm_server.adapter_start import AdapterStart
 from tests.port_claims import claim_port, mark_if_free
 
 if __name__ != "__main__":
@@ -677,6 +678,7 @@ def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(
                 revision=None,
                 gate=True,
                 background=False,
+                prepared=AdapterStart(),
             )
         if late_bind:
             assert error.value.code == 1

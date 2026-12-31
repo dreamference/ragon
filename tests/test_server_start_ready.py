@@ -23,6 +23,7 @@ from dreamference.hardware.hardware_telemetry import HardwareTelemetry
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 from dreamference.node import NodeAdvertiser
 from dreamference.vllm_server import DiffusionServerManager, VLLMServerManager
+from dreamference.vllm_server.adapter_start import AdapterStart
 
 
 class Monitor:
@@ -365,7 +366,7 @@ def test_a_detached_load_interrupt_stops_the_new_container(start, monkeypatch):
         return process
 
     def launch(manager, **kwargs):
-        manager._launch(["docker", "run", "fixture"], kwargs, None, False, True)
+        manager._launch(["docker", "run", "fixture"], kwargs, None, False, True, AdapterStart())
 
     def interrupt(_):
         raise KeyboardInterrupt
