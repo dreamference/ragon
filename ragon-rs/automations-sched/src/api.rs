@@ -399,7 +399,7 @@ impl Api {
 
     fn view(&self, automation: &LoadedAutomation, next_due: &HashMap<String, Option<i64>>) -> Value {
         let owner = automation.sidecar.node.clone().unwrap_or_else(|| self.machine.clone());
-        json!({
+        let mut view = json!({
             "id": automation.id,
             "file": automation.file.as_ref().and_then(|file| serde_json::to_value(file).ok()),
             "sidecar": automation.sidecar,
@@ -408,7 +408,13 @@ impl Api {
             "valid": automation.is_valid(),
             "validation_error": automation.validation_error,
             "next_due_ms": next_due.get(&automation.id).copied().flatten(),
-        })
+        });
+        // Only the machine that runs a schedule knows the zone of its local times; a primary
+        // passes a peer's on as the peer sent it.
+        if owner == self.machine {
+            view["timezone"] = json!(crate::host::local_timezone());
+        }
+        view
     }
 
     fn next_due(&self) -> HashMap<String, Option<i64>> {
@@ -436,7 +442,7 @@ impl Api {
         match self.store.list() {
             Ok(all) => {
                 let next_due = self.next_due();
-                let mut body = json!({ "machine": self.machine, "automations": all.iter().map(|automation| self.view(automation, &next_due)).collect::<Vec<_>>() });
+                let mut body = json!({ "machine": self.machine, "timezone": crate::host::local_timezone(), "automations": all.iter().map(|automation| self.view(automation, &next_due)).collect::<Vec<_>>() });
                 // The page says it where it says why nothing runs: the scheduler fires nothing then.
                 let files = [self.store.codex_home().join("requirements.toml")].into_iter().chain(crate::host::system_requirements_path());
                 if let Some(fault) = crate::host::requirements_fault(files) {
