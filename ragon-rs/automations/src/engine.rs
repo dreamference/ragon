@@ -2463,6 +2463,25 @@ pub(crate) fn store_finish_quiet_run(
     write_run(store, record, Some(&stored))
 }
 
+pub(crate) fn store_update_ended_run(
+    store: &AutomationStore,
+    automation_id: &str,
+    run_id: &str,
+    change: impl FnOnce(&mut RunRecord) -> bool,
+) -> Result<()> {
+    validate_automation_id(automation_id)?;
+    validate_automation_id(run_id)?;
+    let _lock = store.acquire_lock()?;
+    let stored = store_load_run(store, automation_id, run_id)?;
+    let mut record = stored.clone();
+    use crate::definition::RunState;
+    let active = matches!(record.state, RunState::Starting | RunState::Running | RunState::NeedsApproval);
+    if record.pinned || active || !change(&mut record) {
+        return Ok(());
+    }
+    write_run(store, &record, Some(&stored))
+}
+
 /// The record as it is on disk now; call it with the store's lock held.
 fn stored_run(store: &AutomationStore, record: &RunRecord) -> Option<RunRecord> {
     let path = store.run_record_path(&record.automation_id, &record.run_id);

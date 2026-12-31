@@ -820,7 +820,6 @@ fn kept_run(fx: &Fixture, auto: &LoadedAutomation, minute: i64, touch: bool) -> 
 }
 
 #[test]
-#[ignore = "bug #5752: kept run worktrees are not capped"]
 fn kept_worktrees_are_capped_at_fifteen_without_losing_work() {
     let fx = fixture();
     git_project(&fx.project);

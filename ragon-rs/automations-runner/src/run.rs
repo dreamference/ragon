@@ -13,7 +13,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ragon_automations::{
     AutomationError,
     ADDITIONAL_CONTEXT_KEY, AutomationFile, AutomationInfo, AutomationKind, AutomationPatch,
-    AutomationStatus, AutomationStore, EarlierAttempt, LoadedAutomation, MAX_ID_LEN,
+    AutomationStatus, AutomationStore, DEFAULT_KEEP_WORKTREES, EarlierAttempt, LoadedAutomation, MAX_ID_LEN,
     MAX_STANDALONE_PROMPT_CHARS, RunMode, RunRecord, RunState, THREAD_SOURCE_AUTOMATION,
     HEARTBEAT_CLIENT_ID_PREFIX, TURN_TRIGGER_CRON, TURN_TRIGGER_HEARTBEAT, format_automation_info, format_heartbeat_envelope,
     has_findings, parse_rrule, validate_automation_id, validate_heartbeat_prompt,
@@ -228,7 +228,12 @@ impl Ctx<'_> {
             self.save_result()
         };
         match saved {
-            Ok(()) => {}
+            Ok(()) => {
+                let left = self.rec.worktree.is_some() || self.rec.earlier_attempts.iter().any(|a| a.worktree.is_some());
+                if left {
+                    worktree::enforce_cap(self.input.store, DEFAULT_KEEP_WORKTREES);
+                }
+            }
             // The automation was deleted meanwhile: a skipped run has nothing to tell.
             Err(AutomationError::NotFound(_)) if state == RunState::Skipped => {}
             Err(error) => {

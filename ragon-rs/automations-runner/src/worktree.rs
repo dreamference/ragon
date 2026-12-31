@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 
+use ragon_automations::{AutomationStore, RunRecord, RunState};
+
 fn git(dir: &Path, args: &[&str]) -> Result<Output, String> {
     ragon_safegit::output(dir, args).map_err(|e| format!("git {}: {e}", args.first().unwrap_or(&"")))
 }
@@ -121,6 +123,94 @@ pub fn remove(project: &Path, dest: &Path, branch: &str) {
     let _ = git(project, &["branch", "-D", branch]);
 }
 
+/// Nothing staged, changed, untracked or ignored, and Git could tell.
+fn is_clean(dir: &Path) -> bool {
+    git_long(dir, &["status", "--porcelain", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"])
+        .is_ok_and(|out| out.status.success() && out.stdout.is_empty())
+}
+
+/// Removes the run checkouts beyond the `keep` newest ones. A pinned or unfinished run keeps its
+/// own, and so does a checkout with anything only it holds; the count then stays above `keep`.
+pub(crate) fn enforce_cap(store: &AutomationStore, keep: usize) {
+    let Ok(records) = store.list_runs(None, None) else { return };
+    let root = store.codex_home().join("session-worktrees");
+    let mut kept: Vec<(i64, i64, &RunRecord, u32, &str, Option<&str>)> = Vec::new();
+    for rec in &records {
+        let ended = rec.ended_at_ms.or(rec.started_at_ms).unwrap_or(rec.scheduled_at_ms);
+        let current = (u32::MAX, rec.worktree.as_deref(), rec.branch.as_deref());
+        let earlier = rec.earlier_attempts.iter().map(|a| (a.attempt, a.worktree.as_deref(), a.branch.as_deref()));
+        for (attempt, path, branch) in earlier.chain([current]) {
+            // Only a folder the runner made: never a link, never a Night Shift checkout.
+            if let Some(path) = path
+                && Path::new(path).parent() == Some(root.as_path())
+                && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+            {
+                kept.push((ended, rec.scheduled_at_ms, rec, attempt, path, branch));
+            }
+        }
+    }
+    kept.sort_by(|a, b| (b.0, b.1, &b.2.run_id, b.3).cmp(&(a.0, a.1, &a.2.run_id, a.3)));
+    for &(_, _, rec, attempt, path, branch) in kept.iter().skip(keep) {
+        let Some(branch) = branch else { continue };
+        // Looked at before the store is locked: a kept checkout with work in it stays for good,
+        // and other runs must not wait while Git reads each of them. Nor is Git run in the
+        // checkout of an unfinished run.
+        let unfinished = matches!(rec.state, RunState::Starting | RunState::Running | RunState::NeedsApproval);
+        if rec.pinned || unfinished || !evictable(Path::new(path), branch) {
+            continue;
+        }
+        let _ = store.update_ended_run(&rec.automation_id, &rec.run_id, |stored| {
+            let (worktree, stored_branch) = if attempt == u32::MAX {
+                (&mut stored.worktree, &mut stored.branch)
+            } else {
+                let Some(earlier) = stored.earlier_attempts.iter_mut().find(|a| a.attempt == attempt) else {
+                    return false;
+                };
+                (&mut earlier.worktree, &mut earlier.branch)
+            };
+            if worktree.as_deref() != Some(path) || stored_branch.as_deref() != Some(branch) {
+                return false;
+            }
+            let Some(branch_deleted) = evict(Path::new(path), branch) else { return false };
+            *worktree = None;
+            if branch_deleted {
+                *stored_branch = None;
+            }
+            true
+        });
+    }
+}
+
+/// The checkout is on the run's own branch and holds nothing unsaved.
+fn evictable(dest: &Path, branch: &str) -> bool {
+    git(dest, &["symbolic-ref", "--quiet", "HEAD"])
+        .is_ok_and(|out| out.status.success() && text(&out).trim() == format!("refs/heads/{branch}"))
+        && is_clean(dest)
+}
+
+/// Removes an older run's checkout when it is on its own branch with nothing unsaved, after saving
+/// its `HEAD` as a snapshot. `None`: the checkout stays; else whether the branch went too.
+fn evict(dest: &Path, branch: &str) -> Option<bool> {
+    let line = |args: &[&str]| {
+        git(dest, args).ok().filter(|out| out.status.success()).map(|out| text(&out).trim().to_owned())
+    };
+    // Again, now that the store is locked: it may have changed since the first look.
+    if !evictable(dest, branch) {
+        return None;
+    }
+    let commit = head(dest).ok()??;
+    let commit = commit.trim();
+    let repository = PathBuf::from(line(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
+    let snapshot = format!("refs/ragon/snapshots/{}", dest.file_name()?.to_str()?);
+    // Create only: an older snapshot of this name is never overwritten.
+    let saved = git(&repository, &["update-ref", &snapshot, commit, ""]).is_ok_and(|out| out.status.success())
+        || line(&["rev-parse", "--verify", "--quiet", &snapshot]).as_deref() == Some(commit);
+    let removed = saved
+        && git_long(&repository, &["-c", "core.hooksPath=/dev/null", "worktree", "remove", "--", &dest.to_string_lossy()])
+            .is_ok_and(|out| out.status.success());
+    removed.then(|| delete_merged_branch(&repository, branch))
+}
+
 /// Remove a quiet checkout only while its original branch and clean tree are still there.
 pub(crate) fn remove_quiet(
     project: &Path,
@@ -136,10 +226,8 @@ pub(crate) fn remove_quiet(
         return false;
     }
 
-    let clean = git_long(dest, &["status", "--porcelain", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"])
-        .is_ok_and(|out| out.status.success() && out.stdout.is_empty());
     let snapshot = format!("refs/ragon/snapshots/{checkout_id}");
-    clean
+    is_clean(dest)
         && git(project, &["update-ref", &snapshot, original_head.trim(), ""])
             .is_ok_and(|out| out.status.success())
         && git_long(project, &["-c", "core.hooksPath=/dev/null", "worktree", "remove", "--", &dest.to_string_lossy()])

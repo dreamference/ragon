@@ -869,6 +869,12 @@ impl AutomationStore {
         crate::standin::store_finish_quiet_run(self, record, cleanup)
     }
 
+    /// Changes the record of a run that has ended and is not pinned, as it is on disk, under the
+    /// store's lock. It is written back when `change` answers `true`.
+    pub fn update_ended_run(&self, automation_id: &str, run_id: &str, change: impl FnOnce(&mut RunRecord) -> bool) -> Result<()> {
+        crate::standin::store_update_ended_run(self, automation_id, run_id, change)
+    }
+
     /// Claims `turn_id` for the run and saves the record; `false`, with nothing written, when a
     /// person's client has the turn. Exactly one of this and [`Self::claim_turn_for_person`] wins.
     pub fn claim_turn(&self, record: &mut RunRecord, turn_id: &str) -> Result<bool> {
