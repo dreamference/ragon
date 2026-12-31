@@ -415,7 +415,7 @@ def signing(tmp_path, monkeypatch):
         f'echo "$*" >> "{tmp_path}/codesign.log"\n'
         'for file in "$@"; do :; done\n'
         'case "$1" in\n'
-        '    --verify) exec grep -aq "signed by" "$file";;\n'
+        '    --verify) LC_ALL=C exec grep -aq "signed by" "$file";;\n'
         '    --force) [ -z "$REFUSE" ] || exit 1; printf "signed by %s" "$3" >> "$file";;\n'
         "    *) exit 64;;\n"
         "esac\n"
@@ -432,12 +432,6 @@ def signing(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in tools are shell scripts")
-@pytest.mark.xfail(
-    sys.platform == "darwin",
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6581: BSD grep misses the signature marker in a UTF-8 locale",
-)
 def test_a_built_tarball_is_signed_whole_and_nothing_of_it_is_started(
     tmp_path, signing, monkeypatch
 ):
