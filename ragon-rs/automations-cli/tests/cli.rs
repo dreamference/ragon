@@ -1001,6 +1001,35 @@ fn malformed_primary_index_node_blocks_mutations() {
     }
 }
 
+/// Tracker #6727: a primary that cannot be reached, or does not answer the list, is said so.
+#[test]
+#[ignore = "bug #6727"]
+fn list_and_show_say_when_the_primary_cannot_be_reached() {
+    // Bound and dropped, so nothing listens there.
+    let closed = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+    let (failing, _) = spawn_http_fixture("ragon_device=client-fixture", |_, _, _| ApiResponse { status: 500, body: json!({"error": "store is broken"}) });
+    let local = std::net::Ipv4Addr::LOCALHOST;
+    for (url, cause) in [
+        (format!("http://{local}:{closed}"), "the primary cannot be reached: "),
+        (format!("http://{local}:{failing}"), "the primary did not list its automations: store is broken"),
+        // A name that does not resolve: what a switched-off primary's name does.
+        ("http://primary.invalid:3100".to_string(), "could not resolve primary.invalid:3100"),
+    ] {
+        let mut client = Harness::new();
+        client.env.api_cookie = Some("ragon_device=client-fixture".into());
+        client.env.primary_api_url = Some(url);
+
+        let list = client.run(&["list"]);
+        assert_eq!((list.exit_code, list.stdout.as_str()), (0, "No automations.\n"));
+        assert!(list.stderr.starts_with(&format!("ragon automations list: {cause}")), "{:?}", list.stderr);
+
+        let show = client.run(&["show", "primary-job"]);
+        assert_eq!(show.exit_code, 1);
+        assert!(show.stderr.starts_with(&format!("ragon automations show: {cause}")), "{:?}", show.stderr);
+        assert!(!show.stderr.contains("not found"), "{:?}", show.stderr);
+    }
+}
+
 /// Tracker #6060: the primary lists what it can reach, and `list` names the computers it could not.
 #[test]
 fn list_names_the_owners_missing_from_a_partial_index() {
