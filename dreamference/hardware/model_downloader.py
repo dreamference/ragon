@@ -463,6 +463,8 @@ class ModelDownloader:
                 cls._remove_staging(staging)
 
         if problem:
+            # A conversion that failed leaves no tensors file, not even an earlier one.
+            tensors_file.unlink(missing_ok=True)
             # download_model goes on either way; the result says whether the file now exists.
             _say(f"⚠️  Tensorize skipped: {problem} (normal download will be used).")
             return False
