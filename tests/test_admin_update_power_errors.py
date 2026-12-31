@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from dreamference.admin.update_power_actions import (
 from dreamference.admin.update_power_actions import AdminUpdatePowerActions as Act
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_reboot_record import NodeRebootRecord
 
 OWN = "11111111-1111-4111-8111-111111111111"
 PEER = "22222222-2222-4222-8222-222222222222"
@@ -339,6 +341,34 @@ def test_power_refuses_wrong_target_busy_node_and_missing_ticket_key(
     res = Act.node_reboot({"name": OWN, "force": True})
     assert res["ok"] is False
     assert "signing key" in res["summary"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6840: a refused power request stays recorded")
+@pytest.mark.parametrize("refusal", ["caller", "helper", "ticket"])
+@pytest.mark.parametrize("action", ["reboot", "shutdown"])
+def test_a_refused_power_request_leaves_no_expected_reboot(
+    home: Path, monkeypatch: pytest.MonkeyPatch, action: str, refusal: str
+) -> None:
+    """Bug #6840: the record of an earlier restart that did happen stays."""
+    NodeRebootRecord.record(action, home, now=int(time.time()) - 60)
+    before = NodeRebootRecord.expected(home)
+
+    def issue(*_a: Any, **_k: Any) -> str:
+        if refusal == "ticket":
+            raise RootTicketError("node_id")
+        return "ticket"
+
+    monkeypatch.setattr(RootTicket, "issue", staticmethod(issue))
+    monkeypatch.setattr(
+        RootTicket,
+        "call",
+        classmethod(lambda *_a, **_k: subprocess.CompletedProcess([], 1, "", "refused")),
+    )
+    if refusal == "caller":
+        monkeypatch.setattr(Act, "POWER_CALL", lambda *_a: (False, "refused"))
+    act = Act.node_reboot if action == "reboot" else Act.node_shutdown
+    assert act({"name": OWN})["ok"] is False
+    assert NodeRebootRecord.expected(home) == before
 
 
 def test_a_rollback_that_stops_part_way_says_whether_programs_changed(
