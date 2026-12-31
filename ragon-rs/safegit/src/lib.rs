@@ -389,6 +389,8 @@ fn collect<T: Send + 'static>(
 
 /// Owns the termination handle for a Git child and its descendants.
 pub use tree::Tree as ProcessTree;
+#[cfg(windows)]
+pub use tree::resume;
 
 /// A child and every program it started.
 #[cfg(unix)]
@@ -399,6 +401,13 @@ mod tree {
         /// `child` leads a process group of its own.
         pub fn of(child: &std::process::Child) -> Self {
             Self(child.id() as i32)
+        }
+
+        /// Start `cmd`, which the caller has put in a process group of its own.
+        pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<(std::process::Child, Self)> {
+            let child = cmd.spawn()?;
+            let tree = Self::of(&child);
+            Ok((child, tree))
         }
 
         /// Only while the child has not been waited for.
@@ -425,6 +434,57 @@ mod tree {
         fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
         fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> *mut c_void;
+        fn Thread32First(snapshot: *mut c_void, entry: *mut ThreadEntry) -> i32;
+        fn Thread32Next(snapshot: *mut c_void, entry: *mut ThreadEntry) -> i32;
+        fn OpenThread(access: u32, inherit: i32, thread_id: u32) -> *mut c_void;
+        fn ResumeThread(thread: *mut c_void) -> u32;
+    }
+
+    const CREATE_SUSPENDED: u32 = 0x4;
+    const TH32CS_SNAPTHREAD: u32 = 0x4;
+    const THREAD_SUSPEND_RESUME: u32 = 0x2;
+
+    #[repr(C)]
+    struct ThreadEntry {
+        size: u32,
+        usage: u32,
+        thread_id: u32,
+        owner_process_id: u32,
+        base_priority: i32,
+        delta_priority: i32,
+        flags: u32,
+    }
+
+    /// Let a process that was created with `CREATE_SUSPENDED` run: it has one thread.
+    pub fn resume(process_id: u32) -> std::io::Result<()> {
+        // SAFETY: the snapshot and each thread handle are closed here; `entry` has its own size.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snapshot as isize == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut entry: ThreadEntry = std::mem::zeroed();
+            entry.size = std::mem::size_of::<ThreadEntry>() as u32;
+            let mut resumed = false;
+            let mut more = Thread32First(snapshot, &mut entry);
+            while more != 0 {
+                if entry.owner_process_id == process_id {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.thread_id);
+                    if !thread.is_null() {
+                        resumed |= ResumeThread(thread) != u32::MAX;
+                        CloseHandle(thread);
+                    }
+                }
+                more = Thread32Next(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+            if resumed {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("the started program could not be resumed"))
+            }
+        }
     }
 
     /// Null when Windows refuses: the caller then ends the child alone.
@@ -441,6 +501,27 @@ mod tree {
                 }
                 Self(job)
             }
+        }
+
+        /// Start `cmd` suspended, put it in the job and only then let it run, so that nothing it
+        /// starts is outside. Fails, and ends the program before it ran, when Windows refuses.
+        pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<(std::process::Child, Self)> {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_SUSPENDED);
+            let mut child = cmd.spawn()?;
+            let tree = Self::of(&child);
+            let started = if tree.0.is_null() {
+                Err(std::io::Error::other("the program could not be put in a job"))
+            } else {
+                resume(child.id())
+            };
+            if let Err(error) = started {
+                tree.kill();
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+            Ok((child, tree))
         }
 
         pub fn kill(&self) {

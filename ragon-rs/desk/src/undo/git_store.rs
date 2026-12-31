@@ -470,8 +470,7 @@ fn run_git_with_reader(
         .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd.spawn()?;
-    let tree = ragon_safegit::ProcessTree::of(&child);
+    let (mut child, tree) = ragon_safegit::ProcessTree::spawn(&mut cmd)?;
     let mut pipe = child.stdin.take().expect("piped git stdin");
     let writer = std::thread::spawn(move || io::copy(&mut input, &mut pipe));
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
@@ -1134,5 +1133,35 @@ mod git_reader_tests {
             "Git's child kept its output pipe open for {:?}",
             start.elapsed()
         );
+    }
+
+    /// Bug #6235: the program that the wrapper started is gone after the limit, not only the wrapper.
+    #[cfg(windows)]
+    #[test]
+    fn git_reader_timeout_ends_the_descendant_on_windows() {
+        use std::os::windows::process::CommandExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("pid");
+        let mut wrapper = Command::new("cmd.exe");
+        wrapper.args(["/d", "/c"]).raw_arg(
+            r#"powershell.exe -NoProfile -Command "Set-Content -LiteralPath $env:MARKER -Value $PID; Start-Sleep -Seconds 600""#,
+        );
+        wrapper.env("MARKER", &marker);
+
+        let error = run_git_with_reader(wrapper, io::empty(), Duration::from_secs(20)).unwrap_err();
+        assert!(error.to_string().contains("timed out"), "{error}");
+        let pid = fs::read_to_string(marker).unwrap().trim().to_string();
+        let filter = format!("PID eq {pid}");
+        let listed = || {
+            let output = Command::new("tasklist").args(["/nh", "/fo", "csv", "/fi", &filter]).output().unwrap();
+            assert!(output.status.success());
+            String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+        };
+        let give_up = Instant::now() + Duration::from_secs(5);
+        while listed() && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!listed(), "the program the wrapper started still runs: {pid}");
     }
 }
