@@ -749,6 +749,27 @@ fn restart_does_not_dispatch_occurrence_already_started_from_saved_queue() {
 }
 
 #[test]
+fn restart_keeps_a_queued_occurrence_due_when_a_manual_run_was_launched() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    assert!(rig.control.request_run("watch", "run-manual-1"));
+    // Run now at the very instant the hour is due: the hour's own run waits behind it.
+    rig.tick(T0 + HOUR);
+    assert_eq!(rig.machine.started, ["run-manual-1"]);
+    let mut again = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    let mut machine = Fake::new();
+    machine.alive = true;
+    machine.running = 1;
+    again.tick(&mut machine, &rig.control, T0 + HOUR + 10_000).unwrap();
+    assert!(machine.started.is_empty(), "{:?}", machine.started);
+    machine.running = 0;
+    again.tick(&mut machine, &rig.control, T0 + HOUR + 20_000).unwrap();
+    assert_eq!(machine.started.len(), 1, "the hour's run is still queued");
+    assert_ne!(machine.started[0], "run-manual-1");
+    assert_eq!(rig.records().len(), 2);
+}
+
+#[test]
 fn a_skipped_manual_run_keeps_the_run_id_the_caller_was_given() {
     let mut rig = rig(HOURLY);
     rig.machine.project_missing = true;
