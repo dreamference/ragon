@@ -1598,6 +1598,31 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             return 2;
         }
     };
+    let state = environment.state_dir();
+    // Keep the lock until the listeners are closed and their server record is removed.
+    let _instance = match auth::private_dir(&state).and_then(|()| {
+        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(state.join("serve.lock"))
+    }) {
+        Ok(file) => match file.try_lock() {
+            Ok(()) => file,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if server_file(&state).exists() {
+                    eprintln!("A Ragon web server is already running for this agent home on port {}.", running_port(&state));
+                } else {
+                    eprintln!("A Ragon web server is already starting for this agent home.");
+                }
+                return 1;
+            }
+            Err(err) => {
+                eprintln!("Could not lock {}: {err}", state.display());
+                return 1;
+            }
+        },
+        Err(err) => {
+            eprintln!("Could not open the server lock in {}: {err}", state.display());
+            return 1;
+        }
+    };
     let forward_wanted = crate::accounts_forward::wanted(cfg!(windows), lan);
     let (accounts_addr, accounts_url) =
         start_sign_in(&environment.home, &environment.codex_home, forward_wanted, &accounts_addr, std::env::var("RAGON_ACCOUNTS_URL").ok()).await;
@@ -1609,7 +1634,6 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     // The role is read again at each request; the door and the public page follow the role at start.
     let role = crate::primary_only::role(&environment.home);
     let elsewhere = matches!(role, crate::primary_only::Role::Secondary(_) | crate::primary_only::Role::Unpaired);
-    let state = environment.state_dir();
     // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports and states come from its
     // state file, read by the server at each request (node_sidecars.rs).
     let node_dir = crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR));
@@ -2583,7 +2607,6 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "bug #6607: the second server replaces the first server's record"]
     async fn a_second_serve_preserves_the_first_homes_status() {
         const CHILD: &str = "RAGON_WEB_INSTANCE_TEST_HOME";
         let Some(home) = std::env::var_os(CHILD).map(PathBuf::from) else {
