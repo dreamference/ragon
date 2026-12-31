@@ -2221,3 +2221,30 @@ fn a_run_that_waits_behind_another_run_leaves_no_note() {
     assert!(inbox_reasons(&rig).is_empty());
     assert_eq!(rig.tick(T0 + HOUR + 40 * MIN).skipped[0].1, "node busy");
 }
+
+#[test]
+#[ignore = "bug #6546"]
+fn expired_model_and_slot_waits_do_not_start_when_wake_frees_resources() {
+    // What the run waits for, and the reason its skip gives.
+    for (wait, reason) in [("model", "model down"), ("slot", "node busy"), ("place", "node busy")] {
+        let mut rig = rig(HOURLY);
+        rig.tick(T0 + 10 * MIN);
+        match wait {
+            "model" => rig.machine.model_up = false,
+            "slot" => rig.machine.running = 1,
+            _ => rig.machine.room = Ok(false),
+        }
+        let due = T0 + HOUR;
+        rig.tick(due + 10_000);
+        assert!(rig.machine.started.is_empty());
+        // No tick for 45 minutes (the machine slept); on wake the resource is there.
+        rig.machine.model_up = true;
+        rig.machine.running = 0;
+        rig.machine.room = Ok(true);
+        rig.tick(due + 45 * MIN);
+        assert!(rig.machine.started.is_empty(), "{wait}: started {:?}", rig.machine.started);
+        let skipped: Vec<_> = rig.records().into_iter().filter(|record| record.state == RunState::Skipped).collect();
+        assert_eq!(skipped.len(), 1, "{wait}");
+        assert_eq!(skipped[0].skip_reason.as_deref(), Some(reason), "{wait}");
+    }
+}
