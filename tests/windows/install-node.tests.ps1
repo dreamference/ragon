@@ -1190,15 +1190,6 @@ function Test-ClientPublishFailure {
     }
 }
 
-if (-not $Regression -or $Regression -eq 5609) { Test-KeepDataUninstall }
-if (-not $Regression -or $Regression -eq 5627) { Test-UnicodeNodeRecord }
-if (-not $Regression -or $Regression -eq 5620) { Test-ClientPublishFailure }
-if ($Regression) {
-    if ($Failures -or -not $Count) { throw "$Failures of $Count regression checks failed" }
-    Write-Host "All $Count regression checks passed."
-    return
-}
-
 if ($LateSshOnly) {
     Test-LateSshModelRollback
     Write-Host "$($Count - $Failures) of $Count late SSH checks passed"
@@ -1212,6 +1203,15 @@ if ($SshConsentOnly) {
     Test-PairingRequest
     if ($Failures) { throw "$Failures of $Count SSH consent checks failed" }
     Write-Host "All $Count SSH consent checks passed."
+    return
+}
+
+if (-not $Regression -or $Regression -eq 5609) { Test-KeepDataUninstall }
+if (-not $Regression -or $Regression -eq 5627) { Test-UnicodeNodeRecord }
+if (-not $Regression -or $Regression -eq 5620) { Test-ClientPublishFailure }
+if ($Regression) {
+    if ($Failures -or -not $Count) { throw "$Failures of $Count regression checks failed" }
+    Write-Host "All $Count regression checks passed."
     return
 }
 

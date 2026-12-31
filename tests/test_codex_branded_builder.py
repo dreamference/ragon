@@ -657,12 +657,14 @@ def test_the_patches_stay_small():
     # Tracker #1972: 0065 reads a file again after a write that failed, so that a refused first
     # attempt which changed nothing does not cost the turn its diff. Its allowance is its own size.
     assert sizes.pop("0065-failed-write-delta.patch") <= 3_827
-    # Tracker #6360: 0096 has its own allowance, its own size.
-    assert sizes.pop("0096-no-replay-of-written-patch.patch") <= 5_480
-    # Tracker #6362: 0097 has its own allowance, its own size.
-    assert sizes.pop("0097-patch-context-addition.patch") <= 834
-    # Tracker #6364: 0098 has its own allowance, its own size.
-    assert sizes.pop("0098-patch-keeps-context-text.patch") <= 3_680
+    # Tracker #6360, #6362, #6364 and patch 0100: each has its own allowance, its own size.
+    for name, allowed in (
+        ("0096-no-replay-of-written-patch.patch", 5_480),
+        ("0097-patch-context-addition.patch", 834),
+        ("0098-patch-keeps-context-text.patch", 3_680),
+        ("0100-exec-rejected-image.patch", 1_596),
+    ):
+        assert sizes.pop(name) <= allowed
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
     # `apply_patch` replaces or deletes it. Its allowance is its own size.
     assert sizes.pop("0066-move-to-the-same-file.patch") <= 7_813
@@ -736,7 +738,6 @@ def test_the_patches_stay_small():
     assert sizes.pop("0094-light-theme-contrast.patch") <= 1_950
     # #5992, #6104: `exec` fails on a session name it does not find, and names an image it dropped.
     assert sizes.pop("0095-exec-resume-missing-name.patch") <= 894
-    assert sizes.pop("0100-exec-rejected-image.patch") <= 1_596
     # #6152: keep the unreadable local-image warning restricted to the user-input boundary.
     assert sizes.pop("0101-attached-image-warning.patch") <= 1_388
     # Raised from 133,294, by what was needed, for growth in 0001 (1,047 bytes, #5854), 0002

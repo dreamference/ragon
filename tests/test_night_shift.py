@@ -4809,6 +4809,7 @@ def test_overlapping_runs_preserve_both_morning_reports(tmp_path, monkeypatch, e
     if existing:
         assert first.read_text(encoding="utf-8") == "earlier report"
 
+
 def test_a_shallow_clone_is_explained_when_the_node_refuses_it(two_nodes):
     from dreamference.night_shift import NightShiftRemote
 

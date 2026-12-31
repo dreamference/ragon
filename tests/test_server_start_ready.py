@@ -254,7 +254,8 @@ def test_stop_before_the_launch_starts_no_engine(start, monkeypatch, during):
     monkeypatch.setattr(VLLMServerManager, "stop_server", lambda self, port=8000, **_: True)
     monkeypatch.setattr(ApiSidecars, "stop_on_node", classmethod(lambda cls: []))
     monkeypatch.setattr(
-        "dreamference.hardware.download_model", stop_once if during == "download" else lambda *a, **k: None
+        "dreamference.hardware.download_model",
+        stop_once if during == "download" else lambda *a, **k: None,
     )
     if during == "sidecar setup":
         monkeypatch.setattr(DreamferenceCLIController, "_ensure_node_sidecars", stop_once)

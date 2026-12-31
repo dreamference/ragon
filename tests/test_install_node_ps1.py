@@ -557,6 +557,82 @@ def test_node_uninstall_stops_its_public_web_service_before_removing_tree() -> N
     assert done.returncode == 0, done.stdout + done.stderr
 
 
+NODE_CASES = Path(__file__).parent / "windows" / "install-node.tests.ps1"
+LATE_SSH_CHECK = "ok   a late SSH failure puts the replaced models back"
+SSH_CONSENT_CHECKS = (
+    "ok   the validated content contains the new block and is installed",
+    "ok   undo removes only the owned SSH configuration and receipt",
+)
+UNRELATED_CHECKS = (
+    "uninstall keeps the model weights",
+    "the recorded choice path round-trips",
+    "failed publication keeps the launcher at its original path",
+)
+
+
+def test_the_ssh_groups_are_chosen_before_the_cases_every_run_makes() -> None:
+    """`-LateSshOnly` and `-SshConsentOnly` run their own group alone (tracker #5929, #5930)."""
+    lines = NODE_CASES.read_text(encoding="utf-8").splitlines()
+    every_run = [
+        "if (-not $Regression -or $Regression -eq 5609) { Test-KeepDataUninstall }",
+        "if (-not $Regression -or $Regression -eq 5627) { Test-UnicodeNodeRecord }",
+        "if (-not $Regression -or $Regression -eq 5620) { Test-ClientPublishFailure }",
+    ]
+    order = ["if ($LateSshOnly) {", "if ($SshConsentOnly) {", *every_run, "if ($Regression) {"]
+    places = [lines.index(line) for line in order]
+    assert places == sorted(places)
+    # Nothing is called between the first group's switch and the end of the second one but the groups.
+    between = [
+        line.strip() for line in lines[places[0] : places[2]] if line.strip().startswith("Test-")
+    ]
+    assert between == [
+        "Test-LateSshModelRollback",
+        "Test-SshConsent",
+        "Test-SshdRemoval",
+        "Test-PairingRequest",
+    ]
+
+
+def _node_cases(*switches: str) -> str:
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    command = [pwsh, "-NoProfile", "-File", str(NODE_CASES), *switches]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done.stdout
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+def test_each_ssh_switch_reports_its_own_checks_and_no_others() -> None:
+    """The group's own assertions are in the output; the other group's and the unrelated ones are not."""
+    late, consent = _node_cases("-LateSshOnly"), _node_cases("-SshConsentOnly")
+    assert LATE_SSH_CHECK in late
+    for check in SSH_CONSENT_CHECKS:
+        assert check in consent
+        assert check not in late
+    assert LATE_SSH_CHECK not in consent
+    for check in UNRELATED_CHECKS:
+        assert check not in late
+        assert check not in consent
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+@pytest.mark.parametrize(
+    ("number", "check"),
+    [
+        ("5609", "ok   uninstall keeps the model weights"),
+        ("5627", "ok   the recorded choice path round-trips"),
+        ("5620", "ok   failed publication keeps the launcher at its original path"),
+    ],
+)
+def test_a_regression_number_still_picks_its_own_case(number: str, check: str) -> None:
+    """The switches in front of them leave `-Regression N` as it was."""
+    output = _node_cases("-Regression", number)
+    assert check in output
+    assert "regression checks passed" in output
+    assert LATE_SSH_CHECK not in output
+
+
 def test_a_command_s_status_is_not_written_as_the_number_of_a_stream() -> None:
     """`echo 1> file` is "stream 1 goes to the file" for cmd: the file is empty, the status lost (tracker #3737)."""
     for script in [*sorted((ROOT / "tests" / "windows").glob("*.ps1")), ROOT / "install.ps1"]:
