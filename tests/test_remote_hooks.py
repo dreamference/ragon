@@ -522,10 +522,14 @@ def test_renewal_copies_a_new_leaf_for_the_listener_and_sends_nothing_to_the_box
     )
 
 
-def test_renew_repairs_a_certificate_left_without_its_key(world, monkeypatch):
+@pytest.mark.parametrize("old_key_exists", [True, False], ids=["stale-key", "missing-key"])
+def test_renew_repairs_a_certificate_left_without_its_key(world, monkeypatch, old_key_exists):
     assert RemoteHooks.on() == 0
     key = RemoteSettings.folder() / "hooks_key.pem"
-    RemoteSettings.write_private("hooks_key.pem", KEY_TEXT.replace("key-1", "key-0"))
+    if old_key_exists:
+        RemoteSettings.write_private("hooks_key.pem", KEY_TEXT.replace("key-1", "key-0"))
+    else:
+        key.unlink()
     world.cert = CERT_TEXT.replace("leaf-1", "leaf-2")
     write = RemoteSettings.write_private.__func__
 

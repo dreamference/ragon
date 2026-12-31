@@ -8,5 +8,5 @@ prepare_run_python || exit 1
 # The runner's checkout is read only.
 copy_source . || exit 1
 cd "$fixture/source"
-run_pytest 1 tests/test_remote_hooks.py::test_renew_repairs_a_certificate_left_without_its_key
+run_pytest 2 tests/test_remote_hooks.py::test_renew_repairs_a_certificate_left_without_its_key
 finish_run
