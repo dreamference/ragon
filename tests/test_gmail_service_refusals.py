@@ -231,6 +231,103 @@ def test_a_refresh_that_returns_no_access_token_drops_the_account(tmp_path, monk
     assert (tmp_path / CREDENTIALS_NAME).read_text(encoding="utf-8") == before
 
 
+@pytest.fixture
+def failed_primary(monkeypatch, tmp_path):
+    monkeypatch.setattr(svc_mod, "CONFIG_DIR", str(tmp_path))
+    primary = "primary@example.com"
+    scopes = [svc_mod.GMAIL_SCOPE, DRIVE_SCOPE, svc_mod.CALENDAR_SCOPE]
+    assert GmailSearchService.save_token(
+        primary, "old", 0, refresh_token="refresh", scopes=scopes
+    )
+
+    def refresh(cls, grant):
+        raise urllib.error.URLError("timed out")
+
+    monkeypatch.setattr(GmailSearchService, "_token_reply", classmethod(refresh))
+    return primary
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6340: missing refresh refusal")
+@pytest.mark.parametrize("operation", [GmailSearchService.send_file, GmailSearchService.upload_file])
+def test_writes_refuse_an_unavailable_first_account(monkeypatch, failed_primary, operation):
+    assert GmailSearchService.save_token(
+        "secondary@example.com", "current", 3600, scopes=[svc_mod.GMAIL_SCOPE, DRIVE_SCOPE]
+    )
+    attempted = []
+
+    def provider(request, timeout):
+        attempted.append(request)
+        return _Response(b'{"id":"fixture","name":"report.txt"}')
+
+    monkeypatch.setattr(svc_mod.GoogleWorkspaceReader, "opener", staticmethod(provider))
+    answer = operation({"to": ["recipient@example.com"], "name": "report.txt"}, b"fixture")
+    assert not attempted
+    assert failed_primary in answer["error"]
+    assert "refresh" in answer["error"].lower()
+
+
+class _EmptyMailbox:
+    literal = None
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def authenticate(self, *args):
+        pass
+
+    def list(self):
+        return "OK", []
+
+    def select(self, *args, **kwargs):
+        return "OK", []
+
+    def uid(self, *args):
+        return "OK", [b""]
+
+    def logout(self):
+        pass
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6340: omitted refresh errors")
+@pytest.mark.parametrize("app", ["gmail", "drive", "calendar"])
+@pytest.mark.parametrize("with_secondary", [True, False], ids=["partial", "none-available"])
+def test_search_reports_account_with_failed_refresh(
+    monkeypatch, failed_primary, app, with_secondary
+):
+    scopes = [svc_mod.GMAIL_SCOPE, DRIVE_SCOPE, svc_mod.CALENDAR_SCOPE]
+    if with_secondary:
+        assert GmailSearchService.save_token(
+            "secondary@example.com", "current", 3600, scopes=scopes
+        )
+
+    class EmptyReply(_Response):
+        status = 200
+
+    monkeypatch.setattr(svc_mod.imaplib, "IMAP4_SSL", _EmptyMailbox)
+    monkeypatch.setattr(
+        svc_mod.GoogleWorkspaceReader,
+        "opener",
+        staticmethod(lambda request, timeout: EmptyReply(b"{}")),
+    )
+
+    if app == "gmail":
+        answer = GmailSearchService.search("invoice", 5)
+    elif app == "drive":
+        answer = GmailSearchService.workspace("/drive/search", {"q": ["invoice"]})
+    else:
+        answer = GmailSearchService.workspace("/calendar/events", {})
+
+    assert [failure["account"] for failure in answer.get("errors", [])] == [failed_primary]
+    assert "refresh" in answer["errors"][0]["error"].lower()
+    if with_secondary:
+        assert set(answer) == {
+            {"gmail": "messages", "drive": "files", "calendar": "events"}[app],
+            "errors",
+        }
+    else:
+        assert failed_primary in answer["error"]
+        assert "refresh" in answer["error"].lower()
+
+
 def test_a_current_token_that_does_not_unseal_is_not_handed_out(tmp_path, monkeypatch):
     directory = str(tmp_path)
     good = GmailSearchService._seal("tok-good", directory)
