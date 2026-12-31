@@ -1124,6 +1124,9 @@ mod tests {
     fn an_evicted_conversation_still_loses_its_window() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::mpsc;
+        // Both ends of a full table are in this process: more files than a Mac's default limit of 256.
+        #[cfg(target_os = "macos")]
+        crate::turn::ensure_macos_fd_headroom();
         let home = tempfile::tempdir().unwrap();
         let broker = Broker::bind(home.path()).unwrap();
         let fake = Fake::default();
