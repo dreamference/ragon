@@ -101,6 +101,20 @@ pub(crate) mod testing {
     use crate::fetch::{self, Fetched};
     use std::io::Write;
 
+    /// Writes a script that a test starts, through a shell. Had this process the file open for writing, so
+    /// might a child that a test beside this one starts at that moment, and the kernel would refuse to run it
+    /// ("Text file busy", #4493).
+    #[cfg(unix)]
+    pub fn write_script(path: &Path, text: &str) {
+        let wrote = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .arg(text)
+            .status()
+            .unwrap();
+        assert!(wrote.success(), "{wrote}");
+    }
+
     /// A transport that must never be reached (the air-gap tests).
     pub struct NoNetwork;
 

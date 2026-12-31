@@ -254,13 +254,10 @@ mod tests {
     /// A desk root whose python is a script that exits 0, so a check reaches its end.
     #[cfg(unix)]
     fn installed_desk(home: &Path) {
-        use std::os::unix::fs::PermissionsExt;
         let root = home.join("desk");
         fs::create_dir_all(root.join("python/bin")).unwrap();
         fs::create_dir_all(root.join("bin")).unwrap();
-        let python = root.join("python/bin/python3");
-        fs::write(&python, b"#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        env::testing::write_script(&root.join("python/bin/python3"), "#!/bin/sh\nexit 0\n");
         fs::write(root.join("bin/desk_tool.py"), b"").unwrap();
     }
 

@@ -588,7 +588,6 @@ fn retention_drops_snapshots_past_30_days_and_caps_store_bytes_oldest_first() {
 #[cfg(unix)]
 #[test]
 fn user_git_repo_and_hostile_config_hooks_attributes_and_gitignore_never_run_or_change() {
-    use std::os::unix::fs::PermissionsExt;
 
     let fx = Fixture::new();
     let tools = fx.user_home.join("evil-tools");
@@ -597,12 +596,7 @@ fn user_git_repo_and_hostile_config_hooks_attributes_and_gitignore_never_run_or_
 
     let make_script = |dir: &Path, name: &str| -> String {
         let p = dir.join(name);
-        fs::write(
-            &p,
-            format!("#!/bin/sh\necho {name} >> '{}'\ncat\n", marker.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::env::testing::write_script(&p, &format!("#!/bin/sh\necho {name} >> '{}'\ncat\n", marker.display()));
         p.display().to_string()
     };
 

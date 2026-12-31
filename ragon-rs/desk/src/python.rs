@@ -52,7 +52,6 @@ mod tests {
     use super::*;
     use crate::env::testing;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     fn install_fake(home: &Path, script: &str) {
         let bin = home.join("desk/bin");
@@ -60,9 +59,7 @@ mod tests {
         fs::create_dir_all(home.join("desk/python/bin")).unwrap();
         fs::write(home.join("desk/python/bin/python3"), b"").unwrap();
         fs::write(bin.join("desk_tool.py"), b"").unwrap();
-        let launcher = bin.join("python3");
-        fs::write(&launcher, script).unwrap();
-        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+        testing::write_script(&bin.join("python3"), script);
     }
 
     #[test]
