@@ -105,7 +105,7 @@ export type FromView =
   | { type: "worktree/bind"; checkout: string; thread: string }
   | { type: "worktree/list"; sourceCwd: string; root: string | null }
   | ({ type: "worktree/cleanup" } & import("./worktree-cleanup").CleanupRequest)
-  | { type: "worktree/remove"; sourceCwd: string; checkout: string; root: string | null; snapshot: string | null; preview?: boolean; confirmedIgnored?: number; leaving?: string }
+  | ({ type: "worktree/remove" } & import("./worktree-cleanup").RemoveRequest)
   | { type: "worktree/restore"; sourceCwd: string; snapshot: string; root: string | null }
   | { type: "worktree/branch"; checkout: string; name: string }
   | { type: "worktree/reservation"; operation: "move" | "use"; thread: string | null; roots: string[]; reservation?: string }

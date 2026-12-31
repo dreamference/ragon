@@ -1,9 +1,18 @@
 import path from "node:path";
-import type { FromView } from "./api";
 import type { Prefs } from "./prefs";
 import * as userFs from "./userfs";
 import * as worktree from "./worktree";
 import { ACROSS_REPOS_KEY, cleanupPool, cleanupVictims, protectedOwners, worktreeSettings } from "../../ui/src/worktrees";
+
+export interface RemoveRequest {
+  sourceCwd: string;
+  checkout: string;
+  root: string | null;
+  snapshot: string | null;
+  preview?: boolean;
+  confirmedIgnored?: number;
+  leaving?: string;
+}
 
 export interface CleanupRequest {
   sourceCwd: string;
@@ -64,7 +73,7 @@ export class WorktreeCleanup {
   }
 
   remove(
-    message: Extract<FromView, { type: "worktree/remove" }>,
+    message: RemoveRequest,
     prefs: Pick<Prefs, "readWorktreeProtection">,
     resolveFolder: (source: string) => Promise<string>,
     resolveRoot: (root: string | null) => string,
