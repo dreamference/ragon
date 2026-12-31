@@ -545,6 +545,22 @@ async fn wait_for_airgap(airgapped: &Arc<dyn Fn() -> bool + Send + Sync>) {
     }
 }
 
+/// How long an album waits for its next part. Telegram sends the parts together, one update each.
+const ALBUM_QUIET: Duration = Duration::from_secs(1);
+
+/// The parts of an album read so far; one question when no further part comes.
+struct Album {
+    chat_id: i64,
+    /// Telegram's `media_group_id`.
+    group: String,
+    /// The hub's key, resolved once for the album: a second look could open a second topic.
+    key: String,
+    text: String,
+    attachments: Vec<Media>,
+    dropped: Vec<String>,
+    last_part: Instant,
+}
+
 /// Reads updates and hands paired users' messages to the hub.
 pub struct Poller {
     pub api: TelegramApi,
@@ -575,6 +591,7 @@ pub struct Poller {
     shown_topics: Option<Arc<AtomicBool>>,
     stop: Option<watch::Receiver<bool>>,
     status: Option<watch::Sender<RuntimeState>>,
+    albums: Vec<Album>,
 }
 
 /// A new topic's name until the thread's first message names it.
@@ -602,6 +619,7 @@ impl Poller {
             shown_topics: None,
             stop: None,
             status: None,
+            albums: Vec::new(),
         }
     }
 
@@ -732,12 +750,15 @@ impl Poller {
         let mut backoff = Duration::from_secs(1);
         loop {
             if self.stop.as_ref().is_some_and(|rx| *rx.borrow()) {
+                self.send_albums(|_| true);
                 return;
             }
             if self.load_config().is_none() {
                 return;
             }
             if (self.airgapped)() {
+                // The hub says that the network is off; nothing is held back for later.
+                self.send_albums(|_| true);
                 self.set_status(RuntimeState::PausedAirgapped);
                 tokio::select! {
                     () = tokio::time::sleep(Duration::from_millis(500)) => {}
@@ -774,7 +795,8 @@ impl Poller {
             }
             let params = json!({
                 "offset": offset,
-                "timeout": POLL_TIMEOUT_S,
+                // A short poll while an album is held, so that it goes on after `ALBUM_QUIET`.
+                "timeout": if self.albums.is_empty() { POLL_TIMEOUT_S } else { ALBUM_QUIET.as_secs() },
                 "allowed_updates": ["message", "callback_query", "stopped_message_generation"],
             });
             let outcome = tokio::select! {
@@ -783,7 +805,11 @@ impl Poller {
                     self.set_status(RuntimeState::PausedAirgapped);
                     continue;
                 }
-                () = wait_for_stop(&mut self.stop) => return,
+                () = wait_for_stop(&mut self.stop) => {
+                    // Its updates are already confirmed to Telegram.
+                    self.send_albums(|_| true);
+                    return;
+                }
             };
             match outcome {
                 Ok(updates) => {
@@ -797,8 +823,10 @@ impl Poller {
                         }
                         self.handle(&update).await;
                     }
+                    self.send_albums(|album| album.last_part.elapsed() >= ALBUM_QUIET);
                 }
                 Err(err) => {
+                    self.send_albums(|_| true);
                     if err.description.contains("Unauthorized") {
                         self.set_status(RuntimeState::Unauthorized);
                     } else {
@@ -815,8 +843,25 @@ impl Poller {
         }
     }
 
-    /// One update.
+    /// Hands the albums that are `due` to the hub.
+    fn send_albums(&mut self, due: impl Fn(&Album) -> bool) {
+        let mut i = 0;
+        while i < self.albums.len() {
+            if !due(&self.albums[i]) {
+                i += 1;
+                continue;
+            }
+            let Album { key, text, attachments, dropped, .. } = self.albums.remove(i);
+            let _ = self.hub.send(Inbound::Media { chat: key, text, attachments, dropped });
+        }
+    }
+
+    /// One update. A part of an album is held for [`Poller::run`] to hand on.
     pub async fn handle(&mut self, update: &Value) {
+        // Whatever else arrives from a chat (a `/stop`, a next question) goes after its album.
+        let from = update.pointer("/message/chat/id").or_else(|| update.pointer("/callback_query/message/chat/id")).and_then(Value::as_i64);
+        let group = update.pointer("/message/media_group_id").and_then(Value::as_str);
+        self.send_albums(|album| from.is_none_or(|chat| chat == album.chat_id) && group != Some(album.group.as_str()));
         let paired = paired_users(&self.dir, self.accounts);
         if let Some(message) = update.get("message") {
             let Some(chat_id) = message.pointer("/chat/id").and_then(Value::as_i64) else { return };
@@ -885,7 +930,11 @@ impl Poller {
                 let _ = self.hub.send(Inbound::Text { chat: key, text });
                 return;
             }
-            let key = topic_key(chat_id, self.resolve_topic(chat_id, message_topic).await);
+            let held = self.albums.iter().position(|album| album.chat_id == chat_id && group == Some(album.group.as_str()));
+            let key = match held {
+                Some(i) => self.albums[i].key.clone(),
+                None => topic_key(chat_id, self.resolve_topic(chat_id, message_topic).await),
+            };
             let caption = message.get("caption").and_then(Value::as_str).unwrap_or_default().trim().to_string();
             let mut attachments = Vec::new();
             for file in files {
@@ -895,7 +944,22 @@ impl Poller {
                 }
             }
             let text = if text.is_empty() { caption } else { text };
-            let _ = self.hub.send(Inbound::Media { chat: key, text, attachments, dropped });
+            let Some(group) = group else {
+                let _ = self.hub.send(Inbound::Media { chat: key, text, attachments, dropped });
+                return;
+            };
+            let last_part = Instant::now();
+            let Some(i) = held else {
+                self.albums.push(Album { chat_id, group: group.to_string(), key, text, attachments, dropped, last_part });
+                return;
+            };
+            let album = &mut self.albums[i];
+            if album.text.is_empty() {
+                album.text = text;
+            }
+            album.attachments.extend(attachments);
+            album.dropped.extend(dropped);
+            album.last_part = last_part;
         } else if let Some(query) = update.get("callback_query") {
             if is_group(query.pointer("/message/chat/type").and_then(Value::as_str)) {
                 if !self.groups {

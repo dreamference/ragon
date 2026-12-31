@@ -165,7 +165,6 @@ async fn a_dropped_pairing_is_told_to_pair_again_once_and_not_again_after_a_rest
 
 /// Telegram sends an album as one update a photo, with the caption on one of them; the model gets one
 /// question with every photo. The parts come in two polls here.
-#[ignore = "bug #6568"]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_captioned_album_is_one_question() {
     let answer: Answer = Arc::new(|method, body, index| match method {
@@ -189,6 +188,25 @@ async fn a_captioned_album_is_one_question() {
     assert_eq!(bytes, [b"BYTES:photos/p0.jpg".as_slice(), b"BYTES:photos/p1.jpg"]);
     assert!(dropped.is_empty());
     assert!(more.is_err(), "a second question: {more:?}");
+}
+
+/// What the chat sends after an album does not overtake it.
+#[tokio::test]
+async fn a_message_after_an_album_reaches_the_hub_after_it() {
+    let answer: Answer = Arc::new(|method, body, _| match method {
+        "getFile" => ok(json!({ "file_id": body["file_id"], "file_path": "photos/p.jpg" })),
+        _ => ok(json!({ "message_id": 1 })),
+    });
+    let (_stand, api) = stand_in(answer).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api, scratch("album-order"), hub);
+    poller.handle(&album_part(0, "compare these")).await;
+    poller.handle(&album_part(1, "")).await;
+    assert!(inbound.try_recv().is_err());
+    poller.handle(&private_message(111, "and the price?")).await;
+    let Inbound::Media { attachments, .. } = inbound.try_recv().unwrap() else { panic!("not media") };
+    assert_eq!(attachments.len(), 2);
+    assert_eq!(inbound.try_recv().unwrap(), Inbound::Text { chat: "telegram:111".into(), text: "and the price?".into() });
 }
 
 /// One photo of the album `77`, in the paired private chat.
