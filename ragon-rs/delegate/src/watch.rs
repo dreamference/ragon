@@ -2183,12 +2183,13 @@ mod tests {
 
     #[test]
     fn curl_allowlist_rejects_multibyte_leading_char_without_panic() {
+        let url = format!("http://{}:8000/health", std::net::Ipv4Addr::LOCALHOST);
         for command in [
-            "curl \u{2013}s http://127.0.0.1:8000/health",
-            "curl \u{201c}http://127.0.0.1:8000/health\u{201d}",
+            format!("curl \u{2013}s {url}"),
+            format!("curl \u{201c}{url}\u{201d}"),
         ] {
             assert!(
-                matches!(parse_and_check_allowlisted_command(command), Err(WatchError::NotAllowed(_))),
+                matches!(parse_and_check_allowlisted_command(&command), Err(WatchError::NotAllowed(_))),
                 "{command}"
             );
         }
