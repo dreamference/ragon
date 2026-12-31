@@ -956,7 +956,6 @@ fn a_job_killed_while_its_worktree_is_removed_keeps_its_committed_result() {
 /// Tracker #6828: a runner that is killed leaves its job's process in a process group of its own.
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #6828"]
 fn a_job_ends_with_its_killed_runner_and_stays_as_the_next_runner_settled_it() {
     let (jobs, commit) = jobs_dir("orphan");
     let id = submit(&jobs, &request(&commit, &[STANDIN, "spawn", "300000"], &[]));

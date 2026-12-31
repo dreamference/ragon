@@ -318,6 +318,10 @@ impl<S: Spawner> Runner<S> {
         let mut argv = self.exec_prefix.clone();
         argv.extend(["--jobs-dir".to_string(), self.store.root.display().to_string()]);
         argv.extend(self.sandbox.to_args());
+        // On Windows the job is in a Job Object of its runner, which ends it.
+        if cfg!(unix) {
+            argv.extend(["--runner-pid".to_string(), std::process::id().to_string()]);
+        }
         if let Some(service) = &self.service {
             argv.extend(["--service".to_string(), service.clone()]);
         }

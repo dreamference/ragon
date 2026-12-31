@@ -387,6 +387,21 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
     }
 }
 
+/// Asks the job `id` to stop once this process is no longer the child of its runner `runner`: a runner
+/// that is killed takes nothing with it on Unix, and nobody would apply the job's limits any more.
+#[cfg(unix)]
+pub fn stop_with_runner(store: &Store, id: &str, runner: u32) {
+    let Ok(stop_file) = store.job_dir(id).map(|dir| dir.join(JOB_STOP_FILE)) else { return };
+    std::thread::spawn(move || {
+        while std::os::unix::process::parent_id() == runner {
+            std::thread::sleep(LOOK);
+        }
+        while std::fs::write(&stop_file, "the job was stopped without a result: its runner ended\n").is_err() {
+            std::thread::sleep(LOOK);
+        }
+    });
+}
+
 fn stop_requested(stop_file: &Path) -> Option<String> {
     let text = std::fs::read_to_string(stop_file).ok()?;
     let note = text.trim();
@@ -696,7 +711,8 @@ fn stopped(record: &mut Value, note: String) -> i32 {
 }
 
 /// Writes the job's final state: `cancelled` stays (a cancel raced the end), otherwise done or
-/// failed by the code. Returns the record as written.
+/// failed by the code. A job that the next runner settled stays as it is, with the files its note
+/// names. Returns the record as it is on disk.
 ///
 /// # Errors
 /// The record could not be written.
@@ -704,6 +720,9 @@ fn finish(store: &Store, id: &str, record: &mut Value, code: i32, started: Insta
     let wall = started.elapsed().as_secs();
     let finished = now();
     store.update(id, |current| {
+        if jobs::is_final(jobs::status_of(current)) && jobs::status_of(current) != "cancelled" {
+            return;
+        }
         let status = if jobs::status_of(current) == "cancelled" {
             "cancelled"
         } else if code == 0 {
@@ -1141,7 +1160,6 @@ mod tests {
 
     /// Tracker #6828: the next runner settles the job while its test still runs, and the test passes.
     #[test]
-    #[ignore = "bug #6828"]
     fn a_settled_job_stays_as_it_was_settled() {
         let root = std::env::temp_dir().join(format!("rsj-settled-{}", std::process::id()));
         let id = "20261231-0000-001";

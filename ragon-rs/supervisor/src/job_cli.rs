@@ -8,7 +8,8 @@
 //!   exits with the job's code;
 //! - `fetched <id>` starts the short keep, `cancel <id>` stops a job;
 //! - `exec [--sandbox none|unelevated] [--ragon P] [--permission-profile N] <id>` runs one job
-//!   (the runner starts it in the job's Job Object, with `--service NAME` when it is that service's);
+//!   (the runner starts it in the job's Job Object, with `--service NAME` when it is that service's; on Unix with
+//!   `--runner-pid PID`: the job stops when that process is no longer its parent);
 //! - `runner [--once]` runs the queue in this process (the supervisor runs it as a thread with
 //!   `server run --jobs-dir D`, not on Windows); `--service NAME` runs it as that Windows service (src/job_service.rs);
 //! - `prune` removes the jobs whose keep is over.
@@ -27,7 +28,7 @@ use crate::json::{self, Value};
 
 const USAGE: &str = "usage: server job <submit|list|status|logs|fetched|cancel|exec|runner|prune> \
 [--jobs-dir D] [--offset N] [--follow] [--once] [--sandbox none|unelevated|seatbelt] [--ragon P] \
-[--permission-profile N] [--service NAME] [--xcode-select P] [--socket P] [--job-uid UID] [<id>]";
+[--permission-profile N] [--service NAME] [--runner-pid PID] [--xcode-select P] [--socket P] [--job-uid UID] [<id>]";
 
 /// The Mac node's jobs folder (specs/DREAMFERENCE_MAC_NODE.md §4.5).
 pub const MAC_JOBS_DIR: &str = "/Library/Application Support/Ragon/jobs";
@@ -75,6 +76,8 @@ struct JobOptions {
     follow: bool,
     once: bool,
     service: Option<String>,
+    #[cfg(unix)]
+    runner_pid: Option<u32>,
     sandbox: Option<String>,
     ragon: Option<PathBuf>,
     profile: Option<String>,
@@ -95,6 +98,8 @@ fn parse(args: &[String]) -> Result<JobOptions, String> {
             "--follow" | "-f" => opts.follow = true,
             "--once" => opts.once = true,
             "--service" => opts.service = Some(value("--service")?),
+            #[cfg(unix)]
+            "--runner-pid" => opts.runner_pid = Some(value("--runner-pid")?.parse().map_err(|_| "--runner-pid needs a number".to_string())?),
             "--sandbox" => opts.sandbox = Some(value("--sandbox")?),
             "--ragon" => opts.ragon = Some(PathBuf::from(value("--ragon")?)),
             "--permission-profile" => opts.profile = Some(value("--permission-profile")?),
@@ -181,6 +186,10 @@ pub fn run(args: &[String], airgapped: Option<AirgapReader>) -> i32 {
                 #[cfg(windows)]
                 if let Some(Err(e)) = opts.service.as_deref().map(crate::windows_service::allow_identify) {
                     eprintln!("cannot let the node's service identify this job: {e}");
+                }
+                #[cfg(unix)]
+                if let Some(runner) = opts.runner_pid {
+                    job_exec::stop_with_runner(&store, &id, runner);
                 }
                 let mut permit = job_service::Permit::new(level_of(opts.service.clone(), airgapped));
                 job_exec::execute(&store, &id, &sandbox, &mut permit)
