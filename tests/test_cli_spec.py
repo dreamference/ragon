@@ -562,6 +562,7 @@ def test_docs_do_not_call_sglang_the_default_model_engine() -> None:
             problems.append(f"{path}: {claim}")
     assert not problems, "The default model uses ragon-serve. Stale claims:\n" + "\n".join(problems)
 
+
 @pytest.mark.parametrize("explicit", [[], ["--port", "9124"]])
 def test_server_start_resolves_the_configured_port(monkeypatch, explicit):
     monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", "http://localhost:9123")

@@ -101,6 +101,7 @@ def test_the_stand_in_for_sudo_reads_what_is_piped_to_it(tmp_path: Path) -> None
     done, _ = _run_install(tmp_path, "aarch64", {}, script=late)
     assert done.returncode == 0, done.stderr
 
+
 @pytest.mark.parametrize("issue", [4841, 4842, 4843, 4846, 4847, 4848, 4849])
 def test_code_index_issue_runner_receipts_a_failed_check(tmp_path: Path, issue: int) -> None:
     import os
@@ -113,9 +114,15 @@ def test_code_index_issue_runner_receipts_a_failed_check(tmp_path: Path, issue: 
     assert runner.is_file() and os.access(runner, os.X_OK)
     result = subprocess.run(
         [str(runner)],
-        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "RUN_HEAD": "fixture",
-             "RUN_PLATFORM": "linux"},
-        capture_output=True, text=True, check=False,
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "RUN_HEAD": "fixture",
+            "RUN_PLATFORM": "linux",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert result.returncode == 1
     assert result.stdout.splitlines()[-1] == (
