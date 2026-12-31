@@ -7,15 +7,19 @@ import sqlite3
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import pytest
 import requests
+from bound_home import bind
 from remote_conform import MockModel, environment, write_config
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.audit.sync_egress_audit import PAIRING_CODE
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 USER, PASSWORD = "alice", "correct horse battery staple"
+TLS_DIR = Path(".local/share/dreamference/tls")
 
 
 def run_cli(binary, env, *args):
@@ -116,6 +120,9 @@ def test_sync_cli_applies_hub_actions_to_saved_session(claim, tmp_path):
     node_id = node / ".config" / "dreamference" / "node-id"
     node_id.parent.mkdir(parents=True)
     node_id.write_text("test-node\n")
+    # The device syncs only with the primary it is signed in to, over that machine's certificate.
+    tls = ModelGateTls.ensure(node / TLS_DIR, ["localhost", "127.0.0.1"])
+    bind(device / "codex", "test-node", Path(tls) / "ca.pem", "account")
     port = str(claim())
     base = f"http://localhost:{port}"
 
