@@ -519,7 +519,7 @@ def test_a_second_run_preserves_leftovers_claimed_by_the_owner(tmp_path, capsys,
 
 
 def test_a_second_run_keeps_what_the_root_does_not_hold(tmp_path, capsys):
-    home, store, before, again, restore = _killed_move(tmp_path, 0)
+    home, store, _, again, restore = _killed_move(tmp_path, 0)
     changed = next((home / "sessions").rglob(f"rollout-*-{THEIR_SIGNAL}.jsonl"))
     changed.write_text(changed.read_text(encoding="utf-8") + "{}\n", encoding="utf-8")
     left = AccountsThreadMove.manifest(home)
@@ -528,7 +528,70 @@ def test_a_second_run_keeps_what_the_root_does_not_hold(tmp_path, capsys):
     assert summary["finish"] == summary["moved"] == summary["already"] == []
     assert "--restore" in {u["id"]: u["reason"] for u in summary["uncertain"]}[THEIR_SIGNAL]
     assert AccountsThreadMove.manifest(home) == left
-    assert _admin(store, restore) == 0
+    root = tmp_path / "root"
+    root_before = AccountsThreadMove.manifest(root)
+    assert _admin(store, restore) == 1
+    assert AccountsThreadMove.manifest(home) == left
+    assert AccountsThreadMove.manifest(root) == root_before
+
+
+def _edit_title(top, thread):
+    with contextlib.closing(sqlite3.connect(top / "state_5.sqlite")) as db, db:
+        done = db.execute("UPDATE threads SET title='later edit' WHERE id=?", (thread,))
+        assert done.rowcount == 1
+
+
+def _edit_index(top, _thread):
+    index = top / "history.jsonl"
+    index.write_bytes(index.read_bytes().replace(b'"ts":', b'"at":', 1))
+
+
+def _edit_file(top, thread):
+    next((top / "sessions").rglob(f"rollout-*-{thread}.jsonl")).unlink()
+
+
+@pytest.mark.parametrize("finished", [False, True])
+@pytest.mark.parametrize("side", ["home", "root"])
+@pytest.mark.parametrize("edit", [_edit_title, _edit_index, _edit_file])
+def test_a_killed_move_is_not_undone_over_later_work(tmp_path, capsys, finished, side, edit):
+    home, store, _, again, restore = _killed_move(tmp_path, 1)
+    root = tmp_path / "root"
+    if finished:
+        assert _admin(store, again) == 0
+    top, thread = (home, OWNER_SIGNAL) if side == "home" else (root, THEIR_SIGNAL)
+    kept = AccountsThreadMove._content(top)
+    edit(top, thread)
+    assert AccountsThreadMove._content(top) != kept
+    before = [AccountsThreadMove._content(path) for path in (home, root)]
+    capsys.readouterr()
+    assert _admin(store, restore) == 1
+    assert "was used since the move was stopped" in "".join(capsys.readouterr())
+    assert [AccountsThreadMove._content(path) for path in (home, root)] == before
+    assert not list(tmp_path.glob(".removed-*"))
+
+
+def test_a_restore_reads_the_manifest_again_when_it_holds_the_homes(tmp_path, capsys):
+    home = _home(tmp_path)
+    before = AccountsThreadMove.manifest(home)
+    store, move = _move_command(tmp_path, home)
+    manifest = tmp_path / "m1.json"
+    args = ["--manifest", str(manifest), "--backup", str(tmp_path / "b1")]
+    assert _admin(store, [*move, *args]) == 0
+    finished = json.loads(manifest.read_text(encoding="utf-8"))
+    unfinished = {k: v for k, v in finished.items() if k not in ("after", "afterContent")}
+    restore = ["user", "move-threads", "erin", "--restore", str(manifest)]
+    manifest.write_text(json.dumps(unfinished), encoding="utf-8")
+    assert _admin(store, restore) == 1  # nothing in it says what the homes should hold
+    locked = AccountsThreadMove.locked
+    for late, code in (({**finished, "root": str(tmp_path / "other")}, 1), (finished, 0)):
+        manifest.write_text(json.dumps(unfinished), encoding="utf-8")
+
+        def move_ends_first(*homes, late=late, **kwargs):
+            manifest.write_text(json.dumps(late), encoding="utf-8")
+            return locked(*homes, **kwargs)
+
+        with patch.object(AccountsThreadMove, "locked", side_effect=move_ends_first):
+            assert _admin(store, restore) == code
     assert AccountsThreadMove.manifest(home) == before
 
 
@@ -577,11 +640,11 @@ def test_a_move_and_a_restore_of_the_same_homes_run_one_at_a_time(tmp_path, caps
     step = getattr(AccountsThreadMove, name)
     nested = []
 
-    def meanwhile(*args):
+    def meanwhile(*args, **kwargs):
         if not nested:
             nested.append(None)
             nested[0] = _admin(store, other)
-        step(*args)
+        step(*args, **kwargs)
 
     with patch.object(AccountsThreadMove, name, side_effect=meanwhile):
         assert _admin(store, command) == 0
@@ -868,8 +931,7 @@ def test_move_preserves_unicode_line_separators_in_index_files(tmp_path):
         assert all(json.loads(one)["session_id"] for one in lines)
 
 
-@pytest.mark.parametrize("with_after", [True, False])
-def test_restore_accepts_legacy_unicode_index_counts(tmp_path, with_after):
+def test_restore_accepts_legacy_unicode_index_counts(tmp_path):
     home, root = _home(tmp_path), tmp_path / "root"
     AccountsThreadMove.prepare_root(home, root, "7")
     indices = ((home, "history.jsonl"), (root, "session_index.jsonl"))
@@ -890,11 +952,8 @@ def test_restore_accepts_legacy_unicode_index_counts(tmp_path, with_after):
     record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
     record["before"]["home"] = before
     record.pop("afterContent", None)
-    if with_after:
-        for key, top in (("home", home), ("root", root)):
-            record["after"][key] = legacy_lines(top, record["after"][key])
-    else:
-        del record["after"]
+    for key, top in (("home", home), ("root", root)):
+        record["after"][key] = legacy_lines(top, record["after"][key])
     assert AccountsThreadMove.restore(record) == before
 
 

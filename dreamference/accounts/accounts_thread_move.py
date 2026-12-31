@@ -29,6 +29,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, BinaryIO, Final
@@ -58,6 +59,8 @@ EDGES_TABLE: Final[str] = "thread_spawn_edges"
 MIGRATIONS_TABLE: Final[str] = "_sqlx_migrations"
 SESSION_META: Final[str] = "session_meta"
 AFTER_CONTENT: Final[str] = "afterContent"
+# Only in the manifest of a move that has not finished: what the root holds during the removal.
+ROOT_CONTENT: Final[str] = "rootContent"
 ALREADY: Final[str] = "already"
 # A stopped removal whose leftovers are all in the root: the next run finishes it.
 FINISH: Final[str] = "finish"
@@ -304,7 +307,7 @@ class AccountsThreadMove:
                 cls._copy(home, root, thread, item)
             cls._verify_copies(root, items)
             if copied is not None:
-                copied(result)
+                copied({**result, ROOT_CONTENT: cls._content(root)})
             cls._remove(home, items)
             after = {"home": cls.manifest(home), "root": cls.manifest(root)}
             cls._verify_after(before, after, items)
@@ -330,16 +333,20 @@ class AccountsThreadMove:
         cls._write_private(path, json.dumps(record, indent=1) + "\n")
 
     @classmethod
-    def restore(cls, record: dict[str, Any]) -> dict[str, Any]:
+    def restore(cls, record: dict[str, Any], manifest: Path | None = None) -> dict[str, Any]:
         """Undoes a move from its manifest: the owner's home as it was before, the root's copy gone.
 
         Only sound while nothing has used the owner's home or the person's root since the move:
         the databases come back from the backup. Both are compared with the manifest's `after`
         before anything is written, and the result with its `before`. A restore that was stopped
-        half way may only resume at a recorded checkpoint with neither home changed.
+        half way may only resume at a recorded checkpoint with neither home changed. The manifest
+        of a move that was killed has no `after`: then the owner's home must be at a stage of that
+        removal, and the root as the move left it.
 
         Args:
             record: The manifest `move` wrote (`home`, `root`, `backup`, `moved`, `before`).
+            manifest: Where `record` was read; it is read again when the homes are held, because
+                a move may have finished in between.
 
         Returns:
             dict[str, Any]: The owner's home's manifest after the restore.
@@ -348,12 +355,17 @@ class AccountsThreadMove:
             AccountsError: A database is open, the home or root was used since the move, or the
                 home differs from its manifest afterwards.
         """
-        home, root, backup = Path(record["home"]), Path(record["root"]), Path(record["backup"])
-        if not backup.is_dir():
-            raise AccountsError(f"no backup at {backup}: this manifest records no move")
-        files = cls._checked_rollout_path(backup, "files")
-        cls._check_rollout_targets(record["moved"], home, root, files)
+        home, root = Path(record["home"]), Path(record["root"])
         with cls.locked(home, root):
+            if manifest is not None:
+                record = json.loads(manifest.read_text(encoding="utf-8"))
+                if (Path(record["home"]), Path(record["root"])) != (home, root):
+                    raise AccountsError(f"{manifest} changed while it was read: run this again")
+            backup = Path(record["backup"])
+            if not backup.is_dir():
+                raise AccountsError(f"no backup at {backup}: this manifest records no move")
+            files = cls._checked_rollout_path(backup, "files")
+            cls._check_rollout_targets(record["moved"], home, root, files)
             return cls._restore_locked(record, home, root, backup)
 
     @classmethod
@@ -396,6 +408,67 @@ class AccountsThreadMove:
                     raise AccountsError(f"{top} was used since the move; nothing was restored")
         if AFTER_CONTENT in record and state != record[AFTER_CONTENT]:
             raise AccountsError("One of the homes was used since the move; nothing was restored.")
+        if not record.get("after") and AFTER_CONTENT not in record:
+            cls._verify_stopped_removal(record, home, root)
+
+    @classmethod
+    def _verify_stopped_removal(cls, record: dict[str, Any], home: Path, root: Path) -> None:
+        """Checks that only the move's own removal, whole or in part, changed anything since.
+
+        Every database and index file of the owner's home must equal its backup or what the removal
+        makes of that backup, and no file may be missing but a moved one.
+        """
+        used = "was used since the move was stopped; nothing was restored"
+        if ROOT_CONTENT not in record:
+            raise AccountsError("the manifest of this stopped move cannot be checked")
+        if cls._content(root) != record[ROOT_CONTENT]:
+            raise AccountsError(f"{root} {used}")
+        backup, moved = Path(record["backup"]), record["moved"]
+        with tempfile.TemporaryDirectory(prefix=".removed-", dir=backup.parent) as folder:
+            removed = Path(folder)
+            for path in cls._databases(backup):
+                cls._copy_database(path, removed / path.name)
+            for name, _ in INDEX_FILES:
+                if (backup / name).exists():
+                    shutil.copy2(backup / name, removed / name)
+            cls._remove(removed, moved)
+            stages = [cls._parts(top) for top in (home, backup, removed)]
+        for name, part in stages[0].items():
+            if part not in (stages[1][name], stages[2][name]):
+                raise AccountsError(f"{home / name} {used}")
+        before, now = record["before"]["home"]["files"], cls._manifest_files(home)
+        may_go = {rel for item in moved.values() for rel in item["files"]}
+        for rel in before.keys() | now.keys():
+            if now.get(rel) != before.get(rel) and (rel in now or rel not in may_go):
+                raise AccountsError(f"{home / rel} {used}")
+
+    @classmethod
+    def _content(cls, home: Path) -> str:
+        """One digest of what a move handles in a home; the databases count by their rows."""
+        content = {**cls._manifest_files(home), **cls._parts(home)}
+        return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+    @classmethod
+    def _parts(cls, home: Path) -> dict[str, str]:
+        """A digest for each database (of its rows) and each index file of a folder."""
+        parts = {name: cls._rows_digest(home / name) for name in DATABASES}
+        return {**parts, **{name: cls._digest(home / name) for name, _ in INDEX_FILES}}
+
+    @classmethod
+    def _rows_digest(cls, path: Path) -> str:
+        """A digest of a database's rows, whatever its pages look like; "" without a database."""
+        if not path.exists():
+            return ""
+        tables: dict[str, str] = {}
+        with contextlib.closing(cls._open(path, read_only=True)) as db:
+            names = cls._tables(db)
+            db.text_factory = bytes  # a text that is not UTF-8 counts too
+            for table in names:
+                total = 0  # a sum, so the order the rows come in does not count
+                for row in db.execute(f'SELECT * FROM "{table}"'):
+                    total += int.from_bytes(hashlib.sha256(repr(row).encode()).digest(), "big")
+                tables[table] = f"{total:x}"
+        return hashlib.sha256(json.dumps(tables, sort_keys=True).encode()).hexdigest()
 
     @classmethod
     def _restore_state(cls, home: Path, root: Path) -> dict[str, str]:
