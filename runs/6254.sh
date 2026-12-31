@@ -22,7 +22,13 @@ resolver = "3"
 [workspace.dependencies]
 tempfile = "=$version"
 MANIFEST
-name=tests::a_failed_copy_leaves_a_file_it_did_not_create
-cargo test -j "${CARGO_BUILD_JOBS:-6}" -p ragon-whole-write --lib "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/tests.log"
-expect_cargo_pass "$RUN_EVIDENCE/tests.log" "$name"
+for name in \
+    a_failed_copy_leaves_a_file_it_did_not_create \
+    a_new_copy_is_made_where_a_file_cannot_be_published_by_rename \
+    a_copy_that_fails_without_rename_leaves_no_file \
+    a_file_made_while_publishing_is_refused_is_copied_over_and_kept; do
+    cargo test -j "${CARGO_BUILD_JOBS:-6}" -p ragon-whole-write --lib "tests::$name" -- --exact 2>&1 |
+        tee "$RUN_EVIDENCE/$name.log"
+    expect_cargo_pass "$RUN_EVIDENCE/$name.log" "tests::$name"
+done
 finish_run

@@ -175,18 +175,80 @@ fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
         }
     }
 
-    let parent = place.parent().filter(|path| !path.as_os_str().is_empty())
+    let parent = place
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let stage = tempfile::Builder::new().prefix(".ragon-copy-").tempdir_in(parent)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".ragon-copy-")
+        .tempdir_in(parent)?;
     let file = stage.path().join("copy");
     std::fs::copy(source, &file)?;
+    match publish_new(&file, &place) {
+        // macOS on exFAT or SMB, and some CIFS and FUSE mounts, cannot rename without replacing.
+        #[cfg(not(windows))]
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => copy_into_new(&file, &place),
+        result => result,
+    }
+}
+
+/// Moves `staged` to `place`, or answers `AlreadyExists` when something is there.
+#[cfg(not(windows))]
+fn publish_new(staged: &Path, place: &Path) -> io::Result<()> {
     #[cfg(test)]
     if let Some(hook) = REFUSE_PUBLISH.with(|hook| hook.take()) {
-        hook(&file);
+        hook(staged);
         return Err(io::ErrorKind::Unsupported.into());
     }
-    tempfile::TempPath::try_from_path(file)?.persist_noclobber(place)?;
+    tempfile::TempPath::try_from_path(staged)?
+        .persist_noclobber(place)
+        .map_err(|failed| {
+            // The staged file is still wanted; its folder goes away with it.
+            let _ = failed.path.keep();
+            failed.error
+        })
+}
+
+/// As above. Not tempfile's way: it resets the attributes to "normal" before the move, and the
+/// read-only, hidden and system ones that `CopyFileExW` carried over are lost.
+#[cfg(windows)]
+fn publish_new(staged: &Path, place: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    unsafe extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    // A canonical path is a `\\?\` one, which has no length limit.
+    let wide = |path: &Path| -> Vec<u16> {
+        let name = path.file_name().unwrap_or_default();
+        let folder = path.parent().filter(|path| !path.as_os_str().is_empty());
+        let folder = folder.unwrap_or_else(|| Path::new("."));
+        let full = match folder.canonicalize() {
+            Ok(folder) => folder.join(name),
+            Err(_) => path.to_path_buf(),
+        };
+        full.as_os_str().encode_wide().chain(Some(0)).collect()
+    };
+    let (from, to) = (wide(staged), wide(place));
+    // SAFETY: both names are NUL-terminated and live until the call returns.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
     Ok(())
+}
+
+/// For where [`publish_new`] cannot work: the name is taken first, so that no other writer's file is
+/// taken for a new one, and it goes again when the copy fails.
+#[cfg(not(windows))]
+fn copy_into_new(staged: &Path, place: &Path) -> io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(place)?;
+    let copied = std::fs::copy(staged, place);
+    if copied.is_err() {
+        let _ = std::fs::remove_file(place);
+    }
+    copied.map(|_| ())
 }
 
 /// Where Windows keeps the mark of a file from the internet. `CopyFileExW`, which `std::fs::copy`
@@ -445,6 +507,7 @@ fn keep(folder: &Path, old: &[u8]) -> Option<PathBuf> {
 thread_local! {
     static BEFORE_NEW_COPY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = std::cell::Cell::new(None);
     /// Runs with the staged file; the publish step then answers as macOS does on exFAT or SMB.
+    #[cfg(not(windows))]
     static REFUSE_PUBLISH: std::cell::Cell<Option<Box<dyn FnOnce(&Path)>>> = std::cell::Cell::new(None);
 }
 
@@ -718,7 +781,7 @@ mod tests {
     }
 
     #[test]
-        fn a_failed_copy_leaves_a_file_it_did_not_create() {
+    fn a_failed_copy_leaves_a_file_it_did_not_create() {
         let folder = tempfile::tempdir().unwrap();
         let source = folder.path().join("source");
         let target = folder.path().join("target");
@@ -730,10 +793,14 @@ mod tests {
             std::fs::remove_file(disappearing_source).unwrap();
         })));
 
-        assert_eq!(copy(&source, &target).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            copy(&source, &target).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
         assert_eq!(std::fs::read_to_string(target).ok().as_deref(), Some(OLD));
     }
 
+    #[cfg(not(windows))]
     fn names(folder: &Path) -> Vec<String> {
         let mut names: Vec<_> = std::fs::read_dir(folder)
             .unwrap()
@@ -743,6 +810,7 @@ mod tests {
         names
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_new_copy_is_made_where_a_file_cannot_be_published_by_rename() {
         let folder = tempfile::tempdir().unwrap();
@@ -757,10 +825,14 @@ mod tests {
         copy(&source, &target).unwrap();
 
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "source");
-        assert_eq!(std::fs::metadata(&target).unwrap().permissions(), permissions);
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions(),
+            permissions
+        );
         assert_eq!(names(folder.path()), ["source", "target"]);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_copy_that_fails_without_rename_leaves_no_file() {
         let folder = tempfile::tempdir().unwrap();
@@ -768,12 +840,18 @@ mod tests {
         let target = folder.path().join("target");
         std::fs::write(&source, "source").unwrap();
         // The staged file goes away, so the copy into the reserved target fails.
-        REFUSE_PUBLISH.set(Some(Box::new(|staged| std::fs::remove_file(staged).unwrap())));
+        REFUSE_PUBLISH.set(Some(Box::new(|staged| {
+            std::fs::remove_file(staged).unwrap()
+        })));
 
-        assert_eq!(copy(&source, &target).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            copy(&source, &target).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
         assert_eq!(names(folder.path()), ["source"]);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_file_made_while_publishing_is_refused_is_copied_over_and_kept() {
         let folder = tempfile::tempdir().unwrap();
