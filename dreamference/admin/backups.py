@@ -2095,28 +2095,26 @@ class AdminBackups:
 
     def _install_accounts(self, staged: Path, enterprise_key: bytes | None) -> None:
         """Install the key before SQLite commits the copy, undoing the key change on failure."""
+        from dreamference.node.move_primary import MovePrimary
+
         db = self.accounts_path
-        key = db.with_name(SECRET_KEY_FILE)
         had_db = db.exists()
-        old_key = key.read_bytes() if enterprise_key is not None and key.exists() else None
-        replace_key = enterprise_key is not None and enterprise_key != old_key
+        db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        key_change = (
+            contextlib.nullcontext()
+            if enterprise_key is None
+            else MovePrimary.enterprise_key_installed(enterprise_key, db.with_name(SECRET_KEY_FILE))
+        )
         try:
-            if enterprise_key is not None and replace_key:
-                self._write_private(key, enterprise_key)
-            db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            os.close(os.open(db, os.O_CREAT | os.O_RDWR, 0o600))
-            db.chmod(0o600)
-            with (
-                contextlib.closing(sqlite3.connect(staged)) as src,
-                contextlib.closing(sqlite3.connect(db)) as dst,
-            ):
-                src.backup(dst)
+            with key_change:
+                os.close(os.open(db, os.O_CREAT | os.O_RDWR, 0o600))
+                db.chmod(0o600)
+                with (
+                    contextlib.closing(sqlite3.connect(staged)) as src,
+                    contextlib.closing(sqlite3.connect(db)) as dst,
+                ):
+                    src.backup(dst)
         except BaseException:
-            if replace_key:
-                if old_key is None:
-                    key.unlink(missing_ok=True)
-                else:
-                    self._write_private(key, old_key)
             if not had_db:
                 for suffix in ("", *SQLITE_SIDECARS):
                     db.with_name(db.name + suffix).unlink(missing_ok=True)

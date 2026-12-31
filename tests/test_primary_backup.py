@@ -235,11 +235,6 @@ def test_restore_rolls_back_the_company_key_if_the_account_copy_fails(first, sec
         target.store.db.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5789: the old company key cannot be put back on a full disk",
-)
 def test_a_failed_restore_puts_the_company_key_back_on_a_full_disk(first, second, monkeypatch):
     # The incoming key still fits; the account copy fills the disk, and nothing new fits then.
     source = Node(first.backups.accounts_path)

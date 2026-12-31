@@ -1319,13 +1319,13 @@ class MovePrimary:
 
     @classmethod
     @contextlib.contextmanager
-    def enterprise_key_installed(cls, key: bytes) -> Iterator[None]:
+    def enterprise_key_installed(cls, key: bytes, path: Path | None = None) -> Iterator[None]:
         """The company sign-in key in place (removed when empty), put back if the block fails.
 
         The old key's file is made beside its place first: putting it back is a rename, which a full
-        disk allows.
+        disk allows. `path` is the key's file, this node's own when None.
         """
-        path = cls.paths()[ENTERPRISE_KEY]
+        path = path or cls.paths()[ENTERPRISE_KEY]
         before = path.read_bytes() if path.is_file() else None
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(
