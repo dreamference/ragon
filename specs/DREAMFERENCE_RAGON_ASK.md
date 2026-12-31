@@ -546,3 +546,24 @@ The Ask Ragon box of Admin mode (`ragon-rs/web/src/admin/ask/typed.rs`) can ask 
 - **Failure.** A reply that still breaks a rule is not shown. The administrator gets one fixed sentence and the link to the Admin page in view, and the session keeps nothing of it. The same holds for an answer that only lacks a source: it is asked for again, and not shown when the second one has none either.
 - **A server that refuses the schema** (HTTP 400) is asked again without it, and the reply is checked the same way.
 - **The log.** A reply that broke a rule leaves one line with codes, counters and the added time, never the words or the reply.
+
+## 21. Release capability facts (#5672)
+
+A fact is a short, scoped statement about support in the shipping release. It can describe a
+platform or backend, and does not establish that an optional tool is installed or that a
+particular remote node has a capability. The launcher embeds the one list in
+`ragon-rs/prompts/ask-facts.tsv`. Each row names its scope, a source path in this release, and
+the statement. Keep the text verbatim against that source. The offline source test checks every
+row against the release checkout, ignoring Markdown line wrapping. Changing a documented
+capability requires updating its fact in the same release.
+
+New Ask threads receive the sheet through the launcher's named-prompt composer, used by the
+desktop and web bridges. The composer includes common rows and rows for the OS where it runs.
+Backend facts name the backend explicitly so a client OS cannot identify a connected node.
+The Metal image restriction and Linux-only local document index come first. The sheet, including
+its heading and instructions, has a 2,048-token ceiling enforced conservatively by a
+2,048-byte limit. It needs no runtime copy of the docs or network request.
+
+This is a `steer`. The user Labs switch `[labs].ask_release_facts` is off by default. With it
+off, the Ask prompt is byte-for-byte unchanged. Enable it by default only after an off/on
+comparison on the same release shows no loss on both the Ask set and the full coding set.
