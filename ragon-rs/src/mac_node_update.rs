@@ -374,7 +374,8 @@ pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Re
             .context("could not put the new engine folder in place")?;
         moved.new_engine = true;
         let pending = PendingUpdate { previous: node.version.clone(), target: new_version.to_string(), moved };
-        crate::write_atomically(&node.prefix.join(PENDING_UPDATE), &serde_json::to_vec(&pending)?)?;
+        // Mode 0644 whatever the umask: the uninstaller refuses a journal that others can write.
+        crate::install_record::put(&node.prefix.join(PENDING_UPDATE), &serde_json::to_string(&pending)?)?;
         point_link(&node.engine_link(), &format!("{ENGINE_PREFIX}{new_version}"))
     })();
     if let Err(e) = placed {

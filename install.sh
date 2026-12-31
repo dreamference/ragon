@@ -2891,11 +2891,12 @@ if [ "$MAC_NODE" = 1 ]; then
 
     # The engine and a root-owned ragon: the daemon runs nothing a user can rewrite.
     MAC_BROKEN=""
+    MAC_RAGON_REPLACED=0
     mac_lock
     if mac_record_begin && mac_note data - "$MAC_PREFIX/install.flock" \
         && mac_note_new dir "$MAC_PREFIX/bin" && mac_note_new data "$MAC_PREFIX/remote-login.flock" \
         && mac_folder "$MAC_PREFIX/bin" \
-        && mac_step_begin && mac_program ragon \
+        && mac_step_begin && mac_program ragon && MAC_RAGON_REPLACED=1 \
         && case " $INSTALLED " in
             # The daemon's Admin and supervisor look for it beside its ragon; an older release has none.
             *" ragon-telemetry-export "*) mac_program ragon-telemetry-export ;;
@@ -2904,6 +2905,14 @@ if [ "$MAC_NODE" = 1 ]; then
     else
         MAC_BROKEN="ragon"
         step failed "ragon for the node daemon: could not copy it into $MAC_PREFIX/bin, see $LOG"
+    fi
+    # An interrupted update belongs to the ragon that was replaced, even when a later step fails.
+    if [ "$MAC_RAGON_REPLACED" = 1 ] \
+        && { [ -e "$MAC_PREFIX/.engine-update-pending" ] || [ -L "$MAC_PREFIX/.engine-update-pending" ]; }; then
+        if ! mac_root rm -f "$MAC_PREFIX/bin/ragon.previous" "$MAC_PREFIX/bin/ragon-telemetry-export.previous" \
+            || ! mac_root rm -f "$MAC_PREFIX/.engine-update-pending"; then
+            step failed "node update: could not clear the interrupted update in $MAC_PREFIX; run this script again"
+        fi
     fi
     engine_version="${ENGINE#ragon-engine-macos-arm64-}"; engine_version="${engine_version%.tar.gz}"
     staged="$MAC_STEP/engine"; engine_dir="$MAC_PREFIX/engine-$engine_version"
@@ -2925,12 +2934,6 @@ if [ "$MAC_NODE" = 1 ]; then
     else
         MAC_BROKEN="$MAC_BROKEN engine"
         step failed "engine: could not unpack $ENGINE into $MAC_PREFIX, see $LOG"
-    fi
-    if [ -z "$MAC_BROKEN" ] && { [ -e "$MAC_PREFIX/.engine-update-pending" ] || [ -L "$MAC_PREFIX/.engine-update-pending" ]; }; then
-        if ! mac_root rm -f "$MAC_PREFIX/bin/ragon.previous" "$MAC_PREFIX/bin/ragon-telemetry-export.previous" \
-            || ! mac_root rm -f "$MAC_PREFIX/.engine-update-pending"; then
-            step failed "node update: could not clear the interrupted update in $MAC_PREFIX; run this script again"
-        fi
     fi
     mac_step_end || true
 
