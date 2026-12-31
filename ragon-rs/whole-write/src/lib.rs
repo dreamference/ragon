@@ -180,6 +180,11 @@ fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
     let stage = tempfile::Builder::new().prefix(".ragon-copy-").tempdir_in(parent)?;
     let file = stage.path().join("copy");
     std::fs::copy(source, &file)?;
+    #[cfg(test)]
+    if let Some(hook) = REFUSE_PUBLISH.with(|hook| hook.take()) {
+        hook(&file);
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     tempfile::TempPath::try_from_path(file)?.persist_noclobber(place)?;
     Ok(())
 }
@@ -439,6 +444,8 @@ fn keep(folder: &Path, old: &[u8]) -> Option<PathBuf> {
 #[cfg(test)]
 thread_local! {
     static BEFORE_NEW_COPY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = std::cell::Cell::new(None);
+    /// Runs with the staged file; the publish step then answers as macOS does on exFAT or SMB.
+    static REFUSE_PUBLISH: std::cell::Cell<Option<Box<dyn FnOnce(&Path)>>> = std::cell::Cell::new(None);
 }
 
 #[cfg(test)]
@@ -725,6 +732,83 @@ mod tests {
 
         assert_eq!(copy(&source, &target).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(std::fs::read_to_string(target).ok().as_deref(), Some(OLD));
+    }
+
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_new_copy_is_made_where_a_file_cannot_be_published_by_rename() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("source");
+        let target = folder.path().join("target");
+        std::fs::write(&source, "source").unwrap();
+        let mut permissions = std::fs::metadata(&source).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&source, permissions.clone()).unwrap();
+        REFUSE_PUBLISH.set(Some(Box::new(|_| {})));
+
+        copy(&source, &target).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "source");
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions(), permissions);
+        assert_eq!(names(folder.path()), ["source", "target"]);
+    }
+
+    #[test]
+    fn a_copy_that_fails_without_rename_leaves_no_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("source");
+        let target = folder.path().join("target");
+        std::fs::write(&source, "source").unwrap();
+        // The staged file goes away, so the copy into the reserved target fails.
+        REFUSE_PUBLISH.set(Some(Box::new(|staged| std::fs::remove_file(staged).unwrap())));
+
+        assert_eq!(copy(&source, &target).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(names(folder.path()), ["source"]);
+    }
+
+    #[test]
+    fn a_file_made_while_publishing_is_refused_is_copied_over_and_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("source");
+        let target = folder.path().join("target");
+        std::fs::write(&source, "source").unwrap();
+        let other = target.clone();
+        REFUSE_PUBLISH.set(Some(Box::new(move |_| std::fs::write(other, OLD).unwrap())));
+
+        copy(&source, &target).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "source");
+        assert_eq!(names(folder.path()), ["source", "target"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_copy_keeps_the_attributes_of_its_source() {
+        use std::os::windows::fs::MetadataExt;
+        const READONLY_HIDDEN_SYSTEM: u32 = 0x1 | 0x2 | 0x4;
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("source");
+        let target = folder.path().join("target");
+        std::fs::write(&source, "source").unwrap();
+        let attrib = std::process::Command::new("attrib")
+            .args(["+r", "+h", "+s"])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(attrib.success());
+
+        copy(&source, &target).unwrap();
+
+        let attributes = std::fs::metadata(&target).unwrap().file_attributes();
+        assert_eq!(attributes & READONLY_HIDDEN_SYSTEM, READONLY_HIDDEN_SYSTEM);
     }
 
     const MARK: &str = "[ZoneTransfer]";
