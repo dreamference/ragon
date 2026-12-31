@@ -284,6 +284,17 @@ pub fn save_binding(state: &Path, binding: &AccountBinding) -> std::io::Result<(
     write_private(&state.join("binding.json"), binding.to_json().to_string().as_bytes())
 }
 
+/// `binding-since`: when the binding, or the `ragon web` it answers with, was last installed. An
+/// answer from then on proves the pair works (`ragon signal migrate`).
+pub fn save_bound_ms(state: &Path, ms: u64) -> std::io::Result<()> {
+    write_private(&state.join("binding-since"), ms.to_string().as_bytes())
+}
+
+/// None for a binding installed before this was recorded.
+pub fn load_bound_ms(state: &Path) -> Option<u64> {
+    std::fs::read_to_string(state.join("binding-since")).ok()?.trim().parse().ok()
+}
+
 /// Removes the account binding (a migration rolled back); true when there was one.
 pub fn remove_binding(state: &Path) -> std::io::Result<bool> {
     match std::fs::remove_file(state.join("binding.json")) {

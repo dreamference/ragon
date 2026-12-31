@@ -74,6 +74,8 @@ pub struct Plan {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Credential {
     pub bound_to: Option<String>,
+    /// When that binding, or its port, was installed; None when the bridge did not record it.
+    pub bound_ms: Option<u64>,
     pub cookie: bool,
     pub number: String,
     pub port: u16,
@@ -84,6 +86,7 @@ impl Credential {
         let value: Value = serde_json::from_str(text.lines().rev().find(|l| l.trim_start().starts_with('{'))?).ok()?;
         Some(Credential {
             bound_to: value.pointer("/binding/username").and_then(Value::as_str).map(str::to_string),
+            bound_ms: value.get("boundMs").and_then(Value::as_u64),
             cookie: value.get("cookie").and_then(Value::as_bool).unwrap_or(false),
             number: value.get("account").and_then(Value::as_str)?.to_string(),
             port: value.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok())?,
@@ -146,7 +149,11 @@ pub fn migrate(plan: &Plan, ops: &mut dyn Ops) -> i32 {
         plan.username,
         plan.port.map(|p| format!(", answering with the ragon web on port {p}")).unwrap_or_default()
     ));
-    let started = ops.now_ms();
+    let mut started = ops.now_ms();
+    // A retry switches nothing: an answer since the standing binding was installed counts.
+    if !needs_bind && !needs_port {
+        started = before.bound_ms.unwrap_or(started);
+    }
     if needs_bind || needs_port {
         if let Err(err) = switch(plan, ops, &before, needs_bind, needs_port) {
             ops.say(&format!("❌ {err}"));

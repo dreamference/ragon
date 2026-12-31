@@ -133,7 +133,6 @@ esac
 }
 
 #[test]
-#[ignore = "bug #4828"]
 fn retry_accepts_answer_between_runs() {
     let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let scratch = Scratch(std::env::temp_dir().join(format!(

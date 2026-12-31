@@ -577,7 +577,8 @@ fn run_account_bind(args: &[String], mut input: impl std::io::Read) -> i32 {
         eprintln!("❌ The binding is for {}, but this bridge runs {}.", binding.identity, config.account);
         return 1;
     }
-    match state::save_binding(&state_dir, &binding) {
+    let kept = state::save_binding(&state_dir, &binding).and_then(|()| state::save_bound_ms(&state_dir, crate::serve::now_ms()));
+    match kept {
         Ok(()) => {
             println!("✅ Bound to the Ragon account {}; the bridge uses it from its next start.", binding.username);
             0
@@ -632,7 +633,8 @@ fn run_credential(args: &[String]) -> i32 {
         Ok(config) => {
             let binding = state::load_binding(&state_dir).map(|b| serde_json::json!({ "username": b.username, "identity": b.identity }));
             let cookie = state::load_cookie(&state_dir).is_some();
-            println!("{}", serde_json::json!({ "binding": binding, "cookie": cookie, "account": config.account, "port": config.port }));
+            let bound_ms = state::load_bound_ms(&state_dir);
+            println!("{}", serde_json::json!({ "binding": binding, "boundMs": bound_ms, "cookie": cookie, "account": config.account, "port": config.port }));
             0
         }
         Err(err) => {
@@ -727,7 +729,8 @@ fn run_set_port(args: &[String]) -> i32 {
         }
     };
     config.port = port;
-    match config.save(&state_dir) {
+    // Answers through the old port prove nothing about this one.
+    match config.save(&state_dir).and_then(|()| state::save_bound_ms(&state_dir, crate::serve::now_ms())) {
         Ok(()) => 0,
         Err(err) => {
             eprintln!("❌ {err}");
