@@ -46,7 +46,7 @@ GENERATION_S: Final[float] = 120.0
 TOKENS: Final[int] = 96
 PATH: Final[str] = "/v1/chat/completions"
 PROMPT: Final[str] = "Write the numbers from 1 to 60 in words, separated by commas."
-# The node puts the name of its own model in place of this one.
+# A paired node puts the name of its own model in place of this one; an engine asked directly does not.
 ANY_MODEL: Final[str] = "self-test"
 HTTP_OK: Final[int] = 200
 HTTP_UNAVAILABLE: Final[int] = 503
@@ -153,15 +153,23 @@ class NodeSelfTest:
         Args:
             node: The node, or the primary's own engine.
             floor: Tokens per second that are enough; None for one run.
-            model: The model's name, for an engine that is asked directly.
+            model: The model's name; an engine asked directly is asked for its own unless named.
             limit: Seconds for all runs together; `GENERATION_S` unless named.
 
         Raises:
             TimeoutError: It took too long, or it says that it has too much to do.
             NodeFailedError: The node is gone, refuses this primary, or a job took it.
             ClusterTlsError: This primary has no usable certificate.
-            ValueError: It ran and gave no whole answer; the text says what came.
+            ValueError: It ran and gave no whole answer, or the own engine lists no model; the text
+                says what came.
         """
+        if node.local and model == ANY_MODEL:
+            from dreamference.night_shift.night_shift_host import NightShiftHost
+
+            served = NightShiftHost.served_model(f"http://{node.host}:{node.port}")
+            if served is None:
+                raise ValueError("the engine lists no model")
+            model = served[0]
         best, until = 0.0, time.monotonic() + (GENERATION_S if limit is None else limit)
         for _ in range(TRIES):
             try:
