@@ -1116,4 +1116,68 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         handle.join().unwrap();
     }
+
+    /// The connection of an ended conversation is stopped between counting it out and closing its
+    /// window, and a new conversation takes its place in the full table meanwhile.
+    #[test]
+    #[should_panic(expected = "bug #6709: the evicted conversation's window was never closed")]
+    fn an_evicted_conversation_still_loses_its_window() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        let home = tempfile::tempdir().unwrap();
+        let broker = Broker::bind(home.path()).unwrap();
+        let fake = Fake::default();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let (held_tx, held) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let (mut link, stop2) = (fake.clone(), stop.clone());
+        let handle = std::thread::spawn(move || {
+            // The thread that serves the watched conversation; its first `stop` call is the one
+            // that admits its request, the second the one of its disconnect.
+            let watched = Mutex::new(None);
+            let calls = AtomicUsize::new(0);
+            let released = Mutex::new(released);
+            let allowed = |thread: &str| {
+                if thread == "watched" {
+                    watched.lock().unwrap().get_or_insert(std::thread::current().id());
+                }
+                true
+            };
+            let stop = || {
+                if *watched.lock().unwrap() == Some(std::thread::current().id())
+                    && calls.fetch_add(1, Ordering::SeqCst) == 1
+                {
+                    held_tx.send(()).unwrap();
+                    let _ = released.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                }
+                stop2.load(Ordering::SeqCst)
+            };
+            broker.serve_with_policy(&mut link, &stop, &|_| true, &allowed).unwrap();
+        });
+        let others: Vec<_> = (1..MAX_THREADS)
+            .map(|n| {
+                let mut client = BrokerClient::connect(home.path()).unwrap();
+                client.call(&format!("other-{n}"), &Command::Tabs, Instant::now()).unwrap();
+                client
+            })
+            .collect();
+        // One request and nothing more: its connection ends as soon as it is answered.
+        let mut last = UnixStream::connect(socket_path(home.path())).unwrap();
+        let line = json!({"thread": "watched", "cmd": "open_scope", "args": Command::OpenScope { url: None }.to_wire().unwrap().1});
+        writeln!(last, "{line}").unwrap();
+        last.shutdown(std::net::Shutdown::Write).unwrap();
+        held.recv_timeout(Duration::from_secs(10)).expect("the disconnect was not reached");
+        let mut new = BrokerClient::connect(home.path()).unwrap();
+        new.call("new", &Command::Tabs, Instant::now()).unwrap();
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let closed = || fake.0.lock().unwrap().closed_windows.clone();
+        while closed().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(closed(), ["watched"], "bug #6709: the evicted conversation's window was never closed");
+        stop.store(true, Ordering::SeqCst);
+        drop((others, new));
+        handle.join().unwrap();
+    }
 }
