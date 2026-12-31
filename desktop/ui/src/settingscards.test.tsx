@@ -685,3 +685,31 @@ describe("the Settings navigation, the profile and the pet", () => {
     expect(on.onChange).toHaveBeenCalledTimes(1);
   });
 });
+
+// The web relay refuses `personal/read` and `status/text`, so Settings must not send what the host lacks.
+describe("Settings asks only for what the host has", () => {
+  const sent = async (page: SettingsPage, windowType: "electron" | "ide" | undefined) => {
+    window.ragonWindowType = windowType;
+    const props = await show(page);
+    return { props, personal: vi.mocked(bridge.readPersonal).mock.calls.length, status: vi.mocked(bridge.statusText).mock.calls.length };
+  };
+
+  it.fails("web: Personalization and Notifications send no desktop-only request (bug #6433)", async () => {
+    const personal = await sent("personalization", undefined);
+    expect(personal.personal).toBe(0);
+    expect([...main().querySelectorAll("h4")].map((h) => h.textContent)).toEqual(["Memory"]);
+    const notifications = await sent("notifications", undefined);
+    expect(notifications.status).toBe(0);
+    expect(main().querySelector("details code")?.textContent).toBe("ragon signal setup");
+  });
+
+  it("the desktop app sends both", async () => {
+    expect((await sent("personalization", "electron")).personal).toBe(1);
+    expect((await sent("notifications", "electron")).status).toBe(1);
+  });
+
+  it.fails("the IDE, which has the status and no personal file, asks for the first only (bug #6433)", async () => {
+    expect((await sent("personalization", "ide")).personal).toBe(0);
+    expect((await sent("notifications", "ide")).status).toBe(1);
+  });
+});
