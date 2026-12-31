@@ -109,6 +109,7 @@ KNOWN: dict[tuple[str, str], tuple[int, str]] = {
     ("ragon-rs/src/remote_primary.rs", "ssh"): (1, SSH),
     ("ragon-rs/src/remote_setup.rs", "&command.program"): (1, INSTALLED),
     ("ragon-rs/src/sandbox_share.rs", "&exe"): (1, CALLER),
+    ("ragon-rs/src/seatbelt_rule.rs", "SANDBOX_EXEC"): (1, FIXED),
     ("ragon-rs/src/signal.rs", "bridge"): (1, OWN),
     ("ragon-rs/src/uninstall.rs", "admin"): (2, INSTALLED),
     ("ragon-rs/src/uninstall.rs", 'home.join("powershell.exe")'): (1, SYSTEM_FOLDER),
