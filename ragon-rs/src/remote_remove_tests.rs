@@ -470,7 +470,6 @@ fn a_purge_keeps_a_profile_switch_that_is_not_closed_or_still_has_its_record() {
 }
 
 #[test]
-#[ignore = "bug #6393"]
 fn certutil_nte_not_found_means_the_certificate_is_absent() {
     let print = "0123456789ABCDEF0123456789ABCDEF01234567";
     let check = TrustCheck::Certutil(Vec::new());

@@ -191,8 +191,8 @@ fn names_thumbprint(listing: &str, print: &str) -> bool {
     })
 }
 
-/// certutil's code for "no such certificate" (CRYPT_E_NOT_FOUND), printed in every language.
-const CERTUTIL_NOT_FOUND: &str = "0x80092004";
+/// certutil's codes for "no such certificate" (CRYPT_E_NOT_FOUND, NTE_NOT_FOUND), printed in every language.
+const CERTUTIL_NOT_FOUND: [&str; 2] = ["0x80092004", "0x80090011"];
 
 /// What one listing says: Ok(true) while the store holds the CA, Ok(false) once it is gone, Err
 /// when the listing proves neither (the folders, and the CA file with them, are then kept).
@@ -201,7 +201,7 @@ fn trust_from(check: &TrustCheck, success: bool, output: &str, print: &str) -> R
         return Ok(true);
     }
     match check {
-        TrustCheck::Certutil(_) if output.to_ascii_lowercase().contains(CERTUTIL_NOT_FOUND) => Ok(false),
+        TrustCheck::Certutil(_) if CERTUTIL_NOT_FOUND.iter().any(|code| output.to_ascii_lowercase().contains(code)) => Ok(false),
         // The keychain's whole listing: complete when the command succeeded.
         TrustCheck::Keychain(_) if success => Ok(false),
         _ => Err(format!("the trust store's listing does not say whether it still holds the CA ({})", output.trim().lines().last().unwrap_or("no output"))),
