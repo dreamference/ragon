@@ -25,6 +25,8 @@ from dreamference.remote import (
     RemoteTunnel,
     remote_hooks,
 )
+from dreamference.remote.remote_box import VERIFIED
+from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_public_certificate import ACCOUNT_ID, RemotePublicCertificate
 from dreamference.remote.remote_public_setup import RemotePublicSetup
 from dreamference.remote.remote_record_error import RemoteRecordError
@@ -742,3 +744,53 @@ def test_a_path_secret_that_cannot_be_used_is_never_made_anew(setup_world, capsy
     assert len(setup_world.uploads) == uploads
     assert RemoteHooks.off() == 0 and RemoteHooks.on() == 0, "the way out, and back"
     assert path.read_bytes() not in (b"", whole)
+
+
+# -- the relay's commands and the control plane's secrets (tracker #4929) ------------------------------
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4929: the box's relay is changed before the secrets are read")
+@pytest.mark.parametrize("command", ["relay", "relay-off"])
+@pytest.mark.parametrize("name", ["store-key", "relay-secret"])
+def test_a_relay_command_judges_the_secrets_before_it_changes_the_box(
+    world,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    capsys,
+    name,
+    command,
+):
+    certificate = tmp_path / "relay.crt"
+    certificate.write_text("certificate\n")
+    deployed = []
+
+    def answer(owner, method, value):
+        monkeypatch.setattr(owner, method, classmethod(lambda cls, *_a, **_k: value))
+
+    answer(RemoteRelayCertificate, "ensure_addresses", True)
+    answer(RemoteRelayCertificate, "obtain", True)
+    answer(RemotePublicCertificate, "files", (certificate, certificate))
+    answer(RemotePublicCertificate, "describe", None)
+    answer(RemotePublicCertificate, "fingerprint", "leaf")
+    answer(RemoteCertificateAuthority, "issue", (certificate, certificate))
+    answer(RemoteBox, "_handshake", VERIFIED)
+    monkeypatch.setattr(
+        RemoteBox, "update_relay", classmethod(lambda cls, *_a: deployed.append(_a[0]) or True)
+    )
+    record = {"dns_name": BOX, "ssh": "the-box"}
+    if command == "relay-off":
+        record["relay_name"] = "relay.example.org"
+    RemoteSettings.write(record)
+    for secret in ("store-key", "relay-secret"):
+        RemoteSettings.write_private(secret, "kept\n")
+    path = RemoteSettings.path(name)
+    _spoil(path, "empty")
+    before = _files()
+    capsys.readouterr()
+    if command == "relay":
+        status = RemoteAccess.certificate_relay(name="relay.example.org")
+    else:
+        status = RemoteAccess.certificate_relay_off()
+    assert status == 1
+    assert str(path) in capsys.readouterr().out
+    assert deployed == [] and _files() == before, "nothing changed before it was said"

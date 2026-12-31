@@ -1558,3 +1558,15 @@ def test_off_does_not_confirm_a_switchs_name_while_the_route_record_is_unusable(
     assert RemoteHooks.off() == 1
     said = capsys.readouterr().out
     assert "public-route.json" in said and _listener() is None
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4929: the daily renewal fails on a closed hooks name")
+def test_a_closed_hooks_name_does_not_fail_the_daily_renewal(world, capsys):
+    assert RemoteHooks.on() == 0
+    record = _record()
+    closed = {**record["hooks_cleanup"], "active": False}
+    RemoteSettings.write({**record, "hooks_cleanup": closed})
+    capsys.readouterr()
+    assert RemoteAccess.certificate_renew() == 0
+    assert "closed" in capsys.readouterr().out
+    assert _record()["hooks_cleanup"] == closed
