@@ -13,10 +13,14 @@ cp -R "$root/ragon-rs" "$fixture/" || exit 1
 rm "$fixture/ragon-rs/Cargo.toml" || exit 1
 cd "$fixture/ragon-rs/supervisor" || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$fixture/target}
-if cargo test --lib -- telemetry_export::tests::an_exporter_that_cannot_be_started; then
+[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+test=an_exporter_that_cannot_be_started_is_told_without_its_path
+# A filter that matches no test succeeds, so the test must be seen to pass.
+if cargo test --lib "$test" >"$fixture/log" 2>&1 && grep -q "$test \.\.\. ok" "$fixture/log"; then
     result=PASS
     rc=0
 else
+    cat "$fixture/log"
     result=FAIL
     rc=1
 fi
