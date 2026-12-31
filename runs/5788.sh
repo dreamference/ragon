@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify a buffered record survives its sender and foreign or unknown UIDs are refused.
-# platform=linux,macos needs=none est_minutes=3
+# platform=linux,mac needs=none est_minutes=3
 set -u
 cd "$(dirname "$0")/.." || exit 1
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
