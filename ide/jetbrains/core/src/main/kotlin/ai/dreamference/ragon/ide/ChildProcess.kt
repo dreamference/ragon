@@ -37,8 +37,39 @@ fun childEnvironment(env: Map<String, String> = System.getenv()): Map<String, St
 /** One message as the protocol carries it: JSON, one line, a newline after. */
 fun encodeLine(message: Any?): String = Json.stringify(message) + "\n"
 
-/** The words `ProcessBuilder` is given to start `command`. */
-fun startCommand(command: List<String>): List<String> = command
+/** A script cmd.exe runs, named as Windows names a file in full: with its drive or on a share. Windows drops a dot or space at a name's end. */
+private fun isWindowsScript(file: String): Boolean {
+    // Windows takes either slash in a share's name; elsewhere a path that starts with `//` is this system's own.
+    val share = if (java.io.File.separatorChar == '\\') "[\\\\/]{2}" else "\\\\\\\\"
+    return Regex("^(?:[A-Za-z]:|$share)").containsMatchIn(file) && file.trimEnd('.', ' ').let { it.endsWith(".cmd", ignoreCase = true) || it.endsWith(".bat", ignoreCase = true) }
+}
+
+/**
+ * One word quoted for cmd.exe, as `quoteForCmd` of `desktop/shared/programs.ts` does it: each `%` is followed by an empty
+ * part of `%cd%`, so that no variable's name stands between two of them; backslashes before a quote count double.
+ * A word with a line break is refused: cmd.exe's line ends there, whatever the quotes.
+ */
+private fun quoteForCmd(word: String): String {
+    require('\r' !in word && '\n' !in word) { "Text with a line break cannot be given to a script (.cmd or .bat) on Windows." }
+    if (Regex("[A-Za-z0-9_./:=@,+-]+").matches(word)) return word
+    val inside = word.replace(Regex("(\\\\*)\""), "\$1\$1\"\"").replace(Regex("\\\\+$"), "\$0\$0").replace("%", "%%cd:~,%")
+    return "\"$inside\""
+}
+
+/**
+ * The words `ProcessBuilder` is given to start `command`. For a script it would start cmd.exe by itself and quote a word
+ * for its spaces only, so cmd.exe is named here and handed one line with every word quoted for it.
+ */
+fun startCommand(command: List<String>): List<String> {
+    val file = command.first()
+    if (!isWindowsScript(file)) return command
+    val root = System.getenv("SystemRoot")?.takeIf { Regex("^[A-Za-z]:[\\\\/]").containsMatchIn(it) } ?: "C:\\Windows"
+    // Unquoted, a `/` in the program's own name could be read as a switch.
+    val program = quoteForCmd(file).let { if (it.startsWith('"')) it else "\"$it\"" }
+    val line = (listOf(program) + command.drop(1).map(::quoteForCmd)).joinToString(" ")
+    // `/e:on`: the `%cd:~,%` needs command extensions, which a computer may have off. `/s` takes off the outer quotes only.
+    return listOf("$root\\System32\\cmd.exe", "/d", "/e:on", "/v:off", "/s", "/c", "\"$line\"")
+}
 
 /**
  * The process half of the connection to `ragon app-server`, as `desktop/shared/server.ts` does it:
