@@ -742,6 +742,26 @@ mod tests {
         assert!(missing.is_err_and(|(_, error)| error.contains("no such folder in the repository")));
     }
 
+    /// #6246: the command itself answers beside a licence file that is a pipe.
+    #[cfg(unix)]
+    #[test]
+    async fn skill_show_does_not_open_a_licence_pipe() {
+        let (github, _) = stand_in(anthropic);
+        let machine = scratch_machine("licence-pipe");
+        let folder = machine.skills_root().join("mine");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("SKILL.md"), "---\nname: mine\ndescription: Mine.\nlicense: MIT\n---\n").unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(folder.join("LICENSE")).status().unwrap().success());
+        let (done, shown) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            done.send(runtime.block_on(run(&machine, request(&["show", "mine"]), &github, Level::Off)))
+        });
+        let lines = shown.recv_timeout(Duration::from_secs(10)).expect("skill show blocked on the pipe");
+        let lines = lines.unwrap_or_else(|(_, error)| panic!("{error}"));
+        assert!(lines.iter().any(|line| line == "Licence:     MIT"), "{lines:?}");
+    }
+
     #[test]
     async fn at_airgapped_on_nothing_is_requested() {
         let (github, asked) = stand_in(anthropic);
