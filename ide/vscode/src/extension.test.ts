@@ -116,8 +116,11 @@ test("activation registers the panel view and the editor-tab command", () => {
 
 test("new editor threads start in the active file's workspace folder (#6076)", async () => {
   const { options } = createHarness();
-  const first = Uri.file("/workspace/first");
-  const second = Uri.file("/workspace/second");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-workspace-"));
+  const first = Uri.file(path.join(root, "first"));
+  const second = Uri.file(path.join(root, "second"));
+  fs.mkdirSync(first.fsPath);
+  fs.mkdirSync(second.fsPath);
   registered.workspaceFolders = [{ uri: first }, { uri: second }];
   const editor = new TextEditor(Uri.joinPath(second, "edit.txt"), "fixture");
   const active = vi.spyOn(window, "activeTextEditor", "get").mockReturnValue(editor);
@@ -134,6 +137,7 @@ test("new editor threads start in the active file's workspace folder (#6076)", a
     active.mockRestore();
     owning.mockRestore();
     socket.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
