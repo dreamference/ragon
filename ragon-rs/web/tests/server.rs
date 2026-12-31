@@ -3489,6 +3489,57 @@ async fn a_bridge_answers_with_the_fields_of_the_request_that_waits_alone() {
     serving.await.unwrap().unwrap();
 }
 
+/// A messenger's answer follows its question by minutes: the command may have ended meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "bug #4340"]
+async fn a_bridge_accepts_a_command_only_while_it_waits_to_run() {
+    let scratch = scratch("bridge-state");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+    let (_, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, format!("{}={token}", auth::DEVICE_COOKIE).parse().unwrap());
+    let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+    let (sink, stream) = websocket.split();
+    let mut bridge = Browser { sink, stream, next: 0 };
+    assert!(bridge.call(json!({ "type": "work/start" })).await.get("error").is_none());
+    let opened = bridge.call(json!({ "type": "work/send", "message": { "id": 1, "method": "configRequirements/read", "params": {} } })).await;
+    assert!(opened.get("error").is_none(), "{opened}");
+    let (_, reply) = next_frame(&mut app_server).await;
+
+    let answer = |id: u64, decision: &str| json!({ "type": "work/send", "message": { "id": id, "result": { "decision": decision } } });
+    for (id, decision) in [(90, "accept"), (91, "decline")] {
+        let item = json!({ "type": "commandExecution", "id": format!("c{id}"), "status": "inProgress", "command": "ls" });
+        let about = |method: &str, item: &Value| json!({ "method": method, "params": { "threadId": "t1", "turnId": "u1", "item": item } });
+        let request = json!({ "id": id, "method": "item/commandExecution/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": item["id"], "command": "ls" } });
+        let mut ended = item.clone();
+        ended["status"] = json!("completed");
+        for message in [about("item/started", &item), request, about("item/completed", &ended)] {
+            reply.send(message.clone()).unwrap();
+            assert_eq!(bridge.message().await, message);
+        }
+        let response = bridge.call(answer(id, decision)).await;
+        if decision == "accept" {
+            assert!(response["error"].as_str().is_some_and(|why| why.contains("this request has changed since it was shown")), "{response}");
+            assert!(app_server.try_recv().is_err(), "nothing reached the app-server");
+            assert!(bridge.call(answer(id, "decline")).await.get("error").is_none(), "a refusal still passes");
+        } else {
+            assert!(response.get("error").is_none(), "{response}");
+        }
+        assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": id, "result": { "decision": "decline" } }));
+    }
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
 /// The page may not have heard the last messages yet; the relay has.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approval_is_passed_on_only_for_what_its_request_asks_now() {
