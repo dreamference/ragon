@@ -230,3 +230,26 @@ fn a_failed_restore_exits_two_logs_not_restored_alerts_and_does_not_retry() {
     let f = std::fs::File::create(d.join("gpu.lock")).unwrap();
     assert!(f.try_lock().is_ok());
 }
+
+#[test]
+#[ignore = "bug #6768"]
+fn a_marker_left_by_a_killed_window_is_logged_alerted_and_does_not_block_the_next() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let d = tmp();
+    // What a killed window leaves: the marker and a start line; its lock died with it.
+    std::fs::write(d.join("window.open"), "2026-01-01T00:00:00Z").unwrap();
+    std::fs::write(
+        d.join("windows.log"),
+        "{\"event\":\"start\",\"start\":\"2026-01-01T00:00:00Z\",\"label\":\"fanout-32\"}\n",
+    )
+    .unwrap();
+    let out = window::run_window(&cfg(&d, 0), |_| Ok(()))
+        .unwrap_or_else(|r| panic!("refused after a dead window: {r:?}"));
+    assert_eq!(out.exit_code(), 0);
+    assert_eq!(calls(&d), ["safety", "alert", "stop", "stop", "restore"]);
+    let log = std::fs::read_to_string(d.join("windows.log")).unwrap();
+    let stale: serde_json::Value = serde_json::from_str(log.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(stale["event"], "stale");
+    assert_eq!(stale["start"], "2026-01-01T00:00:00Z");
+    assert!(!d.join("window.open").exists());
+}
