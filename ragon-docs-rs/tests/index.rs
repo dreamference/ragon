@@ -613,6 +613,15 @@ fn base64(bytes: &[u8]) -> String {
 
 /// A ZIP archive of the given entries (a DOCX or ODT).
 fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
+    zip_bytes(
+        &entries
+            .iter()
+            .map(|(name, body)| (*name, body.as_bytes()))
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut out);
@@ -620,7 +629,7 @@ fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
             .compression_method(zip::CompressionMethod::Deflated);
         for (name, body) in entries {
             writer.start_file(*name, options).unwrap();
-            writer.write_all(body.as_bytes()).unwrap();
+            writer.write_all(body).unwrap();
         }
         writer.finish().unwrap();
     }
@@ -921,6 +930,298 @@ fn oversized_ods_sheet_is_reported_and_other_sheets_are_indexed() {
     assert_eq!(units.len(), 2);
     assert_eq!(units[1].loc, "sheet Summary, rows 1-2");
     assert_eq!(units[1].text, "Total\nTotal: 175");
+}
+
+fn ods_workbook(tables: &str) -> Vec<u8> {
+    let odf = format!(
+        r#"<office:document-content
+        xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+        xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+        xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+        <office:body><office:spreadsheet>{tables}</office:spreadsheet></office:body>
+        </office:document-content>"#
+    );
+    zip_of(&[
+        ("mimetype", "application/vnd.oasis.opendocument.spreadsheet"),
+        ("content.xml", &odf),
+        (
+            "META-INF/manifest.xml",
+            r#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>"#,
+        ),
+    ])
+}
+
+const ODS_SUMMARY: &str = r#"<table:table table:name="Summary">
+    <table:table-row><table:table-cell office:string-value="Total"/></table:table-row>
+    <table:table-row><table:table-cell office:value="175"/></table:table-row>
+    </table:table>"#;
+
+#[test]
+fn spreadsheet_budget_ods_counts_retained_sheets_together() {
+    let table = |name| {
+        format!(
+            r#"<table:table table:name="{name}">
+        <table:table-row table:number-rows-repeated="400">
+            <table:table-cell table:number-columns-repeated="1500" office:value="1"/>
+        </table:table-row></table:table>"#
+        )
+    };
+    let workbook = ods_workbook(&format!(
+        "{}{}{ODS_SUMMARY}",
+        table("First"),
+        table("Second")
+    ));
+    let units = extract::sheets::sheets(&workbook).unwrap();
+    assert!(units
+        .iter()
+        .any(|u| u.text == "[sheet Second is too large to index]"));
+    assert!(units.iter().any(|u| u.text == "Total\nTotal: 175"));
+}
+
+#[test]
+fn spreadsheet_budget_ods_ignores_nested_table_counters() {
+    let workbook = ods_workbook(&format!(
+        r#"<table:table table:name="Annotated">
+        <table:table-row><table:table-cell office:value-type="string"><text:p>Header</text:p>
+          <office:annotation><table:table table:name="Nested">
+            <table:table-row table:number-rows-repeated="100002">
+              <table:table-cell office:value="1"/>
+            </table:table-row>
+          </table:table></office:annotation></table:table-cell></table:table-row>
+        <table:table-row><table:table-cell office:string-value="Retained"/></table:table-row>
+        </table:table>{ODS_SUMMARY}"#
+    ));
+    let units = extract::sheets::sheets(&workbook).unwrap();
+    assert!(
+        units.iter().any(|u| u.text == "Header\nHeader: Retained"),
+        "{units:?}"
+    );
+}
+
+#[test]
+fn spreadsheet_budget_ods_isolates_bad_repeat() {
+    let workbook = ods_workbook(&format!(
+        r#"<table:table table:name="Malformed">
+        <table:table-row><table:table-cell table:number-columns-repeated="unknown" office:value="1"/>
+        </table:table-row></table:table>{ODS_SUMMARY}"#
+    ));
+    let units = extract::sheets::sheets(&workbook).expect("a bad repeat must stay in its sheet");
+    assert_eq!(
+        units[0].text,
+        "[sheet Malformed could not be read, so it is not indexed]"
+    );
+    assert_eq!(units[1].text, "Total\nTotal: 175");
+}
+
+fn xml_workbook(sheet: &str) -> Vec<u8> {
+    let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let package = "http://schemas.openxmlformats.org/package/2006/relationships";
+    zip_of(&[
+        (
+            "_rels/.rels",
+            &format!(
+                r#"<Relationships xmlns="{package}"><Relationship Id="book" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "xl/workbook.xml",
+            &format!(
+                r#"<workbook xmlns="{main}" xmlns:r="{rel}"><sheets><sheet name="Ledger" sheetId="1" r:id="first"/><sheet name="Summary" sheetId="2" r:id="next"/></sheets></workbook>"#
+            ),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            &format!(
+                r#"<Relationships xmlns="{package}"><Relationship Id="first" Type="{rel}/worksheet" Target="worksheets/ledger.xml"/><Relationship Id="next" Type="{rel}/worksheet" Target="worksheets/summary.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "xl/worksheets/ledger.xml",
+            &format!(r#"<worksheet xmlns="{main}"><sheetData>{sheet}</sheetData></worksheet>"#),
+        ),
+        (
+            "xl/worksheets/summary.xml",
+            &format!(
+                r#"<worksheet xmlns="{main}"><sheetData><row r="1"><c r="A1"><v>175</v></c></row></sheetData></worksheet>"#
+            ),
+        ),
+    ])
+}
+
+#[test]
+fn spreadsheet_budget_sparse_rows_keep_later_sheets_and_locations() {
+    let workbook = xml_workbook(
+        r#"
+        <row r="1"><c r="A1" t="inlineStr"><is><t>Amount</t></is></c></row>
+        <row r="120003"><c r="A120003"><v>42</v></c></row>"#,
+    );
+    let units = extract::sheets::sheets(&workbook).unwrap();
+    assert!(units
+        .iter()
+        .any(|u| u.loc.ends_with("-120003") && u.text.contains("Amount: 42")));
+    assert!(units
+        .iter()
+        .any(|u| u.loc.starts_with("sheet Summary,") && u.text == "175"));
+}
+
+#[test]
+fn spreadsheet_budget_xml_stops_reading_after_the_retained_prefix() {
+    let mut rows = String::new();
+    for row in 1..=100_002 {
+        rows.push_str(&format!(
+            r#"<row r="{row}"><c r="A{row}"><v>{row}</v></c></row>"#
+        ));
+    }
+    // A numeric cell with an invalid stored value would make an eager read discard the sheet.
+    rows.push_str(r#"<row r="100003"><c r="A100003"><v>invalid number</v></c></row>"#);
+    let units = extract::sheets::sheets(&xml_workbook(&rows)).unwrap();
+    assert!(units.iter().any(|u| u.text.contains("1: 100001")));
+    assert!(units
+        .iter()
+        .any(|u| u.text.contains("rows after the first 100000")));
+}
+
+fn xls_workbook() -> Vec<u8> {
+    fn record(out: &mut Vec<u8>, id: u16, data: &[u8]) {
+        out.extend(id.to_le_bytes());
+        out.extend((data.len() as u16).to_le_bytes());
+        out.extend(data);
+    }
+    fn bof(out: &mut Vec<u8>, kind: u16) {
+        let mut data = [0; 16];
+        data[..2].copy_from_slice(&0x0600_u16.to_le_bytes());
+        data[2..4].copy_from_slice(&kind.to_le_bytes());
+        record(out, 0x0809, &data);
+    }
+    let mut book = Vec::new();
+    bof(&mut book, 5);
+    let mut pointers = Vec::new();
+    for name in ["Ledger", "Summary"] {
+        let mut data = vec![0; 8];
+        data[6] = name.len() as u8;
+        data.extend(name.as_bytes());
+        pointers.push(book.len() + 4);
+        record(&mut book, 0x0085, &data);
+    }
+    record(&mut book, 0x000A, &[]);
+    for (sheet, (&pointer, marker)) in pointers.iter().zip([42.0_f64, 175.0]).enumerate() {
+        let offset = book.len() as u32;
+        book[pointer..pointer + 4].copy_from_slice(&offset.to_le_bytes());
+        bof(&mut book, 0x10);
+        let mut dim = [0; 14];
+        let (rows, cols) = if sheet == 0 {
+            (5000_u32, 256_u16)
+        } else {
+            (1, 1)
+        };
+        dim[4..8].copy_from_slice(&rows.to_le_bytes());
+        dim[10..12].copy_from_slice(&cols.to_le_bytes());
+        record(&mut book, 0x0200, &dim);
+        let mut number = [0; 14];
+        number[6..14].copy_from_slice(&marker.to_le_bytes());
+        record(&mut book, 0x0203, &number);
+        record(&mut book, 0x000A, &[]);
+    }
+    book.resize(4096, 0);
+
+    // Header, one FAT sector, one directory sector, and eight Workbook sectors.
+    let mut file = vec![0; 512 * 3];
+    let end = 0xFFFF_FFFE_u32;
+    file[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    for (offset, number) in [(24, 0x3e_u16), (26, 3), (28, 0xfffe), (30, 9), (32, 6)] {
+        file[offset..offset + 2].copy_from_slice(&number.to_le_bytes());
+    }
+    for (offset, number) in [(44, 1_u32), (48, 1), (56, 4096), (60, end), (68, end)] {
+        file[offset..offset + 4].copy_from_slice(&number.to_le_bytes());
+    }
+    file[76..512].fill(0xff);
+    file[76..80].fill(0);
+    file[512..1024].fill(0xff);
+    let fat = [0xFFFF_FFFD, end, 3, 4, 5, 6, 7, 8, 9, end];
+    for (entry, number) in file[512..].chunks_exact_mut(4).zip(fat) {
+        entry.copy_from_slice(&number.to_le_bytes());
+    }
+    for (offset, name, kind, start, size, child) in [
+        (1024, "Root Entry", 5, end, 0_u64, 1_u32),
+        (1152, "Workbook", 2, 2, book.len() as u64, u32::MAX),
+    ] {
+        let entry = &mut file[offset..offset + 128];
+        let name: Vec<_> = name
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        entry[..name.len()].copy_from_slice(&name);
+        entry[64..66].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        entry[66] = kind;
+        entry[67] = 1;
+        entry[68..76].fill(0xff);
+        entry[76..80].copy_from_slice(&child.to_le_bytes());
+        entry[116..120].copy_from_slice(&start.to_le_bytes());
+        entry[120..128].copy_from_slice(&size.to_le_bytes());
+    }
+    file.extend(book);
+    file
+}
+
+#[test]
+fn spreadsheet_budget_xls_reports_oversized_sheet_and_preserves_summary() {
+    let units = extract::sheets::sheets(&xls_workbook()).unwrap();
+    assert_eq!(units[0].text, "[sheet Ledger is too large to index]");
+    assert_eq!(units[1].text, "175");
+}
+
+fn xlsb_workbook() -> Vec<u8> {
+    fn record(out: &mut Vec<u8>, id: u16, data: &[u8]) {
+        if id < 128 {
+            out.push(id as u8);
+        } else {
+            out.extend([(id as u8) | 0x80, (id >> 7) as u8]);
+        }
+        out.push(u8::try_from(data.len()).unwrap());
+        out.extend(data);
+    }
+    fn wide(out: &mut Vec<u8>, s: &str) {
+        out.extend((s.len() as u32).to_le_bytes());
+        out.extend(s.encode_utf16().flat_map(u16::to_le_bytes));
+    }
+    let mut workbook = Vec::new();
+    let mut sheet = vec![0; 8];
+    wide(&mut sheet, "ledger");
+    wide(&mut sheet, "Ledger");
+    record(&mut workbook, 0x009C, &sheet);
+    record(&mut workbook, 0x0090, &[]);
+    record(&mut workbook, 0x009D, &[]);
+    let mut cells = Vec::new();
+    record(&mut cells, 0x0081, &[]);
+    let mut dimensions = [0; 16];
+    dimensions[4..8].copy_from_slice(&100_002_u32.to_le_bytes());
+    record(&mut cells, 0x0094, &dimensions);
+    record(&mut cells, 0x0091, &[]);
+    for row in 0..=100_001_u32 {
+        record(&mut cells, 0, &row.to_le_bytes());
+        let mut number = [0; 16];
+        number[8..].copy_from_slice(&f64::from(row + 1).to_le_bytes());
+        record(&mut cells, 5, &number);
+    }
+    record(&mut cells, 0, &100_002_u32.to_le_bytes());
+    record(&mut cells, 3, &[0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    record(&mut cells, 0x0092, &[]);
+    zip_bytes(&[
+        ("xl/workbook.bin", &workbook),
+        ("xl/_rels/workbook.bin.rels", br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="ledger" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/ledger.bin"/></Relationships>"#),
+        ("xl/worksheets/ledger.bin", &cells),
+    ])
+}
+
+#[test]
+fn spreadsheet_budget_xlsb_stops_reading_after_the_retained_prefix() {
+    let units = extract::sheets::sheets(&xlsb_workbook()).unwrap();
+    assert!(units.iter().any(|u| u.text.contains("1: 100001")));
+    assert!(units
+        .iter()
+        .any(|u| u.text.contains("rows after the first 100000")));
 }
 
 fn write_workbook(root: &Path, first: &str, second: &str) {
