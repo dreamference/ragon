@@ -16,7 +16,7 @@ cp ../codex-patches/Cargo.lock Cargo.lock
 target=${CARGO_TARGET_DIR:-$fixture/target}
 cargo test -j "${CARGO_BUILD_JOBS:-4}" --target-dir "$target" -p ragon-signal --lib -- report 2>&1 | tee "$RUN_EVIDENCE/cargo-0.log"
 # By name, so a test that is gone, renamed or ignored cannot pass unnoticed.
-for name in serve::tests::automation_report_cursor_waits_for_successful_signal_send serve::tests::a_report_sent_part_way_goes_on_from_the_part_that_failed; do
+for name in serve::tests::automation_report_cursor_waits_for_successful_signal_send serve::tests::a_report_sent_part_way_goes_on_from_the_part_that_failed serve::tests::a_report_is_no_binding_proof_but_an_owner_answer_is; do
     cat "$RUN_EVIDENCE"/cargo-*.log | grep -Fx "test $name ... ok" > /dev/null || { echo "not green: $name"; exit 1; }
 done
 finish_run

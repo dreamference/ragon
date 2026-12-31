@@ -1341,20 +1341,6 @@ impl Daemon {
                 gone += 1;
             }
         }
-        if acked.is_some()
-            && self.cookie.starts_with(agent::BEARER)
-            && self.last_owner_message_ms.is_some()
-            && let Some(generation) = self.binding_generation.as_deref()
-        {
-            let answered = now_ms();
-            if self.binding_answered_ms.is_none()
-                && let Err(err) = state::save_binding_answer(&self.state_dir, generation, answered)
-            {
-                eprintln!("ragon signal: could not record the binding answer: {err}");
-            } else {
-                self.binding_answered_ms = Some(answered);
-            }
-        }
         self.timed_send(acked);
         let mut whole = gone >= reply.parts.len();
         if let Some(markdown) = &reply.attachment {
@@ -1367,6 +1353,24 @@ impl Daemon {
             whole &= attached.is_some();
         }
         (gone, whole)
+    }
+
+    /// Notes that the owner was answered over the current binding: the proof `ragon signal migrate`
+    /// waits for before it retires the old device. Only for an answer signal-cli took; a report
+    /// nobody asked for is no answer.
+    fn record_binding_answer(&mut self) {
+        if !self.cookie.starts_with(agent::BEARER) || self.last_owner_message_ms.is_none() {
+            return;
+        }
+        let Some(generation) = self.binding_generation.as_deref() else { return };
+        let answered = now_ms();
+        if self.binding_answered_ms.is_none()
+            && let Err(err) = state::save_binding_answer(&self.state_dir, generation, answered)
+        {
+            eprintln!("ragon signal: could not record the binding answer: {err}");
+        } else {
+            self.binding_answered_ms = Some(answered);
+        }
     }
 
     /// Sends one report. False when not all of it went: it is to be sent again.
@@ -1383,7 +1387,10 @@ impl Daemon {
         let owner = self.owner();
         match action {
             Action::Reply(reply) => {
-                self.send_reply(&reply, 0).await;
+                let (gone, _) = self.send_reply(&reply, 0).await;
+                if gone > 0 {
+                    self.record_binding_answer();
+                }
             }
             Action::Notice(text) => {
                 let acked = self.send_with(&Styled::plain(&text), &[]).await;
@@ -3572,6 +3579,132 @@ for line in sys.stdin:
         let final_count = delivered(&log).len();
         daemon.signal.kill().await;
         assert_eq!(final_count, all_sent.len(), "third morning-report poll repeated a report");
+    }
+
+    /// `ragon signal migrate` retires the old device on this proof: only an answer to the owner that
+    /// signal-cli took may write it, never a report nobody asked for (tracker #4828, #6382).
+    #[tokio::test]
+    async fn a_report_is_no_binding_proof_but_an_owner_answer_is() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let temp = TempDir(exclusive_dir());
+        let dir = &temp.0;
+        let state = dir.join("state");
+        std::fs::create_dir_all(state.join("signal-cli")).unwrap();
+        let log = dir.join("delivered.log");
+        let fail_once = dir.join("fail_once");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let first = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                let body = if first.starts_with("GET /api/automations/reports?after=0 ") {
+                    json!({ "reports": [], "latest": 100, "bootstrap_latest": 100 })
+                } else if first.starts_with("GET /api/automations/reports?after=100 ") {
+                    let run = json!({
+                        "run_id": "run-1",
+                        "stamp_ms": 200,
+                        "cursor": 200,
+                        "text": "**First** (app)\nOne\nragon://automations/run-1"
+                    });
+                    json!({ "reports": [run], "latest": 200 })
+                } else {
+                    json!({ "reports": [], "latest": 200 })
+                }
+                .to_string();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+
+        let cli_script = r#"
+import json, sys
+from pathlib import Path
+
+log_path, fail_path = Path(sys.argv[1]), Path(sys.argv[2])
+for line in sys.stdin:
+    call = json.loads(line)
+    reply = {"jsonrpc": "2.0", "id": call["id"]}
+    if call.get("method") == "send" and fail_path.exists():
+        fail_path.unlink()
+        reply["error"] = {"code": -1, "message": "transient Signal send error"}
+    else:
+        if call.get("method") == "send":
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(call["params"].get("message", "")) + "\n")
+        reply["result"] = {"timestamp": call["id"]}
+    sys.stdout.write(json.dumps(reply) + "\n")
+    sys.stdout.flush()
+"#;
+
+        let config = Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".to_string(),
+            own_uuid: Some("bridge".to_string()),
+            owner: Some(crate::gate::Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+            binding: None,
+            port,
+            node: "test-node".to_string(),
+            signal_cli: crate::test_support::python(),
+            signal_cli_args: vec![
+                "-X".into(),
+                "utf8".into(),
+                "-u".into(),
+                "-c".into(),
+                cli_script.into(),
+                log.to_string_lossy().into_owned(),
+                fail_once.to_string_lossy().into_owned(),
+            ],
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: crate::bridge::Delivery::Messages,
+        };
+        let mut daemon = daemon_of(&state, config);
+        daemon.cookie = format!("{}sk-test", agent::BEARER);
+        daemon.binding_generation = Some("gen".to_string());
+        daemon.last_owner_message_ms = Some(now_ms());
+        daemon.push_automation_reports().await;
+        assert_eq!(Conversation::load(&state).automation_seen, Some(100));
+
+        // An answer signal-cli refused proves nothing.
+        std::fs::write(&fail_once, b"1").unwrap();
+        daemon.carry_out(vec![Action::Reply(crate::format::reply("lost answer"))]).await;
+        assert!(!fail_once.exists(), "the answer never reached signal-cli");
+        assert_eq!(state::load_binding_answer(&state, "gen"), None, "a failed answer became the proof");
+        assert_eq!(daemon.binding_answered_ms, None);
+
+        // A report that went moves its own cursor and nothing else.
+        daemon.push_automation_reports().await;
+        let sent = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(sent.contains("ragon://automations/run-1"), "the report was not sent: {sent}");
+        assert_eq!(Conversation::load(&state).automation_seen, Some(200));
+        assert!(!state.join(state::BINDING_ANSWER_FILE).exists(), "a report became the proof");
+        assert_eq!(daemon.binding_answered_ms, None);
+
+        // The owner's answer that went is the proof, for this binding only.
+        daemon.carry_out(vec![Action::Reply(crate::format::reply("good answer"))]).await;
+        let sent = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(sent.contains("good answer"), "the answer was not sent: {sent}");
+        assert!(state::load_binding_answer(&state, "gen").is_some(), "the owner's answer left no proof");
+        assert_eq!(state::load_binding_answer(&state, "other"), None);
+        assert!(daemon.binding_answered_ms.is_some());
+        daemon.signal.kill().await;
     }
 
     /// A report of several messages whose second one fails: the retry sends the rest, not the start again.
