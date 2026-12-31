@@ -649,14 +649,14 @@ class NodeModelSync:
 
     @classmethod
     def _verify(cls, staging: Path) -> str | None:
-        """Checks every content-addressed weight file against its name."""
+        """Checks every content-addressed file against its name."""
         for blob in staging.glob("*/blobs/*"):
-            if (
-                blob.is_file()
-                and not blob.is_symlink()
-                and LFS_BLOB.fullmatch(blob.name)
-                and cls._sha256(blob) != blob.name
-            ):
+            if not blob.is_file() or blob.is_symlink():
+                continue
+            # A large file's blob is named by its SHA-256, any other by its Git SHA-1.
+            git = GIT_BLOB.fullmatch(blob.name) is not None
+            named = git or LFS_BLOB.fullmatch(blob.name) is not None
+            if named and cls._file_digest(blob, git_blob=git) != blob.name:
                 return f"{blob.relative_to(staging)} does not match its checksum"
         return None
 

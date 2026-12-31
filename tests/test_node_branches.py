@@ -481,9 +481,9 @@ def test_a_model_sync_to_a_given_address_pins_that_address(monkeypatch, tmp_path
 def test_only_content_addressed_blobs_are_checked_against_their_name(tmp_path):
     blobs = tmp_path / "models--org--m" / "blobs"
     blobs.mkdir(parents=True)
-    (blobs / ("ab" * 20)).write_text(
-        "a git blob is named by sha1 and not hashed here", encoding="utf-8"
-    )
+    # The Git SHA-1 of `{}`, and a name that names no content.
+    (blobs / "9e26dfeeb6e641a33dae4961196235bdb965b21b").write_text("{}", encoding="utf-8")
+    (blobs / "partly.incomplete").write_text("not a finished file", encoding="utf-8")
     assert NodeModelSync._verify(tmp_path) is None
     (blobs / ("cd" * 32)).write_text("not what the name says", encoding="utf-8")
     assert "does not match its checksum" in NodeModelSync._verify(tmp_path)

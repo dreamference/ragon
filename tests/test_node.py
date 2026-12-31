@@ -5575,7 +5575,6 @@ def test_a_received_git_blob_that_matches_its_name_is_kept(tmp_path, monkeypatch
     assert (tmp_path / "hub" / name).read_bytes() == b"{}"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6765: a damaged git blob is accepted")
 def test_model_sync_receive_rejects_corrupt_40_hex_git_blob(tmp_path, monkeypatch, capsys):
     from dreamference.node import NodeModelSync
 
