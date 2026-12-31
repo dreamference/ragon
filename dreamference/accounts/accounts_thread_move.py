@@ -241,7 +241,7 @@ class AccountsThreadMove:
         cls._check_rollout_targets(record["moved"], home, root, files)
         cls._refuse_open(home, root)
         started = backup / RESTORE_STARTED
-        if "after" in record and not started.exists():
+        if record.get("after") and not started.exists():
             for top, key in ((home, "home"), (root, "root")):
                 if cls.manifest(top) != record["after"][key]:
                     raise AccountsError(f"{top} was used since the move; nothing was restored")
@@ -898,8 +898,11 @@ class AccountsThreadMove:
 
     @classmethod
     def _lines(cls, text: str) -> list[str]:
-        """The lines of a JSONL index. Only a newline ends one: `splitlines` also splits at
-        U+2028, U+2029 and U+0085, which a JSON string may hold unescaped."""
+        """The lines of a JSONL index, which only a newline ends.
+
+        `splitlines` also splits at U+2028, U+2029 and U+0085, which a JSON string may hold
+        unescaped.
+        """
         return text.removesuffix("\n").split("\n") if text else []
 
     @classmethod
