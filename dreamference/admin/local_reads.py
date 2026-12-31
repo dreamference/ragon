@@ -100,6 +100,8 @@ PROBLEM_FIX_ACTIONS: Final[dict[str, str]] = {
     "backup-failed": "backup.now",
     "update-failed": "update.run",
 }
+# Two readings of one Mac disk closer than this are one: the page shows 0.1 GB.
+MAC_SAME_READING_BYTES: Final[int] = 100_000_000
 ROTATED_LOG_RE: Final[re.Pattern[str]] = re.compile(r".*\.log(?:\.\d+|\.gz)$")
 MCP_SCAN_LIMIT: Final[int] = 8000
 MCP_SERVER_MARKER: Final[str] = "server_name="
@@ -709,15 +711,22 @@ class AdminLocalReads:
             system = shutil.disk_usage("/")
         except OSError:
             return {}
-        # macOS keeps "/" and home on two volumes of one disk, which mostly share their free space.
-        if sys.platform == "darwin":
-            with contextlib.suppress(OSError):
-                if home.stat().st_dev == Path("/System/Volumes/Data").stat().st_dev:
-                    # Read beside "/"; closer than the 0.1 GB the page shows is one reading.
-                    beside = shutil.disk_usage(home)
-                    if beside.total == system.total and abs(beside.free - system.free) < 10**8:
-                        return {}
+        if sys.platform == "darwin" and AdminLocalReads._is_one_mac_disk(home, system):
+            return {}
         return {"systemFreeBytes": system.free, "systemTotalBytes": system.total}
+
+    @staticmethod
+    def _is_one_mac_disk(home: Path, system: Any) -> bool:
+        """Tells whether macOS keeps home beside "/" and reports one reading for the two."""
+        # macOS keeps "/" and home on two volumes of one disk, which mostly share their free space.
+        try:
+            if home.stat().st_dev != Path("/System/Volumes/Data").stat().st_dev:
+                return False
+            beside = shutil.disk_usage(home)  # read beside "/"
+        except OSError:
+            return False
+        apart = abs(beside.free - system.free)
+        return beside.total == system.total and apart < MAC_SAME_READING_BYTES
 
     @staticmethod
     def _clean_rotated_logs(log_dir: Path) -> int:
