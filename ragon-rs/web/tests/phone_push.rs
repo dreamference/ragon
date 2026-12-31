@@ -70,6 +70,11 @@ impl App {
                 "id": thread, "ephemeral": false, "preview": "SECRET TEXT", "cwd": "/SECRET/project", "parentThreadId": (thread == "child").then_some("t1"),
                 "status": { "type": "active", "activeFlags": [] },
             } }),
+            Some("thread/resume") if thread == "long" => long_session(&message["params"]),
+            Some("thread/turns/list") if thread == "long" => {
+                let said = |kind: &str| json!({ "type": kind, "id": kind, "text": "é".repeat(1 << 20), "content": [{ "type": "text", "text": "é".repeat(1 << 20) }] });
+                json!({ "data": [{ "id": "u0", "items": [said("userMessage"), said("agentMessage")] }], "nextCursor": "c1" })
+            }
             Some("thread/turns/list") => json!({ "data": [{ "status": if thread == "stopped" { "interrupted" } else { "completed" } }] }),
             _ => json!({}),
         };
@@ -91,6 +96,19 @@ impl App {
             self.seen.lock().unwrap().iter().any(|m| m["method"] == method && thread.is_none_or(|thread| m["params"]["threadId"] == thread))
         }).await;
     }
+}
+
+/// A session as the app-server answers `thread/resume` for it: its newest turn alone is more than the
+/// page takes in one message, and every older one is as large.
+fn long_session(params: &Value) -> Value {
+    let output = "x".repeat(2 << 20);
+    let turn = |id: &str| json!({ "id": id, "status": "inProgress", "items": [
+        { "type": "commandExecution", "id": "c1", "status": "completed", "command": "make", "aggregatedOutput": output },
+        { "type": "fileChange", "id": "f1", "status": "inProgress", "changes": [{ "path": "a.ts", "kind": { "type": "add" }, "diff": output }] },
+    ] });
+    let page = params["initialTurnsPage"].is_object().then(|| json!({ "data": [turn("u1")], "nextCursor": "c1", "backwardsCursor": null }));
+    let turns = if params["excludeTurns"] == true { vec![] } else { vec![turn("u0"), turn("u1")] };
+    json!({ "thread": { "id": "long", "preview": output, "cwd": "/work", "turns": turns }, "initialTurnsPage": page })
 }
 
 async fn until(what: &str, met: impl Fn() -> bool) {
@@ -596,4 +614,50 @@ async fn the_page_opens_the_thread_on_its_own_linked_host_and_on_no_other() {
     node.switch("false");
     assert!(page.work(json!({ "id": 3, "method": "thread/list" })).await["error"].is_string());
     assert!(node.page().await.call(json!({ "type": "work/start", "host": "h1" })).await["error"].is_string());
+}
+
+/// A session with more history than the page takes in one message opens on this node and on a linked
+/// host, with what the approval that waits is about; the relay itself still holds all of it.
+#[tokio::test(flavor = "multi_thread")]
+#[should_panic(expected = "a long session opens")] // Strict expected failure, bug #6083.
+async fn a_long_session_opens_with_what_its_approval_needs() {
+    const PAGE_TAKES: usize = 1 << 20; // MAX_FRAME of phone.js
+    let node = Node::start().await;
+    for (start, app) in [(json!({ "type": "work/start" }), &node.local), (json!({ "type": "work/start", "host": "h1" }), &node.world.host)] {
+        let mut page = node.page().await;
+        assert!(page.call(start.clone()).await.get("error").is_none());
+        let send = |id: u64, method: &str, params: Value| json!({ "type": "work/send", "bounded": true, "message": { "id": id, "method": method, "params": params } });
+        let part = json!({ "threadId": "long", "excludeTurns": true, "initialTurnsPage": { "limit": 1, "sortDirection": "desc", "itemsView": "full" } });
+        page.call(send(1, "thread/resume", part.clone())).await;
+        let opened = page.frame(|frame| frame["event"]["payload"]["id"] == 1).await;
+        assert!(opened.to_string().len() < PAGE_TAKES, "a long session opens");
+        assert_eq!(app.seen.lock().unwrap().iter().find(|m| m["method"] == "thread/resume").unwrap()["params"], part, "{start}");
+        let items = json!([
+            { "type": "commandExecution", "id": "c1", "status": "completed", "command": "make" },
+            { "type": "fileChange", "id": "f1", "status": "inProgress", "changes": [{ "path": "a.ts", "kind": { "type": "add" }, "diff": "" }] },
+        ]);
+        assert_eq!(opened["event"]["payload"]["result"], json!({ "thread": { "id": "long", "turns": [{ "id": "u1", "items": items }] } }), "{start}");
+        // The change that waits can be approved for what the page shows of it; a step that is over cannot.
+        for (id, method, item, shown, given) in [
+            ("over", "item/commandExecution/requestApproval", "c1", json!({ "command": "make" }), false),
+            ("asks", "item/fileChange/requestApproval", "f1", json!({ "changes": [{ "path": "a.ts", "kind": { "type": "add" } }] }), true),
+        ] {
+            let params = json!({ "threadId": "long", "turnId": "u1", "itemId": item });
+            app.says.send(json!({ "id": id, "method": method, "params": params })).unwrap();
+            page.frame(|frame| frame["event"]["payload"]["id"] == id).await;
+            let answer = json!({ "id": id, "result": { "decision": "accept" }, "seen": { "method": method, "params": params, "item": shown } });
+            assert_eq!(page.work(answer).await.get("error").is_none(), given, "{start} {id}");
+        }
+        // Older messages come cut to what the page takes.
+        let list = json!({ "threadId": "long", "limit": 5, "sortDirection": "desc", "itemsView": "summary", "cursor": "c0" });
+        page.call(send(2, "thread/turns/list", list.clone())).await;
+        let older = page.frame(|frame| frame["event"]["payload"]["id"] == 2).await;
+        assert!(older.to_string().len() < PAGE_TAKES);
+        let result = &older["event"]["payload"]["result"];
+        assert_eq!(result["nextCursor"], "c1");
+        for (item, kind) in result["data"][0]["items"].as_array().unwrap().iter().zip(["userMessage", "agentMessage"]) {
+            assert!(item["type"] == kind && item["cut"] == true && item["text"].as_str().unwrap().starts_with("éé"), "{start} {kind}");
+        }
+        assert_eq!(app.seen.lock().unwrap().iter().find(|m| m["method"] == "thread/turns/list").unwrap()["params"], list, "{start}");
+    }
 }

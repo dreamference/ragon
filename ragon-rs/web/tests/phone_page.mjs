@@ -543,6 +543,70 @@ async function oversized_approval_keeps_other_cards_usable() {
 }
 await oversized_approval_keeps_other_cards_usable();
 
+// A session whose whole history is more than one message may be: the page asks for a part of it.
+// The stand-in answers as the app-server and the relay do, with the approval that waits right after.
+async function opens_long_session_with_bounded_resume() {
+  const p = await page({});
+  const send = p.socket.send, asked = [];
+  p.socket.send = function (raw) {
+    const frame = JSON.parse(raw), inner = frame.message?.message;
+    if (!["thread/resume", "thread/turns/list"].includes(inner?.method)) return send.call(this, raw);
+    this.sent.push(frame); asked.push([inner.params, frame.message.bounded]);
+    this.onmessage({ data: JSON.stringify({ answer: frame.call, result: {} }) });
+    const answer = (result) => { if (this.onmessage) this.emit({ id: inner.id, result }); };
+    if (inner.method === "thread/turns/list") {
+      if (p.refuse) return this.emit({ id: inner.id, error: { message: "not now" } });
+      return answer(inner.params.cursor === "c1" ? { data: [{ id: "u0", items: [{ type: "userMessage", id: "m0", text: "first question" }] }], nextCursor: null }
+        : { data: [{ id: "u3", items: [{ type: "userMessage", id: "m3", text: "fourth question" }, { type: "agentMessage", id: "a3", text: "LIVE" }] },
+          { id: "u2", items: [{ type: "userMessage", id: "m2", text: "third question" }, { type: "agentMessage", id: "a2", text: "begun before" }] },
+          { id: "u1", items: [{ type: "userMessage", id: "m1", text: "second question" }, { type: "agentMessage", id: "a1", text: "long answer", cut: true }] }], nextCursor: "c1" });
+    }
+    const change = { type: "fileChange", id: "f", status: "inProgress", changes: [{ path: "a.ts", kind: { type: "add" }, diff: "" }] };
+    const bounded = inner.params.excludeTurns === true && inner.params.initialTurnsPage?.limit === 1 && inner.params.initialTurnsPage.itemsView === "full" && frame.message.bounded === true;
+    const old = { id: "u0", items: [{ type: "commandExecution", id: "c", status: "completed", command: "make", aggregatedOutput: "x".repeat(1 << 20) }] };
+    answer({ thread: { id: "t1", turns: [...(bounded ? [] : [old]), { id: "u2", items: [change] }] } });
+    if (bounded) this.emit({ id: "s1", method: "item/fileChange/requestApproval", params: { threadId: "t1", turnId: "u2", itemId: "f" } });
+  };
+  await Promise.allSettled([p.els.sessions.children[0].onclick()]);
+  await flush();
+  assert.doesNotMatch(p.els.route.textContent, /limit reached/i, "a long session opens");
+  assert.equal(p.els.title.textContent, "one");
+  // The approval that waits is shown whole and can be given.
+  assert.match(text(p.els.approvals), /Create a\.ts[^]*Approve/);
+  await click(p.els.approvals.children[0].children.find((child) => child.textContent === "Approve"));
+  const { result, seen } = p.socket.sent.at(-1).message.message;
+  assert.deepEqual([result, seen.item], [{ decision: "accept" }, { changes: [{ path: "a.ts", kind: { type: "add" } }] }]);
+  // The page says what it leaves out, and loads it when asked.
+  assert.equal(p.els.past.hidden, false);
+  assert.equal(p.els.pastnote.textContent, "Older messages are not shown.");
+  assert.equal(p.els.older.textContent, "");
+  p.socket.emit({ method: "item/agentMessage/delta", params: { threadId: "t1", turnId: "u2", itemId: "a2", delta: "before" } });
+  p.socket.emit({ method: "turn/started", params: { threadId: "t1", turn: { id: "u3", items: [], status: "inProgress" } } });
+  p.socket.emit({ method: "item/agentMessage/delta", params: { threadId: "t1", turnId: "u3", itemId: "a3", delta: "LIVE" } });
+  p.refuse = true;
+  await click(p.els.loadolder);
+  assert.equal(p.els.pastnote.textContent, "Older messages are not shown. They could not be loaded: not now");
+  assert.equal(p.els.loadolder.hidden || p.els.loadolder.disabled, false, "it can be tried again");
+  p.refuse = false;
+  await click(p.els.loadolder);
+  // A turn the page heard from its start is in its log and is not shown twice; one it joined later is shown whole.
+  assert.equal(p.els.older.textContent, "You: second question\n\nRagon: long answer … (cut)\n\nYou: third question\n\nRagon: begun before\n\nYou: fourth question\n\n");
+  assert.equal(p.els.pastnote.textContent, "Older messages are not shown.");
+  await click(p.els.loadolder);
+  assert.match(p.els.older.textContent, /^You: first question\n\nYou: second question/);
+  assert.deepEqual([p.els.pastnote.textContent, p.els.loadolder.hidden], ["", true], "nothing is left out");
+  assert.ok(asked.every(([params, bounded]) => params.threadId === "t1" && bounded === true));
+  // Another session has nothing of this one's.
+  await click(p.els.sessions.children[1]);
+  assert.equal(p.els.older.textContent, "");
+}
+if (process.env.RAGON_PROVE_RED === "6083") {
+  await opens_long_session_with_bounded_resume();
+} else {
+  // Strict expected failure, bug #6083. An unrelated error or an unexpected pass fails the test.
+  await assert.rejects(opens_long_session_with_bounded_resume, { code: "ERR_ASSERTION", message: "a long session opens" });
+}
+
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/approval-scope.json", import.meta.url), "utf8"));
 for (const { name, method, params, ran, changes, approve, shown } of vectors.cases) {
   const p = await page({});
