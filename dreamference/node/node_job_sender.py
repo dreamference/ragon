@@ -563,9 +563,7 @@ class NodeJobSender:
     @classmethod
     def _remember(cls, job_id: str, record: dict[str, Any], repo: str, slug: str) -> None:
         cls.sent_dir().mkdir(parents=True, exist_ok=True)
-        cls._write_sent(
-            job_id, {"id": job_id, "node": record["node"], "repo": repo, "slug": slug}
-        )
+        cls._write_sent(job_id, {"id": job_id, "node": record["node"], "repo": repo, "slug": slug})
 
     @classmethod
     def _write_sent(cls, job_id: str, sent: dict[str, Any]) -> None:
@@ -574,10 +572,10 @@ class NodeJobSender:
         try:
             with os.fdopen(handle, "w") as stream:
                 stream.write(json.dumps(sent, indent=2) + "\n")
-            os.replace(staging, cls.sent_dir() / f"{job_id}.json")
+            Path(staging).replace(cls.sent_dir() / f"{job_id}.json")
         finally:
             with contextlib.suppress(OSError):
-                os.unlink(staging)
+                Path(staging).unlink()
 
     @classmethod
     def sent_ids(cls) -> list[str]:
@@ -605,18 +603,23 @@ class NodeJobSender:
             sent = cls._sent(path.stem)
             if sent is None or sent.get("node") != node:
                 continue
-            noted = {key: value for key, value in sent.items() if key not in (PRUNE_AFTER, GONE)}
-            row = listed.get(path.stem)
             # The note only shortens a list: what the user asked for does not fail for it.
             with contextlib.suppress(OSError):
-                if row is None:
-                    if time.time() - path.stat().st_mtime <= SUBMIT_GRACE_S:
-                        continue
-                    noted[GONE] = True
-                elif row.get(PRUNE_AFTER):
-                    noted[PRUNE_AFTER] = row[PRUNE_AFTER]
+                noted = cls._noted(sent, listed.get(path.stem), path.stat().st_mtime)
                 if noted != sent:
                     cls._write_sent(path.stem, noted)
+
+    @staticmethod
+    def _noted(sent: dict[str, Any], row: dict[str, Any] | None, written: float) -> dict[str, Any]:
+        """A sent record with what one list says of its job; unchanged while it may be on its way."""
+        if row is None and time.time() - written <= SUBMIT_GRACE_S:
+            return sent
+        noted = {key: value for key, value in sent.items() if key not in (PRUNE_AFTER, GONE)}
+        if row is None:
+            noted[GONE] = True
+        elif row.get(PRUNE_AFTER):
+            noted[PRUNE_AFTER] = row[PRUNE_AFTER]
+        return noted
 
     @classmethod
     def _note_fetched(cls, job_id: str) -> None:
