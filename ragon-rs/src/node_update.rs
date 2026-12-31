@@ -335,11 +335,18 @@ fn recover_swap(install: &NodeInstall, host: &dyn NodeHost) -> anyhow::Result<()
             std::fs::remove_dir_all(&failed)?;
         }
         let started = host.start_healthy();
-        if started.is_ok() && advisor {
-            host.tell(&after_failure(install, host, Tree::Old));
-        }
+        // The record is the only word that the Advisor ran, so it goes only after what becomes of it.
+        let said = advisor.then(|| after_failure(install, host, Tree::Old));
         std::fs::remove_file(&journal)?;
-        started
+        match (started, said) {
+            (Err(error), Some(said)) => Err(anyhow::anyhow!("{error:#}; {said}")),
+            (started, said) => {
+                if let Some(said) = said {
+                    host.tell(&said);
+                }
+                started
+            }
+        }
     })();
     host.start_pages(&pages);
     recovered

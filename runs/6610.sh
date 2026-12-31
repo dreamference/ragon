@@ -13,6 +13,7 @@ cd "$RAGON_TEST_WORKSPACE"
 tests=(
     node_update::tests::retry_clears_swap_journal_when_restored_old_version_cannot_start
     node_update::tests::interrupted_recovery_clears_swap_journal_even_when_the_old_service_stays_down
+    node_update::tests::interrupted_recovery_restarts_a_running_advisor_when_the_old_service_stays_down
 )
 cargo test --release -j "${CARGO_BUILD_JOBS:-6}" -p ragon-launcher --lib -- --exact "${tests[@]}" \
     2>&1 | tee "$RUN_EVIDENCE/tests.log"
