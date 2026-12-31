@@ -3,7 +3,7 @@
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 6445 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
-copy_source desktop/ui
+copy_source desktop
 cd "$fixture/source/desktop/ui"
 install_js > "$RUN_EVIDENCE/npm.log" 2>&1
 selection='#6445'
