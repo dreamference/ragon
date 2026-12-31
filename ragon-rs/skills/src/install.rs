@@ -562,6 +562,9 @@ fn copy_tree(
             links.create(relative, &link, &target, create_symlink)?;
         } else if metadata.is_dir() {
             copy_tree(root, &source, &target, total, files, links, create_symlink)?;
+        } else if !metadata.is_file() {
+            // A pipe or a socket: copying one opens it, which waits for its writer.
+            return Err(format!("refused: {} is not a regular file", source.strip_prefix(root).unwrap_or(&source).display()));
         } else {
             *total += metadata.len();
             if *total > MAX_BUNDLE_BYTES {
@@ -640,9 +643,18 @@ impl Staged {
     }
 }
 
+/// Reads a file of a skill folder. Anything but a regular file (through a link too) is an error and
+/// is never opened: opening a pipe waits for its writer.
+pub(crate) fn read_regular(path: &Path) -> std::io::Result<String> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    std::fs::read_to_string(path)
+}
+
 /// Checks a staged skill against the Agent Skills standard (spec §6.2 step 3).
 pub fn validate(dir: &Path) -> Result<Staged, String> {
-    let text = std::fs::read_to_string(dir.join("SKILL.md")).map_err(|_| "not a skill: it has no SKILL.md".to_string())?;
+    let text = read_regular(&dir.join("SKILL.md")).map_err(|_| "not a skill: it has no SKILL.md".to_string())?;
     let frontmatter = frontmatter::parse(&text).map_err(|error| format!("not a skill: {error}"))?;
     let name = frontmatter.name.clone().ok_or("not a skill: its frontmatter has no name")?;
     if !frontmatter::legal_name(&name) {
@@ -698,7 +710,7 @@ pub fn licence_line(dir: &Path, frontmatter: &Frontmatter) -> Option<String> {
         .collect();
     names.sort();
     let from_file = names.first().and_then(|name| {
-        let text = std::fs::read_to_string(dir.join(name)).ok()?;
+        let text = read_regular(&dir.join(name)).ok()?;
         text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_string)
     });
     from_file.or_else(|| frontmatter.license.clone())
@@ -725,7 +737,7 @@ pub struct Origin {
 
 impl Origin {
     pub fn read(skill_dir: &Path) -> Option<Origin> {
-        let table: toml::Table = std::fs::read_to_string(skill_dir.join(ORIGIN_FILE)).ok()?.parse().ok()?;
+        let table: toml::Table = read_regular(&skill_dir.join(ORIGIN_FILE)).ok()?.parse().ok()?;
         let text = |key: &str| table.get(key).and_then(toml::Value::as_str).map(str::to_string);
         Some(Origin {
             source: text("source")?,

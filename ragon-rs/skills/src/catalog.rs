@@ -434,7 +434,7 @@ pub fn skill_dirs(root: &Path, max_depth: usize) -> Vec<PathBuf> {
 
 fn load(dir: &Path, origin: Origin) -> Skill {
     let skill_md = dir.join("SKILL.md");
-    let frontmatter = std::fs::read_to_string(&skill_md)
+    let frontmatter = install::read_regular(&skill_md)
         .map_err(|error| error.to_string())
         .and_then(|text| frontmatter::parse(&text));
     let folder = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
