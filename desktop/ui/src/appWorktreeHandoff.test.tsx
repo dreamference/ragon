@@ -558,20 +558,15 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
 
       // Send a turn while the move is paused with its destination index prepared.
       const area = await submitComposer("edit during handoff");
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
-      });
+      expect(host.textContent).toContain("Send again when the move finishes.");
+      expect(area.value).toBe("edit during handoff");
+      expect(requests.some((request) => request.method === "turn/start")).toBe(false);
 
-      // Allow the move to finish copying and publish the destination.
+      // Allow the move to finish copying and then send the preserved draft.
       releaseIndex.resolve();
       await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("worktree"), { timeout: 15_000 });
       await settled();
-
-      // If Send was visibly held/refused during the move rather than auto-deferred, sending works normally now.
-      if (area.value.trim() === "edit during handoff") {
-        const sendButton = host.querySelector('.composer button[aria-label="Send"]');
-        if (sendButton) await click(sendButton, "Send after handoff");
-      }
+      await click(host.querySelector('.composer button[aria-label="Send"]'), "Send after handoff");
 
       await vi.waitFor(() => expect(requests.some((request) => request.method === "turn/start")).toBe(true), { timeout: 10_000 });
 
