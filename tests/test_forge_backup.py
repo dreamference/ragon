@@ -91,7 +91,6 @@ def test_check_without_a_set_says_so(capsys):
     assert "no backup set" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6390: forge.restore ignores check=false")
 def test_forge_restore_requires_check_true_at_the_command_boundary(repositories):  # noqa: F811
     make_set(ForgeBackup.local_dir() / NAME, repositories)
     checked = AdminRunner.run(

@@ -351,14 +351,23 @@ class ForgeCommand:
     def run_restore(cls, args: argparse.Namespace) -> int:
         """Check that the newest backup restores every ref.
 
+        The command line requires `--check`; an admin request may still ask for `check=false`.
+
         Args:
-            args: The parsed arguments (unused).
+            args: The parsed arguments (`check`).
 
         Returns:
-            int: The exit code.
+            int: The exit code; 2 when something other than the check was asked for.
         """
         from dreamference.forge.forge_backup import ForgeBackup
 
+        if not args.check:
+            print(
+                "❌ This only checks a backup, so it takes check=true (`--check`); nothing was "
+                "restored. To restore the newest backup on this node, run "
+                "`ragon-admin forge promote`."
+            )
+            return 2
         return ForgeBackup.check()
 
     @classmethod
