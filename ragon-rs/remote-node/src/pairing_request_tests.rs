@@ -452,6 +452,22 @@ fn ctrl_c_withdraws_the_request_by_its_receipt() {
     }
 }
 
+/// Tracker #5251: the primary looked for this machine on its network and never tried SSH.
+#[test]
+#[ignore = "bug #5251"]
+fn a_machine_the_primary_does_not_find_is_not_told_of_a_failed_login() {
+    let machine = Machine::new();
+    machine.record().save(&machine.home).unwrap();
+    let answers = vec![
+        ("/prepare", ok(200, prepared("approved", &primary_key(PRIMARY, NODE)))),
+        ("/complete", ok(409, r#"{"reason": "not_advertised"}"#)),
+    ];
+    let (code, said) = part(&machine, "", false, |mut flow| flow.finish(&Table::new(answers), machine.record(), false));
+    assert!(code == 1 && said.contains("does not find this machine on its network"), "{said}");
+    assert!(!said.contains("could not log in"), "{said}");
+    assert!(machine.saved().is_some(), "the next run finishes it");
+}
+
 #[test]
 fn an_unfinished_pairing_names_the_cause_and_keeps_what_a_new_run_needs() {
     let good = || ok(200, prepared("approved", &primary_key(PRIMARY, NODE)));

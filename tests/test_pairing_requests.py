@@ -39,6 +39,7 @@ from dreamference.node.join_transport import (
 )
 from dreamference.node.node_admin_hop import NodeAdminHop
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
+from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
@@ -52,6 +53,8 @@ from dreamference.node.pairing_completion import PairingCompletion
 from dreamference.node.pairing_proof import PairingProof
 from dreamference.node.pairing_requests import GRANT_TTL_S, PairingRequests
 from dreamference.node.removed_nodes import RemovedNodes
+from dreamference.node.secondary_pairing import SecondaryPairing
+from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
 from dreamference.vllm_server import model_gate
 
 ADMIN_COMMAND = rf"\"{A_RAGON_ADMIN}\"" if sys.platform == "win32" else A_RAGON_ADMIN
@@ -1497,6 +1500,65 @@ def _complete_fixture_pair(pair: CompletionFixture, adapter: PairingCompletion) 
         host_key=pair.fields["host_key"],
         ssh_user=pair.fields["ssh_user"],
     )
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        pytest.param(
+            False,
+            marks=pytest.mark.xfail(strict=True, reason="bug #5251: called an SSH fault"),
+            id="not-advertised",
+        ),
+        pytest.param(True, id="no-ssh-login"),
+    ],
+)
+def test_a_machine_the_primary_does_not_find_is_not_told_of_a_failed_login(
+    completion_pair, monkeypatch, capsys, found
+):
+    """Tracker #5251: both sides of the pairing, from the primary's browse to the words shown."""
+    pair = completion_pair
+    _approve(pair)
+    tried, run = [], subprocess.run
+
+    def ssh_refuses(command, *args, **options):
+        if command[0] != "ssh":
+            return run(command, *args, **options)
+        tried.append(command)
+        return subprocess.CompletedProcess(command, 255, "", "")
+
+    advert = {"node": pair.secondary_id, "name": "second", "address": "192.0.2.7"}
+    monkeypatch.setattr(NodeBrowser, "browse", lambda **_: [advert] if found else [])
+    monkeypatch.setattr(subprocess, "run", ssh_refuses)
+    statuses = []
+
+    def call(_method, path, fields):
+        with _node_home(monkeypatch, pair.primary_home):
+            status, answer = _request(pair.service, path, dict(fields))
+        statuses.append(status)
+        return status, answer
+
+    with _node_home(monkeypatch, pair.secondary_home):
+        record = SecondaryPairingRecord(
+            address="primary.example",
+            port=8000,
+            primary_id=pair.primary_id,
+            ca_fingerprint="0" * 64,
+            node_id=pair.secondary_id,
+            request_id=pair.fields["id"],
+            receipt=pair.fields["receipt"],
+            public_key=pair.fields["public_key"],
+            host_key=pair.fields["host_key"],
+            ssh_user=pair.fields["ssh_user"],
+        )
+        record.save()
+        assert SecondaryPairing._finish(call, record) == 1
+    said = capsys.readouterr().out
+    # The status an earlier release knows stays as it is.
+    assert statuses == [200, 409], said
+    assert bool(tried) is found
+    assert ("could not log in to this machine over SSH" in said) is found, said
+    assert ("does not find this machine on its network" in said) is not found, said
 
 
 def test_completion_brings_the_certificate_only_once_membership_is_confirmed(
