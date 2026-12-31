@@ -2045,7 +2045,10 @@ async fn not_built() -> Response {
 /// A picture the image search service kept (specs/DREAMFERENCE_RAGON_ASK.md §6): read-only,
 /// from its store, by the only names it writes.
 async fn image(State(server): State<Arc<Server>>, headers: HeaderMap, axum::extract::Path(path): axum::extract::Path<String>) -> Response {
-    match sidecars::read_image(&server.config.images_dir, &path).await {
+    let mac_sidecar = cfg!(target_os = "macos").then_some(
+        std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, sidecars::IMAGE_SEARCH_PORT)),
+    );
+    match sidecars::read_image(&server.config.images_dir, &path, mac_sidecar).await {
         Some(bytes) => {
             let mut response = (StatusCode::OK, [(header::CONTENT_TYPE, "image/jpeg")], bytes).into_response();
             // A stored image never changes under its name.

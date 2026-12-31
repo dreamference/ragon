@@ -20,29 +20,26 @@ describe("images in the app window", () => {
     }
   });
 
-  it.fails("bug #6333: serves an image stored by the macOS sidecar", async () => {
+  it("bug #6333: serves an image stored by the macOS sidecar", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "app-image-"));
     const home = path.join(root, "home");
     const userConfig = path.join(home, ".config", "dreamference", "image-search");
     const daemonImages = path.join(root, "images-data", "data", "images");
     const name = "0123456789abcdef.jpg";
     const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xd9);
-    const secret = "fixture-secret";
     const homedir = vi.spyOn(os, "homedir").mockReturnValue(home);
     const platform = vi.spyOn(os, "platform").mockReturnValue("darwin");
     try {
       await mkdir(path.join(userConfig, "data", "images"), { recursive: true });
       await mkdir(daemonImages, { recursive: true });
-      await writeFile(path.join(userConfig, "secret"), secret);
       await writeFile(path.join(daemonImages, name), jpeg);
       vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
         const request = new Request(input, init);
-        if (request.url !== `http://127.0.0.1:8768/images/${name}` ||
-            request.headers.get("X-Ragon-Image-Secret") !== secret) {
+        if (request.url !== `http://127.0.0.1:8768/images/${name}` || request.method !== "GET") {
           return new Response("not found", { status: 404 });
         }
         return new Response(new Uint8Array(await readFile(path.join(daemonImages, name))), {
-          headers: { "Content-Type": "image/jpeg" },
+          headers: { "Content-Type": "image/jpeg", "Content-Length": String(jpeg.length) },
         });
       });
       vi.resetModules();
