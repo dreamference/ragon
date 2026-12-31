@@ -146,7 +146,7 @@ describe("Account gate in the editor panel", () => {
     await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>(".composer textarea")?.disabled).toBe(false));
   });
 
-  it("a one-time password in the editor panel offers the new-password step or terminal guidance (bug #6071)", async () => {
+  it("a one-time password in the editor panel offers the new-password step (bug #6071)", async () => {
     const ide = installIdeHost();
     await act(async () => root.render(<App />));
     await vi.waitFor(() => expect(gate()).not.toBeNull());
@@ -159,28 +159,16 @@ describe("Account gate in the editor panel", () => {
       gate()!.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
 
-    await vi.waitFor(() => {
-      expect(gate()?.getAttribute("aria-busy")).toBeNull();
-      expect(
-        Boolean(gate()?.querySelector("#account-confirm") || gate()?.querySelector("[role='alert']")),
-      ).toBe(true);
+    await vi.waitFor(() => expect(gate()?.querySelector("#account-confirm")).toBeTruthy());
+    const confirmField = gate()!.querySelector<HTMLInputElement>("#account-confirm")!;
+    await act(async () => {
+      setInput(gate()!.querySelector<HTMLInputElement>("#account-password")!, "fixture-next");
+      setInput(confirmField, "fixture-next");
     });
-
-    const confirmField = gate()?.querySelector<HTMLInputElement>("#account-confirm");
-    if (confirmField) {
-      await act(async () => {
-        setInput(gate()!.querySelector<HTMLInputElement>("#account-password")!, "fixture-next");
-        setInput(confirmField, "fixture-next");
-      });
-      await act(async () => {
-        gate()!.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      });
-      await vi.waitFor(() => expect(gate()).toBeNull());
-      expect(ide.replaced).toEqual([{ username: "ann", password: "one-time", newPassword: "fixture-next" }]);
-    } else {
-      const alertText = gate()?.querySelector("[role='alert']")?.textContent?.trim() ?? "";
-      expect(alertText).not.toBe("Choose a new password to sign in.");
-      expect(alertText).toMatch(/\bragon\b/);
-    }
+    await act(async () => {
+      gate()!.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => expect(gate()).toBeNull());
+    expect(ide.replaced).toEqual([{ username: "ann", password: "one-time", newPassword: "fixture-next" }]);
   });
 });
