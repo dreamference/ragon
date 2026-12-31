@@ -1048,21 +1048,17 @@ class GmailSearchService:
         Returns:
             List[bytes]: Matching UIDs.
         """
-        try:
-            connection.literal = query.encode("utf-8")  # type: ignore[assignment]  # imaplib sends bytes literals as given
-            status, data = connection.uid("SEARCH", "CHARSET", "UTF-8", "X-GM-RAW")
-        except (imaplib.IMAP4.error, OSError):
-            status, data = "NO", None
-        if status != IMAP_OK and query.isascii() and not LINE_BREAK.search(query):
+        connection.literal = query.encode("utf-8")  # type: ignore[assignment]  # imaplib sends bytes literals as given
+        status, data = connection.uid("SEARCH", "CHARSET", "UTF-8", "X-GM-RAW")
+        if status in ("NO", "BAD") and query.isascii() and not LINE_BREAK.search(query):
             # Some servers reject CHARSET on a non-standard search key. An ASCII query can be sent
             # the ordinary quoted way, so it is worth one retry before giving up; not one with a
             # line break, which would end the quoted string's line and start a command of its own.
-            try:
-                escaped = query.replace("\\", "\\\\").replace('"', '\\"')
-                status, data = connection.uid("SEARCH", "X-GM-RAW", f'"{escaped}"')
-            except (imaplib.IMAP4.error, OSError):
-                return []
-        if status != IMAP_OK or not data or not data[0]:
+            escaped = query.replace("\\", "\\\\").replace('"', '\\"')
+            status, data = connection.uid("SEARCH", "X-GM-RAW", f'"{escaped}"')
+        if status != IMAP_OK:
+            raise imaplib.IMAP4.error(f"IMAP search failed ({status}).")
+        if not data or not data[0]:
             return []
         return data[0].split()
 
@@ -1158,15 +1154,14 @@ class GmailSearchService:
         """
         results: list[dict[str, str]] = []
         for uid in uids:
-            try:
-                status, data = connection.uid(
-                    "FETCH",
-                    uid.decode("ascii"),
-                    "(X-GM-MSGID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])",
-                )
-            except (imaplib.IMAP4.error, OSError):
-                continue
-            if status != IMAP_OK or not data:
+            status, data = connection.uid(
+                "FETCH",
+                uid.decode("ascii"),
+                "(X-GM-MSGID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])",
+            )
+            if status != IMAP_OK:
+                raise imaplib.IMAP4.error(f"IMAP header fetch failed ({status}).")
+            if not data:
                 continue
             prefix, headers = b"", b""
             for item in data:

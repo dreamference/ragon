@@ -428,7 +428,7 @@ def test_all_mail_folder_and_search_uids_fallbacks():
                 return "OK", [b"10 20"]
             if self.mode == "fallback_ok":
                 if args and args[0] == "CHARSET":
-                    raise imaplib.IMAP4.error("CHARSET unsupported")
+                    return "NO", [b"CHARSET unsupported"]
                 return "OK", [b"30"]
             if self.mode == "both_fail":
                 raise imaplib.IMAP4.error("dead")
@@ -436,7 +436,8 @@ def test_all_mail_folder_and_search_uids_fallbacks():
 
     assert GmailSearchService._search_uids(SearchConn("ok"), "hi") == [b"10", b"20"]
     assert GmailSearchService._search_uids(SearchConn("fallback_ok"), 'from:"bob"') == [b"30"]
-    assert GmailSearchService._search_uids(SearchConn("both_fail"), "hi") == []
+    with pytest.raises(imaplib.IMAP4.error, match="dead"):
+        GmailSearchService._search_uids(SearchConn("both_fail"), "hi")
     assert GmailSearchService._search_uids(SearchConn("empty"), "hi") == []
 
 
@@ -474,7 +475,7 @@ def test_search_fetch_headers_fetch_body_and_message_lookup(monkeypatch):
                     raise imaplib.IMAP4.error("search failed")
                 if "555" in args:
                     return "OK", [b"3"]
-                return "OK", [b"1 2 3"]
+                return "OK", [b"3"]
             uid_arg = args[0]
             if uid_arg == "1":
                 raise OSError("fetch err")
@@ -782,6 +783,8 @@ def test_a_message_id_that_is_not_a_gmail_id_never_reaches_imap(monkeypatch):
 
 
 def test_a_search_with_a_line_break_is_never_sent_as_a_quoted_string():
+    import imaplib
+
     from dreamference.chat.gmail_search_service import GmailSearchService
 
     sent = []
@@ -793,7 +796,8 @@ def test_a_search_with_a_line_break_is_never_sent_as_a_quoted_string():
             sent.append(args)
             return "NO", [b"CHARSET unsupported"]
 
-    assert GmailSearchService._search_uids(Conn(), 'x"\r\nA1 EXPUNGE') == []
+    with pytest.raises(imaplib.IMAP4.error, match="IMAP search failed"):
+        GmailSearchService._search_uids(Conn(), 'x"\r\nA1 EXPUNGE')
     assert all("\n" not in arg and "\r" not in arg for args in sent for arg in args)
 
 

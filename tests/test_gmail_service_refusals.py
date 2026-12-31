@@ -324,7 +324,6 @@ class _OneMail:
         pass
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6338: IMAP errors are swallowed")
 @pytest.mark.parametrize("failure", ["search-timeout", "search-no", "fetch-timeout", "fetch-no"])
 def test_search_reports_imap_failure_alongside_other_accounts(monkeypatch, failure):
     class BrokenMail(_OneMail):
