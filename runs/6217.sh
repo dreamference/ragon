@@ -27,7 +27,7 @@ for name in a_stop_dropped_with_its_turn_is_not_told_with_the_next_one \
     a_late_success_for_a_finished_turn_does_not_answer_the_next_stop \
     a_late_refusal_for_a_finished_turn_does_not_clear_the_next_stop \
     a_turn_that_ends_by_itself_before_the_interrupt_is_answered_is_not_called_stopped \
-    a_turn_stopped_by_the_owner_and_then_the_air_gap_relays_nothing; do
+    a_turn_stopped_by_the_owner_and_then_the_air_gap_is_not_delivered_as_finished; do
     test=bridge::tests::$name
     CARGO_INCREMENTAL=0 cargo test --release -j "${CARGO_BUILD_JOBS:-4}" --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" \
         -p ragon-signal --lib -- --exact "$test" 2>&1 | tee "$RUN_EVIDENCE/cargo-$name.log"

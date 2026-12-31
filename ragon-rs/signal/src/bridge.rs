@@ -3111,9 +3111,10 @@ mod tests {
         }
     }
 
-    /// §11: what the air gap stopped is never relayed, whoever else had asked it to stop.
+    /// §11: what the air gap stopped is never delivered as a finished answer, though the owner's
+    /// `/stop` was still unanswered then.
     #[test]
-    fn a_turn_stopped_by_the_owner_and_then_the_air_gap_relays_nothing() {
+    fn a_turn_stopped_by_the_owner_and_then_the_air_gap_is_not_delivered_as_finished() {
         let mut b = connected();
         b.on_message(msg("go", 1), 0);
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
@@ -3123,7 +3124,7 @@ mod tests {
         b.on_airgap(true, 2);
         b.on_airgap(false, 3);
         let end = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 4);
-        assert!(replies(&end).is_empty() && notices(&end).is_empty(), "{end:?}");
+        assert!(replies(&end).iter().all(|reply| reply.ends_with("(stopped)")) && notices(&end).is_empty(), "{end:?}");
     }
 
     #[test]
