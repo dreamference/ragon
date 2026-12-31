@@ -1,0 +1,134 @@
+diff --git a/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs b/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs
+index ebfbe59..aaa34f2 100644
+--- a/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs
++++ b/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs
+@@ -71,6 +71,129 @@ fn wants_no_sandbox_approval_granular_respects_sandbox_flag() {
+     );
+ }
+ 
++#[tokio::test]
++#[ignore = "bug #6360: sandbox retry replays hunks already committed to earlier files"]
++async fn sandbox_retry_does_not_repeat_committed_hunk() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let root = dunce::canonicalize(dir.path()).expect("canonical tempdir");
++    let first = root.join("first.txt");
++    let second = root.join("second.txt");
++    std::fs::write(&first, "alpha\n").expect("write first");
++    std::fs::write(&second, "before\n").expect("write second");
++
++    let mut readonly_perms = std::fs::metadata(&second).expect("second metadata").permissions();
++    readonly_perms.set_readonly(true);
++    std::fs::set_permissions(&second, readonly_perms).expect("lock second file");
++
++    let first_uri = PathUri::from_abs_path(&first.abs());
++    let second_uri = PathUri::from_abs_path(&second.abs());
++    let mut action = ApplyPatchAction::new_add_for_test(&first_uri, String::new());
++    action.patch = concat!(
++        "*** Begin Patch\n",
++        "*** Update File: first.txt\n",
++        "@@ alpha\n",
++        "+inserted\n",
++        "*** Update File: second.txt\n",
++        "@@\n",
++        "-before\n",
++        "+after\n",
++        "*** End Patch",
++    )
++    .to_string();
++
++    let permission_profile = PermissionProfile::from_runtime_permissions(
++        &codex_protocol::permissions::FileSystemSandboxPolicy::unrestricted(),
++        NetworkSandboxPolicy::Restricted,
++    );
++    let turn_environment = crate::session::turn_context::TurnEnvironment::new(
++        TurnEnvironmentSelection {
++            environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
++            cwd: action.cwd.clone(),
++            workspace_roots: vec![action.cwd.clone()],
++            config: EnvironmentConfigState::Ready(EnvironmentConfig {
++                allow_login_shell: true,
++                workspace_roots: vec![action.cwd.clone()],
++                windows_sandbox_level: WindowsSandboxLevel::Disabled,
++                windows_sandbox_type: SandboxType::None,
++                use_legacy_landlock: false,
++                permission_profile: PermissionProfileSnapshot::legacy(permission_profile),
++                shell_environment_policy: Default::default(),
++                exec_policy: None,
++                mcp_policy: None,
++                network_policy: None,
++                selected_capability_roots: Vec::new(),
++            }),
++        },
++        EnvironmentConfigOrigin::Thread,
++        std::sync::Arc::new(codex_exec_server::Environment::default_for_tests()),
++        /*shell*/ None,
++    );
++
++    let req = ApplyPatchRequest {
++        turn_environment,
++        action,
++        file_paths: vec![first_uri, second_uri],
++        changes: Arc::new(HashMap::new()),
++        exec_approval_requirement: ExecApprovalRequirement::Skip {
++            bypass_sandbox: false,
++            proposed_execpolicy_amendment: None,
++        },
++        additional_permissions: None,
++        permissions_preapproved: false,
++    };
++
++    let (session, turn, rx_event) =
++        crate::session::tests::make_session_and_context_with_dynamic_tools_and_rx(Vec::new()).await;
++    *session.active_turn.lock().await = Some(crate::state::ActiveTurn::default());
++
++    let ctx = ToolCtx {
++        cancellation_token: tokio_util::sync::CancellationToken::new(),
++        session: Arc::clone(&session),
++        step_context: crate::session::step_context::StepContext::for_test(Arc::clone(&turn)),
++        call_id: "call-6360".to_string(),
++        tool_name: codex_tools::ToolName::plain("apply_patch"),
++    };
++
++    let second_for_approval = second.clone();
++    let session_for_approval = Arc::clone(&session);
++    let approver = tokio::spawn(async move {
++        while let Ok(event) = rx_event.recv().await {
++            if let codex_protocol::protocol::EventMsg::ApplyPatchApprovalRequest(approval) =
++                event.msg
++            {
++                let mut writable = std::fs::metadata(&second_for_approval)
++                    .expect("second metadata on approval")
++                    .permissions();
++                writable.set_readonly(false);
++                std::fs::set_permissions(&second_for_approval, writable)
++                    .expect("unlock second file after approval");
++                session_for_approval
++                    .notify_approval(
++                        &approval.approval_id,
++                        codex_protocol::protocol::ReviewDecision::Approved,
++                    )
++                    .await;
++                break;
++            }
++        }
++    });
++
++    let mut orchestrator = crate::tools::orchestrator::ToolOrchestrator::new();
++    let mut runtime = ApplyPatchRuntime::new();
++    let _ = orchestrator.run(&mut runtime, &req, &ctx).await;
++    approver.abort();
++
++    let mut cleanup_perms = std::fs::metadata(&second).expect("cleanup metadata").permissions();
++    cleanup_perms.set_readonly(false);
++    let _ = std::fs::set_permissions(&second, cleanup_perms);
++
++    assert_eq!(
++        std::fs::read_to_string(&first).expect("read first file"),
++        "alpha\ninserted\n",
++        "committed edit to first.txt must not be applied a second time on sandbox retry"
++    );
++}
++
+ #[tokio::test]
+ async fn approval_action_preserves_patch_path_uris() {
+     let path = PathUri::parse("file:///C:/workspace/guardian-apply-patch-test.txt")
