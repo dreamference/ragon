@@ -207,7 +207,6 @@ def _damage_dump(dump: Path, damage: str) -> None:
     dump.write_bytes(whole + b"\x07" * 16)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6747: a damaged dump raises out of the restore")
 @pytest.mark.parametrize("damage", ["truncated", "corrupt"])
 def test_a_truncated_gzip_dump_returns_clean_failure_and_restarts_the_forge(
     damage,

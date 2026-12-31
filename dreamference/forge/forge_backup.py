@@ -26,6 +26,7 @@ import tarfile
 import tempfile
 import time
 import uuid
+import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -807,8 +808,11 @@ class ForgeBackup:
         target.parent.mkdir(parents=True, exist_ok=True)
         extract = Path(tempfile.mkdtemp(prefix="forge-restore-", dir=target.parent))
         try:
-            with tarfile.open(folder / "dump.tar.gz", "r:gz") as archive:
-                archive.extractall(extract, filter="data")
+            try:
+                with tarfile.open(folder / "dump.tar.gz", "r:gz") as archive:
+                    archive.extractall(extract, filter="data")
+            except (EOFError, zlib.error) as error:
+                raise RuntimeError(f"the dump is truncated or corrupt: {error}") from error
             sql = extract / "forgejo-db.sql"
             if not sql.is_file():
                 raise RuntimeError("the dump holds no database")
