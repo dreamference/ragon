@@ -113,7 +113,7 @@ describe("the memory files", () => {
       fs.writeFileSync(file, "shown");
       const [shown] = await listMemoryFiles(home);
       const real = fs.lstatSync;
-      const spy = vi.spyOn(fs, "lstatSync").mockImplementation(((...args: Parameters<typeof real>) => {
+      const spy = vi.spyOn(fs, "lstatSync").mockImplementationOnce(((...args: Parameters<typeof real>) => {
         const stat = real(...args);
         fs.rmSync(file);
         return stat;
