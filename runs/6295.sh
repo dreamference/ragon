@@ -7,7 +7,7 @@ start_run 6295 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 require_linux
 prepare_run_python
 cd "$RUN_REPO"
-run_pytest 25 \
+run_pytest 26 \
     tests/test_accounts_thread_move.py::test_restore_refuses_without_writing_when_home_or_root_changed_since_move \
     tests/test_accounts_thread_move.py::test_a_stopped_restore_and_a_record_without_after_can_still_be_restored \
     tests/test_accounts_thread_move.py::test_restore_preserves_same_count_edits \
@@ -15,5 +15,6 @@ run_pytest 25 \
     tests/test_accounts_thread_move.py::test_a_move_and_a_restore_of_the_same_homes_run_one_at_a_time \
     tests/test_accounts_thread_move.py::test_a_second_run_keeps_what_the_root_does_not_hold \
     tests/test_accounts_thread_move.py::test_a_killed_move_is_not_undone_over_later_work \
+    tests/test_accounts_thread_move.py::test_a_restore_reads_the_manifest_again_when_it_holds_the_homes \
     tests/test_accounts_thread_move.py::test_a_move_killed_during_the_removal_is_finished_by_a_second_run
 finish_run
