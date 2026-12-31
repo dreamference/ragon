@@ -491,7 +491,7 @@ def test_a_second_run_removes_an_older_recorded_rollout(tmp_path, capsys):
     assert copy.is_file()
 
 
-@pytest.mark.parametrize("claim", ["chat", "shared", "fork", "keep"])
+@pytest.mark.parametrize("claim", ["chat", "shared", "fork", "keep", "origin"])
 def test_a_second_run_preserves_leftovers_claimed_by_the_owner(tmp_path, capsys, claim):
     home, store, _, again, _ = _killed_move(tmp_path, 0)
     if claim == "chat":
@@ -506,6 +506,10 @@ def test_a_second_run_preserves_leftovers_claimed_by_the_owner(tmp_path, capsys,
                 db.execute(
                     "INSERT INTO thread_spawn_edges VALUES (?, ?)", (THEIR_SIGNAL, OWNER_SIGNAL)
                 )
+    elif claim == "origin":
+        for path in (home, tmp_path / "root"):
+            rollout = next((path / "sessions").rglob(f"rollout-*-{THEIR_SIGNAL}.jsonl"))
+            rollout.write_text(rollout.read_text().replace("ragon-signal", "ragon-desktop"))
     else:
         again += ["--keep", str(_conversation(tmp_path / "keep.json", THEIR_SIGNAL))]
     left = AccountsThreadMove.manifest(home)
