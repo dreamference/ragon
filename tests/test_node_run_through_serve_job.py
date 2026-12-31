@@ -46,6 +46,9 @@ SERVER = textwrap.dedent(
         return record
 
     NodeJob.submit = classmethod(submit)
+    if request.startswith("job-submit ") and (Path.home() / "never-arrived").exists():
+        # Simulate the connection dropping before the node reads the request.
+        raise SystemExit(255)
     with ThreadPoolExecutor(max_workers=1) as workers:
         code = NodeServe.serve(request)
     if request.startswith("job-submit ") and (Path.home() / "disconnect").exists() and code == 0:
@@ -220,6 +223,56 @@ def test_node_fetch_recovers_the_branch_and_output_after_ssh_disconnect(
     assert git("show", f"job/{job_id}:data.txt") == expected
     assert (NodeJobSender.received_dir(job_id) / "artifacts" / "result.txt").read_text() == expected
     assert json.loads(record.read_text())["fetched"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6806: exit 255 is read as a lost connection")
+@pytest.mark.loopback_ssh
+@pytest.mark.parametrize("ended_by", ["the command", "the test"])
+def test_node_run_brings_back_a_job_that_itself_exits_255(node_over_ssh_stand_in, capfd, ended_by):
+    repo, git, server_home = node_over_ssh_stand_in
+    write = "echo two >> data.txt; mkdir artifacts; echo x > artifacts/out.txt"
+    by_test = ended_by == "the test"
+    code = NodeJobSender.run(
+        "member-1",
+        ["sh", "-c", write if by_test else f"{write}; exit 255"],
+        test="exit 255" if by_test else None,
+        out="artifacts",
+        cwd=str(repo),
+    )
+    shown = capfd.readouterr().out
+    assert code == 255, shown
+    (sent,) = NodeJobSender.sent_dir().glob("*.json")
+    job_id = sent.stem
+    assert "carries on there" not in shown
+    assert git("branch", "--list", "job/*").split() == [f"job/{job_id}"], shown
+    assert git("show", f"job/{job_id}:data.txt") == "one\ntwo\n"
+    received = NodeJobSender.received_dir(job_id) / "artifacts" / "out.txt"
+    assert received.read_text() == "x\n"
+    record = server_home / ".ragon" / "jobs" / job_id / "record.json"
+    assert json.loads(record.read_text())["fetched"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6806: exit 255 is read as a lost connection")
+@pytest.mark.loopback_ssh
+@pytest.mark.parametrize("lost", ["before ssh starts", "before the node reads the request"])
+def test_node_run_says_that_a_job_the_node_never_got_did_not_start(
+    node_over_ssh_stand_in, monkeypatch, capfd, lost
+):
+    repo, _git, server_home = node_over_ssh_stand_in
+    if lost == "before ssh starts":
+
+        def not_found(cls, record, request, **_options):
+            raise LookupError("member-1 is not on the network")
+
+        monkeypatch.setattr(NodePairing, "ssh_command", classmethod(not_found))
+    else:
+        (server_home / "never-arrived").touch()
+    code = NodeJobSender.run("member-1", ["true"], cwd=str(repo))
+    shown = capfd.readouterr().out
+    assert not list((server_home / ".ragon" / "jobs").glob("*/record.json"))
+    assert code == 1, shown
+    assert "did not start" in shown
+    assert "carries on there" not in shown
 
 
 @pytest.mark.loopback_ssh
