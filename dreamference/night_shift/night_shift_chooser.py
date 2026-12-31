@@ -370,9 +370,10 @@ class NightShiftChooser:
             record: dict[str, Any] = {"a": a.id, "b": b.id}
             try:
                 if MODEL_ID_KEY not in model:
-                    model[MODEL_ID_KEY] = str(
-                        ((request("/models").get("data") or [{}])[0]).get("id") or ""
-                    )
+                    listed = ((request("/models").get("data") or [{}])[0]).get("id")
+                    if not listed:  # not remembered: the next pair asks again
+                        raise ValueError("the model server lists no model")
+                    model[MODEL_ID_KEY] = str(listed)
                 payload: dict[str, Any] = {
                     "model": model[MODEL_ID_KEY],
                     "max_tokens": JUDGE_MAX_TOKENS,
