@@ -2943,7 +2943,6 @@ def _snapshots_that_tell_codex(workspace: Path) -> list[str]:
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in sandbox-exec is a shell script")
 @pytest.mark.skipif(not RUSTC_WORKS, reason="no Rust compiler")
-@pytest.mark.xfail(strict=True, reason="bug #4942: macOS 12.3 writes the unknown name on a line of its own")
 def test_ragon_sandbox_starts_nothing_where_macos_cannot_guard_the_terminal(tmp_path):
     # Tracker #1037: macOS 12.3 has no TIOCSTI in its sandbox language. Without that rule a command could
     # type into the user's shell, so `ragon sandbox` says so and starts nothing there. Codex's own lines

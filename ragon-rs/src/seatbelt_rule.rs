@@ -11,7 +11,8 @@ use std::process::Stdio;
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const RULE: &str = "\n(deny file-ioctl (ioctl-command TIOCSTI))";
-const UNKNOWN_NAME: &str = "unbound variable: TIOCSTI";
+/// What `sandbox-exec` writes before a name it does not know; macOS 12.3 puts that name on a line of its own.
+const UNKNOWN_NAME: &str = "unbound variable:";
 
 /// The rule to end the profile with; an error on a macOS whose sandbox does not know it.
 pub fn terminal_rule() -> std::io::Result<&'static str> {
@@ -20,7 +21,12 @@ pub fn terminal_rule() -> std::io::Result<&'static str> {
         .stdin(Stdio::null())
         .output();
     match asked {
-        Ok(answer) if !answer.status.success() && String::from_utf8_lossy(&answer.stderr).contains(UNKNOWN_NAME) => {
+        Ok(answer)
+            if !answer.status.success()
+                && String::from_utf8_lossy(&answer.stderr)
+                    .split_once(UNKNOWN_NAME)
+                    .is_some_and(|(_, name)| name.trim_start().starts_with("TIOCSTI")) =>
+        {
             Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "the command was not started: the sandbox of this macOS cannot keep it from typing into this terminal (it does not know TIOCSTI). A newer macOS can",
