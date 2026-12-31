@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::Json;
@@ -33,6 +35,7 @@ use tokio::sync::mpsc;
 struct Link {
     requests: Arc<Mutex<Vec<String>>>,
     closed: Arc<Mutex<bool>>,
+    next_batch: Arc<AtomicBool>,
     /// The hub's answers to the server's requests on this link: `(request id, result)`.
     responses: Arc<Mutex<Vec<(Value, Value)>>>,
 }
@@ -51,15 +54,55 @@ fn serve_link(link: &Link, reply: Reply) -> AgentHandle {
                 }
                 AgentCommand::Web { path, reply: to, .. } => {
                     link.requests.lock().unwrap().push(format!("web {path}"));
+                    let next = link.next_batch.load(Ordering::SeqCst);
                     let answer = if path.starts_with("/api/night/reports") {
-                        if path.ends_with("after=") { json!({ "reports": [], "latest": "r0.md" }) } else if path.ends_with("after=r1.md") { json!({ "reports": [], "latest": "r1.md" }) } else { json!({ "reports": [{ "name": "r1.md", "text": "all done" }], "latest": "r1.md" }) }
+                        if path.ends_with("after=") {
+                            json!({ "reports": [], "latest": "r0.md" })
+                        } else if path.ends_with("after=r0.md") {
+                            json!({ "reports": [{ "name": "r1.md", "text": "all done" }], "latest": "r1.md" })
+                        } else if path.ends_with("after=r1.md") && next {
+                            json!({ "reports": [{ "name": "r2.md", "text": "finished while stopped" }], "latest": "r2.md" })
+                        } else if path.ends_with("after=r2.md") {
+                            json!({ "reports": [], "latest": "r2.md" })
+                        } else {
+                            json!({ "reports": [], "latest": "r1.md" })
+                        }
                     } else if path.starts_with("/api/automations/reports") {
                         if path.ends_with("after=0") {
                             json!({ "reports": [], "latest": 100 })
                         } else if path.ends_with("after=100") {
                             json!({ "reports": [{ "run_id": "run-1", "stamp_ms": 200, "text": "**Daily** (app)\nDone\nragon://automations/run-1" }], "latest": 200 })
+                        } else if path.ends_with("after=200") && next {
+                            json!({ "reports": [{ "run_id": "run-2", "stamp_ms": 300, "text": "**Daily** (app)\nStopped\nragon://automations/run-2" }], "latest": 300 })
+                        } else if path.ends_with("after=300") {
+                            json!({ "reports": [], "latest": 300 })
                         } else {
                             json!({ "reports": [], "latest": 200 })
+                        }
+                    } else if path.starts_with("/api/sync/notices") {
+                        if path.ends_with("after=1") && next {
+                            json!({ "notices": [{ "seq": 2, "text": "Laptop finished" }], "latest": 2 })
+                        } else if path.ends_with("after=2") {
+                            json!({ "notices": [], "latest": 2 })
+                        } else {
+                            json!({ "notices": [], "latest": 1 })
+                        }
+                    } else if path.starts_with("/api/repos/notices") {
+                        if path.ends_with("after=1") && next {
+                            json!({
+                                "seq": 2,
+                                "notices": [{
+                                    "seq": 2,
+                                    "chat_key": "telegram:7",
+                                    "repo": "acme/demo",
+                                    "app_thread": null,
+                                    "kind": "turn_stopped",
+                                }],
+                            })
+                        } else if path.ends_with("after=2") {
+                            json!({ "seq": 2, "notices": [] })
+                        } else {
+                            json!({ "seq": 1, "notices": [] })
                         }
                     } else {
                         json!({})
@@ -782,4 +825,107 @@ async fn a_stopped_bridge_marks_no_report_as_seen() {
     for (name, mark) in seen {
         assert_eq!(std::fs::read_to_string(rig.dir.join(name)).unwrap(), mark, "{name}");
     }
+}
+
+/// #5507: a bridge stopped because the machine signed in to another primary neither polls nor
+/// marks reports and notices as seen while stopped, and delivers what came in meanwhile once
+/// paired again at the new primary.
+#[tokio::test]
+#[ignore = "bug #5507"]
+async fn a_stopped_bridge_does_not_consume_reports_before_re_pairing() {
+    let bound = [
+        ("matrix:@ada:x", "ada", "key-ada", "matrix:!a:x"),
+        ("telegram:7", "ada", "key-phone", "telegram:7"),
+    ];
+    let mut rig = rig("stopped-repo-pairs", Some("ada"), &bound, ok_script(), |config| {
+        config.report_interval = Duration::from_millis(100);
+        config.repo_notice_interval = Duration::from_millis(100);
+        config.pair_interval = Duration::from_millis(100);
+        config.settings.sync_notices_to = vec!["matrix".into()];
+    });
+    rig.inbound.send(text("matrix:!a:x", "hello")).unwrap();
+    rig.inbound.send(text("telegram:7", "hello")).unwrap();
+    for (file, expected) in [
+        ("night-report-seen", "r1.md"),
+        ("automation-report-seen", "200"),
+        ("sync-notice-seen", "1"),
+        ("repo-notice-seen", "1"),
+    ] {
+        let path = rig.dir.join(file);
+        until(file, || std::fs::read_to_string(&path).is_ok_and(|seen| seen.trim() == expected)).await;
+    }
+    until("both user links opened", || rig.link("key-ada").is_some() && rig.link("key-phone").is_some()).await;
+    assert_eq!(night_reports(&mut rig), ["matrix:!a:x"]);
+    all(&mut rig.telegram);
+
+    let setup = rig.dir.join("primary.json");
+    let mut primary: Value = serde_json::from_str(&std::fs::read_to_string(&setup).unwrap()).unwrap();
+    primary["node_id"] = "first-node".into();
+    std::fs::write(&setup, primary.to_string()).unwrap();
+    let signed_in = json!({
+        "primary_id": "second-node",
+        "primary_name": "Second",
+        "authority_sha256": "ab".repeat(32),
+        "kind": null,
+    });
+    std::fs::write(rig.dir.parent().unwrap().join("primary.json"), signed_in.to_string()).unwrap();
+    rig.inbound.send(text("matrix:!a:x", "are you there?")).unwrap();
+    let old_link = rig.link("key-ada").unwrap();
+    until("the stopped bridge closing its old link", || *old_link.closed.lock().unwrap()).await;
+    assert!(notices(&all(&mut rig.matrix)).iter().any(|line| line.contains("bridge has stopped")));
+    all(&mut rig.telegram);
+
+    rig.owner_link.requests.lock().unwrap().clear();
+    rig.owner_link.next_batch.store(true, Ordering::SeqCst);
+    pause(450).await;
+
+    assert!(all(&mut rig.matrix).is_empty(), "a stopped bridge sent an outbound Matrix item");
+    assert!(all(&mut rig.telegram).is_empty(), "a stopped bridge sent an outbound Telegram item");
+    for (file, expected) in [
+        ("night-report-seen", "r1.md"),
+        ("automation-report-seen", "200"),
+        ("sync-notice-seen", "1"),
+        ("repo-notice-seen", "1"),
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(rig.dir.join(file)).unwrap().trim(),
+            expected,
+            "the stopped bridge advanced {file} without delivering it",
+        );
+    }
+    let polled: Vec<String> = rig
+        .owner_link
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|req| req.starts_with("web /api/"))
+        .cloned()
+        .collect();
+    assert!(polled.is_empty(), "the stopped bridge polled local web endpoints: {polled:?}");
+
+    let _new_primary = serve_primary(&rig.dir);
+    let mut primary: Value = serde_json::from_str(&std::fs::read_to_string(&setup).unwrap()).unwrap();
+    primary["node_id"] = "second-node".into();
+    std::fs::write(&setup, primary.to_string()).unwrap();
+    let mut bindings = Bindings::default();
+    bindings.bind("matrix", "@ada:x", Binding { username: "ada".into(), key: "key-ada-new".into(), chat: "matrix:!a:x".into() });
+    bindings.bind("telegram", "7", Binding { username: "ada".into(), key: "key-phone-new".into(), chat: "telegram:7".into() });
+    bindings.save(&rig.dir).unwrap();
+
+    for (file, expected) in [
+        ("night-report-seen", "r2.md"),
+        ("automation-report-seen", "300"),
+        ("sync-notice-seen", "2"),
+        ("repo-notice-seen", "2"),
+    ] {
+        let path = rig.dir.join(file);
+        until(file, || std::fs::read_to_string(&path).is_ok_and(|seen| seen.trim() == expected)).await;
+    }
+    let matrix_out = all(&mut rig.matrix);
+    assert!(matrix_out.iter().any(|out| matches!(out, Outbound::Message { chat, markdown } if chat == "matrix:!a:x" && markdown.contains("finished while stopped"))));
+    assert!(matrix_out.iter().any(|out| matches!(out, Outbound::Message { chat, markdown } if chat == "matrix:!a:x" && markdown.contains("ragon://automations/run-2"))));
+    assert!(matrix_out.iter().any(|out| matches!(out, Outbound::Notice { chat, text } if chat == "matrix:!a:x" && text.contains("Laptop finished"))));
+    let telegram_out = all(&mut rig.telegram);
+    assert!(telegram_out.iter().any(|out| matches!(out, Outbound::RepoNotice { chat, notice } if chat == "telegram:7" && notice.seq == 2)));
 }
