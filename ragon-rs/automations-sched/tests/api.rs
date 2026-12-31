@@ -594,6 +594,41 @@ fn moved_source_repo_preserves_worktree_result_actions() {
 }
 
 #[test]
+fn apply_refuses_an_lfs_path_and_writes_nothing() {
+    let rig = rig();
+    let work = TempDir::new().unwrap();
+    let repo = work.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    std::fs::write(repo.join("lib.rs"), "base\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "initial"]);
+
+    let mut auto = standalone("fix-answer");
+    auto["cwds"] = json!([repo.to_string_lossy()]);
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], auto).status, 201);
+
+    let wt = rig._dir.path().join("session-worktrees").join("run-42");
+    std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+    let branch = "automation/fix-answer/run-42";
+    git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", branch, "HEAD"]);
+    std::fs::write(wt.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+    std::fs::write(wt.join("data.bin"), "version https://git-lfs.github.com/spec/v1\n").unwrap();
+
+    let mut rec = finished("run-42", "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some(branch.to_owned());
+    rig.store.save_run(&rec).unwrap();
+
+    let refused = call(&rig, "POST", "/api/automations/runs/run-42/apply", &[], Value::Null);
+    assert_eq!(refused.status, 409, "{:?}", refused.body);
+    assert!(format!("{:?}", refused.body).contains("data.bin"), "{:?}", refused.body);
+    assert!(!repo.join("data.bin").exists());
+    assert!(!repo.join(".gitattributes").exists());
+    assert!(wt.join("data.bin").exists());
+}
+
+#[test]
 fn managed_retry_checkout_supports_diff_apply_and_discard() {
     let (rig, _work, repo, wt) = managed_rig("run-42-a2");
     let branch = "automation/fix-answer/run-42-a2";
