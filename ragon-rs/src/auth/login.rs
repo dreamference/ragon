@@ -421,3 +421,32 @@ pub(super) async fn session_to_end(gate: &str, home: &Path, record: &store::Prim
 pub(crate) async fn reached(look: impl Future<Output = anyhow::Result<String>>) -> String {
     tokio::time::timeout(SIGN_OUT_WAIT, look).await.ok().and_then(Result::ok).unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// The system a test says it runs on. Each test has a thread of its own.
+        pub(super) static SYSTEM: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Bug #5595: a Mac without a primary keeps no accounts, so `ragon login --create` there says
+    /// so instead of blaming a primary that does not answer.
+    #[tokio::test]
+    async fn a_mac_without_a_primary_says_that_it_keeps_no_accounts() {
+        SYSTEM.set(Some("macos"));
+        let home = std::env::temp_dir().join(format!("ragon-login-lone-mac-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let (mut input, mut out) = (std::io::empty(), Vec::new());
+        let mut input = std::io::BufReader::new(&mut input);
+        let mut io = Io { input: &mut input, out: &mut out, tty: false };
+        let login = Login::parse(&["--create".to_string()]).unwrap();
+        let outcome = login.run("http://127.0.0.1:1", &home, &mut io).await.unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        SYSTEM.set(None);
+        let said = String::from_utf8_lossy(&out);
+        assert!(said.contains("This Mac keeps no accounts"), "{said}");
+        assert_eq!(outcome.code, 1);
+    }
+}
