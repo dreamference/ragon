@@ -129,11 +129,15 @@ fn it_refuses_once_for_each_reason_and_stops_nothing() {
     drop(gpu);
     nothing_stopped(&d);
 
+    // A live window holds the lock beside its marker.
     std::fs::write(d.join("window.open"), "x").unwrap();
+    let live = std::fs::File::create(d.join("gpu.lock")).unwrap();
+    live.lock().unwrap();
     assert_eq!(
         window::run_window(&c, |_| Ok(())).err(),
         Some(Refusal::WindowOpen)
     );
+    drop(live);
     std::fs::remove_file(d.join("window.open")).unwrap();
     nothing_stopped(&d);
 
@@ -232,7 +236,6 @@ fn a_failed_restore_exits_two_logs_not_restored_alerts_and_does_not_retry() {
 }
 
 #[test]
-#[ignore = "bug #6768"]
 fn a_marker_left_by_a_killed_window_is_logged_alerted_and_does_not_block_the_next() {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let d = tmp();

@@ -222,7 +222,8 @@ pub fn check_refusals(cfg: &WindowConfig) -> Result<(), Refusal> {
             }
         }
     }
-    if cfg.open_marker.exists() {
+    // The lock dies with its process, the marker does not: only a held lock means a live window.
+    if cfg.open_marker.exists() && matches!(take_lock(&cfg.lock_path), Err(Refusal::LockHeld)) {
         return Err(Refusal::WindowOpen);
     }
     let addr = http::host_port(&cfg.url);
@@ -265,6 +266,15 @@ fn append(path: &Path, v: &Value) {
         .open(path)
     {
         writeln!(f, "{v}").ok();
+    }
+}
+
+/// Runs the alert command, when one is configured, with the message as its last argument.
+fn alert(cfg: &WindowConfig, message: &str) {
+    let mut cmd = cfg.alert_cmd.clone();
+    if !cmd.is_empty() {
+        cmd.push(message.to_string());
+        run_cmd(&cmd, cfg.timeout).ok();
     }
 }
 
@@ -332,6 +342,18 @@ where
     let _lock = take_lock(&cfg.lock_path)?;
     INTERRUPTED.store(false, Ordering::SeqCst);
     let (t0, started) = (now(), Instant::now());
+    // We hold the lock, so a marker that is still there is from a window that died.
+    if cfg.open_marker.exists() {
+        let left = std::fs::read_to_string(&cfg.open_marker).unwrap_or_default();
+        append(
+            &cfg.windows_log,
+            &json!({"event": "stale", "start": left, "end": t0, "label": cfg.label}),
+        );
+        alert(
+            cfg,
+            &format!("a profile window opened at {left} never ended"),
+        );
+    }
     std::fs::write(&cfg.open_marker, &t0).ok();
     append(
         &cfg.windows_log,
@@ -387,11 +409,7 @@ where
     append(&cfg.windows_log, &record);
     std::fs::remove_file(&cfg.open_marker).ok();
     if !restored {
-        let mut alert = cfg.alert_cmd.clone();
-        if !alert.is_empty() {
-            alert.push(format!("profile window {} not restored", cfg.label));
-            run_cmd(&alert, cfg.timeout).ok();
-        }
+        alert(cfg, &format!("profile window {} not restored", cfg.label));
     }
     Ok(Outcome {
         restored,
