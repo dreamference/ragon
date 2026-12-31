@@ -601,10 +601,22 @@ class NodeProvisioner:
             )
         return True
 
+    def _model_fetch(self, session: FleetSession, hub: str) -> FleetHubFetch:
+        from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+        from dreamference.node.node_model_sync import NodeModelSync
+
+        drafter = ModelMatrixRegistry.get_speculative_draft_repo(self.model)
+        return FleetHubFetch(
+            session,
+            hub,
+            FleetModelPlan.hub(),
+            draft_folder=NodeModelSync.folder_name(drafter) if drafter else "",
+        )
+
     def _unverified_models(self, state: dict[str, str], session: FleetSession) -> list[str]:
         folders = self.plan["folders"]
         missing = FleetProbe.missing_models(state, folders)
-        fetch = FleetHubFetch(session, str(state.get("hub")), FleetModelPlan.hub())
+        fetch = self._model_fetch(session, str(state.get("hub")))
         check_ref = self.options.get("model_source") != HUB_SOURCE
         return [
             folder
@@ -617,7 +629,7 @@ class NodeProvisioner:
         if self.options.get("model_source") == HUB_SOURCE:
             return self._models_from_hub(host, session, missing)
         hub = self._state(host).get("hub")
-        fetch = FleetHubFetch(session, str(hub), FleetModelPlan.hub())
+        fetch = self._model_fetch(session, str(hub))
         absent = [folder for folder in missing if fetch.manifest(folder) is None]
         if absent:
             return self._fail(
@@ -654,7 +666,7 @@ class NodeProvisioner:
             bool: True when every folder is there and checked (a failure is already recorded).
         """
         state = self._state(host)
-        fetch = FleetHubFetch(session, str(state.get("hub")), FleetModelPlan.hub())
+        fetch = self._model_fetch(session, str(state.get("hub")))
         here = [folder for folder in missing if fetch.manifest(folder) is not None]
         absent = [folder for folder in missing if folder not in here]
         for folder in absent:

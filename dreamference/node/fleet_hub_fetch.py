@@ -122,6 +122,8 @@ class FleetHubFetch:
         remote_hub: str,
         hub: Path,
         sleep: Callable[[float], None] = time.sleep,
+        *,
+        draft_folder: str = "",
     ) -> None:
         """Set up the fetch for one machine.
 
@@ -130,11 +132,13 @@ class FleetHubFetch:
             remote_hub: Its hub cache folder, as the probe read it.
             hub: This machine's hub cache.
             sleep: The pause between attempts (a test replaces it).
+            draft_folder: A drafter folder that uses the target model's tokenizer.
         """
         self.session = session
         self.remote_hub = remote_hub
         self.hub = hub
         self.sleep = sleep
+        self.draft_folder = draft_folder
 
     # -- what this machine holds ------------------------------------------------------------------
 
@@ -172,7 +176,7 @@ class FleetHubFetch:
             main = root / "refs" / "main"
             revision = pin or (main.read_text().strip() if main.is_file() else "")
             if not revision or not CheckpointFiles.is_complete(
-                self.hub, repo, revision, tokenizer=False
+                self.hub, repo, revision, tokenizer=folder != self.draft_folder
             ):
                 return None
 
