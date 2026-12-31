@@ -3180,3 +3180,4 @@
 /runs/5220.sh @dreamference/nodes
 /runs/6657.sh @dreamference/nodes
 /runs/5951.sh                                      @dreamference/desktop
+/tests/test_ask_release_facts.py                   @dreamference/agent
