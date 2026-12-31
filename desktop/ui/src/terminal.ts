@@ -24,8 +24,21 @@ export interface TerminalSession {
   error: string | null;
 }
 
-/** The command a tab runs: the configured shell as a login shell, else the user's `$SHELL`. */
-export function shellCommand(shell: string | null, script: string | null = null): string[] {
+/**
+ * The command a tab runs: the configured shell as a login shell, else the user's `$SHELL`. `cwd` tells a
+ * Windows folder (a drive or a share) from a POSIX one: there, with no shell set, it is PowerShell, and
+ * cmd.exe and PowerShell are handed a script their own way (they have no `-l`).
+ */
+export function shellCommand(shell: string | null, script: string | null = null, cwd = ""): string[] {
+  if (/^([A-Za-z]:[\\/]|\\\\)/.test(cwd)) {
+    const program = shell ?? "powershell.exe";
+    const name = program.slice(program.search(/[^\\/]*$/)).toLowerCase().replace(/\.exe$/, "");
+    if (name === "cmd") return script === null ? [program] : [program, "/d", "/s", "/c", script];
+    if (name === "powershell" || name === "pwsh") {
+      if (script !== null) return [program, "-NoLogo", "-Command", script];
+      return shell ? [program] : [program, "-NoLogo"];
+    }
+  }
   if (script !== null) return shell ? [shell, "-l", "-c", script] : ["/bin/sh", "-c", `exec "\${SHELL:-/bin/bash}" -l -c "$0"`, script];
   return shell ? [shell, "-l"] : ["/bin/sh", "-c", 'exec "${SHELL:-/bin/bash}" -l'];
 }
@@ -146,7 +159,7 @@ export class TerminalHub {
   start(options: { threadId: string | null; cwd: string; profile: string | null; shell: string | null; title?: string; script?: string | null },
     exited: (processId: string, code: number, error: string | null) => void): TerminalSession {
     const processId = `term-${Date.now().toString(36)}-${this.next++}`;
-    const command = shellCommand(options.shell, options.script ?? null);
+    const command = shellCommand(options.shell, options.script ?? null, options.cwd);
     this.launches.set(processId, (size) => {
       this.client.request("command/exec", {
         command, processId, tty: true, disableTimeout: true, disableOutputCap: true, cwd: options.cwd,

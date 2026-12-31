@@ -173,12 +173,12 @@ describe("a terminal on a Windows folder", () => {
     return (server.sent[0].params as { command: string[] }).command;
   };
 
-  it.fails.each(["C:\\work\\app", "d:/work/app", "\\\\host\\share\\app"])("names Windows' own shell, not /bin/sh (bug #6339, %s)", async (cwd) => {
+  it.each(["C:\\work\\app", "d:/work/app", "\\\\host\\share\\app"])("names Windows' own shell, not /bin/sh (bug #6339, %s)", async (cwd) => {
     expect(await argv(cwd, null)).toEqual(["powershell.exe", "-NoLogo"]);
     expect(await argv(cwd, null, "npm start")).toEqual(["powershell.exe", "-NoLogo", "-Command", "npm start"]);
   });
 
-  it.fails("does not hand cmd.exe or PowerShell a login flag (bug #6339)", async () => {
+  it("does not hand cmd.exe or PowerShell a login flag (bug #6339)", async () => {
     const cmd = "C:\\Windows\\System32\\cmd.exe";
     expect(await argv("C:\\work", cmd)).toEqual([cmd]);
     expect(await argv("C:\\work", cmd, "npm start")).toEqual([cmd, "/d", "/s", "/c", "npm start"]);
