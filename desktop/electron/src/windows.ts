@@ -193,6 +193,12 @@ export class WindowHub {
     return this.owners.get(thread) ?? null;
   }
 
+  /** Whether another window holds that thread's composer. */
+  composerElsewhere(id: string, thread: string): boolean {
+    const owner = this.owners.get(thread);
+    return owner !== undefined && owner !== id;
+  }
+
   /** The thread a window shows. */
   shown(id: string): string | null {
     return this.windows.get(id)?.thread ?? null;

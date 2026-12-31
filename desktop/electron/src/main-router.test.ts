@@ -1696,7 +1696,7 @@ function reversePatch() {
   return { f, write, ...stubbed, message: { type: "git/apply", root: f.home, patch, reverse: true, thread } as const };
 }
 
-it.fails("refuses a turn's file undo from a window that mirrors the thread (bug #6335)", async () => {
+it("refuses a turn's file undo from a window that mirrors the thread (bug #6335)", async () => {
   const { f, message, stdin } = reversePatch();
   const other = { ...f.own, webContents: { id: 2 } } as BrowserWindow;
   f.hub.open("2", "full");

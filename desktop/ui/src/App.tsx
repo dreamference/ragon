@@ -39,7 +39,7 @@ import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, 
 import { offeredPlugins, pluginMentions, type OfferedPlugin } from "./plugins";
 import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
 import { theme, useShownTheme } from "./theme";
-import { RpcClient, type ParamsOf } from "./rpc";
+import { RpcClient, RpcError, type ParamsOf } from "./rpc";
 import { AdvisorAnswers } from "./AdvisorAnswers";
 import type { FuzzyFileSearchResult } from "./protocol/FuzzyFileSearchResult";
 import type { ServerNotification } from "./protocol/ServerNotification";
@@ -1776,18 +1776,36 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       locale && locale !== "en" ? (key, values = {}) => desktopLine(key, locale, values) : undefined,
     );
     if (!window.confirm(question)) return;
+    /** The patch whose reverse was applied, and where: what puts the files back. */
+    let undone: { root: string; patch: string } | null = null;
     if (diff) {
       const place = bridge.git.available() ? await bridge.git.enclosing(thread.cwd) : null;
       if (!place) throw new Error("Undoing a turn's file changes needs its folder in a git repository: nothing was changed.");
       const { root, inside } = place;
+      let patch = diff;
       try {
-        await bridge.git.apply(root, diff, { reverse: true });
+        await bridge.git.apply(root, patch, { reverse: true, thread: thread.id });
       } catch (error) {
         if (!inside) throw error;
-        await bridge.git.apply(root, underDirectory(diff, inside), { reverse: true });
+        patch = underDirectory(diff, inside);
+        await bridge.git.apply(root, patch, { reverse: true, thread: thread.id });
       }
+      undone = { root, patch };
     }
-    await client.request("thread/revert", { threadId: thread.id, beforeTurnId: turn.id });
+    try {
+      await client.request("thread/revert", { threadId: thread.id, beforeTurnId: turn.id });
+    } catch (error) {
+      // Only on a refusal: a lost answer does not say whether the turn is gone. git applies the patch
+      // whole or not at all, so an edit made meanwhile is not written over.
+      const refused = error instanceof RpcError || (error instanceof Error && error.message.includes("composer of this thread is in another window"));
+      if (!refused || !undone) throw error;
+      try {
+        await bridge.git.apply(undone.root, undone.patch, {});
+      } catch (failure) {
+        throw new Error(`The turn stays in the chat, but its file changes are undone and could not be put back: ${failure instanceof Error ? failure.message : String(failure)}`);
+      }
+      throw error;
+    }
     await openThread(thread.id, front);
   };
 
@@ -5251,7 +5269,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           {!known && incognitoShown ? null : selected ? selected.turns.map((turn, index) => (
             <Turn key={turn.id} turn={turn} last={index === selected.turns.length - 1} commandOutput={plainWork && detailsOpen ? "running" : prefs.commandOutput} plain={plainWork && !detailsOpen}
               onFork={selected.thread.ephemeral ? null : (where) => void forkFrom(turn, where)}
-              onRevert={() => void revertTurn(turn).catch(notice)}
+              onRevert={composerHere ? () => void revertTurn(turn).catch(notice) : null}
               onEdit={!selected.activeTurnId && index === selected.turns.length - 1 ? () => void editPrevious() : null}
               onOpenOutput={(itemId) => setOutputTarget({ threadId: selected.thread.id, itemId })}
               versions={versionsAt(prefs.messageVersions, selected.thread.id, index)} onVersion={(threadId) => void openThread(threadId, destination.asks())} />
@@ -5596,7 +5614,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               refreshKey={turnsDone(selected)}
               onRefresh={selectedChatRepoThread ? () => setGitTick((tick) => tick + 1) : undefined}
               onComments={(comments) => setDraft((text) => (text.trim() ? `${text.trimEnd()}\n\n${comments}` : comments))}
-              onRevertTurn={selected && selected.turns.length > 0 && !selected.activeTurnId ? () => {
+              onRevertTurn={composerHere && selected && selected.turns.length > 0 && !selected.activeTurnId ? () => {
                 void revertTurn(selected.turns[selected.turns.length - 1]).catch(notice);
               } : null}
               generateMessage={(root, diff) => commitMessage(client, listen, root, chosenModel ?? servedModel, diff, prefs.commitPrompt ?? undefined)}
@@ -5932,7 +5950,7 @@ function NodePicker({ onPick, elsewhere = false }: { onPick: (choice: string) =>
 }
 
 /** One turn of a chat: the message, what the agent did, the answer and its buttons. */
-export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert: () => void; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
+export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert: (() => void) | null; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
   const { locale } = useDesktopText();
   const { turn } = props;
   const firstMessage = turn.items.find((item) => item.type === "userMessage")?.id;
@@ -5954,7 +5972,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
     const item = block.item;
     if (props.plain && item.type !== "userMessage" && item.type !== "agentMessage") return [];
     return [
-      <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} onUndo={props.last && turn.status === "completed" ? props.onRevert : undefined} />,
+      <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} onUndo={props.last && turn.status === "completed" ? props.onRevert ?? undefined : undefined} />,
       item.id === firstMessage && props.versions ? <VersionSwitch key={`${item.id}-versions`} versions={props.versions} onVersion={props.onVersion} /> : null,
     ];
   };
@@ -5996,7 +6014,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
           {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" /><span className="label">Fork from here</span></button> : null}
           {props.last && props.onEdit ? <button className="icon edit-previous" onClick={props.onEdit} title="Edit this message in a new version; the one sent stays, a click away under it (Esc Esc)"><Icon name="pencil" /><span className="label">Edit</span></button> : null}
           {turn.at ? <time className="turn-time" dateTime={new Date(turn.at * 1000).toISOString()} title={new Date(turn.at * 1000).toLocaleString(locale ?? undefined)}>{new Date(turn.at * 1000).toLocaleTimeString(locale ?? undefined, { hour: "numeric", minute: "2-digit" })}</time> : null}
-          {props.last ? <button className="icon second revert" onClick={props.onRevert} title="Undo this turn and what it changed"><Icon name="undo" /><span className="label">Revert</span></button> : null}
+          {props.last && props.onRevert ? <button className="icon second revert" onClick={props.onRevert} title="Undo this turn and what it changed"><Icon name="undo" /><span className="label">Revert</span></button> : null}
           {props.onFork ? <button className="icon second edit-in-new" onClick={() => props.onFork?.("before")} title="A new chat with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" /><span className="label">Edit in a new chat</span></button> : null}
         </span>
       ) : null}

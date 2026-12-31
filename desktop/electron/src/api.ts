@@ -96,7 +96,7 @@ export type FromView =
   | { type: "git/changes"; root: string }
   | { type: "git/stage" | "git/unstage"; root: string; paths: string[] }
   | { type: "git/discard"; root: string; paths: string[]; expectedDiff: string }
-  | { type: "git/apply"; root: string; patch: string; cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean; expectedDiff?: string }
+  | { type: "git/apply"; root: string; patch: string; cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean; expectedDiff?: string; thread?: string }
   | { type: "git/commit"; root: string; message: string; all: boolean }
   | { type: "git/push"; root: string; force: boolean; thread: string | null }
   | { type: "git/pull-request"; root: string; thread: string | null }

@@ -176,7 +176,7 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     expect(host.textContent).toContain("Undoing a turn's file changes is unavailable in the browser.");
   });
 
-  it.fails("leaves the worktree unchanged when another window owns the composer (bug #6335)", async () => {
+  it("leaves the worktree unchanged when another window owns the composer (bug #6335)", async () => {
     // What the desktop's router answers a mirror's thread/revert.
     const requests = await showChangedTurn(false, false, null, { mirrored: true, onRevert: () => ({ code: -32600, message: "the composer of this thread is in another window: thread/revert is sent from there" }) });
     await vi.waitFor(() => expect(host.querySelector(".composer-mirror")).not.toBeNull());
@@ -198,7 +198,7 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     expect([...host.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Revert the turn");
   });
 
-  it.fails("puts the files back when the server refuses to drop the turn, keeping later edits (bug #6335)", async () => {
+  it("puts the files back when the server refuses to drop the turn, keeping later edits (bug #6335)", async () => {
     const requests = await showChangedTurn(false, false, null, { onRevert: () => {
       // An edit made between the two steps.
       fs.writeFileSync(path.join(repo, "a.txt"), "edited meanwhile\n");
