@@ -15,6 +15,10 @@ Ask Ragon from Element X using a private Matrix homeserver on your node.
 
 3. In Element X, use the HTTPS homeserver address from setup and the credentials printed by `add-user`. Accept the invitation from Ragon and send a short question.
 
+On a node with [accounts](../../nodes/accounts.md), the chat must first be paired with your account.
+Run `ragon pair matrix` where you are signed in and send the code to the bot. The bot also names this
+command to a person who is not paired.
+
 ## Use Ragon's private network instead
 
 If you use Ragon's [remote access](../../nodes/remote.md), the homeserver can use that private network. For a new homeserver, use `ragon-admin matrix start --network overlay` and follow the printed connection details. Keep the homeserver's address stable because Matrix account IDs include it.

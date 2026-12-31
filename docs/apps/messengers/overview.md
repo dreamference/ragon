@@ -13,7 +13,7 @@ Pick a messenger below and follow its setup on the node. If you already use Sign
 | **KakaoTalk** | [Use KakaoTalk](kakaotalk.md) through a channel and a public callback address for the node. Kakao can read the messages. |
 | **WeChat** | [Use WeChat](wechat.md) through Tencent's ClawBot connection. Tencent can read the messages. |
 
-Each messenger is off until you set it up. For a group workflow, check the individual messenger's availability. Expanded group support is planned. The [unofficial WeChat add-on](../../messengers-wechat-addon.md) describes a separate third-party route and its risks.
+Each messenger is off until you set it up. For a group workflow, check the individual messenger's availability. Signal can answer in [groups you allow](signal.md#signal-groups). The [unofficial WeChat add-on](../../messengers-wechat-addon.md) describes a separate third-party route and its risks.
 
 ## Use your phone chat
 
