@@ -28,6 +28,12 @@ pub const NOTE_KEY: &str = "ragon_note";
 const TIME_RANGE_HINT: &str =
     "Search again without a time range and check the dates of the results yourself.";
 
+/// Said when no enabled engine serves the category asked for.
+const NO_CATEGORY_HINT: &str = "Search again without -c.";
+
+/// Said when a general search has no engine to ask.
+const NO_ENGINE_HINT: &str = "The search engines for this are switched off in the search settings: tell the user that web search is off.";
+
 /// The most pages one router answer may have fetched to verify them.
 const MAX_VERIFIED: usize = 10;
 
@@ -105,13 +111,20 @@ impl SearchBackend for SearxngBackend<'_> {
                     "SearXNG at {base_url} answered HTTP {status} {}",
                     response.status_text()
                 );
+                // The native service's refusal of a search no engine can take: not an outage.
                 if status == 422
-                    && !time_range.is_empty()
                     && let Some(reason) = refusal_reason(response)
                 {
+                    let hint = if !time_range.is_empty() {
+                        TIME_RANGE_HINT
+                    } else if options.searxng_category() == "general" {
+                        NO_ENGINE_HINT
+                    } else {
+                        NO_CATEGORY_HINT
+                    };
                     return Err(SearchError {
                         error: reason,
-                        hint: Some(TIME_RANGE_HINT.to_string()),
+                        hint: Some(hint.to_string()),
                     });
                 }
                 return Err(SearchError {

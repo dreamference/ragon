@@ -165,13 +165,25 @@ impl Service {
                 "No selected search engine can apply the requested time range",
             );
         }
+        // Not 503 here or below: `ragon-search` reads that as an outage that passes within hours.
         if requested.is_empty() && !q.categories.is_empty() && engines.is_empty() {
             return error(
-                StatusCode::SERVICE_UNAVAILABLE,
+                StatusCode::UNPROCESSABLE_ENTITY,
                 &format!(
                     "No enabled search engines for categories {}",
                     json!(q.categories)
                 ),
+            );
+        }
+        // A name no engine has stays an empty answer; a known engine that is off does not.
+        if engines.is_empty()
+            && requested
+                .iter()
+                .any(|name| self.slots.contains_key(name.as_str()))
+        {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "The requested search engines are not enabled",
             );
         }
         let key = CacheKey {
