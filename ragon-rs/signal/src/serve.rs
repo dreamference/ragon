@@ -3536,4 +3536,255 @@ for line in sys.stdin:
         assert_eq!(sent, parts, "every message once, in order");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    #[ignore = "bug #6366"]
+    async fn a_restart_recovers_or_reports_accepted_questions() {
+        use futures::{SinkExt, StreamExt};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let dir = exclusive_dir();
+        let state = dir.join("state");
+        std::fs::create_dir_all(state.join("signal-cli")).unwrap();
+        let log = dir.join("sent.log");
+
+        let restarted = Arc::new(AtomicBool::new(false));
+        let turns_seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let restarted_srv = restarted.clone();
+        let turns_srv = turns_seen.clone();
+
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let restarted = restarted_srv.clone();
+                let turns = turns_srv.clone();
+                tokio::spawn(async move {
+                    let mut peek = [0u8; 16];
+                    let n = stream.peek(&mut peek).await.unwrap_or(0);
+                    if peek[..n].starts_with(b"GET /api/") || peek[..n].starts_with(b"PUT /api/") {
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                        let thread = line
+                            .split_whitespace()
+                            .nth(1)
+                            .and_then(|path| path.split_once("?thread="))
+                            .map(|(_, id)| id.to_string());
+                        let body = json!({ "level": "off", "thread": thread, "files": [] }).to_string();
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                        return;
+                    }
+                    let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else { return };
+                    let mut seq = 0u32;
+                    while let Some(Ok(Message::Text(text))) = socket.next().await {
+                        let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                        let id = &frame["message"]["message"]["id"];
+                        let method = frame["message"]["message"]["method"].as_str().unwrap_or_default();
+                        let mut out = vec![json!({ "answer": frame["call"], "result": {} })];
+                        let event = |payload: Value| json!({ "event": { "channel": "work://message", "payload": payload } });
+                        match method {
+                            "thread/start" | "thread/resume" => {
+                                out.push(event(json!({ "id": id, "result": { "thread": { "id": "th-1", "turns": [] } } })));
+                            }
+                            "thread/read" | "thread/turns/list" => {
+                                out.push(event(json!({ "id": id, "result": { "thread": { "id": "th-1", "turns": [] }, "data": [] } })));
+                            }
+                            "turn/start" => {
+                                seq += 1;
+                                let turn_id = format!("tu-{seq}");
+                                let asked = frame
+                                    .pointer("/message/message/params/input/0/text")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string();
+                                turns.lock().unwrap().push(asked.clone());
+                                out.push(event(json!({ "id": id, "result": { "turn": { "id": turn_id } } })));
+                                out.push(event(json!({ "method": "turn/started", "params": { "threadId": "th-1", "turn": { "id": turn_id } } })));
+                                if !restarted.load(Ordering::SeqCst) {
+                                    // Hold the first turn open behind an approval so the follow-up is queued.
+                                    out.push(event(json!({
+                                        "id": 77,
+                                        "method": "item/commandExecution/requestApproval",
+                                        "params": { "threadId": "th-1", "turnId": turn_id, "itemId": "cmd-1", "command": "echo first" }
+                                    })));
+                                } else {
+                                    out.push(event(json!({
+                                        "method": "item/completed",
+                                        "params": {
+                                            "threadId": "th-1",
+                                            "turnId": turn_id,
+                                            "item": { "type": "agentMessage", "id": format!("m-{seq}"), "text": format!("Answered: {asked}"), "phase": "final_answer" }
+                                        }
+                                    })));
+                                    out.push(event(json!({
+                                        "method": "turn/completed",
+                                        "params": { "threadId": "th-1", "turn": { "id": turn_id, "status": "completed" } }
+                                    })));
+                                }
+                            }
+                            _ if id.is_u64() => out.push(event(json!({ "id": id, "result": {} }))),
+                            _ => {}
+                        }
+                        for value in out {
+                            if socket.send(Message::Text(value.to_string().into())).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let make_config = || Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".to_string(),
+            own_uuid: Some("bridge".to_string()),
+            owner: Some(crate::gate::Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+            binding: None,
+            port,
+            node: "test-node".to_string(),
+            signal_cli: crate::test_support::python(),
+            signal_cli_args: crate::test_support::fixture(Some(&log), &[], true),
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: crate::bridge::Delivery::Messages,
+        };
+
+        let sent_messages = |path: &Path| -> Vec<String> {
+            std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|call| call["method"] == "send")
+                .filter_map(|call| call["params"]["message"].as_str().map(str::to_string))
+                .collect()
+        };
+
+        let config1 = make_config();
+        let launch1 = Launch::for_config(&config1, &state);
+        let conv1 = open_conversation(&state, port, "ragon_device=test").await.unwrap();
+        let (out1, _rx1) = tokio::sync::watch::channel(None);
+        let (mut daemon1, _msgs1) = start_daemon(DaemonStart {
+            state_dir: &state,
+            runtime_dir: None,
+            config: config1,
+            cookie: "ragon_device=test".to_string(),
+            fallback_cookie: None,
+            conversation_out: out1,
+            launch: &launch1,
+            group_filter: None,
+            conversation: &conv1,
+        })
+        .unwrap_or_else(|_| panic!("start_daemon 1"));
+
+        daemon1.poll_airgap().await;
+        daemon1.connect().await;
+        while daemon1.agent.as_ref().is_some_and(|a| a.starting.is_some()) {
+            let incoming = daemon1.agent.as_mut().unwrap().incoming.recv().await.unwrap();
+            daemon1.on_incoming(incoming).await;
+        }
+
+        let t0 = now_ms();
+        let first_env = json!({
+            "envelope": {
+                "sourceUuid": "owner",
+                "sourceDevice": 1,
+                "timestamp": t0,
+                "dataMessage": { "message": "First question" }
+            }
+        });
+        daemon1.on_signal(first_env).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !sent_messages(&log).iter().any(|m| m.contains("echo first")) {
+            assert!(tokio::time::Instant::now() < deadline, "first turn approval never arrived");
+            if let Ok(Some(inc)) = tokio::time::timeout(Duration::from_millis(100), daemon1.agent.as_mut().unwrap().incoming.recv()).await {
+                daemon1.on_incoming(inc).await;
+            }
+        }
+
+        let second_env = json!({
+            "envelope": {
+                "sourceUuid": "owner",
+                "sourceDevice": 1,
+                "timestamp": t0 + 1,
+                "dataMessage": { "message": "Second question" }
+            }
+        });
+        daemon1.on_signal(second_env.clone()).await;
+        let before = sent_messages(&log);
+        assert!(
+            before.iter().any(|m| m.contains("Queued; I'll take it next.")),
+            "expected queue acknowledgement before restart, got: {before:?}"
+        );
+
+        // Stop and restart the Signal bridge before the first answer arrives.
+        daemon1.save_conversation();
+        daemon1.flush_conversation().await;
+        daemon1.write_status(false);
+        daemon1.signal.kill().await;
+        drop(daemon1);
+
+        let before_count = sent_messages(&log).len();
+        restarted.store(true, Ordering::SeqCst);
+
+        let config2 = make_config();
+        let launch2 = Launch::for_config(&config2, &state);
+        let conv2 = open_conversation(&state, port, "ragon_device=test").await.unwrap();
+        let (out2, _rx2) = tokio::sync::watch::channel(None);
+        let (mut daemon2, _msgs2) = start_daemon(DaemonStart {
+            state_dir: &state,
+            runtime_dir: None,
+            config: config2,
+            cookie: "ragon_device=test".to_string(),
+            fallback_cookie: None,
+            conversation_out: out2,
+            launch: &launch2,
+            group_filter: None,
+            conversation: &conv2,
+        })
+        .unwrap_or_else(|_| panic!("start_daemon 2"));
+
+        daemon2.poll_airgap().await;
+        daemon2.connect().await;
+        while daemon2.agent.as_ref().is_some_and(|a| a.starting.is_some()) {
+            let incoming = daemon2.agent.as_mut().unwrap().incoming.recv().await.unwrap();
+            daemon2.on_incoming(incoming).await;
+        }
+        // Seen-message deduplication keeps a duplicate envelope from starting a duplicate turn.
+        daemon2.on_signal(second_env).await;
+
+        for _ in 0..20 {
+            let actions = daemon2.bridge.on_tick(now_ms());
+            daemon2.carry_out(actions).await;
+            if let Some(agent) = daemon2.agent.as_mut()
+                && let Ok(Some(inc)) = tokio::time::timeout(Duration::from_millis(25), agent.incoming.recv()).await
+            {
+                daemon2.on_incoming(inc).await;
+            }
+            let after = &sent_messages(&log)[before_count..];
+            if after.iter().any(|m| m.contains("Second question") || m.to_ascii_lowercase().contains("restart") || m.to_ascii_lowercase().contains("interrupt") || m.to_ascii_lowercase().contains("lost")) {
+                break;
+            }
+        }
+
+        let after_restart = sent_messages(&log)[before_count..].to_vec();
+        daemon2.signal.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            !after_restart.is_empty(),
+            "accepted follow-up acknowledged with 'Queued; I'll take it next.' received neither a resumed answer nor an interruption notice after bridge restart"
+        );
+    }
 }
