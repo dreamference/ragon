@@ -1254,12 +1254,23 @@ async fn unbind_signal(identity: &str, owner: Option<&str>, gate: &str, codex_ho
         return Ok(Outcome::done(0));
     }
     let primary = connect(gate, codex_home).await?;
-    if primary.bearer().is_none() {
+    let Some(mut bearer) = primary.bearer() else {
         writeln!(io.out, "Not signed in. {by_hand}")?;
         return Ok(Outcome::done(1));
-    }
+    };
+    let proven = primary.proven()?;
+    let get_owner = |token: &str| -> anyhow::Result<_> {
+        Ok(proven.request(reqwest::Method::GET, "/ragon/v1/users/me")?.bearer_auth(token).send())
+    };
     if let Some(owner) = owner {
-        let response = primary.authed_json(reqwest::Method::GET, "/ragon/v1/users/me", None).await?;
+        let mut response = get_owner(&bearer)?.await.map_err(http_error)?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            && primary.refresh().await
+            && let Some(refreshed) = primary.bearer()
+        {
+            bearer = refreshed;
+            response = get_owner(&bearer)?.await.map_err(http_error)?;
+        }
         let verified = response.status().is_success()
             && response.json::<Value>().await.ok()
                 .is_some_and(|user| user["username"].as_str() == Some(owner));
@@ -1268,7 +1279,15 @@ async fn unbind_signal(identity: &str, owner: Option<&str>, gate: &str, codex_ho
             return Ok(Outcome::done(1));
         }
     }
-    let response = primary.authed_json(reqwest::Method::GET, "/ragon/v1/bindings", None).await?;
+    // A login in another process must not swap the credential after the owner check.
+    let request = async |method, path: &str| {
+        if owner.is_some() {
+            Ok(proven.request(method, path)?.bearer_auth(&bearer).send().await.map_err(http_error)?)
+        } else {
+            primary.authed_json(method, path, None).await
+        }
+    };
+    let response = request(reqwest::Method::GET, "/ragon/v1/bindings").await?;
     let status = response.status();
     let doc: Value = response.json().await.unwrap_or(Value::Null);
     let Some(bindings) = doc.get("bindings").and_then(Value::as_array).filter(|_| status.is_success()) else {
@@ -1280,7 +1299,7 @@ async fn unbind_signal(identity: &str, owner: Option<&str>, gate: &str, codex_ho
             writeln!(io.out, "{by_hand}")?;
             return Ok(Outcome::done(1));
         };
-        let response = primary.authed_json(reqwest::Method::DELETE, &format!("/ragon/v1/bindings/{id}"), None).await?;
+        let response = request(reqwest::Method::DELETE, &format!("/ragon/v1/bindings/{id}")).await?;
         if !response.status().is_success() && response.status().as_u16() != 404 {
             writeln!(io.out, "{} answered {}. {by_hand}", primary.primary_name(), response.status().as_u16())?;
             return Ok(Outcome::done(1));
