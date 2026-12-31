@@ -39,11 +39,15 @@ test("desk work on: an approval in plain words is answered natively, and Undo pu
     await page.getByRole("button", { name: "Show as files" }).click();
     const card = page.getByRole("group", { name: "Ragon is asking first" });
     await expect(card).toContainText(`Ragon wants to run a command: ${REASON}.`);
-    await expect(card).not.toContainText("pytest");
+    const command = "pytest tests/test_fetch.py -q";
+    const details = card.locator(".desk-approval-details");
+    await expect(card.getByText(command, { exact: true })).toBeVisible();
+    await expect(details).toHaveCount(0);
     await expect(page.getByText("Run this command?")).toHaveCount(0);
     await expect(page.getByRole("group", { name: "Undo" })).toHaveCount(0);
     await card.getByRole("button", { name: "Show details" }).click();
-    await expect(card).toContainText("pytest tests/test_fetch.py -q");
+    await expect(card.getByRole("button", { name: "Hide details" })).toHaveAttribute("aria-expanded", "true");
+    await expect(details.getByText(command, { exact: true })).toBeVisible();
     await card.getByRole("button", { name: "Don't allow" }).click();
     await expect(card).toHaveCount(0);
     await expect.poll(() => received(home).find((message) => String((message as { id?: unknown }).id) === "ask-1")).toMatchObject({ result: { decision: "decline" } });
