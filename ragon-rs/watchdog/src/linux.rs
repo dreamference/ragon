@@ -133,12 +133,11 @@ impl Linux {
     /// Whether `ragon update` holds a lock of this installation. Read from the kernel's own list, so
     /// that looking never stands in an update's way.
     fn updating(&self) -> Option<bool> {
-        let locks = fs::read_to_string("/proc/locks").ok()?;
-        Some(
-            local::update_locks(&self.home).iter().any(|file| {
-                fs::symlink_metadata(file).is_ok_and(|file| is_locked(&locks, file.ino()))
-            }),
-        )
+        let files: Vec<_> = local::update_locks(&self.home)
+            .iter()
+            .filter_map(|file| Some((None, fs::symlink_metadata(file).ok()?.ino())))
+            .collect();
+        lock_seen(&files, || fs::read_to_string("/proc/locks").ok())
     }
 }
 
@@ -377,6 +376,15 @@ fn web_port(shown: &str) -> Option<u16> {
         Some(index) => options.get(index + 1)?.parse().ok(),
         None => Some(WEB_PORT),
     }
+}
+
+/// Whether the kernel's list of locks, which `read` gives, shows one on any of these files.
+fn lock_seen(
+    files: &[(Option<String>, u64)],
+    mut read: impl FnMut() -> Option<String>,
+) -> Option<bool> {
+    let locks = read()?;
+    Some(files.iter().any(|(_, inode)| is_locked(&locks, *inode)))
 }
 
 /// Whether a whole-file lock on this file is held: `1: FLOCK ADVISORY WRITE 12 08:02:345 0 EOF`.

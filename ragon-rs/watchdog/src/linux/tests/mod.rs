@@ -155,3 +155,14 @@ fn a_service_that_systemd_starts_again_and_again_is_dead_after_a_minute() {
     );
     assert_eq!(look(Unit::Passing, "", "", 0, 205), Unit::Passing);
 }
+
+#[test]
+#[ignore = "bug #6046"]
+fn a_lock_on_another_device_is_not_the_updates_and_a_missed_read_is_repeated() {
+    let list = |device| format!("1: FLOCK  ADVISORY  WRITE 12 {device}:345 0 EOF\n");
+    let files = [(Some("08:02".to_owned()), 345)];
+    assert_eq!(lock_seen(&files, || Some(list("08:03"))), Some(false));
+    let mut reads = [String::new(), list("08:02")].into_iter();
+    assert_eq!(lock_seen(&files, || reads.next()), Some(true));
+    assert_eq!(lock_seen(&files, || None), None);
+}
