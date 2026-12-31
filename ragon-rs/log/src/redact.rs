@@ -257,11 +257,31 @@ pub(crate) fn origin(parts: &Split) -> String {
     format!("{}://{host}{port}", parts.scheme)
 }
 
-/// What another program answered, as one line for this program's log: without anything that looks like
-/// a credential, a person's or machine's name, and not longer than 300 characters.
-pub fn log_reason(text: &str) -> String {
-    static REDACTOR: std::sync::LazyLock<Redactor> = std::sync::LazyLock::new(|| Redactor::new(SECRETS_TXT, Env::from_system()));
-    REDACTOR.redact(text, true).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect()
+/// Words of a refusal by the app-server, `ragon web` or the link to it, and what a log says for them.
+/// The first that matches counts.
+const REASONS: &[(&str, &str)] = &[
+    ("dynamicTools requires experimentalApi capability", "thread/start.dynamicTools requires experimentalApi capability"),
+    ("requires experimentalApi capability", "the request requires experimentalApi capability"),
+    ("is draining", "the server is draining"),
+    ("no rollout found", "the thread is not stored here"),
+    ("thread not found", "the thread was not found"),
+    ("thread not loaded", "the thread is not loaded"),
+    ("no prompt named", "the prompt is not offered"),
+    ("window tool", "the window tool is not offered"),
+    ("No desk folder is chosen", "no desk folder is chosen"),
+    ("Desk work from the phone is off", "desk work from the phone is off"),
+    ("starts only in a checkout", "the folder is not a checkout of ragon web"),
+    ("named no thread", "the server named no thread"),
+    ("ragon web is not reachable", "ragon web is not reachable"),
+    ("ragon web closed the connection", "ragon web closed the connection"),
+    ("the agent's server stopped", "the agent's server stopped"),
+];
+
+/// Why another program refused something, for this program's log: a sentence written here, never the
+/// other program's own words, which may name a file or a person or hold control characters
+/// (specs/DREAMFERENCE_LOGGING.md §7.1).
+pub fn log_reason(text: &str) -> &'static str {
+    REASONS.iter().find(|(words, _)| text.contains(words)).map_or("another reason, which this log leaves out", |(_, said)| said)
 }
 
 /// A compiled redactor for one [`Env`].
