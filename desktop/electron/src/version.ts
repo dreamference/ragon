@@ -56,5 +56,5 @@ export function versionText(
       // No file: no `ragon` was staged when the app was packaged.
     }
   }
-  return `${productName} ${appVersion}\n${ragon}\n`;
+  return `${productName} ${releaseVersion(appVersion, resourcesPath, read)}\n${ragon}\n`;
 }
