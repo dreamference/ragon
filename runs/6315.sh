@@ -15,7 +15,7 @@ run_pytest 16 "tests/test_admin_x14_4.py::test_refused_fleet_import_leaves_setti
     "tests/test_admin_x14_4.py::test_one_put_back_that_fails_does_not_stop_the_others" \
     "tests/test_admin_x14_4.py::test_a_refused_import_keeps_a_node_paired_meanwhile" \
     "tests/test_admin_x14_4.py::test_a_failed_accounts_copy_leaves_no_empty_database" \
-    "tests/test_admin_x14_4.py::test_a_refused_import_does_not_undo_an_import_that_succeeded" \
+    "tests/test_admin_x14_4.py::test_a_second_import_cannot_start_while_one_applies" \
     "tests/test_admin_x14_4.py::test_a_refused_import_keeps_a_setting_another_writer_saved_meanwhile" \
     "tests/test_admin_x14_4.py::test_a_refused_import_keeps_a_drain_and_the_rules_it_rests_on" \
     "tests/test_admin_x14_4.py::test_one_file_that_cannot_be_put_back_does_not_stop_the_rest_of_its_section" \
