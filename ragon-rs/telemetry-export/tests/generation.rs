@@ -113,6 +113,8 @@ fn ok() -> Option<String> {
 struct TestNet {
     answers: Mutex<Vec<IpAddr>>,
     listener: SocketAddr,
+    /// Addresses at which nothing listens.
+    closed: Vec<IpAddr>,
     lookups: Mutex<Vec<String>>,
     connections: Mutex<Vec<SocketAddr>>,
     /// How long a lookup takes.
@@ -128,6 +130,7 @@ impl TestNet {
         TestNet {
             answers: Mutex::new(answers.iter().map(|ip| ip.parse().unwrap()).collect()),
             listener,
+            closed: Vec::new(),
             lookups: Mutex::default(),
             connections: Mutex::default(),
             slow: Duration::ZERO,
@@ -144,6 +147,9 @@ impl Net for TestNet {
 
     fn connect(&self, to: SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
         self.connections.lock().unwrap().push(to);
+        if self.closed.contains(&to.ip()) {
+            return Err(std::io::ErrorKind::ConnectionRefused.into());
+        }
         TcpStream::connect_timeout(&self.listener, timeout)
     }
 }
@@ -189,7 +195,10 @@ fn settings(ca: &str) -> Settings {
 }
 
 fn start(ca: &str, net: TestNet) -> Bench {
-    let settings = settings(ca);
+    start_approved(settings(ca), net)
+}
+
+fn start_approved(settings: Settings, net: TestNet) -> Bench {
     let policy = Arc::new(TestPolicy(Mutex::new(Ok((settings.clone(), Vec::new())))));
     let generation = Generation::begin(settings, Vec::new());
     let net = Arc::new(net);
@@ -901,4 +910,22 @@ fn the_scan_finds_a_leak_in_a_decoded_export() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "bug #6257"]
+fn an_unreachable_first_address_does_not_stop_a_reachable_one() {
+    let (ca, tls) = certificate(NAME);
+    let (at, _sees) = collector(tls, ok());
+    let mut net = TestNet::answering(&["203.0.113.8", "203.0.113.7"], at);
+    net.closed = vec!["203.0.113.8".parse().unwrap()];
+    let mut settings = settings(&ca);
+    settings.approved.push("203.0.113.8".parse().unwrap());
+    let b = start_approved(settings, net);
+    b.generation.take(turn(now_ns()).as_bytes());
+    until(|| b.generation.counts().dropped + b.generation.counts().sent == 1);
+    assert_eq!(b.generation.counts().sent, 1);
+    let tried: [SocketAddr; 2] =
+        ["203.0.113.8:4318", "203.0.113.7:4318"].map(|a| a.parse().unwrap());
+    assert_eq!(*b.net.connections.lock().unwrap(), tried);
 }
