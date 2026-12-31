@@ -3397,7 +3397,14 @@ async fn run(
             if (ticket.node == raw_node || ticket.target == raw_node) && ticket.action == action)
             && desk.burn(&caller.user_id, id)
     };
-    let Some(node) = parts.fleet.nodes().into_iter().find(|known| known.id == raw_node).map(|known| known.id) else {
+    let paired = parts.fleet.nodes().into_iter().find(|known| known.id == raw_node).map(|known| known.id);
+    let effective = resolve(server, caller, &action, &inputs);
+    // A key without the grant is refused before anything that depends on which nodes are paired.
+    if key_confirmation(server, caller, headers, submission.is_some(), &action, &inputs, &effective).is_none() {
+        admin.write_targeted_receipt(caller, None, receipt_id, Record { node: paired.as_deref().unwrap_or("-"), action: &action, inputs: shown, risk: &effective.risk, step_up: false, result: "refused: key".into(), job: None });
+        return failure(StatusCode::FORBIDDEN, text::KEY_REFUSED, json!({}));
+    }
+    let Some(node) = paired else {
         if burn_missing_target() {
             admin.write_targeted_receipt(caller, None, receipt_id, Record { node: "-", action: &action, inputs: shown, risk: "read", step_up: false, result: "refused: ask: stale review".into(), job: None });
             return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
@@ -3405,7 +3412,6 @@ async fn run(
         admin.write_targeted_receipt(caller, None, receipt_id, Record { node: "-", action: &action, inputs: shown, risk: "read", step_up: false, result: "refused: unknown_node".to_string(), job: None });
         return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
     };
-    let effective = resolve(server, caller, &action, &inputs);
     let risk = effective.risk.clone();
     let target_node = if is_accounts_action(&action) {
         if caller.owner {

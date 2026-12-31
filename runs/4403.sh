@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# est_minutes=10 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo
+# covers: an admin key without the grant for an action gets the same refusal for a paired node and an unknown one.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 4403 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+copy_source ragon-rs
+cat >"$fixture/source/ragon-rs/Cargo.toml" <<'TOML'
+[workspace]
+members = ["web"]
+exclude = ["airgapped", "automations-sched", "safegit", "supervisor"]
+resolver = "3"
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+TOML
+test_name=a_key_without_the_grant_is_answered_alike_for_a_paired_and_an_unknown_node
+cargo test --manifest-path "$fixture/source/ragon-rs/Cargo.toml" --release --jobs "${CARGO_BUILD_JOBS:-4}" \
+    --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" -p ragon-web-server --test admin "$test_name" -- --exact \
+    | tee "$RUN_EVIDENCE/test.log"
+expect_cargo_pass "$RUN_EVIDENCE/test.log" "$test_name"
+finish_run
