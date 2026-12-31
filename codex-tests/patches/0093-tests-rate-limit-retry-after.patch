@@ -76,7 +76,7 @@
 +}
 --- a/codex-rs/core/tests/suite/retry_after.rs
 +++ b/codex-rs/core/tests/suite/retry_after.rs
-@@ -2040,3 +2040,134 @@ async fn websocket_overload_without_retr
+@@ -2040,3 +2040,128 @@ async fn websocket_overload_without_retr
  
      Ok(())
  }
@@ -132,8 +132,6 @@
 +/// Tracker #6432: the turn waits as long as a 429 asks, then completes.
 +#[tokio::test(flavor = "current_thread")]
 +async fn rate_limit_is_retried_after_the_advised_wait() -> Result<()> {
-+    skip_if_no_network!(Ok(()));
-+
 +    let (requests, error, took) = rate_limited_turn(Some("1"), busy()).await?;
 +    assert_eq!((requests, error), (2, None));
 +    assert!(took >= Duration::from_secs(1), "{took:?}");
@@ -144,8 +142,6 @@
 +/// used-up quota stays a quota error.
 +#[tokio::test(flavor = "current_thread")]
 +async fn rate_limit_that_is_not_retried_ends_the_turn() -> Result<()> {
-+    skip_if_no_network!(Ok(()));
-+
 +    let (requests, error, _) = rate_limited_turn(Some("3600"), busy()).await?;
 +    let error = error.unwrap_or_default();
 +    assert_eq!(requests, 1);
@@ -171,8 +167,6 @@
 +/// error tells that wait.
 +#[tokio::test(flavor = "current_thread")]
 +async fn rate_limit_with_no_retry_left_tells_the_wait() -> Result<()> {
-+    skip_if_no_network!(Ok(()));
-+
 +    for retries in [0, 1] {
 +        let server = responses::start_mock_server().await;
 +        let limited = ResponseTemplate::new(429)
