@@ -566,8 +566,65 @@ fn ocr_counts(conn: &Connection) -> Result<Counts> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Leaves `path` as a writer that dies in mid-write does: with a hot journal. The writer is
+    /// this test binary again, so no other program is needed.
+    pub(crate) fn interrupt_a_write(path: &Path) {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "store::tests::a_writer_that_dies_mid_write"])
+            .env("RAGON_DOCS_TEST_DIE_IN", path)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let journal = std::fs::read(path.with_extension("db-journal")).unwrap();
+        assert!(journal.len() > 512 && journal.starts_with(&[0xd9, 0xd5, 0x05, 0xf9]));
+    }
+
+    /// The child of [`interrupt_a_write`]; does nothing in an ordinary test run. The small cache
+    /// makes the changed pages reach the file before the process ends without a rollback.
+    #[test]
+    fn a_writer_that_dies_mid_write() {
+        let Some(path) = std::env::var_os("RAGON_DOCS_TEST_DIE_IN") else {
+            return;
+        };
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "PRAGMA cache_size=2; BEGIN IMMEDIATE; UPDATE documents SET status='pending';
+             CREATE TABLE scratch(payload BLOB); INSERT INTO scratch VALUES(zeroblob(1048576));",
+        )
+        .unwrap();
+        std::process::exit(0);
+    }
+
+    /// A database with one indexed document, then an interrupted write.
+    pub(crate) fn interrupted_index(path: &Path) {
+        let conn = open_rw(path).unwrap();
+        conn.execute(
+            "INSERT INTO documents(path, kind, size, mtime_ns, status, title) VALUES ('a.pdf', 'pdf', 1, 0, 'ok', 'a')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        interrupt_a_write(path);
+    }
+
+    #[test]
+    #[ignore = "bug #6732"]
+    fn a_hot_journal_is_reported_not_read_as_an_empty_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("docs/c.db");
+        interrupted_index(&path);
+        let error = open_ro(&path)
+            .err()
+            .expect("an index left in mid-write is not opened as if it were whole");
+        assert!(format!("{error:#}").contains("interrupted"), "{error:#}");
+        // The next writer rolls the journal back, and the index reads again.
+        drop(open_rw(&path).unwrap());
+        assert!(open_ro(&path).unwrap().is_some());
+    }
 
     #[test]
     fn a_document_round_trips_and_its_search_rows_go_with_it() {

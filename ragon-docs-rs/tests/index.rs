@@ -4501,3 +4501,52 @@ fn rebuild_skips_an_unreadable_subfolder_but_refuses_an_unreadable_root() {
     assert!(matches!(rebuild_with_unreadable(&root), Outcome::Failed(_)));
     assert!(search_finds(&home, "kettle", "note.md", "kettle is blue"));
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "bug #6732"]
+fn a_search_names_an_interrupted_collection_and_still_searches_the_others() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home, mut docs, host) = one_note();
+    std::fs::create_dir_all(home.join("Downloads")).unwrap();
+    std::fs::write(home.join("Downloads/list.md"), "The ladder is green.\n").unwrap();
+    docs.ensure_defaults(&home);
+    docs.save().unwrap();
+    let env = env(&host, &home, exe());
+    for (name, outcome) in index::run(&env, &docs, None, false).unwrap() {
+        assert_eq!(outcome, Outcome::Ok, "{name}");
+    }
+    // A writer that dies in mid-write; the small cache makes its pages reach the file.
+    let writer = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.executescript("""
+PRAGMA cache_size=2;
+BEGIN IMMEDIATE;
+UPDATE documents SET status='pending';
+CREATE TABLE scratch(payload BLOB);
+INSERT INTO scratch VALUES(zeroblob(1048576));
+""")
+os._exit(0)
+"#,
+        ])
+        .arg(ragon_docs::config::db_path("downloads"))
+        .status()
+        .unwrap();
+    assert!(writer.success());
+    let search = |args: &[&str]| {
+        let out = cli_command(&home, &[&["search", "kettle", "--json"], args].concat())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let all = search(&[]);
+    assert!(all.contains("note.md") && all.contains("interrupted"), "{all}");
+    let other = search(&["--collection", "documents"]);
+    assert!(other.contains("note.md") && !other.contains("interrupted"), "{other}");
+    let broken = search(&["--collection", "downloads"]);
+    assert!(broken.contains("interrupted"), "{broken}");
+}
