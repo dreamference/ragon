@@ -475,3 +475,28 @@ def test_disk_alert_keeps_detail_and_cleanup_on_threshold_crossing(monkeypatch, 
         "4 GB free on the monitored volume",
         "storage.clean",
     )
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6561: Storage does not show the warned volume")
+def test_storage_usage_reports_the_system_volume_the_overview_warns_about(
+    monkeypatch, tmp_path: Path
+) -> None:
+    node_id = _seed_home(monkeypatch, tmp_path)
+    full = SimpleNamespace(total=100 * 10**9, free=4 * 10**9)
+    roomy = SimpleNamespace(total=2000 * 10**9, free=900 * 10**9)
+    readings = {"/": full}
+    monkeypatch.setattr(
+        "dreamference.admin.runner.shutil.disk_usage",
+        lambda path: readings.get(str(path), roomy),
+    )
+    request = {"action": "storage.usage", "inputs": {"node": node_id}}
+
+    card = AdminRunner.run({"action": "dashboard.summary", "inputs": {}}, platform="linux")
+    usage = AdminRunner.run(request, platform="linux")["fields"]
+
+    assert "disk-full" in [problem["kind"] for problem in card["fields"]["problems"]]
+    assert usage["freeBytes"] == roomy.free
+    assert (usage.get("systemFreeBytes"), usage.get("systemTotalBytes")) == (full.free, full.total)
+
+    readings["/"] = roomy  # home is on the system volume: there is nothing more to show
+    assert "systemFreeBytes" not in AdminRunner.run(request, platform="linux")["fields"]
