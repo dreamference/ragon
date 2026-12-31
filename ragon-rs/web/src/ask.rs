@@ -386,7 +386,12 @@ impl PromptSource for TabPrompts<'_> {
                 return Ok(Some(folder.to_string_lossy().into_owned()));
             }
         }
-        Ok(self.inner.repo_thread_cwd(thread))
+        let cwd = self.inner.repo_thread_cwd(thread);
+        // Without its checkout a repository thread would run in no folder and with no pinned sandbox.
+        if cwd.is_none() && let Some(repo) = crate::chat_repos::released_repo_of(self.inner.codex_home(), thread) {
+            return Err(format!("This chat's checkout of {repo} was idle and has been removed. Open {repo} again to go on: its branch is kept."));
+        }
+        Ok(cwd)
     }
 
     fn desk_folder(&self) -> Result<String, String> {

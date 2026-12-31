@@ -1869,6 +1869,12 @@ pub fn repo_thread_cwd(codex_home: &Path, thread_id: &str) -> Option<String> {
     None
 }
 
+/// The repository of the released checkout (§3.4: the record is there, the folder is not) that
+/// `thread_id` belongs to.
+pub fn released_repo_of(codex_home: &Path, thread_id: &str) -> Option<String> {
+    load_index(codex_home).into_iter().find(|r| r.has_app_thread(thread_id) && !has_worktree(r)).map(|r| r.repo)
+}
+
 /// Whether `thread_id` is recorded in `app_threads` on a checkout in `$CODEX_HOME/chat-repos/index.json`.
 pub fn is_repo_thread(codex_home: &Path, thread_id: &str) -> bool {
     repo_thread_cwd(codex_home, thread_id).is_some()
@@ -2749,12 +2755,25 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
             );
         }
     };
-    let Some(forge_repo) = listing.into_iter().find(|r| r.repo == repo_name) else {
+    let Some(forge_repo) = listing.iter().find(|r| r.repo == repo_name).cloned() else {
         return json_response(
             StatusCode::BAD_REQUEST,
             json!({ "error": format!("Repository `{repo_name}` is not in the forge listing.") }),
         );
     };
+
+    // Before this repository's mutex: an idle checkout may be another repository's, and no request
+    // waits for one mutex while it holds another.
+    let records = load_index(&server.config.codex_home);
+    let asked = records.iter().find(|r| {
+        r.repo == forge_repo.repo && requested_thread.map_or(r.bridge == bridge && r.chat == chat, |tid| r.thread == tid)
+    });
+    if asked.map_or(requested_thread.is_none(), |r| !has_worktree(r)) {
+        let open = records.iter().filter(|r| has_worktree(r)).count();
+        if settings.max_checkouts > 0 && open >= settings.max_checkouts {
+            release_idle_checkouts(&server, &settings, &listing, records, open + 1 - settings.max_checkouts).await;
+        }
+    }
 
     // Lock order is always per-repo mutex first, then `index_lock` (never holding `index_lock` across clone/fetch).
     let repo_lock = server.chat_repos.repo_mutex(&forge_repo.repo);
@@ -2790,8 +2809,9 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
             .cloned()
     };
 
-    if existing_snapshot.is_none() {
-        if snapshot.len() >= settings.max_checkouts {
+    // A released checkout is made again by its reopen, which needs a place and the disk like a new one.
+    if existing_snapshot.as_ref().is_none_or(|r| !has_worktree(r)) {
+        if snapshot.iter().filter(|r| has_worktree(r)).count() >= settings.max_checkouts {
             return json_response(
                 StatusCode::CONFLICT,
                 json!({ "error": format!("Maximum checkouts ({}) reached on this node.", settings.max_checkouts) }),
@@ -2910,6 +2930,11 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
             Ok(records) => records,
             Err(e) => break 'index OpenIndexOutcome::ReadErr(e.to_string()),
         };
+        let others = records.iter().filter(|r| r.dir != candidate_dir_str && has_worktree(r)).count();
+        if fresh_worktree && !created_new_worktree && others >= settings.max_checkouts {
+            // Its branch may hold the only copy of its commits: it stays.
+            break 'index OpenIndexOutcome::MaxCheckouts { remove_dir: candidate_worktree_dir.clone(), remove_branch: None };
+        }
         if let Some(tid) = requested_thread {
             if let Some(item) = records.iter_mut().find(|r| r.thread == tid && r.repo == forge_repo.repo) {
                 item.last_used = now;
@@ -2955,7 +2980,7 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
                 }
                 Err(e) => OpenIndexOutcome::SaveErr(e.to_string()),
             }
-        } else if records.len() >= settings.max_checkouts {
+        } else if others >= settings.max_checkouts {
             OpenIndexOutcome::MaxCheckouts {
                 remove_dir: candidate_worktree_dir.clone(),
                 remove_branch: candidate_branch.clone(),
@@ -2998,7 +3023,7 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
             remove_dir,
             remove_branch,
         } => {
-            if created_new_worktree {
+            if fresh_worktree {
                 cleanup_losing_worktree(&server, &base_git, &remove_dir, remove_branch.as_deref()).await;
             }
             return json_response(
@@ -3242,6 +3267,108 @@ async fn repo_current(
             "checkout": checkout,
         }),
     )
+}
+
+/// Whether the checkout `record` names has its folder, and so takes one of the `max_checkouts` places.
+/// A folder that cannot be looked at counts.
+fn has_worktree(record: &CheckoutRecord) -> bool {
+    Path::new(&record.dir).try_exists().unwrap_or(true)
+}
+
+/// Frees up to `wanted` places by removing idle worktrees (§3.4), longest unused first. The records
+/// stay, with their branches and threads, so opening the repository again makes the worktree again.
+/// The caller holds no repository's mutex.
+async fn release_idle_checkouts(server: &Server, settings: &ChatReposSettings, listing: &[ForgeRepo], mut records: Vec<CheckoutRecord>, wanted: usize) {
+    let idle_before = server.chat_repos.now_secs().saturating_sub(settings.idle_days.saturating_mul(24 * 60 * 60));
+    records.retain(|r| r.last_used <= idle_before && has_worktree(r));
+    records.sort_by_key(|r| r.last_used);
+    let mut freed = 0;
+    for record in &records {
+        if freed == wanted {
+            return;
+        }
+        let Some(forge_repo) = listing.iter().find(|r| r.repo == record.repo) else { continue };
+        let repo_lock = server.chat_repos.repo_mutex(&record.repo);
+        // A repository in use right now is not idle.
+        let Ok(_repo_guard) = repo_lock.try_lock() else { continue };
+        if release_checkout(server, record, forge_repo, idle_before).await.is_some() {
+            freed += 1;
+        }
+    }
+}
+
+/// Removes the worktree of `record` when it is certain that its threads have rested since
+/// `idle_before`, that nothing in it is uncommitted and that the forge has its commits. `None`: kept,
+/// also when any of these cannot be read. Caller holds the repository's mutex.
+async fn release_checkout(server: &Server, record: &CheckoutRecord, forge_repo: &ForgeRepo, idle_before: u64) -> Option<()> {
+    let codex_home = &server.config.codex_home;
+    let dir = Path::new(&record.dir);
+    if !is_repo_checkout(codex_home, dir) {
+        return None;
+    }
+    checkout_threads_rest(server, record, idle_before).await?;
+    if record.branch.is_some() && checkout_branch_mismatch(server, dir, record.branch.as_deref()).await.is_some() {
+        return None;
+    }
+    let status = ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"];
+    if !run_git_checked(server, Some(dir), &status, false).await.ok()?.trim().is_empty() {
+        return None;
+    }
+    let base_git = root_dir(codex_home).join(&record.repo).join("base.git");
+    sync_base_clone(server, &base_git, forge_repo).await.ok()?;
+    let unpublished = ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"];
+    if run_git_checked(server, Some(dir), &unpublished, false).await.ok()?.trim() != "0" {
+        return None;
+    }
+    // Asked again after the fetch, which may take minutes.
+    checkout_threads_rest(server, record, idle_before).await?;
+    let _idx_guard = server.chat_repos.index_lock.lock().await;
+    if !load_index(codex_home).contains(record) {
+        return None;
+    }
+    // Without `--force` git itself refuses a worktree that is no longer clean.
+    run_git_checked(server, Some(&base_git), &["worktree", "remove", &record.dir], false).await.ok()?;
+    server.chat_repos.revoke_full_access(&record.thread);
+    Some(())
+}
+
+/// Asks the app-server whether every thread of the checkout, linked to it or only working in its
+/// folder, is closed and was last used by `idle_before`. `None` when one is not or it does not say.
+async fn checkout_threads_rest(server: &Server, record: &CheckoutRecord, idle_before: u64) -> Option<()> {
+    let mut next_id: u64 = 0;
+    let mut upstream = own_connection(server, &mut next_id).await?;
+    let rests = |thread: &Value| {
+        thread.pointer("/status/type").and_then(Value::as_str) == Some("notLoaded")
+            && thread.get("updatedAt").and_then(Value::as_u64).is_some_and(|at| at <= idle_before)
+    };
+    for thread in &record.app_threads {
+        let answer = reset_ask(&mut upstream, &mut next_id, "thread/read", json!({ "threadId": thread })).await?;
+        answer.pointer("/result/thread").filter(|thread| rests(thread))?;
+    }
+    let mut folders = vec![record.dir.clone()];
+    if let Ok(real) = Path::new(&record.dir).canonicalize() {
+        folders.push(real.to_string_lossy().into_owned());
+    }
+    for archived in [false, true] {
+        let params = json!({
+            "cwd": folders,
+            "archived": archived,
+            "limit": 100,
+            "modelProviders": [],
+            "sourceKinds": [
+                "cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview", "subAgentCompact",
+                "subAgentThreadSpawn", "subAgentOther", "unknown",
+            ],
+        });
+        let answer = reset_ask(&mut upstream, &mut next_id, "thread/list", params).await?;
+        let result = answer.get("result")?;
+        // More than a page of threads: not all were seen.
+        if !result.get("data")?.as_array()?.iter().all(rests) || result.get("nextCursor").is_some_and(|next| !next.is_null()) {
+            return None;
+        }
+    }
+    let _ = upstream.close(None).await;
+    Some(())
 }
 
 /// Removes one worktree of `base.git`, or only git's entry for it when its folder is gone. Never `git
@@ -5767,26 +5894,13 @@ pub async fn sweep_full_access(server: &Server) {
 /// app-server listening no thread is loaded, and the next resume pins the sandbox anyway. With
 /// `started_before` (a Unix second), a running turn is interrupted only when it started before it.
 async fn reset_checkout_sandbox(server: &Server, record: &CheckoutRecord, worktree_dir: &Path, started_before: Option<u64>) {
-    use futures::SinkExt;
-    use tokio_tungstenite::tungstenite::Message;
-
     if record.app_threads.is_empty() {
         return;
     }
-    let Ok(mut upstream) = server.app_server.connect_once().await else {
+    let mut next_id: u64 = 0;
+    let Some(mut upstream) = own_connection(server, &mut next_id).await else {
         return;
     };
-    let mut next_id: u64 = 0;
-    let initialize = json!({
-        "clientInfo": { "name": "ragon-web-reset", "title": null, "version": env!("CARGO_PKG_VERSION") },
-        "capabilities": { "experimentalApi": true },
-    });
-    if reset_ask(&mut upstream, &mut next_id, "initialize", initialize).await.is_none() {
-        return;
-    }
-    let _ = upstream
-        .send(Message::Text(json!({ "method": "initialized" }).to_string().into()))
-        .await;
     for thread in &record.app_threads {
         let sandbox = repo_turn_sandbox(server, record, worktree_dir, thread);
         reset_ask(&mut upstream, &mut next_id, "thread/settings/update", json!({ "threadId": thread, "sandboxPolicy": sandbox })).await;
@@ -5808,7 +5922,24 @@ async fn reset_checkout_sandbox(server: &Server, record: &CheckoutRecord, worktr
     let _ = upstream.close(None).await;
 }
 
-/// One request of `reset_checkout_sandbox` and its answer, skipping the notifications between.
+/// An initialized connection of its own to the app-server that already listens, if one does.
+async fn own_connection(server: &Server, next_id: &mut u64) -> Option<crate::app_server::Upstream> {
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let mut upstream = server.app_server.connect_once().await.ok()?;
+    let initialize = json!({
+        "clientInfo": { "name": "ragon-web-reset", "title": null, "version": env!("CARGO_PKG_VERSION") },
+        "capabilities": { "experimentalApi": true },
+    });
+    reset_ask(&mut upstream, next_id, "initialize", initialize).await?;
+    let _ = upstream
+        .send(Message::Text(json!({ "method": "initialized" }).to_string().into()))
+        .await;
+    Some(upstream)
+}
+
+/// One request over `own_connection` and its answer, skipping the notifications between.
 async fn reset_ask(upstream: &mut crate::app_server::Upstream, next_id: &mut u64, method: &str, params: Value) -> Option<Value> {
     use futures::SinkExt;
     use futures::StreamExt;
@@ -9753,7 +9884,6 @@ mod tests {
     /// on the same branch. One that is in use, changed or unpublished, or whose chats cannot be read,
     /// keeps its folder and its place.
     #[tokio::test]
-    #[should_panic(expected = "#6059: the idle checkout kept its place: {\"error\":\"Maximum checkouts (1) reached on this node.\"}")]
     async fn refs_for_pruning_only_release_old_clean_published_checkouts() {
         const DAY: u64 = 86_400;
         let s = scratch("release-idle");
