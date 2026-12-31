@@ -447,7 +447,7 @@ describe("the repository line of a stopped Forge (#6569)", () => {
   };
   const line = (markup: string) => markup.split("<dt>Repositories</dt><dd>")[1]!.split("</dd>")[0];
 
-  it.fails("stopped_forge_with_repository_bytes_does_not_claim_none (#6569)", () => {
+  it("stopped_forge_with_repository_bytes_does_not_claim_none (#6569)", () => {
     expect(repositories({ enabled: false, role: "record", running: false, repositoriesReadable: false }, 5_000_000_000))
       .toBe("Repository list unavailable");
     expect(repositories({ enabled: false, role: null, running: false, repositoriesReadable: false }, 5_000_000_000))
