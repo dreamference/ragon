@@ -44,7 +44,7 @@ def test_advisor_page_says_how_setup_gets_its_program_and_what_is_sent() -> None
     assert "advise::register(&codex_home" in launcher
     assert 'value("RAGON_ADVISOR_LEVEL", "level")' in launcher and "0 if failures >= 3" in gate
     assert "session_advisor(&env, &recorded)" in launcher  # the recorded setup decides
-    assert 'git_diff(cwd, "HEAD", env.deadline)' in ask and 'let mut args = vec!["diff"];' in ask
+    assert 'git_diff(cwd, "HEAD", env.deadline, ' in ask and 'let mut args = vec!["diff"];' in ask
     assert "ragon_safegit::read_by(cwd, &args, " in ask
 
     for old in ("awaits the engine program", "do not include it yet", "cannot set it up yet"):
