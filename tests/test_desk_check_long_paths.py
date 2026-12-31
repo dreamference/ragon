@@ -14,6 +14,11 @@ DESK = Path(__file__).resolve().parents[1] / "ragon-rs" / "desk-env" / "bin"
 PREFIX = "\\\\?\\"
 
 
+def _units(path) -> int:
+    """The length Windows counts: UTF-16 code units, two for a character beyond the basic plane."""
+    return len(str(path).encode("utf-16-le", "surrogatepass")) // 2
+
+
 @pytest.fixture
 def desk_check(monkeypatch):
     monkeypatch.syspath_prepend(str(DESK))
@@ -37,7 +42,7 @@ def windows_paths(desk_check, monkeypatch):
                 path = os.fspath(args[index])
                 if path.startswith(PREFIX):
                     args[index] = path[len(PREFIX) :]
-                elif len(path) >= 260:
+                elif _units(path) >= 260:
                     raise FileNotFoundError(2, "The system cannot find the path specified", path)
             return real(*args, **kwargs)
 
@@ -148,3 +153,52 @@ def test_a_file_that_cannot_be_read_names_the_filesystem_error(desk_check, tmp_p
     assert desk_check.check([str(missing)], root=tmp_path, worker_command=None, docs_command=None) == 2
 
     assert f"Could not open gone.pdf: {os.strerror(2)}." in capsys.readouterr().out
+
+
+def test_a_path_is_long_by_what_windows_counts(desk_check, tmp_path, monkeypatch, request):
+    directory = tmp_path / ("\N{GRINNING FACE}" * 60) / ("\N{GRINNING FACE}" * 60)
+    extended = Path(PREFIX + str(directory)) if os.name == "nt" else directory
+    extended.mkdir(parents=True)
+    file = directory / "packet.pdf"
+    (extended / "packet.pdf").write_bytes(b"%PDF-1.4")
+    assert len(str(file)) < 260 <= _units(file), "pytest's folder is too long for this case"
+    request.getfixturevalue("windows_paths")
+    opened = []
+
+    def stage(command, root, scratch, source, mode, action, *args):
+        opened.append(str(source))
+        raise desk_check.CheckError("stopped after the path reached the reader")
+
+    monkeypatch.setattr(desk_check, "_stage", stage)
+
+    desk_check.check([str(file)], root=tmp_path, worker_command=None, docs_command=None)
+
+    assert opened == [PREFIX + str(file)]
+
+
+def test_a_long_unicode_pdf_path_is_rendered_by_the_worker(desk_check, tmp_path, monkeypatch, capsys):
+    """No stand-in: the worker reads and renders the file. Only on Windows is its path too long."""
+    pytest.importorskip("pypdfium2")
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    directory = tmp_path / ("\N{GRINNING FACE}" * 60) / ("\N{GRINNING FACE}" * 60)
+    extended = Path(PREFIX + str(directory)) if os.name == "nt" else directory
+    extended.mkdir(parents=True)
+    file = directory / "packet.pdf"
+    pdf = canvas.Canvas(str(extended / "packet.pdf"), pagesize=(200, 200))
+    pdf.drawString(20, 100, "Preview page 1")
+    pdf.save()
+    work = tmp_path / "work"
+    work.mkdir()
+    (tmp_path / ".conversion.lock").touch()
+    monkeypatch.chdir(work)
+
+    def command(*args):
+        return [sys.executable, "-B", str(DESK / "desk_tool.py"), *args]
+
+    status = desk_check.check([str(file)], root=tmp_path, worker_command=command, docs_command=None)
+
+    output = capsys.readouterr().out
+    assert status == 0, output
+    images = [Path(line) for line in output.splitlines() if line.endswith(".png")]
+    assert [image.name for image in images] == ["page-1.png"], output
+    assert images[0].read_bytes().startswith(b"\x89PNG")
