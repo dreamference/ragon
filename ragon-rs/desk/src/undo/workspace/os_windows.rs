@@ -1331,3 +1331,32 @@ pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
     }
     Ok(file)
 }
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::Foundation::ERROR_NOACCESS;
+
+    use super::*;
+
+    /// Windows answers 998 for this class where the buffer is off an 8-byte boundary. Where a build puts a
+    /// value that asks for less is up to its stack, so buffers of bytes of sixteen sizes are asked with too.
+    #[test]
+    #[ignore = "bug #6711"]
+    fn a_local_volume_is_recognised_wherever_the_stack_puts_the_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let file = File::create(root.path().join("document.txt")).unwrap();
+        let mut refused = Vec::new();
+        macro_rules! ask {
+            ($($bytes:literal)*) => {$(
+                if let Err(e) = info::<[u8; $bytes]>(&file, FileRemoteProtocolInfo) {
+                    if is_error(&e, ERROR_NOACCESS) {
+                        refused.push($bytes);
+                    }
+                }
+            )*};
+        }
+        ask!(116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131);
+        let volume = mount_id(&file).map_err(|e| e.to_string());
+        assert_eq!((refused, volume), (vec![], Ok(stat(&file).unwrap().dev)));
+    }
+}
