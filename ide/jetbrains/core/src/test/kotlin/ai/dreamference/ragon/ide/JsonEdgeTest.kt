@@ -26,11 +26,7 @@ class JsonEdgeTest {
         }
     }
 
-    @Test(
-        expectedExceptions = [AssertionError::class],
-        description = "bug #6068",
-    )
-    fun aNonHexUnicodeEscapeIsRefusedAsJsonException() {
+    @Test fun aNonHexUnicodeEscapeIsRefusedAsJsonException() {
         for (bad in listOf("\"\\uzzzz\"", "\"\\u+041\"", "\"\\u-001\"")) {
             assertFailsWith<JsonException>(bad) { Json.parse(bad) }
         }

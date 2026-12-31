@@ -185,7 +185,11 @@ object Json {
                             't' -> sb.append('\t')
                             'u' -> {
                                 if (pos + 4 > text.length) throw JsonException("bad escape")
-                                sb.append(text.substring(pos, pos + 4).toInt(16).toChar())
+                                val digits = text.substring(pos, pos + 4)
+                                if (!digits.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                                    throw JsonException("bad escape")
+                                }
+                                sb.append(digits.toInt(16).toChar())
                                 pos += 4
                             }
                             else -> throw JsonException("bad escape \\$e")
