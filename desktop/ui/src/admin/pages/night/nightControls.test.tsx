@@ -187,3 +187,33 @@ describe("a pause that runs out on an open page (#6567)", () => {
     expect(buttons()).not.toContain("Resume");
   }, 20_000);
 });
+
+describe("a read at a pause's end that fails (#6567)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("asks again after a failed read, and then offers Pause (#6567)", async () => {
+    vi.useFakeTimers();
+    let paused = true, fail = 0;
+    schedule.enabled = true;
+    Object.defineProperty(schedule, "pausedUntil", { enumerable: true, configurable: true,
+      get: () => paused ? new Date(Date.now() + 1000).toISOString() : undefined });
+    await show();
+    fake.events.length = 0;
+    expect(buttons()).toContain("Resume");
+    paused = false;
+    const kept = schedule;
+    // The node does not answer the first two reads.
+    fail = 2;
+    Object.defineProperty(kept, "queue", { enumerable: true, configurable: true, get: () => {
+      if (fail > 0) { fail -= 1; throw new Error("no answer"); }
+      return [];
+    } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(fail).toBe(0);
+    expect(buttons()).toContain("Pause");
+    expect(buttons()).not.toContain("Resume");
+    expect(host.querySelector('section[aria-label="Night Shift"] [role="status"]')).toBeNull();
+    // Once read, nothing more is asked.
+    expect(fake.events.filter(event => event === "read:night.status")).toHaveLength(3);
+  });
+});
