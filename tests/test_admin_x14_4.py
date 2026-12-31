@@ -885,3 +885,159 @@ def test_fleet_import_of_a_file_without_the_key_says_to_set_company_sign_in_up_a
 
     assert imported["ok"] is True, imported
     assert "Set up company sign-in again." in imported["summary"]
+
+
+def _primary_with_another_company_key() -> tuple[dict[str, Any], str, Path]:
+    """A fleet file from one company set-up, and this primary with another one of its own."""
+    upload, _secret = _company_fleet_file()
+    path = AccountsStore.default_path()
+    for left in path.parent.glob(f"{path.name}*"):
+        left.unlink()
+    path.with_name(SECRET_KEY_FILE).unlink()
+    node = Node(path)
+    node.store.db.close()
+    return upload, node.secret, path.with_name(SECRET_KEY_FILE)
+
+
+def _break_the_copy(monkeypatch: pytest.MonkeyPatch, folder: Path, error: Exception) -> None:
+    """Every copy into the live database, or one built beside it, fails; the checker's works."""
+    from dreamference.node.move_primary import MovePrimary
+
+    real = MovePrimary.sqlite_copy
+
+    def breaks(source: Path, target: Path, mode: int, **kwargs: Any) -> None:
+        if target.parent != folder:
+            return real(source, target, mode, **kwargs)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.touch()
+        raise error
+
+    monkeypatch.setattr(MovePrimary, "sqlite_copy", staticmethod(breaks))
+
+
+COPY_ERRORS = [sqlite3.OperationalError("disk I/O error"), OSError(28, "No space left on device")]
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6706: a failed copy loses the company key"
+)
+@pytest.mark.parametrize("error", COPY_ERRORS, ids=["database", "disk"])
+def test_a_failed_accounts_copy_keeps_the_company_key(
+    cluster_home: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    del cluster_home
+    upload, secret, key = _primary_with_another_company_key()
+    before = key.read_bytes()
+    _break_the_copy(monkeypatch, key.parent, error)
+
+    imported = _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})
+
+    assert imported["ok"] is False, imported
+    assert key.read_bytes() == before
+    assert _opened_client_secret() == secret
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6706: a failed copy loses the company key"
+)
+@pytest.mark.parametrize(
+    "old_key", [None, os.urandom(SECRET_KEY_BYTES)], ids=["no-key", "another-key"]
+)
+def test_a_failed_first_accounts_copy_leaves_the_key_as_it_was(
+    cluster_home: Path, monkeypatch: pytest.MonkeyPatch, old_key: bytes | None
+) -> None:
+    del cluster_home
+    upload, _secret = _company_fleet_file()
+    path = AccountsStore.default_path()
+    for left in path.parent.glob(f"{path.name}*"):
+        left.unlink()
+    key = path.with_name(SECRET_KEY_FILE)
+    key.unlink()
+    if old_key is not None:
+        key.write_bytes(old_key)
+    _break_the_copy(monkeypatch, path.parent, OSError(28, "No space left on device"))
+
+    imported = _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})
+
+    assert imported["ok"] is False, imported
+    assert (key.read_bytes() if key.is_file() else None) == old_key
+    assert not path.exists()
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6706: a failed copy loses the company key"
+)
+def test_accounts_built_aside_leave_the_live_company_key_alone(cluster_home: Path) -> None:
+    from dreamference.node.move_primary import MovePrimary
+
+    upload, _secret, key = _primary_with_another_company_key()
+    before = key.read_bytes()
+    section = FleetFile.open(base64.b64decode(upload["data"]), PASSPHRASE)["accounts"]
+
+    MovePrimary.node_accounts_take(section, cluster_home / "aside" / "accounts.db")
+
+    assert key.read_bytes() == before
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6706: a failed copy loses the company key"
+)
+@pytest.mark.parametrize("error", COPY_ERRORS, ids=["database", "disk"])
+def test_a_failed_accounts_take_puts_the_key_back_and_leaves_no_new_database(
+    cluster_home: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    del cluster_home
+    from dreamference.node.move_primary import MovePrimary
+
+    upload, _secret = _company_fleet_file()
+    section = FleetFile.open(base64.b64decode(upload["data"]), PASSPHRASE)["accounts"]
+    path = AccountsStore.default_path()
+    for left in path.parent.glob(f"{path.name}*"):
+        left.unlink()
+    key = path.with_name(SECRET_KEY_FILE)
+    before = os.urandom(SECRET_KEY_BYTES)
+    key.write_bytes(before)
+    _break_the_copy(monkeypatch, path.parent, error)
+
+    with pytest.raises((ValueError, OSError)):
+        MovePrimary.node_accounts_take(section)
+
+    assert key.read_bytes() == before
+    assert not path.exists()
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6706: a failed copy loses the company key"
+)
+def test_a_failed_import_on_a_disk_without_links_leaves_the_key_as_it_was(
+    cluster_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The database built aside cannot be linked into place, and the copy made instead fails.
+    del cluster_home
+    from dreamference.node.move_primary import MovePrimary
+
+    upload, _secret = _company_fleet_file()
+    path = AccountsStore.default_path()
+    for left in path.parent.glob(f"{path.name}*"):
+        left.unlink()
+    key = path.with_name(SECRET_KEY_FILE)
+    before = os.urandom(SECRET_KEY_BYTES)
+    key.write_bytes(before)
+    real = MovePrimary.sqlite_copy
+
+    def breaks(source: Path, target: Path, mode: int, **kwargs: Any) -> None:
+        if target != path:
+            return real(source, target, mode, **kwargs)
+        raise OSError(28, "No space left on device")
+
+    def no_links(_self: Path, _target: Path) -> None:
+        raise OSError(95, "Operation not supported")
+
+    monkeypatch.setattr(MovePrimary, "sqlite_copy", staticmethod(breaks))
+    monkeypatch.setattr(Path, "hardlink_to", no_links)
+
+    imported = _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})
+
+    assert imported["ok"] is False, imported
+    assert key.read_bytes() == before
+    assert not path.exists()
