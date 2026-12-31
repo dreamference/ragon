@@ -1024,8 +1024,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("node.json");
         let live = Network {
-            addresses: vec!["100.64.0.0/10".into()],
-            domain: "example.internal".into(),
+            addresses: vec![format!("{}/32", std::net::Ipv4Addr::LOCALHOST)],
+            domain: String::new(),
         };
         for malformed in [serde_json::json!(7), serde_json::json!("not-a-network")] {
             let record = serde_json::json!({"node": "n", "netbird_network": malformed});
@@ -1045,8 +1045,8 @@ mod tests {
         let path = temp.path().join("node.json");
         let logged_out = serde_json::json!({"daemonStatus": "NeedsLogin"});
         let live = Network {
-            addresses: vec!["100.64.0.0/10".into()],
-            domain: "example.internal".into(),
+            addresses: vec![format!("{}/32", std::net::Ipv4Addr::LOCALHOST)],
+            domain: String::new(),
         };
         for damaged in [&b""[..], b"{\"node\"", b"[]"] {
             std::fs::write(&path, damaged).unwrap();
