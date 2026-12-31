@@ -9727,13 +9727,26 @@ mod tests {
         git_sync(&wt, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Unpushed work"]);
         let committed = git_stdout(&wt, &["rev-parse", "HEAD"]);
 
+        let state_uri = format!("/api/repos/state?thread={thread}");
+        let (status, state, _) = get_json(server, cookie, &state_uri).await;
+        assert_eq!(status, StatusCode::OK, "{state}");
+        assert!(state["branch_mismatch"].is_string(), "the old record must show a mismatch: {state}");
+
         let nonce = get_nonce(server, cookie, thread, "main").await;
         let (status, _, body) =
             post_json(server, cookie, "/api/repos/main", json!({ "thread": thread, "confirm": nonce })).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(git_stdout(&wt, &["rev-parse", "refs/heads/main"]), committed, "pressing main dropped the commit made on main");
         assert!(wt.join("unpushed.txt").exists(), "the committed file is gone from the worktree");
+        let (status, state, _) = get_json(server, cookie, &state_uri).await;
+        assert_eq!(status, StatusCode::OK, "{state}");
+        assert!(state["branch_mismatch"].is_null(), "the mismatch notice stayed after pressing main: {state}");
         assert_eq!(load_index(&server.config.codex_home)[0].branch.as_deref(), Some("main"));
+
+        let (status, resp, body) =
+            post_json(server, cookie, "/api/repos/main", json!({ "thread": thread, "confirm": nonce })).await;
+        assert_eq!(status, StatusCode::CONFLICT, "the confirmation was still usable after pressing main: {body}");
+        assert_eq!(resp["code"], "expired", "{body}");
     }
 
     #[tokio::test]
