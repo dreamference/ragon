@@ -293,12 +293,13 @@ def local_set(name: str, complete: bool = True) -> Path:
     return folder
 
 
-def test_a_low_disk_never_takes_the_newest_backup_apart(monkeypatch):
+@pytest.mark.parametrize("started_name", ["forge-20151025-063000", "forge-20151028-063000"])
+def test_a_low_disk_never_takes_the_newest_backup_apart(monkeypatch, started_name):
     from dreamference.forge.forge_storage import ForgeStorage
 
     monkeypatch.setattr("dreamference.forge.forge_storage.GB", 1)
     old, newest = local_set("forge-20151026-063000"), local_set(NAME)
-    started = local_set("forge-20151028-063000", complete=False)
+    started = local_set(started_name, complete=False)
     loose = ForgeBackup.local_dir() / "left-over.zip"
     loose.write_bytes(b"x")
     said = "\n".join(ForgeStorage.prune(free_gb=0, night=False))

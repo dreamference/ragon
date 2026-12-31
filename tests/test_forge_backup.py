@@ -606,6 +606,54 @@ def _fake_dump(repos_root: Path, include_repos: bool):
     return classmethod(dump)
 
 
+@pytest.mark.parametrize("phase", ["staged", "publishing"])
+def test_direct_take_preserves_its_files_during_disk_pressure(tmp_path, monkeypatch, phase):
+    from dreamference.forge.forge_service import ForgeService
+    from dreamference.forge.forge_storage import ForgeStorage
+
+    repos_root, _ = _build_repositories(tmp_path)
+    NodeIdentity.ensure()
+    previous = ForgeBackup.local_dir() / "forge-20991231-235959"
+    make_set(previous, repos_root)
+    artifact = ForgeSettings.data_dir() / "data" / "actions_artifacts" / "can-prune"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"artifact")
+    monkeypatch.setattr(ForgeStorage, "free_gb", lambda: 0.0)
+    monkeypatch.setattr(ForgeStorage, "night_running", lambda: False)
+
+    def prune_while_writing(path):
+        os.utime(path, (1_000_000, 1_000_000))
+        ForgeService.housekeeping()
+        assert path.is_file(), f"Housekeeping removed the backup's {phase} dump"
+        assert not artifact.exists(), "Housekeeping skipped unrelated artefacts"
+        assert ForgeBackup.check(previous) == 0
+
+    dump = _fake_dump(repos_root, True).__get__(None, ForgeContainer)
+
+    def write_dump(cls, arguments, timeout=0):
+        result = dump(arguments, timeout=timeout)
+        if phase == "staged":
+            path = ForgeSettings.data_dir() / "dumps" / Path(arguments[-1]).name
+            prune_while_writing(path)
+        return result
+
+    snapshot = ForgeBackup.snapshot_database
+
+    def snapshot_database(source, target):
+        if phase == "publishing":
+            assert target.parent.name < previous.name
+            prune_while_writing(target.parent / "dump.tar.gz")
+        return snapshot(source, target)
+
+    monkeypatch.setattr(ForgeContainer, "forgejo", classmethod(write_dump))
+    monkeypatch.setattr(ForgeBackup, "snapshot_database", staticmethod(snapshot_database))
+
+    written = ForgeBackup.take()
+
+    assert written is not None
+    assert ForgeBackup.check(written) == 0
+
+
 def test_a_backup_round_trips_a_repository_with_a_commit(tmp_path, monkeypatch):
     repos_root, sha = _build_repositories(tmp_path)
     monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
