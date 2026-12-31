@@ -2,7 +2,7 @@
 # est_minutes=2 needs=none platform=linux,spark,mac scope=shared kit=none tools=python3.11
 set -euo pipefail
 export RUN_REPO=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd -P)}
-export RUN_ISSUE=6628 RUN_PLATFORM=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
+export RUN_ISSUE=${RUN_ISSUE:-6628} RUN_PLATFORM=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
 export RUN_HEAD=${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}
 if [[ -z ${RUN_EVIDENCE:-} ]]; then
     export RUN_EVIDENCE=$(mktemp -d)
