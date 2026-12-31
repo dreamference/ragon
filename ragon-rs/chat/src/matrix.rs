@@ -207,12 +207,19 @@ impl MatrixApi {
 
     /// One request; `M_LIMIT_EXCEEDED` is waited out and retried, up to three times.
     pub async fn request(&self, method: reqwest::Method, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, MatrixError> {
+        self.request_checked(method, path, body, timeout, || true).await
+    }
+
+    async fn request_checked(&self, method: reqwest::Method, path: &str, body: Option<Value>, timeout: Duration, allowed: impl Fn() -> bool) -> Result<Value, MatrixError> {
         for _ in 0..4 {
             let mut request = self.http.request(method.clone(), format!("{}{path}", self.base)).bearer_auth(&self.token).timeout(timeout);
             if let Some(body) = &body {
                 request = request.json(body);
             }
             let failed = |err: reqwest::Error| MatrixError { errcode: "M_UNREACHABLE".to_string(), error: err.without_url().to_string() };
+            if !allowed() {
+                return Err(report_scope_changed());
+            }
             let response = request.send().await.map_err(failed)?;
             let status = response.status();
             let value: Value = response.json().await.unwrap_or(Value::Null);
@@ -287,9 +294,13 @@ impl MatrixApi {
     }
 
     pub async fn send(&self, room: &str, content: Value) -> Result<String, MatrixError> {
+        self.send_checked(room, content, || true).await
+    }
+
+    async fn send_checked(&self, room: &str, content: Value, allowed: impl Fn() -> bool) -> Result<String, MatrixError> {
         let txn = format!("lc{}-{}", self.instance, self.txn.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let path = format!("/_matrix/client/v3/rooms/{}/send/m.room.message/{txn}", encode(room));
-        let answer = self.request(reqwest::Method::PUT, &path, Some(content), Self::short()).await?;
+        let answer = self.request_checked(reqwest::Method::PUT, &path, Some(content), Self::short(), allowed).await?;
         Ok(answer.get("event_id").and_then(Value::as_str).unwrap_or_default().to_string())
     }
 
@@ -885,6 +896,12 @@ impl Syncer {
 /// The error of a private message that was not sent because somebody else could read it.
 const NOT_PRIVATE: &str = "RAGON_NOT_PRIVATE";
 
+const REPORT_SCOPE_CHANGED: &str = "RAGON_REPORT_SCOPE_CHANGED";
+
+fn report_scope_changed() -> MatrixError {
+    MatrixError { errcode: REPORT_SCOPE_CHANGED.into(), error: "the report pairing changed".into() }
+}
+
 #[derive(Default)]
 struct Typing {
     last: HashMap<String, Instant>,
@@ -909,17 +926,26 @@ impl Renderer {
     /// Sends one message. Somebody can be invited to a direct chat at any time, so who reads it is
     /// asked right before each one; a group's output goes to the group.
     async fn deliver(&self, room: &str, content: Value) -> Result<String, MatrixError> {
-        self.may_send(room).await?;
-        self.api.send(room, content).await
+        self.deliver_checked(room, content, || true).await
+    }
+
+    async fn deliver_checked(&self, room: &str, content: Value, allowed: impl Fn() -> bool) -> Result<String, MatrixError> {
+        if let Err(err) = self.may_send(room).await {
+            return Err(if allowed() { err } else { report_scope_changed() });
+        }
+        self.api.send_checked(room, content, allowed).await
     }
 
     /// Sends a long text part by part: the parts refused for a reason that may pass, and whether one
     /// was refused for good.
-    async fn answer_parts(&self, room: &str, markdown: &str) -> (Vec<String>, bool) {
+    async fn answer_parts(&self, room: &str, markdown: &str, allowed: impl Fn() -> bool) -> (Vec<String>, bool) {
         let mut unsent = Vec::new();
         let mut lost = false;
         for part in render::split(markdown, MESSAGE_LIMIT) {
-            if let Err(err) = self.deliver(room, Self::formatted(&part, "m.text")).await {
+            if let Err(err) = self.deliver_checked(room, Self::formatted(&part, "m.text"), &allowed).await {
+                if err.errcode == REPORT_SCOPE_CHANGED {
+                    return (Vec::new(), false);
+                }
                 eprintln!("ragon chat: Matrix refused an answer: {err}");
                 if err.errcode == NOT_PRIVATE {
                     break;
@@ -964,19 +990,19 @@ impl Renderer {
                 self.api.typing(&room, &self.user_id, false).await;
             }
             Outbound::Message { markdown, .. } => {
-                let (unsent, lost) = self.answer_parts(&room, &markdown).await;
+                let (unsent, lost) = self.answer_parts(&room, &markdown, || true).await;
                 if lost || !unsent.is_empty() {
                     let _ = self.deliver(&room, json!({ "msgtype": "m.notice", "body": crate::hub::INCOMPLETE_ANSWER })).await;
                 }
             }
-            Outbound::Report { chat, id, markdown } => {
-                // Paired again, or dropped, since the hub handed it over: the hub's next look decides.
-                if !crate::hub::report_still_due(&self.dir, id, &chat) {
-                    return self.unshown.report_done(id, Some(markdown));
+            Outbound::Report { chat, id, markdown, scope } => {
+                let allowed = || scope.still_due(&self.dir, id, &chat);
+                if !allowed() {
+                    return self.unshown.report_done(id, None);
                 }
-                let (unsent, lost) = self.answer_parts(&room, &markdown).await;
+                let (unsent, lost) = self.answer_parts(&room, &markdown, &allowed).await;
                 if lost {
-                    let _ = self.deliver(&room, json!({ "msgtype": "m.notice", "body": crate::hub::INCOMPLETE_REPORT })).await;
+                    let _ = self.deliver_checked(&room, json!({ "msgtype": "m.notice", "body": crate::hub::INCOMPLETE_REPORT }), &allowed).await;
                 }
                 self.unshown.report_done(id, (!unsent.is_empty()).then(|| unsent.join("\n\n")));
             }

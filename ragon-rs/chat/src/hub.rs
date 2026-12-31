@@ -171,7 +171,7 @@ pub enum Outbound {
     /// The final answer, in Markdown.
     Message { chat: String, markdown: String },
     /// A scheduled report for a messenger that says when it is done with it ([`Inbound::ReportDone`]).
-    Report { chat: String, id: u64, markdown: String },
+    Report { chat: String, id: u64, markdown: String, scope: ReportScope },
     /// One line from the bridge itself, plain text.
     Notice { chat: String, text: String },
     /// A fixed-template repository notice for Telegram or Discord (CHAT_REPOS §5.3, §12.2): never
@@ -311,39 +311,39 @@ struct WaitingReport {
     id: u64,
     chat: String,
     text: String,
-    /// The [`pairing_mark`] of its chat when it was made; one without it goes nowhere.
+    // No release wrote unmarked entries, and they have no pairing to check.
     #[serde(default)]
     under: String,
 }
 
-/// Which node, account and binding `chat` is paired under now, as a digest: the binding's key is a
-/// credential, so it is not written down a second time.
-fn pairing_mark(dir: &std::path::Path, chat: &str) -> String {
-    use sha2::Digest;
-    const UNREADABLE: &[u8] = b"unreadable";
-    let primary = match dir.parent().map(ragon_primary_store::primary) {
-        Some(Ok(primary)) => primary.map(|primary| serde_json::to_vec(&primary).unwrap_or_else(|_| UNREADABLE.to_vec())),
-        Some(Err(_)) => Some(UNREADABLE.to_vec()),
-        None => None,
-    };
-    let bridge = match std::fs::read(dir.join("primary.json")) {
-        Ok(bytes) => Some(bytes),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => Some(UNREADABLE.to_vec()),
-    };
-    let key = crate::bindings::Bindings::load(dir).for_chat(base_of(chat)).map(|binding| binding.key.clone().into_bytes());
-    let mut digest = sha2::Sha256::new();
-    for part in [primary, bridge, key] {
-        // Its length first, so no two setups read the same.
-        digest.update(part.as_ref().map_or(u64::MAX, |part| part.len() as u64).to_le_bytes());
-        digest.update(part.unwrap_or_default());
-    }
-    format!("{:x}", digest.finalize())
+type OwnerReader = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// The pairing a queued report belongs to and the same live owner lookup the hub uses.
+#[derive(Clone)]
+pub struct ReportScope {
+    mark: String,
+    owner: Option<OwnerReader>,
 }
 
-/// Whether the report `id` to `chat` still waits, and its chat is still paired as when it was made.
-pub(crate) fn report_still_due(dir: &std::path::Path, id: u64, chat: &str) -> bool {
-    waiting_reports(dir).iter().any(|one| one.id == id && one.chat == chat && one.under == pairing_mark(dir, chat))
+impl std::fmt::Debug for ReportScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ReportScope").field(&self.mark).finish()
+    }
+}
+
+impl PartialEq for ReportScope {
+    fn eq(&self, other: &Self) -> bool {
+        self.mark == other.mark
+    }
+}
+
+impl ReportScope {
+    pub(crate) fn still_due(&self, dir: &std::path::Path, id: u64, chat: &str) -> bool {
+        let Some(setup) = ReportSetup::load(dir, self.owner.as_ref()) else { return false };
+        let bindings = crate::bindings::Bindings::load(dir);
+        setup.mark(bindings.for_chat(base_of(chat))) == self.mark
+            && waiting_reports(dir).iter().any(|one| one.id == id && one.chat == chat && one.under == self.mark)
+    }
 }
 
 fn waiting_reports(dir: &std::path::Path) -> Vec<WaitingReport> {
@@ -1212,7 +1212,7 @@ pub struct Hub {
     factory: Option<Box<dyn Fn(&str) -> AgentHandle + Send + Sync>>,
     /// The user name of the account that owns this home, read when asked (with accounts on, the
     /// hub's own link acts only for chats bound to it); `None` inside means unknown, which is no one.
-    owner: Option<Box<dyn Fn() -> Option<String> + Send + Sync>>,
+    owner: Option<OwnerReader>,
     /// Binding keys `ragon web` refused with 403, and when: their chats are told once a day.
     refused: HashMap<String, Instant>,
     /// The computer is signed in to another primary than this bridge was set up with, and its chats were told.
@@ -1592,7 +1592,7 @@ impl Hub {
     /// How the hub learns which account owns this home (the signed-in user name); asked at every
     /// use, so a new sign-in counts at once. Without it no chat is the owner's.
     pub fn with_owner_account(mut self, owner: Box<dyn Fn() -> Option<String> + Send + Sync>) -> Hub {
-        self.owner = Some(owner);
+        self.owner = Some(owner.into());
         self
     }
 
@@ -3646,10 +3646,31 @@ async fn last_exchange(agent: AgentHandle, thread: Option<String>) -> Option<(St
     }
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(PartialEq, Eq, serde::Serialize)]
 struct ReportSetup {
     primary: Option<ragon_primary_store::Primary>,
-    bridge: Option<Vec<u8>>,
+    bridge: Option<crate::bindings::BridgePrimary>,
+    owner: Option<String>,
+}
+
+impl ReportSetup {
+    fn load(dir: &std::path::Path, owner: Option<&OwnerReader>) -> Option<Self> {
+        let home = dir.parent()?;
+        let primary = ragon_primary_store::primary(home).ok()?;
+        if primary.is_none() && home.join("primary.json").symlink_metadata().is_ok() {
+            return None;
+        }
+        let bridge = crate::bindings::BridgePrimary::read(dir).ok()?;
+        let owner = owner.and_then(|read| read());
+        Some(Self { primary, bridge, owner })
+    }
+
+    fn mark(&self, binding: Option<&crate::bindings::Binding>) -> String {
+        use sha2::Digest;
+        let binding = binding.map(|one| (&one.username, &one.chat));
+        let identity = serde_json::to_vec(&(self, binding)).expect("report identity is serializable");
+        format!("{:x}", sha2::Sha256::digest(identity))
+    }
 }
 
 impl Hub {
@@ -3686,19 +3707,10 @@ impl Hub {
 
     /// Keep a poll tied to the setup it started under, even if a re-pair finishes during an await.
     fn report_setup(&mut self) -> Option<ReportSetup> {
-        if self.factory.is_none() {
-            return Some(ReportSetup::default());
-        }
         if self.stops() {
             return None;
         }
-        let primary = ragon_primary_store::primary(self.config.dir.parent()?).ok()?;
-        let bridge = match std::fs::read(self.config.dir.join("primary.json")) {
-            Ok(bytes) => Some(bytes),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return None,
-        };
-        Some(ReportSetup { primary, bridge })
+        ReportSetup::load(&self.config.dir, self.owner.as_ref())
     }
 
     fn report_setup_matches(&mut self, setup: &ReportSetup) -> bool {
@@ -3790,10 +3802,15 @@ impl Hub {
         let mut waiting = waiting_reports(&self.config.dir);
         let none = reports.is_empty() && waiting.is_empty();
         let targets = if none { Vec::new() } else { targets };
-        let marks: HashMap<String, String> = targets.iter().map(|chat| (chat.clone(), pairing_mark(&self.config.dir, chat))).collect();
-        let Some(targets) = self.owner_chats(targets).await else { return };
-        // A chat paired again meanwhile was not the one asked about: the next look asks anew.
-        if !self.report_setup_matches(&setup) || targets.iter().any(|chat| marks[chat] != pairing_mark(&self.config.dir, chat)) { return; }
+        let bindings = crate::bindings::Bindings::load(&self.config.dir);
+        let Some(authorized) = self.owner_chats(targets.clone()).await else { return };
+        let current = crate::bindings::Bindings::load(&self.config.dir);
+        // A key can change during validation. Ask about the renewed key on the next poll.
+        if !self.report_setup_matches(&setup) || targets.iter().any(|chat| bindings.for_chat(chat) != current.for_chat(chat)) {
+            return;
+        }
+        let targets = authorized;
+        let marks: HashMap<String, String> = targets.iter().map(|chat| (chat.clone(), setup.mark(bindings.for_chat(chat)))).collect();
         // Only to the chats that still get reports, paired as they were when the report was made.
         let kept = waiting.len();
         if !none {
@@ -3832,7 +3849,8 @@ impl Hub {
         for one in waiting {
             let adapter = adapter_of(&one.chat);
             if self.adapters.contains_key(adapter) && !(off_node(adapter) && self.airgapped) && self.reports_out.insert(one.id) {
-                self.send(Outbound::Report { chat: one.chat, id: one.id, markdown: one.text });
+                let scope = ReportScope { mark: one.under, owner: self.owner.clone() };
+                self.send(Outbound::Report { chat: one.chat, id: one.id, markdown: one.text, scope });
             }
         }
         if next_seen > after || latest > next_seen {

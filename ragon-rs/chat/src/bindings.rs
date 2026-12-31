@@ -429,6 +429,32 @@ pub fn whoami(username: &str, node: &str) -> String {
     format!("Paired to {username} on {node}")
 }
 
+/// The primary named by the bridge, with its address in the form the client uses.
+#[derive(PartialEq, Eq, serde::Serialize)]
+pub(crate) struct BridgePrimary {
+    gate: String,
+    node: String,
+    node_id: Option<String>,
+}
+
+impl BridgePrimary {
+    pub(crate) fn read(dir: &Path) -> std::io::Result<Option<Self>> {
+        let bytes = match std::fs::read(dir.join("primary.json")) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let value: Value = serde_json::from_slice(&bytes)?;
+        let gate = value.get("gate").and_then(Value::as_str)
+            .ok_or_else(|| std::io::Error::other("primary.json has no gate"))?;
+        Ok(Some(Self {
+            gate: gate.trim_end_matches('/').to_string(),
+            node: value.get("node").and_then(Value::as_str).unwrap_or("this node").to_string(),
+            node_id: value.get("node_id").and_then(Value::as_str).map(str::to_string),
+        }))
+    }
+}
+
 /// What the bridge knows of its primary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Primary {
@@ -558,10 +584,7 @@ impl Primary {
         if set_up_elsewhere(dir) {
             return None;
         }
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("primary.json")).ok()?).ok()?;
-        let gate = value.get("gate")?.as_str()?.trim_end_matches('/').to_string();
-        let node = value.get("node").and_then(Value::as_str).unwrap_or("this node").to_string();
-        let node_id = value.get("node_id").and_then(Value::as_str).map(str::to_string);
+        let BridgePrimary { gate, node, node_id } = BridgePrimary::read(dir).ok()??;
         Some(Primary { gate, node, service_key, ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok(), node_id })
     }
 
