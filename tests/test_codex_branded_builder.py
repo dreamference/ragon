@@ -723,6 +723,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0090-exec-output-schema-bom.patch") <= 505
     # #6374: the thread name index is changed under a lock shared between processes.
     assert sizes.pop("0092-session-index-lock.patch") <= 2_040
+    # #6432: a 429 that asks for a short wait is retried after it, also before a transport switch,
+    # and the user is told a wait that is too long or that no retry is left for.
+    assert sizes.pop("0093-rate-limit-retry-after.patch") <= 4_802
     # #6471: the default light syntax theme is darkened until it reads.
     assert sizes.pop("0094-light-theme-contrast.patch") <= 1_950
     # #5992, #6104: `exec` fails on a session name it does not find, and names an image it dropped.
