@@ -93,18 +93,44 @@ fn ragon_child() {
     std::process::exit(ragon_supervisor::cli::run(&args[1..]));
 }
 
+/// The `ragon.exe` of [`ragon_in`], with the test program, the data folder and the variable written in.
+const WINDOWS_RAGON: &str = r#"
+fn main() {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if words.first().is_some_and(|word| word == "--probe") {
+        return;
+    }
+    let status = std::process::Command::new(TEST)
+        .args(["ragon_child", "--exact", "--nocapture", "--test-threads", "1"])
+        .env("ProgramData", COMMON)
+        .env(ARGS, words.join(" "))
+        .status()
+        .unwrap();
+    std::process::exit(status.code().unwrap_or(1));
+}
+"#;
+
 /// A `ragon` program that runs [`ragon_child`] on a machine whose data of all users is in `common`.
+/// On Windows it is a real program, as installed: the start of a sidecar refuses a script.
 fn ragon_in(dir: &Path, common: &Path) -> PathBuf {
-    let (exe, common) = (std::env::current_exe().unwrap(), common.display());
-    let child = format!("\"{}\" ragon_child --exact --nocapture --test-threads 1", exe.display());
-    let (name, text) = if cfg!(windows) {
-        ("ragon.cmd", format!("@echo off\r\nif \"%1\"==\"--probe\" exit /b 0\r\nset \"ProgramData={common}\"\r\nset \"{RAGON_ARGS}=%*\"\r\n{child}\r\n"))
-    } else {
-        ("ragon", format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\nexport XDG_STATE_HOME='{common}' {RAGON_ARGS}=\"$*\"\nexec {child}\n"))
-    };
+    let exe = std::env::current_exe().unwrap();
     std::fs::create_dir_all(dir).unwrap();
-    let program = dir.join(name);
-    std::fs::write(&program, text).unwrap();
+    let program = if cfg!(windows) {
+        let written = [("TEST", exe.display().to_string()), ("COMMON", common.display().to_string()), ("ARGS", RAGON_ARGS.to_string())];
+        let constants: String = written.iter().map(|(name, value)| format!("const {name}: &str = {value:?};\n")).collect();
+        let (source, program) = (dir.join("ragon.rs"), dir.join("ragon.exe"));
+        std::fs::write(&source, constants + WINDOWS_RAGON).unwrap();
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let built = Command::new(rustc).args(["--edition", "2024", "-o"]).arg(&program).arg(&source).output().unwrap();
+        assert!(built.status.success(), "{built:?}");
+        program
+    } else {
+        let (exe, common) = (exe.display(), common.display());
+        let child = format!("\"{exe}\" ragon_child --exact --nocapture --test-threads 1");
+        let program = dir.join("ragon");
+        std::fs::write(&program, format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\nexport XDG_STATE_HOME='{common}' {RAGON_ARGS}=\"$*\"\nexec {child}\n")).unwrap();
+        program
+    };
     #[cfg(unix)]
     std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     // A program just written cannot start while a child of another test still holds it open.
@@ -1047,7 +1073,6 @@ fn a_server_finds_the_sidecars_of_the_service_that_started_it() {
 /// Tracker #2182: the server left the request to start its voice with the service in the usual folder and
 /// waited for the one that started it. The service that started it gets the request, and no other one.
 #[test]
-#[cfg_attr(windows, ignore = "bug #6745: the stand-in ragon.cmd is refused by the start of the voice service")]
 fn a_stopped_voice_is_started_by_the_service_that_started_the_server() {
     use ragon_supervisor::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
     use ragon_supervisor::sidecar_run::{STATE, base_env, take_requests};
