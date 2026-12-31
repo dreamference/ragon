@@ -2364,6 +2364,37 @@ fn a_run_now_that_waits_for_a_slot_is_queued_once() {
 }
 
 #[test]
+fn a_saved_run_now_with_a_terminal_record_is_not_replayed_after_restart() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + MIN);
+    let run_id = run_now_from_the_api(&rig, T0 + 2 * MIN);
+    rig.machine.running = 3;
+    rig.machine.active_automation = Some("other");
+    rig.tick(T0 + 3 * MIN);
+    assert!(rig.records().is_empty());
+    let queue_path = rig.store.sidecars_root().join("queue.json");
+    let saved_queue = std::fs::read(&queue_path).unwrap();
+
+    rig.machine.running = 0;
+    rig.tick(T0 + 4 * MIN);
+    assert_eq!(rig.machine.started, vec![run_id.clone()]);
+    let mut record = rig.store.load_run("watch", &run_id).unwrap();
+    record.state = RunState::Done;
+    record.ended_at_ms = Some(T0 + 5 * MIN);
+    rig.store.save_run(&record).unwrap();
+    let record_path = rig.store.run_record_path("watch", &run_id);
+    let terminal_record = std::fs::read(&record_path).unwrap();
+
+    // Restore the on-disk queue from before the launch, as if its update was lost.
+    std::fs::write(&queue_path, saved_queue).unwrap();
+    rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    rig.machine.running = 0;
+    rig.tick(T0 + 6 * MIN);
+    assert_eq!(rig.machine.started, vec![run_id], "restart launched the completed run again");
+    assert_eq!(std::fs::read(&record_path).unwrap(), terminal_record);
+}
+
+#[test]
 fn a_run_now_of_a_deleted_automation_is_given_up() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + MIN);
