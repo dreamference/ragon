@@ -267,7 +267,7 @@ fn exit_code(status: ExitStatus) -> i32 {
     status.code().unwrap_or(-1)
 }
 
-/// Asks a command's processes to end, then kills them. On Unix the command leads its own process
+/// Asks a command's processes to end, then kills what is left of them after 3 s. On Unix the command leads its own process
 /// group; on Windows its Job Object of its own was terminated before (see `run`).
 fn end(child: &mut Child) {
     #[cfg(unix)]
@@ -275,16 +275,24 @@ fn end(child: &mut Child) {
         use crate::footprint::{Footprint, SIGKILL, SIGTERM, SystemFootprint, signal_job};
         let pid = child.id() as i32;
         let pids = SystemFootprint.pids(pid, pid);
+        // With its start, because the pid of one that ended can be given to another process.
+        let asked: Vec<_> = pids.iter().map(|&p| (p, SystemFootprint.started(p))).collect();
         signal_job(pid, &pids, SIGTERM);
         let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = child.try_wait() {
+        loop {
+            // A shell that leads the step ends at once; the programs under it have the same time.
+            let leader = if matches!(child.try_wait(), Ok(Some(_))) { 0 } else { pid };
+            let mut left = SystemFootprint.pids(pid, leader);
+            left.extend(asked.iter().filter(|(p, at)| *p != pid && at.is_some() && SystemFootprint.started(*p) == *at).map(|(p, _)| *p));
+            if left.is_empty() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                signal_job(pid, &left, SIGKILL);
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let pids = SystemFootprint.pids(pid, pid);
-        signal_job(pid, &pids, SIGKILL);
     }
     let _ = child.kill();
     let _ = child.wait();

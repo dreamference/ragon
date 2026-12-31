@@ -987,7 +987,6 @@ fn a_job_ends_with_its_killed_runner_and_stays_as_the_next_runner_settled_it() {
 /// have the grace, also one in a session of its own, and what ignores the signal is killed after it.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #6827"]
 fn a_stopped_step_gives_the_programs_under_its_shell_the_grace() {
     let (jobs, commit) = jobs_dir("grace");
     let slow = |file: &str| format!("trap \"sleep 1; echo flushed > {file}; exit 0\" TERM; echo ready; while :; do sleep 0.1; done");
