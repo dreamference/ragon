@@ -106,7 +106,7 @@ describe("an answer stopped inside a code block (bug #6558)", () => {
     turns: [{ items: [{ type: "agentMessage", id: "m1", text: answer }, user("u2", "Next question")] } as never],
   });
 
-  it.fails("an unfinished fence ends with its message (bug #6558)", () => {
+  it("an unfinished fence ends with its message (bug #6558)", () => {
     for (const [answer, closing] of [["```sh\necho a", "```"], ["Run:\n\n~~~~\necho a\n~~~\n", "~~~~"]]) {
       expect(threadMarkdown(chat(answer), DEFAULT_EXPORT)).toContain(`\n${closing}\n\n### You\n\nNext question`);
       expect(threadHtml(chat(answer), DEFAULT_EXPORT)).toContain("<p>Next question</p>");

@@ -4,6 +4,8 @@
 // with paths, e-mail addresses and tokens redacted; commands and their output only when asked. The
 // user sees the exact text before saving. Pure.
 
+import { marked } from "marked";
+
 import { changeDiff, changeOperation } from "./diff";
 import { renderMarkdown } from "./markdown";
 import { isContextText } from "./projects";
@@ -54,15 +56,27 @@ const fence = (text: string, language = "") => {
   return `${ticks}${language}\n${text}\n${ticks}`;
 };
 
+/** A message that stops inside a code block gets its closing fence, so the block ends with the message. */
+function closeFence(text: string): string {
+  // Only a block of the message's own level runs on: one in a list or a quote ends with its container.
+  const last = marked.lexer(text).filter((token) => token.type !== "space").at(-1);
+  if (last?.type !== "code" || last.codeBlockStyle === "indented") return text;
+  const ticks = /^ {0,3}(`{3,}|~{3,})/.exec(last.raw)?.[1];
+  if (!ticks) return text;
+  const lines = last.raw.trimEnd().split("\n");
+  const closed = lines.length > 1 && new RegExp(`^ {0,3}${ticks[0]}{${ticks.length},}[ \\t]*$`).test(lines[lines.length - 1]);
+  return closed ? text : `${text.replace(/\n+$/, "")}\n${ticks}`;
+}
+
 /** One item as Markdown, or null when the options leave it out. */
 function itemMarkdown(item: ThreadItem, options: ExportOptions): string | null {
   switch (item.type) {
     case "userMessage": {
       const text = item.content.map((input) => (input.type === "text" && !isContextText(input.text) ? input.text : input.type === "localImage" ? `[image: ${input.path.split(/[\\/]/).pop()}]` : "")).filter(Boolean).join("\n");
-      return text ? `### You\n\n${text}` : null;
+      return text ? `### You\n\n${closeFence(text)}` : null;
     }
     case "agentMessage":
-      return item.text ? `### Ragon\n\n${item.text}` : null;
+      return item.text ? `### Ragon\n\n${closeFence(item.text)}` : null;
     case "reasoning": {
       const text = [...item.summary].join("\n").trim();
       return options.includeReasoning && text ? `> **Thinking:** ${text.replace(/\n/g, "\n> ")}` : null;
