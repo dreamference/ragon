@@ -9,6 +9,7 @@ cd "$RUN_REPO"
 tests=(
     tests/test_fleet_provision.py::test_a_rerun_fetches_a_partly_copied_model
     tests/test_node_model_sync_native_probe.py::test_a_received_model_replaces_a_damaged_blob
+    tests/test_fleet_hub_fetch.py::test_hf_source_compares_a_model_the_node_already_shows
 )
 "$RUN_PYTHON" -m pytest -q -rs -p no:cacheprovider "${tests[@]}" 2>&1 | tee "$RUN_EVIDENCE/tests.log"
 if grep -Eq '[0-9]+ (skipped|xfailed|deselected)' "$RUN_EVIDENCE/tests.log"; then exit 1; fi
