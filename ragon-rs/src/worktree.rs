@@ -178,6 +178,9 @@ pub struct Session {
     pub base: String,
     pub branch: String,
     pub pid: u32,
+    /// When that process started, so that a later one with its number is not taken for it. Not in the
+    /// records of earlier versions, and unknown where it cannot be read: the pid alone counts then.
+    pub pid_start: Option<u64>,
     pub created: String,
     /// The tree last applied to the source, so a second `apply` brings only what is new.
     pub applied: Option<String>,
@@ -197,6 +200,7 @@ impl Session {
             base: text("base")?,
             branch: text("branch")?,
             pid: record["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).unwrap_or(0),
+            pid_start: record["pid_start"].as_u64(),
             created: text("created").unwrap_or_default(),
             applied: text("applied"),
             applied_commit: text("applied_commit"),
@@ -212,6 +216,7 @@ impl Session {
             "base": self.base,
             "branch": self.branch,
             "pid": self.pid,
+            "pid_start": self.pid_start,
             "created": self.created,
             "applied": self.applied,
             "applied_commit": self.applied_commit,
@@ -223,10 +228,14 @@ impl Session {
     }
 
     fn has_live_user(&self, include_this_process: bool) -> bool {
-        let alive = |pid| {
-            pid != 0 && (include_this_process || pid != std::process::id()) && process_alive(pid)
+        let alive = |pid, start: Option<u64>| {
+            pid != 0
+                && (include_this_process || pid != std::process::id())
+                && process_alive(pid)
+                // Another process only when both starts are known and differ.
+                && start.is_none_or(|then| process_start(pid).is_none_or(|now| now == then))
         };
-        if alive(self.pid) {
+        if alive(self.pid, self.pid_start) {
             return true;
         }
         let entries = match std::fs::read_dir(&self.home) {
@@ -234,7 +243,9 @@ impl Session {
             Err(err) => return err.kind() != std::io::ErrorKind::NotFound,
         };
         entries.into_iter().any(|entry| match entry {
-            Ok(entry) => user_pid(&entry.file_name().to_string_lossy()).is_some_and(alive),
+            Ok(entry) => user_pid(&entry.file_name().to_string_lossy()).is_some_and(|pid| {
+                alive(pid, std::fs::read_to_string(entry.path()).ok().and_then(|text| text.trim().parse().ok()))
+            }),
             Err(_) => true,
         })
     }
@@ -291,11 +302,36 @@ pub fn record_use(codex_home: &Path, dir: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     let marker = session.home.join(format!("{USER_PREFIX}{}", std::process::id()));
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(marker) {
-        Ok(_) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(err) => Err(err),
-    }
+    // Over a marker of an earlier process with this number too: its start is not this one's.
+    let start = process_start(std::process::id()).map(|start| start.to_string()).unwrap_or_default();
+    std::fs::write(marker, start)
+}
+
+/// When the process `pid` started, in the platform's own unit. None when it cannot be told.
+#[cfg(not(windows))]
+fn process_start(pid: u32) -> Option<u64> {
+    use ragon_supervisor::footprint::{Footprint, SystemFootprint};
+    SystemFootprint.started(i32::try_from(pid).ok()?)
+}
+
+#[cfg(windows)]
+fn process_start(pid: u32) -> Option<u64> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: a handle the call returns is new and owned by `handle`, which closes it.
+    let handle = unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle == 0 {
+            return None;
+        }
+        OwnedHandle::from_raw_handle(handle as _)
+    };
+    let empty = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut ended, mut kernel, mut user) = (empty, empty, empty, empty);
+    // SAFETY: the handle is this function's own; every pointer is to a local.
+    let read = unsafe { GetProcessTimes(handle.as_raw_handle() as _, &mut created, &mut ended, &mut kernel, &mut user) };
+    (read != 0).then(|| u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -463,6 +499,7 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
         base,
         branch,
         pid: std::process::id(),
+        pid_start: process_start(std::process::id()),
         created: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
         applied: None,
         applied_commit: None,
@@ -1561,6 +1598,7 @@ mod tests {
         std::fs::write(session.checkout.join("auth.py"), "changed\n").unwrap_or_default();
         // Another live process owns it: the test's parent.
         session.pid = std::os::unix::process::parent_id();
+        session.pid_start = process_start(session.pid);
         session.write().unwrap_or_default();
         let (lines, code) = command(&home, &repo, &format!("discard {}", session.id), false);
         assert_eq!(code, 1);
@@ -1651,7 +1689,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6678"]
     fn a_finished_session_whose_pid_belongs_to_another_process_is_not_running() {
         let fixture = Fixture::new("reused-pid");
         let (home, repo) = (fixture.home(), fixture.repo());
@@ -1674,7 +1711,6 @@ mod tests {
     /// The same for the marker of a process that resumed the session: it names the start of its writer.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    #[ignore = "bug #6678"]
     fn a_marker_whose_pid_belongs_to_another_process_does_not_count() {
         let fixture = Fixture::new("reused-marker");
         let (home, repo) = (fixture.home(), fixture.repo());
@@ -1694,6 +1730,18 @@ mod tests {
         assert!(!reused, "another program's pid kept the session");
     }
 
+    #[test]
+    fn a_marker_left_by_an_earlier_process_with_this_pid_is_written_again() {
+        let fixture = Fixture::new("stale-marker");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (mut session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        session.pid = 0;
+        session.write().unwrap();
+        std::fs::write(session.home.join(format!("{USER_PREFIX}{}", std::process::id())), "1").unwrap();
+        record_use(&home, &session.checkout).unwrap();
+        assert!(session.has_live_user(true), "the resumed session counts as finished");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_record_without_a_pid_is_finished_and_a_process_of_another_user_is_running() {
@@ -1702,6 +1750,7 @@ mod tests {
         let (mut session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
         // pid 1 always runs; a user who may not signal it hears EPERM, which still means running.
         session.pid = 1;
+        session.pid_start = process_start(1);
         session.write().unwrap_or_default();
         assert!(session.in_use_elsewhere());
         assert_eq!(prune(&home, &repo), 0);
@@ -2081,6 +2130,7 @@ mod tests {
         std::fs::write(session.checkout.join("auth.py"), "changed\n").unwrap_or_default();
         // pid 1 always runs: from any other folder the session counts as running.
         session.pid = 1;
+        session.pid_start = process_start(1);
         assert_eq!(discard(&session, false).1, 1);
         let (lines, code) = discard(&session, true);
         assert_eq!(code, 0, "{lines:?}");
