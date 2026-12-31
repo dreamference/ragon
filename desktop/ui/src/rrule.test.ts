@@ -118,3 +118,32 @@ describe("the form reads a stored rule as the scheduler does (#6783)", () => {
     expect(() => next("FREQ=DAILY;BYHOUR=9, 10")).toThrow(/invalid BYHOUR value/);
   });
 });
+
+describe("an old heartbeat with a filtered minutely rule (#6788)", () => {
+  const next = (rrule: string, after: string) =>
+    previewRrule({
+      rrule,
+      timezone: "UTC",
+      createdAtMs: Date.parse("2026-01-01T00:00:00Z"),
+      afterMs: Date.parse(after),
+      limit: 3,
+      floorMinutes: 5,
+    }).occurrencesUtc;
+
+  it.fails("bug #6788: shows the coming runs", () => {
+    expect(next("FREQ=MINUTELY;BYHOUR=9;BYMINUTE=0", "2026-08-01T00:00:00Z")).toEqual([
+      "2026-08-01T09:00:00Z",
+      "2026-08-02T09:00:00Z",
+      "2026-08-03T09:00:00Z",
+    ]);
+  });
+
+  // The runner walks from the anchor: the five-minute spacing starts again on Monday at 00:00.
+  it.fails("bug #6788: keeps the spacing of the run of slots it is in", () => {
+    expect(next("FREQ=MINUTELY;BYDAY=MO,TU,WE,TH,FR", "2026-08-05T12:02:00Z")).toEqual([
+      "2026-08-05T12:05:00Z",
+      "2026-08-05T12:10:00Z",
+      "2026-08-05T12:15:00Z",
+    ]);
+  });
+});
