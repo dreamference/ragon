@@ -1065,7 +1065,7 @@ pub fn lacks_release_sidecars(install: &NodeInstall, tag: &str, carried: bool) -
 
 /// Keeps the models of a fresh install whose journal is still pending: `install.ps1` settled it only once the
 /// engine was healthy, and a new node has no weights yet (tracker #6455). Only a journal with nothing to put back
-/// is settled, over a tree that has its sidecars and beside no version of an interrupted or failed update
+/// and every added model in place is settled, over a tree that has its sidecars and beside no version of an interrupted or failed update
 /// (`previous`, `failed`). Any other journal stays, and [`check_sidecars`] refuses the update.
 fn settle_fresh_models(install: &NodeInstall) -> anyhow::Result<()> {
     let (store, tree) = (install.models(), install.current());

@@ -34,12 +34,18 @@ pub fn pending(store: &Path) -> bool {
     journal(store).is_file()
 }
 
-/// True when a pending journal has nothing to put back: its [`apply`] only added models, and [`ROLLBACK`] holds
-/// the journal alone. False for one that cannot be read.
+/// True when a pending journal has nothing to put back and nothing left to put in place: its [`apply`] only added
+/// models, every one of them is a model file in the store, and [`ROLLBACK`] holds the journal alone. False for one
+/// that cannot be read.
 pub fn only_added(store: &Path) -> bool {
     let journal = std::fs::read(journal(store)).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
-    journal.is_some_and(|v| v["replaced"].as_array().is_some_and(Vec::is_empty) && v["added"].is_array())
-        && std::fs::read_dir(store.join(ROLLBACK)).is_ok_and(|files| files.count() == 1)
+    // An `apply` cut short after its journal left the models it lists waiting in `.incoming`.
+    let in_place = |rel: &Value| {
+        rel.as_str().is_some_and(|rel| crate::manifest::kind_of(&format!("models/{rel}")).is_some() && join(store, rel).is_file())
+    };
+    journal.is_some_and(|v| {
+        v["replaced"].as_array().is_some_and(Vec::is_empty) && v["added"].as_array().is_some_and(|added| added.iter().all(in_place))
+    }) && std::fs::read_dir(store.join(ROLLBACK)).is_ok_and(|files| files.count() == 1)
 }
 
 fn rename(from: &Path, to: &Path) -> Result<(), String> {
