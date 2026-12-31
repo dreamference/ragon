@@ -1791,8 +1791,8 @@ def test_a_primary_in_maintenance_counts_claude_tokens_on_a_compatible_peer(mess
     assert all(not generated(peer.engine) for peer in peers)
 
 
-def count(front):
-    body, headers = ask(front)
+def count(front, *sent):
+    body, headers = ask(front, *sent)
     answer = front.post(body, *headers, path=f"{MESSAGES}/count_tokens")
     head, _, data = answer.partition(b"\r\n\r\n")
     return int(head.split()[1]), json.loads(data)
@@ -1833,18 +1833,56 @@ def test_counts_that_nodes_cannot_answer_do_not_stop_their_generation(messages, 
 
 
 def test_a_healthy_primary_counts_itself_when_its_nodes_cannot(messages):
-    """#5895: the nodes were asked first, and their 404 was the client's answer."""
+    """#5895: the node that the placement chose was asked, and its 404 was the client's answer."""
     front, *peers = messages
     asked = []
     tokenizes(front, 200, b'{"count": 23}')
     for peer in peers:
         tokenizes(peer, 404, b"{}", asked)
     assert count(front) == (200, {"input_tokens": 23})
-    assert asked == []
+    assert asked, "the placement's node is asked before the own engine"
 
 
 def test_a_primary_that_cannot_count_asks_its_nodes(messages):
     front, *peers = messages
+    tokenizes(front, 404, b"{}")
+    for peer in peers:
+        tokenizes(peer, 200, b'{"count": 17}')
+    assert count(front) == (200, {"input_tokens": 17})
+
+
+def test_a_count_is_made_where_the_sessions_messages_run(messages):
+    """#5895, CL-33: a healthy primary counted every session itself."""
+    front, *peers = messages
+    tokenizes(front, 200, b'{"count": 23}')
+    counts = {"a": 31, "b": 37}
+    for name, peer in zip("ab", peers, strict=True):
+        tokenizes(peer, 200, json.dumps({"count": counts[name]}).encode())
+    sessions = [f"x-claude-code-session-id: {name}" for name in ("first", "second")]
+    homes = [answered_by(front, session) for session in sessions]
+    assert sorted(homes) == ["a", "b"]
+    for session, home in zip(sessions, homes, strict=True):
+        assert count(front, session) == (200, {"input_tokens": counts[home]})
+
+
+def test_a_count_does_not_move_a_session_from_its_node(messages):
+    """#5895: the retry of a count would take the session's history to another node."""
+    front, *peers = messages
+    session = "x-claude-code-session-id: first"
+    home = answered_by(front, session)
+    tokenizes(peers["ab".index(home)], 404, b"{}")
+    tokenizes(peers["ab".index(home) ^ 1], 200, b'{"count": 17}')
+    assert count(front, session)[0] == 200
+    assert answered_by(front, session) == home
+
+
+def test_a_primary_that_lost_its_count_route_asks_its_nodes(messages):
+    """#5895: what the gate remembers of the route hid the nodes behind the engine's 404."""
+    front, *peers = messages
+    tokenizes(front, 200, b'{"count": 23}')
+    for peer in peers:
+        tokenizes(peer, 404, b"{}")
+    assert count(front) == (200, {"input_tokens": 23})
     tokenizes(front, 404, b"{}")
     for peer in peers:
         tokenizes(peer, 200, b'{"count": 17}')
