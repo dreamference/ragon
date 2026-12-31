@@ -30,3 +30,4 @@
 5892 ide/vscode/src/extension.test.ts::editor/open opens a project file in this window (bug #5892)
 5892 ide/vscode/src/extension.test.ts::open/editor shows a project folder in this window's Explorer (bug #5892)
 6751 tests/test_node_provisioner_steps.py::test_served_model_and_verify_bypass_http_proxy
+6752 tests/test_node_provisioner_steps.py::test_an_advisor_node_skips_model_start_and_completes
