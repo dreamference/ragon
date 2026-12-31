@@ -2055,6 +2055,7 @@ fn a_lock_on_another_file_system_is_not_held() {
     assert!(out.status.success() && said.contains("1 passed"), "{said}");
 }
 
+#[cfg_attr(windows, ignore = "bug #6584: Unix-only worker helper")]
 #[test]
 fn pdf_search_waits_for_the_embedding_no_longer_than_docs_pdf_wait_s() {
     let Some(_) = pdf_fixture_lib_dir() else {
