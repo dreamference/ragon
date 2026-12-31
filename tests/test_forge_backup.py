@@ -260,9 +260,6 @@ def _live_database() -> Path:
     return source
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6761: a set's forgejo.db is never checked"
-)
 @pytest.mark.parametrize("damage", ["empty", "garbage", "cut", "no user table"])
 def test_a_set_with_a_damaged_forgejo_db_does_not_restore(
     damage,
@@ -313,9 +310,6 @@ def test_a_set_with_a_sound_forgejo_db_restores_it_and_leaves_the_set_alone(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows cannot flush a file opened for reading")
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6761: a set is whole before it is on the disk"
-)
 def test_a_set_is_on_the_disk_before_its_manifest_makes_it_whole(
     repositories,  # noqa: F811
     monkeypatch,

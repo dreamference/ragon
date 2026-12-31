@@ -270,7 +270,35 @@ class ForgeBackup:
         # Last and in one step: a set with a manifest is a whole set (`is_complete`).
         written = folder / f"{MANIFEST}.new"
         written.write_text(json.dumps(manifest, indent=1, sort_keys=True))
+        cls._flush_tree(folder)
         written.replace(folder / MANIFEST)
+        cls._flush(folder)
+
+    @staticmethod
+    def _flush(path: Path) -> None:
+        """Wait until a file, or a folder's list of names, is on the disk and not only in memory.
+
+        Args:
+            path: The file or folder. Windows flushes neither when opened for reading.
+        """
+        if not hasattr(os, "O_DIRECTORY"):
+            return
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+    @classmethod
+    def _flush_tree(cls, top: Path) -> None:
+        """Wait until a folder and everything in it is on the disk.
+
+        Args:
+            top: The folder.
+        """
+        for path in (top, *top.rglob("*")):
+            if not path.is_symlink() and (path.is_file() or path.is_dir()):
+                cls._flush(path)
 
     @staticmethod
     def is_complete(folder: Path) -> bool:
@@ -793,7 +821,7 @@ class ForgeBackup:
             dict[str, Any]: The set's manifest.
 
         Raises:
-            RuntimeError: The set is incomplete or the database could not be rebuilt.
+            RuntimeError: The set is incomplete, its database is damaged or could not be rebuilt.
         """
         manifest = json.loads((folder / "manifest.json").read_text())
         # A received set is another node's word: its refs are compared after the data is replaced.
@@ -834,6 +862,8 @@ class ForgeBackup:
             database.parent.mkdir(parents=True, exist_ok=True)
             if (folder / "forgejo.db").is_file():
                 shutil.copy2(folder / "forgejo.db", database)
+                if not cls._sound_database(database):
+                    raise RuntimeError("the set's forgejo.db is damaged")
             else:
                 cls.rebuild_database(sql, database)
         finally:
@@ -881,6 +911,31 @@ class ForgeBackup:
             connection.commit()
         except sqlite3.Error as error:
             raise RuntimeError(f"the database could not be rebuilt: {error}") from error
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _sound_database(database: Path) -> bool:
+        """Tell a Forgejo database from an empty, cut or foreign file.
+
+        Args:
+            database: The copy to look at, never the set's own file: SQLite may write beside it.
+
+        Returns:
+            bool: Whether SQLite finds no damage and Forgejo's `user` table is there.
+        """
+        connection = sqlite3.connect(database)
+        try:
+            # An empty file is a sound database without tables.
+            return (
+                connection.execute("PRAGMA quick_check(1)").fetchone() == ("ok",)
+                and connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user'"
+                ).fetchone()
+                is not None
+            )
+        except sqlite3.Error:
+            return False
         finally:
             connection.close()
 
