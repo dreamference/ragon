@@ -94,6 +94,9 @@ def _say(text: str) -> None:
 class NodeProvisioner:
     """One provisioning run over one or more machines."""
 
+    # A node is a machine on the LAN: an http_proxy of this shell must not be asked for it.
+    urlopen = staticmethod(urllib.request.build_opener(urllib.request.ProxyHandler({})).open)
+
     def __init__(self, hosts: list[str], options: dict[str, Any]) -> None:
         """Set up one run.
 
@@ -899,7 +902,7 @@ class NodeProvisioner:
 
     def _served_model(self, host: str, port: int) -> str | None:
         try:
-            with urllib.request.urlopen(f"http://{host}:{port}/v1/models", timeout=5) as response:
+            with self.urlopen(f"http://{host}:{port}/v1/models", timeout=5) as response:
                 data = json.load(response).get("data") or []
             model = data[0].get("id") if data else None
         except urllib.error.HTTPError as error:
@@ -971,10 +974,10 @@ class NodeProvisioner:
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with self.urlopen(request, timeout=120) as response:
                 if not json.load(response).get("choices"):
                     return "no completion"
-            with urllib.request.urlopen(
+            with self.urlopen(
                 f"http://{host}:{SEARXNG_PORT}/search?q=ragon&format=json", timeout=30
             ) as response:
                 json.load(response)

@@ -49,7 +49,7 @@ def web(monkeypatch):
             raise answer
         return io.BytesIO(answer)
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(NodeProvisioner, "urlopen", staticmethod(urlopen))
     return SimpleNamespace(answers=answers, asked=asked)
 
 
@@ -360,7 +360,6 @@ def test_a_node_on_the_lan_is_asked_and_verified(provisioner, lan_node):
     assert provisioner._verify("127.0.0.1", lan_node, "org/model") == "ok"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6751: the node probes go through http_proxy")
 def test_served_model_and_verify_bypass_http_proxy(provisioner, lan_node, monkeypatch):
     with socket.socket() as closed:
         closed.bind(("127.0.0.1", 0))  # bound, not listening: a proxy that refuses

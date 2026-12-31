@@ -476,7 +476,7 @@ def locked_node(monkeypatch):
                 raise self.speed
             return self.speed
 
-    monkeypatch.setattr(node_provisioner.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(node_provisioner.NodeProvisioner, "urlopen", staticmethod(urlopen))
     monkeypatch.setattr(node_provisioner, "NodeSelfTest", Test)
     return SimpleNamespace(asked=asked, test=Test)
 
