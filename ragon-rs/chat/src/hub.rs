@@ -2103,7 +2103,15 @@ impl Hub {
         Groups::load(&self.config.dir).role(chat, sender, self.is_owner(chat, sender))
     }
 
-    async fn start_group_turn(&mut self, chat: &str, to: &str, thread: &str, role: Role, sender: &str, input: Value) {
+    async fn start_group_turn(&mut self, chat: &str, to: &str, thread: &str, role: Role, sender: &str, mut input: Value) {
+        let groups = Groups::load(&self.config.dir);
+        let Some(group) = groups.group(chat) else { return };
+        let index = group.members.iter().position(|member| member == sender)
+            .or_else(|| self.is_owner(chat, sender).then_some(group.members.len()));
+        let Some(number) = index.map(|index| index + 1) else { return };
+        if let Some(text) = input[0]["text"].as_str() {
+            input[0]["text"] = json!(crate::grouplog::cut_for_model(&format!("Member {number}: {text}")));
+        }
         self.start_turn(chat, to, thread, input).await;
         if let Some(turn) = self.turns.get_mut(thread) {
             turn.role = Some(role);
@@ -5037,7 +5045,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #5926"]
     async fn shared_group_turns_identify_distinct_members() {
         let dir = tempfile::tempdir().unwrap();
         let group = "telegram:-100";

@@ -191,7 +191,7 @@ fn rig_full(
                             threads += 1;
                             Ok(json!({ "thread": { "id": format!("th{threads}") } }))
                         }
-                        "turn/start" if params_text(&params) == "boom" || params_text(&params).contains("without running any tool") => Err("the model is down".to_string()),
+                        "turn/start" if params_text(&params) == "Member 1: boom" || params_text(&params).contains("without running any tool") => Err("the model is down".to_string()),
                         "turn/start" => Ok(json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } })),
                         _ => Ok(json!({})),
                     };
@@ -288,7 +288,7 @@ async fn messenger_groups_require_an_explicit_opt_in_before_starting_a_turn() {
         });
         rig.allow(&["42"]);
         rig.say("42", true, "question").await;
-        let expected = if enabled { vec!["question"] } else { Vec::new() };
+        let expected = if enabled { vec!["Member 1: question"] } else { Vec::new() };
         assert_eq!(rig.texts("turn/start"), expected, "config case {tag}");
         if !enabled {
             assert!(rig.shown().is_empty(), "disabled group emitted a reply");
@@ -308,7 +308,7 @@ async fn a_groups_turn_is_not_marked_for_the_browser() {
     });
     rig.allow(&["42"]);
     rig.say("42", true, "look it up").await;
-    assert_eq!(rig.texts("turn/start"), vec!["look it up"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: look it up"]);
     assert_eq!(ragon_airgapped::bridge_proof(home.path(), "th1"), None);
     // The same bridge marks a private chat's turn.
     rig.hub.on_inbound(Inbound::Text { chat: "telegram:7".into(), text: "look it up".into() }).await;
@@ -329,12 +329,12 @@ async fn an_unknown_group_gets_one_line_and_then_silence() {
     // Once the owner allows it the bot answers, without being added again.
     rig.allow(&["42"]);
     rig.say("42", true, "hello again").await;
-    assert_eq!(rig.texts("turn/start"), vec!["hello again"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: hello again"]);
     // The owner's disallowing is immediate: the group is silent again, without a second line.
     rig.finish("th1", "hi").await;
     assert!(Groups::apply(&rig.dir, &Change::Disallow { chat: GROUP }).unwrap());
     rig.say("42", true, "still there?").await;
-    assert_eq!(rig.texts("turn/start"), vec!["hello again"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: hello again"]);
 }
 
 #[tokio::test]
@@ -345,7 +345,7 @@ async fn the_group_has_one_thread_of_tagged_messages_only() {
     rig.say("43", false, "untagged chatter").await;
     rig.finish("th1", "answer one").await;
     rig.say("42", true, "second tagged").await;
-    assert_eq!(rig.texts("turn/start"), vec!["first tagged", "second tagged"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: first tagged", "Member 1: second tagged"]);
     assert_eq!(rig.params("thread/start").len(), 1);
     assert_eq!(rig.params("thread/name/set")[0]["name"], "Project room");
     let saved = std::fs::read_to_string(rig.dir.join("threads.json")).unwrap();
@@ -393,13 +393,13 @@ async fn a_stranger_gets_no_turn_and_no_thread_and_a_members_do_it_carries_only_
     assert!(rig.requests.lock().unwrap().is_empty(), "a stranger starts nothing, not even a thread");
     assert_eq!(rig.hub.turn_role("th1"), None);
     rig.say("42", true, "do it").await;
-    assert_eq!(rig.texts("turn/start"), vec!["do it"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: do it"]);
     assert_eq!(rig.hub.turn_role("th1"), Some(Role::Member));
     // A stranger's message during a member's turn neither steers nor queues.
     rig.say("99", true, "also this").await;
     assert!(rig.params("turn/steer").is_empty());
     rig.finish("th1", "done").await;
-    assert_eq!(rig.texts("turn/start"), vec!["do it"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: do it"]);
 }
 
 #[tokio::test]
@@ -423,7 +423,7 @@ async fn the_waiting_queue_is_capped_per_sender_and_per_thread() {
     }
     assert_eq!(*turns.last().unwrap(), 1 + 8, "the first turn and at most eight waiting messages");
     let started = rig.texts("turn/start");
-    assert_eq!(started.iter().filter(|t| t.starts_with("flood")).count(), 2);
+    assert_eq!(started.iter().filter(|t| t.starts_with("Member 2: flood")).count(), 2);
 }
 
 #[tokio::test]
@@ -488,7 +488,7 @@ async fn an_unbound_chat_still_gets_no_link_with_accounts_on_even_beside_allowed
     rig.hub.on_inbound(Inbound::Text { chat: "telegram:7".into(), text: "hello".into() }).await;
     assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { text, .. } if text.starts_with("Ragon is not reachable right now"))));
     rig.say("42", true, "hello group").await;
-    assert_eq!(rig.texts("turn/start"), vec!["hello group"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: hello group"]);
 }
 
 #[tokio::test]
@@ -501,13 +501,13 @@ async fn a_waiting_message_takes_its_senders_role_when_it_starts() {
     // The owner removes 43 while its message waits: that message never runs.
     assert!(Groups::apply(&rig.dir, &Change::RemoveMember { chat: GROUP, user: "43" }).unwrap());
     rig.finish("th1", "one").await;
-    assert_eq!(rig.texts("turn/start"), vec!["first", "third"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: first", "Member 1: third"]);
     assert_eq!(rig.hub.turn_role("th1"), Some(Role::Member));
     // The group is disallowed while "fourth" waits: it never runs.
     rig.say("42", true, "fourth").await;
     assert!(Groups::apply(&rig.dir, &Change::Disallow { chat: GROUP }).unwrap());
     rig.finish("th1", "two").await;
-    assert_eq!(rig.texts("turn/start"), vec!["first", "third"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: first", "Member 1: third"]);
     assert_eq!(rig.hub.turn_role("th1"), None);
 }
 
@@ -552,7 +552,7 @@ async fn group_stop_wecom_does_nothing_with_the_messenger_groups_switch_off() {
         chat: chat.into(), request: WecomRequest { id: "request".into(), member: member.into() }, input,
     };
     rig.hub.on_inbound(inbound(WecomGroupInput::Text("long job".into()))).await;
-    assert_eq!(rig.texts("turn/start"), ["long job"]);
+    assert_eq!(rig.texts("turn/start"), ["Member 1: long job"]);
 
     for input in [WecomGroupInput::Stop, WecomGroupInput::Text("/STOP".into())] {
         rig.hub.on_inbound(inbound(input)).await;
@@ -576,7 +576,7 @@ async fn only_a_current_wecom_member_can_stop_the_groups_turn_with_airgap_off() 
         input,
     };
     rig.hub.on_inbound(inbound(member, "start", WecomGroupInput::Text("long job".into()))).await;
-    assert_eq!(rig.texts("turn/start"), vec!["long job"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: long job"]);
 
     rig.hub.on_inbound(inbound("unlisted", "unlisted-stop", WecomGroupInput::Stop)).await;
     assert!(rig.params("turn/interrupt").is_empty());
@@ -602,7 +602,7 @@ async fn a_turn_that_fails_to_start_does_not_strand_the_ones_behind_it() {
     rig.say("42", true, "boom").await;
     rig.say("42", true, "third").await;
     rig.finish("th1", "one").await;
-    assert_eq!(rig.texts("turn/start"), vec!["first", "boom", "third"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: first", "Member 1: boom", "Member 1: third"]);
     assert_eq!(rig.hub.turn_role("th1"), Some(Role::Member));
 }
 
@@ -626,7 +626,7 @@ async fn a_cut_off_turn_whose_final_turn_fails_to_start_does_not_strand_the_wait
     let starts = rig.texts("turn/start");
     assert_eq!(starts.len(), 3, "{starts:?}");
     assert!(starts[1].contains("without running any tool"), "{starts:?}");
-    assert_eq!(starts[2], "second", "the waiting message must start once the final turn could not");
+    assert_eq!(starts[2], "Member 1: second", "the waiting message must start once the final turn could not");
 }
 
 #[tokio::test]
@@ -656,7 +656,7 @@ async fn waiting_rig(tag: &str) -> Rig {
     rig.allow(&["42"]);
     rig.say("42", true, "first").await;
     rig.say("42", true, "second").await;
-    assert_eq!(rig.texts("turn/start"), vec!["first"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: first"]);
     let _ = rig.shown();
     rig
 }
@@ -666,7 +666,7 @@ async fn a_waiting_message_is_not_started_when_the_air_gap_came_on_meanwhile() {
     let mut rig = waiting_rig("wait-airgap").await;
     rig.air.store(true, std::sync::atomic::Ordering::SeqCst);
     rig.finish("th1", "one").await;
-    assert_eq!(rig.texts("turn/start"), vec!["first"], "a queued turn started under /airgapped on");
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: first"], "a queued turn started under /airgapped on");
     assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { chat, .. } if chat == GROUP)));
 }
 
@@ -675,7 +675,7 @@ async fn a_waiting_message_is_not_started_when_its_thread_was_sealed_meanwhile()
     let mut rig = waiting_rig("wait-sealed").await;
     *rig.level.lock().unwrap() = "on".to_string();
     rig.finish("th1", "one").await;
-    assert_eq!(rig.texts("turn/start"), vec!["first"], "a queued turn started on a sealed thread");
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: first"], "a queued turn started on a sealed thread");
     assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { chat, .. } if chat == GROUP)));
     // The sealed thread is left: the next tagged message starts a new one.
     *rig.level.lock().unwrap() = "off".to_string();
@@ -688,7 +688,7 @@ async fn a_waiting_message_is_not_started_when_the_web_server_gives_no_level() {
     let mut rig = waiting_rig("wait-nolevel").await;
     *rig.level.lock().unwrap() = "none".to_string();
     rig.finish("th1", "one").await;
-    assert_eq!(rig.texts("turn/start"), vec!["first"], "a queued turn started without a level");
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: first"], "a queued turn started without a level");
     assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { chat, .. } if chat == GROUP)));
 }
 
@@ -696,7 +696,7 @@ async fn a_waiting_message_is_not_started_when_the_web_server_gives_no_level() {
 async fn a_waiting_message_still_starts_when_nothing_changed() {
     let mut rig = waiting_rig("wait-same").await;
     rig.finish("th1", "one").await;
-    assert_eq!(rig.texts("turn/start"), vec!["first", "second"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: first", "Member 1: second"]);
 }
 
 #[tokio::test]
@@ -818,7 +818,7 @@ async fn an_owner_unpaired_on_the_account_page_is_a_stranger_in_the_group() {
         let status = primary(&rig.dir).await;
         let set = |code| status.store(code, std::sync::atomic::Ordering::SeqCst);
         rig.say("1", true, "owner here").await;
-        assert_eq!(rig.texts("turn/start"), ["owner here"], "a paired owner is a member unnamed");
+        assert_eq!(rig.texts("turn/start"), ["Member 2: owner here"], "a paired owner is a member unnamed");
         rig.say("1", true, "waiting").await;
         rig.ask(5, "commandExecution", json!({ "command": "ls" })).await;
         let (approval, _) = rig.approvals().pop().expect("the owner's task asks");
@@ -833,14 +833,14 @@ async fn an_owner_unpaired_on_the_account_page_is_a_stranger_in_the_group() {
         assert_eq!(rig.answered().await, [(json!(6), json!("decline"))]);
         rig.finish("th1", "done").await;
         rig.say("1", true, "still me").await;
-        assert_eq!(rig.texts("turn/start"), ["owner here"], "{gone}: neither the waiting message nor a new one starts");
+        assert_eq!(rig.texts("turn/start"), ["Member 2: owner here"], "{gone}: neither the waiting message nor a new one starts");
 
         // A named member needs no pairing, and a binding that stands again counts again.
         rig.say("42", true, "a member").await;
         rig.finish("th1", "done").await;
         set(200);
         rig.say("1", true, "back").await;
-        assert_eq!(rig.texts("turn/start"), ["owner here", "a member", "back"]);
+        assert_eq!(rig.texts("turn/start"), ["Member 2: owner here", "Member 1: a member", "Member 2: back"]);
     }
 }
 
@@ -860,7 +860,7 @@ async fn a_members_task_runs_in_the_groups_folder_and_never_carries_over_to_anot
     rig.say("42", true, "waiting").await;
     let second = rig.set_folder("two");
     rig.finish("th2", "done").await;
-    assert_eq!(rig.texts("turn/start"), ["hello", "build it", "again"]);
+    assert_eq!(rig.texts("turn/start"), ["Member 1: hello", "Member 1: build it", "Member 1: again"]);
     assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("Send it again"))));
     rig.say("42", true, "and now").await;
     assert_eq!(rig.params("thread/start").last().unwrap()["cwd"], second);
@@ -929,7 +929,7 @@ async fn a_stranger_cannot_approve_and_is_told_once_who_can_then_a_named_member_
     // Nor does an answer that names no sender.
     rig.hub.on_inbound(Inbound::Answer { chat: GROUP.into(), approval: approval.clone(), choice: 0 }).await;
     assert!(rig.answered().await.is_empty());
-    assert_eq!(rig.texts("turn/start"), ["run the tests"], "a stranger's yes is not a message either");
+    assert_eq!(rig.texts("turn/start"), ["Member 1: run the tests"], "a stranger's yes is not a message either");
     rig.press("42", &approval, 0).await;
     rig.press("42", &approval, 1).await;
     assert_eq!(rig.answered().await, vec![(json!(5), json!("accept"))]);
@@ -1268,7 +1268,7 @@ async fn gr11_answers_only_turns_are_limited_per_user_and_per_group_and_members_
     assert!(log.contains("refused-rate-user") && log.contains("\"user\":\"99\"") && !log.contains("one more"), "{log}");
     // A named member's task is not counted: it runs on the node's link, not as an answer.
     rig.say("42", true, "do the task").await;
-    assert_eq!(rig.texts("turn/start"), vec!["do the task"]);
+    assert_eq!(rig.texts("turn/start"), vec!["Member 1: do the task"]);
     rig.finish("th1", "done").await;
     // Another stranger is still served, until the group's 60 an hour are used.
     for i in 0..49 {

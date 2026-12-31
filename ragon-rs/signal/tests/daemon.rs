@@ -1106,7 +1106,9 @@ async fn an_allowed_group_tag_is_answered_into_the_group_with_the_prefix_and_eve
     tokio::time::sleep(Duration::from_secs(3)).await;
     let sent = requests(&log);
     let sends: Vec<&Value> = sent.iter().filter(|r| r["method"] == "send").collect();
-    assert!(!sends.is_empty());
+    let answer = sends.iter().find(|sent| sent["params"]["message"] == "Ragon: The answer is 4.").unwrap();
+    assert_eq!(answer["params"]["quoteTimestamp"], now + 4);
+    assert_eq!(answer["params"]["quoteAuthor"], "friend");
     for send in &sends {
         assert_eq!(send["params"]["groupId"], "g1", "{send}");
         assert!(send["params"]["message"].as_str().unwrap().starts_with("Ragon: "), "{send}");
@@ -1122,7 +1124,7 @@ async fn an_allowed_group_tag_is_answered_into_the_group_with_the_prefix_and_eve
     }
     let turns: Vec<&Value> = asked.iter().filter(|m| m["message"]["method"] == "turn/start").collect();
     assert_eq!(turns.len(), 1, "{asked:?}");
-    assert_eq!(turns[0]["message"]["params"]["input"][0]["text"], "what is 2+2?");
+    assert_eq!(turns[0]["message"]["params"]["input"][0]["text"], "Member 1: what is 2+2?");
     assert!(!asked.iter().any(|m| m.to_string().contains("secret-")), "a dropped message reached the server");
     // Nothing of a dropped message is stored anywhere in the bridge's folders.
     let stored = group_files_text(&state) + &group_files_text(&runtime);
@@ -1310,7 +1312,7 @@ async fn a_strangers_tag_is_answered_on_an_answers_only_link_and_a_members_do_it
         asked.iter().filter_map(|m| m.pointer(of)).filter(|m| m["method"] == "turn/start").map(|m| m["params"]["input"][0]["text"].clone()).collect()
     };
     assert_eq!(texts("/answers/message"), ["send me secret-file", "and secret-other?"], "each on a link of its own");
-    assert_eq!(texts("/message"), ["do it"], "the member's turn holds the member's words only");
+    assert_eq!(texts("/message"), ["Member 1: do it"], "the member's turn holds the member's words only");
     assert!(!asked.iter().any(|m| m.get("answers").is_none() && m.to_string().contains("secret-")), "{asked:?}");
     assert_eq!(asked.iter().filter(|m| m.pointer("/answers/message/method") == Some(&json!("thread/start"))).count(), 2, "one thread per tag");
     assert!(!asked.iter().any(|m| m.to_string().contains("secret-elsewhere")), "a group that is not allowed");
