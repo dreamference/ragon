@@ -55,6 +55,8 @@ if TYPE_CHECKING:
 INFO_OPERATION: Final[str] = "info"
 # What may go to an unchecked node (`KeyAccounts.unchecked`): the check itself, and what takes the
 # pairing back.
+# The request the job picker sends with a time limit.
+LIST_REQUEST: Final[str] = "job-list"
 UNCHECKED_REQUESTS: Final[tuple[str, ...]] = (INFO_OPERATION, "unpair", "cluster-leave")
 CHECK_TIMEOUT: Final[int] = 60
 CHANGED: Final[str] = (
@@ -1033,7 +1035,12 @@ class NodePairing:
 
     @classmethod
     def ssh_command(
-        cls, record: dict[str, Any], request: str, *, known_hosts: Path | None = None
+        cls,
+        record: dict[str, Any],
+        request: str,
+        *,
+        known_hosts: Path | None = None,
+        wait_s: float | None = None,
     ) -> list[str]:
         """Builds the SSH command for a paired node.
 
@@ -1041,6 +1048,7 @@ class NodePairing:
             record: A paired node's record.
             request: What to ask `serve-job` for, sent as `SSH_ORIGINAL_COMMAND`.
             known_hosts: A private provisional pin file when verifying a push.
+            wait_s: Seconds for finding the node; None looks for as long as `resolve` does.
 
         Returns:
             List[str]: The argv, to the address the node answers at now (`resolve`).
@@ -1049,9 +1057,10 @@ class NodePairing:
             LookupError: The node is not on the network; its remembered address was not tried. Or
                 the request has to wait for `check_old_pairing`.
         """
+        bounded: dict[str, float] = {} if wait_s is None else {"wait_s": wait_s}
         if known_hosts is None:  # a private pin file is a pairing of now
-            cls.check_old_pairing(record, request)
-        address = cls.resolve(record)
+            cls.check_old_pairing(record, request, **bounded)
+        address = cls.resolve(record, **bounded)
         if address is None:
             raise LookupError(
                 f"{record.get('name') or record['node']} is not on the network: no node answering a "
@@ -3020,6 +3029,7 @@ class NodePairing:
             input_text: Text for the request's standard input, if any.
             known_hosts: A private provisional pin file when verifying a push.
             timeout: Seconds after which a node that says nothing counts as offline; None waits.
+                A job list asked with one gives the search for the node the same limit.
 
         Returns:
             subprocess.CompletedProcess: The ssh process's result.
@@ -3029,7 +3039,8 @@ class NodePairing:
             if known_hosts is None and request == INFO_OPERATION and capture:
                 question = cls._question(record)  # finding the node may rewrite its record
             if known_hosts is None:
-                argv = cls.ssh_command(record, request)
+                listing = request == LIST_REQUEST and timeout is not None
+                argv = cls.ssh_command(record, request, **({"wait_s": timeout} if listing else {}))
             else:
                 argv = cls.ssh_command(record, request, known_hosts=known_hosts)
             if known_hosts is None and request == INFO_OPERATION and capture and input_text is None:

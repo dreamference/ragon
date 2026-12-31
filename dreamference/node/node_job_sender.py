@@ -21,6 +21,7 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import IO, Any, Final
@@ -48,12 +49,14 @@ COMMAND_SEPARATOR: Final[str] = "--"
 OPTION_ASSIGN: Final[str] = "="
 
 # In a sent job's record, both as the node told them: until when it keeps the job, and that its list
-# no longer has it. This machine's clock and the job's id never stand in for either.
+# no longer has it. Only the second leaves a job out: a stamp of the node's clock is never compared
+# with this machine's.
 PRUNE_AFTER: Final[str] = "prune_after"
 GONE: Final[str] = "gone"
 # When the list that a record's note comes from was asked for, on this machine's clock.
 SEEN: Final[str] = "seen_at"
-# The picker asks a node for its list; one that says nothing for this long counts as off.
+# The picker asks its nodes for their lists at once. One that is not found, or says nothing, for this
+# long counts as off (`NodePairing.run` gives the search for a listed node the same limit).
 PICKER_TIMEOUT_S: Final[int] = 5
 # A record is written before its request reaches the node, so a young one may not be listed yet.
 SUBMIT_GRACE_S: Final[int] = 3600
@@ -598,25 +601,27 @@ class NodeJobSender:
 
         Each node with such a job is asked for its list first: another machine's sends make it
         prune, and a record from an older version carries no word of the node. A job is left out
-        only on the node's own word: its keep time is over, or its list no longer has the job.
+        only when the node's list no longer has it; a node that does not answer changes nothing.
 
         Returns:
             list[str]: The ids that `logs`, `cancel` and `fetch` can act on.
         """
         paired = {record["node"]: record for record in NodePairing.paired()}
-        offered = cls._offered(paired)
-        for node in sorted({(cls._sent(job_id) or {})["node"] for job_id in offered}):
-            cls._refresh(paired[node])
-        return cls._offered(paired)
+        nodes = sorted(set(cls._offered(paired).values()))
+        if nodes:
+            with ThreadPoolExecutor(max_workers=len(nodes)) as pool:
+                list(pool.map(cls._refresh, [paired[node] for node in nodes]))
+        return list(cls._offered(paired))
 
     @classmethod
-    def _offered(cls, paired: dict[str, dict[str, Any]]) -> list[str]:
+    def _offered(cls, paired: dict[str, dict[str, Any]]) -> dict[str, str]:
+        """The ids of the jobs on paired nodes that no list has missed, newest first, with the node."""
         ids = sorted((path.stem for path in cls.sent_dir().glob("*.json")), reverse=True)
-        return [
-            job_id
+        return {
+            job_id: sent["node"]
             for job_id in ids
-            if (sent := cls._sent(job_id) or {}).get("node") in paired and not cls._expired(sent)
-        ]
+            if (sent := cls._sent(job_id) or {}).get("node") in paired and not sent.get(GONE)
+        }
 
     @classmethod
     def _refresh(cls, record: dict[str, Any]) -> None:
@@ -692,20 +697,6 @@ class NodeJobSender:
         elif row.get("status") not in FINAL_STATUSES:
             noted.pop(PRUNE_AFTER, None)
         return noted
-
-    @staticmethod
-    def _before(one: str, other: str) -> bool:
-        """Tells whether one RFC 3339 time is before another; False when either is not one."""
-        try:
-            return datetime.fromisoformat(one) < datetime.fromisoformat(other)
-        except (TypeError, ValueError):
-            return False
-
-    @classmethod
-    def _expired(cls, sent: dict[str, Any]) -> bool:
-        """Tells whether the node has said that it no longer keeps a job."""
-        until = sent.get(PRUNE_AFTER)
-        return bool(sent.get(GONE)) or bool(until and cls._before(until, NodeJob.now()))
 
     @classmethod
     def _sent(cls, job_id: str) -> dict[str, Any] | None:
