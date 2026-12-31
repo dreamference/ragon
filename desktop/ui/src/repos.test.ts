@@ -1051,3 +1051,38 @@ describe("#6800: the browser chat id without usable localStorage", () => {
     }
   });
 });
+
+describe("#6802: opening a repository passes over side chats and subagent threads", () => {
+  const cwd = "/work/repo";
+  const open = async (existingThreads: { id: string; cwd: string; ephemeral?: boolean; parentThreadId?: string | null }[]) => {
+    const api = chatRepos(async () => jsonResponse({ thread: "01234567", cwd, branch: "phone/01234567", read_only: false }));
+    const calls: [string, unknown][] = [];
+    await openRepoForWork("org/alpha-service", {
+      api,
+      chat: "web-0123456789abcdef",
+      existingThreads,
+      request: async (method, params) => {
+        calls.push([method, params.threadId]);
+        return { thread: { id: "thread-1", cwd } };
+      },
+    });
+    return calls;
+  };
+
+  it.fails("#6802 starts a new chat when only an ephemeral side chat is in the checkout", async () => {
+    expect(await open([{ id: "side-1", cwd, ephemeral: true }])).toEqual([["thread/start", undefined]]);
+  });
+
+  it.fails("#6802 starts a new chat when only a subagent thread is in the checkout", async () => {
+    expect(await open([{ id: "child-1", cwd, parentThreadId: "main-1" }])).toEqual([["thread/start", undefined]]);
+  });
+
+  it.fails("#6802 resumes the Work chat listed after a side chat and a subagent thread", async () => {
+    const threads = [
+      { id: "side-1", cwd, ephemeral: true },
+      { id: "child-1", cwd, parentThreadId: "main-1" },
+      { id: "main-1", cwd, ephemeral: false, parentThreadId: null },
+    ];
+    expect(await open(threads)).toEqual([["thread/resume", "main-1"]]);
+  });
+});
