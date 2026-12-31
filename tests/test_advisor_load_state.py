@@ -5,8 +5,8 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
-from threading import Event, Thread
 from pathlib import Path
+from threading import Event, Thread
 
 from dreamference.advisor.advisor_http_server import AdvisorHttpServer
 from dreamference.advisor.stage_generator import StageGenerator

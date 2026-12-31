@@ -1,26 +1,40 @@
 #!/usr/bin/env bash
-# est_minutes=8
-# needs=none
-# platform=linux
-# scope=shared
-# kit=none
-# With `advisor_time_limit` on, the time to answer starts once the pair has loaded its model (#4844).
-# Needs python with the test requirements, cargo and the pinned codex checkout.
-# Not in it, and still owed: one cold question to a real Spark pair with the limit on.
+# est_minutes=6 needs=two-nodes,model,gpu platform=spark scope=platform-specific
+# Native receipt: the booked pair must be set up and the candidate launcher on PATH (or RUN_RAGON).
+# --fixture: unattended HTTP regressions without a Spark pair. Needs a pinned Codex checkout,
+# cargo and a Python environment with the test dependencies.
 set -u
 cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD 2>/dev/null) || head=${RUN_HEAD:-unknown}
+head=${RUN_HEAD:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}
 fixture=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$fixture"' EXIT
 result=FAIL
 status=1
+needs=two-nodes,model,gpu
+platform=${RUN_PLATFORM:-spark}
+
+cold_pair() {
+    [[ $platform == spark && $(uname -m) == aarch64 ]] || return 1
+    [[ $(git rev-parse HEAD) == "$head" ]] || return 1
+    printf '[features]\nadvisor_time_limit = true\nadvisor_stream = true\n' > "$fixture/config.toml"
+    local started=$SECONDS
+    if ! DREAMFERENCE_CONFIG_PATH="$fixture/config.toml" timeout 280 "${RUN_RAGON:-ragon}" advise \
+        "Name one risk of a global lock." > "$fixture/advice" 2> "$fixture/status"; then
+        echo 'The cold consult failed.'
+        return 1
+    fi
+    printf 'Cold consult completed in %s s.\n' "$((SECONDS - started))"
+    grep -Fxq 'The advisor is loading its model (at most 180 s).' "$fixture/status" &&
+        grep -q '[^[:space:]]' "$fixture/advice"
+}
 
 python_part() {
     local log=$fixture/python.log
-    python -m pytest -q -rs -p no:cacheprovider tests/test_advisor_load_state.py > "$log" 2>&1
+    python -m pytest -q -rs -p no:cacheprovider tests/test_advisor_load_state.py \
+        tests/test_front_door_advisor.py::test_load_probe_finds_the_admitted_consult_on_the_second_advisor > "$log" 2>&1
     local rc=$?
     tail -n 8 "$log"
-    [[ $rc == 0 ]] && grep -Eq '^1 passed' "$log"
+    [[ $rc == 0 ]] && grep -Eq '^3 passed' "$log"
 }
 
 rust_part() {
@@ -45,25 +59,34 @@ PY
     mv "$fixture/Cargo.toml" "$crates/Cargo.toml"
     (cd "$crates" && CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" CARGO_INCREMENTAL=0 \
         cargo test -j "${CARGO_BUILD_JOBS:-4}" -p ragon-advise --test stream_stages -- \
-        the_time_to_answer_starts_once a_load_that_outlasts an_answer_that_outlasts) > "$log" 2>&1
+        the_time_to_answer_starts_once a_load_that_outlasts an_answer_that_outlasts an_overlapping_consults) > "$log" 2>&1
     local rc=$?
     grep -E '^(error|test )|panicked' "$log" | head -n 12
     tail -n 6 "$log"
     [[ $rc == 0 ]] || return 1
     for name in the_time_to_answer_starts_once_the_pair_has_loaded a_load_that_outlasts_its_limit_ends_the_question \
-        an_answer_that_outlasts_its_limit_after_the_load_ends_the_question; do
+        an_answer_that_outlasts_its_limit_after_the_load_ends_the_question \
+        an_overlapping_consults_load_cannot_start_this_streams_answer_clock \
+        an_overlapping_consults_load_cannot_start_this_completion_answer_clock; do
         grep -Eq "^test $name \.\.\. ok$" "$log" || { echo "did not pass: $name"; return 1; }
     done
 }
 
-failed=0
-for part in python rust; do
-    if "${part}_part"; then echo "$part: passed"; else echo "$part: FAILED"; failed=1; fi
-done
-if [[ $failed == 0 ]]; then
+if [[ ${1:-} == --fixture ]]; then
+    needs=none
+    platform=${RUN_PLATFORM:-linux}
+    failed=0
+    for part in python rust; do
+        if "${part}_part"; then echo "$part: passed"; else echo "$part: FAILED"; failed=1; fi
+    done
+    if [[ $failed == 0 ]]; then
+        result=PASS
+        status=0
+    fi
+elif [[ $# == 0 ]] && cold_pair; then
     result=PASS
     status=0
 fi
-printf 'RUN-RESULT issue=4844 result=%s platform=%s head=%s needs=none\n' \
-    "$result" "${RUN_PLATFORM:-$(uname -s)}" "$head"
+printf 'RUN-RESULT issue=4844 result=%s platform=%s head=%s needs=%s\n' \
+    "$result" "$platform" "$head" "$needs"
 exit "$status"
