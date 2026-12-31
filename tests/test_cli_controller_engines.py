@@ -118,7 +118,7 @@ def test_may_fall_back_and_exit_or_raise(monkeypatch, capsys):
 def test_fall_back_to_sglang_reruns_start(monkeypatch, capsys):
     rerun = MagicMock()
     monkeypatch.setattr(C, "run_cli", rerun)
-    from dreamference.vllm_server.container_record import LaunchOrigin
+    from dreamference.vllm_server.launch_origin import LaunchOrigin
 
     origin = LaunchOrigin("generation", "container")
     C._fall_back_to_sglang("line one\nline two", ["server", "start"], origin=origin)

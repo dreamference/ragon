@@ -12,13 +12,9 @@ import contextlib
 import os
 import re
 import stat
-import uuid
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable
 from pathlib import Path
-from typing import Final, TextIO
-
-from dreamference.config.file_lock import FileLock
+from typing import Final
 
 # Docker takes a full ID before any name; what is shorter could be a name or stand for another container.
 FULL_CONTAINER_ID: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
@@ -139,70 +135,3 @@ class ContainerRecord:
             return False
         # Windows has neither owner numbers nor these modes, and no such guard.
         return not hasattr(os, "getuid") or found.st_uid == os.getuid()
-
-
-@dataclass(frozen=True)
-class LaunchOrigin:
-    """The port generation and container an automatic fallback would replace."""
-
-    generation: str
-    container_id: str | None
-    fatal_log: bool = False
-    stopped_for_fallback: bool = False  # The controller already stopped this verified container.
-
-
-class PortTransition:
-    """Serialize engine launch, explicit stop and removal on the same port."""
-
-    def __init__(self, handle: TextIO | None) -> None:
-        """Keep the handle that holds the port lock, or None where no lock file can be made."""
-        self.handle = handle
-
-    @staticmethod
-    def path(port: int) -> Path:
-        """The lock file of a port, outside the records folder.
-
-        The records folder belongs to the memory guard: a start without PSI needs none, and one
-        with PSI must be the one that says it cannot be used.
-        """
-        return Path.home() / ".local/state/ragon/ports" / f"{port}.transition"
-
-    @classmethod
-    @contextlib.contextmanager
-    def locked(cls, port: int) -> Iterator["PortTransition"]:
-        """Keep the per-port change lock until the caller leaves its transition.
-
-        Where the lock file cannot be made, the caller goes on without a lock and no transition is
-        told apart from another: a server must still start and stop there.
-        """
-        path = cls.path(port)
-        try:
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            handle = path.open("a+", encoding="ascii")
-        except OSError:
-            yield cls(None)
-            return
-        with handle:
-            FileLock.lock(handle)
-            try:
-                yield cls(handle)
-            finally:
-                FileLock.unlock(handle)
-
-    def generation(self) -> str:
-        """Read the identity of the last transition on this port."""
-        if self.handle is None:
-            return ""
-        self.handle.seek(0)
-        return self.handle.read()
-
-    def advance(self) -> str:
-        """Invalidate the last launch before a new launch or explicit shutdown."""
-        if self.handle is None:
-            return ""
-        generation = uuid.uuid4().hex
-        self.handle.seek(0)
-        self.handle.truncate()
-        self.handle.write(generation)
-        self.handle.flush()
-        return generation

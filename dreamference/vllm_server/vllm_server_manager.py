@@ -49,8 +49,10 @@ from dreamference.hardware.model_matrix_registry import (
     ModelMatrixRegistry,
     require_pinned_image,
 )
-from dreamference.vllm_server.container_record import ContainerRecord, LaunchOrigin, PortTransition
+from dreamference.vllm_server.container_record import ContainerRecord
 from dreamference.vllm_server.docker_unavailable_error import DockerUnavailableError
+from dreamference.vllm_server.launch_origin import LaunchOrigin
+from dreamference.vllm_server.port_transition import PortTransition
 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 from dreamference.vllm_server.ragon_serve_launch_builder import (
     RAGON_SERVE_PROGRAM,

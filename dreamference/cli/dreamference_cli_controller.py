@@ -49,9 +49,10 @@ from dreamference.vllm_server import (
     DiffusionServerManager,
     VLLMServerManager,
 )
-from dreamference.vllm_server.container_record import LaunchOrigin, PortTransition
 from dreamference.vllm_server.docker_unavailable_error import DockerUnavailableError
+from dreamference.vllm_server.launch_origin import LaunchOrigin
 from dreamference.vllm_server.model_loading_monitor import create_model_loading_monitor
+from dreamference.vllm_server.port_transition import PortTransition
 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
 if TYPE_CHECKING:

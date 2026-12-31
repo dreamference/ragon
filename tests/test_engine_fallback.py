@@ -13,7 +13,8 @@ from dreamference.cli import dreamference_cli_controller as controller
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.hardware.model_matrix_registry import ENGINE_RAGON, ENGINE_SGLANG
 from dreamference.vllm_server import DiffusionServerManager, VLLMServerManager
-from dreamference.vllm_server.container_record import LaunchOrigin, PortTransition
+from dreamference.vllm_server.launch_origin import LaunchOrigin
+from dreamference.vllm_server.port_transition import PortTransition
 
 
 class _Monitor:
