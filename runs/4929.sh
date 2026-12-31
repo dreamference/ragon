@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# est_minutes=45
+# est_minutes=45 needs=none platform=linux,spark scope=shared kit=none tools=cargo,git
 # Remote access records that are unreadable or broken: no reader takes one for absent. A Linux build
 # host with the pinned submodule, the development Python environment and Cargo; nothing outside is asked.
 # PARTS="python rust" runs a part; PYTHON names the interpreter; WORK_DIR keeps the export and the logs.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-root=$PWD
-head=$(git rev-parse HEAD)
-platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)
-python=${PYTHON:-python}
+root=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
+cd "$root"
+head=${RUN_HEAD:-$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)}
+platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
+python=${RUN_PYTHON:-${PYTHON:-python3}}
+if ! command -v "$python" >/dev/null 2>&1 && [[ ! -x $python ]]; then python=python; fi
 parts=${PARTS:-python rust}
 work=${WORK_DIR:-$(mktemp -d)}
 complete=0
@@ -26,7 +27,7 @@ finish() {
 trap finish EXIT
 
 if [[ " $parts " == *" python "* ]]; then
-    "$python" -m pytest -q -p no:cacheprovider --basetemp "$work/pytest" \
+    HOME="$work/home" PYTHONPATH="$root" "$python" -m pytest -q -p no:cacheprovider --basetemp "$work/pytest" \
         tests/test_remote_records.py tests/test_remote_hooks.py tests/test_remote_hooks_closure.py \
         tests/test_remote_setup_keeps_hooks.py tests/test_remote_public_setup.py \
         tests/test_remote_public_certificate.py tests/test_remote_access.py \
@@ -48,8 +49,22 @@ if [[ " $parts " == *" python "* ]]; then
 fi
 
 if [[ " $parts " == *" rust "* ]]; then
+    stage_root=$root
+    if [[ ! -e "$root/codex/.git" && -f "$root/.gitmodules" ]]; then
+        stage_root=$work/repo
+        mkdir -p "$stage_root"
+        (cd "$root" && tar --exclude=./codex --exclude=node_modules --exclude=target -cf - .) |
+            tar -xf - -C "$stage_root"
+        chmod -R u+rwX "$stage_root"
+        tag=$(PYTHONPATH="$stage_root" "$python" -c \
+            'from dreamference.runner.codex_branded_builder import CODEX_RELEASE_TAG as t; print(t)')
+        url=$(git config -f "$stage_root/.gitmodules" submodule.codex.url)
+        rm -rf "$stage_root/codex" && git init -q "$stage_root/codex"
+        git -C "$stage_root/codex" fetch -q --depth 1 "$url" "refs/tags/$tag"
+        git -C "$stage_root/codex" checkout -q --detach FETCH_HEAD
+    fi
     # The checkout under test, exported into the pinned workspace.
-    "$python" - "$work" <<'PY'
+    (cd "$stage_root" && PYTHONPATH="$stage_root" "$python" - "$work" <<'PY')
 from pathlib import Path
 import shlex
 import sys
@@ -71,7 +86,7 @@ PY
     # One call: the three crates build side by side. Every filter has to match a green test.
     filters=(record_fault tunnel_run setup inventory public_cert overlay node_tls primary::tests node_request
         an_overlay_field_of_the_wrong_type_is_said_and_the_certificate_stays_in_place)
-    (cd "$work/source/codex-rs" && cargo test --release --no-fail-fast --lib \
+    (cd "$work/source/codex-rs" && cargo test -j "${CARGO_BUILD_JOBS:-4}" --release --no-fail-fast --lib \
         -p ragon-remote-node -p ragon-web-server -p ragon-launcher -- "${filters[@]}") 2>&1 | tee "$work/cargo.log"
     for name in "${filters[@]}"; do
         grep -Eq "^test .*$name.* ok$" "$work/cargo.log" || { echo "No green test for $name"; exit 1; }

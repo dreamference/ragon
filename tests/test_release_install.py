@@ -628,10 +628,11 @@ def run_install(
         slot.mkdir()
         (slot / "vendor").write_text(vendor + "\n", encoding="utf-8")
         (slot / "device").write_text(device + "\n", encoding="utf-8")
+    system_path = "/usr/bin:/bin:/usr/sbin:/sbin" if sys.platform == "darwin" else "/usr/bin:/bin"
     env = {
         "HOME": str(home),
-        "PATH": f"{fake_bin}:/usr/bin:/bin",
-        "RAGON_MAC_PATH": f"{fake_bin}:/usr/bin:/bin",
+        "PATH": f"{fake_bin}:{system_path}",
+        "RAGON_MAC_PATH": f"{fake_bin}:{system_path}",
         "RAGON_PCI_DEVICES": str(pci_dir),
         "RAGON_RELEASE_API": server.url,
         "RAGON_RELEASE_REPO": "test/ragon",

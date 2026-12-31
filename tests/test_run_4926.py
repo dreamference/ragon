@@ -69,3 +69,33 @@ def test_windows_counts_the_tests_that_are_built_there(tmp_path):
 def test_linux_still_fails_when_its_tests_do_not_run(tmp_path):
     ran = _run(tmp_path, "Linux")
     assert "result=FAIL" in ran.stdout and ran.returncode == 1, ran.stdout
+
+
+def test_macos_counts_the_twelve_link_tests_without_the_linux_venv_cases(tmp_path):
+    (tmp_path / "mac_pytest").write_text('#!/bin/sh\necho "12 passed, 4 skipped in 0.01s"\n')
+    (tmp_path / "mac_pytest").chmod(0o755)
+    repository = tmp_path / "repo"
+    (repository / "runs").mkdir(parents=True)
+    shutil.copy(SCRIPT, repository / "runs" / "4926.sh")
+    tools = tmp_path / "mac_tools"
+    tools.mkdir()
+    (tools / "uname").write_text('#!/bin/sh\n[ "$1" = -m ] && echo arm64 || echo Darwin\n')
+    (tools / "uname").chmod(0o755)
+    ran = subprocess.run(
+        ["bash", str(repository / "runs" / "4926.sh")],
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": f"{tools}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "PARTS": "python",
+            "RUN_REPO": str(repository),
+            "RUN_HEAD": "b" * 40,
+            "RUN_PLATFORM": "mac",
+            "RUN_PYTHON": str(tmp_path / "mac_pytest"),
+        },
+    )
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert "ok   #2615 install.sh writes through no link: 12 tests" in ran.stdout
+    assert "n/a  #2703 and #2617 the locks of install.sh: not on macOS" in ran.stdout
+    assert f"RUN-RESULT issue=4926 result=PASS platform=mac head={'b' * 40} needs=none" in ran.stdout

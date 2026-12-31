@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=45
+# est_minutes=45 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo,git
 # Update, VERSION, delegate and installer safety (package #4926): #1905, #2919 with #2454, #2615, #2703,
 # #2617, #2704, #3731, #2725, #2976.
 # The tests of the committed head, in a copy of it. PARTS picks some: python crates launcher.
@@ -9,11 +9,13 @@
 # as "n/a": install.sh is not for Windows, install.ps1 writes no VERSION file, and the flock and delegate
 # repair cases are Linux's.
 set -uo pipefail
-cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD) || exit 1
-pin=$(git ls-tree HEAD codex | awk '{ print $3 }')
-codex=${CODEX:-$PWD/codex}
-python=${PYTHON:-python3}
+repo=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)} || exit 1
+cd "$repo" || exit 1
+head=${RUN_HEAD:-$(git -C "$repo" rev-parse HEAD 2>/dev/null)}
+[ -n "$head" ] || exit 1
+pin=$(git -C "$repo" ls-tree HEAD codex 2>/dev/null | awk '{ print $3 }')
+codex=${CODEX:-$repo/codex}
+python=${RUN_PYTHON:-${PYTHON:-python3}}
 parts=${PARTS:-python crates launcher}
 temporary=$(mktemp -d) || exit 1
 trap 'rm -rf "$temporary"' EXIT
@@ -23,14 +25,21 @@ export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.
 export CARGO_BUILD_JOBS=${JOBS:-8} PYTHONPATH=$tree
 mkdir -p "$work/home/.local/bin" || exit 1
 export HOME=$work/home
-rm -rf "$tree" && mkdir "$tree" && git archive HEAD | tar -x -m -C "$tree" || exit 1
+rm -rf "$tree" && mkdir "$tree" || exit 1
+if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+    git -C "$repo" archive HEAD | tar -x -m -C "$tree" || exit 1
+else
+    (cd "$repo" && tar --exclude=./codex --exclude=node_modules --exclude=target -cf - .) |
+        tar -x -m -C "$tree" && chmod -R u+rwX "$tree" || exit 1
+fi
 result=PASS
 case $(uname -s) in
-Linux*) column=1 system=Linux ;;
-Darwin*) column=2 system=macOS ;;
-MINGW* | MSYS* | CYGWIN*) column=3 system=Windows ;;
-*) echo "FAIL no expected counts for $(uname -s)" && column=1 system=unknown result=FAIL ;;
+Linux*) column=1 system=Linux default_platform=linux ;;
+Darwin*) column=2 system=macOS default_platform=mac ;;
+MINGW* | MSYS* | CYGWIN*) column=3 system=Windows default_platform=windows ;;
+*) echo "FAIL no expected counts for $(uname -s)" && column=1 system=unknown default_platform=unknown result=FAIL ;;
 esac
+run_platform=${RUN_PLATFORM:-$default_platform}
 
 # check NAME LINUX MACOS WINDOWS COMMAND...: the command succeeds, and exactly as many tests passed as are
 # built on this platform.
@@ -95,7 +104,7 @@ PY
 for part in $parts; do
     case $part in
     python)
-        check "#2615 install.sh writes through no link" 16 15 0 pytests tests/test_install_sh_links.py \
+        check "#2615 install.sh writes through no link" 16 12 0 pytests tests/test_install_sh_links.py \
             tests/test_install_sh_venv_folder.py::test_a_link_at_the_name_that_marks_a_folder_as_ours_is_refused
         check "#2703 and #2617 the locks of install.sh" 10 0 0 pytests tests/test_install_sh_lock.py
         ;;
@@ -108,10 +117,20 @@ for part in $parts; do
         check "#2454 an interrupted or unsynced VERSION" 3 4 0 crate update-rollback --lib -- version_file::tests
         ;;
     launcher)
-        rmdir "$tree/codex" 2>/dev/null
+        if [ ! -e "$codex/.git" ] && [ -f "$tree/.gitmodules" ]; then
+            tag=$(PYTHONPATH="$tree" "$python" -c \
+                'from dreamference.runner.codex_branded_builder import CODEX_RELEASE_TAG as t; print(t)')
+            url=$(git config -f "$tree/.gitmodules" submodule.codex.url)
+            codex=$work/codex
+            rm -rf "$codex" && git init -q "$codex" &&
+                git -C "$codex" fetch -q --depth 1 "$url" "refs/tags/$tag" &&
+                git -C "$codex" checkout -q --detach FETCH_HEAD || true
+        fi
+        rm -rf "$tree/codex" 2>/dev/null
         ln -sfn "$codex" "$tree/codex"
-        if [ "$(git -C "$codex" rev-parse HEAD)" != "$pin" ] || ! export_workspace; then
-            echo "FAIL no exported workspace; CODEX must be at $pin"
+        if { [ -n "$pin" ] && [ "$(git -C "$codex" rev-parse HEAD 2>/dev/null)" != "$pin" ]; } ||
+            ! [ -e "$codex/.git" ] || ! export_workspace; then
+            echo "FAIL no exported workspace; CODEX must match ${pin:-the release tag}"
             result=FAIL
             continue
         fi
@@ -137,5 +156,5 @@ for part in $parts; do
     esac
 done
 
-printf 'RUN-RESULT issue=4926 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s)-$(uname -m)" "$head"
+printf 'RUN-RESULT issue=4926 result=%s platform=%s head=%s needs=none\n' "$result" "$run_platform" "$head"
 [ "$result" = PASS ]
