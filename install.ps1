@@ -420,38 +420,96 @@ function Remove-NodeSshdInstalledText([string]$Text, [string]$Installed, [bool]$
     return $Text
 }
 
-# Pairing is on unless the user turned it off. The standalone installer has no TOML runtime, so
-# it is on where the user-level file is not there or never names the switch, and where it names
-# it only as the literal `true` in the [features] table. Anything else that names it, or a file
-# that cannot be read, counts as off. Strings and comments are stripped first, so a multiline
-# prompt or a commented example decides nothing; a quoted key keeps its name.
+# Pairing is on unless the user turned it off. What is there and cannot be read or parsed may hold
+# the opt-out, so it is off. No file is on only where the nearest thing on the way to it is a folder
+# that can be read, as Ragon judges it. The standalone installer has no TOML reader: the lines are
+# read one by one, and one that is not understood makes the switch off, as does every spelling of
+# the switch but the literal `true` in the [features] table. mac_pairing_enabled in install.sh reads
+# the same way.
 function Test-NodeSshConsentEnabled([string]$Config) {
-    if (-not (Test-Path -LiteralPath $Config)) { return $true }
-    if (-not (Test-Path -LiteralPath $Config -PathType Leaf)) { return $false }
-    try { $Text = [IO.File]::ReadAllText($Config) } catch { return $false }
-    $StringsAndComments = '(?s)""".*?(?<!\\)"""|\x27{3}.*?\x27{3}|"(?:\\.|[^"\\])*"|\x27[^\x27\r\n]*\x27|\#[^\r\n]*'
-    $Text = [regex]::Replace($Text, $StringsAndComments, {
+    $Path = $Config
+    while ($true) {
+        # GetAttributes sees a link itself, so one that leads to nothing is there.
+        try { [void][IO.File]::GetAttributes($Path); break }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $Path = [IO.Path]::GetDirectoryName($Path) }
+        catch { return $false }
+        if (-not $Path) { return $false }
+    }
+    if (-not $Path.Equals($Config)) {
+        try { [void][IO.Directory]::GetFileSystemEntries($Path); return $true } catch { return $false }
+    }
+    try { $Text = (New-Object Text.UTF8Encoding($false, $true)).GetString([IO.File]::ReadAllBytes($Config)) }
+    catch { return $false }
+    $Text = $Text.TrimStart([char]0xFEFF).Replace("`r`n", "`n")
+    if ($Text -match '[\x00-\x08\x0b-\x1f\x7f]') { return $false }
+
+    # Strings and comments go first. A string becomes \x01 and \x03, and the text of a plain one
+    # stays between them as it may be a name; one that can only be a value becomes \x02. A quote that
+    # is left belongs to a string that never ends. Text with a mark is compared with Equals: -ceq
+    # does not see the marks.
+    $Escape = '\\(?:[btnfr\x22\\]|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})'
+    $Strings = @(
+        "\x22{3}(?:$Escape|\\[ \t]*\n|\x22(?!\x22\x22)|[^\x22\\])*\x22{3,5}",
+        '\x27{3}(?:\x27(?!\x27\x27)|[^\x27])*\x27{3,5}',
+        "\x22(?!\x22\x22)(?:$Escape|[^\x22\\\n])*\x22", '\x27(?!\x27\x27)[^\x27\n]*\x27', '#[^\n]*') -join "|"
+    $Text = [regex]::Replace($Text, $Strings, {
         param($Match)
-        if ($Match.Value.StartsWith("#")) { return "" }
-        if ($Match.Value -cmatch '^(["\x27])(features|node_pairing_v2)\1$') { return $Matches[2] }
-        return '""'
+        $Whole = $Match.Value
+        if ($Whole[0] -eq "#") { return "" }
+        if ($Whole -cmatch '^(?:\x22{3}|\x27{3})' -or $Whole.Contains("\")) { return "$([char]2)" }
+        $Inner = $Whole.Substring(1, $Whole.Length - 2)
+        if ($Inner -cmatch '^[0-9A-Za-z_-]+\z') { return "$([char]1)$Inner$([char]3)" }
+        return "$([char]1)$([char]3)"
     })
-    $InFeatures = $false
-    $Found = $false
-    $Seen = $false
-    foreach ($Line in ($Text -split "\r?\n")) {
-        if ($Line -match '^\s*\[') {
-            $InFeatures = $Line -cmatch '^\s*\[\s*features\s*\]\s*$'
-            if ($InFeatures) {
-                if ($Seen) { return $false }
-                $Seen = $true
+    if ($Text -match '[\x22\x27]') { return $false }
+
+    $Name = '(?:[0-9A-Za-z_-]+|\x01[0-9A-Za-z_-]*\x03)'
+    $Key = "$Name(?:[ \t]*\.[ \t]*$Name)*"
+    $Value = '(?:\x01[0-9A-Za-z_-]*\x03|\x02|true|false|[+-]?(?:inf|nan)|0[xob][0-9A-Fa-f_]+' +
+        '|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})?)?' +
+        '|[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?|[+-]?(?:0|[1-9][0-9_]*)(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)?)'
+    $Pair = "$Key[ \t]*=[ \t]*$Value"
+    $Group = "\[[ \t]*(?:$Value(?:[ \t]*,[ \t]*$Value)*[ \t]*(?:,[ \t]*)?)?\]" +
+        "|\{[ \t]*(?:$Pair(?:[ \t]*,[ \t]*$Pair)*[ \t]*)?\}"
+    $Table = ""
+    $Seen = New-Object 'Collections.Generic.HashSet[string]'
+    $Lines = $Text.Split("`n")
+    for ($Index = 0; $Index -lt $Lines.Count; $Index++) {
+        $Line = $Lines[$Index].Trim(" `t".ToCharArray())
+        if (-not $Line) { continue }
+        if ($Line -cmatch "^(\[\[?)[ \t]*($Key)[ \t]*(\]\]?)\z") {
+            $Raw = $Matches[2]
+            if ($Matches[1].Length -ne $Matches[3].Length -or $Line.Contains("node_pairing_v2")) { return $false }
+            $Table = $Raw -creplace '[\x01\x03 \t]', ''
+            if ($Matches[1].Length -eq 2) {
+                # One more table of a list: its names start again.
+                if ($Table -ceq "features" -or $Seen.Contains($Table)) { return $false }
+                foreach ($Old in @($Seen)) { if ($Old.StartsWith("$Table.", [StringComparison]::Ordinal)) { [void]$Seen.Remove($Old) } }
+                continue
             }
-        } elseif ($InFeatures -and $Line -cmatch '^\s*node_pairing_v2\s*=') {
-            if ($Found -or $Line -cnotmatch '^\s*node_pairing_v2\s*=\s*true\s*$') { return $false }
-            $Found = $true
-        } elseif ($Line -cmatch 'node_pairing_v2') {
-            return $false
+        } else {
+            # A list goes on until its last bracket.
+            while ($Line.Split("[").Count -gt $Line.Split("]").Count) {
+                $Index++
+                if ($Index -ge $Lines.Count) { return $false }
+                $Line += " " + $Lines[$Index]
+            }
+            if ($Line -cnotmatch "^($Key)[ \t]*=[ \t]*(.*?)[ \t]*\z") { return $false }
+            $Left = $Matches[1]
+            $Right = $Matches[2]
+            $Plain = $Left -creplace '[\x01\x03 \t]', ''
+            if (-not $Table -and $Plain.Split(".")[0] -ceq "features") { return $false }
+            if ($Line.Contains("node_pairing_v2") -and
+                -not ($Table -ceq "features" -and $Plain -ceq "node_pairing_v2" -and $Right.Equals("true"))) { return $false }
+            do {
+                $Before = $Right
+                $Right = [regex]::Replace($Right, $Group, "$([char]2)")
+            } while (-not $Right.Equals($Before))
+            if ($Right -cnotmatch "^$Value\z") { return $false }
+            $Raw = if ($Table) { "$Table.$Left" } else { $Left }
         }
+        # A name that was not kept is not compared.
+        if ($Raw -cnotmatch '\x01\x03' -and -not $Seen.Add(($Raw -creplace '[\x01\x03 \t]', ''))) { return $false }
     }
     return $true
 }

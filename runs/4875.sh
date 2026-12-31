@@ -25,9 +25,12 @@ check 'on' on '[features]\nnode_pairing_v2 = true\n' || exit 1
 check 'off' off '[features]\nnode_pairing_v2 = false\n' || exit 1
 check 'after a string that ends in a quote' on \
     'note = """ends with a quote""""\n[features]\nnode_pairing_v2 = true\n[other]\nlabel = "other"\n' || exit 1
-check 'inside a string' off 'x = """\n[features]\nnode_pairing_v2 = true\n"""\n' || exit 1
-# Only the reader for a Python without tomllib says on here; tomllib refuses the file. So a Mac whose python3
-# has tomllib fails this run instead of passing it with the other reader.
-check 'broken further down, no tomllib' on '[features]\nnode_pairing_v2 = true\n[broken\n' || exit 1
-[[ $checked == 5 ]] || exit 1
+check 'opted out after a string that ends in a quote' off \
+    'note = """ends with a quote""""\n[features]\nnode_pairing_v2 = false\n[other]\nlabel = "other"\n' || exit 1
+check 'opt-out only inside a string' on 'x = """\n[features]\nnode_pairing_v2 = false\n"""\n' || exit 1
+check 'broken further down' off '[features]\nnode_pairing_v2 = true\n[broken\n' || exit 1
+# Only the reader for a Python without tomllib says off here; tomllib knows this spelling. So a Mac whose
+# python3 has tomllib fails this run instead of passing it with the other reader.
+check 'another spelling, no tomllib' off 'features.node_pairing_v2 = true\n' || exit 1
+[[ $checked == 7 ]] || exit 1
 finish_run

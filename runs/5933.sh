@@ -5,5 +5,5 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 5933 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 cd "$RUN_REPO"
 prepare_run_python || exit 1
-run_pytest 1 tests/test_release_install.py::test_a_failed_pairing_edit_preserves_the_original_config
+run_pytest 1 tests/test_release_install.py::test_pairing_does_not_depend_on_an_installer_config_edit
 finish_run

@@ -1945,13 +1945,13 @@ def test_undo_waits_for_no_one_and_keeps_its_receipt_until_off_is_confirmed(
             True,
             id="four-closing-quotes",
         ),
-        # As install.ps1 reads it: other spellings are not the switch, and the rest of the file is not checked.
+        # As install.ps1 reads it: every other spelling is off, and so is a file that is broken anywhere.
         pytest.param("features.node_pairing_v2 = true\n", False, id="dotted-key"),
         pytest.param("features = { node_pairing_v2 = true }\n", False, id="inline-table"),
         pytest.param('["features"]\n"node_pairing_v2" = false\n', False, id="quoted-opt-out"),
         pytest.param("features.node_pairing_v2 = false\n", False, id="dotted-opt-out"),
         pytest.param("features = { node_pairing_v2 = false }\n", False, id="inline-opt-out"),
-        pytest.param("[features]\nnode_pairing_v2 = true\n[broken\n", True, id="broken-elsewhere"),
+        pytest.param("[features]\nnode_pairing_v2 = true\n[broken\n", False, id="broken-elsewhere"),
     ],
 )
 def test_the_offer_reads_the_switch_with_a_python_that_has_no_tomllib(
