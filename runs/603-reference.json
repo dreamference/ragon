@@ -1,8 +1,9 @@
 {
-  "engine": "8ba8dac8f184b3ce4e402a1eed70b74099c6e54d",
-  "source_sha256": "ded309d059b186bba9043fc20ad252893fd4cb17f91d48747310bc4bddb6efae",
+  "source_sha256": "0619710a1a3423c02b6198911add04134374761254ba47fcd5bad3165a31af48",
+  "program": "fb700f4c0a5dea0a747fd0ed8c71468c38b273a8ce3932a40978e8032ec57482",
+  "weights": "bf16",
+  "draft": 0,
   "prompts_sha256": "edda22baf6b25a66a8136ee291e1f2bcb822c9225a73c52f4ebf7b7108d0f165",
-  "capture": "pareto:0",
   "effort": "low",
   "max_new": 2048,
   "rows": [
@@ -18,14 +19,25 @@
         99419,
         9,
         99619,
-        284,
-        220,
+        28,
         101294,
         16,
         154842,
         101294,
         16,
         154827
+      ],
+      "digests": [
+        "647775f07839a8f4",
+        "e8c31eba0285d79f",
+        "9eb3f6762b5a5c10",
+        "c9098905a8368adb",
+        "bc426dae2e4fb0f2",
+        "8dd2e8ad1323efa8",
+        "cc5156d01de0cfc3",
+        "143fea7b261a940e",
+        "b1a9e6b152b6c96b",
+        "7b65e1f2ea475872"
       ],
       "stop": "stop",
       "render": {
@@ -49,6 +61,14 @@
         6713,
         61901,
         154827
+      ],
+      "digests": [
+        "9b18930618ec13ec",
+        "6a04dbd191c6d6b3",
+        "69409034d6a76e6d",
+        "6be509bf15016d4f",
+        "bdf3aa7bbd706f71",
+        "1dd0409147fe59e6"
       ],
       "stop": "stop",
       "render": {
