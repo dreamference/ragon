@@ -2249,7 +2249,7 @@ impl Hub {
                 return;
             }
             Err(err) => {
-                self.notice(to, format!("Ragon is not reachable right now: {err}"));
+                self.not_opened(to, "Ragon is not reachable right now", &err);
                 return;
             }
         };
@@ -2446,7 +2446,7 @@ impl Hub {
         let started = match link.request("thread/start", json!({ "prompt": "ask" })).await {
             Ok(started) => started,
             Err(err) => {
-                self.notice(to, format!("Ragon is not reachable right now: {err}"));
+                self.not_opened(to, "Ragon is not reachable right now", &err);
                 return false;
             }
         };
@@ -2468,6 +2468,13 @@ impl Hub {
             Some(answers) if self.answers_threads.contains(thread) => answers.clone(),
             _ => self.agent_for(chat),
         }
+    }
+
+    /// No thread was opened for a question from `to`, which is told why. The bridge's log has the reason
+    /// too, with the messenger and nothing of the chat or the question.
+    fn not_opened(&self, to: &str, said: &str, err: &str) {
+        eprintln!("ragon chat: {}: no thread was opened: {}", adapter_of(to), ragon_log::log_reason(err));
+        self.notice(to, format!("{said}: {err}"));
     }
 
     /// The group's one thread, on the node's own link (a group has no binding), named for the group.
@@ -2980,7 +2987,7 @@ impl Hub {
                 return;
             }
             Err(err) => {
-                self.notice(chat, format!("Ragon is not reachable right now: {err}"));
+                self.not_opened(chat, "Ragon is not reachable right now", &err);
                 return;
             }
         };
@@ -3047,7 +3054,7 @@ impl Hub {
                 return;
             }
             Err(err) => {
-                self.notice(chat, format!("Desk work did not start: {err}"));
+                self.not_opened(chat, "Desk work did not start", &err);
                 return;
             }
         };
@@ -3100,7 +3107,7 @@ impl Hub {
         let thread = match self.ensure_thread(chat, first).await {
             Ok(thread) => thread,
             Err(err) => {
-                self.notice(chat, format!("Ragon is not reachable right now: {err}"));
+                self.not_opened(chat, "Ragon is not reachable right now", &err);
                 return;
             }
         };

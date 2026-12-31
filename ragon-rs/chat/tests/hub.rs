@@ -1013,7 +1013,6 @@ async fn an_unreachable_agent_is_said_plainly() {
 /// every messenger, without the chat, the question or anything that looks like a credential. The
 /// test reads its own standard error, so it runs in a child process of itself.
 #[test]
-#[ignore = "bug #5397"]
 fn a_refused_thread_leaves_its_reason_in_the_bridges_log() {
     const CHILD: &str = "RAGON_REFUSED_THREAD_CHILD";
     if std::env::var_os(CHILD).is_some() {

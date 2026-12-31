@@ -907,6 +907,9 @@ impl Daemon {
                 for translated in self.translator.read(&message) {
                     match translated {
                         Translated::GroupThread { group, result } => {
+                            if let Err(error) = &result {
+                                self.note_error(format!("no thread was opened for a Signal group: {}", ragon_log::log_reason(error)));
+                            }
                             let todo = self.group_turns.opened(&group, result);
                             self.carry_out_groups(todo).await;
                         }
@@ -917,7 +920,15 @@ impl Daemon {
                         }
                         Translated::Event(event) => {
                             self.time_event(&event);
+                            let refused = match &event {
+                                AgentEvent::ThreadFailed { error } => Some(ragon_log::log_reason(error)),
+                                _ => None,
+                            };
                             let actions = self.bridge.on_agent(event, now_ms());
+                            // An older `ragon web` without the phone prompt is asked again, which is no error.
+                            if let Some(reason) = refused.filter(|_| !actions.contains(&Action::StartAskThread)) {
+                                self.note_error(format!("no thread was opened: {reason}"));
+                            }
                             self.carry_out(actions).await;
                         }
                         Translated::EndTerminals { thread, items, processes, cursor } => {
@@ -2745,7 +2756,6 @@ done
     /// in the bridge's log and status too, for the owner's thread and a group's, without anything that
     /// looks like a credential; the fallback for an older `ragon web` is no error.
     #[tokio::test]
-    #[ignore = "bug #5397"]
     async fn a_refused_thread_leaves_its_reason_in_the_log() {
         let dir = std::env::temp_dir().join(format!("signal-refused-thread-{:032x}", rand::random::<u128>()));
         let mut daemon = fake_daemon(&dir, 1);
