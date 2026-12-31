@@ -12,6 +12,7 @@ import json
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -906,6 +907,34 @@ def test_a_sign_in_that_does_not_end_names_nobody(tmp_path, monkeypatch):
     assert "BA78" not in str(refused.value)
 
 
+@pytest.mark.parametrize("step", ["--look", "status"])
+def test_a_command_before_the_sign_in_that_does_not_end_shows_nothing_of_itself(
+    tmp_path, monkeypatch, step
+):
+    """Tracker #6579: a timeout's own text holds the program's path and what it printed."""
+    from dreamference.node.service_key import set_windows_acl
+
+    monkeypatch.setattr(pairing, "COMMAND_TIMEOUT_S", 3.0)
+    monkeypatch.setattr(pairing, "login_file", lambda: tmp_path / "login")
+    login = tmp_path / "login"
+    login.write_text("tester\nsecret\n", encoding="utf-8")
+    login.chmod(0o600)
+    set_windows_acl(login, private=True)
+    ragon = fake_ragon(
+        tmp_path,
+        "import sys, time\n"
+        f"if {step!r} in sys.argv:\n"
+        "    print('a private text', flush=True)\n"
+        "    time.sleep(60)\n"
+        "raise SystemExit(1)\n",
+    )
+    with pytest.raises(pairing.Unpairable, match="did not end within") as refused:
+        pairing.prepare_home(ragon, tmp_path / "home", {}, "telegram", 42)
+    shown = "".join(traceback.format_exception(refused.value))
+    for private in (str(ragon), "a private text", "tester"):
+        assert private not in shown
+
+
 def test_pairing_without_a_service_key_or_a_login_names_the_owner_step(tmp_path, monkeypatch):
     ragon = fake_ragon(tmp_path, "print('Not signed in')\nraise SystemExit(1)\n")
     with pytest.raises(pairing.Unpairable, match="service key"):
@@ -1141,10 +1170,55 @@ def test_a_failed_check_names_the_first_reply(tmp_path, monkeypatch, ok):
         ("Ragon is not reachable right now: no model is served", "(no model)"),
         ("Ragon is not reachable right now: HTTP status 503 from x", "(HTTP 503)"),
         ("Ragon is not reachable right now: something else 4242", ""),
+        (
+            "Ragon is not reachable right now: thread/start.dynamicTools requires "
+            "experimentalApi capability",
+            "(capability not declared)",
+        ),
+        ("Ragon is not reachable right now: Server is draining; retry", "(draining)"),
     ],
 )
 def test_a_bridge_sentence_is_labelled_by_the_kind_of_its_error(reply, label):
     assert checks.reply_label(reply) == f"not reachable {label}".strip()
+
+
+@pytest.mark.parametrize("check", ["rich answer", "long answer streams", "two topics", "voice"])
+def test_a_red_check_names_the_refusal_that_came_instead_of_an_answer(tmp_path, monkeypatch, check):
+    """Bug #5397: each check that waits for an answer says in the report why none came."""
+    monkeypatch.setattr("mlive.paths.telegram_dir", lambda: tmp_path / "state")
+    monkeypatch.setattr(telegram_suite.voice, "ensure_fixture", lambda cache: (tmp_path, 1))
+    run = report.Run()
+    suite, _ = _failing_suite(run, tmp_path)
+    refusal = (
+        "Ragon is not reachable right now: thread/start.dynamicTools requires experimentalApi "
+        "capability for made-up-account"
+    )
+    content = {"@type": "messageText", "text": {"text": refusal}}
+    reply = SimpleNamespace(text=refusal, kind="messageText", content=content)
+    suite.tracker = SimpleNamespace(
+        topics={},
+        events=[],
+        bot_messages=lambda topic, after: [reply],
+        wait_answer=lambda topic, after: [reply],
+        first_activity=lambda topic, after: 0.3,
+        wait=lambda predicate, timeout: predicate(),
+        pump=lambda seconds: None,
+    )
+    suite.driver = SimpleNamespace(
+        send_text=lambda text, topic: time.monotonic(),
+        send_voice=lambda path, duration, topic: time.monotonic(),
+        topic_name=lambda topic: None,
+    )
+    {
+        "rich answer": lambda: suite.check_rich(1),
+        "long answer streams": lambda: suite.check_long_and_stop(1),
+        "two topics": lambda: suite.check_two_topics(1, 2),
+        "voice": lambda: suite.check_voice(1),
+    }[check]()
+    (result,) = run.results
+    assert result.status == "fail"
+    assert "; first reply: not reachable (capability not declared); " in result.detail
+    assert "made-up-account" not in result.detail
 
 
 def test_any_other_reply_is_only_counted():
