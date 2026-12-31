@@ -379,10 +379,11 @@ jobs:
           Get-PSDrive -PSProvider FileSystem | ForEach-Object { Write-Output "$($_.Name): $([math]::Round($_.Free / 1GB, 1)) GB free" }
           cargo test --release -p ragon-supervisor --test drills
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:TEMP, $env:TMP = $temp
-          # Its unit tests, the Windows ones among them (the named pipe, the service, the state folder).
+          # Its unit tests, the Windows ones among them (the named pipe, the service, the state folder; the
+          # model inbox keeps the same 10 GB).
           cargo test --release -p ragon-supervisor --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TEMP, $env:TMP = $temp
           # Who may read or write the hooks secret: a Windows access list, so only this job compiles the test.
           cargo test --release -p ragon-chat --lib hooks::tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
