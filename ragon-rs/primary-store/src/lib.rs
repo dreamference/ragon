@@ -190,12 +190,44 @@ fn lock(home: &Path) -> io::Result<File> {
 
 fn writer_lock(home: &Path) -> io::Result<File> {
     let file = lock(home)?;
-    match fs::remove_dir_all(home.join(".sign-in-pending")) {
-        Ok(()) => (),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-        Err(e) => return Err(e),
-    }
+    remove_folder(&home.join(".sign-in-pending"))?;
+    return_kept(home)?;
     Ok(file)
+}
+
+fn remove_folder(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Links that a failed replacement could not put back, beside the record of the sign-in they are of.
+const KEPT: &str = ".sign-in-kept";
+
+/// Put kept links back while their sign-in is still the stored one. Another one never gets them.
+fn return_kept(home: &Path) -> io::Result<()> {
+    let kept = home.join(KEPT);
+    let Some(owner) = read_file::<Primary>(&kept.join("primary.json"))? else {
+        return remove_folder(&kept);
+    };
+    if primary(home)?.is_some_and(|stored| stored.holds(&owner)) {
+        for link in [SERVED_ACCOUNT, DEVICE_COOKIE, SYNC_PAIRING] {
+            let (from, to) = (kept.join(link), home.join(link));
+            // A link made since then stays. What still cannot be put back waits for the next write.
+            if from.exists() && !to.exists() && move_link(&from, &to).is_err() {
+                return Ok(());
+            }
+        }
+    }
+    remove_folder(&kept)
+}
+
+fn move_link(from: &Path, to: &Path) -> io::Result<()> {
+    if let Some(folder) = to.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    rename(from, to)
 }
 
 fn read_file<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
@@ -514,7 +546,7 @@ fn publish(
             let from = home.join(file);
             let backup = staged.join(format!("link-{index}"));
             rename(&from, &backup)?;
-            moved.push((backup, from));
+            moved.push((backup, *file));
         }
         if changed_history {
             old_history = Some(bytes_if_present(&home.join(HISTORY))?);
@@ -527,27 +559,39 @@ fn publish(
         Ok(())
     })();
     if let Err(error) = install {
-        for (backup, original) in moved.into_iter().rev() {
-            rename(&backup, &original)?;
-        }
-        if let Some(before) = old_history {
-            if let Some(bytes) = before {
-                private_file::write(&home.join(HISTORY), &bytes)?;
-            } else {
-                remove(&home.join(HISTORY))?;
+        // Every step is tried, the sign-in first; the caller hears why the install failed.
+        // Restore the binding before its matching credential. A cut-off restore is signed out.
+        let _ = match &old_record {
+            Some(bytes) => private_file::write(&record, bytes),
+            None => remove(&record).map(drop),
+        };
+        let restored = bytes_if_present(&record).is_ok_and(|now| now == old_record);
+        if let Some(bytes) = &old_auth {
+            // A new record that could not be taken away must not take up the old credential.
+            let adopted = serde_json::from_slice(bytes).is_ok_and(|old| binding.accepts(&old));
+            if restored || !adopted {
+                let _ = private_file::write(&auth, bytes);
             }
         }
-        // Restore the binding before its matching credential. A cut-off restore is signed out.
-        if let Some(bytes) = old_record {
-            private_file::write(&record, &bytes)?;
-        } else {
-            remove(&record)?;
+        if let Some(before) = old_history {
+            let _ = match before {
+                Some(bytes) => private_file::write(&home.join(HISTORY), &bytes),
+                None => remove(&home.join(HISTORY)).map(drop),
+            };
         }
-        if let Some(bytes) = old_auth {
-            private_file::write(&auth, &bytes)?;
+        let kept = home.join(KEPT);
+        for (backup, link) in moved.into_iter().rev() {
+            if move_link(&backup, &home.join(link)).is_err()
+                && let Some(bytes) = &old_record
+            {
+                let _ = private_file::write(&kept.join("primary.json"), bytes)
+                    .and_then(|()| move_link(&backup, &kept.join(link)));
+            }
         }
         return Err(error);
     }
+    // The next writer removes them too: they are of another sign-in now.
+    let _ = remove_folder(&home.join(KEPT));
     Ok(())
 }
 
@@ -770,6 +814,7 @@ fn remove_sign_in(home: &Path) -> io::Result<bool> {
         remove(&home.join(SERVED_ACCOUNT))?;
     }
     remove(&home.join(DEVICE_COOKIE))?;
+    remove_folder(&home.join(KEPT))?;
     remove(&home.join("primary.json"))?;
     remove(&home.join("auth.json"))
 }
@@ -1289,7 +1334,6 @@ input()
     }
 
     #[test]
-    #[ignore = "bug #6722"]
     fn a_rollback_with_a_failing_step_still_restores_the_credential() {
         let next = json!({"OPENAI_API_KEY":"fixture-two"});
         for entry in [Some(&next), None] {
@@ -1302,7 +1346,6 @@ input()
     }
 
     #[test]
-    #[ignore = "bug #6722"]
     fn a_pairing_that_could_not_be_put_back_returns_with_a_later_write() {
         let home = tempfile::tempdir().unwrap();
         let next = json!({"OPENAI_API_KEY":"fixture-two"});
@@ -1314,5 +1357,55 @@ input()
             read_file::<Value>(&home.path().join(SYNC_PAIRING)).unwrap(),
             Some(json!("device"))
         );
+    }
+
+    #[test]
+    fn a_pairing_that_could_not_be_put_back_goes_with_its_sign_in() {
+        let next = json!({"OPENAI_API_KEY":"fixture-two"});
+        for signed_out in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let (bound, entry) = failed_replacement(home.path(), Some(&next));
+            assert!(home.path().join(KEPT).join(SYNC_PAIRING).exists());
+            if signed_out {
+                assert!(sign_out(home.path(), &bound).unwrap());
+                assert!(!home.path().join(KEPT).exists(), "a sign-out leaves no pairing behind");
+                fs::remove_file(home.path().join("sync")).unwrap();
+            } else {
+                fs::remove_file(home.path().join("sync")).unwrap();
+                // Another program stored another sign-in.
+                put(home.path(), "primary.json", &authority("two").with_entry(&entry).unwrap()).unwrap();
+            }
+            let stored = primary(home.path()).unwrap();
+            replace(home.path(), stored.as_ref(), authority("two"), &entry, true).unwrap();
+            assert!(!home.path().join(SYNC_PAIRING).exists());
+            assert!(!home.path().join(KEPT).exists());
+        }
+    }
+
+    #[test]
+    fn an_old_credential_is_not_put_beside_a_new_record_that_would_take_it_up() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path();
+        let old = account("one");
+        replace(directory, None, authority("one"), &old, false).unwrap();
+        let mut entry = account("one");
+        entry["tokens"]["access_token"] = json!("fixture-new");
+        // The same id under an authority that nobody vouched for.
+        let other = Primary {
+            authority_sha256: "ef".repeat(32),
+            ..authority("one")
+        };
+        let after = other.with_entry(&entry).unwrap();
+        let result = publish(directory, &after, Some(&entry), |src, dst| {
+            if dst.ends_with("auth.json") {
+                // The record turns into one that cannot be replaced by a file.
+                fs::remove_file(directory.join("primary.json"))?;
+                fs::create_dir(directory.join("primary.json"))?;
+                return Err(io::Error::other("the install failed"));
+            }
+            rename(src, dst)
+        });
+        assert_eq!(result.unwrap_err().to_string(), "the install failed");
+        assert!(!directory.join("auth.json").exists());
     }
 }
