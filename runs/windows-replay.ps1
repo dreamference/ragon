@@ -90,8 +90,10 @@ function Invoke-ReplayCommand([string]$Log, [string]$Command, [string[]]$Argumen
 }
 
 function Assert-ReplayVersion([string]$Expected, [string]$Actual) {
-    $expectedVersion = $Expected.TrimStart('v') -replace '^(\d+\.\d+\.\d+)\.(\d+)$', '$1+$2'
-    if ($Actual.Trim() -cne "ragon $expectedVersion") { throw 'Launcher reports the wrong release version' }
+    # A four-part release is printed as it is (0.9.11.1) or with the fourth part as a build number (0.9.11+1).
+    $release = $Expected.TrimStart('v')
+    $build = $release -replace '^(\d+\.\d+\.\d+)\.(\d+)$', '$1+$2'
+    if ($Actual.Trim() -cnotin @("ragon $release", "ragon $build")) { throw 'Launcher reports the wrong release version' }
 }
 
 function Assert-ReplayBytes([byte[]]$Expected, [byte[]]$Actual, [string]$Item) {

@@ -22,7 +22,6 @@ def accepts(expected: str, printed: str) -> bool:
     return result.returncode == 0
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6626: the four-part form is rejected")
 def test_a_release_launchers_four_part_version_is_accepted() -> None:
     assert accepts("0.9.11.1", "ragon 0.9.11.1")
     assert accepts("v0.9.11.1", "ragon 0.9.11.1")
