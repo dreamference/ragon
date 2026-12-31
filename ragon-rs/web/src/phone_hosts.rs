@@ -141,7 +141,8 @@ pub(crate) fn page_message(message: &Value, waiting: impl Fn(&str) -> bool) -> R
         // Without `experimentalApi` the app-server leaves `additionalPermissions` out of what it asks.
         "initialize" => json!({ "clientInfo": { "name": "ragon-phone", "title": "Ragon phone page", "version": "1" }, "capabilities": { "experimentalApi": true } }),
         "thread/list" => json!({ "limit": 30 }),
-        "thread/resume" => json!({ "threadId": thread()? }),
+        "thread/resume" => crate::phone_history::resume(&json!(thread()?)),
+        "thread/turns/list" => crate::phone_history::older(thread()?, message.pointer("/params/cursor")).ok_or_else(refused)?,
         "turn/start" => {
             let text = message.pointer("/params/input/0/text").and_then(Value::as_str)
                 .filter(|text| !text.trim().is_empty() && text.len() <= crate::phone::PROMPT_MAX).ok_or_else(refused)?;
@@ -214,7 +215,7 @@ mod tests {
     fn a_page_message_for_a_linked_host_keeps_only_its_own_fields() {
         let none = |_: &str| false;
         let resumed = page_message(&json!({ "id": 2, "method": "thread/resume", "params": { "threadId": "t1", "cwd": "/", "sandbox": "danger-full-access" } }), none);
-        assert_eq!(resumed.unwrap(), json!({ "id": 2, "method": "thread/resume", "params": { "threadId": "t1" } }));
+        assert_eq!(resumed.unwrap(), json!({ "id": 2, "method": "thread/resume", "params": crate::phone_history::resume(&json!("t1")) }));
         let turn = page_message(&json!({ "id": 3, "method": "turn/start", "params": { "threadId": "t1", "approvalPolicy": "never", "input": [{ "type": "text", "text": "go", "x": 1 }] } }), none);
         assert_eq!(turn.unwrap()["params"], json!({ "threadId": "t1", "input": [{ "type": "text", "text": "go" }] }));
         // The page shows the wider permissions a command asks for, so the host must be asked to send them.

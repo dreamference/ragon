@@ -606,7 +606,7 @@ async fn the_page_opens_the_thread_on_its_own_linked_host_and_on_no_other() {
     assert!(page.work(json!({ "id": "ap", "result": { "decision": "accept" }, "seen": seen })).await.get("error").is_none());
     until("the answer", || host.seen.lock().unwrap().iter().any(|m| m["result"]["decision"] == "accept")).await;
     assert_eq!(host.methods(), ["thread/resume"]);
-    assert_eq!(host.seen.lock().unwrap()[0]["params"], json!({ "threadId": "t1" }));
+    assert_eq!(host.seen.lock().unwrap()[0]["params"], json!({ "threadId": "t1", "excludeTurns": true, "initialTurnsPage": { "limit": 1, "sortDirection": "desc", "itemsView": "full" } }));
     assert!(node.local.methods().is_empty(), "nothing went to this node's own app-server");
     // A tab stays on its computer.
     assert!(page.call(json!({ "type": "work/start" })).await["error"].is_string());
@@ -619,7 +619,6 @@ async fn the_page_opens_the_thread_on_its_own_linked_host_and_on_no_other() {
 /// A session with more history than the page takes in one message opens on this node and on a linked
 /// host, with what the approval that waits is about; the relay itself still holds all of it.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "a long session opens")] // Strict expected failure, bug #6083.
 async fn a_long_session_opens_with_what_its_approval_needs() {
     const PAGE_TAKES: usize = 1 << 20; // MAX_FRAME of phone.js
     let node = Node::start().await;

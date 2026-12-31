@@ -18,6 +18,10 @@
   // Everything the node sends is filed by thread id: a log and the approvals still waiting. Only the
   // attached thread is drawn, so an event of one session never shows under another's title.
   const logs = new Map(), approvals = new Map();
+  // What came before in the attached session: the node sends it in parts, when asked. The answers of
+  // the turns in `followed`, heard from their start, are in the log already.
+  const followed = new Set();
+  let past = null;
   // Notifications: off until the user switches them on here. This node pushes them to the browser, so
   // they reach a suspended or closed page (phone_push.rs, phone-sw.js). A browser without push gets
   // the ones the page itself raises from its own socket while it runs in the background.
@@ -381,12 +385,13 @@
     });
   }
   // One app-server request, answered by the app-server's message with the same id.
-  function send(method, params) {
+  // `bounded`: the relay cuts the answer to what this page takes (phone_history.rs).
+  function send(method, params, bounded) {
     if (pending.size >= MAX_PENDING || !Number.isSafeInteger(rpc)) return Promise.reject(new Error("too many requests"));
     const id = rpc++;
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
-      call({ type: "work/send", message: { id, method, params } }).catch((e) => { pending.delete(id); reject(e); });
+      call({ type: "work/send", ...(bounded ? { bounded } : {}), message: { id, method, params } }).catch((e) => { pending.delete(id); reject(e); });
     });
   }
   const canNotify = () => notifying && !pushed && worker && document.hidden && Notification.permission === "granted";
@@ -539,6 +544,8 @@
       notify("approval", t);
       if (t === thread) renderApprovals();
       else say($("route"), (elsewhere ? "A question" : "An approval") + " is waiting in another session.");
+    } else if (m.method === "turn/started" && m.params) {
+      if (followed.size < MAX_ENDED) followed.add(m.params.turn?.id);
     } else if (m.method === "turn/completed" && m.params) {
       if (m.params.turn?.status !== "interrupted") notify("turn", threadOf(m));
     } else if (m.method === "item/agentMessage/delta" && m.params) {
@@ -692,9 +699,40 @@
   }
   async function attach(id, name) {
     await ready();
-    await send("thread/resume", { threadId: id });
+    // Only the newest turn, for what an approval that waits is about: a whole history can be more than one message may be.
+    const opened = await send("thread/resume", { threadId: id, excludeTurns: true, initialTurnsPage: { limit: 1, sortDirection: "desc", itemsView: "full" } }, true);
     thread = id; $("open").hidden = false; say($("title"), name);
+    past = opened?.thread?.turns?.length ? { text: "", cursor: null, more: true, loading: false, failed: "" } : null;
+    showPast();
     say($("log"), logs.get(id) || ""); renderApprovals();
+  }
+  function showPast() {
+    $("past").hidden = !past;
+    if (!past) return say($("older"), "");
+    const full = past.text.length >= MAX_LOG;
+    say($("older"), past.text);
+    say($("pastnote"), !past.more ? "" : "Older messages are not shown." +
+      (full ? " Read them in the Ragon app or the terminal." : past.failed && " They could not be loaded: " + past.failed));
+    $("loadolder").hidden = !past.more || full;
+    $("loadolder").disabled = past.loading;
+  }
+  async function loadOlder() {
+    const of = past;
+    if (!of || of.loading) return;
+    of.loading = true; of.failed = "";
+    showPast();
+    try {
+      const out = await send("thread/turns/list", { threadId: thread, limit: 5, sortDirection: "desc", itemsView: "summary", ...(of.cursor === null ? {} : { cursor: of.cursor }) }, true);
+      if (!Array.isArray(out?.data)) throw new Error("the answer cannot be read");
+      for (const turn of out.data) {
+        const said = (turn.items || []).filter((item) => item.type === "userMessage" || !followed.has(turn.id));
+        of.text = said.map((item) => (item.type === "userMessage" ? "You: " : "Ragon: ") + item.text + (item.cut ? " … (cut)" : "") + "\n\n").join("") + of.text;
+      }
+      of.cursor = typeof out.nextCursor === "string" ? out.nextCursor : null;
+      of.more = of.cursor !== null;
+    } catch (e) { of.failed = e.message || "refused"; }
+    of.loading = false;
+    if (past === of) showPast();
   }
   async function speak() {
     const text = $("say").value.trim();
@@ -757,6 +795,7 @@
       if (typeof value === "string" && value) csrf = value;
     }
     $("refresh").onclick = () => sessions().catch((e) => say($("route"), e.message));
+    $("loadolder").onclick = loadOlder;
     $("send").onclick = () => speak().catch((e) => say($("route"), e.message));
     $("task").onclick = () => task().catch((e) => say($("taskout"), e.message));
     // A tap after the page was closed opens it with the computer and the thread in the address.

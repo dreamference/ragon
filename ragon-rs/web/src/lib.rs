@@ -50,6 +50,7 @@ pub mod node_sidecars;
 pub mod node_tls;
 pub mod phone;
 pub mod phone_browser;
+mod phone_history;
 pub mod phone_hosts;
 pub mod phone_push;
 pub mod limits;

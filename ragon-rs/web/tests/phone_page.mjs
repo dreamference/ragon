@@ -600,12 +600,7 @@ async function opens_long_session_with_bounded_resume() {
   await click(p.els.sessions.children[1]);
   assert.equal(p.els.older.textContent, "");
 }
-if (process.env.RAGON_PROVE_RED === "6083") {
-  await opens_long_session_with_bounded_resume();
-} else {
-  // Strict expected failure, bug #6083. An unrelated error or an unexpected pass fails the test.
-  await assert.rejects(opens_long_session_with_bounded_resume, { code: "ERR_ASSERTION", message: "a long session opens" });
-}
+await opens_long_session_with_bounded_resume();
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/approval-scope.json", import.meta.url), "utf8"));
 for (const { name, method, params, ran, changes, approve, shown } of vectors.cases) {

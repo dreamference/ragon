@@ -40,6 +40,7 @@ use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 use crate::approvals::Asked;
 use crate::ask;
 use crate::chat_repos::ChatReposSettings;
+use crate::phone_history;
 use crate::policy::Incoming;
 use crate::policy::classify;
 use crate::policy::thread_place;
@@ -97,6 +98,8 @@ pub struct Shared {
     pub pending: Mutex<HashSet<String>>,
     /// What each approval waiting asks for: held from the check of an answer until it is sent.
     asked: Mutex<Asked>,
+    /// The phone page's requests for a session's past, by id: their answers are cut to what it takes.
+    past: Mutex<HashSet<String>>,
     /// Internal request IDs (`turn/steer`, `turn/interrupt`) issued by this tab and awaiting a response.
     pub internal_ids: Mutex<HashSet<i64>>,
     /// Thread openers whose new thread works in an Ask folder, by request id: answered, the folder
@@ -162,6 +165,7 @@ impl Shared {
             tab_id,
             pending: Mutex::new(HashSet::new()),
             asked: Mutex::default(),
+            past: Mutex::default(),
             internal_ids: Mutex::new(HashSet::new()),
             openers: Mutex::new(HashMap::new()),
             answer_threads: Mutex::default(),
@@ -184,6 +188,22 @@ impl Shared {
             self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&ended.key);
             let _ = out.send(event("work://message", ended.notice()));
         }
+    }
+
+    /// Remembers a request whose answer is cut for the phone page ([`phone_history`]).
+    fn asks_past(&self, request: &Value) {
+        if phone_history::asks(request) {
+            self.past.lock().unwrap_or_else(|p| p.into_inner()).insert(request["id"].to_string());
+        }
+    }
+
+    /// Whether this is the answer to such a request. Its turns are then where [`Asked`] reads them.
+    fn is_past(&self, value: &mut Value) -> bool {
+        let answer = value.get("method").is_none() && self.past.lock().unwrap_or_else(|p| p.into_inner()).remove(&value["id"].to_string());
+        if answer {
+            phone_history::gather(value);
+        }
+        answer
     }
 
     /// Tells the traces of this tab's turns what happened, if there are any.
@@ -714,7 +734,16 @@ impl Tab {
                 // for this account. A page's is not read, whoever it names.
                 let parent = message.get("traceparent").filter(|_| self.bridge).and_then(Value::as_str).and_then(TraceContext::parse);
                 let waited_ms = message.get("waited_ms").and_then(Value::as_f64);
-                self.send(message.get("message").cloned().unwrap_or(Value::Null), waited_ms, parent).await.map(|()| Value::Null)
+                let inner = message.get("message").cloned().unwrap_or(Value::Null);
+                let id = inner["id"].to_string();
+                if message["bounded"] == true {
+                    self.shared.asks_past(&inner);
+                }
+                let sent = self.send(inner, waited_ms, parent).await;
+                if sent.is_err() {
+                    self.shared.past.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+                }
+                sent.map(|()| Value::Null)
             }
             "work/stop" => {
                 self.close(true).await;
@@ -857,10 +886,11 @@ impl Tab {
                     UpstreamMessage::Close(_) => break,
                     _ => continue,
                 };
-                let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                let Ok(mut value) = serde_json::from_str::<Value>(text.as_str()) else { continue };
                 if !crate::phone_hosts::on(&server) {
                     break;
                 }
+                let past = shared.is_past(&mut value);
                 shared.follow(&value, &out);
                 let mut pending = shared.pending.lock().unwrap_or_else(|p| p.into_inner());
                 match crate::phone_hosts::from_host(&value) {
@@ -874,6 +904,9 @@ impl Tab {
                     FromHost::Show => {}
                 }
                 drop(pending);
+                if past {
+                    phone_history::trim(&mut value);
+                }
                 let _ = out.send(event("work://message", value));
             }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
@@ -899,6 +932,7 @@ impl Tab {
         }
         let mut pending = self.shared.pending.lock().unwrap_or_else(|p| p.into_inner());
         let message = crate::phone_hosts::page_message(message, |id| pending.contains(id))?;
+        self.shared.asks_past(&message);
         upstream_tx.send(UpstreamMessage::text(message.to_string())).map_err(|_| "the linked computer is not connected".to_string())?;
         if message.get("method").is_none() {
             pending.remove(&message["id"].to_string());
@@ -1148,6 +1182,7 @@ impl Tab {
             self.shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            self.shared.past.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             if let Some(turns) = self.shared.public_turns.get() {
                 turns.disconnected(false);
@@ -1208,7 +1243,8 @@ const WATCH_REQUESTS: &[&str] = &[
 
 /// A `watch` device's message, refused unless it only reads or follows: an answer to the
 /// server's request (an approval) is refused, and `thread/resume` keeps only the thread it
-/// follows, so it cannot change the thread's model, folder or sandbox on the way.
+/// follows, so it cannot change the thread's model, folder or sandbox on the way, and whether only
+/// the newest turn comes with it.
 pub fn watch_message(watch: bool, message: Value) -> Result<Value, String> {
     if !watch {
         return Ok(message);
@@ -1220,7 +1256,9 @@ pub fn watch_message(watch: bool, message: Value) -> Result<Value, String> {
         Some("initialized") if !request => Ok(message),
         Some("thread/resume") if request => {
             let thread = message.pointer("/params/threadId").cloned().ok_or_else(refused)?;
-            Ok(json!({ "id": message["id"], "method": "thread/resume", "params": { "threadId": thread } }))
+            let newest = message.pointer("/params/initialTurnsPage").is_some_and(Value::is_object);
+            let params = if newest { phone_history::resume(&thread) } else { json!({ "threadId": thread }) };
+            Ok(json!({ "id": message["id"], "method": "thread/resume", "params": params }))
         }
         Some(method) if request && WATCH_REQUESTS.contains(&method) => Ok(message),
         _ => Err(refused()),
@@ -1526,10 +1564,11 @@ pub fn deliver(
         return false;
     }
     let (kind, value) = classify(text);
-    let Some(value) = value.filter(|_| kind != Incoming::NotProtocol) else {
+    let Some(mut value) = value.filter(|_| kind != Incoming::NotProtocol) else {
         let _ = out.send(event("work://protocol-error", Value::String(text.to_string())));
         return false;
     };
+    let past = shared.is_past(&mut value);
     // `receive` has taken in one it may have kept back.
     if value["method"].as_str().and_then(|method| automation_request_turn(method, &value)).is_none() {
         shared.follow(&value, out);
@@ -1674,6 +1713,9 @@ pub fn deliver(
             }
         }
         Incoming::NotProtocol => {}
+    }
+    if past {
+        phone_history::trim(&mut value);
     }
     out.send(event("work://message", value)).is_ok()
 }
@@ -2209,6 +2251,8 @@ mod tests {
         let m = json!({ "id": 3, "method": "thread/resume", "params": { "threadId": "t9", "cwd": "/x" } });
         let out = watch_message(true, m).unwrap();
         assert_eq!(out, json!({ "id": 3, "method": "thread/resume", "params": { "threadId": "t9" } }));
+        let page = json!({ "id": 3, "method": "thread/resume", "params": { "threadId": "t9", "cwd": "/x", "excludeTurns": true, "initialTurnsPage": { "limit": 99 } } });
+        assert_eq!(watch_message(true, page).unwrap()["params"], phone_history::resume(&json!("t9")));
     }
 
     #[test]
