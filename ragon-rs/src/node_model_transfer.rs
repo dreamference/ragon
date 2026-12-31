@@ -147,6 +147,20 @@ fn connect(
     })
 }
 
+/// Whether the node refused a request its forced command does not know: exit code 2, or 1 with the
+/// refusal's words, because PowerShell as sshd's shell ends with 1 for every program that failed
+/// (dreamference/node/node_refusal.py).
+fn refused(code: Option<i32>, stderr: &[u8]) -> bool {
+    code == Some(2)
+        || code == Some(1)
+            && String::from_utf8_lossy(stderr).lines().any(|line| {
+                ["ragon node", "ragon-admin node"].iter().any(|program| {
+                    line.strip_prefix(program)
+                        .is_some_and(|rest| rest.starts_with(" serve-job: this key may only ask for Ragon node operations "))
+                })
+            })
+}
+
 fn send(peer: &str, key: &str) -> Result<()> {
     use crate::node::{Browser, MdnsBrowser};
     let jobs = ragon_supervisor::job_cli::default_jobs_dir();
@@ -182,7 +196,7 @@ fn send(peer: &str, key: &str) -> Result<()> {
     let probe = ssh(format!("model-sync-version {key}"), false)
         .stdin(Stdio::null())
         .output()?;
-    if probe.status.code() == Some(2) {
+    if refused(probe.status.code(), &probe.stderr) {
         source.verify()?;
         let mut child = ssh(
             format!("model-receive {key} {}", source.archive_bytes()),
@@ -382,7 +396,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #5513"]
     fn powershell_refusal_falls_back_to_the_legacy_model_receiver() -> Result<()> {
         use crate::night_send::tests::{NODE, OldPairing};
         use std::{fs, os::unix::fs::PermissionsExt};
