@@ -13,6 +13,7 @@ from dreamference.config.labs_switch import LabsSwitch
 TABLE: Final[str] = "labs"
 DIFFUSION_SIDECAR: Final[str] = "diffusion_sidecar"
 SHARED_THROTTLE: Final[str] = "shared_throttle"
+ASK_RELEASE_FACTS: Final[str] = "ask_release_facts"
 
 
 SWITCHES: Final[tuple[LabsSwitch, ...]] = (
@@ -28,6 +29,11 @@ SWITCHES: Final[tuple[LabsSwitch, ...]] = (
         "Use the same password throttle for every sign-in client on the primary.",
         "Switch it off here and restart the primary accounts service.",
         table="accounts",
+    ),
+    LabsSwitch(
+        ASK_RELEASE_FACTS,
+        "Give new Ask threads a short list of product capabilities from the installed release.",
+        "Switch it off here. New Ask threads return to the original prompt.",
     ),
 )
 ENGLISH: Final[dict[str, str]] = {

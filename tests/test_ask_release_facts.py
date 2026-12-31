@@ -17,7 +17,7 @@ def test_ask_release_facts_match_the_release_docs():
     assert "images are not supported on the Metal backend" in rows[0][2]
     assert "kept on your machine (Linux)" in rows[1][2]
     for scope, source, fact in rows:
-        assert scope in {"all", "macos"}
+        assert scope in {"all", "linux", "macos"}
         assert source in {"docs/nodes/mac.md", "docs/extend/documents.md"}
         assert fact and fact in " ".join((ROOT / source).read_text(encoding="utf-8").split()), (
             f"{source} no longer supports Ask fact: {fact}"

@@ -1,0 +1,7 @@
+all	docs/nodes/mac.md	The Metal backend serves text requests only and refuses image attachments with an HTTP 400 error (`"images are not supported on the Metal backend"`).
+all	docs/extend/documents.md	Ask about your own files and get answers that cite the page they came from. The index is built and kept on your machine (Linux).
+linux	docs/extend/documents.md	Indexing and search open no connection: `ragon-admin audit egress --docs` shows that, and both work at `/airgapped on`.
+macos	docs/nodes/mac.md	A Mac node needs an Apple M2 or later chip. M1 can be a client.
+macos	docs/nodes/mac.md	The audit (`ragon-admin audit egress` on Linux, `ragon audit egress` on Windows) runs on those two systems only, so a Mac node has no machine-checked proof that it opens no outside connection.
+macos	docs/nodes/mac.md	The web UI asks for a Ragon account, and a Mac node keeps no accounts, so nobody can sign in there.
+macos	docs/nodes/mac.md	Model sync, Night Shift and the private Git server do not run on a Mac node. Web search, image search and speech-to-text do ([sidecars](mac-sidecars.md)).

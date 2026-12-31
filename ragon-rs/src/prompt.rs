@@ -51,6 +51,47 @@ pub const HIGH_SWE: &str = include_str!("../prompts/high-swe.md");
 /// The `ask` text: answers and research, with sources, in a scratch folder.
 pub const ASK: &str = include_str!("../prompts/ask.md");
 
+const ASK_RELEASE_FACTS: &str = include_str!("../prompts/ask-facts.tsv");
+const ASK_RELEASE_FACTS_MAX_BYTES: usize = 2048;
+
+fn ask_release_facts(os: &str) -> String {
+    let mut sheet = String::from(
+        "\n\n# Ragon capabilities in this release\n\n\
+         Use these release facts for Ragon support questions. A backend fact applies only to the named backend. \
+         Check live availability separately, and say when you cannot verify it.\n\n",
+    );
+    for row in ASK_RELEASE_FACTS.lines() {
+        let mut fields = row.splitn(3, '\t');
+        if let (Some(scope), Some(_source), Some(fact)) =
+            (fields.next(), fields.next(), fields.next())
+            && (scope == "all" || scope == os)
+        {
+            sheet.push_str("- ");
+            sheet.push_str(fact);
+            sheet.push('\n');
+        }
+    }
+    // Each token consumes at least one byte. Skip a sheet that exceeds the budget.
+    if sheet.len() > ASK_RELEASE_FACTS_MAX_BYTES {
+        return String::new();
+    }
+    sheet
+}
+
+fn ask_release_facts_setting(settings: &str) -> bool {
+    toml::from_str::<toml::Table>(settings)
+        .ok()
+        .and_then(|table| table.get("labs")?.get("ask_release_facts")?.as_bool())
+        .unwrap_or(false)
+}
+
+pub(crate) fn ask_release_facts_enabled(prompt: &Prompt) -> bool {
+    prompt.name == "ask"
+        && choice_file(None, ragon_node_locator::home_dir().as_deref())
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .is_some_and(|settings| ask_release_facts_setting(&settings))
+}
+
 /// What `chat` adds to `ask` for a phone chat (specs/DREAMFERENCE_RAGON_CHAT.md §16.3): short,
 /// bounded, `ragon-search` first, no sleep-and-retry, and no clarifying questions on the phone.
 pub const CHAT_BLOCK: &str = include_str!("../prompts/chat.md");
@@ -378,6 +419,8 @@ pub struct Parts {
     pub rg_installed: bool,
     /// How to read an output moved out of context, when masking is on (mask.rs).
     pub masking: String,
+    /// The release capability sheet steer for Ask.
+    pub ask_release_facts: bool,
 }
 
 /// The whole system prompt a session under `prompt` receives.
@@ -409,6 +452,9 @@ pub fn compose(prompt: &Prompt, parts: &Parts) -> String {
     text.push_str(&parts.docs);
     text.push_str(&parts.glossary);
     text.push_str(&parts.masking);
+    if prompt.name == "ask" && parts.ask_release_facts {
+        text.push_str(&ask_release_facts(std::env::consts::OS));
+    }
     if let Core::CodexWith(extra) = &prompt.core {
         text.push_str(extra);
     }
@@ -550,6 +596,7 @@ pub async fn current_parts(codex_home: &Path, prompt: &Prompt, dir: &Path) -> Pa
         docs,
         rg_installed: code_index::rg_installed(),
         masking: crate::mask::instruction(crate::mask::enabled_now()).to_string(),
+        ask_release_facts: ask_release_facts_enabled(prompt),
         ..Default::default()
     }
 }
@@ -658,6 +705,50 @@ mod tests {
 
     fn parts(email: &str, code: &str) -> Parts {
         Parts { email: email.to_string(), code: code.to_string(), rg_installed: true, ..Default::default() }
+    }
+
+    #[test]
+    fn ask_release_facts_are_opt_in_and_off_preserves_prompt_bytes() {
+        let mut parts = Parts {
+            docs: "\n\n# Your documents\n".to_string(),
+            masking: "\n\nMasked outputs.\n".to_string(),
+            ..parts("Email block.", "\n\nCode block.")
+        };
+        let before = code_index::search_habit(
+            &(ASK.trim_end().to_string() + crate::WEB_ACCESS_INSTRUCTIONS + crate::windows_tls_note()),
+            code_index::named_in(&parts.code),
+            parts.rg_installed,
+        ) + &parts.email + &parts.code + &parts.docs + &parts.glossary + &parts.masking;
+        let ask = Prompt::ask();
+        let other = Prompt::chat();
+        let other_before = compose(&other, &parts);
+        for settings in [
+            "",
+            "[labs]\nask_release_facts = false",
+            "[labs]\nask_release_facts = \"true\"",
+            "[labs",
+        ] {
+            parts.ask_release_facts = ask_release_facts_setting(settings);
+            assert!(!parts.ask_release_facts);
+            assert_eq!(compose(&ask, &parts), before);
+        }
+        parts.ask_release_facts = ask_release_facts_setting("[labs]\nask_release_facts = true");
+        assert!(parts.ask_release_facts);
+        let on = compose(&ask, &parts);
+        assert!(on.strip_prefix(&before).unwrap().starts_with("\n\n# Ragon capabilities in this release"));
+        assert_eq!(compose(&other, &parts), other_before);
+    }
+
+    #[test]
+    fn ask_release_facts_select_platform_rows_and_fit_the_budget() {
+        for os in ["linux", "macos", "windows"] {
+            let sheet = ask_release_facts(os);
+            assert!(sheet.contains("images are not supported on the Metal backend"));
+            assert!(sheet.contains("kept on your machine (Linux)"));
+            assert_eq!(sheet.contains("Night Shift"), os == "macos");
+            assert_eq!(sheet.contains("both work at"), os == "linux");
+            assert!(sheet.len() <= ASK_RELEASE_FACTS_MAX_BYTES);
+        }
     }
 
     #[test]

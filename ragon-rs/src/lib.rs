@@ -1372,6 +1372,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         glossary,
         rg_installed: code_index::rg_installed(),
         masking: mask::instruction(masking || digest::hide_old_now()).to_string(),
+        ask_release_facts: prompt::ask_release_facts_enabled(&chosen.prompt),
     };
     airgapped::prune_session_files();
     adapter::prune_session_files();

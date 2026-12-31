@@ -3181,3 +3181,5 @@
 /runs/6657.sh @dreamference/nodes
 /runs/5951.sh                                      @dreamference/desktop
 /tests/test_ask_release_facts.py                   @dreamference/agent
+/ragon-rs/prompts/ask-facts.tsv                     @dreamference/agent
+/runs/5672.sh                                      @dreamference/agent
