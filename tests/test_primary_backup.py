@@ -793,10 +793,52 @@ def test_a_scheduled_backup_without_codex_home_still_reports_the_custom_history(
     assert str(custom_home) in backups.run()["summary"]
 
     monkeypatch.delenv("CODEX_HOME")
-    assert str(custom_home) in backups.run(scheduled=True)["summary"]
+    summary = backups.run(scheduled=True)["summary"]
+    assert str(custom_home) in summary and "last seen" in summary
 
     monkeypatch.setenv("CODEX_HOME", str(backups.home / ".ragon"))
     assert "CODEX_HOME" not in backups.run()["summary"]
+
+
+def test_an_upgraded_backup_timer_reports_unknown_custom_history(standalone_backups, monkeypatch):
+    backups = standalone_backups
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    state = backups._state()
+    state.update(schedule={"every": "day", "at": "12:00"}, since="2026-12-01T11:00:00+00:00")
+    backups._save_state(state)
+    backups.clock = lambda: datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+    result = backups.tick()
+
+    assert result is not None and result["ok"], result
+    assert "could not confirm the active CODEX_HOME" in result["summary"]
+
+
+def test_a_known_custom_history_is_reported_without_reading_it(
+    standalone_backups, tmp_path, monkeypatch
+):
+    custom_home = tmp_path / "custom-history"
+    custom_home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(custom_home))
+
+    result = standalone_backups.run()
+
+    assert result["ok"] and str(custom_home) in result["summary"], result
+
+
+def test_an_invalid_codex_home_does_not_break_backup_or_schedule(
+    standalone_backups, tmp_path, monkeypatch
+):
+    backups = standalone_backups
+    custom_home = tmp_path / "custom-history"
+    custom_home.symlink_to(custom_home, target_is_directory=True)
+    monkeypatch.setenv("CODEX_HOME", str(custom_home))
+    monkeypatch.setattr(backups, "systemctl", lambda args: 0)
+
+    backups.set_schedule("day", "12:00")
+    result = backups.run()
+
+    assert result["ok"] and "could not confirm the active CODEX_HOME" in result["summary"], result
 
 
 @pytest.mark.skipif(
