@@ -1588,7 +1588,7 @@ impl Daemon {
                 let input = agent::turn_input(&text, &images);
                 self.start_turn(None, thread, input).await;
             }
-            Action::Interrupt { thread, turn } => self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Interrupt { thread }).await,
+            Action::Interrupt { thread, turn } => self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Interrupt { thread, turn }).await,
             Action::EndCommands { thread, items } => self.list_terminals(thread, items, None).await,
             Action::AnswerApproval { id, result } => {
                 if let Some(agent) = self.agent.as_mut()

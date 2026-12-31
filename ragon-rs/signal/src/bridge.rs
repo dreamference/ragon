@@ -360,9 +360,9 @@ pub enum AgentEvent {
     Delta { thread: String, text: String },
     TurnCompleted { thread: String, error: Option<String> },
     /// The server took the `turn/interrupt` for this thread.
-    Interrupted { thread: String },
+    Interrupted { thread: String, turn: String },
     /// The server refused it: the turn runs on.
-    InterruptFailed { thread: String, error: String },
+    InterruptFailed { thread: String, turn: String, error: String },
     Approval { id: Value, thread: String, turn: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, host: Option<String>, reason: Option<String>, item: String, files: Vec<FileChange> },
     /// The files the change `item` is about are others than before; its approval carries them.
     FilesProposed { thread: String, item: String },
@@ -1463,12 +1463,12 @@ impl Bridge {
                     answer.push_str(&text);
                 }
             }
-            AgentEvent::Interrupted { thread } => {
+            AgentEvent::Interrupted { thread, .. } => {
                 if matches!(&self.phase, Phase::Running { thread: t, .. } if *t == thread) && std::mem::take(&mut self.stop_unsaid) {
                     actions.push(Action::Notice("Stopped.".to_string()));
                 }
             }
-            AgentEvent::InterruptFailed { thread, error } => {
+            AgentEvent::InterruptFailed { thread, error, .. } => {
                 if let Phase::Running { thread: running, stopping, .. } = &mut self.phase
                     && *running == thread
                     && std::mem::take(&mut self.stop_unsaid)
@@ -2148,7 +2148,7 @@ mod tests {
         assert!(!stop.iter().any(|a| matches!(a, Action::Interrupt { .. })));
         let started = b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
         assert_eq!(started, vec![Action::Interrupt { thread: "t1".to_string(), turn: "u1".to_string() }]);
-        assert_eq!(notices(&b.on_agent(AgentEvent::Interrupted { thread: "t1".to_string() }, 0)), vec!["Stopped."]);
+        assert_eq!(notices(&b.on_agent(AgentEvent::Interrupted { thread: "t1".to_string(), turn: "u1".to_string() }, 0)), vec!["Stopped."]);
         b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "partial".to_string() }, 0);
         let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some("interrupted".to_string()) }, 0);
         // What was written is kept, marked (MOONSHOT D9); no error line.

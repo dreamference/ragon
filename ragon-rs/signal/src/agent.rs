@@ -61,7 +61,7 @@ pub enum Pending {
     /// A page of the thread's background terminals, asked for to end those `items` started.
     Terminals { thread: String, items: Vec<String> },
     /// The owner's or the bounds' `turn/interrupt`: whether it was taken.
-    Interrupt { thread: String },
+    Interrupt { thread: String, turn: String },
     Other,
 }
 
@@ -149,8 +149,8 @@ impl Translator {
                         let cursor = message.pointer("/result/nextCursor").and_then(Value::as_str).map(str::to_string);
                         vec![Translated::EndTerminals { thread, items, processes, cursor }]
                     }
-                    (Pending::Interrupt { thread }, None) => vec![Translated::Event(AgentEvent::Interrupted { thread })],
-                    (Pending::Interrupt { thread }, Some(error)) => vec![Translated::Event(AgentEvent::InterruptFailed { thread, error })],
+                    (Pending::Interrupt { thread, turn }, None) => vec![Translated::Event(AgentEvent::Interrupted { thread, turn })],
+                    (Pending::Interrupt { thread, turn }, Some(error)) => vec![Translated::Event(AgentEvent::InterruptFailed { thread, turn, error })],
                     _ => Vec::new(),
                 }
             }
