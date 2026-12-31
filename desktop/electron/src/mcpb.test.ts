@@ -257,4 +257,13 @@ describe("installBundle, listBundles, removeBundle", () => {
     await removeBundle(codexHome, "notes-search");
     await expect(removeBundle(codexHome, "../x")).rejects.toThrow(/not a bundle name/);
   });
+  it.fails("#6791 sweeps what an interrupted install left, and brings the stranded bundle back", async () => {
+    await installBundle(bundle(good()), codexHome, places, { expected: "notes-search", values: { root: "/n" }, replace: false, platform: "linux" });
+    const root = path.join(codexHome, "mcpb");
+    // Cut off between moving the old folder aside and moving the new one in.
+    fs.renameSync(path.join(root, "notes-search"), path.join(root, ".notes-search.0b8f6a52-4c1d-4e7a-9a3b-2f6d1c0e9b47.old"));
+    fs.mkdirSync(path.join(root, ".notes-search.5d2c9e10-7b3a-4f68-8c21-6a4e0d9f1b35.partial", "server"), { recursive: true });
+    expect((await listBundles(codexHome)).map((entry) => entry.name)).toEqual(["notes-search"]);
+    expect(fs.readdirSync(root)).toEqual(["notes-search"]);
+  });
 });
