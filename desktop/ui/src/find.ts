@@ -51,6 +51,7 @@ function position(run: Text[], at: number): [Text, number] {
   return [run[index], at];
 }
 
+const PROSE_BLOCK = "p, li, td, th, h1, h2, h3, h4, h5, h6";
 const COLLAPSIBLE_SPACE = /[ \t\n\r\f]+/g;
 
 /** Up to FIND_MATCH_LIMIT matches under `root`, in document order. */
@@ -59,18 +60,19 @@ export function findRanges(root: Element, query: string): Range[] {
   if (!query.trim()) return ranges;
   for (const run of textRuns(root)) {
     const source = run.map((node) => node.data).join("");
-    // Paragraphs collapse HTML whitespace. Keep the original offsets for the DOM Range,
+    // Prose blocks collapse HTML whitespace. Keep the original offsets for the DOM Range,
     // including any whitespace that spans more than one text node.
-    const paragraph = run[0].parentElement?.closest("p");
+    const parent = run[0].parentElement;
+    const collapseWhitespace = parent?.closest(PROSE_BLOCK) && !parent.closest("pre, .item.user");
     const gaps: { at: number; extra: number }[] = [];
     let removed = 0;
-    const text = paragraph ? source.replace(COLLAPSIBLE_SPACE, (space: string, offset: number) => {
+    const text = collapseWhitespace ? source.replace(COLLAPSIBLE_SPACE, (space: string, offset: number) => {
       const extra = space.length - 1;
       if (extra) gaps.push({ at: offset - removed, extra });
       removed += extra;
       return " ";
     }) : source;
-    const needle = paragraph ? query.replace(COLLAPSIBLE_SPACE, " ") : query;
+    const needle = collapseWhitespace ? query.replace(COLLAPSIBLE_SPACE, " ") : query;
     let gap = 0;
     let extra = 0;
     const sourceBoundary = (offset: number) => {
