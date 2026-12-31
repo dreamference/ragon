@@ -786,6 +786,48 @@ fn a_discard_that_could_not_remove_the_entry_can_be_tried_again() {
     assert_discarded(&rig, &repo);
 }
 
+/// #6685: a discard that could not delete the branch keeps what it saved: the next one does not move that ref.
+#[test]
+#[ignore = "bug #6685"]
+fn a_second_discard_after_a_failed_branch_delete_keeps_the_first_snapshot() {
+    let (rig, repo, first) = run_whose_branch_could_not_be_deleted();
+    assert_discarded(&rig.0, &repo);
+    assert_kept(&repo, &first);
+}
+
+/// #6685: the same when the branch has a new commit by then: the snapshot and that commit both keep a ref.
+#[test]
+#[ignore = "bug #6685"]
+fn a_second_discard_keeps_the_first_snapshot_and_a_newer_branch_tip() {
+    let (rig, repo, first) = run_whose_branch_could_not_be_deleted();
+    let branch = "refs/heads/automation/fix-answer/run-42";
+    let newer = git_cmd(&repo, &["commit-tree", "HEAD^{tree}", "-p", branch, "-m", "newer"]).trim().to_string();
+    git_cmd(&repo, &["update-ref", branch, &newer]);
+    assert_discarded(&rig.0, &repo);
+    assert_kept(&repo, &first);
+    assert_kept(&repo, &newer);
+}
+
+/// A discard of a run with uncommitted files that answered 500 on a locked branch ref, the lock gone
+/// since. Answers the rig with its folder, the repository and the snapshot of that first discard.
+fn run_whose_branch_could_not_be_deleted() -> ((Rig, TempDir), std::path::PathBuf, String) {
+    let (rig, work, repo, wt) = run_without_its_folder();
+    std::fs::write(wt.join("lib.rs"), "uncommitted\n").unwrap();
+    let lock = repo.join(".git/refs/heads/automation/fix-answer/run-42.lock");
+    std::fs::write(&lock, "").unwrap();
+    let refused = call(&rig, "POST", "/api/automations/runs/run-42/discard", &[], Value::Null);
+    assert_eq!(refused.status, 500, "{:?}", refused.body);
+    std::fs::remove_file(&lock).unwrap();
+    let first = git_cmd(&repo, &["rev-parse", "refs/ragon/snapshots/run-42"]).trim().to_string();
+    assert_eq!(git_cmd(&repo, &["show", &format!("{first}:lib.rs")]).trim(), "uncommitted");
+    ((rig, work), repo, first)
+}
+
+fn assert_kept(repo: &std::path::Path, commit: &str) {
+    let refs = git_cmd(repo, &["for-each-ref", "--contains", commit, "refs/ragon/snapshots"]);
+    assert!(!refs.trim().is_empty(), "no ref keeps {commit}");
+}
+
 #[test]
 fn a_worktree_outside_the_managed_folder_is_refused_by_apply_discard_and_diff() {
     let (rig, work, repo, _) = managed_rig("run-1");
