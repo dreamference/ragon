@@ -84,6 +84,8 @@ def _say(*parts: object) -> None:
 
 DEFAULT_MAX_MODEL_LEN: Final[int] = 16384
 SPECULATIVE_CONFIG_KEY: Final[str] = "speculative_config"
+# The option of an engine's command whose value no printed line carries.
+API_KEY_OPTION: Final[str] = "--api-key"
 # Told the context (tokens) a start settles on, and None whenever it is not known: the Admin job
 # keeps the last word in its record, so that a retry never has to read it back from a log that is cut.
 CONTEXT_SINK: Final[ContextVar[Callable[[int | None], None] | None]] = ContextVar(
@@ -3168,7 +3170,7 @@ class VLLMServerManager:
                 cmd = self._hand_over_adapters(cmd, launch, gate)
                 cmd = self._take_public_port(cmd, launch, revision, gate)
                 self._withdraw_unserved_adapters(cmd, port)
-            _say(f"🚀 Starting GB10 vLLM Server: {' '.join(cmd)}")
+            _say(f"🚀 Starting GB10 vLLM Server: {self._printed_command(cmd)}")
             if in_docker:
                 if recorded:
                     self._guard_load(container_name)
@@ -3342,6 +3344,17 @@ class VLLMServerManager:
         if not self._another_gate_runs(port):
             ModelGate.stop_web()  # One left from a launch with the gate.
         return cmd
+
+    @staticmethod
+    def _printed_command(cmd: list[str]) -> str:
+        """The engine's command as the one line a start prints, with the key's value replaced.
+
+        The line is kept in terminal output and unit journals; `cmd` itself is what is run.
+        """
+        return " ".join(
+            "<hidden>" if before == API_KEY_OPTION else part
+            for before, part in zip(["", *cmd], cmd, strict=False)
+        )
 
     @staticmethod
     def _engine_env(hf_token: str | None) -> dict[str, str]:

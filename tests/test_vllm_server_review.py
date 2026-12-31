@@ -425,7 +425,6 @@ def test_after_a_refused_unload_the_next_load_tries_another_adapter(tmp_path):
 PLAIN_KEY = "review-engine-key-value"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6771: the start line holds the engine's key")
 @pytest.mark.parametrize(
     ("model", "engine"), [("qwen2.5-coder-32b", None), (DEFAULT_MODEL_ALIAS, "sglang")]
 )
