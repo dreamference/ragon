@@ -186,7 +186,10 @@ MESSAGES: Final[dict[str, str]] = {
     "backup.left_out": " Not in this backup: {why}.",
     "backup.not_restored": " Not restored: {why}.",
     "backup.discovery_stale": (
-        " The other nodes are still told this machine's old node id: run `ragon-admin node enable`."
+        "Could not refresh discovery. Check the installed node service record and retry the restore."
+    ),
+    "backup.discovery_no_id": (
+        "Could not refresh discovery. The restored node ID is unavailable. Retry the restore."
     ),
     "backup.folders_kept": " {count} files in the users' folders were there already and were kept.",
     "backup.set_aside": " The identity files this machine had were moved to {folder}.",
@@ -2143,11 +2146,7 @@ class AdminBackups:
         if AUTHORITY in done and passphrase:
             self._note_restored_authority(passphrase)
         if IDENTITY in done:
-            from dreamference.node.node_identity import NodeIdentity
-            from dreamference.node.node_service_file import NodeServiceFile
-
-            if NodeServiceFile.update(node_id=NodeIdentity.read()) is False:
-                notes.append(MESSAGES["backup.discovery_stale"])
+            self._refresh_restored_discovery()
             self._note_due(None)  # the last step: until here a retry does each one again
         self._note(RESTORE_FROM, None)
         summary = MESSAGES["backup.restored"].format(file=name, created_at=created_at)
@@ -2166,6 +2165,21 @@ class AdminBackups:
                 "keyKept": key_kept,
             },
         }
+
+    @staticmethod
+    def _refresh_restored_discovery() -> None:
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.node.node_service_file import NodeServiceFile
+
+        node = NodeIdentity.read()
+        if node is None:
+            raise BackupError(MESSAGES["backup.discovery_no_id"])
+        try:
+            updated = NodeServiceFile.update(node_id=node)
+        except (OSError, ValueError) as error:
+            raise BackupError(MESSAGES["backup.discovery_stale"]) from error
+        if updated is False:
+            raise BackupError(MESSAGES["backup.discovery_stale"])
 
     def _note_restored_authority(self, passphrase: str) -> None:
         """The next backups hold the authority only when their passphrase is the one it has."""

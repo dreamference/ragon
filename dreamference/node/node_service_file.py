@@ -305,17 +305,24 @@ class NodeServiceFile:
         return None, ClusterName.label(), None
 
     @classmethod
-    def read(cls) -> dict[str, str] | None:
-        """Reads the installed file back.
+    def read(cls, *, strict: bool = False) -> dict[str, str] | None:
+        """Reads the installed records, or returns None when there is no advertisement.
 
-        Returns:
-        Optional[Dict[str, str]]: The installed file's records, or None when the node is not
-        advertised.
+        With strict=True, only a missing file is treated as absent. An inaccessible or invalid
+        installed record raises OSError or ValueError.
         """
         try:
-            return cls.parse(cls.service_path.read_text(encoding="utf-8"))
-        except OSError:
+            text = cls.service_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return None
+        except OSError:
+            if strict:
+                raise
+            return None
+        current = cls.parse(text)
+        if strict and (current is None or NODE_RECORD not in current):
+            raise ValueError("Invalid installed node service record")
+        return current
 
     @classmethod
     def write(cls, text: str) -> bool:
@@ -406,7 +413,7 @@ class NodeServiceFile:
             file was rewritten or already said so, False when it could not be written.
         """
         with cls.locked():
-            current = cls.read()
+            current = cls.read(strict=True) if node_id is not None else cls.read()
             if current is None or NODE_RECORD not in current:
                 return None
             if expected_port is not None and current.get("port") != str(expected_port):
@@ -422,7 +429,7 @@ class NodeServiceFile:
             role, cluster, primary = cls.place(current, new_state, leads)
             text = cls.render(
                 port=int(port if port is not None else current["port"]),
-                node_id=node_id or current["node"],
+                node_id=current["node"] if node_id is None else node_id,
                 version=version or current.get("version", ""),
                 state=new_state,
                 web_port=(int(current["web"]) if current.get("web", "").isdigit() else None)
