@@ -438,5 +438,8 @@ def test_the_fetch_keeps_the_keep_time_the_node_stamped(monkeypatch):
     monkeypatch.setattr(NodePairing, "run", classmethod(run))
 
     assert NodeJobSender._receive({"node": "n1"}, job_id, check_out=False)
+    # Nothing is worked out here from this machine's clock: the node's stamp comes with its list.
+    assert NodeJobSender._sent(job_id)["prune_after"] == unfetched["prune_after"]
+    assert NodeJobSender.sent_ids() == [job_id]
 
     assert NodeJobSender._sent(job_id)["prune_after"] == stamped["prune_after"]
