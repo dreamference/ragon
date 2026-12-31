@@ -95,13 +95,22 @@ for number in 0 1; do
         a_real_chromium_with_its_background_traffic_off_asks_for_no_host; do
         run_case "$number-$name" "$smoke" "$name" || failed=1
     done
-    # #5013's open question, for its record only: is the time-out of the first case that of a session over ssh?
-    for name in the_air_gap_ends_a_real_chromium_that_no_call_is_using real_chromium_gates_hold_over_the_devtools_pipe; do
-        if run_case "$number-$name" "$smoke" "$name"; then
-            echo "OBSERVED #5013 browser $number $name: passed"
-        else
-            echo "OBSERVED #5013 browser $number $name: failed (no part of this verdict)"
-        fi
+    # #5013's open question, for its record only: why does the first page time out? These cases give the browser
+    # an empty HOME, where macOS finds no keychain.
+    for variant in as-it-is mock-keychain own-home; do
+        wrapper=$fixture/$number-$variant.sh browser_log=$RUN_EVIDENCE/$number-$variant-browser.txt
+        words='' environment=''
+        [[ $variant != mock-keychain ]] || words=--use-mock-keychain
+        [[ $variant != own-home ]] || environment="export HOME='$HOME';"
+        printf "#!/bin/sh\n%s exec '%s' --enable-logging=stderr %s \"\$@\" 2>>'%s'\n" \
+            "$environment" "$PROOF_BROWSER" "$words" "$browser_log" > "$wrapper"
+        chmod 700 "$wrapper"
+        for name in the_air_gap_ends_a_real_chromium_that_no_call_is_using \
+            real_chromium_gates_hold_over_the_devtools_pipe; do
+            said=passed
+            RAGON_BROWSER_EXECUTABLE=$wrapper run_case "$number-$variant-$name" "$smoke" "$name" || said='failed (no part of this verdict)'
+            echo "OBSERVED #5013 browser $number $variant $name: $said"
+        done
     done
 done
 

@@ -5,6 +5,7 @@
 # A push to a hosted-proofs/** branch starts it (GitHub offers a hand run only for a workflow that the default
 # branch has). It writes nothing to the repository and uses no secret of it; the run's own token reads the
 # uploads. The scripts are this branch's; everything they prove is CANDIDATE's.
+# A commit message with `Only: JOB, JOB` runs just those jobs.
 name: Hosted proofs
 
 on:
@@ -30,6 +31,7 @@ env:
 jobs:
   windows-1350:
     name: "#1350 scheduled automations (Windows)"
+    if: ${{ !contains(github.event.head_commit.message, 'Only:') || contains(github.event.head_commit.message, 'windows-1350') }}
     runs-on: windows-latest
     timeout-minutes: 100
     env:
@@ -86,7 +88,7 @@ jobs:
           Set-Location $work
           & pwsh -NoProfile -File "$env:RUN_REPO\runs\1350.ps1" | Tee-Object -Variable said
           $code = $LASTEXITCODE
-          if ($code -ne 0 -or $said[-1] -cne "RUN-RESULT issue=1350 result=PASS platform=windows head=$env:CANDIDATE needs=none") {
+          if ($code -ne 0 -or @($said)[-1] -cne "RUN-RESULT issue=1350 result=PASS platform=windows head=$env:CANDIDATE needs=none") {
             throw "no PASS receipt (exit $code)"
           }
       - name: The candidate's install.ps1
@@ -122,6 +124,7 @@ jobs:
 
   mac-3883:
     name: "#3883 advisor setup and the native server (Mac)"
+    if: ${{ !contains(github.event.head_commit.message, 'Only:') || contains(github.event.head_commit.message, 'mac-3883') }}
     runs-on: macos-15
     timeout-minutes: 70
     steps:
@@ -160,6 +163,7 @@ jobs:
 
   mac-586:
     name: "#586 #784 browser policy of an administrator (Mac)"
+    if: ${{ !contains(github.event.head_commit.message, 'Only:') || contains(github.event.head_commit.message, 'mac-586') }}
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -199,6 +203,7 @@ jobs:
 
   mac-201:
     name: "#201 alert and status page of the installed watchdog (Mac)"
+    if: ${{ !contains(github.event.head_commit.message, 'Only:') || contains(github.event.head_commit.message, 'mac-201') }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -233,6 +238,7 @@ jobs:
 
   windows-201:
     name: "#201 alert and status page of the installed watchdog (Windows)"
+    if: ${{ !contains(github.event.head_commit.message, 'Only:') || contains(github.event.head_commit.message, 'windows-201') }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -261,7 +267,7 @@ jobs:
           $code = $LASTEXITCODE
           $said = @(Get-Content evidence\console.log)
           if (-not ($said -match 'alerts: sent with nothing else running, held by air-gap and revocation')) { throw "the alert cases did not run" }
-          if ($code -ne 0 -or $said[-1] -cne "RUN-RESULT issue=201 result=PASS platform=Windows-AMD64 head=$env:CANDIDATE needs=clean-install") {
+          if ($code -ne 0 -or @($said)[-1] -cne "RUN-RESULT issue=201 result=PASS platform=Windows-AMD64 head=$env:CANDIDATE needs=clean-install") {
             throw "no PASS receipt (exit $code)"
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -272,6 +278,7 @@ jobs:
 
   linux-196:
     name: "#196 watchdog against systemd (Linux)"
+    if: ${{ !contains(github.event.head_commit.message, 'Only:') || contains(github.event.head_commit.message, 'linux-196') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -306,6 +313,7 @@ jobs:
 
   mac-5416:
     name: "#5416 the installer's SSH consent (Mac, waits for its commit)"
+    if: ${{ !contains(github.event.head_commit.message, 'Only:') || contains(github.event.head_commit.message, 'mac-5416') }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
