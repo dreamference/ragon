@@ -38,6 +38,13 @@ export class NightController {
   }
 
   load = () => this.guarded(api => api.status(), status => this.set({ status, order: status.queue.map(task => task.id) }));
+  /** The read when a pause has run out. Nobody asked for it, so an order moved and not yet saved stays. */
+  reread = () => this.guarded(api => api.status(), status => {
+    const ids = status.queue.map(task => task.id), { order } = this.state;
+    const moved = order.join() !== this.state.status?.queue.map(task => task.id).join();
+    const kept = order.filter(id => ids.includes(id));
+    this.set({ status, order: moved ? [...kept, ...ids.filter(id => !kept.includes(id))] : ids });
+  });
   private act(work: (api: NightApi) => Promise<void>, ok: string) {
     return this.guarded(work, () => { this.set({ message: ok }); return this.load(); });
   }

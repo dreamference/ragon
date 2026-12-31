@@ -176,7 +176,7 @@ describe("a pause that runs out on an open page (#6567)", () => {
     }
   };
 
-  it.fails("expired_pause_switches_back_to_pause (#6567)", async () => {
+  it("expired_pause_switches_back_to_pause (#6567)", async () => {
     end = Date.now() + 1500;
     schedule.enabled = true;
     forgetEndedPause();

@@ -73,6 +73,15 @@ export function NightPage({ api, node, nodeId, offers }: { api: NightApi; node: 
   controller.target(nodeId, api);
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot, controller.snapshot);
   useEffect(() => { void controller.load(); }, [controller, api, nodeId]);
+  // Read again when the pause shown runs out. A browser ahead of the node's clock still reads the pause
+  // then, and asks again a little later.
+  useEffect(() => {
+    const end = Date.parse(state.status?.pausedUntil ?? "");
+    if (Number.isNaN(end)) return;
+    const left = end - Date.now();
+    const timer = setTimeout(() => void controller.reread(), Math.min(left > 0 ? left + 500 : 5_000, 2_147_483_647));
+    return () => clearTimeout(timer);
+  }, [controller, state.status]);
   if (!state.status) return <p role="status">{state.message ?? en.loading}</p>;
   const handlers: NightHandlers = {
     moveTask: (index, by) => controller.moveTask(index, by),
