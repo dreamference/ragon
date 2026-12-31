@@ -3,6 +3,7 @@
 import json
 import socket
 import subprocess
+import sys
 
 import pytest
 
@@ -55,6 +56,12 @@ def in_use(capsys):
     return json.loads(capsys.readouterr().out.splitlines()[-1])["in_use"]
 
 
+@pytest.mark.xfail(
+    sys.platform == "darwin",
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6628: a reserved port on macOS times out instead of refusing the connection",
+)
 def test_a_free_node_starts_its_first_model_and_then_keeps_it(host, capsys):
     assert in_use(capsys) == ""
     assert NodeServe.serve(f"first-model {KEY}") == 0
