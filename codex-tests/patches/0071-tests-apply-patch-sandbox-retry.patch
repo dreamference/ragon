@@ -2,7 +2,7 @@ diff --git a/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs b/codex-rs/co
 index ebfbe59..aaa34f2 100644
 --- a/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs
 +++ b/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs
-@@ -71,6 +71,128 @@ fn wants_no_sandbox_approval_granular_respects_sandbox_flag() {
+@@ -71,6 +71,144 @@ fn wants_no_sandbox_approval_granular_respects_sandbox_flag() {
      );
  }
  
@@ -114,8 +114,24 @@ index ebfbe59..aaa34f2 100644
 +
 +    let mut orchestrator = crate::tools::orchestrator::ToolOrchestrator::new();
 +    let mut runtime = ApplyPatchRuntime::new();
-+    let _ = orchestrator.run(&mut runtime, &req, &ctx).await;
++    let out = orchestrator
++        .run(&mut runtime, &req, &ctx)
++        .await
++        .expect("partial write returns failure output without sandbox retry")
++        .output;
 +    approver.abort();
++    assert_ne!(out.exec_output.exit_code, 0);
++    assert!(
++        out.exec_output.stderr.text.contains("second.txt")
++            && out
++                .exec_output
++                .stderr
++                .text
++                .contains("Already changed, do not apply these again:")
++            && out.exec_output.stderr.text.contains("first.txt"),
++        "unexpected stderr: {}",
++        out.exec_output.stderr.text
++    );
 +
 +    let mut cleanup_perms = std::fs::metadata(&second).expect("cleanup metadata").permissions();
 +    cleanup_perms.set_readonly(false);
