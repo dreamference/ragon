@@ -11,7 +11,10 @@ start_run 6016 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 cd "$fixture"
 cp -R "$RUN_REPO"/ragon-rs/{monitor,node-locator,safegit} .
 cargo test --manifest-path monitor/Cargo.toml -j "${CARGO_BUILD_JOBS:-4}" \
-    --lib checks::tests::a_weekly_limit_outlives_event_pruning_and_reports_its_reset -- --exact |
+    --lib -- --exact \
+    checks::tests::a_weekly_limit_outlives_event_pruning_and_reports_its_reset \
+    checks::tests::a_limit_lifted_early_stays_lifted_after_the_agent_leaves_the_table \
+    checks::tests::agents_that_resume_from_a_limit_on_different_days_do_not_reopen_it |
     tee "$RUN_EVIDENCE/tests.log"
-grep -q '1 passed; 0 failed' "$RUN_EVIDENCE/tests.log"
+grep -q '3 passed; 0 failed' "$RUN_EVIDENCE/tests.log"
 finish_run
