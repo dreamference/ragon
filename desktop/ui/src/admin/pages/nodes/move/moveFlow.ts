@@ -14,6 +14,7 @@ export interface MoveResult {
   ok: boolean;
   summary: string;
   primary: string;
+  companySignInCarried?: boolean;
   steps: { step: string; ok: boolean; summary: string }[];
   manual: string[];
 }
@@ -85,7 +86,10 @@ export async function start(transport: MoveTransport, primary: string, target: s
 /** The end page from the move's answer: moved, rolled back, or the manual steps for the nodes left behind. */
 export function ended(result: MoveResult | undefined, primary: string, target: string, name: (id: string) => string = id => id): MoveState {
   if (!result) return { phase: "failed", line: t.failed };
-  if (result.ok && result.primary === target) return { phase: "moved", target, line: t.moved(name(target)) };
+  if (result.ok && result.primary === target) {
+    const line = t.moved(name(target));
+    return { phase: "moved", target, line: result.companySignInCarried === true ? `${line} ${t.companySignInCarried}` : line };
+  }
   // The seal's answer was lost: the target is the primary and nothing was rolled back.
   if (result.primary === target) return { phase: "manual", line: t.unsealed(name(target)), manual: result.manual, steps: result.steps };
   if (result.manual.length > 0) return { phase: "manual", line: t.notRolledBack, manual: result.manual, steps: result.steps };

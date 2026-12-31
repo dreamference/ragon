@@ -408,6 +408,9 @@ machine the primary. The nodes accept it without being paired again. Each comput
 
 What to know:
 
+- **Company sign-in:** A current backup carries the provider setup with the accounts inside the
+  encrypted backup. Admin confirms when the setup was carried over. If you restore an older backup
+  that lacks the required key, Admin asks you to [set up company sign-in again](enterprise-sign-in.md).
 - **If the restore stops halfway,** start it again with the same backup and passphrase. It finishes
   what is left.
 - **The passphrase is the only way to the certificate authority.** Nothing on the primary can open

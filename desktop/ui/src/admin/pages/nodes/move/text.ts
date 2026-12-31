@@ -31,6 +31,7 @@ export const moveText = localized({
     verify: "Every secondary follows",
     seal: "The new primary stops taking the old one's orders",
   } as Record<string, string>,
+  companySignInCarried: "Company sign-in setup was carried over.",
   moved: (to: string) => msg("{to} is the primary now. Open Admin mode on {to} to continue.", { to }),
   rolledBack: (from: string) => msg("The move failed and was rolled back. {from} is still the primary.", { from }),
   notRolledBack: "The move failed and some nodes could not be set back. Run these at each node:",

@@ -10,6 +10,7 @@ consumed once across processes and restarts. None of these tables is part of `us
 import hashlib
 import json
 import secrets
+import sqlite3
 import time
 from collections.abc import Callable
 from typing import Any, Final
@@ -64,6 +65,20 @@ class AccountsEnterpriseStore:
         self.box = EnterpriseSecretBox(store.path.parent / SECRET_KEY_FILE)
         self.db.executescript(SCHEMA)
         self.db.commit()
+
+    @staticmethod
+    def has_setup(db: sqlite3.Connection) -> bool:
+        """Whether a database has an enterprise configuration with a stored credential."""
+        table = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'enterprise_config'"
+        ).fetchone()
+        return (
+            table is not None
+            and db.execute(
+                "SELECT 1 FROM enterprise_config WHERE secret IS NOT NULL LIMIT 1"
+            ).fetchone()
+            is not None
+        )
 
     @classmethod
     def digest(cls, value: str) -> str:

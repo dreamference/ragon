@@ -47,6 +47,8 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import IO, Any, ClassVar, Final
 
+from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_BYTES, SECRET_KEY_FILE
+from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.admin.fleet_busy_error import FleetBusyError
 from dreamference.admin.fleet_transport import FleetTransport
 from dreamference.node.service_key import WINDOWS_OS_NAME, is_private_path, set_windows_acl
@@ -125,6 +127,7 @@ FILES: Final[tuple[str, ...]] = (
     "advertise",
     "primaryKey",
     "accounts",
+    "enterpriseKey",
     "signingKey",
     "jwtNext",
     "jwtRetiring",
@@ -140,7 +143,8 @@ FOLLOWER_FILES: Final[tuple[str, ...]] = ("advertise", "primaryKey")
 # The files that hold a secret: on Windows, whatever mode the snapshot recorded (NTFS reports a
 # synthesized 0666/0444), a restore leaves each with a private ACL.
 SECRET_FILES: Final[frozenset[str]] = frozenset(
-    {"accounts", "signingKey", "jwtNext", "jwtRetiring", "jwtState"} | {"envelopeKey", "ticketKey"}
+    {"accounts", "enterpriseKey", "signingKey", "jwtNext", "jwtRetiring", "jwtState"}
+    | {"envelopeKey", "ticketKey"}
 )
 SQLITE_SIDECARS: Final[tuple[str, ...]] = ("-journal", "-wal", "-shm")
 ACCOUNTS: Final[str] = "accounts"
@@ -212,6 +216,8 @@ TEXT: Final[dict[str, str]] = {
     ),
     "manual_helper": "On {node}: sudo ragon-admin host root-helper install",
     "moved": "{new} is the primary now; every node follows it and {old} is a secondary.",
+    "company_carried": "Company sign-in setup was carried over.",
+    "company_key_missing": "Set up company sign-in again before moving the primary.",
     "reconnect": "Open Admin mode on {new} to continue.",
     "no_ticket_key": "{node} has a root helper but this primary has no ticket key to move.",
     "not_wired": "This node cannot run {step} yet.",
@@ -598,13 +604,17 @@ class MovePrimary:
         if progress is not None:
             progress(100, "done")
         summary = TEXT["moved"].format(new=move["target"], old=move["own"])
-        return cls.answer(
+        answer = cls.answer(
             ok=True,
             summary=f"{summary} {TEXT['reconnect'].format(new=move['target'])}",
             primary=move["target"],
             steps=move["lines"],
             manual=move["manual"],
         )
+        if move.get("companySignInCarried"):
+            answer["summary"] += f" {TEXT['company_carried']}"
+            answer["companySignInCarried"] = True
+        return answer
 
     @classmethod
     def unknown(cls, move: dict[str, Any], summary: str) -> Answer:
@@ -837,9 +847,14 @@ class MovePrimary:
     @classmethod
     def step_accounts(cls, move: dict[str, Any]) -> None:
         """The accounts go from the old primary to the new one."""
-        accounts = cls.ask(move, move["own"], ACCOUNTS_EXPORT).get("accounts", "")
+        exported = cls.ask(move, move["own"], ACCOUNTS_EXPORT)
+        transfer = {
+            "accounts": exported.get("accounts", ""),
+            "enterpriseKey": exported.get("enterpriseKey", ""),
+        }
         cls.restore_later(move, move["target"])
-        cls.ask(move, move["target"], ACCOUNTS_TAKE, {"accounts": accounts})
+        taken = cls.ask(move, move["target"], ACCOUNTS_TAKE, transfer)
+        move["companySignInCarried"] = taken.get("companySignInCarried") is True
 
     @classmethod
     def step_bridges(cls, move: dict[str, Any]) -> None:
@@ -1044,6 +1059,7 @@ class MovePrimary:
             "advertise": NodeSettings.path(),
             "primaryKey": NodeAdminHop.primary_key_path(),
             "accounts": accounts,
+            "enterpriseKey": accounts.with_name(SECRET_KEY_FILE),
             "signingKey": accounts.parent / KEY_FILE,
             "jwtNext": accounts.parent / NEXT_FILE,
             "jwtRetiring": accounts.parent / RETIRING_FILE,
@@ -1187,7 +1203,8 @@ class MovePrimary:
     @classmethod
     def node_accounts_export(cls, _inputs: Mapping[str, Any]) -> Answer:
         """A consistent copy of the accounts database (SQLite's backup), base64."""
-        source = cls.paths()["accounts"]
+        paths = cls.paths()
+        source = paths["accounts"]
         if not source.exists():
             return {"ok": True, "accounts": ""}
         with tempfile.TemporaryDirectory(prefix="ragon-move-") as work:
@@ -1200,26 +1217,47 @@ class MovePrimary:
             data = target.read_bytes()
         if len(data) > MAX_ACCOUNTS_BYTES:
             return {"ok": False, "summary": TEXT["accounts_large"]}
-        return {"ok": True, "accounts": base64.b64encode(data).decode("ascii")}
+        key_path = paths["enterpriseKey"]
+        key = key_path.read_bytes() if key_path.is_file() else b""
+        if key and len(key) != SECRET_KEY_BYTES:
+            raise ValueError("enterprise key")
+        return {
+            "ok": True,
+            "accounts": base64.b64encode(data).decode("ascii"),
+            "enterpriseKey": base64.b64encode(key).decode("ascii"),
+        }
 
     @classmethod
     def node_accounts_take(cls, inputs: Mapping[str, Any]) -> Answer:
-        """Replaces this node's accounts database with the old primary's."""
+        """Install the accounts and key together, under the move's target snapshot."""
+        paths = cls.paths()
+        key_path = paths["enterpriseKey"]
+        key = base64.b64decode(str(inputs.get("enterpriseKey", "")), validate=True)
         text = str(inputs["accounts"])
         if not text:
-            cls.paths()["accounts"].unlink(missing_ok=True)
+            if key:
+                raise ValueError("enterprise key")
+            paths["accounts"].unlink(missing_ok=True)
+            key_path.unlink(missing_ok=True)
             return {"ok": True}
         data = base64.b64decode(text, validate=True)
         if len(data) > MAX_ACCOUNTS_BYTES or not data.startswith(b"SQLite format 3\x00"):
             raise ValueError("accounts")
+        if key and len(key) != SECRET_KEY_BYTES:
+            raise ValueError("enterprise key")
         with tempfile.TemporaryDirectory(prefix="ragon-move-") as work:
             staged = Path(work) / "accounts.db"
             cls.write(staged, data, PRIVATE_MODE)
-            try:
-                cls.sqlite_copy(staged, cls.paths()["accounts"], PRIVATE_MODE)
-            except sqlite3.DatabaseError as error:
-                raise ValueError("accounts") from error
-        return {"ok": True}
+            with contextlib.closing(sqlite3.connect(staged)) as db:
+                has_setup = AccountsEnterpriseStore.has_setup(db)
+            if has_setup and not key:
+                return {"ok": False, "summary": TEXT["company_key_missing"]}
+            if key:
+                cls.write(key_path, key, PRIVATE_MODE)
+            else:
+                key_path.unlink(missing_ok=True)
+            cls.sqlite_copy(staged, paths["accounts"], PRIVATE_MODE)
+        return {"ok": True, "companySignInCarried": has_setup}
 
     @classmethod
     def node_take(cls, _inputs: Mapping[str, Any]) -> Answer:

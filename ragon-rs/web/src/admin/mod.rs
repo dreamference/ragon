@@ -854,7 +854,11 @@ fn move_answer(result: &Value) -> Option<Value> {
         .iter()
         .map(|line| line.as_str().map(|text| json!(text)))
         .collect::<Option<Vec<_>>>()?;
-    Some(json!({ "ok": ok, "primary": primary, "steps": steps, "manual": manual }))
+    let mut answer = json!({ "ok": ok, "primary": primary, "steps": steps, "manual": manual });
+    if ok && result.get("companySignInCarried").and_then(Value::as_bool) == Some(true) {
+        answer["companySignInCarried"] = json!(true);
+    }
+    Some(answer)
 }
 
 fn project_v1_operation(
@@ -4515,6 +4519,16 @@ mod tests {
         let result = move_result(json!({"ok": true, "summary": "Moved.", "primary": "n2", "steps": [step], "manual": []}));
         assert_eq!(result["summary"], "Moved.");
         assert_eq!(result["move"], json!({"ok": true, "primary": "n2", "steps": [step], "manual": []}));
+    }
+
+    #[test]
+    fn a_finished_move_can_report_that_company_sign_in_was_carried_over() {
+        let result = move_result(json!({
+            "ok": true, "summary": "Moved.", "primary": "n2", "steps": [], "manual": [],
+            "companySignInCarried": true, "enterpriseKey": "private fixture"
+        }));
+        assert_eq!(result["move"]["companySignInCarried"], true);
+        assert!(result["move"].get("enterpriseKey").is_none());
     }
 
     #[test]

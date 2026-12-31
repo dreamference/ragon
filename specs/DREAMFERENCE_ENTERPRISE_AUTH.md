@@ -43,6 +43,14 @@ A Linux primary runs the accounts service. Supported Linux, Windows and macOS cl
 
 The administrator copies the callback, assigns a test user, enters the credential, runs a real browser round trip and sees masked identity and issuer confirmation, then a provider refresh for that test user. A test transaction has its own purpose and cannot create an account, change a role or open a session. Save a tested revision atomically; keep the active revision if an edit or test fails. A changed issuer or client registration requires explicit link review and a new test. Never silently reinterpret existing links under a new issuer or application.
 
+**Replacement primary.** A backup restore and a live move carry company sign-in with the accounts.
+The backup encrypts the credential key with the same protection as the primary's identity. The
+live move carries it over the authenticated node pairing. The replacement installs the account
+store and key together and puts both back if that transfer fails. Admin confirms when company
+sign-in setup was carried over. A backup from before this change restores the existing accounts
+and settings and tells the administrator to set up company sign-in again. The SCIM resync rule
+for restores still applies (§11.6).
+
 **Disconnected installation.** The same setup works with an internal provider, local DNS and time and an offline CA import. Its exact approved endpoints join the egress audit beside the pinned gates. Browser redirects are traced separately from the service's discovery, code exchange, key fetch and re-check calls. Validate each destination before connection, including redirects and name resolution. Block unexpected origins and public destinations in air-gap mode. Changing the allowlist is a separate reviewed operator action. [OIDC Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html)
 
 ## 3. From browser proof to a local session

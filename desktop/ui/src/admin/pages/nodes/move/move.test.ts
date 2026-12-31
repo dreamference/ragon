@@ -3,7 +3,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { NodeInfo } from "../../../transport";
 import { MoveBody } from "./MovePage";
-import { BACKOFF_MAX_MS, FOLLOW_MS, RECONNECT_MS, choose, confirm, ended, follow, followDelay, mockMove, start, type MoveResult } from "./moveFlow";
+import { BACKOFF_MAX_MS, FOLLOW_MS, RECONNECT_MS, choose, confirm, ended, follow, followDelay, mockMove, readMoveJob, start, type MoveResult } from "./moveFlow";
 import { AdminPage } from "../../../AdminShell";
 import { mockPrimary } from "../../../transport";
 
@@ -45,6 +45,15 @@ describe("A30 move primary", () => {
       { node: "n-old", action: "node.primary", inputs: { primaryId: "n-new" } },
     ]);
     expect(await start(mockMove({ reject: true }), "n-old", "n-new")).toMatchObject({ phase: "failed" });
+  });
+
+  it("shows when the move carried over company sign-in setup", () => {
+    const move = { ok: true, primary: "n-new", steps: [], manual: [], companySignInCarried: true };
+    const job = readMoveJob({
+      id: "job1", node: "n-old", action: "node.primary", state: "succeeded", result: { move },
+    }, "n-old", "job1");
+    const html = page(ended(job.result, "n-old", "n-new"));
+    expect(html).toContain("Company sign-in setup was carried over.");
   });
 
   it("ends on moved, rolled back or the manual steps from the job's answer", async () => {

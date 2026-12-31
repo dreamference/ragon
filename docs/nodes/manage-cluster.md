@@ -101,6 +101,12 @@ A drained node stays drained after a restart, until you select **Undrain**. The 
 
 To take a node out for good, use [`ragon-admin node remove`](connect.md#undoing-a-pairing).
 
+## Move the primary
+
+With every node online, open **Admin → Nodes → Move the primary** and choose the replacement.
+The move carries the accounts and company sign-in setup together. When it finishes, Admin confirms
+that the setup was carried over. Open Admin on the new primary to continue.
+
 ## Limit sessions
 
 Both limits are on **Admin → Nodes**. They count from the next request on and stop no running answer. A

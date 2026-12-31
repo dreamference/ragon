@@ -44,9 +44,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from dreamference import toml_reader
+from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_BYTES, SECRET_KEY_FILE
+from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.admin.backup_error import BackupError
 from dreamference.config.file_lock import FileLock
 from dreamference.config.unit_log_directives import UnitLogDirectives
+from dreamference.node.service_key import set_windows_acl
 
 if TYPE_CHECKING:
     from dreamference.admin.fleet_transport import FleetTransport
@@ -117,6 +120,9 @@ MAX_R: Final[int] = 16
 MAX_P: Final[int] = 4
 NODE_SECTIONS: Final[tuple[str, ...]] = ("accounts", "settings")
 IDENTITY: Final[str] = "identity"
+# An internal part of the encrypted accounts backup, never restored on its own.
+ENTERPRISE_KEY: Final[str] = "enterprise-key"
+SQLITE_SIDECARS: Final[tuple[str, ...]] = ("-journal", "-wal", "-shm")
 FOLDERS: Final[str] = "folders"
 AUTHORITY: Final[str] = "authority"
 # The state's note of a primary whose restore on this machine has begun and is not complete: its
@@ -192,6 +198,8 @@ MESSAGES: Final[dict[str, str]] = {
         "Could not refresh discovery. The restored node ID is unavailable. Retry the restore."
     ),
     "backup.folders_kept": " {count} files in the users' folders were there already and were kept.",
+    "backup.company_carried": " Company sign-in setup was carried over.",
+    "backup.company_setup": " Set up company sign-in again. This backup lacks the required key.",
     "backup.set_aside": " The identity files this machine had were moved to {folder}.",
     "backup.later_certificates": (
         " The old primary's certificate is revoked. Certificates that it or a node was given"
@@ -976,6 +984,8 @@ class AdminBackups:
             if hasattr(os, "fchmod"):
                 os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as handle:
+                if path.name == SECRET_KEY_FILE:
+                    set_windows_acl(Path(name), private=True)
                 handle.write(data)
             Path(name).chmod(0o600)
             Path(name).replace(path)
@@ -1591,6 +1601,11 @@ class AdminBackups:
                     target.close()
                     source.close()
                 sections["accounts"] = copy.read_bytes()
+            secret_key = self.accounts_path.with_name(SECRET_KEY_FILE)
+            if secret_key.is_file():
+                sections[ENTERPRISE_KEY] = secret_key.read_bytes()
+        if ENTERPRISE_KEY in sections and len(sections[ENTERPRISE_KEY]) != SECRET_KEY_BYTES:
+            raise BackupError("The company sign-in key file is damaged.")
         if self.settings_path.exists():
             sections["settings"] = self.settings_path.read_bytes()
         return sections
@@ -1849,7 +1864,7 @@ class AdminBackups:
             sections = {
                 name: base64.b64decode(value, validate=True)
                 for name, value in raw.items()
-                if name in SECTIONS
+                if name in SECTIONS or name == ENTERPRISE_KEY
             }
         except (InvalidTag, ValueError, KeyError, TypeError) as error:
             raise BackupError(MESSAGES["backup.wrong_passphrase"]) from error
@@ -2057,8 +2072,10 @@ class AdminBackups:
             self._keep_anchor_behind_clock()
             return self._run_locked(scheduled=True) if self.due() else None
 
-    def _restore_accounts(self, data: bytes) -> None:
-        """Copy the decrypted SQLite database into ``accounts_path`` while keeping its inode."""
+    def _restore_accounts(self, data: bytes, *, enterprise_key: bytes | None = None) -> bool:
+        """Restore the account store and its key, keeping any existing database inode."""
+        if enterprise_key is not None and len(enterprise_key) != SECRET_KEY_BYTES:
+            raise BackupError(MESSAGES["backup.not_a_backup"])
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp) / "accounts.db"
             self._write_private(staged, data)
@@ -2067,18 +2084,43 @@ class AdminBackups:
                     sqlite3.connect(f"file:{staged}?mode=ro", uri=True)
                 ) as check_conn:
                     verdict = check_conn.execute("PRAGMA quick_check").fetchone()
+                    has_setup = AccountsEnterpriseStore.has_setup(check_conn)
                 if not verdict or verdict[0] != SQLITE_OK:
                     raise BackupError(MESSAGES["backup.not_a_backup"])
-                self.accounts_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                os.close(os.open(self.accounts_path, os.O_CREAT | os.O_RDWR, 0o600))
-                self.accounts_path.chmod(0o600)
-                with (
-                    contextlib.closing(sqlite3.connect(staged)) as src,
-                    contextlib.closing(sqlite3.connect(self.accounts_path)) as dst,
-                ):
-                    src.backup(dst)
+                with self._run_lock():
+                    self._install_accounts(staged, enterprise_key)
             except sqlite3.Error as error:
                 raise BackupError(MESSAGES["backup.not_a_backup"]) from error
+        return has_setup
+
+    def _install_accounts(self, staged: Path, enterprise_key: bytes | None) -> None:
+        """Install the key before SQLite commits the copy, undoing the key change on failure."""
+        db = self.accounts_path
+        key = db.with_name(SECRET_KEY_FILE)
+        had_db = db.exists()
+        old_key = key.read_bytes() if enterprise_key is not None and key.exists() else None
+        replace_key = enterprise_key is not None and enterprise_key != old_key
+        try:
+            if enterprise_key is not None and replace_key:
+                self._write_private(key, enterprise_key)
+            db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.close(os.open(db, os.O_CREAT | os.O_RDWR, 0o600))
+            db.chmod(0o600)
+            with (
+                contextlib.closing(sqlite3.connect(staged)) as src,
+                contextlib.closing(sqlite3.connect(db)) as dst,
+            ):
+                src.backup(dst)
+        except BaseException:
+            if replace_key:
+                if old_key is None:
+                    key.unlink(missing_ok=True)
+                else:
+                    self._write_private(key, old_key)
+            if not had_db:
+                for suffix in ("", *SQLITE_SIDECARS):
+                    db.with_name(db.name + suffix).unlink(missing_ok=True)
+            raise
 
     def restore(
         self,
@@ -2115,13 +2157,14 @@ class AdminBackups:
             raise BackupError(MESSAGES["backup.unknown"]) from error
         blob = self._read_bounded(folder / name, MAX_BYTES)
         sections, created_at, key, salt = self._open_verified(blob, passphrase, expected_name=name)
+        enterprise_key = sections.pop(ENTERPRISE_KEY, None)
         sections = {name: data for name, data in sections.items() if name in only}
         notes: list[str] = []
         writers = (
             dict(appliers)
             if appliers is not None
             else {
-                **self._default_appliers(),
+                **self._default_appliers(enterprise_key, notes),
                 **self._primary_appliers(sections, folder, passphrase, notes),
             }
         )
@@ -2279,9 +2322,18 @@ class AdminBackups:
 
         return apply
 
-    def _default_appliers(self) -> dict[str, Applier]:
+    def _default_appliers(
+        self, enterprise_key: bytes | None, notes: list[str]
+    ) -> dict[str, Applier]:
+        def accounts(data: bytes) -> None:
+            if enterprise_key is None:
+                if self._restore_accounts(data):
+                    notes.append(MESSAGES["backup.company_setup"])
+            elif self._restore_accounts(data, enterprise_key=enterprise_key):
+                notes.append(MESSAGES["backup.company_carried"])
+
         return {
-            "accounts": self._restore_accounts,
+            "accounts": accounts,
             "settings": lambda data: self._write_private(self.settings_path, data),
         }
 

@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_FILE
 from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.admin.fleet_busy_error import FleetBusyError
 from dreamference.node import move_primary as mp
@@ -772,7 +773,6 @@ def test_a_move_over_the_real_hop_relays_through_the_new_primary(group, monkeypa
     assert refused["refused"] == "bad_signature"
 
 
-
 def test_company_sign_in_after_live_move(group, monkeypatch, capfd):
     with at(group.homes[OLD]):
         accounts = MovePrimary.paths()["accounts"]
@@ -799,8 +799,44 @@ def test_company_sign_in_after_live_move(group, monkeypatch, capfd):
 
     assert "Company sign-in setup was carried over." in answer["summary"]
     output = capfd.readouterr()
-    assert node.secret not in repr((answer, output, node.logs, node.answers))
-    assert all(node.secret.encode() not in data for data, _mode in group.state()["files"].values())
+    if node.secret in repr((answer, output, node.logs, node.answers)):
+        pytest.fail("The company sign-in credential escaped to output.")
+    if any(node.secret.encode() in data for data, _mode in group.state()["files"].values()):
+        pytest.fail("The company sign-in credential escaped to disk.")
+
+
+def test_live_move_rolls_back_company_sign_in_after_a_later_step_fails(group, monkeypatch):
+    with at(group.homes[OLD]):
+        accounts = MovePrimary.paths()["accounts"]
+        accounts.unlink()
+        source = Node(accounts)
+        source.pass_test()
+        source.store.db.close()
+    with at(group.homes[NEW]):
+        target = Node(MovePrimary.paths()["accounts"])
+        target.pass_test()
+        user = target.link()
+        target.store.db.close()
+
+    def fail_after_accounts(_move):
+        # The target has a different provider credential until its snapshot is restored.
+        replacement = source.path.with_name(SECRET_KEY_FILE).read_bytes()
+        installed = target.path.with_name(SECRET_KEY_FILE).read_bytes()
+        if replacement != installed:
+            pytest.fail("The move did not install the replacement key before the failure.")
+        raise MovePrimary.StepError(NEW, "test failure after account transfer")
+
+    monkeypatch.setattr(MovePrimary, "step_bridges", fail_after_accounts)
+    answer = group.move()
+    assert answer["ok"] is False
+    assert answer["primary"] == OLD
+    assert "Company sign-in setup was carried over." not in answer["summary"]
+    with at(group.homes[NEW]):
+        target.restart()
+        try:
+            assert_company_sign_in(target, user)
+        finally:
+            target.store.db.close()
 
 
 def test_a_failure_at_each_call_of_the_real_wire_rolls_every_node_back(

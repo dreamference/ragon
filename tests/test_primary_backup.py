@@ -5,6 +5,7 @@ script and the real `openssl`; the first machine is deleted before the second on
 The node is another process with its own home, and nothing in it changes between the two.
 """
 
+import base64
 import json
 import os
 import shutil
@@ -17,13 +18,14 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_FILE
 from dreamference.accounts.accounts_key_set import AccountsKeySet
 from dreamference.admin import backup_folders, sealed_file
 from dreamference.admin.backup_authority import NOT_SET, OTHER_PASSPHRASE, BackupAuthority
 from dreamference.admin.backup_error import BackupError
 from dreamference.admin.backup_folders import BackupFolders
 from dreamference.admin.backup_identity import BackupIdentity
-from dreamference.admin.backups import AdminBackups
+from dreamference.admin.backups import ENTERPRISE_KEY, AdminBackups
 from dreamference.node import emergency
 from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.cluster_tls import ClusterTls
@@ -34,7 +36,6 @@ from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.old_way_nodes import OldWayNodes
-
 from tests.test_accounts_enterprise import Node, assert_company_sign_in
 
 # The fixtures and helpers of a cluster in one process per machine.
@@ -139,7 +140,6 @@ def back_up(machine):
     return done["fields"]["file"], done["summary"]
 
 
-
 def test_company_sign_in_after_restore_on_a_fresh_primary(first, second, capfd):
     node = Node(first.backups.accounts_path)
     node.pass_test()
@@ -159,9 +159,78 @@ def test_company_sign_in_after_restore_on_a_fresh_primary(first, second, capfd):
 
     assert "Company sign-in setup was carried over." in answer["summary"]
     output = capfd.readouterr()
-    assert node.secret not in repr((answer, output, node.logs, node.answers))
-    assert node.secret.encode() not in second.files()
-    assert node.secret.encode() not in (first.share / "nas" / name).read_bytes()
+    key_path = node.path.with_name(SECRET_KEY_FILE)
+    encrypted_backup = (first.share / "nas" / name).read_bytes()
+    if node.secret in repr((answer, output, node.logs, node.answers)):
+        pytest.fail("The company sign-in credential escaped to output.")
+    if node.secret.encode() in second.files() or node.secret.encode() in encrypted_backup:
+        pytest.fail("The company sign-in credential escaped to disk.")
+    if base64.b64encode(key_path.read_bytes()) in encrypted_backup:
+        pytest.fail("The company sign-in key escaped the encrypted backup payload.")
+    assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+
+
+def test_an_old_backup_asks_to_set_up_company_sign_in_again(first, second, monkeypatch):
+    node = Node(first.backups.accounts_path)
+    node.pass_test()
+    user = node.link()
+    node.store.db.close()
+    collect = AdminBackups.collect
+
+    def collect_without_enterprise_key(backups):
+        sections = collect(backups)
+        del sections[ENTERPRISE_KEY]
+        return sections
+
+    monkeypatch.setattr(AdminBackups, "collect", collect_without_enterprise_key)
+    name, _ = back_up(first)
+
+    second.use()
+    answer = second.backups.restore(name, PASS, destination="nas")
+    assert "Set up company sign-in again." in answer["summary"]
+    assert "Company sign-in setup was carried over." not in answer["summary"]
+    assert not second.backups.accounts_path.with_name(SECRET_KEY_FILE).exists()
+    node.path = second.backups.accounts_path
+    node.restart()
+    try:
+        assert node.store.read_active_user(node.path, user["user_id"])["username"] == "alice"
+    finally:
+        node.store.db.close()
+
+
+def test_restore_rolls_back_the_company_key_if_the_account_copy_fails(first, second, monkeypatch):
+    source = Node(first.backups.accounts_path)
+    source.pass_test()
+    source.store.db.close()
+    name, _ = back_up(first)
+
+    second.use()
+    target = Node(second.backups.accounts_path)
+    target.pass_test()
+    user = target.link()
+    target.store.db.close()
+    key_path = target.path.with_name(SECRET_KEY_FILE)
+    old_key = key_path.read_bytes()
+    connect = sqlite3.connect
+
+    def fail_copy(path, *args, **kwargs):
+        if path == target.path:
+            if key_path.read_bytes() == old_key:
+                pytest.fail("The restore reached SQLite before installing the replacement key.")
+            raise sqlite3.OperationalError("test copy failure")
+        return connect(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", fail_copy)
+        with pytest.raises(BackupError):
+            second.backups.restore(name, PASS, destination="nas")
+    if key_path.read_bytes() != old_key:
+        pytest.fail("The failed account copy left the replacement key installed.")
+    target.restart()
+    try:
+        assert_company_sign_in(target, user)
+    finally:
+        target.store.db.close()
 
 
 def lose(machine):
