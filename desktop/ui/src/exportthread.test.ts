@@ -129,4 +129,12 @@ describe("an exported page's writing direction", () => {
     expect(html).toContain('<pre dir="ltr">');
     expect(html).toContain('<code dir="ltr">npm test</code>');
   });
+
+  it("isolates a missing picture notice from the surrounding RTL paragraph", () => {
+    const text = "![صورة](/images/0123456789abcdef.jpg) مرحبا بالعالم!";
+    const chat = { ...source, turns: [{ items: [{ type: "agentMessage", id: "m", text }] } as never] };
+    expect(threadHtml(chat, DEFAULT_EXPORT)).toContain(
+      '<p dir="auto"><bdi>[Picture not included: صورة]</bdi> مرحبا بالعالم!</p>',
+    );
+  });
 });

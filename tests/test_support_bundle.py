@@ -1378,6 +1378,9 @@ def test_bundle_leaves_out_retained_telemetry(
             record = root / "telemetry" / segment
             record.parent.mkdir(parents=True, exist_ok=True)
             record.write_text('{"name":"retained-telemetry-span"}\n', encoding="utf-8")
+        # A second name of a stored record, outside the telemetry folder.
+        (root / "kept.log").hardlink_to(root / "telemetry" / segments[0])
+        (root / "kept.jsonl").hardlink_to(root / "telemetry" / segments[2])
     (logs / "web.log").write_text("2026-12-31T05:00:00Z INFO web started\n", encoding="utf-8")
 
     names, text = _build_bundle_members(home)
