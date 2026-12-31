@@ -710,7 +710,7 @@ impl Store {
             record.base = record.base.take().or(facts.base);
         }
         // A continuation whose original was not there to name it is named from its own start.
-        if record.fork_of.is_some() && record.name.is_none() && record.preview.is_some() {
+        if record.length == 0 && record.fork_of.is_some() && record.name.is_none() && record.preview.is_some() {
             record.name = Some(continued_title(record.preview.clone(), caller));
             record.name_hlc = self.clock.tick(&caller.device).to_string();
         }
@@ -772,7 +772,7 @@ impl Store {
             let source = inner.rollouts.get(original);
             // An original this store does not hold and has not deleted is one a rebuilt store has
             // lost: the continuation is still taken, or its new turns could never leave the device.
-            if fork_id(original, &caller.device) != rollout || (source.is_none() && inner.tombstones.contains_key(original)) {
+            if !valid_id(original) || fork_id(original, &caller.device) != rollout || (source.is_none() && inner.tombstones.contains_key(original)) {
                 return Err(Refusal::BadRequest("not this device's continuation of that thread"));
             }
             record.fork_of = Some(source.map_or_else(|| original.to_string(), |source| source.thread.clone()));
@@ -1296,6 +1296,11 @@ mod tests {
         store.delete(ID, &laptop).unwrap();
         let fork = fork_id(ID, "desk");
         let upload = Upload { thread: Some(fork.clone()), fork_of: Some(ID.to_string()), ..Upload::first(FILE) };
+        assert!(matches!(store.append(&fork, &desktop, &upload, b"y\n"), Err(Refusal::BadRequest(_))));
+        // What is kept as the original is an id.
+        let odd = "not an id/..";
+        let fork = fork_id(odd, "desk");
+        let upload = Upload { thread: Some(fork.clone()), fork_of: Some(odd.to_string()), ..Upload::first(FILE) };
         assert!(matches!(store.append(&fork, &desktop, &upload, b"y\n"), Err(Refusal::BadRequest(_))));
     }
 
