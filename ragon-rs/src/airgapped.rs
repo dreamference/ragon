@@ -1195,7 +1195,8 @@ mod tests {
     fn a_saved_choice_waits_for_whoever_holds_the_users_settings() {
         let path = ragon_airgapped::user_config_file().unwrap();
         let writers: [(&str, fn()); 4] = [
-            (TOML_KEY, || drop(command(None::<String>, "default on"))),
+            // "off": a machine without a working sandbox refuses "on" and writes nothing.
+            (TOML_KEY, || drop(command(None::<String>, "default off"))),
             ("ragon_prompt", || assert_eq!(crate::prompt::use_prompt("terse").1, 0)),
             ("ragon_compat", || assert_eq!(crate::compat::use_mode("off").1, 0)),
             ("full_access", || {
