@@ -18,6 +18,7 @@ import pytest
 from conftest import THROWAWAY_FORGE_ID
 from test_forge import make_set, repositories  # noqa: F401  (a fixture)
 
+from dreamference.admin.runner import AdminRunner
 from dreamference.forge import (
     ForgeAccounts,
     ForgeAppIni,
@@ -88,6 +89,21 @@ def test_receiving_a_set_again_replaces_the_copy_held(tmp_path, repositories):  
 def test_check_without_a_set_says_so(capsys):
     assert ForgeBackup.check() == 1
     assert "no backup set" in capsys.readouterr().out
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6390: forge.restore ignores check=false")
+def test_forge_restore_requires_check_true_at_the_command_boundary(repositories):  # noqa: F811
+    make_set(ForgeBackup.local_dir() / NAME, repositories)
+    checked = AdminRunner.run(
+        {"action": "forge.restore", "inputs": {"check": True}}, platform="linux", airgapped=False
+    )
+    assert checked["ok"] and "repositories match" in str(checked), checked
+
+    restore = AdminRunner.run(
+        {"action": "forge.restore", "inputs": {"check": False}}, platform="linux", airgapped=False
+    )
+    assert not restore["ok"], f"Restore-only request reported success: {restore}"
+    assert "--check" in str(restore) or "check=true" in str(restore), restore
 
 
 @pytest.mark.parametrize("manifest", ["[]", '{"set": "x"}', '{"refs": ["owner/demo"]}'])
