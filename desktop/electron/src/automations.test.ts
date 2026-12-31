@@ -108,6 +108,29 @@ describe("desktop automations bridge", () => {
     );
   });
 
+  it("clears a model and an effort sent as null, and keeps those not sent (#1264)", () => {
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      const send = (method: string, id: string, body: Record<string, unknown>, at: number) =>
+        (localAutomationsRequest(codexHome, home, method, `/api/automations${id}`, body, at) as { automation: { file: Record<string, unknown> } }).automation.file;
+      send("POST", "", {
+        id: "deps", kind: "cron", name: "Deps", prompt: "Look.", status: "PAUSED", rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=30",
+        cwds: ["/work/repo"], model: "custom/local-model", reasoning_effort: "high",
+      }, 1_780_000_000_000);
+      const saved = () => fs.readFileSync(path.join(codexHome, "automations", "deps", "automation.toml"), "utf8");
+      expect(send("PATCH", "/deps", { name: "Crates" }, 1_780_000_001_000)).toMatchObject({ model: "custom/local-model", reasoning_effort: "high" });
+      const cleared = send("PATCH", "/deps", { model: null }, 1_780_000_002_000);
+      expect(cleared.model ?? null).toBeNull();
+      expect(cleared.reasoning_effort).toBe("high");
+      expect(saved()).not.toMatch(/^model\b/m);
+      expect(send("PATCH", "/deps", { reasoning_effort: null }, 1_780_000_003_000).reasoning_effort ?? null).toBeNull();
+      expect(saved()).not.toMatch(/^reasoning_effort\b/m);
+      expect(saved()).toMatch(/^name = "Crates"/m);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("handles create, list, partial patch and trash delete on the local store (#36256, #24007, #23798, #36225)", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
