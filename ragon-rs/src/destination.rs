@@ -982,6 +982,44 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_record_is_quarantined_by_the_first_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("node.json");
+        let kept = temp.path().join("node.json.damaged");
+        let logged_out = serde_json::json!({"daemonStatus": "NeedsLogin"});
+        for damaged in [&b""[..], b"{\"node\"", b"[]"] {
+            // No writer runs first: the VPN read itself meets the damaged record.
+            std::fs::write(&path, damaged).unwrap();
+            let refused = Network::network_for_status(&path, Some(&logged_out))
+                .expect_err("a logged-out VPN and a damaged record prove nothing");
+            assert!(refused.to_string().contains("was damaged"), "{refused:#}");
+            assert_eq!(std::fs::read(&kept).unwrap(), damaged);
+            assert_eq!(Network::remember_at(&path, None).unwrap(), None);
+            std::fs::remove_file(&kept).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_live_network_replaces_a_malformed_saved_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("node.json");
+        let live = Network {
+            addresses: vec!["100.64.0.0/10".into()],
+            domain: "example.internal".into(),
+        };
+        for malformed in [serde_json::json!(7), serde_json::json!("not-a-network")] {
+            let record = serde_json::json!({"node": "n", "netbird_network": malformed});
+            std::fs::write(&path, record.to_string()).unwrap();
+            // Without a live network the saved one still counts, and it cannot be read.
+            assert!(Network::remember_at(&path, None).is_err());
+            let learned = Network::remember_at(&path, Some(live.clone())).unwrap();
+            assert_eq!(learned.as_ref(), Some(&live));
+            assert_eq!(read_record(&path).unwrap()["node"], "n");
+            assert_eq!(Network::remember_at(&path, None).unwrap(), Some(live.clone()));
+        }
+    }
+
+    #[test]
         fn damaged_node_record_is_quarantined_and_repaired() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("node.json");
