@@ -4077,7 +4077,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         }
         case "copy": {
           const last = [...(selected?.turns ?? [])].reverse().flatMap((turn) => [...turn.items].reverse()).find((item) => item.type === "agentMessage");
-          if (last && last.type === "agentMessage") await copyText(last.text);
+          if (last && last.type === "agentMessage" && !(await copyText(last.text))) notice(desktopText("copyFailed"));
           return;
         }
         case "resume":

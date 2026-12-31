@@ -179,7 +179,7 @@ describe("chat commands typed into the composer", () => {
     expect(sent(requests, "turn/start").map((params) => params.threadId)).toEqual(["thread-2"]);
   });
 
-  it.fails("says a failed copy for /copy when the clipboard refuses (bug #6577)", async () => {
+  it("says a failed copy for /copy when the clipboard refuses (bug #6577)", async () => {
     window.location.hash = "#work";
     const thread = asked(chat("thread-1", 1), "the first task");
     thread.turns[0].items.push({ type: "agentMessage", id: "a1", text: "the answer" } as never);
