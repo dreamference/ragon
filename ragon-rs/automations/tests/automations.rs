@@ -1418,3 +1418,21 @@ fn a_second_process_waits_for_the_lock_and_a_killed_holder_leaves_none() {
     assert_eq!(while_held, Err(RecvTimeoutError::Timeout), "the lock kept nobody out");
     assert_eq!(outcome.recv_timeout(Duration::from_secs(30)), Ok(true), "the lock outlived its holder");
 }
+
+#[test]
+#[ignore = "bug #6550"]
+fn monthly_ordinal_weekday_intersects_negative_month_days() {
+    let ms = |y, mo, d, h| Utc.with_ymd_and_hms(y, mo, d, h, 0, 0).unwrap().timestamp_millis();
+    let anchor = ms(2025, 1, 1, 0);
+    let next = |rule: &str, after| next_due_time(rule, "UTC", anchor, after, None).unwrap();
+
+    // -1 and -8 are 24 and 31 January 2025; only the 31st is the month's last Friday.
+    let monthly = "FREQ=MONTHLY;BYMONTHDAY=-1,-8;BYDAY=-1FR;BYHOUR=9;BYMINUTE=0";
+    assert_eq!(next(monthly, anchor), Some(ms(2025, 1, 31, 9)));
+    assert_eq!(next(monthly, ms(2025, 1, 31, 9)), Some(ms(2025, 2, 28, 9)));
+
+    // A yearly rule without BYMONTH counts the weekday in the year (RFC 5545): 2025 and 2026 end
+    // on a last Friday that is neither of these month days.
+    let yearly = "FREQ=YEARLY;BYMONTHDAY=-1,-8;BYDAY=-1FR;BYHOUR=9;BYMINUTE=0";
+    assert_eq!(next(yearly, anchor), Some(ms(2027, 12, 31, 9)));
+}
