@@ -162,7 +162,7 @@ export class WorktreeCleanup {
           result.errors.push(error instanceof Error ? error.message : String(error));
           break;
         }
-        // A turn, a send or a hand-off may have started after the window's list was made, or while the reply was on its way.
+        // The chat may be open in another window, and a turn, a send or a hand-off may have started after the window's list was made, or while the reply was on its way.
         if (status.state === "active" || inUse(owner, checkout)) continue;
         // An unknown status uses up its slot, so a newer checkout is not removed in its place.
         excess -= 1;
