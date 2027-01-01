@@ -88,9 +88,6 @@ jobs:
     runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     # Notarisation waits on Apple twice (the app, then the dmg): usually minutes each.
     timeout-minutes: 120
-    # 0.9.12 may go out without the Intel app if its job stays red: only once this variable is set. A red
-    # job uploads no dmg (the upload is its last step), and a green one ships as ever.
-    continue-on-error: ${{ matrix.arch == 'x64' && inputs.version == '0.9.12' && vars.RELEASE_0912_WITHOUT_INTEL_APP == 'true' }}
     # The Apple secrets live only in the release environment, which only main and release/* may
     # use; a job asks for it only when signing is asked for, so a push to desktop/mac** (no
     # environment) builds the unsigned preview as before.

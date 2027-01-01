@@ -517,52 +517,28 @@ class TestRequiredCIJobs(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, int(status != "success"))
 
-    def test_only_a_run_told_so_goes_on_without_the_intel_mac_app_and_nothing_else(self) -> None:
-        """The owner's exception for 0.9.12: its Intel Mac app may be left out if its job stays red."""
+    def test_no_switch_lets_a_release_go_on_without_a_mac_job(self) -> None:
+        """0.9.12 had one for its Intel Mac app; a variable left set from then must do nothing."""
         inputs = release_defaults()
         inputs.update({"skip_release_notes": True, "build_clients": True, "build_windows": True})
         planned = required_ci.release_build_jobs(
             inputs, mac_engine_staged="", windows_runner_configured=False
         )
-        intel = "build / desktop-mac / Mac preview - x64"
-        self.assertIn(intel, planned)
-        for red, told, code in (
-            (intel, "", 1),
-            (intel, "false", 1),
-            (intel, "true", 0),
-            ("build / desktop-mac / Mac preview - arm64", "true", 1),
-            ("build / ragon-clients / x86_64-apple-darwin", "true", 1),
+        for red in (
+            "build / desktop-mac / Mac preview - x64",
+            "build / desktop-mac / Mac preview - arm64",
+            "build / ragon-clients / x86_64-apple-darwin",
         ):
-            with self.subTest(red=red, told=told):
+            with self.subTest(red=red):
+                self.assertIn(red, planned)
                 records = [
                     {**job(name), "conclusion": "failure"} if name == red else job(name)
                     for name in planned
                 ]
-                result, out, errors = replay_release(records, inputs, {"WITHOUT_INTEL_APP": told})
-                self.assertEqual(result, code, errors)
-                self.assertEqual(f"Not required in this run: {intel}\n" in out, told == "true")
-        switch = "vars.RELEASE_0912_WITHOUT_INTEL_APP == 'true'"
+                result, _, errors = replay_release(records, inputs, {"WITHOUT_INTEL_APP": "true"})
+                self.assertEqual(result, 1, errors)
         preview = workflow("mac-preview.yml")["jobs"]["build"]
-        self.assertEqual(
-            preview["continue-on-error"],
-            f"${{{{ matrix.arch == 'x64' && inputs.version == '0.9.12' && {switch} }}}}",
-        )
-        uploads = [
-            i for i, s in enumerate(preview["steps"]) if "upload-artifact" in s.get("uses", "")
-        ]
-        self.assertEqual(len(uploads), 1)
-        for step in preview["steps"][uploads[0] + 1 :]:
-            self.assertIn("matrix.arch == 'arm64'", step["if"])
-        gate = workflow("release-build.yml")["jobs"]["required-jobs"]["steps"][-1]
-        self.assertEqual(
-            gate["env"]["WITHOUT_INTEL_APP"], f"${{{{ inputs.version == '0.9.12' && {switch} }}}}"
-        )
-        seal = [
-            s
-            for s in workflow("release-candidate.yml")["jobs"]["stage"]["steps"]
-            if s.get("run") == "bash scripts/stage_candidate.sh"
-        ]
-        self.assertEqual([s["env"]["WITHOUT_INTEL_APP"] for s in seal], [f"${{{{ {switch} }}}}"])
+        self.assertNotIn("continue-on-error", preview)
 
     def test_release_build_plans_the_packaged_stop_and_revert_jobs(self) -> None:
         """Tracker #1321: the job inventory lists both jobs under the names the workflow gives them."""

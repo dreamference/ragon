@@ -28,12 +28,6 @@ fi
 )
 previous=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
 gh release view "$previous" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(. != "SHA256SUMS" and . != "SHA256SUMS.sig")' > previous-assets
-# The Intel Mac app alone may be missing, and only when the run was told so; every other name is still needed.
-if [[ ${WITHOUT_INTEL_APP:-} == true && ! -e payload/Ragon-0.9.12-x64-preview.dmg ]]; then
-  grep -Fxv "Ragon-${previous#v}-x64-preview.dmg" previous-assets > without-intel
-  mv without-intel previous-assets
-  echo "::warning::This release goes out without the Intel Mac app"
-fi
 flags=(--require ragon-rescue-aarch64-unknown-linux-gnu.gz --require ragon-rescue-x86_64-unknown-linux-gnu.gz)
 for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; do
   flags+=(--require "ragon-rescue-$target.gz" --require "ragon-telemetry-export-$target.gz")

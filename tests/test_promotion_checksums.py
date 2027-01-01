@@ -156,19 +156,19 @@ INTEL_APP = "Ragon-0.9.12-x64-preview.dmg"
 
 
 @pytest.mark.parametrize(
-    ("told", "absent", "stages"),
+    ("absent", "stages"),
     [
-        ("", None, True),
-        ("true", None, True),
-        ("", INTEL_APP, False),
-        ("false", INTEL_APP, False),
-        ("true", INTEL_APP, True),
-        ("true", "Ragon-0.9.12-arm64-preview.dmg", False),
-        ("true", "ragon-x86_64-apple-darwin.gz", False),
+        (None, True),
+        (INTEL_APP, False),
+        ("Ragon-0.9.12-arm64-preview.dmg", False),
+        ("ragon-x86_64-apple-darwin.gz", False),
     ],
 )
-def test_the_stage_step_misses_the_intel_mac_app_only_when_told(tmp_path, told, absent, stages):
-    """scripts/stage_candidate.sh itself, GitHub replaced by the file names of v0.9.11.1."""
+def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, absent, stages):
+    """scripts/stage_candidate.sh itself, GitHub replaced by the file names of v0.9.11.1.
+
+    The switch that let 0.9.12 go out without its Intel Mac app is set, and changes nothing now.
+    """
     fixture = ROOT / "tests/fixtures/SHA256SUMS-v0.9.11.1"
     old = [row.split()[1] for row in fixture.read_text().splitlines()]
     names = {name.replace("0.9.11.1", "0.9.12") for name in old}
@@ -214,7 +214,7 @@ def test_the_stage_step_misses_the_intel_mac_app_only_when_told(tmp_path, told, 
             "PATH": f"{gh.parent}:{Path(sys.executable).parent}:{os.environ['PATH']}",
             "GITHUB_REPOSITORY": "example/project",
             "GITHUB_SHA": "a" * 40,
-            "WITHOUT_INTEL_APP": told,
+            "WITHOUT_INTEL_APP": "true",
         },
         capture_output=True,
         text=True,

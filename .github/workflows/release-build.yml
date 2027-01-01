@@ -2056,5 +2056,4 @@ jobs:
           BUILD_INPUTS: ${{ toJSON(inputs) }}
           MAC_ENGINE_STAGED: ${{ needs.mac-engine.outputs.staged }}
           WINDOWS_RUNNER_CONFIGURED: ${{ vars.WINDOWS_X64_RUNNER != '' }}
-          WITHOUT_INTEL_APP: ${{ inputs.version == '0.9.12' && vars.RELEASE_0912_WITHOUT_INTEL_APP == 'true' }}
         run: python3 scripts/required_ci_jobs.py release-build
