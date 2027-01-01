@@ -27,7 +27,7 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -316,7 +316,7 @@ def test_the_morning_report_counts_the_runs_that_left_an_index(index_host, tmp_p
     }
     _commit(repo, files)
 
-    started = datetime.now(timezone.utc)
+    started = datetime.now(UTC)
     notes = []
     NightShiftRunner.refresh_indexes(
         [{"repo": str(repo)}],
