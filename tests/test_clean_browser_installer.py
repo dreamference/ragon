@@ -241,10 +241,6 @@ def test_online_install_verifies_sha256_strips_setuid_and_preserves_macos_symlin
     assert "--no-sandbox" not in out.out + out.err
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #6958: macOS 12 gets the pinned browser that needs macOS 13",
-)
 @pytest.mark.parametrize(("macos", "major"), [("12.3", "150"), ("11.7.10", "138")])
 def test_macos_too_old_for_the_newest_browser_gets_the_newest_one_it_can_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, macos: str, major: str

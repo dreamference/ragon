@@ -2898,6 +2898,7 @@
 /runs/6446.sh @dreamference/desktop
 /runs/5964.sh @dreamference/web
 /runs/6438.sh @dreamference/desktop
+/runs/6958.sh @dreamference/release
 /runs/5968.sh @dreamference/web
 /runs/5966.sh @dreamference/web
 /runs/6730.sh @dreamference/web

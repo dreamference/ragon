@@ -107,6 +107,13 @@ PINS: Final[dict[tuple[str, str], dict[str, str]]] = {
     },
 }
 
+# The pin above needs macOS 13. By the macOS major before that: the newest build it can run, and the
+# SHA-256 of its `mac-arm64` archive. These get no security fixes any more.
+OLDER_MACOS_BUILDS: Final[dict[str, tuple[str, str]]] = {
+    "12": ("150.0.7871.124", "36c8b5fe04c08a418a172206bb392600ec1550941bde6af2d4353df21db87a47"),
+    "11": ("138.0.7204.183", "2e83ec74a87928bdcd3425ba90901bceb2be6c5ffa6d9ebcac77f1dd3d1dd768"),
+}
+
 LINUX_SYSTEM_CANDIDATES: Final[tuple[str, ...]] = (
     "/opt/google/chrome/chrome",
     "/snap/chromium/current/usr/lib/chromium-browser/chrome",
@@ -198,7 +205,16 @@ class CleanBrowserInstaller:
         ):
             return None
         pin = PINS.get((norm_system, norm_machine))
-        return dict(pin) if pin is not None else None
+        if pin is None:
+            return None
+        if norm_system == SYSTEM_DARWIN:
+            # Empty off a Mac, and `10.16` where the release is hidden: both keep the newest pin.
+            older = OLDER_MACOS_BUILDS.get(platform.mac_ver()[0].split(".")[0])
+            if older is not None:
+                version, sha256 = older
+                url = pin["url"].replace(pin["version"], version)
+                return {**pin, "version": version, "url": url, "sha256": sha256}
+        return dict(pin)
 
     @classmethod
     def bin_dir(cls, codex_home: Path | None = None) -> Path:
