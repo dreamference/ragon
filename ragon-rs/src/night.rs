@@ -625,7 +625,15 @@ fn list(dir: &Path, repo: &Path) -> Vec<String> {
     let tasks = tasks_for(dir, repo);
     let mut lines = Vec::new();
     if tasks.is_empty() {
-        lines.push("No Night Shift tasks for this repository. Queue one with /night add <task>.".to_string());
+        let has_runner = runner_present();
+        let guidance = if has_runner {
+            "Queue one with /night add <task>."
+        } else if crate::night_send::is_sender(has_runner) {
+            "Queue one with `ragon night add --on <primary> <task>`."
+        } else {
+            "Queue one on the primary, in a checkout of this repository."
+        };
+        lines.push(format!("No Night Shift tasks for this repository. {guidance}"));
     }
     lines.extend(task_lines(&tasks));
     lines.push(next_window_line(dir));
@@ -1597,7 +1605,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6645: empty client queue suggests a local add"]
     fn empty_client_queue_suggests_sending_to_the_primary() {
         let (repo, dir) = repo("empty-client");
         assert!(!runner_present(), "the fixture must be a client without a runner");
