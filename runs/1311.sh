@@ -4,7 +4,7 @@ set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 source "$RUN_REPO/runs/ci-result.bash" || exit 1
 start_run 1311 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
-check_ci release-dry-run.yml 85477f5c0ace5780540a94823991dec793deba03 \
+check_release_build_ci 85477f5c0ace5780540a94823991dec793deba03 \
     'build / Packaged Stop and Revert (macOS)|Run real Stop and Revert from the release DMG' \
     'build / Packaged Stop and Revert (Windows)|Install the release app|Run real Stop and Revert from the installed app' \
     --source \

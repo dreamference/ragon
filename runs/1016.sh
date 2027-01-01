@@ -8,7 +8,7 @@ source "$RUN_REPO/runs/ci-result.bash" || exit 1
 start_run 1016 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 preview='.github/workflows/mac-preview.yml#build'
 broken='A build that throws before its first render fails the session'
-check_ci release-dry-run.yml 0591821fb3c66c5dc9a004ebaccbf02c0b819c2e \
+check_release_build_ci 0591821fb3c66c5dc9a004ebaccbf02c0b819c2e \
     "build / desktop-mac / Mac preview - arm64|Start the app|$broken" \
     --source "$preview#Start the app|run: scripts/macos/audit_session.sh \"\$APP\"" \
     "$preview#$broken|scripts/macos/audit_session.sh \"\$APP\" > \"\$log\" 2>&1 || status=\$?" \

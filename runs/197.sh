@@ -22,7 +22,11 @@ hosted() {
         fixture=$(mktemp -d "$fixture/hosted.XXXXXX") || exit 1
         RUN_EVIDENCE="$evidence/$platform-${workflow%.yml}"
         mkdir -p "$RUN_EVIDENCE" || exit 1
-        check_ci "$workflow" "$fix" "$@"
+        if [[ $workflow == release-dry-run.yml ]]; then
+            check_release_build_ci "$fix" "$@"
+        else
+            check_ci "$workflow" "$fix" "$@"
+        fi
     ) || rc=$?
     printf '%s, %s: %s\n' "$platform" "$workflow" "$rc"
     case $rc in

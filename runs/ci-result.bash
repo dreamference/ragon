@@ -9,6 +9,11 @@
 # step) says nothing, and the next older one is read. A run that is still going, or whose workflow lost
 # a gate, is waited for: an older pass must not close an issue ahead of it.
 # Exit 75 without a receipt means the hosted evidence is unavailable or incomplete.
+# These jobs come from release-build.yml in both top-level workflows.
+check_release_build_ci() {
+    CHECK_CI_RELEASE_CANDIDATE=1 check_ci release-dry-run.yml "$@"
+}
+
 check_ci() {
     local rc
     rc=0
@@ -36,6 +41,10 @@ for alternative in alternatives:
     if not job:
         sys.exit("Invalid alternate hosted proof configuration")
     workflows.setdefault(filename, []).append(job)
+
+candidate = "release-candidate.yml"
+if os.environ.get("CHECK_CI_RELEASE_CANDIDATE") == "1":
+    workflows[candidate] = jobs
 
 repo = "dreamference/ragon"
 exact_head = os.environ.get("CHECK_CI_HEAD")
@@ -104,6 +113,8 @@ def check_run():
             and (run["head_repository"] or {}).get("full_name") == repo
             and run["event"] in ("push", "workflow_dispatch")
             and (not dispatch_only or run["event"] == "workflow_dispatch")
+            and (filename != candidate
+                 or (run["event"] == "workflow_dispatch" and run["conclusion"] == "success"))
             and (run["head_sha"] == exact_head if exact_head else sha.fullmatch(run["head_sha"]))
         )
     if len(workflows) > 1:

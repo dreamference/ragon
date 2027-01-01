@@ -6,7 +6,7 @@ set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 source "$RUN_REPO/runs/ci-result.bash" || exit 1
 start_run 2540 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
-check_ci release-dry-run.yml 4859976ef5178bf1b014a36732597474b1bac809 \
+check_release_build_ci 4859976ef5178bf1b014a36732597474b1bac809 \
     'build / ragon|Test Linux node install and uninstall' \
     --source \
     '.github/workflows/release-build.yml#ragon#Test Linux node install and uninstall|test -x "$RAGON_TEST_BINARY"' \

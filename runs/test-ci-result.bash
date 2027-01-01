@@ -311,13 +311,7 @@ sed "s/44a1501c055fb4c25d7c776b1f076d885cc494e0/$fix/" "$test_dir/1222.sh" > "$e
 desktop_proof='build / desktop (arm64)|Python for the node with accounts|Desktop first account and sign-out'
 fresh; WORKFLOW=candidate run 1 "$entry_head" completed next/0.9.12 dreamference/ragon workflow_dispatch
 jobs "$desktop_proof"
-# Strict expected failure, bug #6798. An unexpected pass fails the test suite.
-if [[ ${RUN_TEST_6798_UNMARKED:-0} == 1 ]]; then
-    expect '1222 matching release candidate' 0
-else
-    expect 'bug #6798: release candidate is never queried' 75
-    grep -Fxq 'Hosted evidence pending: no release-branch run found' "$scratch/out" || failed=1
-fi
+expect '1222 matching release candidate' 0
 fresh; WORKFLOW=candidate run 1 "$aside" completed next/0.9.12 dreamference/ragon workflow_dispatch
 JOB_HEAD=$aside jobs "$desktop_proof"
 expect '1222 candidate SHA outside the release history' 75

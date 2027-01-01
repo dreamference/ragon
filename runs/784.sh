@@ -9,7 +9,7 @@ printf '%s\n' 'Not shown: launch and refusal on a Mac, branded Chrome under a ma
 smoke=ragon-rs/browser/tests/real_chromium_smoke.rs
 step='.github/workflows/release-build.yml#ragon#Test every ragon-rs crate'
 # One step downloads the browser, the other tests every crate: a red one is no verdict on this issue.
-check_ci release-dry-run.yml b3a2dcdc7df3bcf2cde36fe081c24ba4eac31613 \
+check_release_build_ci b3a2dcdc7df3bcf2cde36fe081c24ba4eac31613 \
     'build / ragon|~Install Chromium for the release tests|~Test every ragon-rs crate' \
     --source "$step|RAGON_REQUIRE_CHROME: \"1\"" "$step| -p ragon-browser " \
     "$smoke|fn a_real_chromium_starts_with_its_background_traffic_off()" \

@@ -97,6 +97,7 @@
 /runs/4551.sh @dreamference/release
 /runs/4452.sh @dreamference/quality
 /runs/4551.sh @dreamference/release
+/runs/6798.sh @dreamference/release
 /runs/5493.sh @dreamference/agent
 /runs/6029.sh                                   @dreamference/release
 /runs/6966.sh @dreamference/release
