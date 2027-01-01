@@ -13,6 +13,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { AppConnect } from "./AppConnect";
 import { Icon } from "./icons";
 import type { AdminLocale } from "./i18n";
 import { desktopLabel, useDesktopText } from "./i18n/desktop";
@@ -434,7 +435,9 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
                     <tr key={app.id}>
                       <td><strong>{app.name}</strong></td>
                       <td>{app.description}</td>
-                      <td className="planned-note">{app.isAccessible ? "signed in" : "not signed in"}</td>
+                      <td className="planned-note">{app.isAccessible ? "signed in" : "not signed in"}
+                        <AppConnect id={app.id} name={app.name} connected={app.isAccessible} airgapped={props.airgapped} notice={notice} onConnected={load} />
+                      </td>
                       <td className="shortcut-actions">
                         <button className="link-button" onClick={() => void write(`apps.${app.id}.enabled`, !app.isEnabled)}>{app.isEnabled ? "Turn off" : "Turn on"}</button>
                       </td>

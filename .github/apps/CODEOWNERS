@@ -3906,3 +3906,5 @@
 /runs/7100.ps1 @dreamference/quality
 /runs/5807.sh @dreamference/web
 /runs/4795.sh @dreamference/web
+/desktop/ui/src/AppConnect.tsx @dreamference/desktop
+/desktop/ui/src/AppConnect.test.tsx @dreamference/desktop
