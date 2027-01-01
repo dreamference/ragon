@@ -6,6 +6,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-signature.tests.ps1
 #
 # Writes only under a temporary folder: no server, no elevation, PATH stays as it is.
+param([string]$Python = "python")
 . (Join-Path $PSScriptRoot "signed-release.ps1")
 $Arguments = "-Source `"$Release`" -Version $Tag -NoPath -NoApp"
 $Sums = Join-Path $Release "SHA256SUMS"
@@ -15,7 +16,7 @@ $NotSigned = "ERROR: release $Tag failed its signature check: SHA256SUMS is not 
 
 # The stand-in release signed again, without its digest when this round is an older release's.
 function Set-Signature([string]$By) {
-    & python (Join-Path $Root ".github\scripts\sign_fake_release.py") $Release $By
+    & $Python (Join-Path $Root ".github\scripts\sign_fake_release.py") $Release $By
     if ($LASTEXITCODE -ne 0) { throw "signing the release failed" }
     if ($Older) { Remove-Item -LiteralPath "$Sums.digest", "$Sums.digest.sig" }
 }

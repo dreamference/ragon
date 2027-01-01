@@ -19,5 +19,5 @@ Invoke-IssueRun '5370' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
         throw 'The signature check did not run in both PowerShells'
     }
     Invoke-Logged 'install-signature.log' powershell.exe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-        (Join-Path $source 'tests/windows/install-signature.tests.ps1'))
+        (Join-Path $source 'tests/windows/install-signature.tests.ps1'), '-Python', $python)
 }
