@@ -34,6 +34,22 @@ from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import GATE_DIR
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="directory symlinks may require privileges")
+def test_home_fixture_relocates_paths_under_a_symlink(tmp_path, tmp_path_factory, monkeypatch):
+    from dreamference import config
+
+    real_home = tmp_path / "profile"
+    real_home.mkdir()
+    alias = tmp_path / "home"
+    alias.symlink_to(real_home, target_is_directory=True)
+    monkeypatch.setattr(conftest, "REAL_HOME", str(real_home))
+    monkeypatch.setattr(conftest, "REAL_HOME_SPELLING", str(alias))
+    monkeypatch.setattr(config, "IMPORTED_CACHE", alias / ".cache", raising=False)
+    with monkeypatch.context() as nested_patch:
+        conftest._isolate_home.__wrapped__(tmp_path_factory, nested_patch, [])
+        assert config.IMPORTED_CACHE == pathlib.Path.home() / ".cache"
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the Windows simulation runs on Linux")
 def test_windows_simulation_rejects_posix_import_during_collection(
     tmp_path: pathlib.Path,

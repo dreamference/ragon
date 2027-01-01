@@ -71,7 +71,8 @@ _ask_platform_without_wmi()
 
 # Resolved before any test changes HOME. Every dreamference module is imported here, so the
 # constants they compute from the home folder at import exist to be redirected below.
-REAL_HOME = os.path.realpath(Path("~").expanduser())
+REAL_HOME_SPELLING = os.fspath(Path("~").expanduser())
+REAL_HOME = os.path.realpath(REAL_HOME_SPELLING)
 # The checkout may itself live under the home folder; paths into it (the codex submodule, the
 # patch series, the desktop project) are source the tests read, not state they could clobber.
 CHECKOUT = os.path.realpath(os.fspath(Path(Path(__file__).parent, os.pardir)))
@@ -3462,13 +3463,21 @@ def _private_runtime_folder(request, monkeypatch):
         yield
 
 
+def _real_spelling(value) -> str:
+    """`value` as text, with the home's unresolved spelling replaced by the resolved one."""
+    text = str(value)
+    if text == REAL_HOME_SPELLING or text.startswith(REAL_HOME_SPELLING + os.sep):
+        return REAL_HOME + text[len(REAL_HOME_SPELLING) :]
+    return text
+
+
 def _in_home(home: Path, value: str | Path) -> str | Path:
     """The same place under `home` as `value` has under the real home."""
-    return type(value)(home / os.path.relpath(str(value), REAL_HOME))
+    return type(value)(home / os.path.relpath(_real_spelling(value), REAL_HOME))
 
 
 def _under_real_home(value) -> bool:
-    text = str(value)
+    text = _real_spelling(value)
     if text == CHECKOUT or text.startswith(CHECKOUT + os.sep):
         return False
     return text == REAL_HOME or text.startswith(REAL_HOME + os.sep)
