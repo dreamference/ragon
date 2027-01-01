@@ -263,6 +263,68 @@ impl Drop for AddressGate {
     }
 }
 
+fn renewed_sign_in(same_key: bool) {
+    let home = tempfile::tempdir().unwrap();
+    let mut params = CertificateParams::default();
+    params.distinguished_name.push(DnType::CommonName, "cluster fixture");
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.not_before = rcgen::date_time_ymd(1990, 1, 1);
+    params.not_after = rcgen::date_time_ymd(2000, 1, 1);
+    let key = KeyPair::generate().unwrap();
+    let old = params.self_signed(&key).unwrap().pem();
+    params.not_after = rcgen::date_time_ymd(2055, 1, 1);
+    let renewed_key = if same_key { key } else { KeyPair::generate().unwrap() };
+    let renewed = Authority {
+        pem: params.self_signed(&renewed_key).unwrap().pem(),
+        issuer: Issuer::new(params, renewed_key),
+    };
+    let file = pin::path(home.path(), "one");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, &old).unwrap();
+    let entry = serde_json::json!({"OPENAI_API_KEY": "sk-ragon-renewal-fixture"});
+    let mut previous = record(&renewed, None);
+    previous.authority_sha256 = pin::fingerprint(&old);
+    let saved = store::replace(home.path(), None, previous, &entry, false).unwrap();
+    let gate = AddressGate::start("127.0.0.1:0", &renewed, "one");
+    let url = format!("https://localhost:{}", gate.address.port());
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+
+    runtime.block_on(async {
+        if same_key {
+            for _ in 0..2 {
+                let peer = prove(home.path(), &url).await.unwrap();
+                let binding = peer.binding();
+                assert_eq!(binding.authority_sha256, pin::fingerprint(&renewed.pem));
+                assert_eq!(binding.generation, saved.generation);
+                let entry = store::read_bound(home.path(), &binding).unwrap().unwrap();
+                let response = peer.request(Method::GET, "/ragon/v1/users/me").unwrap()
+                    .bearer_auth(entry["OPENAI_API_KEY"].as_str().unwrap()).send().await.unwrap();
+                assert!(response.status().is_success());
+            }
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), renewed.pem);
+            let requests = gate.requests.lock().unwrap();
+            assert_eq!(requests.iter().filter(|(path, tls, credential)| path == "/ragon/v1/users/me" && *tls && *credential).count(), 2);
+        } else {
+            let error = prove(home.path(), &url).await.err().expect("another key was accepted");
+            let text = format!("{error:#}");
+            assert!(text.contains("ragon login --replace"), "{text}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+            assert_eq!(store::primary(home.path()).unwrap().unwrap().authority_sha256, saved.authority_sha256);
+            assert!(gate.requests.lock().unwrap().iter().all(|(_, _, credential)| !credential));
+        }
+    });
+}
+
+#[test]
+fn a_saved_sign_in_connects_twice_after_its_authority_ends() {
+    renewed_sign_in(true);
+}
+
+#[test]
+fn a_new_key_after_expiry_explains_how_to_confirm_replacement() {
+    renewed_sign_in(false);
+}
+
 // Start writes the credential environment and the session TLS configuration. Run each case in
 // its own process so those writes never race the rest of the launcher's tests.
 fn address_case(name: &str, bind: &str, case: &str) {

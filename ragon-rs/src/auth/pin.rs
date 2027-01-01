@@ -883,6 +883,27 @@ mod name_tests {
     }
 
     #[test]
+    fn a_reissued_authority_with_the_same_key_is_no_change() {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, date_time_ymd};
+
+        let mut params = CertificateParams::default();
+        params.distinguished_name.push(DnType::CommonName, "cluster fixture");
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        params.not_after = date_time_ymd(2040, 1, 1);
+        let key = KeyPair::generate().unwrap();
+        let old = params.self_signed(&key).unwrap().pem();
+        params.not_after = date_time_ymd(2055, 1, 1);
+        let renewed = params.self_signed(&key).unwrap().pem();
+        let home = tempfile::tempdir().unwrap();
+        let file = path(home.path(), "fixture");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, old).unwrap();
+
+        assert_eq!(meet(home.path(), "fixture.local", "fixture", &renewed).unwrap(), Outcome::Known(file.clone()));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), renewed);
+    }
+
+    #[test]
     fn a_fresh_primary_under_the_old_name_is_a_change_until_it_is_trusted() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
