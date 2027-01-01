@@ -575,6 +575,32 @@ async fn only_the_primary_home_owner_can_change_messenger_groups() {
 }
 
 #[tokio::test]
+#[ignore = "bug #5215: the serving node is missing its online state"]
+async fn the_nodes_endpoint_marks_only_the_serving_node_online() {
+    let env = env("nodes-serving-state", true, &[]).await;
+    let home = env._dir.0.join("home");
+    let config = home.join(".config/dreamference");
+    let members = config.join("nodes");
+    std::fs::create_dir_all(&members).unwrap();
+    std::fs::write(config.join("node-id"), N1).unwrap();
+    std::fs::write(config.join("node-advertise.json"), r#"{"auth":"primary"}"#).unwrap();
+    std::fs::write(
+        members.join(format!("{N2}.json")),
+        json!({ "node": N2, "name": "Member", "user": "sample" }).to_string(),
+    ).unwrap();
+    ragon_web_server::admin::runtime::install(&env.server, &home);
+
+    let (status, body) = send(&env, &Spec::get("nodes")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body = json_of(&body);
+    let list = body["nodes"].as_array().unwrap();
+    let local = list.iter().find(|node| node["id"] == N1).unwrap();
+    let member = list.iter().find(|node| node["id"] == N2).unwrap();
+    assert_eq!(member.get("state"), None, "no live evidence for the paired member");
+    assert_eq!(local["state"], "online", "the responding node is online");
+}
+
+#[tokio::test]
 async fn a_demotion_takes_effect_on_the_next_request() {
     let env = env("t5-demote", true, &[]).await;
     assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::OK);
