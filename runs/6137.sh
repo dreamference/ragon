@@ -9,7 +9,7 @@ if [[ -z ${RUN_CODEX_WORKSPACE:-} ]]; then
     export_codex || exit 1
     RUN_CODEX_WORKSPACE=$fixture/src/codex-rs
 fi
-for source in act_tools elicit mutations read_tools triggers; do
+for source in act_tools elicit mcp mutations read_tools triggers; do
     cmp "$RUN_REPO/ragon-rs/browser/src/$source.rs" "$RUN_CODEX_WORKSPACE/ragon/browser/src/$source.rs"
 done
 cd "$RUN_CODEX_WORKSPACE"
@@ -19,6 +19,7 @@ tests=(
     act_tools::tests::a_form_approved_after_done_is_still_sent
     act_tools::tests::a_form_the_user_refuses_during_a_handoff_is_not_sent
     act_tools::tests::a_handoff_is_refused_while_another_action_runs
+    act_tools::tests::browser_calls_wait_for_user_control_to_end
 )
 cargo test --release -p ragon-browser --lib -- "${tests[@]}" --exact 2>&1 | tee "$RUN_EVIDENCE/browser.log"
 for test_name in "${tests[@]}"; do

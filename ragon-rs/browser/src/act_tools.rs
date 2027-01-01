@@ -14,7 +14,6 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use url::Url;
 
 /// Tool refusal when typing into or selecting a password, OTP, or payment-card field (§6.1).
@@ -232,24 +231,8 @@ impl ActionGate for AllowActionGate {
 pub struct ActDispatcher<A: ActionGate = AllowActionGate> {
     action_gate: A,
     display_probe: Box<dyn Fn() -> bool + Send + Sync>,
-    /// Acting tools running now; calls may overlap.
-    acting: AtomicUsize,
-}
-
-/// Counts one acting tool from before its first question until it returns by any path.
-struct Acting<'a>(&'a AtomicUsize);
-
-impl<'a> Acting<'a> {
-    fn new(count: &'a AtomicUsize) -> Self {
-        count.fetch_add(1, Ordering::SeqCst);
-        Self(count)
-    }
-}
-
-impl Drop for Acting<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
+    /// Only one hand-off may be offered at a time, including while it waits for Go.
+    handoff: Mutex<()>,
 }
 
 impl Default for ActDispatcher<AllowActionGate> {
@@ -269,7 +252,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         Self {
             action_gate,
             display_probe: Box::new(|| default_clean_mode() == Mode::Headed),
-            acting: AtomicUsize::new(0),
+            handoff: Mutex::new(()),
         }
     }
 
@@ -280,7 +263,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         Self {
             action_gate,
             display_probe: Box::new(display_probe),
-            acting: AtomicUsize::new(0),
+            handoff: Mutex::new(()),
         }
     }
 
@@ -296,14 +279,21 @@ impl<A: ActionGate> ActDispatcher<A> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> Option<ToolOutput> {
-        let _acting = is_act_tool(name).then(|| Acting::new(&self.acting));
+        if name == "browser_handoff" {
+            return Some(self.handle_handoff(read_dispatcher, arguments, call));
+        }
+        if !is_act_tool(name) {
+            return None;
+        }
+        let Ok(_agent_access) = read_dispatcher.handoff_access.try_read() else {
+            return Some(ToolOutput::error(crate::read_tools::USER_CONTROL_REFUSAL));
+        };
         match name {
             "browser_click" => Some(self.handle_click(read_dispatcher, arguments, call)),
             "browser_type" => Some(self.handle_type(read_dispatcher, arguments, call)),
             "browser_fill_form" => Some(self.handle_fill_form(read_dispatcher, arguments, call)),
             "browser_select" => Some(self.handle_select(read_dispatcher, arguments, call)),
             "browser_press" => Some(self.handle_press(read_dispatcher, arguments, call)),
-            "browser_handoff" => Some(self.handle_handoff(read_dispatcher, arguments, call)),
             _ => None,
         }
     }
@@ -970,6 +960,12 @@ impl<A: ActionGate> ActDispatcher<A> {
                 "browser_handoff requires non-empty string argument `reason`",
             );
         };
+        let Ok(_handoff) = self.handoff.try_lock() else {
+            return ToolOutput::error(HANDOFF_BUSY_REFUSAL);
+        };
+        if read_dispatcher.handoff_access.try_write().is_err() {
+            return ToolOutput::error(HANDOFF_BUSY_REFUSAL);
+        }
         if !self.has_display(read_dispatcher) {
             return ToolOutput::error(NO_DISPLAY_HANDOFF_REFUSAL);
         }
@@ -994,13 +990,6 @@ impl<A: ActionGate> ActDispatcher<A> {
             (session_id, pre_url, origin.to_owned())
         };
 
-        // A request of an action that still runs must never count as a step of the user.
-        let busy = || {
-            (self.acting.load(Ordering::SeqCst) > 1).then(|| ToolOutput::error(HANDOFF_BUSY_REFUSAL))
-        };
-        if let Some(refused) = busy() {
-            return refused;
-        }
         match call.elicit_handoff(&origin, reason, HandoffStep::Go) {
             HandoffOutcome::Proceed => {}
             HandoffOutcome::Cancelled(deny_reason) => {
@@ -1011,15 +1000,12 @@ impl<A: ActionGate> ActDispatcher<A> {
             return err;
         }
 
-        if let Some(refused) = busy() {
-            return refused;
-        }
+        // From Go through cleanup, only the person's browser activity can use this window.
+        let Ok(_user_access) = read_dispatcher.handoff_access.try_write() else {
+            return ToolOutput::error(HANDOFF_BUSY_REFUSAL);
+        };
         let _scope = ActionScope::new(&self.action_gate, read_dispatcher.session(), &session_id);
         self.action_gate.handoff_started(read_dispatcher.session(), &pre_url);
-        // One that started just now may have been overwritten in the gate. A later one is not.
-        if let Some(refused) = busy() {
-            return refused;
-        }
         // Bring the agent's tab forward in the visible window while the user signs in or submits.
         {
             let mut session = read_dispatcher.session().lock().unwrap();

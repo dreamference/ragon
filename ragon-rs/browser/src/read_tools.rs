@@ -23,7 +23,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use url::{Origin, Url};
 
@@ -61,6 +61,9 @@ const SHOT_FILE_FLAGS: OFlags = OFlags::WRONLY
     .union(OFlags::EXCL)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
+
+pub(crate) const USER_CONTROL_REFUSAL: &str =
+    "the user has control of the browser; try again after the hand-off ends";
 
 /// Returns `true` if `name` is one of the ten `BU8` reading/navigation tools.
 pub fn is_read_tool(name: &str) -> bool {
@@ -3157,6 +3160,8 @@ pub(crate) fn watch_idle<G: NavigationGate + 'static>(
 pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
     codex_home: PathBuf,
     session: Mutex<BrowserSession>,
+    /// User control is exclusive. Ordinary calls may overlap each other.
+    pub(crate) handoff_access: RwLock<()>,
     gate: G,
     shot_counters: Mutex<HashMap<String, u64>>,
     /// Every conversation that called a browser tool: they all share the one browser.
@@ -3247,6 +3252,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             codex_home,
             kill: session.kill.clone(),
             session: Mutex::new(session),
+            handoff_access: RwLock::new(()),
             gate,
             shot_counters: Mutex::new(HashMap::new()),
             threads: Mutex::new(HashSet::new()),
@@ -3369,6 +3375,12 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         {
             return Some(refusal);
         }
+        if !is_read_tool(name) {
+            return None;
+        }
+        let Ok(_agent_access) = self.handoff_access.try_read() else {
+            return Some(ToolOutput::error(USER_CONTROL_REFUSAL));
+        };
         let output = match name {
             "browser_open" => Some(self.handle_open(arguments, call)),
             "browser_back" => Some(self.handle_back(call)),
