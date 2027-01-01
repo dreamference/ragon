@@ -2673,6 +2673,10 @@ class DreamferenceCLIController:
             help=diffusion_help("Port of the diffusion sidecar to remove"),
         )
 
+        from dreamference.chat.secondary_bridge_migration import BRIDGE_MIGRATION_COMMAND
+
+        server_subparsers.add_parser(BRIDGE_MIGRATION_COMMAND)
+
         # Command: ragon-admin server guard
         server_subparsers.add_parser(
             _ARG_GUARD,
@@ -5645,6 +5649,10 @@ class DreamferenceCLIController:
 
         cls._run_tool_call_canary(vllm_mgr, args.model, engine)
 
+        from dreamference.chat.secondary_bridge_migration import migrate_secondary_bridges
+
+        migrate_secondary_bridges()
+
         # By now the sidecar's 0.6B load has usually finished under the main
         # model's. A brief poll reports its state either way — its /health is the
         # only place a transformers-version mismatch with the checkpoint's remote
@@ -6603,8 +6611,15 @@ class DreamferenceCLIController:
             )
 
         elif args.command == _ARG_SERVER:
+            from dreamference.chat.secondary_bridge_migration import (
+                BRIDGE_MIGRATION_COMMAND,
+                migrate_secondary_bridges,
+            )
             from dreamference.cli.first_run import FirstRun
 
+            if args.server_command == BRIDGE_MIGRATION_COMMAND:
+                migrate_secondary_bridges(for_provision=True)
+                return
             if hasattr(args, "port"):
                 args.port = FirstRun.local_server_port(config, args.port)
             if args.server_command == _ARG_START:

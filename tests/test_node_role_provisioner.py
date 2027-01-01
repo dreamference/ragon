@@ -600,9 +600,6 @@ def test_a_role_run_keeps_only_the_release_desktop_profile_pin(
     assert now["desktop_profile"] == expected_profile
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6980: no step looks at the bridges"
-)
 def test_a_provisioned_secondary_keeps_no_signal_bridge(role_fleet, monkeypatch):
     """BRIDGES_ON_PRIMARY 6.2: Signal's unit takes root, which only the provisioning has."""
     machine = FakeSession.machines["new-node"] = StandIn()

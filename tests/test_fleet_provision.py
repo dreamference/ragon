@@ -815,7 +815,11 @@ def test_a_second_run_on_a_finished_node_changes_nothing(fleet):
     assert len(copies) == 1
     FakeSession.machines["spark-1"].commands.clear()
     assert provision(["spark-1"]) == 0
-    changing = [c for c in FakeSession.machines["spark-1"].commands if "host check" not in c]
+    commands = FakeSession.machines["spark-1"].commands
+    # The stand-in reports no running bridge units on this already provisioned node.
+    scan = "ragon-admin server migrate-secondary-bridges"
+    assert commands.count(scan) == 1
+    changing = [command for command in commands if "host check" not in command and command != scan]
     assert changing == []
 
 

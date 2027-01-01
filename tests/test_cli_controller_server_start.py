@@ -639,9 +639,6 @@ def test_server_start_says_a_config_line_for_scheduler_steps_is_ignored(monkeypa
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the units are systemd's")
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6980: the bridges are not looked at"
-)
 def test_a_started_secondary_keeps_no_phone_bridge(monkeypatch, tmp_path, capsys):
     """BRIDGES_ON_PRIMARY 7.2: the user's units are stopped for good, Signal's is named."""
     from dreamference.node.node_browser import NodeBrowser
