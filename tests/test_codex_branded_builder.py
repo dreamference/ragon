@@ -1,5 +1,6 @@
 """The Ragon-branded Codex is built from a patched *copy* of the submodule, and is the only Codex the runner uses."""
 
+import ast
 import os
 import re
 import shutil
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import tomllib
 from pathlib import Path
+from typing import Final
 from unittest.mock import patch
 
 import pytest
@@ -490,8 +492,124 @@ def test_the_crates_that_embed_the_app_server_raise_the_layout_depth():
         assert '+#![recursion_limit = "256"]' in part.splitlines()
 
 
-@pytest.mark.xfail(strict=True, reason="issue #5567: only patch sizes are checked")
-@pytest.mark.parametrize("filename", ["9900-count-probe.patch", "notes.diff", "extra.patch", "README"])
+MAX_CODEX_PATCH_COUNT: Final[int] = 96
+PATCH_COUNT_APPROVALS: Final[tuple[tuple[int, str, str], ...]] = ()
+PATCH_ARTIFACTS: Final[frozenset[str]] = frozenset(
+    {
+        "Cargo.lock",
+        "app-server-exports-experimental.json.zst",
+        "app-server-exports-stable.json.zst",
+    }
+)
+
+
+def _patch_history(repo: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"patch count baseline unavailable ({' '.join(args)}): {result.stderr.strip()}"
+    )
+    return result.stdout
+
+
+def _patch_approval_records(source: str) -> set[tuple[int, str, str]]:
+    for statement in ast.parse(source).body:
+        if (
+            isinstance(statement, ast.AnnAssign)
+            and isinstance(statement.target, ast.Name)
+            and statement.target.id == "PATCH_COUNT_APPROVALS"
+            and statement.value is not None
+        ):
+            return set(ast.literal_eval(statement.value))
+    return set()
+
+
+def _check_patch_growth(
+    current: set[str],
+    baseline: set[str],
+    approvals: set[tuple[int, str, str]],
+    old_approvals: set[tuple[int, str, str]],
+) -> None:
+    if len(current) <= len(baseline):
+        return
+    assert any(
+        count == len(current)
+        and re.fullmatch(r"#[1-9][0-9]*", issue)
+        and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date)
+        for count, issue, date in approvals - old_approvals
+    ), (
+        f"patch count {len(current)} exceeds baseline {len(baseline)} without a new owner approval. "
+        f"Added files: {', '.join(sorted(current - baseline))}"
+    )
+
+
+def _check_patch_directory(patch_dir: Path) -> None:
+    current = set()
+    for entry in patch_dir.iterdir():
+        assert entry.is_file() and not entry.is_symlink(), f"unexpected file: {entry.name}"
+        if entry.name in PATCH_ARTIFACTS:
+            continue
+        assert re.fullmatch(r"[0-9]{4}-[a-z0-9][a-z0-9-]*\.patch", entry.name), (
+            f"unexpected file: {entry.name}"
+        )
+        current.add(entry.name)
+    assert len(current) == MAX_CODEX_PATCH_COUNT, (
+        f"patch count is {len(current)}; MAX_CODEX_PATCH_COUNT must be {len(current)} "
+        f"(currently {MAX_CODEX_PATCH_COUNT})"
+    )
+
+    repo = patch_dir.parent
+    if not (repo / ".git").exists():
+        return
+    ref = os.environ.get("RAGON_PATCH_BASE_REF", "")
+    if not ref.strip("0"):
+        ref = "origin/main"
+    base = _patch_history(
+        repo, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"
+    ).strip()
+    ancestor = _patch_history(repo, "merge-base", "HEAD", base).strip()
+    names = _patch_history(repo, "ls-tree", "-z", "--name-only", f"{ancestor}:codex-patches").split(
+        "\0"
+    )
+    baseline = {name for name in names if name.endswith(".patch")}
+    if len(current) > len(baseline):
+        prior = _patch_history(repo, "show", f"{ancestor}:tests/test_codex_branded_builder.py")
+        _check_patch_growth(
+            current, baseline, set(PATCH_COUNT_APPROVALS), _patch_approval_records(prior)
+        )
+
+
+def test_the_patch_count_equals_the_record():
+    _check_patch_directory(Path(builder_module.CODEX_PATCH_DIR))
+
+
+@pytest.mark.parametrize(
+    ("approvals", "old_approvals", "allowed"),
+    [
+        (set(), set(), False),
+        ({(2, "#1", "2026-12-29")}, set(), True),
+        ({(2, "#1", "2026-12-29")}, {(2, "#1", "2026-12-29")}, False),
+        ({(3, "#1", "2026-12-29")}, set(), False),
+        ({(2, "ordinary review", "2026-12-29")}, set(), False),
+    ],
+)
+def test_a_raise_needs_a_new_approval_line(approvals, old_approvals, allowed):
+    baseline = {"0001-one.patch"}
+    current = baseline | {"0002-two.patch"}
+    if allowed:
+        _check_patch_growth(current, baseline, approvals, old_approvals)
+    else:
+        with pytest.raises(AssertionError, match="0002-two.patch"):
+            _check_patch_growth(current, baseline, approvals, old_approvals)
+
+
+@pytest.mark.parametrize(
+    "filename", ["9900-count-probe.patch", "notes.diff", "extra.patch", "README"]
+)
 def test_codex_patches_rejects_unexpected_files(tmp_path, monkeypatch, filename):
     patch_dir = tmp_path / "codex-patches"
     shutil.copytree(builder_module.CODEX_PATCH_DIR, patch_dir)
@@ -503,6 +621,7 @@ def test_codex_patches_rejects_unexpected_files(tmp_path, monkeypatch, filename)
 
 
 def test_the_patches_stay_small():
+    _check_patch_directory(Path(builder_module.CODEX_PATCH_DIR))
     # Anything bigger than a hook or a one-line string belongs in ragon-rs/, which Cargo compiles
     # into the same binary; the patches are only the places Codex has to call it or say "Ragon".
     # (The prompt rename used to be a ~390 KB patch to models.json; it is now rebrand() in Rust.)
