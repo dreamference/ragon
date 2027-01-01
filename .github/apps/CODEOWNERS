@@ -4045,3 +4045,4 @@
 /runs/6410.sh @dreamference/web
 /runs/5285.sh @dreamference/web
 /runs/6998.sh @dreamference/desktop
+/codex-tests/patches/0075-tests-bound-auth-setup.patch @dreamference/agent

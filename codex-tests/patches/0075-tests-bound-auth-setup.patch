@@ -1,0 +1,102 @@
+diff --git a/codex-rs/core/src/client_tests.rs b/codex-rs/core/src/client_tests.rs
+--- a/codex-rs/core/src/client_tests.rs
++++ b/codex-rs/core/src/client_tests.rs
+@@ -237,7 +237,7 @@
+     Command(PathBuf),
+     ChatGpt {
+         home: PathBuf,
+-        token: String,
++        tokens: Vec<String>,
+         workspace: String,
+     },
+ }
+@@ -270,7 +270,7 @@
+         &self,
+     ) -> ModelProviderFuture<'_, codex_protocol::error::Result<codex_api::Provider>> {
+         Box::pin(async move {
+-            self.setup_calls.fetch_add(1, Ordering::SeqCst);
++            let call = self.setup_calls.fetch_add(1, Ordering::SeqCst);
+             let manager = self.inner.auth_manager().expect("auth manager");
+             match &self.refresh {
+                 SetupRefresh::Command(token_path) => {
+@@ -282,13 +282,15 @@
+                 }
+                 SetupRefresh::ChatGpt {
+                     home,
+-                    token,
++                    tokens,
+                     workspace,
+                 } => {
+-                    codex_login::auth::login_with_chatgpt_auth_tokens(
+-                        home, token, workspace, /*chatgpt_plan_type*/ None,
+-                    )?;
+-                    manager.reload().await;
++                    if let Some(token) = tokens.get(call) {
++                        codex_login::auth::login_with_chatgpt_auth_tokens(
++                            home, token, workspace, /*chatgpt_plan_type*/ None,
++                        )?;
++                        manager.reload().await;
++                    }
+                 }
+             }
+             self.inner.api_provider().await
+@@ -360,6 +362,50 @@
+ }
+ 
+ #[tokio::test]
++#[ignore = "bug #6991: client setup retries each credential revision"]
++async fn client_setup_stops_when_credentials_keep_refreshing() {
++    let token = |revision: u8| {
++        let claims = json!({
++            "jti": revision,
++            "https://api.openai.com/auth": {"chatgpt_user_id": "user-a"},
++        });
++        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
++        format!("header.{payload}.signature")
++    };
++    let home = TempDir::new().unwrap();
++    let initial = CodexAuth::from_external_chatgpt_tokens(
++        &token(0),
++        "workspace-a",
++        /*chatgpt_plan_type*/ None,
++    )
++    .unwrap();
++    let manager = AuthManager::from_auth_for_testing_with_home(initial, home.path().to_path_buf());
++    let mut info = test_model_provider().info().clone();
++    info.requires_openai_auth = true;
++    let provider = Arc::new(SetupRefreshProvider {
++        inner: create_model_provider(info, Some(manager)),
++        refresh: SetupRefresh::ChatGpt {
++            home: home.path().to_path_buf(),
++            tokens: vec![token(1), token(2), token(3)],
++            workspace: "workspace-a".into(),
++        },
++        setup_calls: AtomicUsize::new(/*v*/ 0),
++    });
++    let mut client = test_model_client(SessionSource::Exec);
++    Arc::get_mut(&mut client.state).unwrap().provider = provider.clone();
++
++    let result = client
++        .current_client_setup(super::ClientRouting::ConfiguredProvider)
++        .await;
++
++    assert_eq!(
++        result.err().expect("repeated refresh must fail").to_string(),
++        "Credentials kept changing while preparing the model request. Check that the client and node clocks are synchronized."
++    );
++    assert_eq!(provider.setup_calls.load(Ordering::SeqCst), 2);
++}
++
++#[tokio::test]
+ async fn client_setup_rebuilds_chatgpt_refresh_but_rejects_account_switches() {
+     for (user, workspace, expected_calls) in [
+         ("user-a", "workspace-a", 2),
+@@ -389,7 +435,7 @@
+             inner: create_model_provider(info, Some(manager.clone())),
+             refresh: SetupRefresh::ChatGpt {
+                 home: home.path().to_path_buf(),
+-                token: refreshed_token.clone(),
++                tokens: vec![refreshed_token.clone()],
+                 workspace: workspace.into(),
+             },
+             setup_calls: AtomicUsize::new(/*v*/ 0),
