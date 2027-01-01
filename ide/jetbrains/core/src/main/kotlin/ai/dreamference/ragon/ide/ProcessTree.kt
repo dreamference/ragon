@@ -1,6 +1,7 @@
 package ai.dreamference.ragon.ide
 
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.LockSupport
 
 private const val LIMIT_SECONDS = 5L
 
@@ -17,10 +18,16 @@ private val onWindows = java.io.File.separatorChar == '\\'
  * Not found: what a process started that had itself ended before the first look. No list of processes connects it to
  * `root` any more.
  */
-internal fun endTree(root: ProcessHandle, stop: (List<Long>) -> Boolean = ::stopAll, listed: () -> Unit = {}) {
+internal fun endTree(
+    root: ProcessHandle,
+    stop: (List<Long>, Long) -> Boolean = ::stopAll,
+    listed: () -> Unit = {},
+) {
     val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(LIMIT_SECONDS)
     val found = linkedSetOf(root)
     try {
+        // Snapshot while the wrapper is still alive and the parent chain is intact.
+        if (onWindows && isItself(root)) found += root.descendants().toList()
         var held = hold(found, end, stop)
         var stops = 1
         var quiet = 0
@@ -32,7 +39,11 @@ internal fun endTree(root: ProcessHandle, stop: (List<Long>) -> Boolean = ::stop
             if (again) stops += 1
             if (again) held = hold(found, end, stop) else if (more.isNotEmpty()) held = hold(more, end, stop) && held
             // What was not stopped may have started something after this look.
-            quiet = if (more.isEmpty() && !again) quiet + 1 else 0
+            quiet = if (more.isEmpty() && held) quiet + 1 else 0
+            if (more.isEmpty() && !held && !again) {
+                val left = end - System.nanoTime()
+                if (left > 0) LockSupport.parkNanos(minOf(left, TimeUnit.MILLISECONDS.toNanos(10)))
+            }
         }
     } finally {
         found.forEach { it.destroyForcibly() }
@@ -47,10 +58,11 @@ private fun isItself(process: ProcessHandle): Boolean = ProcessHandle.of(process
  * when the parent has ended, so there they are ended at once. Elsewhere a child of an ended process gets another parent
  * and is lost to the next look, so there they are stopped first.
  */
-private fun hold(processes: Collection<ProcessHandle>, end: Long, stop: (List<Long>) -> Boolean): Boolean {
+private fun hold(processes: Collection<ProcessHandle>, end: Long, stop: (List<Long>, Long) -> Boolean): Boolean {
     val alive = processes.filter { it.isAlive }
     if (alive.isEmpty()) return true
-    if (!onWindows) return stop(alive.map { it.pid() })
+    if (System.nanoTime() >= end) return false
+    if (!onWindows) return stop(alive.map { it.pid() }, end)
     alive.forEach { it.destroyForcibly() }
     awaitEnd(alive, minOf(end, System.nanoTime() + TimeUnit.SECONDS.toNanos(1)))
     return alive.none { it.isAlive }
@@ -63,12 +75,16 @@ internal fun awaitEnd(processes: Collection<ProcessHandle>, end: Long) = process
 }
 
 /** By the shell's own `kill`: the JVM can only end a process. Each by itself, for bash is content with one of many. */
-private fun stopAll(ids: List<Long>): Boolean {
+private fun stopAll(ids: List<Long>, end: Long): Boolean {
     val each = "all=0; for id; do kill -STOP \"\$id\" 2>/dev/null || all=1; done; exit \$all"
     return runCatching {
         val asked = ProcessBuilder(listOf("/bin/sh", "-c", each, "sh") + ids.map { it.toString() }).start()
-        val ended = asked.waitFor(1, TimeUnit.SECONDS)
-        if (!ended) asked.destroyForcibly()
-        ended && asked.exitValue() == 0
+        try {
+            val left = end - System.nanoTime()
+            val ended = left > 0 && asked.waitFor(minOf(left, TimeUnit.SECONDS.toNanos(1)), TimeUnit.NANOSECONDS)
+            ended && asked.exitValue() == 0
+        } finally {
+            if (asked.isAlive) asked.destroyForcibly()
+        }
     }.getOrDefault(false)
 }

@@ -73,7 +73,7 @@ class ProcessTreeTest {
         if (windows) return // There they are ended, not stopped.
         val asked = mutableListOf<List<Long>>()
         val left = leaves(3) { root, listed ->
-            endTree(root, { ids ->
+            endTree(root, { ids, _ ->
                 asked += ids
                 asked.size > 1 && ProcessBuilder(listOf("kill", "-STOP") + ids.map { it.toString() }).start().waitFor() == 0
             }, listed)
@@ -85,7 +85,7 @@ class ProcessTreeTest {
     /** One that can never be stopped is ended all the same, and soon. */
     @Test fun aStopThatNeverTakesEndsTheTreeAllTheSame() {
         val started = System.nanoTime()
-        assertEquals(emptyList(), leaves { root, listed -> endTree(root, { false }, listed) })
+        assertEquals(emptyList(), leaves { root, listed -> endTree(root, { _, _ -> false }, listed) })
         assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(20))
     }
 
@@ -93,13 +93,27 @@ class ProcessTreeTest {
         if (windows) return
         var scans = 0
         val left = leaves(8) { root, listed ->
-            endTree(root, { false }) {
+            endTree(root, { _, _ -> false }) {
                 scans += 1
                 listed()
             }
         }
         assertTrue(scans >= 8, "an unstopped process could still start children after scan $scans")
         assertEquals(emptyList(), left)
+    }
+
+    @Test fun everyStopSharesTheDeadlineOfTheOuterCleanup() {
+        if (windows) return
+        val deadlines = mutableListOf<Long>()
+        val left = leaves { root, listed ->
+            endTree(root, { _, end ->
+                deadlines += end
+                false
+            }, listed)
+        }
+        assertEquals(emptyList(), left)
+        assertTrue(deadlines.size > 1)
+        assertEquals(1, deadlines.distinct().size)
     }
 
     /** The processes that do not end share one limit: a long list takes no longer than one of them. */
