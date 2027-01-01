@@ -25,6 +25,7 @@ pub(crate) enum Error {
     IncompleteReasoning,
     Cancelled,
     Failed,
+    Unavailable(String),
     /// The pair completed its answer, but it does not have the asked form.
     Invalid { why: String, content: String },
     Timeout,
@@ -111,10 +112,14 @@ async fn unavailable(mut response: reqwest::Response) -> Error {
                 body.extend_from_slice(&chunk);
             }
             Ok(None) => break,
-            _ => return Error::Busy,
+            _ => return Error::Unavailable("status 503".into()),
         }
     }
-    if client::incomplete_reasoning_body(&body) { Error::IncompleteReasoning } else { Error::Busy }
+    if client::incomplete_reasoning_body(&body) {
+        Error::IncompleteReasoning
+    } else {
+        Error::Unavailable(client::unavailable_reason(&body))
+    }
 }
 
 async fn read(

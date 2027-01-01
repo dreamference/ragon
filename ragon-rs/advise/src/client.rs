@@ -100,6 +100,16 @@ pub(crate) fn incomplete_reasoning_body(body: &[u8]) -> bool {
     serde_json::from_slice(body).is_ok_and(|value| incomplete_reasoning(&value))
 }
 
+pub(crate) fn unavailable_reason(body: &[u8]) -> String {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            let reason: String = value["error"].as_str()?.chars().filter(|ch| !ch.is_control()).take(480).collect();
+            (!reason.trim().is_empty()).then_some(reason)
+        })
+        .unwrap_or_else(|| "status 503".into())
+}
+
 struct Response {
     status: u16,
     body: String,
@@ -340,7 +350,8 @@ pub(crate) fn complete_with_timeout(ep: &Endpoint, model: &str, system: &str, us
     let response = request(ep, "POST", "/v1/chat/completions", Some(&body.to_string()), timeout).map_err(CallError::Failed)?;
     match response.status {
         503 if incomplete_reasoning_body(response.body.as_bytes()) => Err(CallError::IncompleteReasoning),
-        429 | 503 => Err(CallError::Busy),
+        429 => Err(CallError::Busy),
+        503 => Err(CallError::Failed(unavailable_reason(response.body.as_bytes()))),
         200 => {
             let value: Value = serde_json::from_str(&response.body).map_err(|e| CallError::Failed(e.to_string()))?;
             value["choices"][0]["message"]["content"]

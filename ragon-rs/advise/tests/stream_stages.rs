@@ -601,13 +601,11 @@ fn check_failed_stage(stream: bool) {
 }
 
 #[test]
-#[ignore = "bug #4778: a failed stage is retried as busy (#4782)"]
 fn a_failed_whole_answer_is_logged_without_retrying() {
     check_failed_stage(false);
 }
 
 #[test]
-#[ignore = "bug #4778: a failed stage is retried as busy (#4782)"]
 fn a_failed_streamed_answer_is_logged_without_retrying() {
     check_failed_stage(true);
 }

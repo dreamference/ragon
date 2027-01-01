@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux,mac scope=shared kit=none tools=git,python3.11,pytest
+# est_minutes=1 needs=none platform=linux scope=platform-specific kit=none tools=git,python3.11,pytest
 set -euo pipefail
 export RUN_REPO=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd -P)}
 export RUN_ISSUE=${RUN_ISSUE:-5171}

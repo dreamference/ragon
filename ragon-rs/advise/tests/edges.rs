@@ -121,10 +121,10 @@ fn a_probe_of_a_closed_port_is_down_not_a_panic() {
 #[test]
 fn a_completion_maps_status_codes_and_reads_a_chunked_body() {
     let complete = |ep: &client::Endpoint| client::complete(ep, "m", "sys", "user", 10);
-    for status in ["429 Too Many Requests", "503 Service Unavailable"] {
-        let ep = serve_once(json_response(status, "{}"));
-        assert!(matches!(complete(&ep), Err(CallError::Busy)), "{status}");
-    }
+    let ep = serve_once(json_response("429 Too Many Requests", "{}"));
+    assert!(matches!(complete(&ep), Err(CallError::Busy)));
+    let ep = serve_once(json_response("503 Service Unavailable", "{}"));
+    assert!(matches!(complete(&ep), Err(CallError::Failed(m)) if m == "status 503"));
     let ep = serve_once(json_response("500 Internal Server Error", "{}"));
     assert!(matches!(complete(&ep), Err(CallError::Failed(m)) if m == "status 500"));
     let ep = serve_once(json_response("200 OK", "{\"choices\":[{\"message\":{}}]}"));

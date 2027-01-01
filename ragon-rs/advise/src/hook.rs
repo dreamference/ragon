@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 const TIME_LIMIT: Duration = Duration::from_secs(90);
 /// How long the start of a session waits for git, for all it asks together.
 const START_LIMIT: Duration = Duration::from_secs(2);
+const DISCOVERY_RETRY_MS: u64 = 10_000;
 const NO_ANSWER: &str = "The advisor did not answer. Continuing without advice.";
 /// The same for a chain of Macs, which is down as soon as one of its machines is.
 const CHAIN_LOST: &str = "The advisor did not answer, so this session goes on without advice.";
@@ -378,6 +379,7 @@ fn consult(
             crate::stream::Error::Cancelled => skipped_by_user(),
             crate::stream::Error::Busy => ended("skipped", "advisor busy: queue wait limit reached"),
             crate::stream::Error::Invalid { content, .. } => ended("invalid", format!("invalid answer after one retry: {content}")),
+            crate::stream::Error::Unavailable(why) => ended("error", format!("engine error: {why}")),
             crate::stream::Error::Failed => ended("error", crate::stream::NO_ANSWER),
             crate::stream::Error::Timeout => ended("timeout", crate::stream::NO_ANSWER),
         });
@@ -1039,9 +1041,21 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     };
 
     if let Some(find) = find {
-        find(&mut found);
-        // As in `run_hook`: with no switch and no node nothing was asked, so no consult is recorded and
-        // the next failure asks again (ADV-N2).
+        let recent_miss = crate::store::now_ms().checked_sub(state.discovery_missed_ms)
+            .is_some_and(|age| age < DISCOVERY_RETRY_MS);
+        if recent_miss {
+            // The inherited address has yet to be verified by discovery.
+            found.url = None;
+        } else {
+            find(&mut found);
+            if found.url.is_none() {
+                let missed_ms = crate::store::now_ms();
+                store.update(&session, &state.head, |saved| {
+                    saved.discovery_missed_ms = saved.discovery_missed_ms.max(missed_ms);
+                });
+            }
+        }
+        // With no time limit a miss is silent, and discovery can resume without spending a consult.
         if found.deadline.is_none() && found.url.is_none() {
             return None;
         }

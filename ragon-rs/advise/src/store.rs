@@ -79,6 +79,8 @@ pub type Watch = (String, String, usize);
 pub struct State {
     pub head: String,
     pub consult_at: usize,
+    /// When discovery last returned no usable advisor, in milliseconds since 1970.
+    pub discovery_missed_ms: u64,
     pub diff_hash: String,
     pub tree_start: Option<BTreeMap<String, String>>,
     pub tracked_only: bool,
@@ -128,6 +130,7 @@ impl State {
             .map(|(k, c)| (k.clone(), json!({"rounds": c.rounds, "at": c.at, "at_ms": c.at_ms, "advice": c.advice, "told": c.told})))
             .collect();
         json!({"head": self.head, "consult_at": self.consult_at, "diff_hash": self.diff_hash,
+            "discovery_missed_ms": self.discovery_missed_ms,
             "tree_start": self.tree_start, "tracked_only": self.tracked_only, "tree_stop": self.tree_stop, "tree_turn": self.tree_turn, "commands": commands, "blocked_ids": self.blocked_ids, "blocked_turns": self.blocked_turns, "untimed_until_ms": self.untimed_until_ms,
             "pending": self.pending.as_ref().map(watch), "passed": self.passed.iter().map(watch).collect::<Vec<_>>()})
     }
@@ -141,6 +144,7 @@ impl State {
             tree_stop: serde_json::from_value(value["tree_stop"].clone()).unwrap_or_default(),
             tree_turn: value["tree_turn"].as_str().map(str::to_owned),
             consult_at: value["consult_at"].as_u64().unwrap_or(0) as usize,
+            discovery_missed_ms: value["discovery_missed_ms"].as_u64().unwrap_or(0),
             diff_hash: value["diff_hash"].as_str().unwrap_or_default().into(),
             untimed_until_ms: value["untimed_until_ms"].as_u64().unwrap_or(written_ms),
             ..State::default()

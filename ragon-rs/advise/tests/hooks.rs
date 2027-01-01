@@ -1101,12 +1101,10 @@ fn the_node_is_looked_for_only_when_a_consult_is_due_and_then_asked() {
 }
 
 #[test]
-#[ignore = "bug #4778: repeated discovery after a miss (#4672)"]
 fn an_offline_advisor_is_searched_for_again_after_the_miss_expires() {
     let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
     let b = session_box(&stub);
-    let mut unknown = b.env.clone();
-    unknown.url = None;
+    let unknown = b.env.clone();
     let path = b.dir.join("rollout.jsonl");
     let searches = std::cell::Cell::new(0);
     let online = std::cell::Cell::new(false);
@@ -1190,7 +1188,10 @@ fn a_tool_that_succeeds_starts_no_search_for_an_older_failure() {
     lines.extend([output("c3", 1, "FAILED"), read("m3")]);
     assert_eq!(after("m3", "mcp__docs__read_page", json!({"isError": false}), &lines), None);
     assert_eq!((searches.load(Ordering::SeqCst), stub.completions()), (1, 0));
-    // The node is back: the next failure is asked about, with the output it has so far only in the record.
+    // The node is back after the cached miss expired. The next failure's output is only in the event.
+    ragon_advise::store::Store::new(&b.env.home)
+        .update("s1", "", |state| state.discovery_missed_ms = 1)
+        .unwrap();
     online.set(true);
     lines.extend([answer("m3"), call("c4", "pytest tests/test_parser.py"), ended("c4", 1, "FAILED on line 7")]);
     assert!(after("c4", "Bash", json!("FAILED on line 7"), &lines).is_some());
