@@ -80,6 +80,14 @@ def test_refresh_nonzero_exit_reports_last_line() -> None:
         assert NightShiftIndex.refresh("node-a", Path("/example.invalid"), 5).endswith("no output")
 
 
+def test_refresh_with_a_failed_unit_keeps_the_summary() -> None:
+    # The command exits 1 when a unit failed and repeats that unit on its closing error line.
+    output = "a-b-c-r1: ok\na-b-c-r2: failed: offline\nragon-code: a-b-c-r2: failed: offline\n"
+    with mock.patch.object(module.subprocess, "Popen", return_value=_process(output, 1)):
+        result = NightShiftIndex.refresh("node-a", Path("/example.invalid"), 5)
+    assert result == "1 ok, 1 failed (r2 failed: offline)"
+
+
 def test_refresh_timeout_stops_process() -> None:
     process = _process("", 0)
     process.communicate.side_effect = subprocess.TimeoutExpired("node-a", 120)
