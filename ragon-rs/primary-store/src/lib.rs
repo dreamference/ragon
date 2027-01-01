@@ -190,6 +190,7 @@ fn lock(home: &Path) -> io::Result<File> {
 
 fn writer_lock(home: &Path) -> io::Result<File> {
     let file = lock(home)?;
+    recover(home)?;
     remove_folder(&home.join(PENDING))?;
     return_kept(home)?;
     Ok(file)
@@ -202,26 +203,128 @@ fn remove_folder(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Links that a failed replacement could not put back, beside the record of the sign-in they are of.
+/// Staged files of a writer. The next writer removes what an interrupted one left here.
 const PENDING: &str = ".sign-in-pending";
+const BEFORE: &str = ".sign-in-pending/before.json";
+
+/// The files that a replacement takes the place of, written before it changes the first of them.
+/// Until it is moved away, in one rename when the new pair is complete, the old sign-in is the stored one.
+#[derive(Deserialize, Serialize)]
+struct Before {
+    next: Vec<u8>,
+    record: Option<Vec<u8>>,
+    credential: Option<Vec<u8>>,
+    history: Option<Vec<u8>>,
+}
+
+impl Before {
+    fn put_back(&self, home: &Path) -> io::Result<()> {
+        // A list that cannot be restored must not stand in the way of the sign-in.
+        let _ = restore(&home.join(HISTORY), self.history.as_deref());
+        let auth = home.join("auth.json");
+        // Some programs read the two files themselves: neither record ever stands beside the other's
+        // credential. A cut-off restore is signed out for them.
+        if bytes_if_present(&auth)? != self.credential {
+            remove(&auth)?;
+        }
+        restore(&home.join("primary.json"), self.record.as_deref())?;
+        restore(&auth, self.credential.as_deref())?;
+        remove(&home.join(BEFORE)).map(drop)
+    }
+}
+
+fn restore(path: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
+    if bytes_if_present(path)?.as_deref() == bytes {
+        return Ok(());
+    }
+    match bytes {
+        Some(bytes) => private_file::write(path, bytes),
+        None => remove(path).map(drop),
+    }
+}
+
+/// The replacement that is not complete, unless something else changed the record since.
+fn unfinished(home: &Path) -> io::Result<Option<Before>> {
+    let Some(before) = read_file::<Before>(&home.join(BEFORE))? else {
+        return Ok(None);
+    };
+    let now = bytes_if_present(&home.join("primary.json"))?;
+    Ok((now == before.record || now.as_ref() == Some(&before.next)).then_some(before))
+}
+
+/// Put the old sign-in back after a replacement that was cut off. The caller holds the lock.
+fn recover(home: &Path) -> io::Result<()> {
+    unfinished(home)?.map_or(Ok(()), |before| before.put_back(home))
+}
+
+/// Links that a replacement moved aside, beside the record of the sign-in they are of, and beside the
+/// next one of the same account when that signs in again while a link still waits here.
 const KEPT: &str = ".sign-in-kept";
+const NEXT_OWNER: &str = "next.json";
 
 /// Put kept links back while their sign-in is still the stored one. Another one never gets them.
 fn return_kept(home: &Path) -> io::Result<()> {
     let kept = home.join(KEPT);
-    let Some(owner) = read_file::<Primary>(&kept.join("primary.json"))? else {
-        return remove_folder(&kept);
-    };
-    if primary(home)?.is_some_and(|stored| stored.holds(&owner)) {
-        for link in [SERVED_ACCOUNT, DEVICE_COOKIE, SYNC_PAIRING] {
-            let (from, to) = (kept.join(link), home.join(link));
-            // A link made since then stays. What still cannot be put back waits for the next write.
-            if from.exists() && !to.exists() && move_link(&from, &to).is_err() {
-                return Ok(());
-            }
-        }
+    let stored = primary(home)?;
+    let mut owned = false;
+    for name in ["primary.json", NEXT_OWNER] {
+        let owner = read_file::<Primary>(&kept.join(name))?;
+        owned |= owner.is_some_and(|owner| stored.as_ref().is_some_and(|now| now.holds(&owner)));
+    }
+    if owned && !move_back(home) {
+        return Ok(());
     }
     remove_folder(&kept)
+}
+
+/// Whether no link waits any more. One that still cannot be put back does not hold up the others.
+fn move_back(home: &Path) -> bool {
+    let mut settled = true;
+    for link in [SERVED_ACCOUNT, DEVICE_COOKIE, SYNC_PAIRING] {
+        let (from, to) = (home.join(KEPT).join(link), home.join(link));
+        settled &= match from.symlink_metadata() {
+            // A link made since then stays. Anything else in its place is none, and the kept one waits.
+            Ok(_) => match linked(&to) {
+                Ok(true) => accepted(link, &to),
+                Ok(false) => move_link(&from, &to).is_ok(),
+                Err(_) => false,
+            },
+            Err(e) => matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ),
+        };
+    }
+    settled
+}
+
+/// Whether a link is at its place. A folder of that name is none.
+fn linked(path: &Path) -> io::Result<bool> {
+    match fs::metadata(path) {
+        Ok(found) => Ok(found.is_file()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the program that reads this link would take what the file holds, by that program's own rule.
+fn accepted(link: &str, path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    match link {
+        // `DeviceFile::parse` in ragon-rs/sync/src/config.rs.
+        SYNC_PAIRING => toml::from_str::<toml::Table>(&text)
+            .is_ok_and(|table| ["device", "secret"].iter().all(|key| table.get(*key).is_some_and(toml::Value::is_str))),
+        SERVED_ACCOUNT => serde_json::from_str::<Value>(&text).is_ok_and(|served| served["user_id"].is_string()),
+        _ => !text.trim().is_empty(),
+    }
+}
+
+/// Whether a link is to move aside: never a file that is none over the one which waits there.
+fn movable(home: &Path, link: &str) -> io::Result<bool> {
+    let place = home.join(link);
+    Ok(linked(&place)? && (accepted(link, &place) || !linked(&home.join(KEPT).join(link)).unwrap_or(false)))
 }
 
 fn move_link(from: &Path, to: &Path) -> io::Result<()> {
@@ -241,7 +344,11 @@ fn read_file<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T
 
 /// Read only the non-secret binding. Unattended runs may call this without opening auth.json.
 pub fn primary(home: &Path) -> io::Result<Option<Primary>> {
-    Ok(read_file::<Primary>(&home.join("primary.json"))?.filter(Primary::valid))
+    let record = match unfinished(home)? {
+        Some(before) => before.record.and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+        None => read_file(&home.join("primary.json"))?,
+    };
+    Ok(record.filter(Primary::valid))
 }
 
 /// Read the credential and binding together. A partial replacement or an old file is signed out.
@@ -250,10 +357,15 @@ fn read(home: &Path) -> io::Result<Option<(Primary, Value)>> {
         return Ok(None);
     }
     let _guard = lock(home)?;
+    // For the programs that read the files themselves. In a home that cannot be written they stay.
+    let _ = recover(home);
     let Some(binding) = primary(home)? else {
         return Ok(None);
     };
-    let entry = read_file(&home.join("auth.json"))?;
+    let entry: Option<Value> = match unfinished(home)? {
+        Some(before) => before.credential.and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+        None => read_file(&home.join("auth.json"))?,
+    };
     Ok(entry
         .filter(|value| binding.accepts(value))
         .map(|value| (binding, value)))
@@ -479,6 +591,11 @@ fn publish(
     let auth = home.join("auth.json");
     let old_record = bytes_if_present(&record)?;
     let old_auth = bytes_if_present(&auth)?;
+    // Whether the new record would take up the old credential: an account is known by its primary only.
+    let adopted = old_auth
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        .is_some_and(|before| binding.accepts(&before));
     let former = old_record
         .as_deref()
         .and_then(|bytes| serde_json::from_slice::<Primary>(bytes).ok());
@@ -494,6 +611,10 @@ fn publish(
                 .as_ref()
                 .is_some_and(|before| credential(before) != entry.and_then(credential))
     });
+    let renewal = replaced.is_none() && credential_before.is_some();
+    // For who reads the files themselves, the old credential goes first where a new record beside it would
+    // sign in who was replaced, and where nothing takes its place.
+    let removed = if entry.is_some() { adopted && !renewal } else { !unowned };
     let mut links = Vec::new();
     let mut changed_history = false;
     if let Some(old) = replaced {
@@ -502,10 +623,10 @@ fn publish(
         {
             links.push((SERVED_ACCOUNT, "Web account"));
         }
-        if home.join(DEVICE_COOKIE).try_exists()? {
+        if movable(home, DEVICE_COOKIE)? {
             links.push((DEVICE_COOKIE, "Paired device"));
         }
-        if home.join(SYNC_PAIRING).try_exists()? {
+        if movable(home, SYNC_PAIRING)? {
             links.push((SYNC_PAIRING, "Sync"));
         }
         // These stay where they are: the primary alone keeps the sessions, and a bridge stops by itself.
@@ -537,62 +658,53 @@ fn publish(
         put(staged, HISTORY, &history)?;
         changed_history = true;
     }
-    if !unowned {
-        remove(&auth)?;
+    let kept = home.join(KEPT);
+    // Another sign-in's links go aside with their owner; what already waits for this account stays its own.
+    let waiting = renewal && kept.try_exists()?;
+    if let Some(bytes) = &old_record
+        && (waiting || !links.is_empty())
+    {
+        private_file::write(&kept.join("primary.json"), bytes)?;
     }
-    let mut moved = Vec::new();
-    let mut old_history = None;
+    if waiting {
+        put(&kept, NEXT_OWNER, binding)?;
+    }
+    let before = Before {
+        next: fs::read(staged.join("primary.json"))?,
+        record: old_record,
+        credential: old_auth,
+        history: bytes_if_present(&home.join(HISTORY))?,
+    };
+    private_file::write(&home.join(BEFORE), &serde_json::to_vec(&before)?)?;
     let install = (|| {
-        for (index, (file, _)) in links.iter().enumerate() {
-            let from = home.join(file);
-            let backup = staged.join(format!("link-{index}"));
-            rename(&from, &backup)?;
-            moved.push((backup, *file));
+        if removed {
+            remove(&auth)?;
+        }
+        for (link, _) in &links {
+            move_link(&home.join(link), &kept.join(link))?;
         }
         if changed_history {
-            old_history = Some(bytes_if_present(&home.join(HISTORY))?);
             rename(&staged.join(HISTORY), &home.join(HISTORY))?;
         }
         move_file(&staged.join("primary.json"), &record)?;
         if entry.is_some() {
             move_file(&staged.join("auth.json"), &auth)?;
         }
-        Ok(())
+        // From here on the new sign-in is the stored one.
+        move_file(&home.join(BEFORE), &staged.join("before.json"))
     })();
     if let Err(error) = install {
-        // Every step is tried, the sign-in first; the caller hears why the install failed.
-        // Restore the binding before its matching credential. A cut-off restore is signed out.
-        let _ = match &old_record {
-            Some(bytes) => private_file::write(&record, bytes),
-            None => remove(&record).map(drop),
-        };
-        let restored = bytes_if_present(&record).is_ok_and(|now| now == old_record);
-        if let Some(bytes) = &old_auth {
-            // A new record that could not be taken away must not take up the old credential.
-            let adopted = serde_json::from_slice(bytes).is_ok_and(|old| binding.accepts(&old));
-            if restored || !adopted {
-                let _ = private_file::write(&auth, bytes);
-            }
-        }
-        if let Some(before) = old_history {
-            let _ = match before {
-                Some(bytes) => private_file::write(&home.join(HISTORY), &bytes),
-                None => remove(&home.join(HISTORY)).map(drop),
-            };
-        }
-        let kept = home.join(KEPT);
-        for (backup, link) in moved.into_iter().rev() {
-            if move_link(&backup, &home.join(link)).is_err()
-                && let Some(bytes) = &old_record
-            {
-                let _ = private_file::write(&kept.join("primary.json"), bytes)
-                    .and_then(|()| move_link(&backup, &kept.join(link)));
-            }
+        // The caller hears why the install failed. What cannot be put back now waits for the next writer.
+        let _ = before.put_back(home);
+        if move_back(home) {
+            let _ = remove_folder(&kept);
         }
         return Err(error);
     }
-    // The next writer removes them too: they are of another sign-in now.
-    let _ = remove_folder(&home.join(KEPT));
+    if !waiting {
+        // The next writer removes them too: they are of another sign-in now.
+        let _ = remove_folder(&kept);
+    }
     Ok(())
 }
 
