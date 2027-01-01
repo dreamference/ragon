@@ -6,7 +6,7 @@
 #
 # Needs Python 3.11 with Pillow (RUN_PYTHON, else python3). --notify alerts the owner on a failure.
 # Exit: 0 passed, 1 failed, 75 not run because a benchmark holds the model server (HTTP 403).
-# A node's user timer, from a checkout of the release:
+# A node's user timer, from a checkout of the release (transient: start it again after a reboot):
 #   systemd-run --user --unit=ragon-browser-smoke --on-calendar='*-*-* 08:15:00 UTC' \
 #       --setenv=DREAMFERENCE_VLLM_HOST=URL "$PWD/scripts/qa/browser_smoke_nightly.sh" \
 #       --notify --ragon FILE --chromium FILE --out DIR
