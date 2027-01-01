@@ -2731,7 +2731,7 @@ async fn list_repos(State(server): State<Arc<Server>>, headers: HeaderMap) -> Re
         .map(|r| {
             let checkouts: Vec<String> = index
                 .iter()
-                .filter(|c| c.repo == r.repo && c.device == caller_device)
+                .filter(|c| c.repo == r.repo && c.device == caller_device && has_worktree(c))
                 .map(|c| c.thread.clone())
                 .collect();
             json!({
@@ -10090,7 +10090,6 @@ mod tests {
     /// on the same branch. One that is in use, changed or unpublished, that holds files git ignores,
     /// or whose chats cannot be read, keeps its folder and its place.
     #[tokio::test]
-    #[should_panic(expected = "#6059: the released checkout is still listed as open")]
     async fn refs_for_pruning_only_release_old_clean_published_checkouts() {
         const DAY: u64 = 86_400;
         let s = scratch("release-idle");
