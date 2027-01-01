@@ -22,5 +22,6 @@ done <<'TESTS'
 automations-sched scheduler a_stale_queue_entry_whose_record_is_damaged_does_not_run_again
 automations-sched scheduler a_saved_request_whose_record_is_damaged_does_not_run_again
 automations-sched scheduler a_stale_queue_entry_without_an_id_does_not_run_beside_a_damaged_record
+automations-sched scheduler a_due_queue_entry_with_unknown_record_metadata_waits
 TESTS
 finish_run
