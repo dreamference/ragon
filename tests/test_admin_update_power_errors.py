@@ -395,8 +395,8 @@ def test_a_refused_power_request_keeps_what_another_process_records_beside_it(
     home: Path, monkeypatch: pytest.MonkeyPatch, step: str, writer: str
 ) -> None:
     """Bug #6840: the other writer starts between this request's read of the file and its write."""
-    if writer == "provisioning" and sys.platform == "win32":
-        pytest.skip("the remote line is for a POSIX shell")
+    if writer == "provisioning" and sys.platform != "linux":
+        pytest.skip("the remote line is for the Linux nodes, which have flock(1)")
     _refuse_power(monkeypatch, "caller")
     write = NodeRebootRecord._write.__func__
     others: list[threading.Thread] = []

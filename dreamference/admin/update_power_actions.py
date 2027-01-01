@@ -1376,6 +1376,18 @@ class AdminUpdatePowerActions:
         proc = RootTicket.call(verb, args, ticket)
         return proc.returncode == 0, (proc.stderr or proc.stdout or "").strip()
 
+    @staticmethod
+    def _take_back_reboot(reason: str, asked_at: int) -> str:
+        """Takes back the record of a refused request; what to add to the refusal when that fails."""
+        try:
+            NodeRebootRecord.discard(reason, asked_at)
+        except OSError as error:
+            return (
+                f" The record of this request could not be removed ({error}), so the monitor takes"
+                " any restart in the next 15 minutes for an expected one."
+            )
+        return ""
+
     @classmethod
     def _execute_power(
         cls, inputs: Mapping[str, Any], *, verb_arg: str, reason: str
@@ -1399,7 +1411,7 @@ class AdminUpdatePowerActions:
         if cls.POWER_CALL is not None:
             ok, summary = cls.POWER_CALL(node_id, args, reason)
             if not ok:
-                NodeRebootRecord.discard(reason, asked_at)
+                summary += cls._take_back_reboot(reason, asked_at)
             return {
                 "ok": ok,
                 "summary": summary,
@@ -1408,14 +1420,14 @@ class AdminUpdatePowerActions:
         try:
             ok, detail = cls._call_helper("power", args, f"pwr-{secrets.token_hex(8)}", node_id)
         except RootTicketError:
-            NodeRebootRecord.discard(reason, asked_at)
             return cls._refused(
-                "This node lacks the admin-ticket signing key required for root power commands.",
+                "This node lacks the admin-ticket signing key required for root power commands."
+                + cls._take_back_reboot(reason, asked_at),
                 code="ticket",
             )
-        if not ok:
-            NodeRebootRecord.discard(reason, asked_at)
         summary = detail or (f"Node {reason} initiated." if ok else f"Node {reason} refused.")
+        if not ok:
+            summary += cls._take_back_reboot(reason, asked_at)
         return {
             "ok": ok,
             "summary": summary,
