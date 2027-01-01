@@ -128,9 +128,6 @@ def test_an_update_leaves_the_bridges_of_a_primary_and_of_a_single_node_on(
     assert not node.moved.exists()
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6967: the role is not looked at"
-)
 def test_an_update_of_a_secondary_stops_its_bridges_and_says_where_they_run_now(
     tmp_path: Path, update: Callable[[Node], str]
 ) -> None:
@@ -150,9 +147,6 @@ def test_an_update_of_a_secondary_stops_its_bridges_and_says_where_they_run_now(
     assert node.moved.read_text() == kept
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6967: the role is not looked at"
-)
 def test_an_update_of_a_secondary_names_the_command_for_what_it_cannot_stop(
     tmp_path: Path, update: Callable[[Node], str]
 ) -> None:

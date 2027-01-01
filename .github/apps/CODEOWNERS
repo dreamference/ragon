@@ -637,6 +637,7 @@
 /tests/test_agent_runs_night_shift.py            @dreamference/nodes
 /tests/test_agent_no_new_privileges.py           @dreamference/quality
 /ragon-rs/src/update.rs                          @dreamference/release
+/ragon-rs/src/update_bridges.rs                  @dreamference/release
 /runs/4863.sh                                     @dreamference/release
 /runs/5956.sh                                   @dreamference/release
 /runs/5958.sh                                   @dreamference/release
@@ -3853,3 +3854,4 @@
 /runs/7165.sh @dreamference/code-index
 /runs/7164.sh @dreamference/code-index
 /runs/7158.sh @dreamference/desktop
+/runs/6967.sh @dreamference/release

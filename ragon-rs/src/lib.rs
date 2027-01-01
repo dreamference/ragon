@@ -154,6 +154,8 @@ pub mod uninstall;
 pub mod mac_node_update;
 pub mod node_update;
 pub mod update;
+#[cfg(target_os = "linux")]
+mod update_bridges;
 mod update_rollback;
 
 /// For the Codex patches that print a version (`update::shown_version`).
