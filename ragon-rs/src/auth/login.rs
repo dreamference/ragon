@@ -14,15 +14,26 @@ fn system() -> &'static str {
     std::env::consts::OS
 }
 
+/// This machine's place in the installation. A test that names its system has no node installed,
+/// whatever the machine that builds it has.
+fn role_here() -> Option<ragon_web_server::primary_only::Role> {
+    use ragon_web_server::primary_only::{Role, role};
+    #[cfg(test)]
+    if tests::SYSTEM.get().is_some() {
+        return Some(Role::Single);
+    }
+    ragon_node_locator::home_dir().map(|home| role(&home))
+}
+
 /// Whether `gate`, which did not answer, is a Mac's own: a Mac runs no accounts service, so one
 /// without a primary has nothing to sign in to (`ragon web` says the same).
 fn keeps_no_accounts_here(gate: &str, codex_home: &Path) -> bool {
-    use ragon_web_server::primary_only::{Role, role};
+    use ragon_web_server::primary_only::Role;
     system() == "macos"
         && std::env::var_os("RAGON_ACCOUNTS_URL").is_none()
         && ragon_node_locator::host_is_local(gate)
         && matches!(store::primary(codex_home), Ok(None))
-        && ragon_node_locator::home_dir().is_some_and(|home| matches!(role(&home), Role::Single | Role::Primary))
+        && matches!(role_here(), Some(Role::Single | Role::Primary))
 }
 
 pub(crate) struct Login {
@@ -457,11 +468,21 @@ mod tests {
         pub(super) static SYSTEM: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     }
 
+    /// The system the test says it runs on, until this is dropped.
+    struct RunsOn;
+
+    impl Drop for RunsOn {
+        fn drop(&mut self) {
+            SYSTEM.set(None);
+        }
+    }
+
     /// Bug #5595: a Mac without a primary keeps no accounts, so `ragon login --create` there says
     /// so instead of blaming a primary that does not answer.
     #[tokio::test]
     async fn a_mac_without_a_primary_says_that_it_keeps_no_accounts() {
         SYSTEM.set(Some("macos"));
+        let _mac = RunsOn;
         let home = std::env::temp_dir().join(format!("ragon-login-lone-mac-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let (mut input, mut out) = (std::io::empty(), Vec::new());
@@ -470,7 +491,6 @@ mod tests {
         let login = Login::parse(&["--create".to_string()]).unwrap();
         let outcome = login.run("http://127.0.0.1:1", &home, &mut io).await.unwrap();
         let _ = std::fs::remove_dir_all(&home);
-        SYSTEM.set(None);
         let said = String::from_utf8_lossy(&out);
         assert!(said.contains("This Mac keeps no accounts"), "{said}");
         assert_eq!(outcome.code, 1);
