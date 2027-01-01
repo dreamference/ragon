@@ -20,8 +20,20 @@ cat > "$scratch/bin/curl" <<'CURL'
 #!/usr/bin/env bash
 for url in "$@"; do :; done
 name=${url#*/actions/}
+query=${name#*\?}
 name=${name%%\?*}
-exec cat "$STUB/api/${name//\//_}"
+file="$STUB/api/${name//\//_}"
+[[ $name == workflows/* ]] || exec cat "$file"
+# GitHub lists only the runs of the branch the query names.
+exec python3 - "$file" "$query" <<'PY'
+import json
+import sys
+from urllib.parse import parse_qs
+
+branch = parse_qs(sys.argv[2])["branch"][0]
+runs = json.load(open(sys.argv[1], encoding="utf-8"))["workflow_runs"]
+print(json.dumps({"workflow_runs": [run for run in runs if run["head_branch"] == branch]}))
+PY
 CURL
 chmod +x "$scratch/bin/git" "$scratch/bin/curl"
 
@@ -114,7 +126,7 @@ for record, workflows in (
         (stub / "api" / f"workflows_{workflow}_runs").write_text(json.dumps({"workflow_runs": runs}))
 PY
     rm -rf "$scratch/evidence"
-    PATH="$scratch/bin:$PATH" RUN_REPO="$test_dir/.." RUN_PLATFORM=linux RUN_EVIDENCE="$scratch/evidence" RUN_ISSUE="${issue:-1}" \
+    PATH="$scratch/bin:$PATH" RUN_REPO="$test_dir/.." RUN_PLATFORM="${platform:-linux}" RUN_EVIDENCE="$scratch/evidence" RUN_ISSUE="${issue:-1}" \
         RUN_HEAD="${entry_head:-0123456789012345678901234567890123456789}" \
         "$BASH" "${entry:-$scratch/child.bash}" > "$scratch/out" 2>&1 || rc=$?
     local last receipts want=
@@ -309,18 +321,58 @@ issue=1222
 entry=$scratch/1222.sh
 sed "s/44a1501c055fb4c25d7c776b1f076d885cc494e0/$fix/" "$test_dir/1222.sh" > "$entry"
 desktop_proof='build / desktop (arm64)|Python for the node with accounts|Desktop first account and sign-out'
-fresh; WORKFLOW=candidate run 1 "$entry_head" completed next/0.9.12 dreamference/ragon workflow_dispatch
-jobs "$desktop_proof"
+# candidate ID HEAD [STATUS] [BRANCH]; the real candidate runs on the release branch, beside the line's own branch.
+candidate() {
+    WORKFLOW=candidate run "$1" "$2" "${3:-completed}" "${4:-release/0.9.12}" dreamference/ragon workflow_dispatch
+}
+fresh; candidate 1 "$entry_head"; jobs "$desktop_proof"
 expect '1222 matching release candidate' 0
-fresh; WORKFLOW=candidate run 1 "$aside" completed next/0.9.12 dreamference/ragon workflow_dispatch
-JOB_HEAD=$aside jobs "$desktop_proof"
+fresh; candidate 1 "$aside"; JOB_HEAD=$aside jobs "$desktop_proof"
 expect '1222 candidate SHA outside the release history' 75
-fresh; WORKFLOW=candidate run 1 "$entry_head" completed trial dreamference/ragon workflow_dispatch
-jobs "$desktop_proof"
+fresh; candidate 1 "$entry_head" completed trial; jobs "$desktop_proof"
 expect '1222 candidate run from another branch' 75
-fresh; WORKFLOW=candidate run 42 "$entry_head" completed next/0.9.12 dreamference/ragon workflow_dispatch
-JOB_RUN_ID=42 jobs "$desktop_proof"
+fresh; candidate 1 "$entry_head" completed next/0.9.12; jobs "$desktop_proof"
+expect '1222 candidate run from the line branch' 75
+fresh; run 1 "$entry_head" completed release/0.9.12; jobs "$desktop_proof"
+expect '1222 dry run from the release branch' 75
+fresh; candidate 42 "$entry_head"; JOB_RUN_ID=42 jobs "$desktop_proof"
 expect '1222 unsuccessful candidate run' 75
+# A candidate that is red in the required step, or still going, is not passed over for an older green dry run.
+red_proof=${desktop_proof/|Desktop/|!Desktop}
+fresh; candidate 42 "$entry_head"; JOB_RUN_ID=42 jobs "$red_proof"
+expect '1222 candidate red in the required step' 1
+fresh; candidate 42 "$entry_head"; JOB_RUN_ID=42 jobs "$red_proof"; run 1 "$entry_head"; jobs "$desktop_proof"
+expect '1222 red candidate before an older green dry run' 1
+fresh; candidate 2 "$entry_head" in_progress; run 1 "$entry_head"; jobs "$desktop_proof"
+expect '1222 running candidate before an older green dry run' 75
+fresh; candidate 43 "$entry_head"; JOB_RUN_ID=43 jobs "$desktop_proof"; run 1 "$entry_head"; jobs "$desktop_proof"
+expect '1222 cancelled candidate before an older green dry run' 0
+
+# The other receipts of the shared release build: the real entry point, the real workflow as its source.
+cp "$test_dir/../.github/workflows/mac-engine.yml" "$STUB/origin/.github/workflows/"
+cp "$test_dir/../.github/release-engine-windows.json" "$STUB/origin/.github/"
+mkdir -p "$STUB/origin/ragon-rs/browser/tests"
+cp "$test_dir/../ragon-rs/browser/tests/real_chromium_smoke.rs" "$STUB/origin/ragon-rs/browser/tests/"
+origin add -A
+entry_head=$(commit 'Sources of the other receipts')
+# receipt ISSUE PLATFORM JOB...: green in a candidate, and green in a dry run
+receipt() {
+    local platform=$2 issue=$1 entry="$scratch/$1.sh"
+    shift 2
+    sed -E "s/^(check_.*) [0-9a-f]{40} /\1 $fix /" "$test_dir/$issue.sh" > "$entry"
+    fresh; candidate 1 "$entry_head"; jobs "$@"
+    platform=$platform expect "$issue release candidate" 0
+    fresh; run 1 "$entry_head"; jobs "$@"
+    platform=$platform expect "$issue dry run" 0
+}
+receipt 689 linux 'build / windows / Node engine - windows-gfx1151@self-hosted|Package the signed-off engine|The zip serves a completion'
+receipt 784 linux 'build / ragon-crates|Install Chromium for the release tests|Test every ragon-rs crate' \
+    'build / ragon|Install Chromium for the release tests'
+receipt 844 linux 'build / ragon-crates|Test every ragon-rs crate' \
+    'build / ragon|Test the standalone ragon-rs crates in the export|Test the leaf ragon-rs crates'
+receipt 989 linux 'build / test|Install the programs the remote tests run|Test'
+receipt 1018 mac 'build / mac-engine / Image-search daemon (packed runtime)|The daemon embeds and searches'
+receipt 1321 linux 'build / Packaged Stop and Revert (macOS)|Run real Stop and Revert from the release DMG'
 
 issue=5089
 entry=$scratch/5089.sh
