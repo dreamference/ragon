@@ -164,8 +164,16 @@ def wait_for(what: str, wanted: Callable[[], object]) -> None:
     """Waits until `wanted` is true."""
     deadline = time.monotonic() + WAIT_S
     while not wanted():
-        assert time.monotonic() < deadline, f"never seen: {what}"
+        if time.monotonic() > deadline:  # No assertion: that would pass as the known failure.
+            pytest.fail(f"never seen: {what}")
         time.sleep(0.1)
+
+
+def completes(server: AppServer, thread: str) -> None:
+    """Waits for the end of a turn that has to go well."""
+    status = ended(server, thread)[0]
+    if status != "completed":
+        pytest.fail(f"the turn ended as {status}")
 
 
 @pytest.fixture
@@ -245,7 +253,7 @@ def test_no_rollout_and_no_row_after_a_run(node: Node) -> None:
             """Writes as a person. The log is written in order, so the run's rows are there too."""
             person = node.start(server, {}, ephemeral=False)
             turn(server, person, PERSON)
-            assert ended(server, person)[0] == "completed"
+            completes(server, person)
             stores = {"logs_2.sqlite", "state_5.sqlite", "sessions"}
 
             def in_all_stores() -> bool:
@@ -258,13 +266,13 @@ def test_no_rollout_and_no_row_after_a_run(node: Node) -> None:
         words = [run, RUN_ID, QUESTION, ANSWER, TICKET]
         gate.go_on.clear()
         turn(server, run, QUESTION, responsesapiClientMetadata=METADATA)
-        assert gate.asked.wait(WAIT_S)
+        wait_for("the run's request", gate.asked.is_set)
         # Before a person's thread starts: that one clears away the shell snapshots of others.
         left["asked"] = traces(node, words)
         person_is_on_disk()
         left["during"] = traces(node, words)
         gate.go_on.set()
-        assert ended(server, run)[0] == "completed"
+        completes(server, run)
         person_is_on_disk()
         left["after"] = traces(node, words)
     left["closed"] = traces(node, words)
