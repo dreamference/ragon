@@ -8,6 +8,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import * as adminForward from "./admin-forward";
+import { recordFlushes } from "./flush-record.testkit";
 import { RemoteSessions } from "./remote-sessions";
 import { testToken, writeSignIn } from "./test-sign-in";
 
@@ -113,6 +114,36 @@ itWithOpenssl.each(["machine", "cluster"])("sends every code the relay can issue
     await expect(desktop.handle(1, { action: "claim", code })).rejects.toThrow();
     expect(claimed).toHaveLength(4);
   } finally {
+    primary.closeAllConnections();
+    primary.close();
+  }
+}, 15_000);
+
+itWithOpenssl.fails("has a paired computer's secret on the disk before the file takes its name (#6353)", async () => {
+  const dir = home();
+  const key = path.join(dir, "key.pem");
+  const cert = path.join(dir, "ca.pem");
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert,
+  ], { stdio: "ignore" });
+  const primary = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (_req, res) => {
+    res.end(JSON.stringify({ server_id: id, client_id: deviceToken.split(".")[0], client_token: deviceToken }));
+  });
+  await new Promise<void>((resolve) => primary.listen(0, "localhost", resolve));
+  const issuer = `https://localhost:${(primary.address() as AddressInfo).port}`;
+  writeSignIn(dir, {
+    primary: "primary", accessToken: testToken({ iss: issuer, sub: "account", "https://ragon.dev/auth": { org: "primary" } }),
+    authority: fs.readFileSync(cert, "utf8"),
+  });
+  fs.writeFileSync(path.join(dir, "config.toml"), "[features]\nremote_sessions = true\n");
+  const desktop = new RemoteSessions(() => dir, async () => {}, vi.fn(), true);
+  const watch = recordFlushes();
+  try {
+    await desktop.handle(1, { action: "claim", code });
+    watch.expectDurable(path.join(dir, "desktop-paired-devices.json"));
+  } finally {
+    vi.restoreAllMocks();
     primary.closeAllConnections();
     primary.close();
   }

@@ -5,6 +5,7 @@ import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { recordFlushes } from "./flush-record.testkit";
 import { gitEnv } from "./git";
 import { dismiss, enabled, interrupted, receive, send } from "./handoff";
 import { insights } from "./insights";
@@ -230,6 +231,23 @@ describe("a handoff the app was closed in", () => {
 });
 
 describe("cross-computer chat handoff", () => {
+  it.fails("has the handoff, and the chat it brings, on the disk when it says so (#6353)", async () => {
+    const { root, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    const watch = recordFlushes();
+    try {
+      await send(source.home, source.request, source.id(), subA, file);
+      const id = await receive(destination.home, destination.request, subB, file);
+      const sessions = path.join(destination.home, "sessions");
+      const history = (fs.readdirSync(sessions, { recursive: true }) as string[]).find((name) => name.endsWith(`-${id}.jsonl`))!;
+      watch.expectDurable(path.join(sessions, history));
+      watch.expectDurable(file);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("counts a received chat on its local import day (bug #5809)", async () => {
     const { root, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
