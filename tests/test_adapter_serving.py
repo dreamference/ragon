@@ -3943,3 +3943,30 @@ def test_a_patched_file_is_staged_under_a_name_of_its_own(image_file):
     assert SGLangRuntimePatcher.prepare("image", [patch]) is None
     assert theirs.read_bytes() == b"half of it"
     assert {path.name for path in target.parent.iterdir()} == {target.name, theirs.name}
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("registered", [True, False], ids=["container left", "no container"])
+def test_a_failed_launch_keeps_the_list_only_while_its_container_is_registered(
+    verified, monkeypatch, engines, living_library, registered
+):
+    """#4932: a stopped container still counts as the port's engine."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+    install(commit="3" * 40)
+    docker = subprocess.run
+
+    def failing(command, *args, **kwargs):
+        if command[:2] == ["docker", "run"]:
+            raise subprocess.CalledProcessError(125, command)
+        if command[:3] == ["docker", "ps", "-q"]:
+            left = "c0ffee\n" if registered and "--all" in command else ""
+            return subprocess.CompletedProcess(command, 0, left, "")
+        return docker(command, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", failing)
+        with pytest.raises((SystemExit, subprocess.CalledProcessError)):
+            mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+    assert gate_list().exists() is registered
