@@ -9,6 +9,7 @@ what it found.
 import json
 import shutil
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
@@ -29,6 +30,7 @@ from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
 VALIDATE_GOLD_RUN: Final[str] = "validate-gold"
 VALIDATE_NOOP_RUN: Final[str] = "validate-noop"
 NOOP_MODEL: Final[str] = "ragon-noop"
+VALIDATION_MAX_AGE: Final[timedelta] = timedelta(days=30)
 
 # Result keys and verdicts written into the SWE-bench harness JSON reports.
 RESOLVED: Final[str] = "resolved"
@@ -86,6 +88,14 @@ class SweBenchEvaluator:
 
     # -- validation ----------------------------------------------------------------------------
 
+    @staticmethod
+    def _fresh_pass(record: dict[str, Any], now: datetime) -> bool:
+        try:
+            checked = datetime.fromisoformat(record.get("at", ""))
+        except (TypeError, ValueError):
+            return False
+        return checked.tzinfo is not None and timedelta(0) <= now - checked < VALIDATION_MAX_AGE
+
     @classmethod
     def validate(
         cls,
@@ -113,8 +123,9 @@ class SweBenchEvaluator:
         outcome: dict[str, str | None] = {}
         images: dict[str, str] = {}
         digests: dict[str, str | None] = {}
+        now = datetime.now(UTC)
         for instance_id in instance_ids:
-            if not force and instance_id in validated:
+            if not force and cls._fresh_pass(validated.get(instance_id, {}), now):
                 outcome[instance_id] = None
                 continue
             if not force and instance_id in rejected:
