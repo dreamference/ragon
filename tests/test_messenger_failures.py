@@ -11,14 +11,15 @@ import re
 import messenger_node
 import pytest
 from messenger_faults import FailingModel, FaultTap, FaultyTelegram, VanishingModel
-from messenger_node import NodeEndpoint, TelegramApi
+from messenger_node import FINISHED, NodeEndpoint, TelegramApi, rendered, until
+from test_messenger_no_accounts import NoteToSelf, node_without_accounts
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 
 pytestmark = pytest.mark.installed_binary
 
 PHONE = 7007007007
-SECRET = "hunter2hunter2hunter2"
+SECRET = FaultyTelegram.SECRET
 REASON = "the app-server is draining"
 
 
@@ -45,6 +46,17 @@ def fail(node, telegram, notice, seconds=60):
     return question
 
 
+def tried(telegram, text):
+    """The refused messages that held `text`."""
+    messages = [body for method, body in list(telegram.refused) if method in FINISHED]
+    return [body for body in messages if text in rendered(body)]
+
+
+def words(telegram):
+    """All that the chat shows."""
+    return "\n".join(each.words for each in telegram.transcript(PHONE))
+
+
 def check_log(node, line, question):
     """The bridge's log has `line` once, and nothing of the chat, its question or a credential."""
     log = node.bridge_log()
@@ -53,6 +65,8 @@ def check_log(node, line, question):
     private = [question, "capital of France", str(PHONE), TelegramApi.TOKEN, SECRET, *keys]
     assert not [each for each in private if each in log], "the log has private words"
     assert log.count(line) == 1, f"the log does not have {line!r} once"
+    (whole,) = [each for each in log.splitlines() if line in each]
+    assert len(whole) < 450, "the line has all that the other side said"
 
 
 @pytest.mark.parametrize(
@@ -62,6 +76,7 @@ def check_log(node, line, question):
         ("thread/resume", "Ragon is not reachable right now", "no thread was opened"),
         ("turn/start", "Could not start the answer", "the answer did not start"),
     ],
+    ids=["thread/start", "thread/resume", "turn/start"],
 )
 def test_a_request_the_app_server_refuses(claim, tmp_path, method, notice, logged):
     with messenger_node.running(claim, tmp_path, tap=FaultTap) as node, TelegramApi() as telegram:
@@ -96,13 +111,69 @@ def test_a_failure_telegram_does_not_deliver(claim, tmp_path):
     with messenger_node.running(claim, tmp_path) as node, FaultyTelegram() as telegram:
         node.start_telegram(telegram, claim())
         pair(node, telegram)
-        telegram.fault = telegram.REFUSES_NOTICES
+        ask(node, telegram)
+        telegram.refuses = {"sendMessage"}
         node.server.RequestHandlerClass = FailingModel
-        question = fail(node, telegram, "The answer failed: ")
-        telegram.fault = None
+        question = node.question()
+        telegram.say(question, user=PHONE)
+        notice = "The answer failed: "
+        until(lambda: tried(telegram, notice), 60, "the bridge did not try to tell the failure")
+        telegram.refuses = set()
         node.server.RequestHandlerClass = NodeEndpoint
         ask(node, telegram)
-        check_log(node, f"Telegram refused a notice: {telegram.REFUSES_NOTICES}", question)
+        assert len(tried(telegram, notice)) == 1, "the refused notice was tried again"
+        assert notice not in words(telegram), "a refused notice was delivered"
+        check_log(node, f"Telegram refused a notice: [refused] {telegram.REASON}", question)
+
+
+def test_an_answer_telegram_does_not_deliver(claim, tmp_path):
+    with messenger_node.running(claim, tmp_path) as node, FaultyTelegram() as telegram:
+        node.start_telegram(telegram, claim())
+        pair(node, telegram)
+        ask(node, telegram)
+        telegram.refuses = set(FINISHED)
+        question = node.question()
+        telegram.say(question, user=PHONE)
+        line = f"Telegram refused an answer: [refused] {telegram.REASON}"
+        node.wait_for_log("Telegram refused an answer: ")
+        assert tried(telegram, node.reply_to(question)), "the bridge did not try the answer"
+        telegram.refuses = set()
+        ask(node, telegram)
+        assert node.reply_to(question) not in words(telegram), "a refused answer was delivered"
+        check_log(node, line, question)
+
+
+def test_commands_and_menu_telegram_does_not_take(claim, tmp_path):
+    with messenger_node.running(claim, tmp_path) as node, FaultyTelegram() as telegram:
+        bridge = node.start_telegram(telegram, claim())
+        pair(node, telegram)
+        bridge.close()
+        telegram.forget_polls()
+        telegram.refuses = {"setMyCommands", "setChatMenuButton"}
+        node.start_telegram(telegram, claim())
+        question = node.question()
+        telegram.say(question, user=PHONE)
+        telegram.wait_for(node.reply_to(question), user=PHONE)
+        assert {method for method, _ in telegram.refused} == telegram.refuses
+        for what in ("commands", "menu button"):
+            check_log(node, f"Telegram refused the {what}: [refused] {telegram.REASON}", question)
+
+
+def test_a_signal_status_that_cannot_be_written(claim, tmp_path):
+    with node_without_accounts(claim, tmp_path) as node:
+        signal = NoteToSelf(node, tmp_path / "signal")
+        signal.set_up()
+        status = signal.folder / "status.json"
+        status.mkdir()  # no file can take the place of a folder
+        signal.start()
+        asked = signal.ask()
+        signal.ask([asked])
+        log = (node.home / "serve.log").read_text()
+        told = [each for each in log.splitlines() if "could not write its status" in each]
+        assert len(told) == 1, f"the unwritten status was not logged exactly once: {told!r}"
+        assert asked not in log and str(node.home) not in told[0]
+        status.rmdir()
+        until(status.is_file, 30, "the status was not written once it could be")
 
 
 def test_a_chat_of_an_account_that_does_not_run_here(claim, tmp_path):

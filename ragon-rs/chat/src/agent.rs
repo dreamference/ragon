@@ -307,6 +307,11 @@ struct Session {
     traces: Vec<(&'static str, TurnTraces)>,
 }
 
+/// The log's line for a message that `ragon web` refused.
+fn refused_message(error: &str) -> String {
+    format!("ragon chat: ragon web refused a message: {error}")
+}
+
 enum Frame {
     Answer(u64, Result<Value, String>),
     Message(Value),
@@ -415,7 +420,7 @@ impl Session {
                 if let Some(tx) = self.calls.remove(&call) {
                     let _ = tx.send(result);
                 } else if let Err(error) = result {
-                    eprintln!("ragon chat: ragon web refused a message: {error}");
+                    eprintln!("{}", refused_message(&error));
                 }
                 true
             }
@@ -642,6 +647,14 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_line_of_a_refused_message_is_short_and_holds_no_credential() {
+        let error = format!("the thread is closed\nAuthorization: Bearer sk-ragon-hunter2hunter2hunter2\n{}", "and more ".repeat(200));
+        let line = refused_message(&error);
+        assert!(line.starts_with("ragon chat: ragon web refused a message: the thread is closed "), "{line}");
+        assert!(!line.contains("hunter2") && !line.contains('\n') && line.len() < 450, "{line}");
+    }
 
     #[test]
     fn frames_are_told_apart() {

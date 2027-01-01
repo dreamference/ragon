@@ -102,31 +102,41 @@ class VanishingModel(NodeEndpoint):
 
 
 class FaultyTelegram(TelegramApi):
-    """A Bot API that while `fault` is set refuses a notice of a failure, or loses confirmations."""
+    """A Bot API that refuses the calls of each method in `refuses`, and can lose confirmations.
 
-    REFUSES_NOTICES = "the notice is refused"
-    LOSES_CONFIRMATIONS = "an update that was handed out is not confirmed"
+    `refused` has each refused call, (method, parameters): the bridge tried it and nobody got it, so
+    it is neither in `sent` nor in what a person's chat shows.
+    """
+
+    SECRET = "hunter2hunter2hunter2"
+    REASON = "Bad Request: refused by the fixture"
+    # What a server may put behind its reason: a credential on a line of its own, and too much of it.
+    DESCRIPTION = f"{REASON}\nAuthorization: Bearer sk-ragon-{SECRET}\n{'and more ' * 200}"
 
     def __init__(self):
         super().__init__()
         self.RequestHandlerClass = FaultyTelegramHandler
-        self.fault = None
+        self.refuses = set()
+        self.refused = []
+        self.loses_confirmations = False
 
 
 class FaultyTelegramHandler(TelegramHandler):
     """One call of `FaultyTelegram`'s."""
 
-    def reply(self, status, body):
-        refuses = self.server.fault == FaultyTelegram.REFUSES_NOTICES
-        if refuses and self.path.endswith("/sendMessage"):
-            status = 400
-            body = {"ok": False, "error_code": 400, "description": self.server.fault}
-        super().reply(status, body)
+    def do_POST(self):  # noqa: N802
+        method = self.path.rsplit("/", 1)[-1]
+        if method not in self.server.refuses:
+            super().do_POST()
+            return
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        self.server.refused.append((method, body))
+        why = self.server.DESCRIPTION
+        self.reply(400, {"ok": False, "error_code": 400, "description": why})
 
     def poll(self, offset):
         waiting = [each["update_id"] for each in self.server.updates]
-        loses = self.server.fault == FaultyTelegram.LOSES_CONFIRMATIONS
-        if loses and waiting and offset > min(waiting):
+        if self.server.loses_confirmations and waiting and offset > min(waiting):
             time.sleep(0.25)
             return []
         return super().poll(offset)
