@@ -239,6 +239,49 @@ async fn remote_sessions_switch_gates_notifications_without_disabling_the_phone_
 const ROUTES: [&str; 3] = ["lan", "overlay", "internet"];
 
 #[tokio::test]
+#[ignore = "bug #5285: a phone opened cross-site never retries its Strict session cookie"]
+async fn a_cross_site_phone_document_retries_once_under_the_same_sign_in_guard() {
+    let scratch = scratch("same-site-retry");
+    let server = Server::new(config(&scratch.0, 3100)).unwrap();
+    enable_phone_page(&server);
+    let navigate = |path, site, destination, cookie| {
+        let mut request = by("lan", "GET", path, cookie, Body::empty());
+        let headers = request.headers_mut();
+        headers.insert(header::ACCEPT, header::HeaderValue::from_static("text/html"));
+        headers.insert("sec-fetch-site", header::HeaderValue::from_static(site));
+        headers.insert("sec-fetch-mode", header::HeaderValue::from_static("navigate"));
+        headers.insert("sec-fetch-dest", header::HeaderValue::from_static(destination));
+        request
+    };
+
+    for site in ["cross-site", "none"] {
+        let (status, document) =
+            call(&server, navigate("/phone", site, "document", None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(document.contains("location.replace"), "{document}");
+        assert!(!document.contains("id=\"sessions\""), "{document}");
+    }
+    for (path, site, destination) in [
+        ("/phone?phone_retry=1", "none", "document"),
+        ("/phone", "same-origin", "document"),
+        ("/phone", "cross-site", "iframe"),
+        ("/api/phone/route", "cross-site", "document"),
+    ] {
+        let (status, refusal) = call(&server, navigate(path, site, destination, None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        assert!(!refusal.contains("location.replace"), "{path}: {refusal}");
+    }
+    let cookie = sign_in(&server).await;
+    let (status, phone) = call(
+        &server,
+        navigate("/phone?phone_retry=1", "same-origin", "document", Some(&cookie)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(phone.contains("id=\"sessions\""), "{phone}");
+}
+
+#[tokio::test]
 async fn a_request_without_sign_in_is_refused_on_each_route_and_nothing_is_served() {
     let scratch = scratch("unauth");
     let server = Server::new(config(&scratch.0, 3100)).unwrap();
