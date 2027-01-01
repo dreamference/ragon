@@ -17,3 +17,4 @@ class SetupTarget:
     scope: str
     restart: bool = False
     missing_ok: bool = False
+    persistent_target: str | None = None

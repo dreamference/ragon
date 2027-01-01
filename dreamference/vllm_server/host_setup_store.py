@@ -18,11 +18,13 @@ from dreamference.vllm_server.setup_record import (
     RESTORING,
     VERIFIED,
     SetupRecord,
+    valid_boot_id,
 )
 
 _PRIVATE_MODE: Final = 0o600
 _VERSION: Final = 1
-_RECORD_FIELDS: Final = frozenset(SetupRecord.__annotations__)
+_BOOT_ID_FIELD: Final = "boot_id"
+_RECORD_FIELDS: Final = frozenset(SetupRecord.__annotations__) - {_BOOT_ID_FIELD}
 _STATUSES: Final = frozenset({QUEUED, PENDING, VERIFIED, RESTORING, RESTORED, PRESERVED})
 
 
@@ -108,7 +110,8 @@ class HostSetupStore:
         for row in data["actions"]:
             if (
                 not isinstance(row, dict)
-                or set(row) != _RECORD_FIELDS
+                or row.keys() - {_BOOT_ID_FIELD} != _RECORD_FIELDS
+                or (_BOOT_ID_FIELD in row and not valid_boot_id(row[_BOOT_ID_FIELD]))
                 or not isinstance(row["target"], str)
                 or row["target"] in seen
                 or not isinstance(row["status"], str)

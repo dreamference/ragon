@@ -152,11 +152,7 @@ def test_setup_retries_after_write_and_restores_the_original_value(host, monkeyp
 @pytest.mark.parametrize(
     ("scenario", "expected"),
     [
-        pytest.param(
-            "reboot",
-            0,
-            marks=pytest.mark.xfail(strict=True, reason="bug #6200: reboot resets live sysctl"),
-        ),
+        ("reboot", 0),
         ("same-boot", 1),
         ("legacy-journal", 1),
         ("independent-live-value", 1),

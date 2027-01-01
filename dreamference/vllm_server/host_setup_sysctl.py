@@ -10,10 +10,19 @@ from dreamference.vllm_server.host_setup_store import (
     replace_text,
     sync_directory,
 )
-from dreamference.vllm_server.setup_record import SetupValue
+from dreamference.vllm_server.setup_record import SetupValue, valid_boot_id
 from dreamference.vllm_server.setup_target import SetupTarget
 
 _ASSIGN: Final = "="
+
+
+def read_boot_id(proc: Path) -> str | None:
+    """Read the kernel boot ID, or disable reboot recovery if it is unavailable."""
+    try:
+        boot_id = (proc / "kernel/random/boot_id").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+    return boot_id if valid_boot_id(boot_id) else None
 
 
 class HostSetupSysctl:
@@ -40,6 +49,7 @@ class HostSetupSysctl:
                 self._propose_runtime,
                 "live Linux kernel",
                 missing_ok=True,
+                persistent_target=f"{self.name} drop-in",
             ),
             f"{self.name} drop-in": SetupTarget(
                 self._read_dropin,

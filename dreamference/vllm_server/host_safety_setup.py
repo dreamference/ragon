@@ -567,7 +567,7 @@ class HostSafetySetup:
             bool: Whether the requested operation completed.
         """
         from dreamference.vllm_server.host_setup_store import HostSetupStore
-        from dreamference.vllm_server.host_setup_sysctl import HostSetupSysctl
+        from dreamference.vllm_server.host_setup_sysctl import HostSetupSysctl, read_boot_id
         from dreamference.vllm_server.host_setup_transaction import (
             HostSetupTransaction,
             SetupTarget,
@@ -601,7 +601,8 @@ class HostSafetySetup:
             except EOFError:
                 return False
 
-        return HostSetupTransaction(store, targets, cls._say).run(
+        boot_id = None if restore else read_boot_id(SETUP_PROC_SYS)
+        return HostSetupTransaction(store, targets, cls._say, boot_id=boot_id).run(
             dry_run=dry_run, restore=restore, confirm=confirm
         )
 

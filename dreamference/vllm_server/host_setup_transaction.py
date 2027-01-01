@@ -33,11 +33,14 @@ class HostSetupTransaction:
         store: SetupStore,
         targets: Mapping[str, SetupTarget],
         say: Callable[[str], None],
+        *,
+        boot_id: str | None = None,
     ) -> None:
         """Use the supplied typed actions and protected journal for one host."""
         self.store = store
         self.targets = targets
         self.say = say
+        self.boot_id = boot_id
 
     def _plan(self, journal: tuple[bool, list[SetupRecord]], restore: bool) -> list[SetupChange]:
         restoring, actions = journal
@@ -55,12 +58,20 @@ class HostSetupTransaction:
             record = records.get(key)
             if restore and record is not None and record["status"] in {RESTORED, PRESERVED}:
                 continue
-            change = self._observe(key, record, restore)
+            persistent = self.targets[key].persistent_target
+            dropin = records.get(persistent) if persistent is not None else None
+            change = self._observe(key, record, restore, dropin)
             if change is not None:
                 plan.append(change)
         return plan
 
-    def _observe(self, key: str, record: SetupRecord | None, restore: bool) -> SetupChange | None:
+    def _observe(
+        self,
+        key: str,
+        record: SetupRecord | None,
+        restore: bool,
+        dropin: SetupRecord | None,
+    ) -> SetupChange | None:
         target = self.targets[key]
         try:
             current = target.read()
@@ -77,12 +88,39 @@ class HostSetupTransaction:
             return SetupChange(key, current, wanted, _APPLY) if wanted != current else None
         if restore:
             return self._restore_change(key, current, record)
-        return self._retry_change(key, current, record)
+        return self._retry_change(key, current, record, dropin)
 
-    @staticmethod
-    def _retry_change(key: str, current: SetupValue, record: SetupRecord) -> SetupChange | None:
-        if (record["status"] == QUEUED and current == record["before"]) or (
-            record["status"] == PENDING and current in (record["before"], record["after"])
+    def _retry_after_reboot(
+        self, record: SetupRecord, current: SetupValue, dropin: SetupRecord | None
+    ) -> bool:
+        saved_boot = record.get("boot_id")
+        if (
+            record["status"] != VERIFIED
+            or current != record["before"]
+            or saved_boot is None
+            or self.boot_id is None
+            or saved_boot == self.boot_id
+            or dropin is None
+            or dropin["status"] not in {QUEUED, PENDING}
+        ):
+            return False
+        persistent = self.targets[dropin["target"]]
+        try:
+            previous = persistent.read()
+        except (OSError, ValueError):
+            return False  # The drop-in's own observation reports the error.
+        return previous == dropin["before"] and persistent.propose(previous) == (
+            dropin["after"],
+            "",
+        )
+
+    def _retry_change(
+        self, key: str, current: SetupValue, record: SetupRecord, dropin: SetupRecord | None
+    ) -> SetupChange | None:
+        if (
+            (record["status"] == QUEUED and current == record["before"])
+            or (record["status"] == PENDING and current in (record["before"], record["after"]))
+            or self._retry_after_reboot(record, current, dropin)
         ):
             return SetupChange(key, current, record["after"], _RETRY)
         if record["status"] == QUEUED or current != record["after"]:
@@ -174,8 +212,7 @@ class HostSetupTransaction:
                 raise ValueError(f"{change.target} changed since preview")
             record = records[change.target]
             if change.current != change.wanted:
-                record["status"] = RESTORING if restore else PENDING
-                self.store.save(actions, restoring=restore)
+                self._record_write(actions, record, target, restore)
                 target.write(change.wanted)
                 if target.read() != change.wanted:
                     raise ValueError(f"{change.target} could not be verified")
@@ -186,3 +223,14 @@ class HostSetupTransaction:
             self.say(f"{record['status'].capitalize()}: {change.target}")
         if restore and all(action["status"] in {RESTORED, PRESERVED} for action in actions):
             self.store.clear()
+
+    def _record_write(
+        self, actions: list[SetupRecord], record: SetupRecord, target: SetupTarget, restore: bool
+    ) -> None:
+        record["status"] = RESTORING if restore else PENDING
+        if not restore and target.persistent_target is not None:
+            if self.boot_id is None:
+                record.pop("boot_id", None)
+            else:
+                record["boot_id"] = self.boot_id
+        self.store.save(actions, restoring=restore)
