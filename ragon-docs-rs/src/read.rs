@@ -202,7 +202,7 @@ fn read_from(
         Some(Locator::Part(part))
             if crate::chunk::prefixed(&part).is_some_and(|(_, word, ..)| word != "lines") =>
         {
-            let (prefix, _, a, b) = crate::chunk::prefixed(&part).unwrap();
+            let (prefix, part_word, a, b) = crate::chunk::prefixed(&part).unwrap();
             let prefix = prefix.to_lowercase();
             let mut found = false;
             let mut bounds = None;
@@ -227,7 +227,7 @@ fn read_from(
                 Some((first, last)) => Some(Locator::Lines(first, last)),
                 None if found => {
                     out.loc = part;
-                    out.text = format!("{doc_id} has no {word} in that range");
+                    out.text = format!("{doc_id} has no {part_word} in that range");
                     return Ok(out);
                 }
                 None => bail!("{doc_id} has no part `{part}`"),
