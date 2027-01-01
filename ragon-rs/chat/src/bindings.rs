@@ -938,6 +938,103 @@ mod tests {
         assert!(dir.join("bindings.json").exists());
     }
 
+    fn authority(name: &'static str) -> Option<Authority<'static>> {
+        Some(Authority { pem: name.as_bytes(), node_id: Some(name) })
+    }
+
+    /// A chat folder set up by a release that kept the authority only in `primary-ca.pem`.
+    fn set_up_by_an_earlier_release(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("primary-ca.pem"), "a").unwrap();
+        std::fs::write(dir.join("primary.json"), json!({ "gate": "https://a.test:8000", "node": "a", "node_id": "a" }).to_string()).unwrap();
+    }
+
+    fn address_and_authority(dir: &Path, home: &Path) -> (String, Option<Vec<u8>>) {
+        let primary = Primary::load(dir, home).unwrap();
+        (primary.gate, primary.ca_pem)
+    }
+
+    /// A new pairing that fails after the authority was replaced leaves a setup of an earlier release
+    /// with its own authority.
+    #[test]
+    fn a_failed_pairing_leaves_an_earlier_releases_setup_its_authority() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("chat");
+        set_up_by_an_earlier_release(&dir);
+        // A folder in the place of the bindings: no platform and no account can remove it as a file.
+        std::fs::create_dir_all(dir.join("bindings.json/full")).unwrap();
+        write_primary(&dir, "https://b.test:8000", "b", authority("b")).unwrap_err();
+        assert_eq!(address_and_authority(&dir, home.path()), ("https://a.test:8000".into(), Some(b"a".to_vec())));
+    }
+
+    /// The bridge reads while `ragon pair` replaces a setup of an earlier release: address and authority
+    /// are of one pairing each time. (On Windows a file that is being read may refuse to be replaced.)
+    #[cfg(unix)]
+    #[test]
+    fn a_bridge_reading_during_a_pairing_sees_one_setup_whole() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let home = tempfile::tempdir().unwrap();
+        let (chat, done) = (home.path().to_path_buf(), AtomicBool::new(false));
+        for round in 0..40 {
+            let dir = chat.join(format!("chat-{round}"));
+            set_up_by_an_earlier_release(&dir);
+            done.store(false, Ordering::SeqCst);
+            let seen = std::thread::scope(|scope| {
+                let reader = scope.spawn(|| {
+                    let mut seen = Vec::new();
+                    while !done.load(Ordering::SeqCst) {
+                        let now = address_and_authority(&dir, home.path());
+                        if seen.last() != Some(&now) { seen.push(now); }
+                    }
+                    seen
+                });
+                let written = write_primary(&dir, "https://b.test:8000", "b", authority("b"));
+                done.store(true, Ordering::SeqCst);
+                written.unwrap();
+                reader.join().unwrap()
+            });
+            for (gate, ca) in seen {
+                let own = if gate == "https://a.test:8000" { b"a" } else { b"b" };
+                assert_eq!(ca.as_deref(), Some(&own[..]), "{gate} with the other's authority");
+            }
+        }
+    }
+
+    /// The last step of a pairing fails: the former bindings and the former authority are still there.
+    #[test]
+    fn a_pairing_that_fails_at_its_last_step_keeps_the_bindings() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("chat");
+        std::fs::create_dir_all(dir.join("primary.json/full")).unwrap(); // No file can take its place.
+        std::fs::write(dir.join("primary-ca.pem"), "a").unwrap();
+        std::fs::write(dir.join("bindings.json"), "{}").unwrap();
+        write_primary(&dir, "https://b.test:8000", "b", authority("b")).unwrap_err();
+        assert_eq!(std::fs::read_to_string(dir.join("bindings.json")).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(dir.join("primary-ca.pem")).unwrap(), "a");
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.retain(|name| !name.ends_with(".lock"));
+        left.sort();
+        assert_eq!(left, ["bindings.json", "primary-ca.pem", "primary.json"]);
+    }
+
+    /// A primary without an authority of its own is not read with the one a former pairing left.
+    #[test]
+    fn a_primary_without_an_authority_does_not_take_a_former_one() {
+        let home = tempfile::tempdir().unwrap();
+        let (dir, keys) = (home.path().join("chat"), home.path().join(".config/dreamference"));
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("service-key"), "key").unwrap();
+        for none in [None, Some(Authority { pem: b"", node_id: None })] {
+            write_primary(&dir, "https://a.test:8000", "a", authority("a")).unwrap();
+            write_primary(&dir, "http://b.test:8000", "b", none).unwrap();
+            std::fs::write(dir.join("primary-ca.pem"), "a").unwrap();
+            for primary in [Primary::load(&dir, home.path()), Primary::for_kakao(&dir, home.path())] {
+                let primary = primary.unwrap();
+                assert_eq!((primary.gate.as_str(), primary.ca_pem), ("http://b.test:8000", None));
+            }
+        }
+    }
+
     #[test]
     fn write_private_replaces_the_file_atomically() {
         let dir = tempfile::tempdir().unwrap();
