@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
 import re
 import tarfile
+import wave
 import zipfile
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -39,6 +42,32 @@ def test_every_line_of_the_lock_is_pinned_by_hash():
         assert re.fullmatch(r"[a-z0-9._-]+==[0-9][^ ]* --hash=sha256:[0-9a-f]{64}", line), line
     names = {ln.split("==")[0] for ln in lines}
     assert {"faster-whisper", "onnxruntime", "pillow", "numpy", "lxml"} <= names
+
+
+@pytest.mark.skipif(
+    os.environ.get("RAGON_TEST_MAC_SIDECAR_DECODER") != "1",
+    reason="requires the isolated decoder dependencies from runs/5865.sh",
+)
+@pytest.mark.xfail(strict=True, raises=TypeError, reason="bug #5865: PyAV rejects metadata_errors")
+def test_locked_speech_decoder_reads_pcm_wav():
+    pins = dict(
+        line.split(" ", 1)[0].split("==", 1)
+        for line in msb.LOCK.read_text().splitlines()
+        if line.startswith(("av==", "faster-whisper=="))
+    )
+    for name in ("av", "faster-whisper"):
+        assert version(name) == pins[name]
+
+    wav = io.BytesIO()
+    sample_count = 160
+    with wave.open(wav, "wb") as recording:
+        recording.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        recording.writeframes(b"\x00\x20" * sample_count)
+    wav.seek(0)
+    audio = importlib.import_module("faster_whisper.audio")
+    samples = audio.decode_audio(wav)
+    assert samples.shape == (sample_count,)
+    assert samples.tolist() == [0.25] * sample_count
 
 
 def test_links_become_copies(tmp_path):
