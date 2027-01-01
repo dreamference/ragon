@@ -7,5 +7,5 @@ copy_source desktop/ui docs/dev/desktop.md specs/DREAMFERENCE_RAGON_DESKTOP_ELEC
 cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/keymap.test.ts -t '#5774' --reporter=json --outputFile="$RUN_EVIDENCE/keymap.json"
-expect_vitest_passes "$RUN_EVIDENCE/keymap.json" 1 '#5774'
+expect_vitest_passes "$RUN_EVIDENCE/keymap.json" 2 '#5774'
 finish_run

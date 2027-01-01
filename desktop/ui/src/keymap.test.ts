@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import guide from "../../../docs/dev/desktop.md?raw";
 import electronSpec from "../../../specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md?raw";
-import { KEYMAP, chordOf, conflicts, keyAction, keyLabel, matches, matchesChord, parseChord, setMacKeys, shortcutLabel } from "./keymap";
+import { KEYMAP, chordOf, conflicts, keyAction, keyLabel, matches, matchesChord, parseChord, setMacKeys, setOverrides, shortcutLabel } from "./keymap";
 
 // The table as Linux and Windows read it, whatever machine runs the tests; the Mac's own test sets it.
 beforeEach(() => setMacKeys(false));
@@ -101,12 +101,31 @@ describe("the keymap", () => {
 });
 
 describe("on a Mac", () => {
-  it.fails("#5774 matches Mac ABC Option+digit for sidebar chat shortcuts", () => {
+  it("#5774 matches Mac ABC Option+digit for sidebar chat shortcuts", () => {
     setMacKeys(true);
     for (const [index, symbol] of [..."¡™£¢∞§¶•ª"].entries()) {
       const digit = index + 1;
       const event = { ...key(symbol, { altKey: true }), code: `Digit${digit}` };
       expect(matches(event, keyAction(`goToChat${digit}`)), `Option+${digit}`).toBe(true);
+    }
+  });
+
+  it("keeps Option-digit fallback specific to Mac ABC and honors explicit symbol bindings", () => {
+    const event = { ...key("¡", { altKey: true }), code: "Digit1" };
+    const chat = keyAction("goToChat1");
+    expect(matches(event, chat)).toBe(false);
+    setMacKeys(true);
+    expect(matches({ ...event, key: "2" }, chat)).toBe(false);
+    expect(matches({ ...event, code: "Digit2" }, chat)).toBe(false);
+    expect(matches({ ...event, shiftKey: true }, chat)).toBe(false);
+    expect(matches({ ...event, metaKey: true }, chat)).toBe(false);
+    expect(matches({ ...event, ctrlKey: true }, chat)).toBe(false);
+    setOverrides({ newChat: ["Alt+¡"] });
+    try {
+      expect(matches(event, keyAction("newChat"))).toBe(true);
+      expect(matches(event, chat)).toBe(false);
+    } finally {
+      setOverrides({});
     }
   });
 

@@ -88,6 +88,7 @@ export function chordOf(event: KeyLike): string | null {
 /** The fields of a keyboard event a binding is matched against. */
 export interface KeyLike {
   key: string;
+  code?: string;
   ctrlKey: boolean;
   shiftKey: boolean;
   altKey: boolean;
@@ -130,7 +131,8 @@ export function matchesChord(event: KeyLike, binding: string, context?: KeyConte
   const meta = swap ? event.ctrlKey : event.metaKey;
   if (chord.ctrl !== ctrl || chord.alt !== event.altKey || chord.meta !== meta) return false;
   const target = chord.key.length === 1 ? chord.key.toUpperCase() : chord.key;
-  if (keyName(event) === target) {
+  const name = keyName(event);
+  if (name === target) {
     if (chord.shift === event.shiftKey) return true;
     if (!event.shiftKey || !/^[\p{P}\p{S}]$/u.test(target)) return false;
     return !KEYMAP.some((action) => action.context === context && action.status === "built"
@@ -140,6 +142,13 @@ export function matchesChord(event: KeyLike, binding: string, context?: KeyConte
         return other.shift && other.key === chord.key && other.ctrl === chord.ctrl
           && other.alt === chord.alt && other.meta === chord.meta;
       }));
+  }
+  // Mac ABC reports symbols for Option+1 through Option+9. Keep an explicit binding for the symbol first.
+  if (mac && chord.alt && !ctrl && !meta && !chord.shift && !event.shiftKey && /^[1-9]$/.test(target)
+    && event.code === `Digit${target}` && event.key === "¡™£¢∞§¶•ª"[Number(target) - 1]) {
+    const symbolBinding = `ALT+${name}`;
+    return !KEYMAP.some((action) => action.context === context && action.status === "built"
+      && keyAction(action.id).keys.some((key) => key.toUpperCase() === symbolBinding));
   }
   // Shifted punctuation: a binding that names Shift (`Ctrl+Shift+.` arrives as `>`, `Ctrl+Shift+[` as `{`),
   // and `Ctrl+=`, which many layouts type as Ctrl+Shift+=. Any other unshifted binding is not also its
