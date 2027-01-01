@@ -289,12 +289,11 @@ describe("the folder a new chat sends the app server (#4393)", { timeout: 60_000
 });
 
 describe("a chat started from a Windows link (#2944)", { timeout: 60_000 }, () => {
-  it("groups a Worktree chat from a forward-slash link with its Local chats (bug #2944)", async () => {
-    const linked = "D:/p/app";
-    const source = "D:\\p\\app";
-    const checkout = "D:\\w\\1a2b\\app";
+  const checkout = "D:\\w\\1a2b\\app";
+  /** The window with one Local chat in `listed`, which the disk names `source`. */
+  async function openWith(listed: string, source: string) {
     await open({
-      chats: [thread("thread-0", source)], desktop: { "ragon-worktree-mode": "worktree" },
+      chats: [thread("thread-0", listed)], desktop: { "ragon-worktree-mode": "worktree" },
       main: (message) => {
         if (message.type === "folder/check") return true;
         if (message.type === "git/repos") return [source];
@@ -306,14 +305,42 @@ describe("a chat started from a Windows link (#2944)", { timeout: 60_000 }, () =
         return undefined;
       },
     });
-    await until(() => groups().includes(source), "the local chat's folder");
+    await until(() => groups().includes(listed), "the local chat's folder");
+  }
+  /** Then a Worktree chat from a link that names the folder `linked`. */
+  async function worktreeFrom(linked: string, listed: string, source: string) {
+    await openWith(listed, source);
     await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "link", payload: { cwd: linked, prompt: "from the link", thread: null, page: null } } })); });
     await until(() => host.querySelector<HTMLTextAreaElement>(".composer textarea")?.value === "from the link", "the link's prompt");
     await until(() => sent.some((message) => message.type === "git/branches"), "the link's folder is chosen");
     await click(host.querySelector('.composer button[aria-label="Send"]'), "Send");
     await until(() => requests.some((request) => request.method === "turn/start"), "the message is sent");
     expect(started).toEqual([checkout]);
-    expect(groups()).toEqual([source]);
+  }
+
+  it("groups a Worktree chat from a forward-slash link with its Local chats (bug #2944)", async () => {
+    await worktreeFrom("D:/p/app", "D:\\p\\app", "D:\\p\\app");
+    expect(groups()).toEqual(["D:\\p\\app"]);
+  });
+
+  it.fails.each([
+    ["ends in a slash", "D:/p/app/", "D:\\p\\app", "D:\\p\\app"],
+    ["has the drive in lower case", "d:/p/app", "D:\\p\\app", "D:\\p\\app"],
+    ["has the drive in lower case, as its Local chats do", "d:/p/app", "d:\\p\\app", "D:\\p\\app"],
+    ["goes through a junction", "D:/p/app", "D:\\p\\app", "E:\\real\\app"],
+  ])("groups them when the link %s (bug #2944)", async (_what, linked, listed, source) => {
+    await worktreeFrom(linked, listed, source);
+    expect(groups()).toEqual([listed]);
+  });
+
+  it.each([
+    ["a verbatim name, which can mean another folder without its prefix (#4393)", "\\\\?\\C:\\work\\sample."],
+    ["a lower-case drive its Local chats have", "d:\\p\\app"],
+  ])("keeps %s, when the chat starts from the sidebar (bug #2944)", async (_what, named) => {
+    await openWith(named, named.replace("\\\\?\\", "").replace(/^d:/, "D:"));
+    expect(await chat("Worktree", "from the sidebar", named)).toBe(checkout);
+    expect(groups()).toEqual([named]);
+    expect(Object.values(stored.worktreeThreads as Record<string, { sourceCwd: string }>).map((link) => link.sourceCwd)).toEqual([named]);
   });
 });
 
