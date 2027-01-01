@@ -3486,3 +3486,5 @@
 /runs/5493.sh                                        @dreamference/agent
 /runs/6634.sh                                        @dreamference/desktop
 /runs/6675.sh                                        @dreamference/web
+/runs/5396.sh @dreamference/agent
+/runs/5864.sh                                    @dreamference/release

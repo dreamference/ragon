@@ -214,7 +214,6 @@ finish() {
 }
 trap finish EXIT
 trap 'cancelled=1; exit 130' INT TERM HUP
-log="$(trap '' INT TERM HUP; mktemp -d)" && [ -n "$log" ] || { echo "AMD_LINUX_RELEASE_CHECK FAIL no temporary directory"; exit 1; }
 
 install_smoke=0
 if [ "$skip_install" = 0 ] && [ -n "$install_from" ] && [ -n "$expect_model" ]; then
@@ -225,6 +224,8 @@ if [ "$skip_install" = 0 ] && [ -n "$install_from" ] && [ -n "$expect_model" ]; 
     exit 1
   fi
 fi
+
+log="$(trap '' INT TERM HUP; mktemp -d)" && [ -n "$log" ] || { echo "AMD_LINUX_RELEASE_CHECK FAIL no temporary directory"; exit 1; }
 
 if [ -n "$bare" ]; then
   res_pull=bare
