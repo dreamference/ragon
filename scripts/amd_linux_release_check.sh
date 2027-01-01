@@ -303,7 +303,7 @@ else
         && python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in [m.get("id") for m in json.load(open(sys.argv[2])).get("data", [])] else 1)' "$expect_model" "$log/models" \
         && python3 -c 'import json,sys; json.dump({"model": sys.argv[1], "messages": [{"role": "user", "content": "What is 17 times 23? Answer with the number only."}], "max_tokens": 32, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False}}, open(sys.argv[2], "w"))' "$expect_model" "$log/question" \
         && curl -fsS --noproxy '*' --max-time 120 -H 'Content-Type: application/json' -d "@$log/question" "http://127.0.0.1:$port/v1/chat/completions" > "$log/answer" 2>> "$log/install" \
-        && python3 -c 'import json,sys; said=json.load(open(sys.argv[1]))["choices"][0]["message"]["content"]; sys.exit(0 if (said or "").strip().rstrip(".") == "391" else f"asked for 17 times 23, the model said {said!r}, not 391")' "$log/answer" 2>> "$log/install" )
+        && python3 -c 'import json,re,sys; said=json.load(open(sys.argv[1]))["choices"][0]["message"]["content"]; sys.exit(0 if "391" in re.findall("[0-9]+", said or "") else f"asked for 17 times 23, the model said {said!r}, not 391")' "$log/answer" 2>> "$log/install" )
     inst_rc=$?
     if [ $inst_rc -eq 0 ]; then res_install="ok($expect_model)"; else res_install="FAIL(rc $inst_rc)"; fi
   fi

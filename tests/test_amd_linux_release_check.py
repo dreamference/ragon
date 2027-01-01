@@ -487,6 +487,13 @@ def test_a_server_that_lists_the_model_but_cannot_answer_fails_the_check(box, br
     assert _holds(tmp) == NOTHING_LEFT
 
 
+@pytest.mark.parametrize("answer", ["**391**", "17 * 23 = 391."])
+def test_the_right_answer_counts_however_the_model_writes_it(box, answer):
+    env, _, tmp = box
+    out = _run({**env, "FAKE_ANSWER": answer}, tmp)
+    assert out.returncode == 0, out.stdout
+
+
 def test_no_install_smoke_requested_fails_unless_explicitly_skipped(box):
     env, _, tmp = box
     out = _run(env, tmp, "--no-install-args")
