@@ -93,7 +93,8 @@ def test_a_run_counts_the_rounds_of_its_own_run_only(tmp_path):
     _program(
         tmp_path / "programs",
         "cargo",
-        "\n".join(f"echo {shlex.quote(f'test {name} ... ok')}" for name in names["rust"]),
+        'while (( $# )); do if [ "$1" = --exact ]; then shift; break; fi; shift; done\n'
+        'printf "test %s ... ok\\n" "$@"',
     )
     work = tmp_path / "work"
     for rounds in (3, 1):  # the second run finds what the first one kept
@@ -135,7 +136,10 @@ def test_windows_rounds_do_not_require_the_unix_reset_fixture(tmp_path):
     python = _program(
         tmp_path,
         "proof-python",
-        'if [ "$1" = - ]; then mkdir -p "$2/source/codex-rs"; : > "$2/cargo-env"; fi',
+        'if [ "$1" = - ]; then\n'
+        f'  case "$2" in [0-9]*) exec {shlex.quote(sys.executable)} "$@";; esac\n'
+        '  mkdir -p "$2/source/codex-rs"; : > "$2/cargo-env"\n'
+        "fi",
     )
     _program(tmp_path, "cargo", 'printf "%s\\n" "$@" >> "$FILTERS"')
     code, _ = _run(

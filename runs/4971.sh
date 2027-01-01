@@ -2,8 +2,7 @@
 # Run script of #4971 (timing and hermetic tests): the package's named tests, twenty times in a row
 # beside a bounded load. est_minutes=60
 # A build host with the pinned submodule, the development Python environment, node and Cargo; no person
-# and nothing outside is asked. PYTHON names the interpreter; WORK_DIR keeps the export and the logs (each run's
-# rounds are in a new folder there, so no earlier run is counted).
+# and nothing outside is asked. PYTHON names the interpreter; WORK_DIR keeps a separate export and logs per run.
 # ROUNDS (20) is the number of rounds, LOAD (two for each core, at most 32) the number of busy loops
 # beside them, LIMIT_S (5400) the time all the rounds may take together.
 # On Linux the netbird test passes before its fix too: only Windows shows that one red. The causes of #4351 (the
@@ -14,21 +13,32 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 python=${PYTHON:-.venv/bin/python}
 [ -x "$python" ] || python=$(command -v python3)
-work=${WORK_DIR:-$(mktemp -d)}
+work=
+platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)
+windows_shell=false
+case $platform in
+    mingw*|msys*|cygwin*) windows_shell=true ;;
+esac
 rounds=${ROUNDS:-20} limit=${LIMIT_S:-5400}
-cores=$(getconf _NPROCESSORS_ONLN)
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-1}")
 load=${LOAD:-$(( cores * 2 > 32 ? 32 : cores * 2 ))}
 result=FAIL
 loops=""
 finish() {
     for pid in $loops; do kill "$pid" 2>/dev/null; done
-    [ -n "${WORK_DIR:-}" ] || rm -rf -- "$work"
-    echo "RUN-RESULT issue=4971 result=$result platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m) head=$(git rev-parse HEAD) needs=none"
+    [ -n "${WORK_DIR:-}" ] || [ -z "$work" ] || rm -rf -- "$work"
+    echo "RUN-RESULT issue=4971 result=$result platform=$platform head=$(git rev-parse HEAD) needs=none"
     if [ "$result" = PASS ]; then exit 0; fi
     exit 1
 }
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
+
+if [ -n "${WORK_DIR:-}" ]; then
+    mkdir -p "$WORK_DIR" && work=$(mktemp -d "$WORK_DIR/run.XXXXXX") || exit 1
+else
+    work=$(mktemp -d) || exit 1
+fi
 
 python_tests=(
     "tests/test_claude_plugin.py::test_the_plugin_check_reads_a_tree_without_git"
@@ -54,9 +64,13 @@ rust_names=(
     "destination::tests::a_test_without_a_vpn_never_asks_the_hosts_netbird_client"
     "jobs_in_flight explains a service without node jobs and a failing listing"
     "an_expired_sign_in_handed_over_by_a_browser_is_renewed_for_a_cloud_task"
-    "web_login::tests::an_answer_that_came_whole_counts_though_the_close_is_a_reset"
+    "web_login::tests::a_framed_answer_is_usable_while_the_connection_stays_open"
     'stop runs `server stop` for the service and a refusal is an error'
 )
+
+if ! $windows_shell; then
+    rust_names+=("web_login::tests::an_answer_that_came_whole_counts_though_the_close_is_a_reset")
+fi
 
 # The checkout under test, exported into the pinned workspace.
 mkdir -p "$work" && kept=$(mktemp -d "$work/rounds.XXXXXX") || exit 1
@@ -99,18 +113,35 @@ done
 echo "$rounds rounds beside $load busy loops on $cores cores"
 # limited SECONDS COMMAND...: the command and what it started end at the limit. macOS has no `timeout`.
 limited() {
-    if timeout --version 2> /dev/null | grep -q GNU; then timeout -k 10 "$@"; return; fi
+    if ! ${windows_shell:-false} && timeout --version 2> /dev/null | grep -q GNU; then
+        timeout -k 10 "$@"
+        return
+    fi
     "$python" - "$@" <<'PY'
 import os
 import signal
 import subprocess
 import sys
 
-child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, start_new_session=True)
+windows = os.name == "nt"
+child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, start_new_session=not windows)
 try:
     code = child.wait(float(sys.argv[1]))
 except subprocess.TimeoutExpired:
-    os.killpg(child.pid, signal.SIGKILL)
+    if windows:
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(child.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        finally:
+            child.kill()
+    else:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     child.wait()
     sys.exit(124)
 sys.exit(code if code >= 0 else 128 - code)
