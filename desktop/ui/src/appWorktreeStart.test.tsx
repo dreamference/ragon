@@ -11,7 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as realGit from "../../electron/src/git";
 import { Prefs } from "../../electron/src/prefs";
-import { owner } from "../../electron/src/worktree";
+import { bindThread, owner } from "../../electron/src/worktree";
+import { WorktreeStarts } from "../../electron/src/worktree-start";
 import { installMain, settled, sent } from "./desktopMain.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -113,7 +114,7 @@ function answers({ method, params }: Request): unknown {
 }
 
 /** The app is started: a new main process and a new window. */
-async function open(): Promise<void> {
+async function open(beforeBind?: (checkout: string) => Promise<void>): Promise<void> {
   installMain(checkouts, async (message) => {
     if (message.type === "prefs/read") return prefsStore.read();
     if (message.type === "prefs/write") return prefsStore.write(message.values);
@@ -142,7 +143,11 @@ async function open(): Promise<void> {
       return undefined;
     }
     return null;
-  }, (message) => (message.type === heldBack ? new Promise(() => {}) : undefined));
+  }, async (message) => {
+    if (message.type === heldBack) return new Promise(() => {});
+    if (message.type === "worktree/bind") await beforeBind?.(String(message.checkout));
+    return undefined;
+  });
   window.location.hash = "#work";
   vi.resetModules();
   const { App } = await import("./App");
@@ -179,6 +184,14 @@ const linked = (id: string, checkout: string) => vi.waitFor(async () => {
   expect(links()[id]).toMatchObject({ checkout, cwd: checkout, source: repo, sourceCwd: repo, location: "worktree" });
   expect(await owner(checkout)).toBe(id);
 }, { timeout: 5_000 });
+
+async function interruptedCheckout() {
+  const starts = new WorktreeStarts();
+  const made = await starts.create({ sourceCwd: repo, base: null, withChanges: false, worktreeRoot: checkouts }, repo,
+    { isDestroyed: () => false });
+  await starts.end(made.root, false);
+  return made.root;
+}
 
 describe("a new chat in a new worktree that is cut off before its link is saved", { timeout: 60_000 }, () => {
   it("#6463: a failed start leaves the checkout under its project, and Recover starts the chat there", async () => {
@@ -232,6 +245,42 @@ describe("a new chat in a new worktree that is cut off before its link is saved"
     await open();
     await click(await recover());
     await linked("chat-2", startedIn[0]);
+  });
+
+  it("#6463: a rejected recovery bind does not save a link", async () => {
+    const checkout = await interruptedCheckout();
+    chats = [{ id: "original", cwd: checkout }];
+    await open(async (root) => {
+      if (root === checkout && !await owner(root)) await bindThread(root, "winner");
+    });
+    await vi.waitFor(() => expect(host.textContent).toContain("already belongs to thread winner"));
+    await settled();
+    expect(await owner(checkout)).toBe("winner");
+    expect(links()).toEqual({});
+  });
+
+  it("#6463: recovery replaces a conflicting saved link with the on-disk owner's link", async () => {
+    const checkout = await interruptedCheckout();
+    await bindThread(checkout, "winner");
+    chats = [{ id: "stale", cwd: checkout }, { id: "winner", cwd: checkout }];
+    prefsStore.write({ worktreeThreads: {
+      stale: { checkout, cwd: checkout, source: repo, sourceCwd: repo, location: "worktree", snapshot: null },
+    } });
+    await open();
+    await linked("winner", checkout);
+    expect(links()).not.toHaveProperty("stale");
+  });
+
+  it("#6463: automatic recovery reserves the checkout before binding it", async () => {
+    const checkout = await interruptedCheckout();
+    chats = [{ id: "original", cwd: checkout }];
+    await open();
+    await linked("original", checkout);
+    const calls = sent.filter((message) => message.checkout === checkout);
+    const bind = calls.findIndex((message) => message.type === "worktree/bind");
+    const resume = calls.findIndex((message) => message.type === "worktree/start" && message.operation === "resume");
+    expect(resume).toBeGreaterThanOrEqual(0);
+    expect(resume).toBeLessThan(bind);
   });
 
   it("#6463: a start that ends well leaves nothing to recover", async () => {

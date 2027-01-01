@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { gitEnv } from "./git";
 import { bindThread, list, owner, startRecord } from "./worktree";
 import { WorktreeStarts } from "./worktree-start";
+import { setUserFs } from "./userfs";
 
 let dir: string;
 let repo: string;
@@ -78,4 +79,44 @@ describe("starts of new chats in new worktrees", { timeout: 30_000 }, () => {
     expect(await owner(made.root)).toBe("second");
     expect((await list(repo, root)).map((entry) => entry.owner)).toEqual(["second"]);
   });
+
+  it("#6463: concurrent replacements cannot both claim the same old owner", async () => {
+    const made = await new WorktreeStarts().create(options(), repo, page);
+    await bindThread(made.root, "old");
+    const file = path.resolve(made.root, git("-C", made.root, "rev-parse", "--git-path", "codex-thread.json").trim());
+    let reads = 0;
+    let removals = 0;
+    let readTogether!: () => void;
+    let firstClaimed!: () => void;
+    const bothRead = new Promise<void>((resolve) => { readTogether = resolve; });
+    const firstClaim = new Promise<void>((resolve) => { firstClaimed = resolve; });
+    setUserFs({
+      readFile: async (place) => {
+        const text = await fs.promises.readFile(place, "utf8");
+        if (place === file && reads < 2) {
+          if (++reads === 2) readTogether();
+          await bothRead;
+        }
+        return text;
+      },
+      rm: async (place) => {
+        if (place === file && ++removals === 2) await firstClaim;
+        await fs.promises.rm(place, { force: true });
+      },
+      link: async (from, to) => {
+        await fs.promises.link(from, to);
+        if (to === file) firstClaimed();
+      },
+    });
+    try {
+      const chats = ["first", "second"];
+      const results = await Promise.allSettled(chats.map((chat) => bindThread(made.root, chat, "old")));
+      const winners = chats.filter((_, index) => results[index].status === "fulfilled");
+      expect(winners).toHaveLength(1);
+      expect(await owner(made.root)).toBe(winners[0]);
+    } finally {
+      setUserFs(null);
+    }
+  });
+
 });
