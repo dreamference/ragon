@@ -91,3 +91,28 @@ fn notices_cli_preserves_ids_and_exclusive_cursor_across_restart() {
     assert_eq!(poll(&db, 0), (vec![cursor, latest], latest));
     assert_eq!(poll(&db, latest), (vec![], latest));
 }
+
+#[test]
+#[ignore = "bug #7216: notice-add cannot open a store in a missing directory"]
+fn notice_add_creates_the_store_on_first_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("monitor").join("store.sqlite");
+    let text = "The certificate needs renewal";
+    assert!(!db.parent().unwrap().exists());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ragon-node-monitor"))
+        .args(["notice-add", "--text", text, "--db"])
+        .arg(&db)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let batch = Store::read_notices(&db, 0).unwrap();
+    assert_eq!(batch.notices.len(), 1);
+    assert_eq!(batch.notices[0].events.len(), 1);
+    assert_eq!(batch.notices[0].events[0].reason, text);
+}
