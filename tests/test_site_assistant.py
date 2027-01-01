@@ -1503,6 +1503,24 @@ def test_telugu_hardware_quote(title: str, is_range: bool, monkeypatch: pytest.M
     assert (telugu if is_range else english) not in answer
 
 
+@pytest.mark.parametrize(
+    ("page", "key", "title"),
+    [
+        ("platforms", "platforms.type1", "Four node platforms"),
+        ("faq", "faq.a1", "Do I need a DGX Spark?"),
+    ],
+)
+def test_published_telugu_hardware_quote(site: SiteIndex, page: str, key: str, title: str) -> None:
+    source = ROOT / "website" / "i18n" / "next" / page / "te.json"
+    wording = json.loads(source.read_text(encoding="utf-8"))[key]
+    expected = " ".join(html.unescape(re.sub(r"<[^>]+>", "", wording)).split())
+    passage = site.core[_number(site, f"Ragon: {title}", "Apple silicon Mac") - 1]
+
+    answer = service.Assistant.quoted([passage], "te")
+    assert expected in " ".join(answer.split())
+    assert not answer.startswith(service.ENGLISH_ONLY["te"])
+
+
 # --- The prices of a translation (tracker #2856) ---
 
 OTHERS = [code for code in CODES if code != "en"]
