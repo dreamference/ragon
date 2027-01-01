@@ -682,6 +682,23 @@ fn current_euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// What the user is told when the saved sites cannot be read. On Linux and macOS a home folder that
+/// is a link stays refused, as in the clean profile; the message says so and names the way out.
+fn unreadable_sites_message(codex_home: &Path) -> String {
+    const MESSAGE: &str = "could not read saved browser origin policy";
+    // Only the wording depends on this look at the folder, never the refusal.
+    let linked = cfg!(any(target_os = "linux", target_os = "macos"))
+        && std::fs::symlink_metadata(codex_home).is_ok_and(|meta| meta.file_type().is_symlink());
+    match std::fs::canonicalize(codex_home) {
+        Ok(real) if linked => format!(
+            "{MESSAGE}: {} is a link, and the browser tools need the real folder; set CODEX_HOME to {} and start Ragon again",
+            codex_home.display(),
+            real.display()
+        ),
+        _ => MESSAGE.to_owned(),
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn untrusted_sites_path() -> io::Error {
     io::Error::new(
@@ -1323,7 +1340,7 @@ impl OriginGate {
                     Err(_) => {
                         return OriginVerdict::Deny {
                             reason: OriginDenyReason::ConfigError,
-                            message: "could not read saved browser origin policy".to_owned(),
+                            message: unreadable_sites_message(&self.codex_home),
                         };
                     }
                 }
@@ -2597,7 +2614,6 @@ mod tests {
     /// A linked home stays refused; the refusal says so and how to go on.
     #[cfg(unix)]
     #[test]
-    #[should_panic(expected = "bug #6159: the refusal does not say that the home folder is a link")]
     fn a_linked_home_is_refused_with_the_reason_and_the_setting_that_helps() {
         let dir = tempfile::tempdir().unwrap();
         let real = std::fs::canonicalize(dir.path()).unwrap().join("real-home");
