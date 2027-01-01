@@ -16,6 +16,8 @@ done
 printf '[workspace]\nresolver = "2"\nmembers = ["chat", "signal"]\n' > Cargo.toml
 cp ../codex-patches/Cargo.lock Cargo.lock
 target=${CARGO_TARGET_DIR:-$fixture/target}
+export RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER=
+: > "$RUN_EVIDENCE/cargo.log"
 run_test() {
     cargo test -j "${CARGO_BUILD_JOBS:-4}" --target-dir "$target" "$@" 2>&1 | tee -a "$RUN_EVIDENCE/cargo.log"
 }
