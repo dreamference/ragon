@@ -21,6 +21,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -700,7 +701,6 @@ def test_geckodriver_waits_for_status_and_retries_a_taken_port(tmp_path, monkeyp
 @pytest.mark.skipif(
     sys.platform == "darwin", reason="ragon browser pair is not available on macOS yet"
 )
-@pytest.mark.xfail(strict=True, reason="bug #4968: nested fixture paths exceed the socket limit")
 def test_the_pair_command_pairs_with_a_real_firefox(tmp_path, built_example):
     # `ragon browser pair` and nothing else of a session: it needs no turn channel.
     built = os.environ.get("RAGON_BIN")
@@ -712,12 +712,13 @@ def test_the_pair_command_pairs_with_a_real_firefox(tmp_path, built_example):
     # Native release receipts can use a deeply nested pytest directory.
     fixture_root = tmp_path / ("native-" * 16)
     package = build_ff.build(fixture_root / "zip")[0]
-    home = fixture_root / "home"
-    home.mkdir(mode=0o700)
-    env = {"HOME": str(home), "CODEX_HOME": str(home), "PATH": os.environ["PATH"]}
-    (home / "config.toml").write_text("[features]\nbrowser_firefox = true\n")
-    with _browser_command(binary, "pair", env) as (_pair, lines):
-        code = _line_matching(lines, r"^Pairing code: (rgx1\.\d+\.[0-9a-f]{64})$")[1]
-        with _firefox(package) as firefox:
-            firefox.script(PAIR_JS, code)
-            _line_matching(lines, r"^Paired\.")
+    # The broker binds a Unix socket under CODEX_HOME, even with a long TMPDIR.
+    socket_root = "/tmp" if os.name == "posix" else None
+    with tempfile.TemporaryDirectory(prefix="ragon-ff-", dir=socket_root) as home:
+        env = {"HOME": home, "CODEX_HOME": home, "PATH": os.environ["PATH"]}
+        (Path(home) / "config.toml").write_text("[features]\nbrowser_firefox = true\n")
+        with _browser_command(binary, "pair", env) as (_pair, lines):
+            code = _line_matching(lines, r"^Pairing code: (rgx1\.\d+\.[0-9a-f]{64})$")[1]
+            with _firefox(package) as firefox:
+                firefox.script(PAIR_JS, code)
+                _line_matching(lines, r"^Paired\.")
