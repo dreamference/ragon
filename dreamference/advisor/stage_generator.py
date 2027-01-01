@@ -53,7 +53,7 @@ class StageGenerator:
         """
         self.stage_argv = list(stage_argv)
         self.ckpt = ckpt
-        self._run = run or self._watched_run
+        self._run = run
         # How far the load for the question in progress is: "idle", "loading" or "loaded".
         self.load = "idle"
         self.consult: tuple[str] | None = None
@@ -286,18 +286,19 @@ class StageGenerator:
     ) -> "subprocess.CompletedProcess[bytes]":
         """Runs the program to its end; a `client` that leaves meanwhile ends it."""
         if self._run is None and client is not None:
-            # The answer goes to the --out file; nothing reads the program's own output.
+            # The answer goes to the --out file; stderr reports when the load ends.
             with (
                 subprocess.Popen(
                     argv,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
                 ) as process,
+                self._following(process),
                 self._request_watch(client, process),
             ):
                 return subprocess.CompletedProcess(argv, process.wait(RUN_TIMEOUT_S))
-        return (self._run or subprocess.run)(
+        return (self._run or self._watched_run)(
             argv,
             stdin=subprocess.DEVNULL,
             capture_output=True,
