@@ -220,11 +220,21 @@ def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, monkeypatch
         newline="\n",
     )
     gh.chmod(0o755)
+    if sys.platform == "win32":
+        # On Windows `python3` is a Store alias (tests/test_release_asset_plan.py).
+        python3 = gh.parent / "python3"
+        python3.write_text(
+            f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', newline="\n"
+        )
+        python3.chmod(0o755)
+    path = [str(gh.parent), str(Path(sys.executable).parent), os.environ["PATH"]]
     done = subprocess.run(
         ["bash", "scripts/stage_candidate.sh"],
         cwd=tmp_path,
         env={
-            "PATH": f"{gh.parent}:{Path(sys.executable).parent}:{os.environ['PATH']}",
+            "PATH": os.pathsep.join(path),
+            # Python on Windows does not start without it.
+            **{k: v for k, v in os.environ.items() if k.upper() == "SYSTEMROOT"},
             "GITHUB_REPOSITORY": "example/project",
             "GITHUB_SHA": "a" * 40,
             "WITHOUT_INTEL_APP": "true",
