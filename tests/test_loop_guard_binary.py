@@ -340,6 +340,7 @@ def test_without_the_guard_a_length_cut_is_an_error_and_is_not_sent_again(server
     assert len(StandIn.bodies) == 1, "the same request would be cut at the same place"
     assert not last.strip()
 
+
 def test_without_the_guard_a_broken_answer_is_sent_again(server, tmp_path):
     StandIn.script = ["broken", "answer"]
     result, last = run_ragon(server, tmp_path, UNTOUCHED)

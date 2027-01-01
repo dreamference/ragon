@@ -65,7 +65,9 @@ class StandIn(BaseHTTPRequestHandler):
         if body.get("model") != "truncated":
             usage = {"input_tokens": 40, "output_tokens": 6}
             answer = {"usage": usage, "status": "completed", "model": body["model"]}
-            self.event(**ENDS.get(body["model"], {"type": "response.completed", "response": answer}))
+            self.event(
+                **ENDS.get(body["model"], {"type": "response.completed", "response": answer})
+            )
 
     def event(self, **fields):
         self.wfile.write(b"data: " + json.dumps(fields).encode() + b"\n\n")
