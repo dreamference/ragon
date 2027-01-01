@@ -13,7 +13,6 @@ import subprocess
 import sys
 import threading
 import time
-import tracemalloc
 import uuid
 import zlib
 from dataclasses import replace
@@ -37,7 +36,7 @@ from dreamference.advisor import (
     SshLinkProbe,
 )
 from dreamference.advisor.pair_refused_error import PairRefusedError
-from dreamference.advisor.stage_log import StageLog
+from dreamference.advisor.stage_log import TAIL_BYTES, StageLog
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.config.port_claim import PortClaim
 from dreamference.node.node_serve import REFUSAL
@@ -256,23 +255,46 @@ def test_engine_reports_a_dead_start(root: Path) -> None:
     assert not (root / "engine.pid").exists()
 
 
+def _count_reads(path: Path, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The sizes of all reads this process makes from `path`, whoever opens it."""
+    sizes: list[int] = []
+    real = io.open
+
+    class Counted(io.FileIO):
+        def readinto(self, buffer) -> int:
+            sizes.append(super().readinto(buffer))
+            return sizes[-1]
+
+        def readall(self) -> bytes:
+            data = super().readall()
+            sizes.append(len(data))
+            return data
+
+    def opened(file, mode="r", *rest, **named):
+        if str(file) != str(path) or "r" not in mode:
+            return real(file, mode, *rest, **named)
+        data = io.BufferedReader(Counted(file))
+        return data if "b" in mode else io.TextIOWrapper(data)
+
+    monkeypatch.setattr(io, "open", opened)
+    monkeypatch.setattr("builtins.open", opened)
+    return sizes
+
+
 @needs_proc
-def test_a_dead_start_reads_only_the_end_of_a_long_log(root: Path) -> None:
+def test_a_dead_start_reads_only_the_end_of_a_long_log(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     code = "import sys\nprint('x' * (32 << 20))\nsys.exit('ragon-glm53-pair: refused')"
     stage = _stage(root / "stage", code)
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
-    tracemalloc.start()
-    try:
-        with pytest.raises(RuntimeError, match="stopped at start: the reason is in the log"):
-            engine.load(Path("/m"), 1)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert peak < 4 << 20, f"{peak >> 20} MB to describe a stage refusal"
+    sizes = _count_reads(root / "engine.log", monkeypatch)
+    with pytest.raises(RuntimeError, match="stopped at start: the reason is in the log"):
+        engine.load(Path("/m"), 1)
+    assert 0 < sum(sizes) <= TAIL_BYTES, f"{sum(sizes)} bytes to describe a stage refusal"
 
 
 @needs_proc
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6784: it counts every thread")
 def test_memory_of_another_part_of_the_process_is_no_read_of_the_log(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -284,7 +306,7 @@ def test_memory_of_another_part_of_the_process_is_no_read_of_the_log(
         return tail(log)
 
     monkeypatch.setattr(StageLog, "tail", beside)
-    test_a_dead_start_reads_only_the_end_of_a_long_log(root)
+    test_a_dead_start_reads_only_the_end_of_a_long_log(root, monkeypatch)
     assert held
 
 
