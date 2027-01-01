@@ -20,7 +20,24 @@ class NightShiftIdleWindow:
     first_miss: float | None = None
     misses: int = 0
 
-    def observe(self, metrics: dict[str, float] | None) -> str | float | None:
+    def observe_status(self, status: dict[str, int] | None) -> str | float | None:
+        """Use the peer's measured quiet interval, including work between client polls."""
+        running = status.get("running_requests") if status else None
+        queued = status.get("queued_requests") if status else None
+        age = status.get("idle_seconds") if status else None
+        if running is None or queued is None or age is None:
+            return self.observe(None, missing="the model server's load status is unavailable")
+        self.first_miss, self.misses = None, 0
+        if running == queued == 0 and age >= self.seconds:
+            return None
+        return min(IDLE_POLL_S, max(1.0, self.seconds))
+
+    def observe(
+        self,
+        metrics: dict[str, float] | None,
+        *,
+        missing: str = "the model server's /metrics does not answer",
+    ) -> str | float | None:
         """Return a refusal or next poll delay, or None once idle."""
         now = time.monotonic()
         if metrics is None:
@@ -30,7 +47,7 @@ class NightShiftIdleWindow:
             if self.first_miss is None:
                 self.first_miss = now
             if now - self.first_miss >= METRICS_MISS_GRACE_S:
-                return "the model server's /metrics does not answer"
+                return missing
             self.quiet_since = None
             self.misses += 1
             return min(IDLE_POLL_S, 2.0**self.misses)

@@ -305,6 +305,27 @@ class NightShiftHost:
             return None
 
     @classmethod
+    def node_status(cls, host: str, timeout: float = 3.0) -> dict[str, int] | None:
+        """Read the status on the node's model list, retaining only observed integers."""
+        try:
+            with cls.urlopen(f"{host.rstrip('/')}/v1/models", timeout=timeout) as response:
+                raw = response.read((1 << 20) + 1)
+            if len(raw) > 1 << 20:
+                return None
+            listing = json.loads(raw)
+        except (OSError, ValueError, RecursionError):
+            return None
+        status = listing.get("ragon_node_status") if isinstance(listing, dict) else None
+        if not isinstance(status, dict):
+            return None
+        fields = ("kv_pool_tokens", "running_requests", "queued_requests", "idle_seconds")
+        return {
+            name: status[name]
+            for name in fields
+            if type(status.get(name)) is int and 0 <= status[name] < 2**64
+        }
+
+    @classmethod
     def metrics(cls, host: str, timeout: float = 3.0) -> dict[str, float] | None:
         """Reads the engine's request gauges, a request counter and the KV pool from `/metrics`.
 

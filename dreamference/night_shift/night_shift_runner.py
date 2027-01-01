@@ -523,7 +523,10 @@ class NightShiftRunner:
         ):
             window.quiet_since = None
             return "a Ragon session is open (interactive use wins)"
-        result = window.observe(cls.host.metrics(host))
+        if host == local_host:
+            result = window.observe(cls.host.metrics(host))
+        else:
+            result = window.observe_status(cls.host.node_status(host))
         if result is None:
             del waiting[host]
         return result
@@ -911,13 +914,22 @@ class NightShiftRunner:
             and cls.host.interactive_ragon_pids(ragon_bin)
         ):
             return "a Ragon session is open"
-        metrics = cls.host.metrics(vllm_host)
-        if metrics is None:
-            return "the model server's /metrics does not answer"
+        if local:
+            metrics = cls.host.metrics(vllm_host)
+            if metrics is None:
+                return "the model server's /metrics does not answer"
+            load = metrics["running"]
+        else:
+            status = cls.host.node_status(vllm_host) or {}
+            running = status.get("running_requests")
+            queued = status.get("queued_requests")
+            if running is None or queued is None:
+                return "the model server's load status is unavailable"
+            load = running + queued
         ours = sum(
             1 for _, run in active if run.in_model and cls.lane_of(run, vllm_host) == vllm_host
         )
-        if not priority and metrics["running"] > ours:
+        if not priority and load > ours:
             return "the model server is serving a request that is not the night run's"
         cap = cls.host.parse_size(settings.task_memory)
         headroom = 0
