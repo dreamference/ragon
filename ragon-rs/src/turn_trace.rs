@@ -498,8 +498,7 @@ mod tests {
         panic!("the store does not hold {n} records");
     }
 
-    #[::core::prelude::v1::test]
-    #[should_panic(expected = "bug #6560: a later policy look disagrees with the stored turn")]
+    #[ragon_test_home_macros::test]
     fn only_a_turn_whose_folder_was_never_air_gapped_says_that_it_may_leave() {
         crate::airgapped::note_launch_level(ragon_airgapped::Level::Off);
         let home = tempfile::tempdir().unwrap();
@@ -522,16 +521,11 @@ mod tests {
 
         turn("u1", [Some(&off), Some(&off)]);
         end("u1");
-        let finished = marked(1);
-        assert!(finished, "the fixture starts with an open turn");
-        // A later look can disagree with the completed turn. Change the fixture after the record
-        // has been written so the two looks disagree even without contention on the temp folder.
+        stored(home.path(), 1);
+        // The export marker belongs to the completed turn. Read it after changing the policy
+        // to make sure the assertion does not depend on a new look at the folder.
         folder("off", "on");
-        assert_eq!(
-            finished,
-            Open::now(&["t1"], &[&off]).is_some(),
-            "bug #6560: a later policy look disagrees with the stored turn"
-        );
+        assert!(marked(1), "the completed open turn is exportable");
         folder("off", "off");
         // The request brought another folder; one nobody knows; one that changed for a moment.
         turn("u2", [Some(&off), Some(&on)]);
