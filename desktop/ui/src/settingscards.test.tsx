@@ -716,6 +716,29 @@ describe("Settings asks only for what the host has", () => {
     expect(buttons).not.toContain("Send a test notification");
   });
 
+  it.fails("finds custom instructions only where Settings shows them (bug #7046)", async () => {
+    const matches = [];
+    for (const windowType of ["electron", "ide", undefined] as const) {
+      window.ragonWindowType = windowType;
+      await show("personalization", {}, "pt");
+      const heading = desktopLabel("customInstructions", "pt");
+      const showsCard = [...main().querySelectorAll("h4")].some((h) => h.textContent === heading);
+      expect(showsCard).toBe(windowType === "electron");
+      const search = host.querySelector<HTMLInputElement>('.settings-search input[type="search"]')!;
+      for (const term of ["Custom instructions", heading, desktopLabel("personalInstructions", "pt"), "memory"]) {
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, term);
+          search.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        expect(search.value).toBe(term);
+        const page = desktopLabel("pagePersonalization", "pt");
+        const found = [...host.querySelectorAll(".settings-nav button")].some((button) => button.textContent === page);
+        matches.push({ host: windowType ?? "web", term, found });
+      }
+    }
+    expect(matches.filter(({ host, term, found }) => found !== (host === "electron" || term === "memory"))).toEqual([]);
+  });
+
   it("the desktop app sends both", async () => {
     expect((await sent("personalization", "electron")).personal).toBe(1);
     expect((await sent("notifications", "electron")).status).toBe(1);
