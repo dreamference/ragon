@@ -8,6 +8,9 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use aws_lc_rs::aead;
@@ -40,6 +43,7 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tower::ServiceExt;
@@ -133,6 +137,14 @@ struct World {
     /// The browser sign-ins the accounts service knows; None: it does not answer.
     browsers: Mutex<Option<HashSet<String>>>,
     push_status: Mutex<u16>,
+    /// How often the gate was asked for the hosts, and the accounts service for a browser's sign-in.
+    asked_hosts: AtomicUsize,
+    asked_browsers: AtomicUsize,
+    /// The next such question waits until the sender is used or gone; the gate's answer is then a 404.
+    held_hosts: Mutex<Option<oneshot::Receiver<()>>>,
+    held_browsers: Mutex<Option<oneshot::Receiver<()>>>,
+    /// The gate lists its hosts and reaches none.
+    unreachable: AtomicBool,
 }
 
 fn signed(headers: &HeaderMap, token: &str) -> bool {
@@ -147,6 +159,11 @@ async fn accounts(State(world): State<Arc<World>>, request: Request<Body>) -> Re
             StatusCode::UNAUTHORIZED.into_response()
         };
     }
+    world.asked_browsers.fetch_add(1, Ordering::SeqCst);
+    let held = world.held_browsers.lock().unwrap().take();
+    if let Some(held) = held {
+        let _ = held.await;
+    }
     match &*world.browsers.lock().unwrap() {
         None => StatusCode::BAD_GATEWAY.into_response(),
         Some(known) if known.iter().any(|cookie| signed(request.headers(), cookie)) => Json(json!({ "user_id": "u1" })).into_response(),
@@ -157,6 +174,12 @@ async fn accounts(State(world): State<Arc<World>>, request: Request<Body>) -> Re
 async fn hosts(State(world): State<Arc<World>>, headers: HeaderMap) -> Response {
     if !signed(&headers, NODE_TOKEN) {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    world.asked_hosts.fetch_add(1, Ordering::SeqCst);
+    let held = world.held_hosts.lock().unwrap().take();
+    if let Some(held) = held {
+        let _ = held.await;
+        return (StatusCode::NOT_FOUND, Json(json!({ "detail": "Not Found" }))).into_response();
     }
     let hosts: Vec<Value> = world.linked.lock().unwrap().iter()
         .map(|id| json!({ "server_id": id, "name": "SECRET NAME", "linked": true, "paired": false, "device_only": false })).collect();
@@ -169,12 +192,19 @@ async fn attach(State(world): State<Arc<World>>, headers: HeaderMap, upgrade: We
         return StatusCode::UNAUTHORIZED.into_response();
     }
     world.attached.lock().unwrap().push(headers["ragon-watch"].to_str().unwrap().to_string());
+    if world.unreachable.load(Ordering::SeqCst) {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     let app = world.host.clone();
     let mut says = app.says.subscribe();
     upgrade.on_upgrade(async move |mut socket| {
         loop {
             let out = tokio::select! {
-                said = says.recv() => said.ok(),
+                // Nothing to say: the connection ends.
+                said = says.recv() => match said {
+                    Ok(Value::Null) => return,
+                    said => said.ok(),
+                },
                 got = socket.recv() => match got {
                     Some(Ok(GateMessage::Text(text))) => app.hear(serde_json::from_str(text.as_str()).unwrap()),
                     _ => return,
@@ -248,6 +278,11 @@ impl Node {
             host: App::new(),
             browsers: Mutex::new(Some(HashSet::from([BROWSER.to_string()]))),
             push_status: Mutex::new(201),
+            asked_hosts: AtomicUsize::new(0),
+            asked_browsers: AtomicUsize::new(0),
+            held_hosts: Mutex::default(),
+            held_browsers: Mutex::default(),
+            unreachable: AtomicBool::new(false),
         });
         let accounts_addr = stand_in(Router::new().fallback(any(accounts)).with_state(world.clone())).await;
         let gate = stand_in_gate(&dir, Router::new().route("/ragon/v1/relay/hosts", get(hosts)).route("/", get(attach)).with_state(world.clone())).await;
@@ -306,6 +341,34 @@ impl Node {
         node.world.host.heard("thread/read", Some("running")).await;
         node.local.heard("thread/read", Some("running")).await;
         node
+    }
+
+    /// [`Node::listening`], long after the switch: the listener looks every 30 s only. For a runtime of
+    /// one thread, whose clock can be moved.
+    async fn settled() -> Node {
+        let node = Node::listening().await;
+        node.pass(125).await;
+        node
+    }
+
+    /// Moves the clock `seconds` on, and waits for the look at the hosts that is then due.
+    async fn pass(&self, seconds: u64) {
+        let before = self.world.asked_hosts.load(Ordering::SeqCst);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::resume();
+        until("the gate is asked for the hosts", || self.world.asked_hosts.load(Ordering::SeqCst) > before).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    /// A turn on h1 that starts `wait_s` from now and takes a second is told.
+    async fn tells_a_turn_after(&mut self, wait_s: u64) {
+        tokio::time::sleep(Duration::from_secs(wait_s)).await;
+        let host = self.world.host.clone();
+        host.status("t1", "active", &[]);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        host.status("t1", "idle", &[]);
+        assert_eq!(self.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "turn" }));
     }
 
     fn switch(&self, value: &str) {
@@ -517,6 +580,88 @@ async fn a_turn_soon_after_switching_on_again_is_pushed() {
         assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "turn" }));
     });
     futures::future::join_all(runs).await;
+}
+
+/// The gate was asked while the switch was on and answers from while it was off (a 404), after it is on
+/// again. With no time between off and on, the listener cannot have seen the switch off.
+async fn a_late_no_from_the_gate(off_s: u64) {
+    let mut node = Node::settled().await;
+    let (release, held) = oneshot::channel();
+    *node.world.held_hosts.lock().unwrap() = Some(held);
+    node.pass(31).await;
+    node.switch("false");
+    tokio::time::sleep(Duration::from_secs(off_s)).await;
+    node.switch("true");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(release);
+    node.tells_a_turn_after(12).await;
+}
+
+#[tokio::test]
+async fn a_late_no_from_the_gate_after_an_unseen_switch_off_loses_no_turn() {
+    a_late_no_from_the_gate(0).await;
+}
+
+#[tokio::test]
+async fn a_late_no_from_the_gate_after_a_seen_switch_off_loses_no_turn() {
+    a_late_no_from_the_gate(3).await;
+}
+
+/// Switched off while the gate, or the accounts service, takes its time: the listening stops at once.
+#[tokio::test]
+async fn switching_off_is_seen_while_an_answer_is_awaited() {
+    for which in ["gate", "accounts"] {
+        let node = Node::settled().await;
+        let (_release, held) = oneshot::channel();
+        let (slot, asked) = match which {
+            "gate" => (&node.world.held_hosts, &node.world.asked_hosts),
+            _ => (&node.world.held_browsers, &node.world.asked_browsers),
+        };
+        *slot.lock().unwrap() = Some(held);
+        let before = asked.load(Ordering::SeqCst);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        tokio::time::resume();
+        until(which, || asked.load(Ordering::SeqCst) > before).await;
+        node.switch("false");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(node.world.host.says.receiver_count(), 0, "{which}: switched off, it still listens");
+    }
+}
+
+/// A connection to a linked host that ends long after the switch is made again within seconds.
+#[tokio::test]
+async fn a_listener_that_ends_is_replaced_soon() {
+    let mut node = Node::settled().await;
+    node.world.host.says.send(Value::Null).unwrap();
+    node.tells_a_turn_after(6).await;
+    assert_eq!(node.world.attached.lock().unwrap().len(), 2);
+}
+
+/// A host the gate lists and cannot reach is tried at the slow pace once the switch is long past.
+#[tokio::test]
+async fn a_host_that_cannot_be_reached_is_not_tried_over_and_over() {
+    let node = Node::start().await;
+    node.world.unreachable.store(true, Ordering::SeqCst);
+    assert_eq!(node.call("POST", "", Some(node.subscription("https://fcm.googleapis.com/fcm/send/1"))).await.0, StatusCode::OK);
+    until("the first try", || !node.world.attached.lock().unwrap().is_empty()).await;
+    node.pass(125).await;
+    let before = node.world.attached.lock().unwrap().len();
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(node.world.attached.lock().unwrap().len(), before);
+}
+
+/// The quick looks after a switch ask the gate only; the browsers' sign-ins are asked for as before.
+#[tokio::test]
+async fn the_quick_looks_do_not_check_every_browser_again() {
+    let node = Node::listening().await;
+    let (hosts, browsers) = (node.world.asked_hosts.load(Ordering::SeqCst), node.world.asked_browsers.load(Ordering::SeqCst));
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    let looks = node.world.asked_hosts.load(Ordering::SeqCst) - hosts;
+    assert!((3..=5).contains(&looks), "{looks} looks in 9 s");
+    assert_eq!(node.world.asked_browsers.load(Ordering::SeqCst), browsers, "in {looks} looks");
+    node.pass(31).await;
+    assert!(node.world.asked_browsers.load(Ordering::SeqCst) > browsers, "the sign-ins are still checked");
 }
 
 /// Run by the next test in a process of its own, where `/airgapped` is on.
