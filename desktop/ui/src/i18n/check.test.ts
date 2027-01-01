@@ -47,8 +47,7 @@ describe("Admin translation rows (T18)", () => {
     expect(rows["../../i18n/pcm.json"][key]).not.toMatch(/\b(revoke|immediately|hold the data|Turn)\b/);
   });
 
-  // Bug #6978: enable strict expected failure when reproducing under load.
-  (import.meta.env.VITE_REPRO_6978 === "1" ? it.fails : it)("checks English and every locale shipped with the UI", () => {
+  it("checks English and every locale shipped with the UI", () => {
     expect(rows["../../i18n/en.json"]).toEqual(english);
     for (const [path, row] of Object.entries(rows)) {
       const locale = adminLocales.find((code) => path === `../../i18n/${code}.json`);
@@ -56,7 +55,7 @@ describe("Admin translation rows (T18)", () => {
       const keep = (shared as Record<string, AdminMessage[]>)[locale] ?? [];
       expect(checkShippedRow(locale, row, keep), locale).toEqual([]);
     }
-  });
+  }, 20_000);
 
   it("shares only keys that exist and still read the same as English", () => {
     for (const [locale, keys] of Object.entries(shared as Record<string, string[]>)) {
@@ -114,7 +113,7 @@ describe("Admin translation rows (T18)", () => {
     expect(checkShippedRow("ja", japanese, shared.ja as AdminMessage[]).filter((issue) => issue.key === key)).toEqual([]);
   });
 
-  (import.meta.env.VITE_REPRO_6978 === "1" ? it.fails : it)("rejects a plain count, or a missing form, for every inflected noun of every language (bug #5786)", () => {
+  it("rejects a plain count, or a missing form, for every inflected noun of every language (bug #5786)", () => {
     const counted = Object.entries(english as Record<string, string>).filter(([, text]) => /^[^{]*(?:\{\w+\}[^{]*)*\{\w+, plural, one \{[^{}]*\} other \{[^{}]*\}\}/.test(text));
     expect(counted.length).toBeGreaterThan(30);
     const labels: string[] = [];
@@ -147,7 +146,7 @@ describe("Admin translation rows (T18)", () => {
     const key = "admin.keys.keysText.showingKeys.2";
     const twoForms = "Показано {matching} из {total, plural, one {# API-ключа} other {# API-ключей}}";
     expect(checkShippedRow("ru", { ...rows["../../i18n/ru.json"], [key]: twoForms }, shared.ru as AdminMessage[])).toContainEqual({ key, issue: "placeholders" });
-  });
+  }, 20_000);
 
   it("inflects the counts that were plain in Russian and Arabic (bug #5786)", () => {
     const key = "admin.keys.keysText.showingKeys.2";

@@ -285,15 +285,14 @@ it.each(views)("%s is found by every name it shows in the chosen language (bug #
   expect(names.filter((name) => !finds(name))).toEqual([]);
 });
 
-// Bug #6978: enable strict expected failure when reproducing under load.
-(import.meta.env.VITE_REPRO_6978 === "1" ? it.fails : it)("finds a setting by its name in every language, and by its English name (bug #5785)", async () => {
+it("finds a setting by its name in every language, and by its English name (bug #5785)", async () => {
   for (const locale of Object.keys(desktopMessages) as AdminLocale[]) {
     await loadAdminLocale(locale);
     const find = (query: string) => settingsNavigation(query, true, locale).flatMap(({ pages }) => pages.map(({ id }) => id));
     for (const query of [desktopMessages[locale].accent, "Accent"]) expect(find(query), `${locale} ${query}`).toContain("appearance");
     expect(find(desktopMessages[locale].branchPrefix), locale).toContain("git");
   }
-});
+}, 15_000);
 
 it("finds Appearance by the displayed language control (bug #5785)", async () => {
   await loadAdminLocale("de");

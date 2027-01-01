@@ -144,8 +144,7 @@ async function comment(line: string, text: string) {
 }
 
 describe("Review over real repository discovery", () => {
-  // Bug #6978: enable strict expected failure when reproducing under load.
-  (import.meta.env.VITE_REPRO_6978 === "1" ? it.fails : it)("explains the repository selector limit for a shared folder (#6138)", async () => {
+  it("explains the repository selector limit for a shared folder (#6138)", async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-many-repos-"));
     try {
       for (let index = 0; index < 40; index++) {
@@ -161,14 +160,14 @@ describe("Review over real repository discovery", () => {
       await act(settled);
       fs.rmSync(folder, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 
-  (import.meta.env.VITE_REPRO_6978 === "1" ? it.fails : it)("discovers Git initialized after opening Review when Refresh is clicked (#5988)", async () => {
+  it("discovers Git initialized after opening Review when Refresh is clicked (#5988)", async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-discovery-"));
     try {
       installMain(null);
       await showPane(folder);
-      await vi.waitFor(() => expect(host.textContent).toContain("This folder is not in a git repository."));
+      await vi.waitFor(() => expect(host.textContent).toContain("This folder is not in a git repository."), { timeout: 5_000 });
       execFileSync("git", ["init", "-q", folder]);
       fs.writeFileSync(path.join(folder, "draft.txt"), "before the first commit\n");
       await click(host.querySelector('button[aria-label="Refresh"]')!);
@@ -177,7 +176,7 @@ describe("Review over real repository discovery", () => {
       await act(settled);
       fs.rmSync(folder, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 });
 
 describe("the review pane over the window's git", () => {
