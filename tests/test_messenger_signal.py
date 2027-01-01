@@ -129,11 +129,15 @@ def test_setup_sees_the_scratch_machine_and_not_the_real_one(node):
     with SignalHost(node) as host:
         for folder in ("var/lib/ragon-signal-work", "run/ragon-signal-work"):
             (host.root / folder).mkdir(parents=True)
-        command = host.apart(
-            ["/bin/sh", "-c", "ls -A /var/lib /run; touch /run/from-setup; exit 3"]
+        script = (
+            "echo /var/lib/ragon-signal* /run/ragon-signal*; cat /etc/resolv.conf;"
+            " touch /run/from-setup; exit 3"
         )
+        command = host.apart(["/bin/sh", "-c", script])
         done = subprocess.run(command, capture_output=True, text=True, timeout=30)
-        listed = [line for line in done.stdout.splitlines() if line and not line.endswith(":")]
-        assert (listed, done.returncode) == (["ragon-signal-work"] * 2, 3), done.stderr
+        seen, _, names = done.stdout.partition("\n")
+        assert seen == "/var/lib/ragon-signal-work /run/ragon-signal-work", done.stderr
+        assert names == Path("/etc/resolv.conf").read_text(), "the name servers are not found"
+        assert done.returncode == 3
         assert (host.root / "run/from-setup").is_file()
         assert not Path("/run/from-setup").exists()

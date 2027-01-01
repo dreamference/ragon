@@ -225,6 +225,11 @@ class SignalHost(socketserver.ThreadingTCPServer):
                 scratch = self.root / seen[1:]
                 scratch.mkdir(parents=True, exist_ok=True)
                 words += ["--bind", str(scratch), seen]
+        # Most systems keep the addresses of their name servers in /run; without them not even
+        # localhost is found.
+        names = Path("/etc/resolv.conf").resolve()
+        if names.is_file() and names.is_relative_to("/run"):
+            words += ["--ro-bind", str(names.parent), str(names.parent)]
         return [*words, "--", *map(str, command)]
 
     def account(self, config):
