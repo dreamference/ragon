@@ -3738,7 +3738,7 @@ else if (question === "never answer") {
 
   const pasted = (text: string) => ({ type: "work/attach", name: "shot.png", kind: "image", data: Buffer.from(text).toString("base64") });
 
-  test.fails("a paste removes old day folders and leaves a file or a link of such a name (bug #5892)", async () => {
+  test("a paste removes old day folders and leaves a file or a link of such a name (bug #5892)", async () => {
     const { temp, home, send } = hostPanel();
     const attachments = path.join(home, "attachments");
     const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10).replace(/-/g, "");
@@ -3756,7 +3756,7 @@ else if (question === "never answer") {
     expect(fs.readFileSync(path.join(elsewhere, "kept.png"), "utf8")).toBe("old");
   });
 
-  test.fails("a paste gets the next number when the desktop app takes its name just before the write (bug #5892)", async () => {
+  test("a paste gets the next number when the desktop app takes its name just before the write (bug #5892)", async () => {
     const { home, send } = hostPanel();
     const write = fs.writeFileSync;
     const others: string[] = [];

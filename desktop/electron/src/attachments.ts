@@ -25,19 +25,19 @@ export function attachmentsRoot(codexHome: string): string {
 
 const DAY = /^\d{8}$/;
 
-/** Removes day folders older than `keepDays` (by their name); answers how many went. */
+/** Removes day folders older than `keepDays` (by their name); answers how many went. A file or a link of such a name stays. */
 export function pruneAttachments(root: string, now: Date = new Date(), keepDays = KEEP_DAYS): number {
-  let names: string[];
+  let entries: fs.Dirent[];
   try {
-    names = fs.readdirSync(root);
+    entries = fs.readdirSync(root, { withFileTypes: true });
   } catch {
     return 0;
   }
   const cutoff = new Date(now.getTime() - keepDays * 86_400_000).toISOString().slice(0, 10).replace(/-/g, "");
   let removed = 0;
-  for (const name of names) {
-    if (!DAY.test(name) || name >= cutoff) continue;
-    fs.rmSync(path.join(root, name), { recursive: true, force: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !DAY.test(entry.name) || entry.name >= cutoff) continue;
+    fs.rmSync(path.join(root, entry.name), { recursive: true, force: true });
     removed++;
   }
   return removed;
@@ -55,7 +55,15 @@ export function writeWorkAttachment(codexHome: string, attachment: WorkAttachmen
   pruneAttachments(root, now);
   const folder = path.join(root, now.toISOString().slice(0, 10).replace(/-/g, ""));
   privateDir(folder);
-  const file = unusedPath(folder, cleanFileName(typeof attachment.name === "string" ? attachment.name : ""));
-  fs.writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
-  return { path: file, bytes: bytes.length };
+  const name = cleanFileName(typeof attachment.name === "string" ? attachment.name : "");
+  for (;;) {
+    const file = unusedPath(folder, name);
+    try {
+      fs.writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+      return { path: file, bytes: bytes.length };
+    } catch (error) {
+      // The desktop app and VS Code share the folder: the other one took the name since, so take the next.
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
 }

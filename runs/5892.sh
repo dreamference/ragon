@@ -7,5 +7,9 @@ copy_source ide desktop ragon-rs specs contracts dreamference || exit 1
 cd "$fixture/source/ide/vscode" || exit 1
 install_js > "$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
 npm test -- src/extension.test.ts -t '#5892' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/tests.json" > "$RUN_EVIDENCE/tests.log" 2>&1 || exit 1
-expect_vitest_passes "$RUN_EVIDENCE/tests.json" 18 '#5892' || exit 1
+expect_vitest_passes "$RUN_EVIDENCE/tests.json" 21 '#5892' || exit 1
+cd "$fixture/source/desktop/ui" || exit 1
+install_js > "$RUN_EVIDENCE/npm-window.log" 2>&1 || exit 1
+npm test -- src/AppEditor.test.tsx -t '#5892' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/tests-window.json" > "$RUN_EVIDENCE/tests-window.log" 2>&1 || exit 1
+expect_vitest_passes "$RUN_EVIDENCE/tests-window.json" 2 '#5892' || exit 1
 finish_run
