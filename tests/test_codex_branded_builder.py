@@ -528,28 +528,16 @@ def _patch_approval_records(source: str) -> set[tuple[int, str, str]]:
     return set()
 
 
-def _recorded_patch_count(source: str) -> int | None:
-    for statement in ast.parse(source).body:
-        if (
-            isinstance(statement, ast.AnnAssign)
-            and isinstance(statement.target, ast.Name)
-            and statement.target.id == "MAX_CODEX_PATCH_COUNT"
-            and statement.value is not None
-        ):
-            return int(ast.literal_eval(statement.value))
-    return None
-
-
 def _has_new_approval(
-    counts: set[int],
+    count: int,
     approvals: set[tuple[int, str, str]],
     old_approvals: set[tuple[int, str, str]],
 ) -> bool:
     return any(
-        count in counts
+        approved == count
         and re.fullmatch(r"#[1-9][0-9]*", issue)
         and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date)
-        for count, issue, date in approvals - old_approvals
+        for approved, issue, date in approvals - old_approvals
     )
 
 
@@ -561,49 +549,48 @@ def _check_patch_growth(
 ) -> None:
     if len(current) <= len(baseline):
         return
-    assert _has_new_approval({len(current)}, approvals, old_approvals), (
+    assert _has_new_approval(len(current), approvals, old_approvals), (
         f"patch count {len(current)} exceeds baseline {len(baseline)} without a new owner approval. "
         f"Added files: {', '.join(sorted(current - baseline))}"
     )
 
 
-def _check_patch_line(repo: Path) -> None:
-    """Judge a raise by the counts this line itself recorded, so no base ref is needed.
+def _patch_names(repo: Path, commit: str) -> set[str]:
+    names = _patch_history(repo, "ls-tree", "-z", "--name-only", f"{commit}:codex-patches")
+    return {name for name in names.split("\0") if name.endswith(".patch")}
 
-    A shallow checkout is judged by the commits it has.
+
+def _check_patch_line(repo: Path, current: set[str]) -> None:
+    """Judge the count against the last state of this line that kept the rule, so no base ref is needed.
+
+    The walk starts at the parent of the commit that brought the record. A raise without its own
+    approval never becomes the baseline. A shallow checkout has no such history and fails.
     """
+    shallow = _patch_history(repo, "rev-parse", "--is-shallow-repository").strip()
+    assert shallow == "false", (
+        "patch count baseline unavailable: this checkout is shallow. "
+        "Run `git fetch --unshallow`, or name the base commit in RAGON_PATCH_BASE_REF"
+    )
     record = "tests/test_codex_branded_builder.py"
-    commits = _patch_history(
-        repo,
-        "log",
-        "--first-parent",
-        "-m",
-        "--reverse",
-        "--format=%H",
-        "-G^MAX_CODEX_PATCH_COUNT: ",
-        "HEAD",
-        "--",
-        record,
-    ).split()
-    sources = [_patch_history(repo, "show", f"{commit}:{record}") for commit in commits]
-    states = [
-        (count, _patch_approval_records(source))
-        for source in sources
-        if (count := _recorded_patch_count(source)) is not None
-    ]
-    used: set[tuple[int, str, str]] = set()
-    for index, (count, old_approvals) in enumerate(states):
-        used |= old_approvals
-        if count >= MAX_CODEX_PATCH_COUNT:
-            continue
-        # A later, higher count may have carried the approval before the count fell to this one.
-        reached = {later for later, _ in states[index + 1 :] if later > MAX_CODEX_PATCH_COUNT}
-        assert _has_new_approval(
-            reached | {MAX_CODEX_PATCH_COUNT}, set(PATCH_COUNT_APPROVALS), used
-        ), (
-            f"patch count {MAX_CODEX_PATCH_COUNT} exceeds {count}, which this line recorded before, "
-            "without a new owner approval"
-        )
+    log = ("log", "--first-parent", "-m", "--reverse", "--format=%H")
+    recorded = _patch_history(repo, *log, "-G^MAX_CODEX_PATCH_COUNT: ", "HEAD", "--", record)
+    commits: list[str] = []
+    start = "HEAD"
+    if recorded:
+        first = recorded.split()[0]
+        later = _patch_history(repo, *log, f"{first}..HEAD", "--", record, "codex-patches")
+        commits = [first, *later.split()]
+        # The line's own first parent, or the commit itself when the repository starts there.
+        start = _patch_history(repo, "rev-list", "--parents", "-n", "1", first).split()[:2][-1]
+    baseline = _patch_names(repo, start)
+    old_approvals: set[tuple[int, str, str]] = set()
+    for commit in commits:
+        names = _patch_names(repo, commit)
+        approvals = _patch_approval_records(_patch_history(repo, "show", f"{commit}:{record}"))
+        if len(names) <= len(baseline) or _has_new_approval(len(names), approvals, old_approvals):
+            baseline = names
+            old_approvals |= approvals
+    _check_patch_growth(current, baseline, set(PATCH_COUNT_APPROVALS), old_approvals)
 
 
 def _check_patch_directory(patch_dir: Path) -> None:
@@ -626,16 +613,13 @@ def _check_patch_directory(patch_dir: Path) -> None:
         return
     ref = os.environ.get("RAGON_PATCH_BASE_REF", "")
     if not ref.strip("0"):
-        _check_patch_line(repo)
+        _check_patch_line(repo, current)
         return
     base = _patch_history(
         repo, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"
     ).strip()
     ancestor = _patch_history(repo, "merge-base", "HEAD", base).strip()
-    names = _patch_history(repo, "ls-tree", "-z", "--name-only", f"{ancestor}:codex-patches").split(
-        "\0"
-    )
-    baseline = {name for name in names if name.endswith(".patch")}
+    baseline = _patch_names(repo, ancestor)
     if len(current) > len(baseline):
         prior = _patch_history(repo, "show", f"{ancestor}:tests/test_codex_branded_builder.py")
         _check_patch_growth(
