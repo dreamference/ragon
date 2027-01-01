@@ -4235,3 +4235,4 @@
 /runs/5869.sh @dreamference/agent
 
 /tests/test_test_times.py @dreamference/release
+/scripts/test_times.py @dreamference/release
