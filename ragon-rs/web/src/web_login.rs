@@ -954,8 +954,37 @@ mod tests {
         assert!(!crate::accounts_forward::forwarded("/internal/usage/web-sessions"));
     }
 
-
     use super::*;
+
+    /// Tracker #4351. Not on Windows: there a reset also takes what the reader has not read yet.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_that_came_whole_counts_though_the_close_is_a_reset() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn asked(answer: String) -> Result<Option<Identity>, String> {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let login = Login::new(&listener.local_addr().unwrap().to_string());
+            let service = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                // One byte of the request stays unread, so the close is a reset.
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                socket.write_all(answer.as_bytes()).await.unwrap();
+            };
+            tokio::join!(login.check("token"), service).0
+        }
+
+        let profile = r#"{"username":"ada","user_id":"u1","role":"user"}"#;
+        let answer = |length: usize| format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{profile}");
+        for _ in 0..20 {
+            assert_eq!(asked(answer(profile.len())).await.unwrap().map(|found| found.user_id).as_deref(), Some("u1"));
+        }
+        assert!(asked(answer(profile.len() + 1)).await.is_err(), "an answer cut short says nothing");
+        assert!(asked("HTTP/1.1 401 Unauthorized\r\n".into()).await.is_err(), "nor does half a head");
+    }
 
     #[test]
     fn bearer_needs_the_scheme_and_a_value() {
