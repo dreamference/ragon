@@ -36,6 +36,19 @@ function tempHome(): { home: string; codexHome: string; cleanup: () => void } {
   };
 }
 
+const isWindows = process.platform === "win32";
+const windowsLockRefusal = {
+  status: 503,
+  message: "Local automation edits need ragon web on Windows to lock the store.",
+};
+
+/** Exercise store logic with the lock supplied by the caller on Windows. */
+function requestWithStoreLock(
+  ...[codexHome, home, method, route, body, nowMs]: Parameters<typeof localAutomationsRequest>
+): unknown {
+  return localAutomationsRequest(codexHome, home, method, route, body, nowMs, isWindows);
+}
+
 /** What the scheduler's doctor answers where the machine's requirements file is absent or can be read. */
 const MACHINE_FILE_OK = async () => null;
 
@@ -114,7 +127,7 @@ describe("desktop automations bridge", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
       const send = (method: AutomationHttpMethod, id: string, body: Record<string, unknown>, at: number) =>
-        (localAutomationsRequest(codexHome, home, method, `/api/automations${id}`, body, at) as { automation: { file: Record<string, unknown> } }).automation.file;
+        (requestWithStoreLock(codexHome, home, method, `/api/automations${id}`, body, at) as { automation: { file: Record<string, unknown> } }).automation.file;
       send("POST", "", {
         id: "deps", kind: "cron", name: "Deps", prompt: "Look.", status: "PAUSED", rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=30",
         cwds: ["/work/repo"], model: "custom/local-model", reasoning_effort: "high",
@@ -157,7 +170,7 @@ describe("desktop automations bridge", () => {
   it("handles create, list, partial patch and trash delete on the local store (#36256, #24007, #23798, #36225)", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
-      const created = localAutomationsRequest(
+      const created = requestWithStoreLock(
         codexHome,
         home,
         "POST",
@@ -184,7 +197,7 @@ describe("desktop automations bridge", () => {
       expect(created.automation.sidecar.run_in).toBe("worktree");
 
       // Patching prompt without model or status keeps both PAUSED and the custom model id.
-      const patched = localAutomationsRequest(
+      const patched = requestWithStoreLock(
         codexHome,
         home,
         "PATCH",
@@ -198,12 +211,12 @@ describe("desktop automations bridge", () => {
 
       // Invalid 3-letter weekday (#36225) is refused with a message naming the rule.
       expect(() =>
-        localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/custom-paused", {
+        requestWithStoreLock(codexHome, home, "PATCH", "/api/automations/custom-paused", {
           rrule: "RRULE:FREQ=WEEKLY;BYDAY=MON",
         }),
       ).toThrow(/BYDAY/);
 
-      const deleted = localAutomationsRequest(codexHome, home, "DELETE", "/api/automations/custom-paused", undefined, 1_780_000_010_000);
+      const deleted = requestWithStoreLock(codexHome, home, "DELETE", "/api/automations/custom-paused", undefined, 1_780_000_010_000);
       expect(deleted).toEqual({ deleted: "custom-paused" });
       const listed = localAutomationsRequest(codexHome, home, "GET", "/api/automations") as { automations: unknown[] };
       expect(listed.automations).toEqual([]);
@@ -220,7 +233,7 @@ describe("desktop automations bridge", () => {
     fs.mkdirSync(sidecars);
     fs.writeFileSync(path.join(sidecars, id), "obstruct the sidecar directory");
     try {
-      expect(() => localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+      expect(() => requestWithStoreLock(codexHome, home, "POST", "/api/automations", {
         id,
         kind: "cron",
         name: "Unpublished",
@@ -242,7 +255,7 @@ describe("desktop automations bridge", () => {
 
     function handEdited(sidecar: string) {
       const { home, codexHome, cleanup } = tempHome();
-      const request = (method: "GET" | "POST" | "PATCH" | "DELETE", at: string, body?: unknown) => localAutomationsRequest(codexHome, home, method, at, body);
+      const request = (method: "GET" | "POST" | "PATCH" | "DELETE", at: string, body?: unknown) => requestWithStoreLock(codexHome, home, method, at, body);
       request("POST", "/api/automations", {
         id: "hand-edited",
         kind: "cron",
@@ -464,16 +477,19 @@ describe("desktop automations bridge", () => {
       }
     });
 
-    if (platform === "win32" && process.platform !== "win32") {
+    if (platform === "win32") {
       it("uses the host lock even for a Windows scheduler scenario (bug #6995)", async () => {
         const { home, codexHome, cleanup } = tempHome();
         try {
           const sidecars = path.join(codexHome, "ragon-automations");
           fs.mkdirSync(sidecars, { recursive: true });
           fs.writeFileSync(path.join(sidecars, "scheduler.json"), JSON.stringify({ last_tick_ms: Date.now() + 3 * 60_000 }));
-          setStoreLockOptionsForTests({ commands: [] });
-          await expect(clockRequest(codexHome, home))
-            .rejects.toThrow("automations store lock unavailable");
+          if (isWindows) {
+            await expect(clockRequest(codexHome, home)).rejects.toMatchObject(windowsLockRefusal);
+          } else {
+            setStoreLockOptionsForTests({ commands: [] });
+            await expect(clockRequest(codexHome, home)).rejects.toThrow("automations store lock unavailable");
+          }
         } finally {
           setStoreLockOptionsForTests(null);
           cleanup();
@@ -493,8 +509,8 @@ describe("desktop automations bridge", () => {
           fs.writeFileSync(state, JSON.stringify({ last_tick_ms: Date.now() + 3 * 60_000 }));
           const request = clockRequest(codexHome, home);
           // The store lock follows the real host: on Windows a local write is refused (bug #5938).
-          if (process.platform === "win32") {
-            await expect(request).rejects.toMatchObject({ status: 503, message: expect.stringContaining("lock the store") });
+          if (isWindows) {
+            await expect(request).rejects.toMatchObject(windowsLockRefusal);
           } else {
             await expect(request).resolves.toBeTruthy();
           }
@@ -522,7 +538,25 @@ describe("desktop automations bridge", () => {
       const ask = (method: string, route: string, body?: unknown) => automationsRequest(codexHome, home, method, `/api/automations/${route}`, body, undefined, platform);
       const status = () => (localAutomationsRequest(codexHome, home, "GET", "/api/automations") as { automations: { file: { status: string } }[] }).automations[0]?.file.status;
       try {
-        localAutomationsRequest(codexHome, home, "POST", "/api/automations", { ...DAILY, id: "daily" });
+        requestWithStoreLock(codexHome, home, "POST", "/api/automations", { ...DAILY, id: "daily" });
+        if (isWindows) {
+          const saved = path.join(codexHome, "automations", "daily", "automation.toml");
+          const before = fs.readFileSync(saved, "utf8");
+          await expect(ask("PATCH", "daily", { name: "Renamed" })).rejects.toMatchObject(windowsLockRefusal);
+          await expect(ask("PATCH", "daily", { status: "PAUSED" })).rejects.toMatchObject(windowsLockRefusal);
+          requestWithStoreLock(codexHome, home, "PATCH", "/api/automations/daily", { status: "PAUSED" });
+          await expect(ask("PATCH", "daily", { status: "ACTIVE" })).rejects.toThrow(why);
+          expect(status()).toBe("PAUSED");
+          await expect(ask("POST", "daily/run", {})).rejects.toThrow(why);
+          await expect(ask("GET", "runs")).rejects.toThrow(why);
+          const paused = fs.readFileSync(saved, "utf8");
+          expect(paused).not.toBe(before);
+          expect(paused).toContain('name = "Daily"');
+          await expect(ask("DELETE", "daily")).rejects.toMatchObject(windowsLockRefusal);
+          expect(fs.readFileSync(saved, "utf8")).toBe(paused);
+          expect(fs.existsSync(path.join(codexHome, "automations-trash"))).toBe(false);
+          return;
+        }
         expect(await ask("PATCH", "daily", { name: "Renamed", status: "ACTIVE" })).toMatchObject({ automation: { file: { name: "Renamed" } }, not_run_here: expect.any(String) });
         await ask("PATCH", "daily", { status: "PAUSED" });
         await expect(ask("PATCH", "daily", { status: "ACTIVE" })).rejects.toThrow(why);
@@ -539,7 +573,7 @@ describe("desktop automations bridge", () => {
     it("keeps showing the ones already saved, and says that they do not run", async () => {
       const { home, codexHome, cleanup } = tempHome();
       try {
-        localAutomationsRequest(codexHome, home, "POST", "/api/automations", { ...DAILY, id: "daily" });
+        requestWithStoreLock(codexHome, home, "POST", "/api/automations", { ...DAILY, id: "daily" });
         expect(await on(() => automationsRequest(codexHome, home, "GET", "/api/automations"))).toMatchObject({
           automations: [{ id: "daily", file: { name: "Daily" } }],
           not_run_here: expect.stringMatching(why),
@@ -558,9 +592,14 @@ describe("desktop automations bridge", () => {
     const ask = (method: string, on: NodeJS.Platform) => automationsRequest(codexHome, home, method, "/api/automations", method === "POST" ? daily : undefined, undefined, on, MACHINE_FILE_OK);
     try {
       await expect(ask("POST", "freebsd")).rejects.toThrow(/run on Linux, macOS and Windows only/);
-      expect(await ask("POST", platform)).not.toHaveProperty("not_run_here");
+      if (isWindows) {
+        await expect(ask("POST", platform)).rejects.toMatchObject(windowsLockRefusal);
+        expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+      } else {
+        expect(await ask("POST", platform)).not.toHaveProperty("not_run_here");
+      }
       const listed = await ask("GET", platform);
-      expect(listed).toMatchObject({ automations: [{ file: { name: "Daily" } }] });
+      expect(listed).toMatchObject({ automations: isWindows ? [] : [{ file: { name: "Daily" } }] });
       expect(listed).not.toHaveProperty("not_run_here");
     } finally {
       cleanup();
@@ -653,6 +692,14 @@ describe("desktop automations bridge", () => {
       const send = (method: string, route: string, body?: object) =>
         automationsRequest(codexHome, home, method, `/api/automations${route}`, body, undefined, "darwin", MACHINE_FILE_OK);
       const daily = { id: "standalone", kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
+      if (isWindows) {
+        await expect(send("POST", "", daily)).rejects.toMatchObject(windowsLockRefusal);
+        requestWithStoreLock(codexHome, home, "POST", "/api/automations", { ...daily, status: "PAUSED" });
+        await expect(send("PATCH", "/standalone", { status: "ACTIVE" })).rejects.toMatchObject(windowsLockRefusal);
+        expect(await send("GET", "")).toMatchObject({ automations: [{ file: { status: "PAUSED" } }] });
+        expect(await send("GET", "")).not.toHaveProperty("not_run_here");
+        return;
+      }
       await expect(send("POST", "", daily)).resolves.toMatchObject({ automation: { id: "standalone" } });
       await send("PATCH", "/standalone", { status: "PAUSED" });
       await expect(send("PATCH", "/standalone", { status: "ACTIVE" })).resolves.toMatchObject({ automation: { file: { status: "ACTIVE" } } });
@@ -666,11 +713,11 @@ describe("desktop automations bridge", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
       const daily = { id: "typed", kind: "cron", name: "Daily", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] };
-      localAutomationsRequest(codexHome, home, "POST", "/api/automations", daily);
+      requestWithStoreLock(codexHome, home, "POST", "/api/automations", daily);
       const toml = path.join(codexHome, "automations", "typed", "automation.toml");
       const before = fs.readFileSync(toml, "utf8");
       for (const key of ["model", "reasoning_effort", "target_thread_id"]) {
-        expect(() => localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/typed", { [key]: 123 }), key)
+        expect(() => requestWithStoreLock(codexHome, home, "PATCH", "/api/automations/typed", { [key]: 123 }), key)
           .toThrow(`key '${key}' must be a string`);
       }
       expect(fs.readFileSync(toml, "utf8")).toBe(before);
@@ -689,7 +736,7 @@ describe("desktop automations bridge", () => {
     try {
       const beat = { id: "beat", kind: "heartbeat", name: "Beat", prompt: "p", status: "ACTIVE", rrule: "FREQ=HOURLY", cwds: [] };
       for (const tid of ["a/b", "a\\b", " abc", "abc ", "a b", "a\u0085b", "a\u3000b", "a\u0001b", ".", "..", "x://y", "a".repeat(129), "é".repeat(65)]) {
-        expect(() => localAutomationsRequest(codexHome, home, "POST", "/api/automations", { ...beat, target_thread_id: tid }), JSON.stringify(tid))
+        expect(() => requestWithStoreLock(codexHome, home, "POST", "/api/automations", { ...beat, target_thread_id: tid }), JSON.stringify(tid))
           .toThrow("invalid heartbeat target_thread_id");
       }
       expect(fs.existsSync(path.join(codexHome, "automations", "beat"))).toBe(false);
@@ -702,10 +749,10 @@ describe("desktop automations bridge", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
       const daily = { id: "kept", kind: "cron", name: "Daily", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] };
-      localAutomationsRequest(codexHome, home, "POST", "/api/automations", daily);
+      requestWithStoreLock(codexHome, home, "POST", "/api/automations", daily);
       const toml = path.join(codexHome, "automations", "kept", "automation.toml");
       const before = fs.readFileSync(toml, "utf8");
-      const remove = () => localAutomationsRequest(codexHome, home, "DELETE", "/api/automations/kept");
+      const remove = () => requestWithStoreLock(codexHome, home, "DELETE", "/api/automations/kept");
       const rename = fs.renameSync;
       const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
         if (path.basename(String(to)) === "sidecar") throw Object.assign(new Error("EBUSY: fixture"), { code: "EBUSY" });
@@ -730,7 +777,7 @@ describe("desktop automations bridge", () => {
     const { home, codexHome, cleanup } = tempHome();
     const file = path.join(codexHome, "requirements.toml");
     try {
-      localAutomationsRequest(codexHome, home, "POST", "/api/automations", { id: "daily", kind: "cron", name: "Daily", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] });
+      requestWithStoreLock(codexHome, home, "POST", "/api/automations", { id: "daily", kind: "cron", name: "Daily", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] });
       fs.writeFileSync(file, "[features\n");
       expect(await automationsRequest(codexHome, home, "GET", "/api/automations", undefined, undefined, "linux")).toMatchObject({
         automations: [{ id: "daily" }],
@@ -1108,8 +1155,14 @@ describe("desktop automations bridge", () => {
     const web = await refusingWeb(codexHome, 307, "", { Location: "https://primary.example/login" });
     try {
       expect(await localWebSession(codexHome)).toBeNull();
-      await automationsRequest(codexHome, home, "POST", "/api/automations", PAUSED, undefined, "linux");
-      expect(fs.readdirSync(path.join(codexHome, "automations"))).toHaveLength(1);
+      const save = automationsRequest(codexHome, home, "POST", "/api/automations", PAUSED, undefined, "linux");
+      if (isWindows) {
+        await expect(save).rejects.toMatchObject(windowsLockRefusal);
+        expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+      } else {
+        await save;
+        expect(fs.readdirSync(path.join(codexHome, "automations"))).toHaveLength(1);
+      }
     } finally {
       await web.close();
       cleanup();
@@ -1167,7 +1220,7 @@ describe("desktop automations bridge", () => {
     try {
       for (const badPrompt of ["a\n".repeat(500), "a".repeat(3350), "€".repeat(1250)]) {
         expect(() =>
-          localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+          requestWithStoreLock(codexHome, home, "POST", "/api/automations", {
             id: "hb",
             kind: "heartbeat",
             name: "hb",
@@ -1180,7 +1233,7 @@ describe("desktop automations bridge", () => {
         ).toThrow(/heartbeat envelope/);
       }
       expect(() =>
-        localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+        requestWithStoreLock(codexHome, home, "POST", "/api/automations", {
           id: "hb",
           kind: "heartbeat",
           name: "hb",
@@ -1201,7 +1254,7 @@ describe("desktop automations bridge", () => {
   it("filters KNOWN_FILE_KEYS and FORBIDDEN_PERMISSION_KEYS from extra (including nested tables), restricts sidecar keys, and uses .lock (B2)", async () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
-      const created = localAutomationsRequest(
+      const created = requestWithStoreLock(
         codexHome,
         home,
         "POST",
@@ -1241,7 +1294,7 @@ describe("desktop automations bridge", () => {
       // Disallowed sidecar keys (`kind = "night"`, `role = "window"`, unknown keys) are refused.
       for (const badSidecar of [{ kind: "night" }, { role: "window" }, { unknown_key: true }, { catch_up_hours: 0 }]) {
         expect(() =>
-          localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/safe-post", {
+          requestWithStoreLock(codexHome, home, "PATCH", "/api/automations/safe-post", {
             sidecar: badSidecar,
           }),
         ).toThrow(/sidecar/);
@@ -1249,7 +1302,7 @@ describe("desktop automations bridge", () => {
 
       // A local write never names another machine as the sidecar owner (409), on POST and PATCH.
       expect(() =>
-        localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+        requestWithStoreLock(codexHome, home, "POST", "/api/automations", {
           id: "foreign-owner",
           kind: "cron",
           name: "Foreign",
@@ -1261,15 +1314,19 @@ describe("desktop automations bridge", () => {
         }),
       ).toThrow(/owned by some-other-machine/);
       expect(() =>
-        localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/safe-post", {
+        requestWithStoreLock(codexHome, home, "PATCH", "/api/automations/safe-post", {
           sidecar: { node: "some-other-machine" },
         }),
       ).toThrow(/owned by some-other-machine/);
 
       // Store lock uses `$CODEX_HOME/ragon-automations/.lock` (regular file), never `.desktop-write.lock`.
       const lockFile = path.join(codexHome, "ragon-automations", ".lock");
-      expect(fs.existsSync(lockFile)).toBe(true);
-      expect(fs.statSync(lockFile).isFile()).toBe(true);
+      if (isWindows) {
+        expect(fs.existsSync(lockFile)).toBe(false);
+      } else {
+        expect(fs.existsSync(lockFile)).toBe(true);
+        expect(fs.statSync(lockFile).isFile()).toBe(true);
+      }
       expect(fs.existsSync(path.join(codexHome, "ragon-automations", ".desktop-write.lock"))).toBe(false);
       if (process.platform === "linux") {
         const unlocked = spawnSync("flock", ["-n", "-x", lockFile, "-c", "true"]);
@@ -1331,14 +1388,14 @@ describe("desktop automations bridge", () => {
           "",
         ].join("\n"),
       );
-      const patchedUnprefixed = localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/unprefixed", {
+      const patchedUnprefixed = requestWithStoreLock(codexHome, home, "PATCH", "/api/automations/unprefixed", {
         rrule: "RRULE:FREQ=DAILY;BYHOUR=10;BYMINUTE=30",
       }) as { automation: { file: Record<string, unknown> } };
       expect(patchedUnprefixed.automation.file.rrule).toBe("FREQ=DAILY;BYHOUR=10;BYMINUTE=30");
 
       // Partial PATCH on a standalone `cron` with a 4,000-byte prompt and `destination: "thread"`
       // (omitting `kind`) succeeds and preserves `kind = "cron"` (B1), while a persisted heartbeat rejects >3,600.
-      const patchedCronThread = localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/unprefixed", {
+      const patchedCronThread = requestWithStoreLock(codexHome, home, "PATCH", "/api/automations/unprefixed", {
         destination: "thread",
         prompt: "p".repeat(4_000),
       }) as { automation: { file: Record<string, unknown> } };
@@ -1346,7 +1403,7 @@ describe("desktop automations bridge", () => {
       expect(patchedCronThread.automation.file.destination).toBe("thread");
       expect((patchedCronThread.automation.file.prompt as string).length).toBe(4_000);
 
-      localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+      requestWithStoreLock(codexHome, home, "POST", "/api/automations", {
         id: "persisted-hb",
         kind: "heartbeat",
         name: "Persisted HB",
@@ -1358,7 +1415,7 @@ describe("desktop automations bridge", () => {
         destination: "thread",
       });
       expect(() =>
-        localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/persisted-hb", {
+        requestWithStoreLock(codexHome, home, "PATCH", "/api/automations/persisted-hb", {
           destination: "thread",
           prompt: "p".repeat(4_000),
         }),
@@ -1389,7 +1446,7 @@ describe("desktop automations bridge", () => {
         "",
       ].join("\n");
       fs.writeFileSync(file, original);
-      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      if (!isWindows) Object.defineProperty(process, "platform", { ...platform, value: "win32" });
       const route = "/api/automations/locked-edit";
       const outcomes = await Promise.allSettled([
         Promise.resolve().then(() => localAutomationsRequest(codexHome, home, "PATCH", route, { name: "Direct edit" })),
@@ -1397,8 +1454,8 @@ describe("desktop automations bridge", () => {
       ]);
       expect({ outcomes, text: fs.readFileSync(file, "utf8") }).toEqual({
         outcomes: [
-          { status: "rejected", reason: expect.objectContaining({ status: 503 }) },
-          { status: "rejected", reason: expect.objectContaining({ status: 503 }) },
+          { status: "rejected", reason: expect.objectContaining(windowsLockRefusal) },
+          { status: "rejected", reason: expect.objectContaining(windowsLockRefusal) },
         ],
         text: original,
       });
@@ -1409,8 +1466,20 @@ describe("desktop automations bridge", () => {
   });
 
   it("serializes POSIX .lock via fcntl.flock without requiring flock CLI and fails closed with zero writes when held (B2)", async () => {
-    if (process.platform === "win32") return;
     const { home, codexHome, cleanup } = tempHome();
+    if (isWindows) {
+      try {
+        const daily = { kind: "cron", name: "Daily", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] };
+        expect(() => localAutomationsRequest(codexHome, home, "POST", "/api/automations", daily))
+          .toThrow(expect.objectContaining(windowsLockRefusal));
+        await expect(automationsRequest(codexHome, home, "POST", "/api/automations", daily, undefined, "linux"))
+          .rejects.toMatchObject(windowsLockRefusal);
+        expect(fs.readdirSync(codexHome)).toEqual([]);
+      } finally {
+        cleanup();
+      }
+      return;
+    }
     const prevPath = process.env.PATH;
     const sidecars = path.join(codexHome, "ragon-automations");
     fs.mkdirSync(sidecars, { recursive: true, mode: 0o700 });
