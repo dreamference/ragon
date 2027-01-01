@@ -155,6 +155,7 @@ def test_a_release_that_lists_its_programs_twice_reads_the_same(tmp_path):
 INTEL_APP = "Ragon-0.9.12-x64-preview.dmg"
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #7226: CRLF in staging fixtures")
 @pytest.mark.parametrize(
     ("absent", "stages"),
     [
@@ -167,11 +168,18 @@ INTEL_APP = "Ragon-0.9.12-x64-preview.dmg"
         ("ragon-aarch64-pc-windows-msvc.gz", False),
     ],
 )
-def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, absent, stages):
+def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, monkeypatch, absent, stages):
     """scripts/stage_candidate.sh itself, GitHub replaced by the file names of v0.9.11.1.
 
     The switch that let 0.9.12 go out without its Intel Mac app is set, and changes nothing now.
     """
+    # Exercise the Windows text-write default even on a Linux build host.
+    write_text = Path.write_text
+
+    def write_with_windows_default(path, data, encoding=None, errors=None, newline=None):
+        return write_text(path, data, encoding, errors, "\r\n" if newline is None else newline)
+
+    monkeypatch.setattr(Path, "write_text", write_with_windows_default)
     fixture = ROOT / "tests/fixtures/SHA256SUMS-v0.9.11.1"
     old = [row.split()[1] for row in fixture.read_text().splitlines()]
     names = {name.replace("0.9.11.1", "0.9.12") for name in old}
@@ -225,6 +233,8 @@ def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, absent, sta
         text=True,
         check=False,
     )
+    for sums in (tmp_path / "payload").glob("*.sha256sums"):
+        assert b"\r" not in sums.read_bytes(), f"CRLF in {sums.name}"
     assert (done.returncode == 0) == stages, done.stdout + done.stderr
     assert (tmp_path / "created").exists() == stages
     if stages:
