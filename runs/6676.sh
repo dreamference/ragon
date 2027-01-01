@@ -21,4 +21,5 @@ check ragon --lib worktree::tests::a_session_of_a_moved_repository_can_be_applie
 check ragon --lib worktree::tests::a_discard_after_the_repository_moved_keeps_the_commits_of_the_session
 check ragon --lib worktree::tests::a_missing_source_and_checkout_keep_the_session_record
 check ragon --lib worktree::tests::a_session_of_a_deleted_repository_goes_with_the_folder_the_refusal_names
+check ragon --lib worktree::tests::a_session_of_a_deleted_repository_and_checkout_goes_with_the_folder_the_refusal_names
 finish_run

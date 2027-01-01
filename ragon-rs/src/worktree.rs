@@ -2671,30 +2671,37 @@ mod tests {
 
     #[test]
     fn a_session_of_a_deleted_repository_goes_with_the_folder_the_refusal_names() {
-        for checkout_gone in [false, true] {
-            let fixture = Fixture::new(if checkout_gone { "deleted-both" } else { "deleted-source" });
-            let (home, repo) = (fixture.home(), fixture.repo());
-            let (session, _) = session_with_a_commit(&fixture);
-            if checkout_gone {
-                std::fs::remove_dir_all(&session.checkout).unwrap();
-            }
-            std::fs::remove_dir_all(&repo).unwrap();
+        the_named_folder_drops_the_session("deleted-source", false);
+    }
 
-            let discard = format!("discard {}", session.id);
-            let (lines, code) = command(&home, &fixture.root, &discard, false);
-            assert_eq!(code, 1, "{lines:?}");
-            assert!(session.home.join(RECORD).is_file());
-            let way_out = format!("delete the folder {}: this drops the session", session.home.display());
-            // Last: a command after it would name a session that is gone by then.
-            assert!(lines.last().is_some_and(|line| line.contains(&way_out)), "{lines:?}");
+    #[test]
+    fn a_session_of_a_deleted_repository_and_checkout_goes_with_the_folder_the_refusal_names() {
+        the_named_folder_drops_the_session("deleted-both", true);
+    }
 
-            std::fs::remove_dir_all(&session.home).unwrap();
-            let (lines, _) = command(&home, &fixture.root, "list", false);
-            assert!(!lines.iter().any(|line| line.contains(&session.id)), "{lines:?}");
-            let (lines, _) = command(&home, &fixture.root, &discard, false);
-            assert!(lines[0].starts_with("No worktree session"), "{lines:?}");
-            assert_eq!(clean_up(&home, &fixture.root), (0, Vec::new()));
+    fn the_named_folder_drops_the_session(name: &str, checkout_gone: bool) {
+        let fixture = Fixture::new(name);
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, _) = session_with_a_commit(&fixture);
+        if checkout_gone {
+            std::fs::remove_dir_all(&session.checkout).unwrap();
         }
+        std::fs::remove_dir_all(&repo).unwrap();
+
+        let discard = format!("discard {}", session.id);
+        let (lines, code) = command(&home, &fixture.root, &discard, false);
+        assert_eq!(code, 1, "{lines:?}");
+        assert!(session.home.join(RECORD).is_file());
+        let way_out = format!("delete the folder {}: this drops the session", session.home.display());
+        // Last: a command after it would name a session that is gone by then.
+        assert!(lines.last().is_some_and(|line| line.contains(&way_out)), "{lines:?}");
+
+        std::fs::remove_dir_all(&session.home).unwrap();
+        let (lines, _) = command(&home, &fixture.root, "list", false);
+        assert!(!lines.iter().any(|line| line.contains(&session.id)), "{lines:?}");
+        let (lines, _) = command(&home, &fixture.root, &discard, false);
+        assert!(lines[0].starts_with("No worktree session"), "{lines:?}");
+        assert_eq!(clean_up(&home, &fixture.root), (0, Vec::new()));
     }
 
     #[test]
