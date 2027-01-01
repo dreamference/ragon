@@ -98,9 +98,24 @@ MANIFEST: Final[str] = "manifest.json"
 # In the dump: the database, and `repos/<owner>/<name>.git`, three names deep.
 DUMP_SQL: Final[str] = "forgejo-db.sql"
 REPOSITORY_DEPTH: Final[int] = 3
-# What of a bare repository git lists the refs from; `config` names the object format.
+# Repository metadata needed to list refs and verify objects.
 REF_STORES: Final[frozenset[tuple[str, ...]]] = frozenset(
-    {("HEAD",), ("config",), ("packed-refs",), ("refs",), ("reftable",)}
+    {("HEAD",), ("config",), ("packed-refs",), ("refs",), ("reftable",), ("shallow",)}
+)
+# Readable legacy object formats that git fsck rejects by default.
+FSCK_FORMAT_ERRORS: Final = (
+    "badDate",
+    "badDateOverflow",
+    "badEmail",
+    "badName",
+    "badTimezone",
+    "duplicateEntries",
+    "missingEmail",
+    "missingNameBeforeEmail",
+    "missingSpaceBeforeDate",
+    "missingSpaceBeforeEmail",
+    "treeNotSorted",
+    "zeroPaddedDate",
 )
 # Where a repository names the folders it borrows objects from.
 ALTERNATES: Final = "objects/info/alternates"
@@ -1020,6 +1035,10 @@ class ForgeBackup:
         """Check that the repositories unpacked under root can read their own objects."""
         env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
         env["GIT_NO_LAZY_FETCH"] = "1"
+        env["LC_ALL"] = "C"
+        format_options = [
+            arg for error in FSCK_FORMAT_ERRORS for arg in ("-c", f"fsck.{error}=warn")
+        ]
         for repository in sorted(root.glob("*/*.git")):
             # Paths on the source forge cannot supply objects on the recovery node.
             (repository / ALTERNATES).unlink(missing_ok=True)
@@ -1028,19 +1047,31 @@ class ForgeBackup:
                     "git",
                     "--git-dir",
                     str(repository),
+                    *format_options,
                     "fsck",
                     "--full",
                     "--no-reflogs",
                     "--no-dangling",
                 ],
                 env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if result.returncode:
+                first_error = next(
+                    (
+                        line
+                        for line in result.stdout.splitlines()
+                        if line and not line.startswith(("warning:", "notice:", "hint:"))
+                    ),
+                    "",
+                )
+                detail = f": {first_error}" if first_error else ""
                 raise RuntimeError(
-                    f"unreadable Git objects in {repository.parent.name}/{repository.stem}"
+                    f"unreadable Git objects in {repository.parent.name}/{repository.stem}{detail}"
                 )
 
     @classmethod
