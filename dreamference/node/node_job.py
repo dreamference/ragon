@@ -794,14 +794,17 @@ class NodeJob:
             )
             code = code or 1
         else:
-            cls._remove_tree(repo, tree)
+            cleanup_note = cls._remove_tree(repo, tree)
+            if cleanup_note:
+                prior_note = record.get("note")
+                record["note"] = f"{prior_note}; {cleanup_note}" if prior_note else cleanup_note
         record["status"] = STATUS_CANCELLED if cancelled else ("failed" if code else STATUS_DONE)
         record.update(finished=cls.now(), wall_s=int(time.time() - started))
         cls.write(record)
 
     @classmethod
-    def _remove_tree(cls, repo: Path, tree: Path) -> None:
-        """Removes a finished job's worktree, also when the job replaced its `.git`.
+    def _remove_tree(cls, repo: Path, tree: Path) -> str | None:
+        """Remove a finished job's worktree and return a note if cleanup is incomplete.
 
         Git refuses to remove a tree whose `.git` is not the link it wrote; the tree and the
         job's own repository in it are then deleted here, and git clears the entry of a tree that is
@@ -811,10 +814,23 @@ class NodeJob:
             repo: The job's bare repository.
             tree: The job's worktree.
         """
-        cls._git(["--git-dir", str(repo), "worktree", "remove", "--force", str(tree)])
+        remove = ["--git-dir", str(repo), "worktree", "remove", "--force", str(tree)]
+        result = cls._git(remove)
         if tree.exists():
             shutil.rmtree(tree, ignore_errors=True)
-            cls._git(["--git-dir", str(repo), "worktree", "remove", "--force", str(tree)])
+            result = cls._git(remove)
+        if os.path.lexists(tree):
+            return f"Job files remain on the node in {tree}"
+        if result.returncode == 0:
+            return None
+        registered = SafeGit.run(["worktree", "list", "--porcelain", "-z"], git_dir=repo, text=False)
+        if registered.returncode:
+            return f"Could not verify removal of the Git worktree entry for {tree}"
+        target = tree.parent.resolve() / tree.name
+        for field in registered.stdout.split(b"\0"):
+            if field.startswith(b"worktree ") and Path(os.fsdecode(field[9:])) == target:
+                return f"Git still lists the job worktree at {tree}"
+        return None
 
     # -- the environment (§13.6) ------------------------------------------------------------------
 

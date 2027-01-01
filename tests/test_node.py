@@ -3344,7 +3344,6 @@ def test_a_job_cannot_make_the_node_run_its_git_hooks(job_node, tmp_path):
 @pytest.mark.skipif(
     os.name != "posix" or os.geteuid() == 0, reason="requires unprivileged Unix permissions"
 )
-@pytest.mark.xfail(strict=True, reason="bug #7084: a failed worktree removal goes unreported")
 def test_a_finished_job_names_its_worktree_when_cleanup_fails(job_node):
     from dreamference.node import NodeJob
 
