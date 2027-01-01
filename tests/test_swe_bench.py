@@ -1208,7 +1208,15 @@ def _bench_clock(monkeypatch):
 
 
 @pytest.fixture
-def bench(tmp_path, monkeypatch, _bench_clock):
+def _universal_index_builder(tmp_path, monkeypatch):
+    code_tools = tmp_path / "code-tools"
+    code_tools.mkdir()
+    (code_tools / "codebase-memory-mcp").touch()
+    monkeypatch.setenv("RAGON_CODE_TOOLS_DIR", str(code_tools))
+
+
+@pytest.fixture
+def bench(tmp_path, monkeypatch, _bench_clock, _universal_index_builder):
     """A machine after `setup`: dataset snapshot, image tags, runtime, and the stand-ins."""
     docker = FakeDocker(tmp_path)
     harness = FakeHarness()
@@ -2637,6 +2645,7 @@ def test_an_index_is_cached_by_repository_and_commit_and_its_time_is_not_the_age
     assert state["index"]["seconds"] == 5000.0 and state["wall_s"] < 60
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5310: every index failed but the run succeeded")
 def test_an_instance_whose_index_cannot_be_built_is_left_out_after_retries(
     bench, monkeypatch, capsys
 ):
@@ -2651,13 +2660,31 @@ def test_an_instance_whose_index_cannot_be_built_is_left_out_after_retries(
             )
         ),
     )
-    assert run(bench, instances=["acme__widget-1"], code_index="universal") == 0
+    result = run(bench, instances=["acme__widget-1"], code_index="universal")
     out = capsys.readouterr().out
     assert "acme__widget-1 has no index after 3 tries" in out
     assert "1 left out for want of an index (acme__widget-1)" in out
     assert 45 in sleeps
     assert not any(call[0] == "run" for call in bench["docker"].calls)
     assert run(bench, name="x", instances=["acme__widget-1"], code_index="bogus") == 1
+    assert result == 1
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5310: retries with no universal index builder")
+def test_a_missing_universal_index_builder_fails_without_retries(bench, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("RAGON_CODE_TOOLS_DIR", str(tmp_path / "missing-tools"))
+    sleeps = []
+    monkeypatch.setattr(SweBenchRunner, "sleep", staticmethod(sleeps.append))
+
+    def ragon_code(command, **_kwargs):
+        return subprocess.CompletedProcess(command, 0, "", "codebase-memory-mcp is not installed")
+
+    monkeypatch.setattr(SweBenchCodeIndex, "execute", staticmethod(ragon_code))
+    result = run(bench, instances=["acme__widget-1"], code_index="universal")
+    assert not any(call[0] == "run" for call in bench["docker"].calls)
+    assert 45 not in sleeps
+    assert "ragon-admin code setup" in capsys.readouterr().out
+    assert result == 1
 
 
 def test_the_exact_arm_mounts_scip_stores_alone_and_names_what_did_not_finish(bench, monkeypatch):
