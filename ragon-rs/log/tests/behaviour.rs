@@ -164,6 +164,45 @@ fn windows_rotation_blocked_rename_keeps_writing() {
     assert!(sink.pending_drop(3_100).is_none());
 }
 
+/// While another program keeps the live log from being renamed, the previous log is left alone and the
+/// rotation is tried once a second, not at every line (tracker #6601).
+#[cfg(windows)]
+#[test]
+#[ignore = "bug #6601"]
+fn windows_rotation_blocked_rename_does_not_recompress_previous_log() {
+    use std::{fs, os::windows::fs::OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("engine.log");
+    let previous = dir.path().join("engine.1.log");
+    let mut sink = FileSink::new(dir.path(), "engine", Rotation { max_bytes: 8, ..Rotation::default() });
+    assert!(sink.write(Level::Info, "over the limit", 1_000));
+    fs::write(&previous, "previous log\n").unwrap();
+    // Compressing the previous log writes this file first: with a folder there, it fails and drops the line.
+    let staged = dir.path().join("engine.rotation.tmp");
+    fs::create_dir(&staged).unwrap();
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&current)
+        .unwrap();
+    assert!(sink.write(Level::Info, "first while blocked", 2_000), "the previous log was compressed");
+
+    drop(reader);
+    fs::remove_dir(&staged).unwrap();
+    assert!(sink.write(Level::Info, "in the same second", 2_999));
+    assert_eq!(fs::read_to_string(&previous).unwrap(), "previous log\n", "tried again within a second");
+    assert!(sink.write(Level::Info, "after release", 3_000));
+    assert_eq!(
+        fs::read_to_string(&previous).unwrap(),
+        "over the limit\nfirst while blocked\nin the same second\n"
+    );
+    assert_eq!(fs::read_to_string(&current).unwrap(), "after release\n");
+    assert!(dir.path().join("engine.2.log.gz").exists());
+    assert!(sink.pending_drop(4_100).is_none());
+}
+
 #[cfg(unix)]
 #[test]
 fn rotation_write_failure_preserves_retained_archives() {
