@@ -13440,6 +13440,7 @@ dependencies = [
  "futures",
  "ragon-airgapped",
  "ragon-safegit",
+ "ragon-skills",
  "ragon-web-server",
  "reqwest 0.12.28",
  "serde",

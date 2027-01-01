@@ -233,11 +233,9 @@ fn spellings(real: PathBuf) -> Vec<PathBuf> {
 /// keeping the rest of the file as it is. Returns false when it was already there.
 pub fn add_exclude(config: &Path, folder: &Path) -> Result<bool, String> {
     let _held = ragon_airgapped::try_hold_user_config(config)?;
-    let text = match std::fs::read_to_string(config) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("could not read {}: {err}", config.display())),
-    };
+    // The configuration may be a link into a dotfiles folder: the file it leads to is the one changed.
+    let kept = ragon_skills::kept::Kept::find(config).map_err(|err| format!("could not read {}: {err}", config.display()))?;
+    let text = kept.read_for_update().map_err(|err| format!("could not read {}: {err}", config.display()))?;
     let mut document: toml_edit::DocumentMut = text.parse().map_err(|err| format!("{} is not valid TOML: {err}", config.display()))?;
     let sync = document.entry("sync").or_insert(toml_edit::table());
     let Some(sync) = sync.as_table_mut() else { return Err("`sync` in the configuration is not a table".to_string()) };
@@ -252,17 +250,7 @@ pub fn add_exclude(config: &Path, folder: &Path) -> Result<bool, String> {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
     // Whole or not at all: the running agent reads this file every second.
-    let temporary = config.with_file_name(format!(".{}.sync-{}", config.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
-    let written = std::fs::write(&temporary, document.to_string())
-        .and_then(|()| match std::fs::metadata(config) {
-            Ok(metadata) => std::fs::set_permissions(&temporary, metadata.permissions()),
-            Err(_) => Ok(()),
-        })
-        .and_then(|()| std::fs::rename(&temporary, config));
-    if let Err(err) = written {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(format!("could not write {}: {err}", config.display()));
-    }
+    kept.write(document.to_string().as_bytes()).map_err(|err| format!("could not write {}: {err}", config.display()))?;
     Ok(true)
 }
 
@@ -436,7 +424,6 @@ mod tests {
     /// #7089: the user configuration may be a link into a dotfiles folder.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #7089"]
     fn exclude_writes_the_file_a_linked_configuration_leads_to() {
         let dir = scratch("linked-config");
         let (kept, config) = (dir.join("dotfiles/config.toml"), dir.join("config.toml"));

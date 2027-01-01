@@ -44,7 +44,7 @@ the generation. The first read establishes the cursor without sending notices.
 
 ## Tests
 
-- `cargo test` in a copy of `ragon-rs/web` (beside `../airgapped`) and of `ragon-rs/sync` (beside `../web` and `../airgapped`): the store, the routes' guard, and the agent end to end against a real hub on loopback with a stand-in `ragon` (`ragon-rs/sync/tests/sync.rs`). The web crate's `night_shift_is_queued_and_read_for_a_phone_bridge` reads the real user's `[chat] night_repos`: run the suite with a scratch `HOME` (and `CARGO_HOME`, `RUSTUP_HOME` set).
+- `cargo test` in a copy of `ragon-rs/web` (beside `../airgapped`) and of `ragon-rs/sync` (beside `../web`, `../airgapped`, `../skills` and its other path dependencies): the store, the routes' guard, and the agent end to end against a real hub on loopback with a stand-in `ragon` (`ragon-rs/sync/tests/sync.rs`). The web crate's `night_shift_is_queued_and_read_for_a_phone_bridge` reads the real user's `[chat] night_repos`: run the suite with a scratch `HOME` (and `CARGO_HOME`, `RUSTUP_HOME` set).
 - In the export: `cargo test --release -p ragon-launcher -p ragon-web-server -p ragon-sync`.
 - `desktop/ui`: `src/sync.test.ts`. Python: `tests/test_sync_egress_audit.py`.
 
