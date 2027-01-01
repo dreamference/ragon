@@ -5,6 +5,7 @@
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
+export TMPDIR=/tmp
 start_run 4771 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
 copy_source .github ragon-rs contracts dreamference tests
@@ -44,8 +45,8 @@ async fn main() {
 }
 RS
 {
-    cargo build --manifest-path ragon-rs/supervisor/Cargo.toml --bin ragon-supervisor --bin ragon-standin-engine
-    cargo build --manifest-path ragon-rs/signal/Cargo.toml --bin ragon-signal
+    cargo build --manifest-path ragon-rs/supervisor/Cargo.toml --bin ragon-supervisor --bin ragon-standin-engine || exit 1
+    cargo build --manifest-path ragon-rs/signal/Cargo.toml --bin ragon-signal || exit 1
     cargo build --manifest-path ragon-rs/chat/Cargo.toml --example run_4771
 } 2>&1 | tee "$RUN_EVIDENCE/build.log"
 "${RUN_PYTHON:-python3}" tests/windows/supervised-bridges-proof.py "$CARGO_TARGET_DIR/debug" \

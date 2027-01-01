@@ -106,6 +106,7 @@ def probe(tools: Path, ragon: Path, root: Path, broken: bool) -> None:
                 node.wait(timeout=45)
             except subprocess.TimeoutExpired:
                 node.kill()
+                node.wait(timeout=5)
                 raise
     said = f"answered: {', '.join(sorted(answered)) or 'none'}"
     if broken:
