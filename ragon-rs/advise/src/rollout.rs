@@ -165,7 +165,7 @@ fn user_message(payload: &Value) -> Option<Item> {
     };
     // The kinds stand in the order of all parts, also of those without a text.
     let kinds = payload["internal_chat_message_metadata_passthrough"]["content_item_kinds"].as_array();
-    let kinds = kinds.filter(|kinds| kinds.len() == parts.len());
+    let kinds = kinds.filter(|kinds| kinds.len() <= parts.len());
     let (mut task, mut context, mut told) = (Vec::new(), Vec::new(), false);
     for (index, part) in parts.iter().enumerate() {
         let text = match part["type"].as_str() {
@@ -176,7 +176,7 @@ fn user_message(payload: &Value) -> Option<Item> {
         if text.trim().is_empty() {
             continue;
         }
-        let sent = sent_by_a_person(kinds.and_then(|kinds| kinds[index].as_str()).unwrap_or_default());
+        let sent = sent_by_a_person(kinds.and_then(|kinds| kinds.get(index)).and_then(Value::as_str).unwrap_or_default());
         told |= sent.is_some();
         if sent.unwrap_or_else(|| !runtime_context(text)) { task.push(text) } else { context.push(text) }
     }
@@ -238,6 +238,8 @@ fn text_of(content: &Value) -> String {
 #[derive(Debug, Default)]
 pub struct Rollout {
     pub items: Vec<Item>,
+    /// Identity of the most recently recorded TurnStarted, even when it added no message.
+    pub turn_id: Option<String>,
     /// The indices of the commands whose exit code is known, in the order they ended. Commands overlap,
     /// so this is not the order of their calls.
     pub ended: Vec<usize>,
@@ -329,7 +331,11 @@ pub fn parse(text: &str) -> Rollout {
         match record["type"].as_str() {
             Some("response_item") => {}
             Some("event_msg") => {
-                rollout.end_command(payload);
+                if matches!(payload["type"].as_str(), Some("task_started" | "turn_started")) {
+                    rollout.turn_id = payload["turn_id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+                } else {
+                    rollout.end_command(payload);
+                }
                 continue;
             }
             Some("session_meta") if rollout.began.is_none() => {
@@ -398,9 +404,9 @@ pub fn turn_start(items: &[Item]) -> usize {
     items.iter().rposition(Item::is_task).unwrap_or(0)
 }
 
-/// Index of the newest message with the user role, a task or Codex's own. A turn that was sent back is
-/// remembered by it when its stop named no id: Codex can begin a turn with a message of its own (it goes on
-/// with a goal), and that turn has a review of its own.
+/// Legacy fallback when neither Stop nor the rollout identifies the turn. Replays with the same newest
+/// message share a block. Without a turn marker a runtime refresh and an autonomous new turn cannot
+/// be distinguished, so a new user-role message can get another review.
 pub(crate) fn newest_message(items: &[Item]) -> usize {
     items.iter().rposition(|item| matches!(item, Item::User(_) | Item::Parts { .. })).unwrap_or(0)
 }

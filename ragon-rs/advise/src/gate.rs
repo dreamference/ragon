@@ -79,10 +79,18 @@ fn reads_as_completion(text: &str) -> bool {
 
 /// Whether the turn's end is reviewed; the error says why not (it goes to the log).
 pub fn verdict(items: &[Item], state: &State, stop_hook_active: bool, diff_changed: bool) -> Result<Consult, &'static str> {
+    verdict_for_turn(items, state, stop_hook_active, diff_changed, None)
+}
+
+pub(crate) fn verdict_for_turn(items: &[Item], state: &State, stop_hook_active: bool, diff_changed: bool, turn: Option<&str>) -> Result<Consult, &'static str> {
     if stop_hook_active {
         return Err("stop_hook_active: the turn was already continued once");
     }
-    if state.blocked_turns.contains(&newest_message(items)) {
+    let blocked = match turn {
+        Some(id) => state.blocked_ids.iter().any(|blocked| blocked == id),
+        None => state.blocked_turns.contains(&newest_message(items)),
+    };
+    if blocked {
         return Err("this turn was already blocked once");
     }
     let patched = items.iter().skip(state.consult_at).any(|item| matches!(item, Item::Patch { refused: false, .. }));

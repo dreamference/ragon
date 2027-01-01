@@ -957,7 +957,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     // failure: a tool that succeeds after it neither searches for the node nor asks. The command need not
     // be the newest: the next call may be written before this one ends.
     let own_command = data["tool_use_id"].as_str().and_then(|id| rollout.command(id));
-    let turn = data["turn_id"].as_str().filter(|id| !id.is_empty());
+    let turn = data["turn_id"].as_str().filter(|id| !id.is_empty()).or(rollout.turn_id.as_deref());
 
     let captured_diff = std::cell::OnceCell::new();
     let baseline = state.tree_start.as_ref().filter(|_| {
@@ -1002,19 +1002,31 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
                     }
                 });
             }
-            // The id stays the turn's own when Codex adds a message, and the next turn has another.
-            if turn.is_some_and(|id| state.blocked_ids.iter().any(|blocked| blocked == id)) {
-                return None;
+            // Bind an old index under the session lock. Later turns may share its message index.
+            if let Some(id) = turn.filter(|_| !state.blocked_turns.is_empty()) {
+                let index = rollout::newest_message(items);
+                if state.blocked_turns.contains(&index) && store.update(&session, &state.head, |saved| {
+                    if !saved.blocked_turns.contains(&index) {
+                        return false;
+                    }
+                    saved.blocked_turns.retain(|blocked| *blocked != index);
+                    if !saved.blocked_ids.iter().any(|blocked| blocked == id) {
+                        saved.blocked_ids.push(id.to_owned());
+                    }
+                    true
+                })? {
+                    return None;
+                }
             }
             // A turn that is not reviewed whatever the diff says does not wait for git.
-            gate::verdict(items, &state, active, true).ok()?;
+            gate::verdict_for_turn(items, &state, active, true, turn).ok()?;
             let current = diff();
             // A diff that git did not finish may hold a change: the review is due, and ends below.
             // Without a mark from the session's start or an earlier consult, the files' times say which edits
             // the session found.
             let changed = current.late || (current.hash != state.diff_hash && !current.text.is_empty()
                 && (current.untracked || !state.diff_hash.is_empty() || written_since(rollout.began.as_deref(), &cwd, &state.head, env.collect_by)));
-            match gate::verdict(items, &state, active, changed) {
+            match gate::verdict_for_turn(items, &state, active, changed, turn) {
                 Ok(c) => ("verdict", c, 1, packet::QUESTION_VERDICT.to_string(), "Stop"),
                 Err(reason) => {
                     // A turn that is not reviewed is not logged as a skip: nothing was asked.
