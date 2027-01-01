@@ -620,6 +620,7 @@ fn named(name: &str) -> Node {
 const USAGE: &str = "Usage: ragon node [list [--json]]\n       \
                      ragon node sync-model <paired-node> <model-key>   (send an adopted Windows model)\n       \
                      ragon node peers [--json]   (node peers NetBird lists; none is used by itself)\n       \
+                     ragon node features   (this machine's feature switches, as JSON)\n       \
                      ragon node remote join --code <pairing code>   (remote access, on the node's LAN)\n       \
                      ragon node pair <user@host> [port]   (on a client without ragon-admin: pair with a node over SSH)\n       \
                      ragon node unpair <node> [--local-only]   (end such a pairing; --local-only does not ask the node)";
@@ -2233,6 +2234,9 @@ pub enum Request {
     ListJson,
     /// `ragon node peers [--json]`: the node peers NetBird lists, as candidates.
     Peers { json: bool },
+    /// `ragon node features`: the switches as the user's file leaves them, in the JSON of `ragon-admin node
+    /// features`. The installers for the Mac and Windows ask it, as they read no TOML.
+    Features,
     /// `ragon node remote …` (remote_join.rs).
     Remote(Vec<String>),
     /// `ragon node authorize | unauthorize <tag> | id | serve-job --key <tag>` (the node's half of a
@@ -2257,6 +2261,7 @@ impl Request {
             ["list", "--json"] => Request::ListJson,
             ["peers"] => Request::Peers { json: false },
             ["peers", "--json"] => Request::Peers { json: true },
+            ["features"] => Request::Features,
             ["remote", ..] => Request::Remote(args[1..].to_vec()),
             ["use", ..] => Request::Use,
             // Pairing and serving jobs through the forced command are the Windows and the Mac node's
@@ -2313,6 +2318,10 @@ pub async fn run_cli(args: &[String]) -> i32 {
         Request::Use => {
             eprintln!("ragon node use is gone: your primary decides which node serves you. To use another cluster: ragon login --primary <name>");
             1
+        }
+        Request::Features => {
+            println!("{{\"node_pairing_v2\": {}}}", crate::auth::node_pairing_v2());
+            0
         }
         Request::Usage => {
             println!("{USAGE}");
@@ -3636,6 +3645,38 @@ mod tests {
         let refused = pick(&adverts, "spark-1").unwrap_err();
         assert!(refused.contains("11111111") && refused.contains("99999999"), "{refused}");
         assert_eq!(pick(&adverts, "1111"), Ok(spark1().node));
+    }
+
+    /// Tracker #385: the installers for the Mac and Windows have no other reader of the switch.
+    #[test]
+    fn node_features_prints_the_pairing_switch_as_the_users_file_leaves_it() {
+        const ROLE: &str = "RAGON_TEST_NODE_FEATURES";
+        if std::env::var_os(ROLE).is_some() {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            std::process::exit(runtime.block_on(run_cli(&["features".to_string()])));
+        }
+        let config = ragon_airgapped::user_config_file().unwrap();
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let case = std::fs::read_to_string(std::env::var("RAGON_TEST_CASE_FILE").unwrap()).unwrap();
+        for (text, on) in [
+            (None, true),
+            (Some("[features]\nnode_pairing_v2 = false\n"), false),
+            (Some("features = { other = true }\n"), true),
+            (Some("n = 0b2\n"), false),
+            (Some("n = { a = 1, a = 2 }\n"), false),
+        ] {
+            let _ = std::fs::remove_file(&config);
+            if let Some(text) = text {
+                std::fs::write(&config, text).unwrap();
+            }
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &case, "--nocapture", "--test-threads=1"])
+                .env(ROLE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && said.contains(&format!("{{\"node_pairing_v2\": {on}}}")), "{text:?}: {said}");
+        }
     }
 
     #[test]
