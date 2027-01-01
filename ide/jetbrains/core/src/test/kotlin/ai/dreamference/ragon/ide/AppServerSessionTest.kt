@@ -122,7 +122,11 @@ class AppServerSessionTest {
         awaitUntil("the refusal") { messages.any { it["id"] == 5L && isRefusal(it) } }
         // The session's own refused request completes with the refusal. The answer is the signal waited for: a time of the
         // test's own would fail on a loaded machine, and the session ends a request that is never answered by itself.
+        val asked = System.nanoTime()
         assertTrue(isRefusal(s.request("feedback/upload", obj()).get()))
+        if (mode == "late-refusal") {
+            assertTrue(System.nanoTime() - asked >= TimeUnit.SECONDS.toNanos(5), "the refusal was immediate")
+        }
         assertFalse(isRefusal(s.request("thread/list", obj("limit" to 1L)).get()))
     }
 
