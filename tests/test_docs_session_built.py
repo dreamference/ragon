@@ -169,12 +169,14 @@ def _scratch_home():
     home = scratch_folder("rd-")
     try:
         yield home
-        deadline = time.monotonic() + 30
-        while (left := _still_running(home)) and time.monotonic() < deadline:
-            time.sleep(0.2)
-        assert left == [], "a process of the index outlived its session"
     finally:
-        shutil.rmtree(home, ignore_errors=True)
+        try:
+            deadline = time.monotonic() + 30
+            while (left := _still_running(home)) and time.monotonic() < deadline:
+                time.sleep(0.2)
+            assert left == [], "a process of the index outlived its session"
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
 
 
 @pytest.fixture(name="index")
@@ -452,6 +454,9 @@ def test_an_updated_index_reads_new_files_with_the_libraries_it_has(tmp_path, mo
         shutil.copytree(have["RAGON_DOCS_MODEL_DIR"].parent, index.data / "models")
         index.set_up()
         index.add(SHOP)
+        old_answer = _searched(index, QUESTION)
+        assert "Note:" not in old_answer, old_answer
+        assert _found(old_answer, SHOP)[0] == "refunds.md", old_answer
         before = index.assets(), index.run("--version").stdout, Path(index.docs).read_bytes()
 
         _install_kit(Path(KIT), home, tmp_path / "candidate.log")
@@ -460,12 +465,18 @@ def test_an_updated_index_reads_new_files_with_the_libraries_it_has(tmp_path, mo
         # Two releases, or the second install proved nothing.
         assert index.run("--version").stdout != before[1]
         assert Path(index.docs).read_bytes() != before[2]
+        # Check the existing collection before any candidate indexing can rebuild it.
+        old_answer = _searched(index, QUESTION)
+        assert "Note:" not in old_answer, old_answer
+        assert _found(old_answer, SHOP)[0] == "refunds.md", old_answer
         folder = home / "codex/projects/alpha/knowledge"
         (folder / "parking.md").write_text(f"# Parking\n\n{BICYCLES}\n", encoding="utf-8")
         (folder / "holidays.pdf").write_bytes(DocsEgressAudit.fixture_pdf([HOLIDAYS]))
         everything = {**SHOP, "parking.md": BICYCLES, "holidays.pdf": HOLIDAYS}
         index.wait(len(everything))
-        for _ in range(2):
+        for refresh in (False, True):
+            if refresh:
+                index.set_up()
             for query, name in (
                 (QUESTION, "refunds.md"),
                 ("Where can I lock my bike?", "parking.md"),
@@ -474,5 +485,3 @@ def test_an_updated_index_reads_new_files_with_the_libraries_it_has(tmp_path, mo
                 answer = _searched(index, query)
                 assert "Note:" not in answer, answer
                 assert _found(answer, everything)[0] == name, answer
-            # What the new release wants of its libraries changes nothing of that.
-            index.set_up()
