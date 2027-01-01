@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_release_candidate_gate_audit import run_candidate_stage
 
 ROOT = str(Path(__file__).resolve().parent.parent)
 
@@ -661,3 +662,20 @@ def test_the_0910_notes_say_beside_the_claim_that_desk_undo_does_not_work_on_win
         claim = next(i for i, line in enumerate(lines) if "`ragon desk undo`" in line)
         erratum = lines[claim + 1]
         assert erratum.startswith("- **`ragon desk undo` ") and "Windows" in erratum, path.name
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="candidate staging targets bash on Linux")
+def test_candidate_staging_refuses_missing_known_issues(tmp_path: Path) -> None:
+    done = run_candidate_stage(tmp_path, "0.9.13")
+    assert done.returncode != 0
+    assert "DREAMFERENCE_KNOWN_ISSUES_0.9.13.md" in done.stderr
+    assert not (tmp_path / "draft-arguments").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="candidate staging targets bash on Linux")
+def test_the_candidate_draft_contains_the_known_issues_file(tmp_path: Path) -> None:
+    issues = "- The preview needs a restart.\n- Recovery can take one minute.\n"
+    done = run_candidate_stage(tmp_path, "0.9.13", known_issues=issues)
+    assert done.returncode == 0, done.stdout + done.stderr
+    notes = (tmp_path / "draft-notes").read_text(encoding="utf-8")
+    assert notes == "Release description.\n\n### Known issues\n\n" + issues
