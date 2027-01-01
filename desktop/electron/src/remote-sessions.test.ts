@@ -120,7 +120,9 @@ itWithOpenssl.each(["machine", "cluster"])("sends every code the relay can issue
 }, 15_000);
 
 itWithOpenssl("has a paired computer's secret on the disk before the file takes its name (#6353)", async () => {
-  const dir = home();
+  const top = home();
+  const dir = path.join(top, "new", "home");
+  fs.mkdirSync(dir, { recursive: true });
   const key = path.join(dir, "key.pem");
   const cert = path.join(dir, "ca.pem");
   execFileSync("openssl", [
@@ -142,6 +144,7 @@ itWithOpenssl("has a paired computer's secret on the disk before the file takes 
   try {
     await desktop.handle(1, { action: "claim", code });
     watch.expectDurable(path.join(dir, "desktop-paired-devices.json"));
+    watch.expectWayDurable(path.join(dir, "desktop-paired-devices.json"), top);
   } finally {
     vi.restoreAllMocks();
     primary.closeAllConnections();

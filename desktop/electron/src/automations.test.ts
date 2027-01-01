@@ -22,6 +22,7 @@ import {
   WEB_NEEDED,
   type AutomationHttpMethod,
 } from "./automations";
+import { openFoldersAsHere } from "./flush-record.testkit";
 import { MONITOR_PATH, maxMonitorBytes, monitorChip } from "./monitor";
 
 function tempHome(): { home: string; codexHome: string; cleanup: () => void } {
@@ -436,10 +437,12 @@ describe("desktop automations bridge", () => {
     const DAILY = { kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
     const on = async <T>(run: () => Promise<T>): Promise<T> => {
       const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+      if (platform === "win32") openFoldersAsHere();
       Object.defineProperty(process, "platform", { ...real, value: platform });
       try {
         return await run();
       } finally {
+        vi.restoreAllMocks();
         Object.defineProperty(process, "platform", real);
       }
     };

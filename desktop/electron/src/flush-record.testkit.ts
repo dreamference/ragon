@@ -8,6 +8,13 @@ import { expect, vi } from "vitest";
 
 const real = (file: fs.PathLike) => path.join(fs.realpathSync(path.dirname(String(file))), path.basename(String(file)));
 
+/** For a test that says it is on Windows: folders are opened for writing there, which only Windows can do. */
+export function openFoldersAsHere(): void {
+  if (process.platform === "win32") return;
+  const open = fs.openSync.bind(fs);
+  vi.spyOn(fs, "openSync").mockImplementation((...args) => args[1] === "r+" ? open(args[0], "r") : open(...args));
+}
+
 /** Watches from now until `vi.restoreAllMocks`. */
 export function recordFlushes() {
   const events: { synced?: string; named?: string; from?: string; made?: string }[] = [];
@@ -16,7 +23,8 @@ export function recordFlushes() {
   /** Each folder that `mkdir` made: from the one asked for up to the first new one, which it names. */
   const made = (folder: fs.PathLike, first: string | undefined) => {
     if (first === undefined) return;
-    const top = fs.realpathSync(first);
+    // Windows names the first new folder as \\?\C:\..., which realpathSync cannot follow.
+    const top = fs.realpathSync(process.platform === "win32" ? first.replace(/^\\\\\?\\(?=[A-Za-z]:)/, "") : first);
     for (let at = fs.realpathSync(folder); at.length >= top.length; at = path.dirname(at)) events.push({ made: at });
   };
   const mkdirSync = fs.mkdirSync.bind(fs);
@@ -85,6 +93,14 @@ export function recordFlushes() {
       expect(above.length, `folders were made for ${path.basename(file)}`).toBeGreaterThan(0);
       expect(above.filter(({ made, at }) => !events.slice(at).some((event) => event.synced === path.dirname(made))).map(({ made }) => path.basename(made)),
         `new folders that a power loss can take with ${path.basename(file)}`).toEqual([]);
+    },
+    /** Every name on the way from `top` down to `file`'s folder was put on the disk, whoever made it. */
+    expectWayDurable(file: string, top: string): void {
+      const missing: string[] = [];
+      for (let at = path.dirname(real(file)); at !== fs.realpathSync(top); at = path.dirname(at)) {
+        if (!events.some((event) => event.synced === path.dirname(at))) missing.push(path.basename(at));
+      }
+      expect(missing, `folders that a power loss can take with ${path.basename(file)}`).toEqual([]);
     },
     expectDurable(file: string): void {
       const target = real(file);

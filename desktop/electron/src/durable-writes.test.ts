@@ -193,6 +193,65 @@ describe("a folder made for a state file is on the disk with it (#6353)", () => 
   });
 });
 
+/** Each writer's save in `home`, which another app made, and the file it leaves. */
+const SAVES: Record<string, (home: string) => unknown> = {
+  "prefs.json": (home) => new Prefs(home).write({ followUp: "queue" }),
+  "AGENTS.md": (home) => personal(home, "Answer in British English.\n"),
+  "automation.toml": (home) => localAutomationsRequest(home, path.dirname(home), "POST", "/api/automations",
+    { kind: "cron", name: "Daily", prompt: "Report.", status: "PAUSED", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: [home] }),
+  "SKILL.md": enableRecall,
+  "window.json": (home) => moveWindow(path.join(home, "window.json")),
+  "desktop-approval-policies.json": (home) => policies(home).save(),
+  "MEMORY.md": async (home) => {
+    fs.mkdirSync(path.join(home, "memories"));
+    fs.writeFileSync(path.join(home, "memories", "MEMORY.md"), "old\n");
+    await writeMemoryFile(home, "MEMORY.md", "new\n");
+  },
+};
+
+describe("a folder that was there is on the disk with the state file too (#6353)", () => {
+  it.each(Object.keys(SAVES))("%s: another app made the folders and did not sync them", async (name) => {
+    const top = folder();
+    const home = path.join(top, "new", "home");
+    fs.mkdirSync(home, { recursive: true });
+    const watch = recordFlushes();
+    await SAVES[name](home);
+    watch.expectWayDurable(written(home, name)[0], top);
+  });
+
+  it(`${THREAD}.md: the folder of the kept questions was made by another app`, () => {
+    const home = folder();
+    enableRecall(home);
+    const watch = recordFlushes();
+    writeRecall(home, THREAD, 1, "# A question\n");
+    watch.expectWayDurable(written(home, `${THREAD}.md`)[0], home);
+  });
+
+  it("the kind of install: another app made the folders and did not sync them", () => {
+    const home = folder();
+    fs.mkdirSync(path.dirname(installKindFile(home)), { recursive: true });
+    const watch = recordFlushes();
+    saveInstallKind(home, "join");
+    watch.expectWayDurable(installKindFile(home), home);
+  });
+
+  it("preferences: a save that failed on a folder above leaves that folder to the next save", () => {
+    const top = folder();
+    const home = path.join(top, "new", "home");
+    const sync = fs.fsyncSync.bind(fs);
+    const fault = vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor) => {
+      if (fs.fstatSync(descriptor).isDirectory()) throw Object.assign(new Error("i/o error"), { code: "EIO" });
+      sync(descriptor);
+    });
+    expect(() => new Prefs(home).write({ followUp: "queue" })).toThrow("i/o error");
+    expect(written(home, ".json")).toEqual([]);
+    fault.mockRestore();
+    const watch = recordFlushes();
+    new Prefs(home).write({ followUp: "queue" });
+    watch.expectWayDurable(written(home, ".json")[0], top);
+  });
+});
+
 describe("a state file is staged for its writer alone (#6353)", () => {
   it.skipIf(process.platform === "win32").each([null, 0o600, 0o640])("the personal instructions keep their access (mode before: %s)", (mode) => {
     const home = folder();

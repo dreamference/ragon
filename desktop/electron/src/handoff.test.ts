@@ -264,6 +264,27 @@ describe("cross-computer chat handoff", () => {
     }
   });
 
+  it("puts the folders of a received chat's day on the disk also when another app made them (#6353)", async () => {
+    const { root, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    await send(source.home, source.request, source.id(), subA, file);
+    const sessions = path.join(destination.home, "sessions");
+    // Also tomorrow's, should midnight come in between.
+    for (const day of [new Date(), new Date(Date.now() + 24 * 3600 * 1000)]) {
+      const [month, date] = [day.getMonth() + 1, day.getDate()].map((part) => String(part).padStart(2, "0"));
+      fs.mkdirSync(path.join(sessions, String(day.getFullYear()), month, date), { recursive: true });
+    }
+    const watch = recordFlushes();
+    try {
+      const id = await receive(destination.home, destination.request, subB, file);
+      const history = (fs.readdirSync(sessions, { recursive: true }) as string[]).find((name) => name.endsWith(`-${id}.jsonl`))!;
+      watch.expectWayDurable(path.join(sessions, history), destination.home);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it.skipIf(process.platform === "win32")("publishes no chat whose name the disk did not take (#6353)", async () => {
     const { root, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
