@@ -263,13 +263,13 @@ impl Drop for AddressGate {
     }
 }
 
-fn renewed_sign_in(same_key: bool) {
+fn renewed_sign_in(same_key: bool, old_end: i32, interrupted: bool) {
     let home = tempfile::tempdir().unwrap();
     let mut params = CertificateParams::default();
     params.distinguished_name.push(DnType::CommonName, "cluster fixture");
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.not_before = rcgen::date_time_ymd(1990, 1, 1);
-    params.not_after = rcgen::date_time_ymd(2000, 1, 1);
+    params.not_after = rcgen::date_time_ymd(old_end, 1, 1);
     let key = KeyPair::generate().unwrap();
     let old = params.self_signed(&key).unwrap().pem();
     params.not_after = rcgen::date_time_ymd(2055, 1, 1);
@@ -281,6 +281,15 @@ fn renewed_sign_in(same_key: bool) {
     let file = pin::path(home.path(), "one");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, &old).unwrap();
+    let copy = interrupted.then(|| pin::user_certificate_copy(home.path(), "one"));
+    if let Some(copy) = &copy {
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(copy, &old).unwrap();
+        let archive = home.path().join("authorities").join(format!("{}.pem", pin::fingerprint(&old)));
+        std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        std::fs::write(archive, &old).unwrap();
+        std::fs::write(&file, &renewed.pem).unwrap();
+    }
     let entry = serde_json::json!({"OPENAI_API_KEY": "sk-ragon-renewal-fixture"});
     let mut previous = record(&renewed, None);
     previous.authority_sha256 = pin::fingerprint(&old);
@@ -302,6 +311,11 @@ fn renewed_sign_in(same_key: bool) {
                 assert!(response.status().is_success());
             }
             assert_eq!(std::fs::read_to_string(&file).unwrap(), renewed.pem);
+            if let Some(copy) = &copy {
+                assert_eq!(std::fs::read_to_string(copy).unwrap(), renewed.pem);
+            }
+            // The previous release reads a single PEM and compares its certificate bytes.
+            assert!(pin::same(&std::fs::read_to_string(&file).unwrap(), &renewed.pem));
             let requests = gate.requests.lock().unwrap();
             assert_eq!(requests.iter().filter(|(path, tls, credential)| path == "/ragon/v1/users/me" && *tls && *credential).count(), 2);
         } else {
@@ -317,12 +331,23 @@ fn renewed_sign_in(same_key: bool) {
 
 #[test]
 fn a_saved_sign_in_connects_twice_after_its_authority_ends() {
-    renewed_sign_in(true);
+    renewed_sign_in(true, 2000, false);
 }
 
 #[test]
 fn a_new_key_after_expiry_explains_how_to_confirm_replacement() {
-    renewed_sign_in(false);
+    renewed_sign_in(false, 2000, false);
+}
+
+#[test]
+fn a_saved_sign_in_connects_twice_before_its_authority_ends() {
+    renewed_sign_in(true, 2040, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn renewal_finishes_a_user_copy_after_a_stop() {
+    renewed_sign_in(true, 2000, true);
 }
 
 // Start writes the credential environment and the session TLS configuration. Run each case in
