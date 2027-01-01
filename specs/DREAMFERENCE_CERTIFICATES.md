@@ -304,7 +304,7 @@ What needs a real machine: CT-3 once each on Windows and macOS (step 10b), CT-6 
 
 ## 6. Clusters that already have a ten-year authority
 
-A cluster made with 0.9.12 has an authority that ends ten years after it was made. Nothing is urgent: each ends on the day written in it, ten years after it was made. There are three ways.
+A cluster made with 0.9.12 has an authority that ends ten years after it was made. Nothing is urgent, and the exact day is the one written in the certificate. There are three ways.
 
 | | What happens | What the user notices |
 |---|---|---|
