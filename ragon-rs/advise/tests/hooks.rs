@@ -762,14 +762,16 @@ fn a_displayed_patch_directive_names_the_entire_field() {
 
 #[test]
 fn a_dotted_prior_advice_path_identifies_the_file() {
-    let first = ADVICE.replace("return early when the input is empty", "read src/./limits.py");
-    let stub = Stub::start(Mode::Normal, vec![first, ADVICE.replace("src/parser.py", "src/limits.py")]);
+    let first = ADVICE.replace("src/parser.py", "src/input.py").replace("return early when the input is empty", "read src/./parser.py");
+    let stub = Stub::start(Mode::Normal, vec![first, ADVICE.into()]);
     let mut b = session_box(&stub);
     ample_limits(&mut b);
-    assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false)).contains("src/./limits.py"));
-    let second = hook(&b, Event::PostToolUse, &failing_rollout(4), false);
-    assert!(packets(&stub)[1].1.contains("src/./limits.py"));
-    assert!(stuck_ok(&second).contains("src/limits.py:12"));
+    b.env.short_context = true;
+    let input_steps = |n| failing_rollout(n).iter().map(|line| line.replace("src/parser.py", "src/input.py")).collect::<Vec<_>>();
+    assert!(stuck_ok(&hook(&b, Event::PostToolUse, &input_steps(3), false)).contains("src/./parser.py"));
+    let second = hook(&b, Event::PostToolUse, &input_steps(4), false);
+    assert!(packets(&stub)[1].1.contains("src/./parser.py"));
+    assert!(stuck_ok(&second).contains("src/parser.py:12"));
 }
 
 #[test]
