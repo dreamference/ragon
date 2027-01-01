@@ -2469,6 +2469,16 @@ esac
         install(&server, home);
 
         for (state, ended) in [("running", false), ("done", true), ("interrupted", true)] {
+            server.admin.state().take_all(
+                &[node.to_string()],
+                super::super::lock::Holder {
+                    user_id: "fixture".into(),
+                    username: "fixture".into(),
+                    action: "diag.bundle".into(),
+                    since: 0,
+                    job: Some(id.to_string()),
+                },
+            ).unwrap();
             let record = json!({ "id": id, "node": node, "action": "diag.bundle", "state": state });
             std::fs::write(jobs.join(format!("{id}.json")), record.to_string()).unwrap();
             // The native runner's actual answer. The script only carries it across the process boundary.
@@ -2485,6 +2495,9 @@ esac
             let chunk = chunk.unwrap_or_else(|error| panic!("{state}: {error:?}"));
             assert_eq!(chunk.lines, ["first", "second"], "{state}");
             assert_eq!(chunk.ended, ended, "{state}");
+            let mut locks = server.admin.state();
+            assert_eq!(locks.holder(node).is_none(), ended, "{state}: change lock");
+            locks.release(node, Some(id));
         }
     }
 
