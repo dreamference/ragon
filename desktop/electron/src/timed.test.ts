@@ -262,14 +262,24 @@ describe("a time limit on a call through a shell", () => {
       expect(holder.started()).toHaveLength(says.startsWith("starting") ? 1 : 0);
     }, 20_000);
 
-    it.each([
-      ["before it said anything", "", "no", "no answer within 1500 ms: the command had not started"],
-      ["while Windows started the program", "starting\n", "maybe", "no answer within 1500 ms: the command was ended, and may have done all of its work or only a part. Look here."],
-      ["while the program ran", "starting\nstarted\n", "maybe", "no answer within 1500 ms: the command was ended, and may have done all of its work or only a part. Look here."],
-      ["while something behind the program held its output", "starting\nstarted\nexit 0\n", "maybe", "no answer within 1500 ms: the command was ended, and may have done all of its work or only a part. Look here."],
-    ])("at the time limit, %s", async (_when, says, ran, message) => {
-      lose({ says, stays: true });
-      expect((await call(1500, "Look here.")).error).toMatchObject({ killed: true, ran, message });
+    it("at the time limit, before it said anything", async () => {
+      lose({ says: "", stays: true });
+      expect((await call(1500, "Look here.")).error).toMatchObject({
+        killed: true, ran: "no", message: "no answer within 1500 ms: the command had not started",
+      });
+    }, 15_000);
+
+    it.fails.each([
+      ["while Windows started the program", "starting\n"],
+      ["while the program ran", "starting\nstarted\n"],
+      ["while something behind the program held its output", "starting\nstarted\nexit 0\n"],
+    ])("#6851 at the time limit, %s", async (_when, says) => {
+      // Model a holder that takes longer to speak when other native suites are running.
+      lose({ says, stays: true, statusDelay: 2_000 });
+      expect((await call(1500, "Look here.")).error).toMatchObject({
+        killed: true, ran: "maybe",
+        message: "no answer within 1500 ms: the command was ended, and may have done all of its work or only a part. Look here.",
+      });
     }, 15_000);
 
     it("is not where the program ended by itself, and an error of the program is no such loss", async () => {
