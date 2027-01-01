@@ -1020,6 +1020,61 @@ def test_a_backup_round_trips_a_repository_with_a_commit(tmp_path, monkeypatch):
         assert head.strip() == sha
 
 
+def test_backup_and_restore_take_readable_history_with_format_errors(tmp_path, monkeypatch):
+    repos, parent = _build_repositories(tmp_path)
+    repository = repos / "owner" / "demo.git"
+    git = ["git", "-C", str(repository)]
+    tree = subprocess.check_output([*git, "rev-parse", "HEAD^{tree}"], text=True).strip()
+    commit = (
+        f"tree {tree}\nparent {parent}\n"
+        "author d <d@example.com> 1250000000 +051800\n"
+        "committer d <d@example.com> 1250000000 +0000\n\nImported commit\n"
+    )
+    sha = subprocess.check_output(
+        [*git, "hash-object", "-t", "commit", "-w", "--literally", "--stdin"],
+        input=commit,
+        text=True,
+    ).strip()
+    subprocess.run([*git, "update-ref", "refs/heads/main", sha], check=True)
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos, True))
+    NodeIdentity.ensure()
+    ForgeSettings.update_state(role=ROLE_RECORD)
+
+    assert ForgeBackup.run() == 0
+    folder = ForgeBackup.latest()
+    assert folder is not None
+    assert ForgeBackup.check(folder) == 0
+    manifest, _ = ForgeBackup.install_data(folder)
+    assert manifest is not None
+    assert subprocess.check_output([*git, "cat-file", "-p", sha], text=True) == commit
+
+
+def test_a_backup_takes_a_shallow_repository(tmp_path, monkeypatch):
+    repos, parent = _build_repositories(tmp_path)
+    repository = repos / "owner" / "demo.git"
+    source = tmp_path / "source.git"
+    repository.rename(source)
+    git = ["git", "-C", str(source), "-c", "user.name=d", "-c", "user.email=d@example.com"]
+    commit = subprocess.check_output(
+        [*git, "commit-tree", "HEAD^{tree}", "-p", parent, "-m", "two"], text=True
+    ).strip()
+    subprocess.run([*git, "update-ref", "refs/heads/main", commit], check=True)
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", "--depth=1", source.as_uri(), str(repository)],
+        check=True,
+    )
+    assert (repository / "shallow").read_text().strip() == commit
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos, True))
+    NodeIdentity.ensure()
+
+    folder = ForgeBackup.take()
+    assert folder is not None
+    assert ForgeBackup.check(folder) == 0
+    manifest, _ = ForgeBackup.install_data(folder)
+    assert manifest is not None
+    assert (repository / "shallow").read_text().strip() == commit
+
+
 def _damage_repository_objects(repo: Path, sha: str, fault: str, source: Path) -> None:
     if fault == "borrowed":
         repo.rename(source)
@@ -1051,7 +1106,10 @@ def test_restore_refuses_unreadable_repository_objects(tmp_path, capsys, fault, 
         assert ForgeBackup.check(folder) == 1
     else:
         assert ForgeBackup.install_data(folder) == (None, None)
-    assert "owner/demo" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "owner/demo" in output
+    if fault == "missing":
+        assert re.search(rf"unreadable Git objects in owner/demo: error: [^\n]+{sha}", output)
     assert keep.is_file()
 
 
