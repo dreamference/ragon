@@ -32,6 +32,7 @@ BUILD_JOBS: Final = {
     "release-note-row",
     "messengers-e2e",
     "python-dist",
+    "python-node-wheel",
     "desktop",
     "desk-bundles",
     "ragon",

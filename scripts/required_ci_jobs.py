@@ -129,6 +129,11 @@ def release_build_jobs(
         raise ValueError("release builds require run_tests=true")
     jobs = ["test", "python-dist", "messengers-e2e / messengers-e2e"]
     jobs.extend(
+        f"Python node wheel ({arch}, {python})"
+        for arch in ("amd64", "arm64")
+        for python in ("3.11", "3.12")
+    )
+    jobs.extend(
         f"desktop-remote-awake / Keep-awake ({runner})" for runner in ("macos-15", "windows-2025")
     )
     if not inputs["skip_release_notes"]:
