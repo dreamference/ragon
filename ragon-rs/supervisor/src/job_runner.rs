@@ -702,39 +702,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&store.root);
     }
 
-    /// A submission that arrives over the socket starts the next pass at once, not at the end of the
-    /// idle second the last pass asked for.
+    /// A submission starts after the runner has consumed its socket wake.
     #[cfg(unix)]
     #[test]
-    #[should_panic(expected = "after the wake")]
     fn a_wake_runs_the_next_pass_at_once() {
-        let store = temp_store("wake");
-        let spawner = FakeSpawner::default();
-        let mut runner = Runner::new(store.clone(), spawner.clone(), vec!["x".into()], Sandbox::None);
-        runner.level = Some(Box::new(|| Ok(false)));
-        let stop = Arc::new(AtomicBool::new(false));
-        let wake = Arc::new(crate::job_socket::Wake::default());
-        let waited = std::thread::spawn({
-            let (stop, wake, store) = (stop.clone(), wake.clone(), store.clone());
-            move || {
-                // The first pass is over and the runner is waiting out its idle second.
-                std::thread::sleep(Duration::from_millis(300));
-                submit(&store, "a", "2026-11-25T10:00:00Z", "10m");
-                let sent = Instant::now();
-                wake.notify();
-                // Model a delayed test observer without blocking the runner.
-                std::thread::sleep(Duration::from_millis(650));
-                while spawner.0.lock().unwrap().is_empty() && sent.elapsed() < Duration::from_secs(5) {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                let took = sent.elapsed();
-                stop.store(true, Ordering::SeqCst);
-                took
+        use crate::job_socket::Wake;
+        use std::sync::mpsc;
+
+        struct ObservedSpawner {
+            inner: FakeSpawner,
+            wake: Arc<Wake>,
+            started: mpsc::Sender<(String, bool)>,
+        }
+
+        impl Spawner for ObservedSpawner {
+            fn spawn(&self, argv: &[String], memory: u64, log: &Path) -> io::Result<Box<dyn RunningJob>> {
+                let job = self.inner.spawn(argv, memory, log)?;
+                let still_pending = self.wake.wait_timeout(Duration::ZERO);
+                let _ = self.started.send((argv.last().unwrap().clone(), still_pending));
+                Ok(job)
             }
+        }
+
+        let store = temp_store("wake");
+        let wake = Arc::new(Wake::default());
+        let stop = AtomicBool::new(false);
+        let (started, observed) = mpsc::channel();
+        let spawner = ObservedSpawner { inner: FakeSpawner::default(), wake: wake.clone(), started };
+        let mut runner = Runner::new(store.clone(), spawner, vec!["x".into()], Sandbox::None);
+        submit(&store, "a", "2026-11-25T10:00:00Z", "10m");
+        let (submitted, expected) = mpsc::channel();
+        runner.level = Some(Box::new({
+            let (store, wake) = (store.clone(), wake.clone());
+            let first_pass = AtomicBool::new(true);
+            move || {
+                if first_pass.swap(false, Ordering::SeqCst) {
+                    // The first pass has already collected its jobs. Refuse its fixture job
+                    // and post a wake for the new submission before that pass ends.
+                    let id = submit(&store, "a", "2026-11-25T10:00:01Z", "10m");
+                    submitted.send(id).unwrap();
+                    wake.notify();
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+        }));
+        let started = std::thread::scope(|scope| {
+            let stop = &stop;
+            let waiter = scope.spawn(move || {
+                let seen = observed.recv_timeout(Duration::from_secs(5));
+                stop.store(true, Ordering::SeqCst);
+                seen
+            });
+            runner.run_with_wake(&stop, &wake);
+            waiter.join().unwrap()
         });
-        runner.run_with_wake(&stop, &wake);
-        let took = waited.join().unwrap();
-        assert!(took < Duration::from_millis(500), "the job started {took:?} after the wake");
+        assert_eq!(
+            started.unwrap(),
+            (expected.try_recv().unwrap(), false),
+            "the runner must consume the wake before starting the job",
+        );
+        let _ = std::fs::remove_dir_all(&store.root);
     }
     #[test]
     fn lanes_queue_one_job_each() {
