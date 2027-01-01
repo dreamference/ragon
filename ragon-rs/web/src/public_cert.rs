@@ -79,12 +79,12 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-/// Reads `path` if it is a plain file of ours that nobody else can read, and parses it.
-type Stamp = (SystemTime, u64, u64);
+/// What identifies a version of a file, see [`stamp`].
+pub(crate) type Stamp = (SystemTime, u64, u64);
 
 /// What identifies a version of the file: modification time, length and (on unix) inode, since a
 /// renewal is a rename of a new file and two within one clock tick would otherwise look the same.
-fn stamp(meta: &std::fs::Metadata) -> io::Result<Stamp> {
+pub(crate) fn stamp(meta: &std::fs::Metadata) -> io::Result<Stamp> {
     #[cfg(unix)]
     let inode = std::os::unix::fs::MetadataExt::ino(meta);
     #[cfg(not(unix))]
@@ -172,6 +172,7 @@ pub(crate) fn read_input(path: &Path, private: bool, limit: u64) -> io::Result<(
     Ok((bytes, meta))
 }
 
+/// Reads `path` if it is a plain file of ours that nobody else can read, and parses it.
 fn load(path: &Path) -> io::Result<(CertifiedKey, Stamp)> {
     let (bytes, meta) = read_input(path, true, MAX_PEM)?;
     let chain = CertificateDer::pem_slice_iter(&bytes).collect::<Result<Vec<_>, _>>().map_err(|e| invalid(e.to_string()))?;

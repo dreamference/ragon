@@ -8,11 +8,11 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ConnectInfo;
 use axum::extract::Request;
@@ -25,6 +25,8 @@ use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
+use crate::public_cert::{Stamp, stamp};
+
 /// The node's certificate files, under the home directory (`model_gate_tls.py`'s `TLS_DIR`).
 pub const TLS_DIR: &str = ".local/share/dreamference/tls";
 const SERVER_CERT: &str = "server.pem";
@@ -34,6 +36,8 @@ const HANDSHAKE_RECORD: u8 = 0x16;
 /// How long a connection may stay silent before its first byte, and how long a handshake may take.
 const SNIFF_TIMEOUT: Duration = Duration::from_secs(30);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often at most a handshake looks at the certificate files again.
+const CERTIFICATE_LOOK: Duration = Duration::from_secs(1);
 /// Connections sorted but not yet taken by the server.
 const BACKLOG: usize = 64;
 
@@ -81,27 +85,92 @@ pub(crate) fn load_lan(
 }
 
 fn load_with_leaf(dir: &Path) -> io::Result<Option<(Arc<rustls::ServerConfig>, CertificateDer<'static>)>> {
-    let (cert, key) = (dir.join(SERVER_CERT), dir.join(SERVER_KEY));
-    if !cert.is_file() || !key.is_file() {
+    if !dir.join(SERVER_CERT).is_file() || !dir.join(SERVER_KEY).is_file() {
         return Ok(None);
     }
     let invalid = |err: &dyn std::fmt::Display| io::Error::new(io::ErrorKind::InvalidData, err.to_string());
-    let chain = CertificateDer::pem_file_iter(&cert)
-        .map_err(|err| invalid(&err))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|err| invalid(&err))?;
-    let leaf = chain.first().cloned().ok_or_else(|| invalid(&"empty certificate chain"))?;
-    let key = PrivateKeyDer::from_pem_file(&key).map_err(|err| invalid(&err))?;
+    // Stamped before it is read: a replacement in between is then seen as a change.
+    let seen = NodeCertificate::stamps(dir);
+    let pair = NodeCertificate::read(dir)?;
+    let leaf = pair.cert[0].clone();
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(|err| invalid(&err))?
         .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .map_err(|err| invalid(&err))?;
+        .with_cert_resolver(Arc::new(NodeCertificate {
+            dir: dir.to_owned(),
+            served: Mutex::new(Served { pair: Arc::new(pair), seen, looked: Instant::now() }),
+        }));
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Some((Arc::new(config), leaf)))
 }
 
+/// The node's certificate, read again when a renewal or an enrollment replaced its files: a later
+/// handshake gets the new leaf, a connection already open keeps the one it started with.
+#[derive(Debug)]
+struct NodeCertificate {
+    dir: PathBuf,
+    served: Mutex<Served>,
+}
+
+#[derive(Debug)]
+struct Served {
+    pair: Arc<rustls::sign::CertifiedKey>,
+    /// The versions of the certificate and the key `pair` was read from.
+    seen: Option<[Stamp; 2]>,
+    looked: Instant,
+}
+
+impl NodeCertificate {
+    fn stamps(dir: &Path) -> Option<[Stamp; 2]> {
+        let of = |name| std::fs::metadata(dir.join(name)).and_then(|meta| stamp(&meta)).ok();
+        Some([of(SERVER_CERT)?, of(SERVER_KEY)?])
+    }
+
+    /// The chain and its key; an error when one is unreadable or the key is not the leaf's.
+    fn read(dir: &Path) -> io::Result<rustls::sign::CertifiedKey> {
+        let invalid = |err: &dyn std::fmt::Display| io::Error::new(io::ErrorKind::InvalidData, err.to_string());
+        let chain = CertificateDer::pem_file_iter(dir.join(SERVER_CERT))
+            .map_err(|err| invalid(&err))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| invalid(&err))?;
+        if chain.is_empty() {
+            return Err(invalid(&"empty certificate chain"));
+        }
+        let key = PrivateKeyDer::from_pem_file(dir.join(SERVER_KEY)).map_err(|err| invalid(&err))?;
+        rustls::sign::CertifiedKey::from_der(chain, key, &rustls::crypto::aws_lc_rs::default_provider())
+            .map_err(|err| invalid(&err))
+    }
+
+    /// The pair to serve now. The key and the certificate are two files, so a look between their
+    /// two renames finds a pair that does not match: it, like a leaf outside its dates, is left
+    /// alone, the old pair stays and the next look tries again.
+    fn current(&self) -> Arc<rustls::sign::CertifiedKey> {
+        use x509_parser::prelude::{FromDer, X509Certificate};
+
+        let mut served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
+        if served.looked.elapsed() >= CERTIFICATE_LOOK {
+            served.looked = Instant::now();
+            let seen = Self::stamps(&self.dir);
+            if seen.is_some() && seen != served.seen {
+                let valid = |pair: &rustls::sign::CertifiedKey| {
+                    X509Certificate::from_der(&pair.cert[0]).is_ok_and(|(_, leaf)| leaf.validity().is_valid())
+                };
+                if let Some(pair) = Self::read(&self.dir).ok().filter(valid) {
+                    served.pair = Arc::new(pair);
+                    served.seen = seen;
+                }
+            }
+        }
+        served.pair.clone()
+    }
+}
+
+impl rustls::server::ResolvesServerCert for NodeCertificate {
+    fn resolve(&self, _hello: rustls::server::ClientHello<'_>) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(self.current())
+    }
+}
 
 /// A separate TLS identity for the desktop, selected by its SNI. Other TLS clients
 /// keep the node certificate (or still have no HTTPS service when there is none).
@@ -364,9 +433,7 @@ pub async fn peer_as_socket_addr(mut request: Request) -> Request {
 mod tests {
     use super::*;
 
-    // Expected failure for bug #5807 until the LAN listener reloads its leaf.
     #[tokio::test]
-    #[should_panic(expected = "the live LAN listener did not offer the replacement leaf")]
     async fn lan_listener_uses_replaced_leaf_on_later_handshake() {
         let fixture = tempfile::tempdir().unwrap();
         let dir = fixture.path();
