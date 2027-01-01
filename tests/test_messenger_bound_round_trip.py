@@ -24,11 +24,6 @@ NOT_PAIRED = (
 )
 GATE_ANSWERED = "the web gate answered after the bind"
 PAIRED = "Paired to alice on box."
-# A chat whose pairing was revoked reads this for a question (tracker #6918).
-REVOKED = (
-    "Ragon's web server did not say whether this thread is air-gapped, so nothing was sent. "
-    "Try again in a moment."
-)
 # Every request of a private chat's bridge that the app-server answers.
 PRIVATE_CHAT_REQUESTS = {
     "initialize",
@@ -118,7 +113,7 @@ def test_a_telegram_pairing_is_used_once_revoked_and_made_again(claim, tmp_path)
         node.wait_for_log("ragon web refused the bridge: HTTP error: 401")
         refused = node.question("Am I still paired?")
         telegram.say(refused)
-        telegram.wait_for(REVOKED)
+        telegram.wait_for(NOT_PAIRED)
         # The bridge answers a chat in order: after this nothing of the question is on its way.
         telegram.say("/whoami")
         telegram.wait_for(NOT_PAIRED)
@@ -136,7 +131,7 @@ def test_a_telegram_pairing_is_used_once_revoked_and_made_again(claim, tmp_path)
         assert node.binding_key("telegram:7") != old_key
         assert node.web_checked(node.binding_key("telegram:7"))
         assert not node.model_read(refused)
-        told = [PAIRED, node.reply_to(answered), REVOKED, NOT_PAIRED, NOT_PAIRED]
+        told = [PAIRED, node.reply_to(answered), NOT_PAIRED, NOT_PAIRED, NOT_PAIRED]
         assert words(telegram) == [*told, PAIRED, node.reply_to(again)]
         assert words(telegram, OTHER_PHONE) == [NOT_PAIRED]
 
