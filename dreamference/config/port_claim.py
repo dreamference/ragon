@@ -69,6 +69,10 @@ class PortClaim:
     @staticmethod
     def taken(address: str, port: int) -> bool:
         """Whether a program listens there now; an address this machine lacks is not taken."""
+        # Darwin lets a reusable wildcard probe bind beside an existing loopback listener.
+        if sys.platform == "darwin" and address == "0.0.0.0" and PortClaim.taken("127.0.0.1", port):
+            return True
+
         family = socket.AF_INET6 if address.count(":") else socket.AF_INET
         with socket.socket(family, socket.SOCK_STREAM) as probe:
             # On Windows it would share the port of a running server.
