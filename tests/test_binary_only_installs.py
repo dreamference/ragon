@@ -1,9 +1,13 @@
 """Offline tests of the test-box dependency installer."""
 
+import base64
 import hashlib
 import io
+import json
 import os
+import shutil
 import subprocess
+import sys
 import tarfile
 import venv
 from pathlib import Path
@@ -163,3 +167,159 @@ def test_python_lock_rejects_direct_source_references_and_wrong_hashes(
     assert tampered.returncode == 1
     assert "DO NOT MATCH THE HASHES" in tampered.stderr
     assert "Source compilation refused" not in tampered.stderr
+
+
+def _npm_tarball(folder: Path, manifest: dict, files: dict[str, bytes]) -> Path:
+    version = manifest["version"]
+    archive_path = folder / f"{manifest['name']}-{version}.tgz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        members = {"package.json": json.dumps(manifest).encode(), **files}
+        for name, content in members.items():
+            entry = tarfile.TarInfo(f"package/{name}")
+            entry.size = len(content)
+            archive.addfile(entry, io.BytesIO(content))
+    return archive_path
+
+
+def _npm_fixture(folder: Path, binary: bytes | None, *, platform_entry: bool) -> None:
+    name = "fixture-native"
+    manifest = {
+        "name": name,
+        "version": VERSION,
+        "gypfile": True,
+        "main": "index.cjs",
+        "scripts": {"install": "node -e \"require('fs').writeFileSync('compiled', 'no')\""},
+    }
+    addon_files = {"binding.gyp": b"{}", "index.cjs": b"module.exports = require('./addon.node');"}
+    packages = {}
+    optional = {}
+    if platform_entry:
+        platform_name = "fixture-platform"
+        archive = _npm_tarball(
+            folder,
+            {"name": platform_name, "version": VERSION, "main": "addon.node"},
+            {"addon.node": binary} if binary is not None else {},
+        )
+        optional[platform_name] = f"file:{archive.name}"
+        manifest["optionalDependencies"] = {platform_name: VERSION}
+        addon_files["index.cjs"] = b"module.exports = require('fixture-platform');"
+        packages[f"node_modules/{platform_name}"] = _npm_resolution(archive) | {"optional": True}
+    elif binary is not None:
+        addon_files["addon.node"] = binary
+    addon = _npm_tarball(folder, manifest, addon_files)
+    root = {"name": "fixture-app", "version": VERSION, "dependencies": {name: f"file:{addon.name}"}}
+    if optional:
+        root["optionalDependencies"] = optional
+    packages[""] = root
+    packages[f"node_modules/{name}"] = _npm_resolution(addon) | {
+        "hasInstallScript": True,
+        **({"optionalDependencies": manifest["optionalDependencies"]} if platform_entry else {}),
+    }
+    (folder / "package.json").write_text(json.dumps(root), encoding="utf-8")
+    (folder / "package-lock.json").write_text(
+        json.dumps({"lockfileVersion": 3, "packages": packages, **root}), encoding="utf-8"
+    )
+
+
+def _npm_resolution(archive: Path) -> dict[str, str]:
+    digest = hashlib.sha512(archive.read_bytes()).digest()
+    return {
+        "version": VERSION,
+        "resolved": f"file:{archive.name}",
+        "integrity": "sha512-" + base64.b64encode(digest).decode(),
+    }
+
+
+@pytest.fixture(scope="module")
+def node_addons(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, bytes, bytes]:
+    """Build matching and ABI-mismatched offline test inputs outside npm."""
+    if sys.platform != "linux":
+        pytest.skip("native addon fixtures use the Linux build host toolchain")
+    node = shutil.which("node")
+    compiler = shutil.which("c++")
+    if not node or not compiler:
+        pytest.skip("pinned Node and C++ compiler are required for native addon fixtures")
+    node = str(Path(node).resolve())
+    include = Path(node).parent.parent / "include" / "node"
+    if not (include / "node.h").is_file():
+        pytest.skip("pinned Node SDK headers are required for native addon fixtures")
+    folder = tmp_path_factory.mktemp("node-addons")
+    binaries = []
+    for version in ("NODE_MODULE_VERSION", "1"):
+        source = folder / "fixture.cc"
+        source.write_text(
+            "#include <node.h>\n"
+            f"#define FIXTURE_ABI {version}\n"
+            "static void Init(v8::Local<v8::Object>) {}\n"
+            "static node::node_module fixture = {FIXTURE_ABI, 0, nullptr, __FILE__, "
+            'reinterpret_cast<node::addon_register_func>(Init), nullptr, "fixture", nullptr, nullptr};\n'
+            "__attribute__((constructor)) static void Register() { node_module_register(&fixture); }\n",
+            encoding="utf-8",
+        )
+        binary = folder / "addon.node"
+        subprocess.run(
+            [
+                compiler,
+                "-std=c++20",
+                "-shared",
+                "-fPIC",
+                "-I",
+                str(include),
+                str(source),
+                "-o",
+                str(binary),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=40,
+        )
+        binaries.append(binary.read_bytes())
+    return node, *binaries
+
+
+@pytest.mark.parametrize(
+    ("case", "platform_entry"),
+    [("matching", True), ("wrong-abi", False), ("missing", True), ("source-only", False)],
+)
+def test_npm_wrapper_verifies_the_selected_native_prebuild(
+    tmp_path: Path, node_addons: tuple[str, bytes, bytes], case: str, platform_entry: bool
+) -> None:
+    """Probe the real selected addon, and leave installation incomplete when loading fails."""
+    node, matching, incorrect = node_addons
+    version = subprocess.check_output([node, "--version"], text=True, timeout=10).strip()
+    binaries = {"matching": matching, "wrong-abi": incorrect}
+    _npm_fixture(tmp_path, binaries.get(case), platform_entry=platform_entry)
+    stamp = tmp_path / "installed"
+    stamp.touch()
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(HELPER),
+            "npm",
+            "--project",
+            str(tmp_path),
+            "--node",
+            node,
+            "--node-version",
+            version,
+            "--offline",
+            "--stamp",
+            str(stamp),
+        ],
+        env={**os.environ, "npm_config_cache": str(tmp_path / "cache")},
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert not (tmp_path / "node_modules" / "fixture-native" / "compiled").exists()
+    if case == "matching":
+        assert completed.returncode == 0, completed.stderr
+        assert stamp.is_file()
+    else:
+        assert completed.returncode == 1, completed.stderr
+        assert (
+            "Source compilation refused on test box (P7): npm package 'fixture-native@0.1.0'"
+            in completed.stderr
+        )
+        assert not stamp.exists()
