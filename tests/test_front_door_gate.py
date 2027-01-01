@@ -1950,6 +1950,25 @@ def test_a_count_falls_back_when_the_peer_returns_an_invalid_count(messages, rep
     assert asked, "the peer's HTTP 200 must be tried before the local tokenizer"
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5895: an invalid count stops peer selection")
+@pytest.mark.parametrize("reply", [b"{}", b"not-json", b'{"count":true}', b'{"count":-1}'])
+def test_a_count_retries_an_invalid_response_from_the_sessions_node(messages, reply):
+    front, *peers = messages
+    session = "x-claude-code-session-id: retry-count"
+    home = answered_by(front, session)
+    first, second = peers if home == "a" else peers[::-1]
+    asked = []
+    tokenizes(first, 200, reply, asked)
+    tokenizes(second, 200, b'{"count":17}', asked)
+    seen = list(front.engine.bodies)
+    maintain(front, claude_api=True)
+
+    assert count(front, session) == (200, {"input_tokens": 17})
+    assert asked == [first, second]
+    assert front.engine.bodies == seen
+    assert answered_by(front, session) == home
+
+
 def test_a_primary_that_cannot_count_asks_its_nodes(messages):
     front, *peers = messages
     tokenizes(front, 404, b"{}")
