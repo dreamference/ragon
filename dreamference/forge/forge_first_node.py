@@ -8,7 +8,9 @@ network does not stop a restore.
 commands that hand it to the primary; the checks here hold for them too.
 """
 
+import getpass
 import json
+import re
 import socket
 from pathlib import Path
 from typing import Final
@@ -29,9 +31,9 @@ BECAME_RECORD: Final[str] = "became_record_at"
 HAND_OVER: Final[str] = (
     "💡 An earlier version had moved the forge to {host}. If it was not handed over yet, hand it over "
     "with its newest backup: run these on the primary node, in this order. {host} can be turned on "
-    "again after the last one.\n"
-    "   mkdir -p -m 700 {received} && scp -rp '{host}.local:{dumps}/forge-*' {received}/\n"
-    "   ssh -t {host}.local sudo shutdown -h now\n"
+    "again after the last one. If the name {host}.local is not found, write its address instead.\n"
+    "   mkdir -p -m 700 {received} && scp -rp '{account}{host}.local:{dumps}/forge-*' {received}/\n"
+    "   ssh -t {account}{host}.local sudo shutdown -h now\n"
     "   ragon-admin forge promote"
 )
 
@@ -100,21 +102,41 @@ class ForgeFirstNode:
         )
 
     @classmethod
-    def moved_to(cls) -> str:
-        """Name the paired node that an earlier version moved this primary's forge to.
+    def moved_to(cls) -> dict[str, str]:
+        """Tell which paired node an earlier version moved this primary's forge to.
 
         Returns:
-            str: Its host name, or "" when this node is no primary or its forge was not moved.
+            dict[str, str]: Its `node` id, host `name` and the `user` it is paired with; empty when
+            this node is no primary or its forge was not moved.
         """
         from dreamference.node.node_pairing import NodePairing
         from dreamference.node.node_primary_only import NodePrimaryOnly
 
         state = ForgeSettings.state()
         if state.get("role") != ROLE_MIRROR or NodePrimaryOnly.on():
-            return ""
+            return {}
         # Only a node of this primary: the one that a former secondary copied from stays on.
-        paired = {record["node"] for record in NodePairing.paired()}
-        return str(state.get("record_name") or "") if state.get("record_node") in paired else ""
+        for record in NodePairing.paired():
+            if record["node"] == state.get("record_node"):
+                name = state.get("record_name") or record.get("name") or record["node"]
+                user = str(record.get("user") or "")
+                return {"node": record["node"], "name": str(name), "user": user}
+        return {}
+
+    @classmethod
+    def set_to_restore(cls) -> Path | None:
+        """Find the set that `forge promote` restores here.
+
+        On a primary whose forge was moved it is the newest one of the node that had the forge, however
+        new another set is: the primary's own ones are from before the move.
+
+        Returns:
+            Path | None: The set, or None when this node holds none.
+        """
+        from dreamference.forge.forge_backup import ForgeBackup
+
+        moved = cls.moved_to()
+        return ForgeBackup.latest(moved["node"]) if moved else ForgeBackup.latest()
 
     @classmethod
     def hand_over(cls) -> str:
@@ -126,15 +148,20 @@ class ForgeFirstNode:
         from dreamference.forge.forge_backup import ForgeBackup
         from dreamference.forge.forge_service import ForgeService
 
-        host = ForgeService.host_name() if cls.was_moved_here() else cls.moved_to()
-        if not host:
+        if cls.was_moved_here():
+            host, user = ForgeService.host_name(), getpass.getuser()
+        elif moved := cls.moved_to():
+            host, user = moved["name"], moved["user"]
+        else:
             return ""
+        # The operator pastes the line, so a name that a shell would read otherwise is left out.
+        account = f"{user}@" if re.fullmatch(r"\w[\w.-]*", user) else ""
         home = Path.home()
         dumps, received = (
             folder.relative_to(home)
             for folder in (ForgeBackup.local_dir(), ForgeBackup.received_dir())
         )
-        return HAND_OVER.format(host=host, dumps=dumps, received=f"~/{received}")
+        return HAND_OVER.format(host=host, account=account, dumps=dumps, received=f"~/{received}")
 
     @classmethod
     def look(cls, known: list[str]) -> tuple[str, str]:

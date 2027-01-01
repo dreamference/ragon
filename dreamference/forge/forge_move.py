@@ -721,7 +721,7 @@ class ForgeMove:
             name: The node the operator named.
 
         Returns:
-            Path | None: The newest set here, or None after saying why not.
+            Path | None: The set (`ForgeFirstNode.set_to_restore`), or None after saying why not.
         """
         from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
         from dreamference.forge.forge_first_node import ForgeFirstNode
@@ -732,14 +732,16 @@ class ForgeMove:
         if AdvisorServeOnly.on():
             print(f"❌ Nothing was restored: {NO_FORGE}.")
             return None
-        folder = ForgeBackup.latest()
+        folder = ForgeFirstNode.set_to_restore()
         if folder is None:
+            commands, moved = ForgeFirstNode.hand_over(), ForgeFirstNode.moved_to()
+            whose = f" of {moved['name']}, which had the forge," if moved else ""
             print(
-                "❌ This node holds no backup set to restore. Run `ragon-admin forge promote` on "
+                f"❌ This node holds no backup set{whose} to restore.\n{commands}"
+                if commands
+                else "❌ This node holds no backup set to restore. Run `ragon-admin forge promote` on "
                 "the node that holds the nightly backup."
             )
-            if commands := ForgeFirstNode.hand_over():
-                print(commands)
             return None
         return folder
 

@@ -323,8 +323,13 @@ class ForgeCommand:
     @classmethod
     def run_move(cls, args: argparse.Namespace) -> int:
         """Explain that the former live move command is disabled."""
+        from dreamference.forge.forge_first_node import ForgeFirstNode
+
+        commands = ForgeFirstNode.hand_over()
         print(
-            "❌ Forge moves are disabled. `ragon-admin forge promote` restores the "
+            f"❌ Forge moves are disabled.\n{commands}"
+            if commands
+            else "❌ Forge moves are disabled. `ragon-admin forge promote` restores the "
             "nightly backup on the node that holds it."
         )
         return USAGE_EXIT
@@ -511,8 +516,8 @@ class ForgeCommand:
         Returns:
             list[str]: The report's lines.
         """
-        from dreamference.forge.forge_backup import ForgeBackup
         from dreamference.forge.forge_container import ForgeContainer
+        from dreamference.forge.forge_first_node import ForgeFirstNode
 
         state = ForgeSettings.state()
         role = state.get("role") or "not set up"
@@ -522,7 +527,7 @@ class ForgeCommand:
             lines += cls.repository_lines()
         if role == ROLE_RECORD:
             lines += cls.record_lines()
-        received = ForgeBackup.latest()
+        received = ForgeFirstNode.set_to_restore()
         if received is not None and role != ROLE_RECORD:
             lines.append(f"Newest backup held here: {received.name}")
         lines += cls.storage_lines()

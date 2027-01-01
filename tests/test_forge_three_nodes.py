@@ -184,7 +184,6 @@ def commands_in(said):
     return [line.strip() for line in said.splitlines() if line.startswith("   ")]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6615: a refusal without the commands")
 def test_a_forge_that_0_9_12_moved_is_handed_over_by_the_commands_every_refusal_names(
     moved, monkeypatch, capsys
 ):
@@ -243,7 +242,6 @@ def test_no_other_paired_machine_is_told_to_hand_its_forge_over(moved, capsys):
     assert ForgeCommand.header_lines({}, "mirror", False)[1:] == [f"💡 {PRIMARY_ONLY}"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6615: the newest set, whoever took it")
 def test_the_hand_over_restores_the_set_of_the_node_the_forge_was_moved_to(
     moved, monkeypatch, capsys
 ):

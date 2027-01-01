@@ -549,7 +549,9 @@ class ForgeService:
         from dreamference.node.node_primary_only import NodePrimaryOnly
 
         if ForgeSettings.role() != ROLE_MIRROR or NodePrimaryOnly.on():
-            return cls.primary_refusal()
+            refusal = cls.primary_refusal()
+            commands = ForgeFirstNode.hand_over() if refusal else ""
+            return f"{refusal}\n{commands}" if commands else refusal
         state = ForgeSettings.state()
         record = state.get("record_node")
         _, answering = ForgeFirstNode.look([record] if record else [])

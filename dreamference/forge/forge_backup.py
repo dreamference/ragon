@@ -942,12 +942,17 @@ class ForgeBackup:
         return path if path.is_absolute() else None
 
     @classmethod
-    def latest(cls) -> Path | None:
+    def latest(cls, origin: str | None = None) -> Path | None:
         """Find the newest set this node holds, received or its own.
+
+        Args:
+            origin: Only the sets taken on the node with this id count; None for all.
 
         Returns:
             Path | None: The newest set this node holds, received or its own.
         """
+        from dreamference.forge.forge_first_node import ForgeFirstNode
+
         received = cls.received_dir()
         with suppress(OSError):
             if any(received.glob(f"{REPLACED}*")):
@@ -971,7 +976,10 @@ class ForgeBackup:
             for root in roots
             if root.is_dir()
             for item in root.iterdir()
-            if item.is_dir() and SET_NAME.fullmatch(item.name) and cls.is_complete(item)
+            if item.is_dir()
+            and SET_NAME.fullmatch(item.name)
+            and cls.is_complete(item)
+            and origin in (None, ForgeFirstNode.origin(item))
         ]
         return max(sets, key=lambda item: item.name) if sets else None
 
