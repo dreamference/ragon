@@ -369,6 +369,14 @@ def test_an_error_after_the_first_event_is_an_event_and_the_last(gate, last, kin
     assert len(gate.engine.generated) == before + 1  # nothing is retried
 
 
+def test_a_call_the_engine_dropped_as_malformed_is_an_error(gate):
+    gate.engine.queue(chunks({"content": "Let me look."}, finish="malformed_tool_call"))
+    _, events = stream(gate, tools=[WEATHER])
+    assert events[-1]["type"] == "error"
+    assert events[-1]["error"]["type"] == "api_error"
+    assert "a tool call the node cannot read" in events[-1]["error"]["message"]
+
+
 def test_a_call_that_is_no_json_is_an_error(gate):
     gate.engine.queue(chunks(call(arguments="{nope"), finish="tool_calls"))
     _, events = stream(gate, tools=[WEATHER])
