@@ -1,13 +1,23 @@
-name: Build the 0.9.12 candidate
-on: workflow_dispatch
+name: Build a release candidate
+run-name: Build the ${{ inputs.version }} candidate
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version; the engine pins of the commit must name the same one
+        type: string
+        default: 0.9.12
 permissions:
   contents: read
   actions: read
 # By run, not by commit: two runs of one commit may build side by side, and the first green one is
 # published. scripts/stage_candidate.sh refuses a second draft of the same commit.
 concurrency:
-  group: candidate-0.9.12-${{ github.run_id }}
+  group: candidate-${{ inputs.version }}-${{ github.run_id }}
   cancel-in-progress: false
+
+env:
+  RELEASE_VERSION: ${{ inputs.version }}
 
 jobs:
   identity:
@@ -26,19 +36,20 @@ jobs:
       - name: Require final engine pins and release notes
         id: identity
         run: |
-          echo "display=0.9.12+g${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]]
+          echo "display=$RELEASE_VERSION+g${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
           engine="$(git ls-tree HEAD ragon-engine | awk '{print $3}')"
           for pin in .github/release-engine-{macos,windows}.json; do
-            jq -e --arg engine "$engine" '.version == "0.9.12" and .engine_commit == $engine' "$pin" > /dev/null
+            jq -e --arg engine "$engine" --arg version "$RELEASE_VERSION" '.version == $version and .engine_commit == $engine' "$pin" > /dev/null
           done
           jq -e --arg engine "$engine" '.engine_commit == $engine' .github/release-advisor-spark.json >/dev/null
           jq -e --arg engine "$engine" '.model.engines.ragon.engine_commit == $engine' ragon-rs/vectors/model-registry.json >/dev/null
-          python3 scripts/release_notes.py --check-translations 0.9.12
+          python3 scripts/release_notes.py --check-translations "$RELEASE_VERSION"
   build:
     needs: identity
     uses: ./.github/workflows/release-build.yml
     with:
-      version: 0.9.12
+      version: ${{ inputs.version }}
       display_version: ${{ needs.identity.outputs.display }}
       windows_x64_runner: github
       macos_runner: github
@@ -59,7 +70,7 @@ jobs:
     needs: [build, suites]
     # One commit has one draft: the second run's stage waits for the first, then finds its draft and stops.
     concurrency:
-      group: stage-candidate-0.9.12-${{ github.sha }}
+      group: stage-candidate-${{ inputs.version }}-${{ github.sha }}
       cancel-in-progress: false
     permissions:
       contents: write
@@ -78,12 +89,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 scripts/mac_engine_stage.py fetch --version 0.9.12 --repo "$GITHUB_REPOSITORY" --out builds/mac-engine
+          python3 scripts/mac_engine_stage.py fetch --version "$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" --out builds/mac-engine
           python3 scripts/advisor_spark_stage.py fetch --repo "$GITHUB_REPOSITORY" --out builds/spark-advisor
           mkdir builds/windows-engine
           cd builds/windows-engine
-          name=ragon-engine-0.9.12-windows-gfx1151.zip
-          gh release download engine-stage-windows-0.9.12 -R "$GITHUB_REPOSITORY" -p "$name"
+          name="ragon-engine-$RELEASE_VERSION-windows-gfx1151.zip"
+          gh release download "engine-stage-windows-$RELEASE_VERSION" -R "$GITHUB_REPOSITORY" -p "$name"
           digest=$(jq -er .proven_zip_sha256 ../../.github/release-engine-windows.json)
           printf '%s  %s\n' "$digest" "$name" > ragon-engine-windows-gfx1151.sha256sums
           sha256sum --strict -c ragon-engine-windows-gfx1151.sha256sums

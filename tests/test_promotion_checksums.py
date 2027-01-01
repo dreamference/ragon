@@ -176,14 +176,7 @@ def python3_on_windows(folder: Path) -> None:
         ("0.9.12", "Ragon-Setup-0.9.12-x64.exe", False),
         ("0.9.12", "ragon-desktop-0.9.12-windows-x64.files", False),
         ("0.9.12", "ragon-aarch64-pc-windows-msvc.gz", False),
-        pytest.param(
-            "0.9.13",
-            None,
-            True,
-            marks=pytest.mark.xfail(
-                strict=True, reason="bug #6786: the release files name one fixed version"
-            ),
-        ),
+        ("0.9.13", None, True),
     ],
 )
 def test_the_stage_step_misses_no_file_of_the_last_release(

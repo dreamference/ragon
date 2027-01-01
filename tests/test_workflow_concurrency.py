@@ -49,14 +49,18 @@ class Github(dict):
         return Github(value) if isinstance(value, dict) else value
 
 
-def evaluate(text: object, github: Github) -> object:
+def evaluate(text: object, github: Github, inputs: Github | None = None) -> object:
     """The value of a workflow setting; only the operators the groups here use."""
     if not isinstance(text, str):
         return text
 
     def value(match: re.Match[str]) -> str:
         code = match[1].replace("&&", " and ").replace("||", " or ").strip()
-        names = {"github": github, "format": lambda form, *args: form.format(*args)}
+        names = {
+            "github": github,
+            "inputs": inputs or Github(),
+            "format": lambda form, *args: form.format(*args),
+        }
         return str(eval(code, {"__builtins__": {}}, names))
 
     result = re.sub(r"\$\{\{(.*?)\}\}", value, text)
@@ -71,9 +75,14 @@ def run(
     number = {"pull_request": {"number": pull or run_id}} if event == "pull_request" else {}
     github = Github(workflow=caller or load(name)["name"], event_name=event, ref=ref, run_id=run_id,
                     event=number)  # fmt: skip
+    on = triggers(name).get(
+        "workflow_dispatch" if event == "workflow_dispatch" else "workflow_call"
+    )
+    given = (on or {}).get("inputs") or {}
+    inputs = Github({key: spec.get("default", "") for key, spec in given.items()})
     return (
-        evaluate(concurrency["group"], github),
-        evaluate(concurrency.get("cancel-in-progress", False), github),
+        evaluate(concurrency["group"], github, inputs),
+        evaluate(concurrency.get("cancel-in-progress", False), github, inputs),
     )
 
 

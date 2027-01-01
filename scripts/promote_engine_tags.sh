@@ -2,6 +2,7 @@
 set -euo pipefail
 mode=${1:?expected verify or publish}
 [[ $mode == verify || $mode == publish ]]
+[[ ${RELEASE_VERSION:?} =~ ^[0-9]+(\.[0-9]+){2,3}$ ]]
 [[ ${GH_REPO:?} == dreamference/ragon ]]
 pin=ragon-rs/vectors/model-registry.json
 jq -e '.model.engines.ragon | {engine_commit, images}' "$pin" > "$RUNNER_TEMP/engine-images.json"
@@ -30,7 +31,7 @@ for platform in gb10 strix-halo-linux; do
     skopeo copy --authfile "$auth/auth.json" --all --preserve-digests "docker://$ref" "docker://$repository:${engine:0:12}"
     [[ $(raw_digest "$repository:${engine:0:12}") == "$digest" ]]
   else
-    skopeo copy --authfile "$auth/auth.json" --all --preserve-digests "docker://$ref" "docker://$repository:0.9.12"
-    [[ $(raw_digest "$repository:0.9.12") == "$digest" ]]
+    skopeo copy --authfile "$auth/auth.json" --all --preserve-digests "docker://$ref" "docker://$repository:$RELEASE_VERSION"
+    [[ $(raw_digest "$repository:$RELEASE_VERSION") == "$digest" ]]
   fi
 done

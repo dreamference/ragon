@@ -1,4 +1,6 @@
+# The gate on dispatches knows this workflow by its file and by this name; run-name has the version.
 name: Promote the 0.9.12 candidate
+run-name: Promote the ${{ inputs.version }} candidate
 on:
   workflow_call:
     secrets:
@@ -8,22 +10,31 @@ on:
       rehearsal:
         type: boolean
         required: true
+      version:
+        type: string
+        default: 0.9.12
   workflow_dispatch:
     inputs:
       rehearsal:
         description: Verify the draft in a private rehearsal repository
         type: boolean
         default: true
+      version:
+        description: Release version; the engine pins of the commit must name the same one
+        type: string
+        default: 0.9.12
 
 permissions: {}
 concurrency:
-  group: promote-0.9.12
+  group: promote-${{ inputs.version }}
   cancel-in-progress: false
 
 env:
   GH_REPO: ${{ github.repository }}
   CANDIDATE_SHA: ${{ github.sha }}
-  PROVEN_SUMS: ${{ vars.RELEASE_0912_PROVEN_SUMS }}
+  RELEASE_VERSION: ${{ inputs.version }}
+  # 0.9.12 keeps its own two variables. Every other version reads RELEASE_PROVEN_HEAD and _SUMS.
+  PROVEN_SUMS: ${{ vars[format('RELEASE_{0}PROVEN_SUMS', inputs.version == '0.9.12' && '0912_' || '')] }}
 
 jobs:
   verify:
@@ -35,8 +46,9 @@ jobs:
         env:
           REHEARSAL: ${{ inputs.rehearsal }}
           PRIVATE: ${{ github.event.repository.private }}
-          APPROVED_HEAD: ${{ vars.RELEASE_0912_PROVEN_HEAD }}
+          APPROVED_HEAD: ${{ vars[format('RELEASE_{0}PROVEN_HEAD', inputs.version == '0.9.12' && '0912_' || '')] }}
         run: |
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]]
           [[ "$APPROVED_HEAD" == "$CANDIDATE_SHA" ]]
           if [[ "$REHEARSAL" == true ]]; then
             [[ "$PRIVATE" == true ]]
@@ -52,6 +64,11 @@ jobs:
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: python3 scripts/release_workflow_files.py --default-branch "$DEFAULT_BRANCH" --mode live
+      - name: Require the version the approved commit pins
+        run: |
+          for pin in .github/release-engine-{macos,windows}.json; do
+            jq -e --arg version "$RELEASE_VERSION" '.version == $version' "$pin" > /dev/null
+          done
       - name: Download and compare the private draft
         env:
           REHEARSAL: ${{ inputs.rehearsal }}
@@ -112,7 +129,7 @@ jobs:
         if: steps.receipt.outputs.phase == 'draft'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "candidate-0.9.12-${CANDIDATE_SHA:0:12}" candidate/SHA256SUMS.sig
+        run: gh release upload "candidate-$RELEASE_VERSION-${CANDIDATE_SHA:0:12}" candidate/SHA256SUMS.sig
       - name: Confirm the attached signature
         if: steps.receipt.outputs.phase != 'published'
         env:
@@ -127,8 +144,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PHASE: ${{ steps.receipt.outputs.phase }}
         run: |
-          tag="candidate-0.9.12-${CANDIDATE_SHA:0:12}"
-          if [[ "$PHASE" == published ]]; then tag=v0.9.12; fi
+          tag="candidate-$RELEASE_VERSION-${CANDIDATE_SHA:0:12}"
+          if [[ "$PHASE" == published ]]; then tag="v$RELEASE_VERSION"; fi
           marker="<!-- promotion-attestation $CANDIDATE_SHA $PROVEN_SUMS -->"
           gh release view "$tag" --json body --jq .body > notes.md
           if grep -Fxq -- "$marker" notes.md || [[ "$PHASE" == published ]]; then
@@ -147,7 +164,7 @@ jobs:
         if: steps.receipt.outputs.phase != 'published'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "candidate-0.9.12-${CANDIDATE_SHA:0:12}" --tag v0.9.12 --target "$CANDIDATE_SHA" --title "Ragon v0.9.12" --draft=false --latest
+        run: gh release edit "candidate-$RELEASE_VERSION-${CANDIDATE_SHA:0:12}" --tag "v$RELEASE_VERSION" --target "$CANDIDATE_SHA" --title "Ragon v$RELEASE_VERSION" --draft=false --latest
       - name: Verify the published downloads
         env:
           GH_TOKEN: ${{ github.token }}

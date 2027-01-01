@@ -3,28 +3,30 @@
 set -euo pipefail
 : "${GH_REPO:?}" "${CANDIDATE_SHA:?}" "${PROVEN_SUMS:?}"
 [[ $CANDIDATE_SHA =~ ^[0-9a-f]{40}$ && $PROVEN_SUMS =~ ^[0-9a-f]{64}$ ]]
+[[ ${RELEASE_VERSION:?} =~ ^[0-9]+(\.[0-9]+){2,3}$ ]]
+release=v$RELEASE_VERSION
 phase=${1:?expected draft, sealed or published}
 directory=${2:?expected download directory}
 if [[ $phase == resume ]]; then
-  candidate="candidate-0.9.12-${CANDIDATE_SHA:0:12}"
+  candidate="candidate-$RELEASE_VERSION-${CANDIDATE_SHA:0:12}"
   releases=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100")
-  state=$(jq -er --arg tag "$candidate" --arg sha "$CANDIDATE_SHA" '
-    [ .[][] | select(.tag_name == $tag or .tag_name == "v0.9.12") ] |
+  state=$(jq -er --arg tag "$candidate" --arg sha "$CANDIDATE_SHA" --arg release "$release" '
+    [ .[][] | select(.tag_name == $tag or .tag_name == $release) ] |
     select(length == 1) | .[0] | select(.target_commitish == $sha) |
     if .draft and .tag_name == $tag then
       if any(.assets[]; .name == "SHA256SUMS.sig") then "sealed" else "draft" end
-    elif (.draft | not) and .tag_name == "v0.9.12" then "published" else empty end' <<<"$releases")
+    elif (.draft | not) and .tag_name == $release then "published" else empty end' <<<"$releases")
   phase=$state
   if [[ $phase == published ]]; then
-    [[ $(gh api "repos/$GH_REPO/commits/v0.9.12" --jq .sha) == "$CANDIDATE_SHA" ]]
+    [[ $(gh api "repos/$GH_REPO/commits/$release" --jq .sha) == "$CANDIDATE_SHA" ]]
   else
-    refs=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v0.9.12" --jq '.[].ref')
-    if grep -Fxq refs/tags/v0.9.12 <<<"$refs"; then exit 1; fi
+    refs=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/$release" --jq '.[].ref')
+    if grep -Fxq "refs/tags/$release" <<<"$refs"; then exit 1; fi
   fi
 fi
 case $phase in
-  draft|sealed) tag="candidate-0.9.12-${CANDIDATE_SHA:0:12}"; draft=true ;;
-  published) tag=v0.9.12; draft=false ;;
+  draft|sealed) tag="candidate-$RELEASE_VERSION-${CANDIDATE_SHA:0:12}"; draft=true ;;
+  published) tag=$release; draft=false ;;
   *) exit 2 ;;
 esac
 mkdir "$directory" "$directory/assets"
