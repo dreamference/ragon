@@ -131,6 +131,21 @@ def _set_up(minis: list[ChainBox]) -> None:
         assert done.returncode == 0, done.stdout + done.stderr
 
 
+@needs_proc
+@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="bug #5171: missing engine log")
+def test_three_stage_setup_failure_reports_the_engine_log(minis) -> None:
+    box = minis[2]
+    marker = "fixture stage stopped before listening"
+    box.limits.update(ends=True, says=marker)
+    box.write()
+
+    with pytest.raises(AssertionError, match="the engine stopped at start") as failed:
+        _set_up(minis)
+    assert marker in (box.root / "engine.log").read_text()
+    if marker not in str(failed.value):
+        pytest.fail("the setup assertion omitted the engine log")
+
+
 def _kill(box: ChainBox) -> None:
     os.kill(int((box.root / "engine.pid").read_text().split()[0]), signal.SIGKILL)
     deadline = time.monotonic() + 10
