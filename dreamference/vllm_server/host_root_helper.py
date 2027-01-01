@@ -600,6 +600,8 @@ ca_sign() {
         || die "refused: the request's key cannot be read"
     awk -F '\t' '$1 == "R" { print $4 }' index.txt > "$work/revoked"
     while read -r serial; do
+        # It becomes a file name, and a restored index comes from outside.
+        case "$serial" in "" | *[!0-9A-F]*) die "the authority's index is damaged" ;; esac
         held=$(openssl x509 -in "issued/$serial.pem" -noout -pubkey | ca_public) && [ -n "$held" ] \
             || die "a revoked certificate is missing; restore @CLUSTER_CA_DIR@ from the backup"
         [ "$held" != "$public" ] || die "refused: this key's certificate was revoked; make a new key"
