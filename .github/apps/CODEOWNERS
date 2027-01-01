@@ -3925,3 +3925,4 @@
 /runs/7168.sh @dreamference/local-index
 /runs/7169.sh @dreamference/local-index
 /runs/6903.sh @dreamference/release
+/tests/test_run_chromium_sandbox.py @dreamference/release
