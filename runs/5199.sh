@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tracker #5199: a Discord, Matrix or WeChat reply is read up to a limit. A stand-in server on
 # loopback sends more than the limit and no end, and a Matrix sync above it is taken in smaller parts,
-# down to one room at a time, with a room's older events read page by page; no messenger account, model or GPU.
+# down to one room at a time, with a room's older events read within a shared reply budget.
+# The fixture also checks cursor retry and overlap across consecutive recoveries.
 # est_minutes=15 needs=none platform=linux,spark,mac scope=shared kit=none
 set -uo pipefail
 
@@ -69,7 +70,7 @@ if (cd "$repo" && tar --exclude=target -cf - ragon-rs tests/fixtures codex-patch
             --target-dir "${CARGO_TARGET_DIR:-$work/target}" \
             -p ragon-chat --test reply_limit
     ) > "$work/log" 2>&1 &&
-        grep -Eq '^test result: ok\. 12 passed; 0 failed; 0 ignored;' "$work/log"; then
+        grep -Eq '^test result: ok\. 15 passed; 0 failed; 0 ignored;' "$work/log"; then
         result=PASS
     fi
     if [[ -n ${RUN_EVIDENCE:-} ]]; then

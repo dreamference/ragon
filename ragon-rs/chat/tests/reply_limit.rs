@@ -217,11 +217,12 @@ impl Backlog {
         if self.room_cap && room == "!dm:x" && limit > 1 {
             return over_cap();
         }
-        if self.large_history && room == "!dm:x" && self.asked("!dm:x/messages").len() <= 2 {
+        if self.large_history && room == "!dm:x" && self.asked("/sync").len() == 3 {
             let before: usize = from.rsplit('-').next().unwrap().parse().unwrap();
             let mut event = said(before, OWNER);
             event["unsigned"] = json!({ "padding": "a".repeat(33 * MIB) });
-            return json!({ "chunk": [event], "end": format!("more-{}", before - 1) });
+            let end = (before > 1).then(|| format!("more-{}", before - 1));
+            return json!({ "chunk": [event], "end": end });
         }
         if self.pages == Pages::Endless {
             let asked = self.asked("/messages").len();
