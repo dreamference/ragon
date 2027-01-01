@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, TypeVar
@@ -349,6 +349,8 @@ class VLLMServerManager:
         from dreamference.vllm_server.diagnostics import ContainerDiagnostics
 
         self.diagnostics = ContainerDiagnostics(self.host)
+        # The lock of the gates, from the admission of a launch until its gate has the port.
+        self.gate_change = contextlib.ExitStack()
         # Whether the last health check gave up waiting for the answer to its chat request.
         self._chat_timed_out = False
         # The context the last start asked its engine for; None when no engine was started.
@@ -3065,7 +3067,6 @@ class VLLMServerManager:
 
         # From here to `docker run` this command and an advisor setup keep each other out: the setup
         # sees the container and stops it, or this start sees the setup's half and refuses.
-        from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
         port = launch["port"]
@@ -3079,13 +3080,39 @@ class VLLMServerManager:
                 AdapterServing.suspend(self.adapter_start)
 
         if not background:
-            with AdvisorServeOnly.admission():
+            with self._admitted(gate):
                 return launched()
-        with PortTransition.locked(port) as transition, AdvisorServeOnly.admission():
+        with PortTransition.locked(port) as transition, self._admitted(gate):
             self._require_fallback_origin(port, transition.generation())
             self._require_current_start(transition.generation())
             self.launch_generation = transition.advance()
             return launched()
+
+    @contextlib.contextmanager
+    def _admitted(self, gate: bool) -> Iterator[None]:
+        """Keep advisor setups out of a launch, and other changes of a gate until it has its own.
+
+        The end of another gate waits only a moment for the lock of a setup, so this never waits
+        for the lock of the gates while it holds that one.
+
+        Args:
+            gate: Whether the launch puts a gate on its port.
+        """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        while True:
+            with AdvisorServeOnly.admission(), contextlib.ExitStack() as self.gate_change:
+                own = ModelGate.changing(0.0) if gate else contextlib.nullcontext()
+                try:
+                    self.gate_change.enter_context(own)
+                except BlockingIOError:
+                    pass
+                else:
+                    yield
+                    return
+            with ModelGate.changing():
+                pass
 
     def _require_current_start(self, generation: str) -> None:
         """Refuse a start that a stop, removal or newer launch overtook; the port lock is held."""
@@ -3176,6 +3203,7 @@ class VLLMServerManager:
                 cmd = self._hand_over_adapters(cmd, launch, gate)
                 cmd = self._take_public_port(cmd, launch, revision, gate)
                 self._withdraw_unserved_adapters(cmd, port)
+            self.gate_change.close()
             _say(f"🚀 Starting GB10 vLLM Server: {self._printed_command(cmd)}")
             if in_docker:
                 if recorded:
@@ -3347,7 +3375,7 @@ class VLLMServerManager:
         if local_start:
             self._startup_credential = launch["api_key"]
         ModelGate.remove(port)
-        self._end_shared_units(port, accounts=False)  # One left from a launch with the gate.
+        self._end_shared_units(accounts=False, wait_s=0.0)  # One left from a launch with the gate.
         return cmd
 
     @staticmethod
@@ -3627,10 +3655,10 @@ class VLLMServerManager:
         # No docker means no gate; the launch's own error is the one to report.
         with contextlib.suppress(OSError):
             ModelGate.stop(port)
-        self._end_shared_units(port)
+        self._end_shared_units(wait_s=0.0)
 
     @staticmethod
-    def _end_shared_units(port: int | None = None, *, accounts: bool = True) -> None:
+    def _end_shared_units(*, accounts: bool = True, wait_s: float | None = None) -> None:
         """Ends the units that serve every gate of the node, once no gate needs them.
 
         A gate that is being replaced is not among those docker lists, so the count waits for it.
@@ -3638,33 +3666,29 @@ class VLLMServerManager:
         advisor setup, and the end of another gate waits only a moment for that one.
 
         Args:
-            port: The public port of a launch, whose own gate does not count; None outside of one,
-                which counts every gate.
             accounts: Whether the accounts service ends too, not only the web service.
+            wait_s: How long to wait for a gate that is being replaced; None is `UNITS_WAIT_S`.
         """
         from dreamference.vllm_server.model_gate import ModelGate
 
         with contextlib.ExitStack() as held:
             try:
-                held.enter_context(ModelGate.changing(UNITS_WAIT_S if port is None else 0.0))
+                held.enter_context(ModelGate.changing(UNITS_WAIT_S if wait_s is None else wait_s))
             except OSError as error:
                 _say(f"⚠️  The services that the model gates share stay as they are: {error}")
                 return
-            if VLLMServerManager._another_gate_runs(port):
+            if VLLMServerManager._a_gate_runs():
                 return
             if accounts:
                 ModelGate.stop_accounts()
             ModelGate.stop_web()
 
     @staticmethod
-    def _another_gate_runs(port: int | None) -> bool:
-        """Whether a gate of another port runs, or docker does not say.
-
-        Args:
-            port: The public port whose own gate does not count; None counts every gate.
+    def _a_gate_runs() -> bool:
+        """Whether a gate of any port runs, one that docker did not end too, or docker does not say.
 
         Returns:
-            bool: False without docker, and when docker lists no other gate.
+            bool: False without docker, and when docker lists no gate.
         """
         from dreamference.vllm_server.model_gate import ModelGate
 
@@ -3680,9 +3704,8 @@ class VLLMServerManager:
         except (OSError, subprocess.SubprocessError):
             return True
         any_gate = re.escape(ModelGate.container_name(0).removesuffix("0")) + r"\d+"
-        own = None if port is None else ModelGate.container_name(port)
         return listed.returncode != 0 or any(
-            name != own and re.fullmatch(any_gate, name) for name in listed.stdout.split()
+            re.fullmatch(any_gate, name) for name in listed.stdout.split()
         )
 
     @staticmethod

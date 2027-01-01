@@ -2129,7 +2129,7 @@ def test_a_windows_setup_a_server_and_a_removal_take_the_locks_in_one_order(
     ]
     monkeypatch.setattr(ModelGate, "stop_accounts", lambda: None)
     monkeypatch.setattr(ModelGate, "stop_web", lambda: None)
-    monkeypatch.setattr(VLLMServerManager, "_another_gate_runs", staticmethod(lambda port: False))
+    monkeypatch.setattr(VLLMServerManager, "_a_gate_runs", staticmethod(lambda: False))
     for command in commands:
         taken.clear()
         assert command() in (True, None)
