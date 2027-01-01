@@ -103,6 +103,21 @@ def test_a_settings_file_that_names_neither_switch_has_8bit_weights_and_drafts(b
     assert ask(boxes)[0] == 200
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5243: the stand-in machines get the product's 2 s",
+)
+def test_a_pair_of_slow_stand_in_machines_answers(boxes) -> None:  # noqa: F811
+    """No test of this file asks for a longer wait itself: every pair with a draft layer has it."""
+    with_draft_layer(boxes)
+    boxes[0].slow_records(3.5)
+    for box in (boxes[1], boxes[0]):
+        choose(box, True, True)
+        box.setup()
+    assert _verdicts(boxes) == (0, "ready", 0)
+
+
 @pytest.mark.parametrize(("drafts", "eight_bit"), FOUR)
 def test_each_default_decides_its_own_switch_and_only_where_the_file_is_silent(
     tmp_path: Path, monkeypatch, drafts: bool, eight_bit: bool

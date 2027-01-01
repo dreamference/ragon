@@ -247,6 +247,12 @@ class AdvisorBox:
         for path in (self.program, ssh, docker):
             path.chmod(0o755)
 
+    def slow_records(self, seconds: float) -> None:
+        """Delays each stage record this box asks for, as a busy test machine does, until the next `write`."""
+        ssh = self.home / "bin" / "ssh"
+        wait = f'if sys.argv[-1] == "advisor-record":\n    import time\n    time.sleep({seconds})\n'
+        ssh.write_text(ssh.read_text().replace("others =", f"{wait}others =", 1))
+
     @staticmethod
     def key(home: Path) -> Path:
         """The box's pairing key."""

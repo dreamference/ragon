@@ -116,6 +116,20 @@ def test_three_stages_give_the_120_recorded_answers(minis, files) -> None:  # no
     assert len(_rows(files["out"])) == 120
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5243: the stand-in machines get the product's 2 s",
+)
+def test_slow_stand_in_machines_still_give_the_120_answers(minis, files) -> None:  # noqa: F811
+    """The records come after the product's 2 s for them, and after its 3 s for the front's answer."""
+    minis[0].slow_records(3.5)
+    _ready(minis, files)
+    code, said = _block(minis, files)
+    assert (code, said[-2:]) == (0, ["120 of 120 answers are the same; 120 were given.", "PASS"])
+    assert minis[0].front() == "ready"
+
+
 def test_the_gate_goes_on_after_a_break(minis, files) -> None:  # noqa: F811
     """A block that is over leaves whole answers behind, and the same command asks only the rest."""
     _ready(minis, files)
