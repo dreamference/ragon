@@ -485,34 +485,28 @@ def test_the_dispatcher_prints_the_pairing_public_key(
 # ---- the production environment -------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "platform",
-    [
-        "linux",
-        pytest.param(
-            "win32",
-            marks=pytest.mark.xfail(
-                strict=True, raises=AssertionError, reason="bug #4623: the test assumes the Linux pin"
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("platform", ["linux", "win32"])
 def test_the_default_environment_carries_the_build_pin_and_rejects_other_manifests(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, platform: str
 ) -> None:
     from dreamference.advisor.stage_layout import PAIR
+    from dreamference.advisor.windows_pair_pins import WindowsPairPins
     from dreamference.cli import advisor_command
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(advisor_command, "sys", SimpleNamespace(platform=platform))
     env = advisor_command.AdvisorCommand.default_env()
-    assert env.manifest_sha256 == PAIR.manifest and len(PAIR.manifest) == 64
+    expected = WindowsPairPins.release().store_sha256 if platform == "win32" else PAIR.manifest
+    assert env.manifest_sha256 == expected and len(expected) == 64
     env.source = HuggingFaceSource("r/m", fake_get)  # fixture transport
     store = ModelStore(env.root, env.manifest_sha256)
     with pytest.raises(ModelHashError, match="pinned"):  # a manifest that is not the build's
         store.fetch(env.source, 1)
     pin = ModelStore.manifest_digest(env.source.manifest())
-    monkeypatch.setattr(advisor_command, "PAIR", replace(PAIR, manifest=pin))
+    if platform == "win32":
+        monkeypatch.setattr(WindowsPairPins, "store_sha256", pin)
+    else:
+        monkeypatch.setattr(advisor_command, "PAIR", replace(PAIR, manifest=pin))
     pinned_env = advisor_command.AdvisorCommand.default_env()
     pinned_env.source = env.source
     assert ModelStore(pinned_env.root, pinned_env.manifest_sha256).fetch(env.source, 1)
