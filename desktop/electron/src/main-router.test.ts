@@ -2228,10 +2228,15 @@ it.each([
   caseInsensitiveStore(root);
   const replacement = "Notes-Search";
   const token = await pickBundle(f, replacement);
+  const manual = {
+    "Notes-search": { url: "https://example.invalid/mcp" },
+    "nOtes-search": { command: "other", cwd: f.agent },
+  };
   const servers: Record<string, unknown> = {
     [bundleName]: { command: "node", cwd: path.join(root, bundleName) },
     "NOTES-SEARCH": { command: "node", cwd: path.join(root, "NOTES-SEARCH") },
     unrelated: { command: "other" },
+    ...manual,
   };
   let saving = () => {};
   let save = () => {};
@@ -2264,5 +2269,5 @@ it.each([
   await Promise.all([replaced, removed]);
   expect(fs.readdirSync(root)).toEqual(queueRemoval ? [] : [replacement]);
   const expected = queueRemoval ? {} : { [replacement]: expect.objectContaining({ cwd: path.join(root, replacement) }) };
-  expect(servers).toEqual({ unrelated: { command: "other" }, ...expected });
+  expect(servers).toEqual({ unrelated: { command: "other" }, ...manual, ...expected });
 });
