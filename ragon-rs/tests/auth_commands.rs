@@ -755,6 +755,7 @@ async fn logout_all_deletes_the_sessions_then_the_stored_sign_in() {
     assert!(!stub.seen.lock().unwrap().iter().any(|r| r.contains("/keys")), "API keys are kept");
 }
 
+#[cfg(unix)] // `ragon sync` and its crate are Unix only
 #[test]
 async fn logout_says_how_to_pair_sync_again() {
     let stub = stub(&[]);

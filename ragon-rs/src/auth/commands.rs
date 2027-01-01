@@ -1167,6 +1167,10 @@ pub async fn run(which: &str, args: &[String], gate: &str, codex_home: &Path, io
             }
         };
     }
+    // `ragon sync` is Unix only, so a Windows device has no pairing to restore.
+    #[cfg(not(unix))]
+    let pair_sync: Option<&str> = None;
+    #[cfg(unix)]
     let pair_sync = if which == "logout" {
         ragon_sync::config::DeviceFile::load(codex_home).map(|device| {
             if device.local {
