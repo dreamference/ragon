@@ -292,7 +292,9 @@ pub fn session_at(codex_home: &Path, dir: &Path) -> Option<Session> {
 const USER_PREFIX: &str = ".using-";
 
 fn user_pid(name: &str) -> Option<u32> {
-    name.strip_prefix(USER_PREFIX)?.parse().ok()
+    let spelling = name.strip_prefix(USER_PREFIX)?;
+    let pid: u32 = spelling.parse().ok()?;
+    (pid.to_string() == spelling).then_some(pid)
 }
 
 fn lock_cleanup(root: &Path) -> std::io::Result<std::fs::File> {
@@ -3036,7 +3038,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #7120: discard deletes noncanonical marker names"]
     fn discard_keeps_noncanonical_usage_markers() {
         let fixture = Fixture::new("discard-noncanonical-markers");
         let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
