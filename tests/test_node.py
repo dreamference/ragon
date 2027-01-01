@@ -3112,7 +3112,6 @@ def test_setup_output_in_the_worktree_is_there_for_the_second_job(job_node):
     assert outcomes == [(1, message), (1, message)]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6288: a checkout dirty before setup is refused")
 def test_a_checkout_that_is_not_clean_is_not_blamed_on_the_setup_command(job_node, tmp_path):
     """A CRLF blob under `eol=lf` is modified right after the checkout, before any setup."""
     from dreamference.node import NodeJob

@@ -933,6 +933,12 @@ class NodeJob:
                     writable=[str(env_dir)],
                     environment=cls.environment_variables(env_dir),
                 )
+                # Inspect the checkout through its original Git metadata, including ignored
+                # dependency folders such as node_modules. It need not be clean before setup:
+                # line-ending attributes can make a fresh checkout modified.
+                look = ["--git-dir", str(admin), "--work-tree", str(tree)]
+                look += ["-c", "core.fsmonitor=false", "status", "--porcelain", "--ignored"]
+                before = cls._git(look)
                 code = cls._run(argv, sink, tree)
                 if code != 0:
                     shutil.rmtree(env_dir, ignore_errors=True)
@@ -940,26 +946,12 @@ class NodeJob:
                         None,
                         f"the environment's setup command failed (exit {code}); its output is in the log",
                     )
-                # Inspect the fresh checkout through its original Git metadata, including
-                # ignored dependency folders such as node_modules.
-                status = cls._git(
-                    [
-                        "--git-dir",
-                        str(admin),
-                        "--work-tree",
-                        str(tree),
-                        "-c",
-                        "core.fsmonitor=false",
-                        "status",
-                        "--porcelain",
-                        "--ignored",
-                    ]
-                )
-                if status.returncode or status.stdout:
+                status = cls._git(look)
+                if before.returncode or status.returncode or status.stdout != before.stdout:
                     shutil.rmtree(env_dir, ignore_errors=True)
                     return None, (
                         "could not check the worktree after environment setup"
-                        if status.returncode
+                        if before.returncode or status.returncode
                         else "the environment's setup command changed the worktree; build into $RAGON_ENV"
                     )
                 cls._mark_complete(env_dir / ".complete", setup)
