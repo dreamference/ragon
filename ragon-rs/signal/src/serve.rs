@@ -2904,6 +2904,10 @@ done
         assert!(status.contains("which this log leaves out") && !status.contains("divorce"), "{status}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// For [`web_with_role`]: takes the question and never answers it.
+    const STALLED: &str = "stalled";
+    /// For [`web_with_role`]: a single node that refuses a binding key and takes the device cookie.
+    const COOKIE_ONLY: &str = "cookie only";
 
     /// A `ragon web` that answers `/api/node/role` with `role` and nothing else.
     async fn web_with_role(role: std::sync::Arc<std::sync::Mutex<&'static str>>) -> u16 {
@@ -2916,7 +2920,14 @@ done
                 tokio::spawn(async move {
                     let mut request = vec![0u8; 4096];
                     let read = stream.read(&mut request).await.unwrap_or(0);
-                    let (status, body) = if request[..read].starts_with(b"GET /api/node/role ") { (200, role) } else { (404, "{}") };
+                    let asked = String::from_utf8_lossy(&request[..read]);
+                    let (status, body) = match role {
+                        _ if !asked.starts_with("GET /api/node/role ") => (404, "{}"),
+                        STALLED => std::future::pending().await,
+                        COOKIE_ONLY if !asked.contains("ragon_device=test") => (401, "{}"),
+                        COOKIE_ONLY => (200, r#"{"role":"single"}"#),
+                        role => (200, role),
+                    };
                     let _ = stream.write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
                 });
             }
@@ -2994,6 +3005,58 @@ done
         let daemon = serve_with_role(&dir, closed, vec![]);
         until_status(&dir, |status| status["running"] == false && status["lastError"].as_str().is_some_and(|why| why.contains("ragon web is not answering"))).await;
         assert!(!daemon.is_finished());
+        daemon.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The sentence names the primary as it advertises itself, which `ragon web` finds, also when the
+    /// role itself was read from a home; anything that is no plain name gives the short id.
+    #[tokio::test]
+    async fn the_waiting_bridge_names_the_primary_by_its_advertised_name() {
+        let named = r#"{"role":"secondary","primary_id":"node-7c1e0c7a","primary_name":"Kitchen box"}"#;
+        let other = r#"{"role":"secondary","primary_id":"node-11111111","primary_name":"Kitchen box"}"#;
+        let address = r#"{"role":"secondary","primary_id":"node-7c1e0c7a","primary_name":"box.example`\n"}"#;
+        for (role, from_home, name) in [(named, false, "Kitchen box"), (named, true, "Kitchen box"), (other, true, "node-7c1e0c7a"), (address, false, "node-7c1e0c7a"), (address, true, "node-7c1e0c7a")] {
+            let dir = exclusive_dir();
+            let home = dir.join("home");
+            std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+            std::fs::write(home.join(".config/dreamference/node-advertise.json"), r#"{"primary":"7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}"#).unwrap();
+            let port = web_with_role(std::sync::Arc::new(std::sync::Mutex::new(role))).await;
+            let daemon = serve_with_role(&dir, port, if from_home { vec![home] } else { vec![] });
+            let line = format!("Phone bridges run only on the primary node, {name}; run `ragon signal setup --name work` there.");
+            until_status(&dir, |status| status["running"] == false && status["lastError"] == line.as_str()).await;
+            daemon.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A `ragon web` that takes the question for the role and never answers holds up nothing of a
+    /// bridge that runs: its status goes on.
+    #[tokio::test]
+    async fn a_running_bridge_goes_on_while_the_question_for_the_role_is_not_answered() {
+        let dir = exclusive_dir();
+        let role = std::sync::Arc::new(std::sync::Mutex::new(r#"{"role":"single"}"#));
+        let daemon = serve_with_role(&dir, web_with_role(role.clone()).await, vec![]);
+        until_status(&dir, |status| status["running"] == true).await;
+        *role.lock().unwrap() = STALLED;
+        let stalled = now_ms();
+        // The status is written every 5 s, and the role asked twice a second.
+        until_status(&dir, |status| status["running"] == true && status["updatedMs"].as_u64() > Some(stalled + 1_500)).await;
+        daemon.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A node whose binding key is refused answers with its old device cookie (`Daemon::connect`), so
+    /// the role is asked with that cookie too.
+    #[tokio::test]
+    async fn the_role_is_asked_with_the_device_cookie_when_the_binding_key_is_refused() {
+        let dir = exclusive_dir();
+        let role = std::sync::Arc::new(std::sync::Mutex::new(COOKIE_ONLY));
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        let binding = state::AccountBinding { username: "alice".into(), key: "sk-ragon-old".into(), identity: "+15550000".into() };
+        state::save_binding(&dir.join("state"), &binding).unwrap();
+        let daemon = serve_with_role(&dir, web_with_role(role).await, vec![]);
+        until_status(&dir, |status| status["running"] == true).await;
         daemon.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }

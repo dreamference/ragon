@@ -339,6 +339,118 @@ async fn a_bridge_left_on_a_secondary_node_does_not_connect_to_signal() {
     daemon.abort();
 }
 
+/// A `ragon web` that gives every request the whole HTTP answer `reply` has for it; on `None` it
+/// takes the connection and says nothing.
+async fn web_answering(reply: impl Fn(&str) -> Option<String> + Send + 'static) -> u16 {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = vec![0u8; 4096];
+            let read = stream.read(&mut request).await.unwrap_or(0);
+            match reply(&String::from_utf8_lossy(&request[..read])) {
+                Some(answer) => {
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                }
+                None => held.push(stream),
+            }
+        }
+    });
+    port
+}
+
+fn answer(status: &str, body: &str) -> String {
+    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+}
+
+/// Serves the linked bridge of `dir` with the `ragon web` on `port` until it writes a status, and
+/// gives that status and whether signal-cli was started.
+async fn first_status(dir: &Path, port: u16) -> (Value, bool) {
+    let (state, runtime, log) = (dir.join("state"), dir.join("run"), dir.join("signal-cli.log"));
+    std::fs::create_dir_all(&state).unwrap();
+    linked_config(port, &log, &[]).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    let daemon = {
+        let (state, runtime) = (state.clone(), runtime.clone());
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, Some(&runtime)).await })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = std::fs::read_to_string(runtime.join("status.json")).ok().and_then(|text| serde_json::from_str(&text).ok()) {
+            break status;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the daemon writes no status");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(!daemon.is_finished(), "it waits, so its unit does not start it again and again");
+    daemon.abort();
+    (status, log.exists())
+}
+
+/// BRIDGES_ON_PRIMARY §2.2: an answer that gives no role says nothing of the role. The first three are
+/// what the `ragon web` of a paired node gives from before `/api/node/role`.
+#[tokio::test]
+async fn a_bridge_that_is_told_no_role_does_not_connect_to_signal() {
+    for (n, (status, body)) in [
+        ("307 Temporary Redirect\r\nLocation: https://192.0.2.7:3100/api/node/role", "Ragon's web UI is on the primary node\n"),
+        ("403 Forbidden", "primary_only"),
+        ("503 Service Unavailable", "The primary node-7c1e0c7a was not found.\n"),
+        ("401 Unauthorized", "{}"),
+        ("404 Not Found", "{}"),
+        ("500 Internal Server Error", r#"{"role":"single"}"#),
+        ("200 OK", "<!doctype html>"),
+        ("200 OK", r#"{"role":"other"}"#),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-no-role-{n}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let port = web_answering(move |_| Some(answer(status, body))).await;
+        let (told, started) = first_status(&dir.0, port).await;
+        assert_eq!(told["running"], false, "{status:?} {body}: connected to Signal: {told}");
+        let code = &status[..3];
+        assert_eq!(told["lastError"], format!("ragon web did not report the node's role (HTTP {code}); the bridge starts once it does"));
+        assert!(!started, "{status:?} {body}: signal-cli was started");
+    }
+}
+
+/// A `ragon web` that takes the connection and never answers does not hold up the start for good: the
+/// bridge says what it waits for, and asks again.
+#[tokio::test]
+async fn a_web_that_never_answers_the_role_is_given_up_and_said_in_the_status() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-stalled-role-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let (status, started) = first_status(&dir.0, web_answering(|_| None).await).await;
+    assert_eq!(status["running"], false);
+    assert_eq!(status["lastError"], "ragon web did not report the node's role within 5 s; the bridge starts once it does");
+    assert!(!started, "signal-cli was started");
+}
+
+/// The role counts only for the `ragon web` that gave it: a bridge moved to another one while it
+/// asked asks that one too, before it connects.
+#[tokio::test]
+async fn a_bridge_moved_to_another_web_while_it_asks_goes_by_that_ones_role() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-moved-role-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let (seen_tx, _seen) = tokio::sync::mpsc::unbounded_channel();
+    let secondary = fake_ragon_web(seen_tx, "secondary").await;
+    let moved = linked_config(secondary, &dir.0.join("signal-cli.log"), &[]);
+    let state = dir.0.join("state");
+    let single = web_answering(move |_| {
+        moved.save(&state).unwrap();
+        Some(answer("200 OK", r#"{"role":"single"}"#))
+    })
+    .await;
+    let (status, started) = first_status(&dir.0, single).await;
+    assert_eq!(status["running"], false, "the secondary connected to Signal: {status}");
+    assert_eq!(status["lastError"], "Phone bridges run only on the primary node, node-7c1e0c7a; run `ragon signal setup` there.");
+    assert!(!started, "signal-cli was started");
+}
+
 /// BRIDGES_ON_PRIMARY §2.2: the program itself, as its unit starts it, goes by a home it can read that
 /// names a primary, whatever `ragon web` tells.
 #[tokio::test]
