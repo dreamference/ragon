@@ -666,7 +666,7 @@ impl RecordLock {
                 // Made under the lock that is held here, so by a process that died with it.
                 Ok(there) if there.is_file() => Ok(true),
                 Ok(there) if there.is_dir() => {
-                    retire(&fence);
+                    retire(&fence)?;
                     Ok(false)
                 }
                 // An earlier version let go in between.
@@ -693,7 +693,7 @@ fn is_stale(folder: std::io::Result<std::fs::Metadata>) -> bool {
 /// at any time and make its own there, so what is removed is the folder that was judged, not what is at its
 /// path by then: a folder made in it, through its handle, keeps the earlier versions from removing it.
 #[cfg(unix)]
-fn retire(folder: &Path) {
+fn retire(folder: &Path) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     #[cfg(target_os = "macos")]
     type Mode = u16;
@@ -707,7 +707,7 @@ fn retire(folder: &Path) {
     if !folder.join("taken").is_dir() {
         let handle = std::fs::File::open(folder);
         if !is_stale(handle.as_ref().map_or_else(|_| std::fs::metadata(folder), std::fs::File::metadata)) {
-            return;
+            return Ok(());
         }
         let pinned = handle.and_then(|handle| {
             // SAFETY: an open folder and a C string, both alive during the call.
@@ -715,11 +715,13 @@ fn retire(folder: &Path) {
             if made == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
         });
         if let Err(error) = pinned {
-            // Another account's folder cannot be pinned; only its path is left to remove it by.
             if error.kind() == std::io::ErrorKind::PermissionDenied {
-                let _ = std::fs::remove_dir(folder);
+                return Err(std::io::Error::new(
+                    error.kind(),
+                    "cannot pin the stale lock folder; have its owner clear it after earlier runners have stopped",
+                ));
             }
-            return;
+            return Ok(());
         }
     }
     let aside = folder.with_extension("lock.old");
@@ -727,12 +729,13 @@ fn retire(folder: &Path) {
     if std::fs::rename(folder, &aside).is_ok() {
         let _ = std::fs::remove_dir_all(&aside);
     }
+    Ok(())
 }
 
 /// As on Unix. Here nobody can remove the folder while this handle of it is open, and it is removed
 /// through the handle.
 #[cfg(windows)]
-fn retire(folder: &Path) {
+fn retire(folder: &Path) -> std::io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -744,7 +747,7 @@ fn retire(folder: &Path) {
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(folder);
-    let Ok(handle) = opened else { return };
+    let Ok(handle) = opened else { return Ok(()) };
     if is_stale(handle.metadata()) {
         let gone = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         // SAFETY: an open handle and the information of this class, with its size.
@@ -757,6 +760,7 @@ fn retire(folder: &Path) {
             )
         };
     }
+    Ok(())
 }
 
 /// Asks `take` for the lock at `path` every 10 ms, for 5 s.
@@ -1154,7 +1158,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #7200"]
     fn a_stale_lock_that_cannot_be_pinned_is_left_in_place() {
         use std::os::unix::fs::PermissionsExt;
         let (store, id, folder) = stale_lock("cannot-pin");
