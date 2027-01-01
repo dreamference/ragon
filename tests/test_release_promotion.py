@@ -53,7 +53,7 @@ def test_release_cannot_build():
         ):  # A checkout there may hold CRLF; the pin is of the committed text.
             data = data.replace(b"\r\n", b"\n")
         digest.update(data)
-    assert digest.hexdigest() == "c8a5a3e27434da373fe6b3448d0f3da58c34b50ccc197fabbe79a940d801011f"
+    assert digest.hexdigest() == "e136e6350be4cd96abdc6182f9e9fd789dcba4af90337ef4756f0df245afd827"
 
 
 @pytest.mark.skipif(
@@ -571,7 +571,6 @@ def test_prerelease_of_the_promoted_version_fails_with_a_message(tmp_path):
 
 
 SERVED = ["0.9.12", "0.9.13"]
-OLDER = pytest.mark.xfail(strict=True, reason="bug #6786: every promoted version becomes Latest")
 linux_only = pytest.mark.skipif(sys.platform == "win32", reason="bash release steps, run on Linux")
 
 
@@ -681,9 +680,9 @@ def test_the_same_publish_step_names_a_version(tmp_path, version):
         ("0.9.13", "v0.9.12", "--latest"),
         ("0.9.10", "v0.9.9", "--latest"),
         ("0.9.12.1", "v0.9.12", "--latest"),
-        pytest.param("0.9.12", "v0.9.13", "--latest=false", marks=OLDER),
-        pytest.param("0.9.12.1", "v0.9.13", "--latest=false", marks=OLDER),
-        pytest.param("0.9.9", "v0.9.10", "--latest=false", marks=OLDER),
+        ("0.9.12", "v0.9.13", "--latest=false"),
+        ("0.9.12.1", "v0.9.13", "--latest=false"),
+        ("0.9.9", "v0.9.10", "--latest=false"),
     ],
 )
 def test_an_older_version_never_takes_the_stable_channel(tmp_path, version, latest, flag):
@@ -698,7 +697,6 @@ def test_an_older_version_never_takes_the_stable_channel(tmp_path, version, late
 
 @linux_only
 @pytest.mark.parametrize("latest", ["", "nightly"])
-@OLDER
 def test_an_unknown_stable_release_stops_the_publish_step(tmp_path, latest):
     assert publish(tmp_path, "0.9.13", latest).returncode != 0
     assert not (tmp_path / "published-as").exists()

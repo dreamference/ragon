@@ -32,8 +32,8 @@ def triggers(name: str) -> dict:
     return on if isinstance(on, dict) else dict.fromkeys(on)
 
 
-# Called by the release only, never by a dry run; its uploads of one version take turns on purpose.
-PER_VERSION = {"jetbrains-plugin", "release-promote"}
+# Called by the release only, never by a dry run; the runs of one version, or all, take turns on purpose.
+TAKES_TURNS = {"jetbrains-plugin", "release-promote"}
 
 
 PUSHED = sorted(p.stem for p in WORKFLOWS.glob("*.y*ml") if "push" in triggers(p.stem))
@@ -120,7 +120,7 @@ def test_a_release_that_calls_the_workflow_is_never_replaced_by_a_push(name: str
         assert called != run(name, event, ref, 10, caller="Release dry run")[0]
 
 
-@pytest.mark.parametrize("name", [n for n in CALLED if n not in PER_VERSION])
+@pytest.mark.parametrize("name", [n for n in CALLED if n not in TAKES_TURNS])
 def test_a_release_and_a_dry_run_on_one_branch_never_cancel_each_other(name: str) -> None:
     calls = [("push", 1, "Release"), ("workflow_dispatch", 2, "Release"),
              ("schedule", 3, "Release dry run"), ("workflow_dispatch", 4, "Release dry run")]  # fmt: skip
@@ -139,16 +139,15 @@ def test_only_the_release_calls_the_serialized_candidate_promotion() -> None:
     assert callers == {"release"}
     assert set(triggers("release-promote")) == {"workflow_call", "workflow_dispatch"}
     assert run("release-promote", "workflow_dispatch", "refs/heads/main", 1, "Release") == (
-        "promote-0.9.12",
+        "promote",
         False,
     )
     assert run("release-promote", "workflow_dispatch", "refs/heads/next/0.9.12", 2, "Release") == (
-        "promote-0.9.12",
+        "promote",
         False,
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6786: two versions are promoted at the same time")
 def test_promotions_of_different_versions_take_turns() -> None:
     """They share the stable channel: each reads GitHub's Latest before it may move it."""
     concurrency = load("release-promote")["concurrency"]

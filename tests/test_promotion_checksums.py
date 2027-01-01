@@ -285,7 +285,6 @@ def test_the_stage_step_misses_no_file_of_the_last_release(
         assert f"Missing against v0.9.11.1: {absent}." in done.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6786: staging compares with Latest, newer or not")
 @pytest.mark.parametrize(
     ("version", "latest"), [("0.9.12", "v0.9.13"), ("0.9.12", "v0.9.12.1"), ("0.9.13", "v0.9.14")]
 )

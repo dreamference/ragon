@@ -12,7 +12,7 @@ platform="$(uname -s | tr '[:upper:]' '[:lower:]')"
 head="$(git rev-parse HEAD 2>/dev/null || echo "${RAGON_RUN_HEAD:-unknown}")"
 result=PASS
 log="$("${PYTHON:-python3}" -m pytest -v -p no:cacheprovider tests/test_release_promotion.py \
-    tests/test_promotion_checksums.py 2>&1)" || result=FAIL
+    tests/test_promotion_checksums.py tests/test_workflow_concurrency.py 2>&1)" || result=FAIL
 printf '%s\n' "$log" | tail -n 15
 # By name, so a test that is gone, renamed or skipped cannot pass unnoticed.
 for name in 'test_the_same_verifier_serves_a_version[draft-0.9.13]' \
@@ -21,7 +21,11 @@ for name in 'test_the_same_verifier_serves_a_version[draft-0.9.13]' \
     'test_the_same_engine_step_tags_a_version[0.9.13]' \
     'test_the_same_candidate_workflow_identifies_a_version[0.9.13]' \
     'test_the_stage_step_misses_no_file_of_the_last_release[0.9.13-None-True]' \
-    'test_promotion_refuses_a_version_the_commit_does_not_pin[0.9.12-0.9.13-False]'; do
+    'test_promotion_refuses_a_version_the_commit_does_not_pin[0.9.12-0.9.13-False]' \
+    'test_an_older_version_never_takes_the_stable_channel[0.9.12-v0.9.13---latest=false]' \
+    'test_an_unknown_stable_release_stops_the_publish_step[]' \
+    'test_a_newer_release_is_not_the_one_before_a_candidate[0.9.12-v0.9.13]' \
+    'test_promotions_of_different_versions_take_turns'; do
     case "$log" in *"$name PASSED"*) ;; *) echo "not green: $name"; result=FAIL ;; esac
 done
 echo "RUN-RESULT issue=6786 result=$result platform=$platform head=$head needs=none"
