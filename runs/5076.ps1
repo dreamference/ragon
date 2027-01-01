@@ -4,11 +4,7 @@
 # covers: as 5076.sh, but for the two cases that need a terminal.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 Invoke-IssueRun '5076' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
-    $kit = Require-Kit
-    $ragon = @('bin/ragon.exe', 'ragon.exe', 'App/resources/ragon.exe', 'desktop/App/resources/ragon.exe',
-        'resources/ragon.exe') | ForEach-Object { Join-Path $kit $_ } |
-        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-    if (!$ragon) { throw 'No ragon.exe in RUN_KIT' }
+    $ragon = Get-KitLauncher (Require-Kit)
     $python = Get-Command python.exe -ErrorAction SilentlyContinue |
         Where-Object Source -NotLike '*\WindowsApps\*' | Select-Object -First 1
     if (!$python) { throw 'This proof needs python.exe on PATH' }
