@@ -5,6 +5,10 @@ set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 6865 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+if [[ $(git -C "$RUN_REPO" rev-parse --verify HEAD) != "$RUN_HEAD" ]]; then
+    printf '%s\n' 'The harness checkout must match RUN_HEAD.' >&2
+    exit 1
+fi
 require_kit || exit 1
 RAGON_MESSENGER_BIN=$(linux_launcher) || exit 1
 # With the gate on, a missing executable fails here instead of being skipped.

@@ -5,6 +5,10 @@ set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 6940 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+if [[ $(git -C "$RUN_REPO" rev-parse --verify HEAD) != "$RUN_HEAD" ]]; then
+    printf '%s\n' 'The harness checkout must match RUN_HEAD.' >&2
+    exit 1
+fi
 require_kit || exit 1
 RAGON_MESSENGER_BIN=$(linux_launcher) || exit 1
 # With the gate on, a missing executable fails here instead of being skipped.
@@ -24,6 +28,7 @@ copy_source ragon-rs contracts
 # These crates build outside the Codex workspace.
 rm "$fixture/source/ragon-rs/Cargo.toml"
 export CARGO_TARGET_DIR="$fixture/target" CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4
+export RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER=
 cd "$fixture/source/ragon-rs"
 run_case() {
   local crate=$1 name=$2

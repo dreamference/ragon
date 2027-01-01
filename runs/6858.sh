@@ -22,10 +22,12 @@ if [[ -z ${RAGON_SUPERVISOR_BIN:-} ]]; then
     cp -R ragon-rs "$fixture/" || exit 1
     rm "$fixture/ragon-rs/Cargo.toml" || exit 1
     (cd "$fixture/ragon-rs/supervisor" &&
+        export RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= &&
         cargo build -j "${CARGO_BUILD_JOBS:-4}" --target-dir "$target" \
             --bin ragon-supervisor --bin ragon-standin-engine) || exit 1
     export RAGON_SUPERVISOR_BIN=$target/debug/ragon-supervisor
 fi
-run_pytest 6 tests/test_messenger_bound_round_trip.py \
-    tests/test_messenger_node.py::test_the_tap_waits_for_the_app_server_and_closes_its_loop || exit 1
+run_pytest 7 tests/test_messenger_bound_round_trip.py \
+    tests/test_messenger_node.py::test_the_tap_waits_for_the_app_server_and_closes_its_loop \
+    tests/test_messenger_bound_fixture.py::test_the_accounts_service_ends_when_its_set_up_fails_and_when_the_test_is_over || exit 1
 finish_run
