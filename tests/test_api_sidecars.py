@@ -8,6 +8,8 @@ import importlib
 import json
 import os
 import re
+import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -122,6 +124,36 @@ def test_the_embedding_service_runs_this_versions_file_on_the_docs_model(node):
     ]
     python = "/home/ubuntu/speaches/.venv/bin/python"
     assert argv[-7:] == ["-w", "/service", STT_IMAGE, python, "-m", "embedding", "/model"]
+
+
+def embedding_folder_alone(tmp_path, code, *args):
+    """Runs code as the container does: with the mounted folder and none of the rest of Ragon."""
+    from dreamference.chat import embedding
+
+    shutil.copytree(Path(embedding.__file__).resolve().parent, tmp_path / "embedding")
+    start = "import sys; sys.path.insert(0, sys.argv[1]); import embedding; "
+    return subprocess.run(
+        [sys.executable, "-I", "-S", "-c", start + code, str(tmp_path), *args],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7065: the embedding folder imports dreamference")
+def test_the_embedding_folder_imports_without_the_rest_of_ragon(tmp_path):
+    ran = embedding_folder_alone(tmp_path, "")
+    assert ran.returncode == 0, ran.stderr
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7065: the embedding folder imports dreamference")
+def test_the_embedding_folder_alone_names_an_occupied_port(tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as holder:
+        port = str(holder.getsockname()[1])
+        serve = "embedding.EmbeddingService(None).server('127.0.0.1', int(sys.argv[2]))"
+        ran = embedding_folder_alone(tmp_path, serve, port)
+    assert ran.returncode != 0
+    assert f"port {port} is already in use. Stop the program that holds a port" in ran.stderr
 
 
 def test_text_to_speech_fetches_its_model_in_the_background(node):
