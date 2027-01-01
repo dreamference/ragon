@@ -994,22 +994,8 @@ class AdminBackups:
             raise
 
     @staticmethod
-    def _write_exclusive_fd(path: Path, data: bytes) -> None:
-        excl_fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            if hasattr(os, "fchmod"):
-                os.fchmod(excl_fd, 0o600)
-            with os.fdopen(excl_fd, "wb") as excl_handle:
-                excl_handle.write(data)
-                excl_handle.flush()
-                os.fsync(excl_handle.fileno())
-            path.chmod(0o600)
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
-
-    @classmethod
-    def _link_or_exclusive(cls, staged: Path, path: Path, data: bytes) -> None:
+    def _link_or_rename(staged: Path, path: Path) -> None:
+        """Give the synced file its name in one step; an error leaves nothing under that name."""
         if os.name == WINDOWS_OS_NAME:
             staged.rename(path)
             return
@@ -1020,8 +1006,10 @@ class AdminBackups:
         except OSError as link_error:
             if link_error.errno not in HARDLINK_FALLBACK_ERRNOS:
                 raise
-            staged.unlink(missing_ok=True)
-            cls._write_exclusive_fd(path, data)
+            from dreamference.advisor.rename_new import rename_new
+
+            # Never a copy made under the final name: a power cut would leave it half written.
+            rename_new(str(staged), str(path))
             return
         staged.unlink(missing_ok=True)
 
@@ -1038,7 +1026,7 @@ class AdminBackups:
                 handle.flush()
                 os.fsync(handle.fileno())
             staged.chmod(0o600)
-            self._link_or_exclusive(staged, path, data)
+            self._link_or_rename(staged, path)
         except BaseException:
             staged.unlink(missing_ok=True)
             raise

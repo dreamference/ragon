@@ -75,7 +75,6 @@ def _without_hard_links(monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows publishes by rename, without a link")
-@pytest.mark.xfail(strict=True, reason="bug #6101: a copy is made under the final name")
 def test_a_backup_on_a_share_without_hard_links_has_its_name_only_after_the_sync(
     tmp_path, monkeypatch, synced
 ):
@@ -97,7 +96,6 @@ def test_a_backup_on_a_share_without_hard_links_has_its_name_only_after_the_sync
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows publishes by rename, without a link")
-@pytest.mark.xfail(strict=True, reason="bug #6101: a copy is made under the final name")
 def test_a_share_that_cannot_publish_in_one_step_gets_no_backup_file(tmp_path, monkeypatch):
     _without_hard_links(monkeypatch)
     # Nor a rename that refuses an existing name.
