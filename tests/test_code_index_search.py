@@ -359,7 +359,9 @@ def _build_code_router(tmp_path: pathlib.Path) -> pathlib.Path:
     return target / "debug/ragon-code"
 
 
-def test_workspace_search_code_returns_a_real_index_hit(tmp_path: pathlib.Path) -> None:
+def indexed_code_workspace(
+    tmp_path: pathlib.Path,
+) -> tuple[pathlib.Path, dict[str, str]]:
     """Search a real index over MCP with the pinned writer and real router.
 
     The release gate provides both executables. Local opt-in runs can still
@@ -437,6 +439,13 @@ def test_workspace_search_code_returns_a_real_index_hit(tmp_path: pathlib.Path) 
         )
     assert indexed.returncode == 0, (indexed.stdout, indexed.stderr)
 
+    return repo, env
+
+
+def test_workspace_search_code_returns_a_real_index_hit(tmp_path: pathlib.Path) -> None:
+    """The Python MCP entry point returns a real indexed hit without fallback."""
+    repo, env = indexed_code_workspace(tmp_path)
+    env["PYTHONPATH"] = str(pathlib.Path(__file__).resolve().parents[1])
     # A broken router must fail the MCP call rather than start the embedding engine.
     server = """
 from dreamference.mcp_server import MCPServer
