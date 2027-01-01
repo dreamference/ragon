@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import functools
+import shlex
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -231,3 +233,43 @@ def test_an_install_with_nothing_running_says_nothing_of_services(machine: _Mach
     result = machine.install()
     assert result.returncode == 0, result.stdout + result.stderr
     assert "services:" not in result.stdout
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #7003: stale account web omitted"
+)
+def test_node_install_names_only_account_web_units_on_the_old_program(machine: _Machine) -> None:
+    user_systemctl = machine.systemctl.with_name("systemctl-user")
+    machine.systemctl.rename(user_systemctl)
+    old = time.monotonic_ns() // 1_000
+    installed = machine.programs.parent
+    machine.systemctl.write_text(
+        f"""#!/bin/sh
+if [ "$1" = --system ] && [ "$2" = show ]; then
+    new=$(python3 -I -c 'import time; print(time.monotonic_ns() // 1000)')
+    scope='{installed}:/opt/ragon-node:rbind'
+    report() {{
+        printf 'Id=ragon-web-acct-%s.service\nActiveState=%s\nMainPID=123\n' "$1" "$2"
+        printf 'ExecMainStartTimestampMonotonic=%s\nBindReadOnlyPaths=%s\n' "$3" "$4"
+        printf 'ExecStart={{ path=/opt/ragon-node/bin/ragon ; argv[]=/opt/ragon-node/bin/ragon web ; }}\n\n'
+    }}
+    report old0 active {old} "$scope"
+    report new0 active "$new" "$scope"
+    report off0 inactive {old} "$scope"
+    report else active {old} /other/install:/opt/ragon-node:rbind
+    exit 0
+fi
+exec {shlex.quote(str(user_systemctl))} "$@"
+""",
+        encoding="utf-8",
+    )
+    machine.systemctl.chmod(0o755)
+
+    result = machine.install("node")
+
+    if result.returncode != 0:
+        pytest.fail(result.stdout + result.stderr)
+    assert "`sudo systemctl try-restart ragon-web-acct-old0.service`" in result.stdout
+    assert "ragon-web-acct-new0.service" not in result.stdout
+    assert "ragon-web-acct-off0.service" not in result.stdout
+    assert "ragon-web-acct-else.service" not in result.stdout
