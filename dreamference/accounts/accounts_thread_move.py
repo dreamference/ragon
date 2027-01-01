@@ -31,7 +31,7 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, BinaryIO, Final
 
@@ -49,6 +49,8 @@ DATABASES: Final[tuple[str, ...]] = (
     "memories_v2_1.sqlite",
     "queue_1.sqlite",
 )
+# What SQLite keeps beside a database until it is checkpointed or its transaction ends.
+SIDECARS: Final[tuple[str, ...]] = ("-wal", "-journal")
 THREADS_DB: Final[str] = "state_5.sqlite"
 THREADS_TABLE: Final[str] = "threads"
 ID_COLUMN: Final[str] = "id"
@@ -472,41 +474,64 @@ class AccountsThreadMove:
         cls, record: dict[str, Any], home: Path, root: Path, backup: Path
     ) -> dict[str, Any]:
         cls._refuse_open(home, root)
-        for top in (home, root):
-            cls._recover_journals(top)
-            cls._require_standalone(top)
         started = backup / RESTORE_STARTED
         archived = ARCHIVED in record
-        state = cls._restore_state(home, root, archived=archived)
-        try:
-            checkpoint = read_json_strict(started, any_size=True)  # it grows with the history
-        except AccountsError as error:
-            raise AccountsError(f"{started} could not be verified") from error
-        if checkpoint is None:
-            cls._verify_restore_start(record, home, root, state)
-        elif checkpoint == cls._aggregate(state):
-            checkpoint = None  # an exact match for a pre-upgrade checkpoint
-        else:
-            cls._verify_checkpoint(home, root, state, checkpoint, started)
-
-        # Stage on each volume. A rename or unlink is the only change to a live file.
-        # The staging directories lie outside the trees counted by the manifest.
-        with tempfile.TemporaryDirectory(dir=home) as h, tempfile.TemporaryDirectory(dir=root) as r:
-            staged = {"home": Path(h), "root": Path(r)}
-            final = cls._stage_restore(root, backup, record["moved"], staged, state)
+        # Until every check has passed, SQLite recovers copies only: a refusal writes nothing.
+        with tempfile.TemporaryDirectory(dir=backup) as folder:
+            recovered = {"home": Path(folder) / "home", "root": Path(folder) / "root"}
+            cls._recover_copies(home, recovered["home"])
+            cls._recover_copies(root, recovered["root"])
+            state = cls._restore_state(home, root, archived=archived)
+            for key, copies in recovered.items():
+                state[key].update(cls._database_digests(cls._databases(copies)))
+            try:
+                checkpoint = read_json_strict(started, any_size=True)  # it grows with the history
+            except AccountsError as error:
+                raise AccountsError(f"{started} could not be verified") from error
             if checkpoint is None:
-                write_json(started, {"initial": state, "final": final}, any_size=True)
-                cls._sync(backup)
-            elif checkpoint["final"] != final:
-                raise AccountsError(f"{started} no longer matches the staged restore")
-            for key, top in (("home", home), ("root", root)):
-                cls._publish_restore(top, staged[key], state[key], final[key])
-            cls._remove_empty_folders(root, record["moved"])
+                cls._verify_restore_start(record, home, root, state, recovered["home"])
+            elif checkpoint == cls._aggregate(state):
+                checkpoint = None  # an exact match for a pre-upgrade checkpoint
+            else:
+                cls._verify_checkpoint(home, root, state, checkpoint, started)
+            cls._restore_verified(record, home, root, state, checkpoint, recovered["root"])
         now = cls.manifest(home, standalone=True, archived=archived)
         if now != record["before"]["home"]:
             raise AccountsError("after the restore the owner's home differs from its manifest")
         started.unlink()
         return now
+
+    @classmethod
+    def _restore_verified(
+        cls,
+        record: dict[str, Any],
+        home: Path,
+        root: Path,
+        state: dict[str, dict[str, str]],
+        checkpoint: dict[str, Any] | None,
+        recovered: Path,
+    ) -> None:
+        """Restores the homes `state` describes; `recovered` has the root's recovered databases."""
+        backup, moved = Path(record["backup"]), record["moved"]
+        started = backup / RESTORE_STARTED
+        # Stage on each volume. A rename or unlink is the only change to a live file.
+        # The staging directories lie outside the trees counted by the manifest.
+        with tempfile.TemporaryDirectory(dir=home) as h, tempfile.TemporaryDirectory(dir=root) as r:
+            staged = {"home": Path(h), "root": Path(r)}
+            final = cls._stage_restore(root, backup, moved, staged, state, recovered)
+            if checkpoint is not None and checkpoint["final"] != final:
+                raise AccountsError(f"{started} no longer matches the staged restore")
+            for top in (home, root):
+                cls._recover_journals(top)
+                cls._require_standalone(top)
+            if cls._restore_state(home, root, archived=ARCHIVED in record) != state:
+                raise AccountsError("one of the homes changed while it was checked")
+            if checkpoint is None:
+                write_json(started, {"initial": state, "final": final}, any_size=True)
+                cls._sync(backup)
+            for key, top in (("home", home), ("root", root)):
+                cls._publish_restore(top, staged[key], state[key], final[key])
+            cls._remove_empty_folders(root, moved)
 
     @classmethod
     def _stage_restore(
@@ -516,9 +541,11 @@ class AccountsThreadMove:
         moved: dict[str, dict[str, Any]],
         staged: dict[str, Path],
         state: dict[str, dict[str, str]],
+        recovered: Path,
     ) -> dict[str, dict[str, str]]:
         for path in cls._databases(root):
-            shutil.copy2(path, staged["root"] / path.name)
+            source = cls._recovered_or_live(recovered, root, path.name)
+            shutil.copy2(source, staged["root"] / path.name)
         for name, _ in INDEX_FILES:
             if (root / name).exists():
                 shutil.copy2(root / name, staged["root"] / name)
@@ -536,16 +563,33 @@ class AccountsThreadMove:
         return final
 
     @classmethod
-    def _recover_journals(cls, top: Path) -> None:
+    def _recover_copies(cls, top: Path, copies: Path) -> None:
+        """Copies each database that has a WAL or journal, with both, and recovers the copies."""
+        copies.mkdir(mode=PRIVATE_DIR)
+        for path in cls._databases(top):
+            sidecars = [path.with_name(path.name + suffix) for suffix in SIDECARS]
+            left = [sidecar for sidecar in sidecars if sidecar.exists()]
+            for source in [path, *left] if left else []:
+                shutil.copy2(source, copies / source.name)
+        cls._recover_journals(copies, of=top)
+        cls._require_standalone(copies, of=top)
+
+    @classmethod
+    def _recovered_or_live(cls, copies: Path, top: Path, name: str) -> Path:
+        return copies / name if (copies / name).exists() else top / name
+
+    @classmethod
+    def _recover_journals(cls, top: Path, *, of: Path | None = None) -> None:
         """Lets SQLite take back or finish what a killed process left beside a database."""
         for path in cls._databases(top):
-            if not any(Path(str(path) + suffix).exists() for suffix in ("-journal", "-wal")):
+            if not any(Path(str(path) + suffix).exists() for suffix in SIDECARS):
                 continue
             try:
                 with contextlib.closing(cls._open(path)) as db:
                     cls._recover_journal(db)
             except sqlite3.Error as error:
-                raise AccountsError(f"SQLite could not recover {path}: {error}") from error
+                named = (of or top) / path.name
+                raise AccountsError(f"SQLite could not recover {named}: {error}") from error
 
     @classmethod
     def _recover_journal(cls, db: sqlite3.Connection) -> None:
@@ -612,7 +656,12 @@ class AccountsThreadMove:
 
     @classmethod
     def _verify_restore_start(
-        cls, record: dict[str, Any], home: Path, root: Path, state: dict[str, dict[str, str]]
+        cls,
+        record: dict[str, Any],
+        home: Path,
+        root: Path,
+        state: dict[str, dict[str, str]],
+        recovered: Path,
     ) -> None:
         if AFTER_CONTENT in record:
             recorded = record[AFTER_CONTENT]
@@ -627,11 +676,11 @@ class AccountsThreadMove:
         if record.get("after") or not isinstance(record.get(ROOT_CONTENT), dict):
             raise AccountsError(f"cannot prove whether {root} was used since the move")
         cls._verify_files(root, state["root"], record[ROOT_CONTENT].get("files"))
-        cls._verify_owner_removal(record, home, state["home"])
+        cls._verify_owner_removal(record, home, state["home"], recovered)
 
     @classmethod
     def _verify_owner_removal(
-        cls, record: dict[str, Any], home: Path, live: dict[str, str]
+        cls, record: dict[str, Any], home: Path, live: dict[str, str], recovered: Path
     ) -> None:
         backup, moved = Path(record["backup"]), record["moved"]
         expected = dict(record["before"]["home"]["files"])
@@ -639,23 +688,23 @@ class AccountsThreadMove:
             if rel not in live:
                 expected.pop(rel, None)
         for name in (*DATABASES, *dict(INDEX_FILES)):
-            path = backup / name
+            path, current = backup / name, cls._recovered_or_live(recovered, home, name)
             expected[name] = cls._digest(path)
-            if not (path.is_file() and (home / name).is_file()) or expected[name] == live[name]:
+            if not (path.is_file() and current.is_file()) or expected[name] == live[name]:
                 continue
             with tempfile.TemporaryDirectory(dir=backup) as folder:
                 copy = Path(folder) / name
                 shutil.copy2(path, copy)
                 try:
-                    gone = [t for t in moved if not cls._names_thread(home, name, t)]
+                    gone = [t for t in moved if not cls._names_thread(current, t)]
                     cls._remove_from(copy, gone)
                     # A second run removes thread by thread: the same content in other pages.
-                    same = name in DATABASES and cls._stored(copy) == cls._stored(home / name)
+                    same = name in DATABASES and cls._stored(copy) == cls._stored(current)
                     expected[name] = live[name] if same else cls._digest(copy)
                 except (sqlite3.Error, UnicodeError) as error:
                     raise AccountsError(f"cannot verify {home / name}: {error}") from error
         for name in DATABASES:
-            for suffix in ("-wal", "-journal"):
+            for suffix in SIDECARS:
                 expected[name + suffix] = ""
         cls._verify_files(home, live, expected)
 
@@ -668,12 +717,12 @@ class AccountsThreadMove:
                 raise AccountsError(f"{top / name} {USED}")
 
     @classmethod
-    def _names_thread(cls, home: Path, name: str, thread: str) -> bool:
-        """Whether a database or an index file of a home still has a row or line of a thread."""
-        if name not in DATABASES:
-            text = cls._read(home / name)
-            return bool(cls._index_lines(text, dict(INDEX_FILES)[name], thread)[0])
-        with contextlib.closing(cls._open(home / name, read_only=True, standalone=True)) as db:
+    def _names_thread(cls, path: Path, thread: str) -> bool:
+        """Whether a database or an index file still has a row or line of a thread."""
+        if path.name not in DATABASES:
+            text = cls._read(path)
+            return bool(cls._index_lines(text, dict(INDEX_FILES)[path.name], thread)[0])
+        with contextlib.closing(cls._open(path, read_only=True, standalone=True)) as db:
             return any(
                 db.execute(f'SELECT 1 FROM "{table}" WHERE "{column}"=?', (thread,)).fetchone()
                 for table, column in cls._thread_tables(db)
@@ -738,11 +787,17 @@ class AccountsThreadMove:
 
     @classmethod
     def _file_digests(cls, home: Path, *, archived: bool = True) -> dict[str, str]:
-        names = [name + suffix for name in DATABASES for suffix in ("", "-wal", "-journal")]
         return {
             **cls._manifest_files(home, archived=archived),
-            **{name: cls._digest(home / name) for name in [*names, *dict(INDEX_FILES)]},
+            **cls._database_digests(home / name for name in DATABASES),
+            **{name: cls._digest(home / name) for name in dict(INDEX_FILES)},
         }
+
+    @classmethod
+    def _database_digests(cls, paths: Iterable[Path]) -> dict[str, str]:
+        """File name -> digest of each database and its sidecars, "" for one that is not there."""
+        files = [path.with_name(path.name + end) for path in paths for end in ("", *SIDECARS)]
+        return {path.name: cls._digest(path) for path in files}
 
     @classmethod
     def _restore_state(
@@ -769,12 +824,14 @@ class AccountsThreadMove:
         cls._require_standalone(home)
 
     @classmethod
-    def _require_standalone(cls, home: Path) -> None:
+    def _require_standalone(cls, home: Path, *, of: Path | None = None) -> None:
         for path in cls._databases(home):
-            for suffix in ("-wal", "-journal"):
-                sidecar = Path(str(path) + suffix)
-                if sidecar.exists():
-                    raise AccountsError(f"{sidecar} prevents verifying a standalone copy of {path}")
+            for suffix in SIDECARS:
+                if Path(str(path) + suffix).exists():
+                    named = (of or home) / path.name
+                    raise AccountsError(
+                        f"{named}{suffix} prevents verifying a standalone copy of {named}"
+                    )
 
     @classmethod
     def manifest(
@@ -1304,7 +1361,7 @@ class AccountsThreadMove:
         Its digest is only its target, so an edit through it is not seen, and putting a file back
         would replace the link.
         """
-        sidecars = [name + suffix for name in DATABASES for suffix in ("-wal", "-journal")]
+        sidecars = [name + suffix for name in DATABASES for suffix in SIDECARS]
         for home, name in itertools.product(homes, (*DATABASES, *sidecars, *dict(INDEX_FILES))):
             if (home / name).is_symlink():
                 raise AccountsError(f"{home / name} is a link: put the file itself there first")

@@ -457,7 +457,7 @@ ago is erased when the service first starts after the update. Copy what you stil
 `move-threads --restore <manifest>` undoes a move. Keep both app servers stopped while it runs. It is
 refused if a file in either home differs from what the move recorded. Older manifests with only
 counts or row digests cannot prove that later work is safe. SQLite recovers an interrupted
-transaction before the files are checked. If an undo stops, run it again with the same manifest.
+transaction in a copy first; your databases are written only after every check has passed. If an undo stops, run it again with the same manifest.
 A move and its undo are also refused if a database or an index file (`history.jsonl`,
 `session_index.jsonl`) of either home is a symbolic link: put the file itself there first.
 On refusal, the command names the file or manifest it could not verify and the backup folder.

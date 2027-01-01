@@ -1796,9 +1796,6 @@ db.execute("CREATE TABLE half AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELE
 """
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6295: a refused restore has already run SQLite on the homes"
-)
 @pytest.mark.parametrize("stage", ["finished", "stopped removal", "stopped restore"])
 def test_a_refused_restore_keeps_a_later_edit_that_is_still_in_the_wal(tmp_path, stage):
     home, root, manifest = _home(tmp_path), tmp_path / "root", tmp_path / "move.json"
@@ -1830,9 +1827,6 @@ def test_a_refused_restore_keeps_a_later_edit_that_is_still_in_the_wal(tmp_path,
     assert not AccountsThreadMove._row(home, THEIR_SIGNAL)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6295: a refused restore has already run SQLite on the homes"
-)
 @pytest.mark.parametrize("side", ["home", "root"])
 def test_a_refused_restore_leaves_a_half_written_database_and_its_journal(tmp_path, side):
     home, root = _home(tmp_path), tmp_path / "root"
@@ -1882,9 +1876,6 @@ def test_a_killed_removal_that_is_still_in_the_wal_can_be_undone(tmp_path):
     assert AccountsThreadMove.manifest(root)["threads"] == []
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6295: a refused restore has already run SQLite on the homes"
-)
 def test_a_restore_stops_when_a_database_changes_while_it_is_checked(tmp_path):
     home, root = _home(tmp_path), tmp_path / "root"
     AccountsThreadMove.prepare_root(home, root, "7")
