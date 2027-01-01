@@ -1769,6 +1769,7 @@ fn phone_signin_retry() -> Response {
 <meta charset=utf-8>
 <title>Sign in to Ragon</title>
 <p>Sign in to Ragon to open the phone page.</p>
+<p><a href='/'>Sign in</a></p>
 <script>
 const retry = new URL(location.href);
 retry.searchParams.set('phone_retry', '1');
