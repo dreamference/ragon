@@ -2022,7 +2022,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6591: an autocrlf checkout changes the fixture bytes"]
     fn apply_ignores_diff_noprefix() {
         let fixture = Fixture::new("apply-noprefix");
         let repo = fixture.repo();
@@ -2033,6 +2032,7 @@ mod tests {
         // The launcher test runs in its own home, with its own global Git config.
         run_git(&["config", "--global", "core.autocrlf", "true"]);
         run_git(&["config", "diff.noprefix", "true"]);
+        run_git(&["config", "core.autocrlf", "false"]);
         let base = git_text(&repo, &["rev-parse", "HEAD"]).unwrap();
         run_git(&["checkout", "-qb", "side"]);
         std::fs::write(repo.join("sub/new.txt"), "added in sub\n").unwrap();
