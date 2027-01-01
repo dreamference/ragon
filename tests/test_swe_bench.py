@@ -92,6 +92,11 @@ from dreamference.swe_bench.swe_bench_runner import (
 )
 
 REPOSITORY = "greynewell/swe-bench-arm64"
+# CreateDirectory without long paths: MAX_PATH less the room it keeps for an 8.3 file name.
+WINDOWS_DIRECTORY_LIMIT = 247
+# The home folder of a test below an xdist worker's root, in the failing run of #4675: its report
+# folders of 157 and 163 characters below the home were 248 and 254 long.
+WINDOWS_TEST_HOME_LENGTH = 90
 
 
 def git(cwd, *args):
@@ -1096,6 +1101,7 @@ class FakeHarness:
         # Instance to (FAIL_TO_PASS failures, PASS_TO_PASS failures): written as the harness's
         # `tests_status` for those instances; the others' reports carry no test results.
         self.test_failures = {}
+        self.report_directories = []
 
     def __call__(self, command, **kwargs):
         def done(out=""):
@@ -1142,6 +1148,7 @@ class FakeHarness:
             directory = (
                 work / "logs/run_evaluation" / run_id / model.replace("/", "__") / instance_id
             )
+            self.report_directories.append(directory)
             directory.mkdir(parents=True, exist_ok=True)
             verdict = {"resolved": resolved, "patch_successfully_applied": applied}
             if instance_id in self.test_failures:
@@ -7002,11 +7009,30 @@ def test_a_negative_image_chunk_or_a_malformed_shard_is_refused(bench, capsys):
     assert SweBenchRunStore("r1").manifest() is None
 
 
-def test_grading_fixture_leaves_room_for_windows_report_paths(bench):
-    work = Path(os.environ["CODEX_HOME"]).parent
-    # Numbered by pytest under the worker's existing scratch root. Keep the fixture prefix
-    # short enough for the harness's nested evaluation logs on a legacy Windows worker.
-    assert len(work.name.rstrip("0123456789")) <= len("bench")
+@pytest.mark.xfail(strict=True, reason="bug #4675: the grader's report folders are too deep")
+def test_grading_fixture_leaves_room_for_windows_report_paths(bench, monkeypatch):
+    from dreamference.night_shift.night_shift_host import NightShiftHost
+
+    monkeypatch.setattr(NightShiftHost, "mem_available_bytes", classmethod(lambda cls: 1 << 50))
+    monkeypatch.setattr(swe_bench_settings, "SMOKE_INSTANCES", ("acme__widget-1",))
+    bench["docker"].modes = {"acme__widget-1": "with_tests"}
+    run(bench, instances=["acme__widget-1"], evaluate=True)
+    assert SweBenchCommand.evaluate("r1", DROP_TEST_HUNKS) == 0
+    SweBenchRunner.smoke_path().unlink()
+    assert SweBenchCommand.smoke() == 0
+    home = Path(os.environ["HOME"])
+    reports = bench["harness"].report_directories
+    for work in (
+        SweBenchRunStore("r1").grading_dir(1, DROP_TEST_HUNKS),
+        SweBenchEvaluator.validation_dir(),
+    ):
+        assert any(work in report.parents for report in reports), f"no report below {work}"
+    too_long = {}
+    for report in reports:
+        length = WINDOWS_TEST_HOME_LENGTH + 1 + len(str(report.relative_to(home)))
+        if length > WINDOWS_DIRECTORY_LIMIT:
+            too_long[str(report.relative_to(home))] = length
+    assert not too_long
 
 
 def test_eval_with_remove_images_grades_in_chunks(bench, monkeypatch):
