@@ -9,7 +9,7 @@ import socket
 import ssl
 import sys
 import threading
-from contextlib import closing
+from contextlib import closing, contextmanager
 from http import HTTPStatus
 from pathlib import Path
 
@@ -41,9 +41,11 @@ from dreamference.node.join_transport import (
     PAIRING_REQUESTS_PATH,
     PAIRING_STATUS_PATH,
 )
+from dreamference.node.move_primary import MovePrimary
 from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_leave import NodeLeave
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
@@ -955,22 +957,38 @@ def test_at_the_doors_port_a_certificate_without_a_role_has_to_name_the_primary_
 def paired_by(secondary, certified, monkeypatch):
     """Ends an approved request at an address; gives what the names lead to, to be changed."""
     start, pem = certified
-    port, _ = start(("CN=primary.example", ["primary.example"]))
+    monkeypatch.setitem(PRIMARY, "node", PRIMARY_ID)
+    names = ["ragon.local", "primary.example", ClusterTls.node_name(PRIMARY_ID)]
+    port, _ = start((AS_PRIMARY, names))
     leads_to = dict.fromkeys(("primary.example", "primary.local", "primary"), "127.0.0.1")
     resolve = socket.getaddrinfo
 
     def resolved(host, *rest, **options):
-        return resolve(leads_to.get(host, host), *rest, **options)
+        return resolve(leads_to.get(str(host).rstrip(".").lower(), host), *rest, **options)
 
     monkeypatch.setattr(socket, "getaddrinfo", resolved)
     monkeypatch.setattr(NodeBrowser, "browse", lambda **_: [])
+    send = SecondaryPairing._send
 
-    def pair(address, fingerprint=None, command=SecondaryPairing):
-        record, primary_key, call, _ = _used(secondary)
+    def sent(address, port, context, method, path, fields=None):
+        if method != "POST":
+            return send(address, port, context, method, path, fields)
+        status, answer = pair.answers(method, path, fields)
+        return status, json.dumps(answer).encode()
+
+    monkeypatch.setattr(SecondaryPairing, "_send", staticmethod(sent))
+
+    def pair(address, fingerprint=None, command=SecondaryPairing, *, meanwhile=None, ends=0):
+        """`meanwhile` runs once the primary is verified; `ends` is the exit code."""
+        record, primary_key, pair.answers, _ = _used(secondary)
         fingerprint = fingerprint or ModelGateTls.fingerprint(pem)
         record = dataclasses.replace(record, address=address, port=port, ca_fingerprint=fingerprint)
+        record.save()
         _hold(primary_key, "full", follows=False)
-        assert command._finish(call, record) == 0
+        call = command._connect(address, port, PRIMARY_ID).call
+        if meanwhile:
+            meanwhile()
+        assert command._finish(call, record) == ends
         assert NodeSettings.pinned_primary() == PRIMARY_ID
         return leads_to
 
@@ -1032,10 +1050,107 @@ def test_an_authority_the_admin_did_not_approve_is_not_pinned(paired_by):
 def test_an_authority_pinned_before_is_not_replaced(paired_by):
     pin = AccountsSecondary.ca_path(PRIMARY_ID)
     pin.parent.mkdir(parents=True)
-    pin.write_bytes(b"pinned before")
-    paired_by("primary.example")
+    paired_by("primary.example", meanwhile=lambda: pin.write_bytes(b"pinned before"))
     assert pin.read_bytes() == b"pinned before"
     assert AccountsSecondary.find_primary(PRIMARY_ID) is None
+
+
+def _leave():
+    with NodeAdminRuntime.pin_lock() as pin:
+        NodeLeave.clear_credentials(pin, PRIMARY_ID)
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        _leave,
+        lambda: NodeAdminRuntime.choose_primary("another-primary"),
+        lambda: MovePrimary.drop_ca({"dropCa": PRIMARY_ID}),
+    ],
+    ids=["left", "changed", "move-undone"],
+)
+def test_the_name_goes_with_the_authority_it_was_kept_for(end, paired_by, certified):
+    """#5516: a later pin of the same primary does not bring the old name back."""
+    paired_by("primary.example")
+    assert AccountsSecondary.find_primary(PRIMARY_ID)
+    end()
+    pin = AccountsSecondary.ca_path(PRIMARY_ID)
+    assert not pin.exists()
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    pin.write_bytes(certified[1])
+    assert AccountsSecondary.find_primary(PRIMARY_ID) is None
+
+
+@pytest.mark.parametrize("shown", ["another", "the same"])
+def test_the_name_is_kept_only_beside_the_authority_that_is_pinned_then(
+    shown, paired_by, certified, tmp_path, monkeypatch
+):
+    """Another command can change the pin until this one holds the lock."""
+    _, approved = certified
+    other = (ModelGateTls.ensure(tmp_path / "other", ["primary.example"]) / CA_CERT).read_bytes()
+    pin = AccountsSecondary.ca_path(PRIMARY_ID)
+    pin.parent.mkdir(parents=True)
+    if shown == "another":
+        pin.write_bytes(approved)
+    lock = NodeAdminRuntime.pin_lock
+
+    @contextmanager
+    def after_another():
+        with lock() as path:
+            if NodeSettings.pinned_primary() == PRIMARY_ID:
+                pin.write_bytes(other if shown == "another" else approved)
+            yield path
+
+    monkeypatch.setattr(NodeAdminRuntime, "pin_lock", staticmethod(after_another))
+    paired_by("primary.example")
+    by_name = f"https://primary.example:{paired_by.port}"
+    assert pin.read_bytes() == (other if shown == "another" else approved)
+    expected = None if shown == "another" else by_name
+    assert AccountsSecondary.find_primary(PRIMARY_ID) == expected
+
+
+def test_the_authority_kept_is_the_one_the_request_was_checked_against(paired_by, monkeypatch):
+    """Nothing is fetched again once the pairing is complete: that could fail unnoticed."""
+
+    def refused(*_):
+        raise ConnectionRefusedError(111, "Connection refused")
+
+    paired_by(
+        "primary.example",
+        meanwhile=lambda: monkeypatch.setattr(SecondaryPairing, "_shown_ca", refused),
+    )
+    by_name = f"https://primary.example:{paired_by.port}"
+    assert AccountsSecondary.find_primary(PRIMARY_ID) == by_name
+
+
+@pytest.mark.parametrize("command", [SecondaryPairing, ClusterJoin])
+@pytest.mark.parametrize("missing", [False, True], ids=["remembered", "forgotten"])
+def test_a_name_that_could_not_be_saved_is_said_and_saved_by_the_next_run(
+    missing, command, paired_by, secondary, monkeypatch, capsys
+):
+    write, full = ModelGateTls.write_private, [True]
+
+    def written(path, data):
+        if full and path == AccountsSecondary.name_path(PRIMARY_ID):
+            raise OSError(28, "No space left on device")
+        write(path, data)
+
+    monkeypatch.setattr(ModelGateTls, "write_private", written)
+    paired_by("primary.example", command=command, ends=1)
+    said = capsys.readouterr().out
+    assert "No space left on device" in said and f"run `{command.command}` again" in said
+    record = SecondaryPairingRecord.read(secondary[0])
+    assert record is not None, "what the next run continues from"
+    if missing:  # the primary keeps a request for a while only
+        _, _, paired_by.answers, _ = _used(secondary, missing=True)
+        record.save()
+    assert command._resume(record) == 1
+    assert SecondaryPairingRecord.read(secondary[0]) == record
+    full.clear()
+    assert command._resume(record) == 0
+    assert SecondaryPairingRecord.read(secondary[0]) is None
+    by_name = f"https://primary.example:{paired_by.port}"
+    assert AccountsSecondary.find_primary(PRIMARY_ID) == by_name
 
 
 @COMMANDS

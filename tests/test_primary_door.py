@@ -23,6 +23,7 @@ from dreamference.node import primary_door
 from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.emergency import MESSAGES, Emergency
+from dreamference.node.move_primary import MovePrimary
 from dreamference.node.node_admin_runtime import KEY_TAG, NodeAdminRuntime
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
@@ -503,17 +504,21 @@ def test_the_authority_of_a_machine_that_cannot_prove_it_is_not_kept(
     assert not AccountsSecondary.machine_ca_path(own).exists()
 
 
-@pytest.mark.parametrize("way", ["chosen", "pushed"])
+@pytest.mark.parametrize("way", ["chosen", "pushed", "moved"])
 def test_a_new_pin_does_not_take_over_what_the_old_one_proved(at_door, closed, monkeypatch, way):
     own = NodeIdentity.read()
     kept = AccountsSecondary.machine_ca_path(own)
     kept.parent.mkdir(parents=True)
     kept.write_text("of a pin that was deleted")
+    name = AccountsSecondary.name_path(own)
+    name.write_text("https://old.example:8000")
     monkeypatch.setattr(AccountsMigrate, "register_node_key", classmethod(lambda cls, *_args: None))
     monkeypatch.setattr(AccountsMigrate, "advertise", classmethod(lambda cls: None))
     monkeypatch.setattr(AccountsMigrate, "follow_role", classmethod(lambda cls: None))
     if way == "chosen":
         AccountsMigrate.pin(advert(own, closed))
+    elif way == "moved":
+        assert MovePrimary.pin_ca(own, ClusterTls.authority_pem()) == ""
     else:
         sent = json.loads(NodeAdminRuntime.prepare_push(own, "ssh-ed25519 AAAA primary")(OTHER))
         del sent[KEY_TAG]
@@ -522,6 +527,7 @@ def test_a_new_pin_does_not_take_over_what_the_old_one_proved(at_door, closed, m
             monkeypatch.setattr(NodeSettings, name, classmethod(lambda cls, value=value: value))
         assert NodeAdminRuntime.push_follow(io.StringIO(json.dumps(sent)))
     assert AccountsSecondary.ca_path(own).is_file() and not kept.exists()
+    assert not name.exists(), "the DNS name of an earlier pairing (#5516)"
 
 
 @pytest.fixture

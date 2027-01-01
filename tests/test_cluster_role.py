@@ -290,6 +290,15 @@ def test_joining_archives_accounts_and_folders_untouched_and_they_can_be_exporte
     assert _cli("archive", "export", kept.name, "--out", str(out)) == 1
 
 
+def test_the_archive_is_named_when_only_the_end_of_the_join_is_missing(monkeypatch, capsys):
+    """#5516: this machine is a member then, and the next run archives nothing."""
+    _primary()
+    _finish(monkeypatch, lambda: _follow() + 1)
+    assert ClusterJoin._finish(None, REQUEST) == 1
+    (kept,) = ClusterArchive.archives()
+    assert str(kept) in capsys.readouterr().out
+
+
 def _stopped():
     raise KeyboardInterrupt
 
