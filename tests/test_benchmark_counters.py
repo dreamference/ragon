@@ -8,6 +8,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from test_model_gate import stop_gate
 
 from dreamference.night_shift.night_shift_host import NightShiftHost
 from dreamference.night_shift.night_shift_idle_window import NightShiftIdleWindow
@@ -15,7 +16,6 @@ from dreamference.night_shift.night_shift_runner import NightShiftRunner
 from dreamference.node.node_lanes import NodeLanes
 from dreamference.node.node_pairing import NodePairing
 from dreamference.vllm_server.model_gate_service import ModelGateService
-from test_model_gate import stop_gate
 
 COUNTERS = "/ragon/benchmark-counters"
 
@@ -43,11 +43,14 @@ class Engine(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
-        self.server.completed += 1
-        self.reply(b'{"choices":[]}')
+        if getattr(self.server, "fail", False):
+            self.reply(b'{"error":{}}', 503)
+        else:
+            self.server.completed += 1
+            self.reply(b'{"choices":[]}')
 
-    def reply(self, body):
-        self.send_response(200)
+    def reply(self, body, status=200):
+        self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -170,7 +173,7 @@ def test_peer_sizing_uses_status_and_skips_an_old_node(monkeypatch, node):
     record = {"node": "peer"}
     for url, expected in ((service, 32768), (legacy, None)):
         monkeypatch.setattr(
-            NodeLanes, "info", lambda _row: {"model_port": int(url.rsplit(":", 1)[1])}
+            NodeLanes, "info", lambda _row, url=url: {"model_port": int(url.rsplit(":", 1)[1])}
         )
         lane, _ = NodeLanes._replica(
             record, ("fixture", 4096), NightShiftHost, lambda pool: (1, pool)
@@ -184,3 +187,27 @@ def test_remote_idle_accepts_seen_zero_and_holds_missing_status(node):
         waiting = {url: NightShiftIdleWindow(0)}
         result = NightShiftRunner._poll_idle(waiting, url, "local", "fixture")
         assert (result is None) is is_idle
+
+
+def test_counter_route_refuses_forwarded_requests(node):
+    from urllib.error import HTTPError
+
+    service, _, _ = node
+    request = urllib.request.Request(service + COUNTERS, headers={"Forwarded": "for=127.0.0.1"})
+    with pytest.raises(HTTPError) as denied:
+        urllib.request.urlopen(request, timeout=5)
+    assert denied.value.code == 403
+    assert "requests_started_total" in json.loads(read(service + COUNTERS))
+
+
+def test_a_failed_engine_response_counts_once(node):
+    from urllib.error import HTTPError
+
+    service, _, engine = node
+    engine.fail = True
+    with pytest.raises(HTTPError) as failed:
+        read(service + "/v1/chat/completions", b'{"model":"fixture"}')
+    assert failed.value.code == 503
+    counters = json.loads(read(service + COUNTERS))
+    assert counters["requests_started_total"] == counters["requests_failed_total"] == 1
+    assert counters["requests_succeeded_total"] == 0
