@@ -99,7 +99,6 @@ def test_run_fixture_does_not_inherit_the_sccache_wrapper(tmp_path: Path) -> Non
     assert completed.returncode == 0, completed.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6822: the run scripts' Python lacks tzlocal")
 @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="the helper needs Bash")
 def test_the_run_scripts_python_has_what_the_accounts_import(tmp_path: Path) -> None:
     """`dreamference.accounts` imports tzlocal: without it every test that starts a gate fails."""

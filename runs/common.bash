@@ -264,7 +264,7 @@ prepare_run_python() {
     export PATH="$fixture/venv/bin:$PATH"
     export RUN_PYTHON="$fixture/venv/bin/python3"
     python3 -m pip install --no-input --no-cache-dir \
-        pytest requests pyyaml toml rich argon2-cffi cryptography numpy "$@" \
+        pytest requests pyyaml toml rich argon2-cffi cryptography numpy tzlocal "$@" \
         2>&1 | tee -a "$RUN_EVIDENCE/python.log"
 }
 
