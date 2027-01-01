@@ -55,11 +55,12 @@ profile=$(mktemp -d)
 out=${out:-$profile/out}
 mkdir -p "$out"
 unset DISPLAY WAYLAND_DISPLAY
-export HOME="$profile/home" CODEX_HOME="$profile/home/.ragon"
-mkdir -p -m 700 "$CODEX_HOME"
+smoke_home="$profile/home"
+codex_home="$smoke_home/.ragon"
+mkdir -p -m 700 "$codex_home"
 # Exec does not auto-declare desktop browser tools. Register the product's read-only MCP
 # server in this disposable profile so it cannot use the user's browser or mutate a site.
-"$python" - "$ragon" "$chromium" > "$CODEX_HOME/config.toml" <<'PYTHON'
+"$python" - "$ragon" "$chromium" > "$codex_home/config.toml" <<'PYTHON'
 import json
 import sys
 
@@ -72,5 +73,6 @@ print("[mcp_servers.ragon_browser.env]")
 print('RAGON_BROWSER_UNATTENDED_LOG = "1"')
 print(f"RAGON_BROWSER_EXECUTABLE = {json.dumps(sys.argv[2])}")
 PYTHON
-"$python" "$repo/scripts/browser_eval.py" --nightly-smoke --ragon-bin "$ragon" --timeout 90 \
+HOME="$smoke_home" CODEX_HOME="$codex_home" \
+    "$python" "$repo/scripts/browser_eval.py" --nightly-smoke --ragon-bin "$ragon" --timeout 90 \
     --out "$out/browser-smoke.json" 2>&1 | tee "$out/browser-smoke.log"

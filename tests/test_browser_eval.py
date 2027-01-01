@@ -290,7 +290,7 @@ def test_the_nightly_browser_smoke_alerts_on_a_failure_and_waits_for_a_held_mode
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     notify = home / ".local" / "bin" / "owner-notify"
-    notify.write_text('#!/bin/sh\necho "$1" >> "$(dirname "$0")/alerts"\n', encoding="utf-8")
+    notify.write_text('#!/bin/sh\necho "$1" >> "$HOME/.local/bin/alerts"\n', encoding="utf-8")
     ragon = tmp_path / "ragon"
     ragon.write_text(FAKE_RAGON.format(python=sys.executable, mode=mode), encoding="utf-8")
     for path in (notify, ragon):
