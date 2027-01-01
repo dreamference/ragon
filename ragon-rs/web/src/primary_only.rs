@@ -257,6 +257,17 @@ pub struct PrimaryPage {
     pub url: String,
 }
 
+/// Finds the name a node advertises by its node id, now; `None` when it does not answer.
+pub type Namer = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+static NAMER: OnceLock<Namer> = OnceLock::new();
+
+/// Sets how the primary's name is found, as [`set_finder`] does its page; without it [`NODE_ROLE`]
+/// gives the primary's short id alone.
+pub fn set_namer(namer: Namer) {
+    let _ = NAMER.set(namer);
+}
+
 /// Finds the primary's page by its node id, now; `None` when it does not answer.
 pub type Finder = Arc<dyn Fn(&str) -> Option<PrimaryPage> + Send + Sync>;
 
