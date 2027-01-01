@@ -281,16 +281,17 @@ def test_the_probe_exits_when_sigterm_is_refused(tmp_path: Path) -> None:
     workflow, job, name, _ = STEPS[0]
     probe_pid = tmp_path / "probe.pid"
     probe_pid.touch()
-    done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
-    if done.returncode != 0:
-        pytest.fail(log + done.stdout + done.stderr)
-    pid = int(probe_pid.read_text(encoding="utf-8"))
     try:
+        done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
+        if done.returncode != 0:
+            pytest.fail(log + done.stdout + done.stderr)
+        pid = int(probe_pid.read_text(encoding="utf-8"))
         assert not Path(f"/proc/{pid}").exists(), "the help probe stayed blocked after the step"
     finally:
-        if Path(f"/proc/{pid}").exists():
+        saved_pid = probe_pid.read_text(encoding="utf-8").strip()
+        if saved_pid and Path(f"/proc/{saved_pid}").exists():
             with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGKILL)
+                os.kill(int(saved_pid), signal.SIGKILL)
 
 
 @linux_only
