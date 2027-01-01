@@ -917,7 +917,6 @@ def test_on_a_client_the_command_names_the_node(capsys):
     assert "installed on the node" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4208: unreadable installed set reported as empty")
 @pytest.mark.parametrize("command", [["list"], ["verify"], ["remove", "rust"]])
 def test_adapter_command_reports_an_unreadable_installed_set(monkeypatch, capsys, command):
     from dreamference.node.node_identity import NodeIdentity
@@ -1389,7 +1388,7 @@ def test_verify_fails_when_any_adapter_fails_and_for_a_name_not_installed(monkey
     import argparse
 
     entries = {"go": {"name": "go"}, "rust": {"name": "rust"}}
-    monkeypatch.setattr(AdapterStore, "entries", classmethod(lambda cls: dict(entries)))
+    monkeypatch.setattr(AdapterStore, "read", classmethod(lambda cls: dict(entries)))
     checked = []
 
     def verify(cls, entry, base):
@@ -1444,7 +1443,7 @@ def test_list_marks_an_adapter_for_another_base_as_a_mismatch(monkeypatch, capsy
             "trust": TRUST_THIRD_PARTY,
         },
     }
-    monkeypatch.setattr(AdapterStore, "entries", classmethod(lambda cls: entries))
+    monkeypatch.setattr(AdapterStore, "read", classmethod(lambda cls: entries))
     monkeypatch.setattr(
         AdapterCatalog, "available", classmethod(lambda cls: pytest.fail("not asked"))
     )
@@ -1465,7 +1464,7 @@ def test_list_marks_an_adapter_for_another_base_as_a_mismatch(monkeypatch, capsy
 def test_adapter_command_list_reports_no_adapters_when_the_store_is_empty(monkeypatch, capsys):
     import argparse
 
-    monkeypatch.setattr(AdapterStore, "entries", classmethod(lambda cls: {}))
+    monkeypatch.setattr(AdapterStore, "read", classmethod(lambda cls: {}))
     monkeypatch.setattr(
         AdapterCatalog, "available", classmethod(lambda cls: pytest.fail("not asked"))
     )
@@ -1479,7 +1478,7 @@ def test_adapter_command_list_reports_no_adapters_when_the_store_is_empty(monkey
 def test_adapter_command_list_shows_the_catalogue_flagged_against_the_store(monkeypatch, capsys):
     import argparse
 
-    monkeypatch.setattr(AdapterStore, "entries", classmethod(lambda cls: {"go": {"name": "go"}}))
+    monkeypatch.setattr(AdapterStore, "read", classmethod(lambda cls: {"go": {"name": "go"}}))
     monkeypatch.setattr(
         AdapterCatalog,
         "available",
@@ -1517,7 +1516,7 @@ def test_adapter_command_list_shows_the_catalogue_flagged_against_the_store(monk
 def test_adapter_command_list_says_no_adapters_are_catalogued_yet(monkeypatch, capsys):
     import argparse
 
-    monkeypatch.setattr(AdapterStore, "entries", classmethod(lambda cls: {}))
+    monkeypatch.setattr(AdapterStore, "read", classmethod(lambda cls: {}))
     monkeypatch.setattr(AdapterCatalog, "available", classmethod(lambda cls: []))
     assert AdapterCommand._list(argparse.Namespace(available=True, json=False), None) == 0
     out = capsys.readouterr().out

@@ -171,10 +171,21 @@ class AdapterCommand:
         }
         return handlers[args.adapter_command](args, base)
 
+    @staticmethod
+    def _read_installed() -> dict[str, dict[str, object]] | None:
+        """Read the installed set, reporting a file that cannot be read."""
+        try:
+            return AdapterStore.read()
+        except ValueError as error:
+            print(f"❌ {error}")
+            return None
+
     @classmethod
     def _list(cls, args: argparse.Namespace, base: dict[str, str] | None) -> int:
         """`adapter list [--available] [--json]`."""
-        installed = AdapterStore.entries()
+        installed = cls._read_installed()
+        if installed is None:
+            return 1
         rows = [
             {
                 **{
@@ -310,7 +321,10 @@ class AdapterCommand:
         In this order an interrupted removal is finished by running it again, and so is one that
         could not delete every file.
         """
-        if AdapterStore.get(args.name) is None:
+        installed = cls._read_installed()
+        if installed is None:
+            return 1
+        if args.name not in installed:
             print(f"❌ No adapter named {args.name} is installed (`ragon-admin adapter list`).")
             return 1
         try:
@@ -345,7 +359,9 @@ class AdapterCommand:
     @classmethod
     def _verify(cls, args: argparse.Namespace, base: dict[str, str] | None) -> int:
         """`adapter verify [<name>]`."""
-        entries = AdapterStore.entries()
+        entries = cls._read_installed()
+        if entries is None:
+            return 1
         if args.name is not None:
             if args.name not in entries:
                 print(f"❌ No adapter named {args.name} is installed.")
