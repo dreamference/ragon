@@ -2678,8 +2678,14 @@ class DreamferenceCLIController:
             SIGNAL_STOPPED_OPTION,
         )
 
-        server_subparsers.add_parser(BRIDGE_MIGRATION_COMMAND).add_argument(
-            SIGNAL_STOPPED_OPTION, nargs="+", metavar="UNIT"
+        server_subparsers.add_parser(
+            BRIDGE_MIGRATION_COMMAND,
+            help="Stop the phone bridges left on at a secondary (run by `node provision`)",
+        ).add_argument(
+            SIGNAL_STOPPED_OPTION,
+            nargs="+",
+            metavar="UNIT",
+            help="Only say where Signal runs now, for these units that were just disabled",
         )
 
         # Command: ragon-admin server guard
