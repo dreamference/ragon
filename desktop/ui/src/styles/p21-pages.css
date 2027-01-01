@@ -140,6 +140,7 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 .card-text { grid-column: 2; color: var(--muted); font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* An Explore card is one button, and its sheet shows the exact words (ExploreView.tsx). */
 .explore-card { border: 0; background: none; text-align: left; }
+.explore-card .card-title { white-space: normal; overflow-wrap: anywhere; }
 .explore-sheet pre { max-height: 40vh; overflow: auto; margin: 12px 0; padding: 12px; border-radius: 12px; background: var(--hover); white-space: pre-wrap; overflow-wrap: anywhere; }
 .card-action { grid-row: 1 / 3; grid-column: 3; }
 .card-button { min-width: 32px; height: 32px; padding: 0 10px; border-radius: var(--radius-pill); border: 1px solid var(--line-strong); background: var(--raised); display: inline-flex; align-items: center; justify-content: center; }
