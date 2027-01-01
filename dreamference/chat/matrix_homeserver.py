@@ -341,9 +341,12 @@ class MatrixHomeserver:
         return True
 
     @classmethod
-    def stop_overlay(cls) -> None:
-        """Takes the homeserver off the overlay (a no-op when it was never on it)."""
-        cls._run(["systemctl", "--user", "disable", "--now", TLS_SERVICE_UNIT], timeout=60)
+    def stop_overlay(cls) -> bool:
+        """Disable the Matrix TLS unit and report whether systemd confirmed it."""
+        done = cls._run(["systemctl", "--user", "disable", "--now", TLS_SERVICE_UNIT], timeout=60)
+        if done.returncode != 0:
+            _say(f"⚠️  Could not disable {TLS_SERVICE_UNIT}: {done.stderr.strip()}")
+        return done.returncode == 0
 
     # -- Docker ---------------------------------------------------------------------------------
 
@@ -820,8 +823,7 @@ class MatrixHomeserver:
         """
         name = cls._load("matrix-admin.json").get("server_name")
         if name and name == cls.overlay_name():
-            cls.stop_overlay()
-            return True
+            return cls.stop_overlay()
         try:
             if cls._withdraw_from_tailscale():
                 return True
@@ -846,16 +848,40 @@ class MatrixHomeserver:
             return True  # No Tailscale, no offer.
         if answer.returncode != 0:
             return False
-        web = (json.loads(answer.stdout) or {}).get("Web") or {}
-        for address, site in web.items():
-            handlers = site.get("Handlers") or {}
-            if address.endswith(":443") and handlers.get("/", {}).get("Proxy") == PROXY_URL:
-                # Without a path, `off` ends every path of the port.
-                path = ["--set-path=/"] if len(handlers) > 1 else []
-                off = cls._run([*serve, "--https=443", *path, "off"], timeout=60)
-                if off.returncode != 0:
-                    return False
+        for handlers in cls.tailscale_matrix_handlers(answer.stdout):
+            # Without a path, `off` ends every path of the port.
+            path = ["--set-path=/"] if len(handlers) > 1 else []
+            off = cls._run([*serve, "--https=443", *path, "off"], timeout=60)
+            if off.returncode != 0:
+                return False
         return True
+
+    @staticmethod
+    def tailscale_matrix_handlers(status: str) -> list[dict[str, Any]]:
+        """Find the HTTPS sites offering the Matrix root, or raise on an invalid reply."""
+        config = json.loads(status)
+        if config is None:
+            return []
+        if not isinstance(config, dict):
+            raise ValueError("Invalid Tailscale serve status")
+        web = config.get("Web", {})
+        if not isinstance(web, dict):
+            raise ValueError("Invalid Tailscale web configuration")
+        matches = []
+        for address, site in web.items():
+            if not isinstance(site, dict):
+                raise ValueError("Invalid Tailscale site")
+            handlers = site.get("Handlers")
+            if handlers is None:
+                continue
+            if not isinstance(handlers, dict):
+                raise ValueError("Invalid Tailscale handlers")
+            root = handlers.get("/", {})
+            if not isinstance(root, dict):
+                raise ValueError("Invalid Tailscale root handler")
+            if address.endswith(":443") and root.get("Proxy") == PROXY_URL:
+                matches.append(handlers)
+        return matches
 
     @staticmethod
     def _gone(done: subprocess.CompletedProcess) -> bool:
@@ -881,8 +907,10 @@ class MatrixHomeserver:
         if not cls._gone(stopped):
             _say(f"❌ The Matrix homeserver's container was not stopped: {stopped.stderr.strip()}")
             return 1
+        if not withdrawn:
+            return 1
         _say("✅ The Matrix homeserver is stopped; its accounts and messages are kept.")
-        return 0 if withdrawn else 1
+        return 0
 
     @classmethod
     def status(cls) -> int:
