@@ -28,4 +28,8 @@ export fixture RUN_PYTHON RUN_EVIDENCE
 export -f run_pytest
 bwrap --unshare-net --bind / / --dev /dev --proc /proc bash -c \
     'run_pytest 2 tests/test_phone_page_browser.py::test_notify_registers_the_real_phone_worker'
+bwrap --unshare-net --bind / / --dev /dev --proc /proc "$RUN_PYTHON" -m pytest -q -rx \
+    tests/test_phone_page_browser.py::test_notification_status_updates_when_the_open_phone_is_signed_out \
+    2>&1 | tee "$RUN_EVIDENCE/expired-signin.log"
+grep -Eq '(^| )1 xfailed( |,|$)' "$RUN_EVIDENCE/expired-signin.log"
 finish_run

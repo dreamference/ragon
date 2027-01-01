@@ -155,6 +155,13 @@ const steps = {
     ]);
     return answer.status();
   },
+  async tapNotification({ page }) {
+    await page.evaluate(() => {
+      navigator.serviceWorker.dispatchEvent(new MessageEvent("message", {
+        data: { type: "ragon-open", host: null, thread: "fixture" },
+      }));
+    });
+  },
   async worker({ page }) {
     return page.evaluate(async () => {
       const registration = await navigator.serviceWorker.getRegistration("/phone");

@@ -69,6 +69,10 @@ class FailedTurnNotShownError(AssertionError):
     """The node sent its failed turn to the phone without a visible error."""
 
 
+class ExpiredNotificationStillEnabledError(AssertionError):
+    """The phone still claims delivery after its node refused the expired sign-in."""
+
+
 class Model(StandIn):
     """Asks to run `run NAME: COMMAND` outside the sandbox, then says how that ended."""
 
@@ -185,6 +189,13 @@ def switch(home: Path, *words: str) -> None:
         check=True,
         timeout=60,
     )
+
+
+def enable_notifications(home: Path) -> None:
+    switch(home, "on")
+    config = home / ".ragon" / "config.toml"
+    with config.open("a") as out:
+        out.write("\n[features]\nremote_sessions = true\n")
 
 
 def own_primary(home: Path) -> Path:
@@ -596,11 +607,7 @@ def test_notify_registers_the_real_phone_worker(
     tmp_path: Path,
     provider: str,
 ) -> None:
-    home = tmp_path / "home"
-    switch(home, "on")
-    config = home / ".ragon" / "config.toml"
-    with config.open("a") as out:
-        out.write("\n[features]\nremote_sessions = true\n")
+    enable_notifications(tmp_path / "home")
     phone("open", "notify", pushFixture=provider)
     phone.attach("notify")
     if provider == "available":
@@ -613,6 +620,32 @@ def test_notify_registers_the_real_phone_worker(
         phone("see", "notify", at="#notifyout", text="Only while this page runs in the background")
     assert phone("worker", "notify") == {"scope": "/phone", "script": "/phone-sw.js"}
     assert phone("post", "notify", at="#notify", to="/api/phone/push", method="DELETE") == 200
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=ExpiredNotificationStillEnabledError,
+    reason="bug #7147 P16: the open page still advertises notifications after a refused sign-in",
+)
+def test_notification_status_updates_when_the_open_phone_is_signed_out(
+    phone: Browser,
+    stack: dict[str, Any],  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    enable_notifications(tmp_path / "home")
+    phone("open", "notify", pushFixture="available")
+    phone.attach("notify")
+    assert phone("post", "notify", at="#notify", to="/api/phone/push") == 200
+    phone("see", "notify", at="#notify", text="Stop notifying me")
+
+    stack["store"].reset_password("alice")
+    assert phone("ask", "notify", method="GET", to="/api/phone/push") in (401, 403)
+    phone("tapNotification", "notify")
+    phone("see", "notify", at="#route", text="That session cannot be opened")
+    if "Stop notifying me" in phone("text", "notify", at="#notify"):
+        raise ExpiredNotificationStillEnabledError(
+            "The notification switch still says Stop notifying me"
+        )
 
 
 @pytest.fixture
