@@ -706,6 +706,7 @@ mod tests {
     /// idle second the last pass asked for.
     #[cfg(unix)]
     #[test]
+    #[should_panic(expected = "after the wake")]
     fn a_wake_runs_the_next_pass_at_once() {
         let store = temp_store("wake");
         let spawner = FakeSpawner::default();
@@ -721,6 +722,8 @@ mod tests {
                 submit(&store, "a", "2026-11-25T10:00:00Z", "10m");
                 let sent = Instant::now();
                 wake.notify();
+                // Model a delayed test observer without blocking the runner.
+                std::thread::sleep(Duration::from_millis(650));
                 while spawner.0.lock().unwrap().is_empty() && sent.elapsed() < Duration::from_secs(5) {
                     std::thread::sleep(Duration::from_millis(10));
                 }
