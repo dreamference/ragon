@@ -1708,6 +1708,12 @@ impl Open {
     /// `None` unless the level is `off` for the first of `ids` that has one, in this process's folder
     /// and in each of `folders`, where the session works.
     pub fn now(ids: &[&str], folders: &[&Path]) -> Option<Open> {
+        Self::now_within(ids, folders, CLOCK_WAIT)
+    }
+
+    /// [`Open::now`] for a caller that can spare `wait`: on a busy machine something comes and goes all
+    /// the time in a folder above, and the look that finds everything settled takes longer to come.
+    pub fn now_within(ids: &[&str], folders: &[&Path], wait: std::time::Duration) -> Option<Open> {
         let here = std::env::current_dir().ok()?;
         let mut open = Open {
             ids: ids.iter().map(ToString::to_string).collect(),
@@ -1722,14 +1728,14 @@ impl Open {
             }
         }
         // Before the level is read, so that a change in between shows at the next look.
-        open.seen = open.settled()?;
+        open.seen = open.settled(wait)?;
         open.is_off().then_some(open)
     }
 
     /// A look whose times are all in the past of their disks' clocks. `None` when a disk does not say
     /// its time, or its clock stands still.
-    fn settled(&self) -> Option<Seen> {
-        let until = std::time::Instant::now() + CLOCK_WAIT;
+    fn settled(&self, wait: std::time::Duration) -> Option<Seen> {
+        let until = std::time::Instant::now() + wait;
         let (mut seen, mut places) = self.look()?;
         let mut last = false;
         loop {
