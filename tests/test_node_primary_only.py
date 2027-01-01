@@ -28,6 +28,7 @@ from test_model_gate import live, write  # noqa: F401 - fixture
 
 from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.accounts.accounts_service import AccountsService
+from dreamference.chat import searxng_sidecar
 from dreamference.chat.searxng_sidecar import SearxngSidecar
 from dreamference.forge.forge_service import ForgeService
 from dreamference.forge.forge_settings import ForgeSettings
@@ -53,6 +54,7 @@ from dreamference.vllm_server.model_gate_service import ModelGateService
 PRIMARY = "11111111-2222-4333-8444-555555555555"
 THIRD = "10.0.0.9"
 OWN = "10.0.0.2"
+REAL_PUBLISHED_ADDRESS = SearxngSidecar.__dict__["published_address"]  # `machine` replaces it
 SEEN: list = []
 
 
@@ -439,6 +441,33 @@ def test_a_fault_while_the_ports_close_does_not_undo_the_pairing(
     monkeypatch.setattr(SearxngSidecar, "start", start)
     NodePrimaryOnly.apply()  # the next renewal of the certificate
     assert machine.published == LOOPBACK and "8888" in capsys.readouterr().err
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4726: a missing Docker client hides an open search")
+def test_an_open_search_that_cannot_be_looked_at_keeps_the_port_step_pending(
+    paired, machine, monkeypatch, capsys
+):
+    """The container still publishes on every interface; only the Docker client is gone."""
+    client = {"missing": True}
+
+    def inspect(argv, **_kwargs):
+        if client["missing"]:
+            raise FileNotFoundError(2, "No such file or directory", argv[0])
+        return SimpleNamespace(returncode=0, stdout=f"{machine.published} \n", stderr="")
+
+    monkeypatch.setattr(SearxngSidecar, "published_address", REAL_PUBLISHED_ADDRESS)
+    monkeypatch.setattr(searxng_sidecar, "subprocess", SimpleNamespace(run=inspect))
+    monkeypatch.setattr(searxng_sidecar, "sys", SimpleNamespace(platform="linux"))
+    for _ in range(2):  # a retry does not settle it either
+        assert "docker" in (NodePrimaryOnly.apply(reconcile=True) or "")
+        said = capsys.readouterr().err
+        assert "may still be open to the network" in said and "ragon-admin searxng start" in said
+        assert "accept only this machine" not in said
+        assert NodeSettings.read_value("ports_closed") is not True
+        assert machine.published == EVERY_INTERFACE and machine.started == 0
+    client["missing"] = False
+    assert NodePrimaryOnly.apply(reconcile=True) is None
+    assert machine.published == LOOPBACK and NodeSettings.read_value("ports_closed") is True
 
 
 # -- the primary's own steps on such a node -----------------------------------------------------------

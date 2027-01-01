@@ -85,13 +85,14 @@ def _fetch(pem=None):
 
 @pytest.fixture(autouse=True)
 def _search_container(monkeypatch):
-    """A machine without the Docker client, whatever this host has (#4726)."""
+    """A Windows machine without the Docker client, whatever this host is and has (#4726)."""
 
     def inspect(command, **_kwargs):
         assert command[:3] == ["docker", "inspect", searxng_sidecar.SEARXNG_CONTAINER_NAME]
         raise FileNotFoundError("docker executable not found")
 
     monkeypatch.setattr(searxng_sidecar, "subprocess", SimpleNamespace(run=inspect))
+    monkeypatch.setattr(searxng_sidecar, "sys", SimpleNamespace(platform="win32"))
 
 
 def test_primary_self_and_pin():
@@ -101,6 +102,16 @@ def test_primary_self_and_pin():
     assert not NodeSettings.auth_primary() and NodeSettings.pinned_primary() == PRIMARY_ID
     assert AccountsMigrate.run_primary(_args(primary_id="x", primary_self=True)) == 2
     assert NodeSettings.load()["advertise"] is False  # the switches are untouched
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4726: a missing Docker client hides an open search")
+def test_a_pin_is_unfinished_while_the_search_port_cannot_be_looked_at(monkeypatch, capsys):
+    """Where the search container may run, a missing Docker client does not say it is absent."""
+    monkeypatch.setattr(searxng_sidecar, "sys", SimpleNamespace(platform="linux"))
+    assert AccountsMigrate.run_primary(_args(primary_id=PRIMARY_ID), _browse(), _fetch()) == 1
+    told = capsys.readouterr()
+    assert "Still to finish: port settings" in told.out + told.err
+    assert NodeSettings.pinned_primary() == PRIMARY_ID
 
 
 def test_explicit_primary_change_replaces_admin_pairing_and_repeating_it_keeps_the_key(

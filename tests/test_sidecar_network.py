@@ -247,12 +247,25 @@ def test_a_machine_without_a_docker_client_publishes_no_search(monkeypatch):
         raise FileNotFoundError(2, "No such file or directory", argv[0])
 
     monkeypatch.setattr("dreamference.chat.searxng_sidecar.subprocess.run", missing)
+    monkeypatch.setattr(searxng_sidecar, "sys", SimpleNamespace(platform="win32"))
     assert SearxngSidecar.published_address() == ""
     assert SearxngSidecar.follow_bind_address()
 
 
+@pytest.mark.xfail(strict=True, reason="bug #4726: a missing Docker client hides an open search")
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_a_missing_docker_client_says_nothing_where_the_container_may_run(monkeypatch, platform):
+    def missing(argv, **_kwargs):
+        raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+    monkeypatch.setattr("dreamference.chat.searxng_sidecar.subprocess.run", missing)
+    monkeypatch.setattr(searxng_sidecar, "sys", SimpleNamespace(platform=platform))
+    with pytest.raises(FileNotFoundError):
+        SearxngSidecar.published_address()
+
+
 def test_a_docker_client_that_may_not_run_is_still_an_error(monkeypatch):
-    """Only a missing client means no container: any other fault leaves the port unknown."""
+    """A client that is there and fails leaves the port unknown on every platform."""
 
     def refused(argv, **_kwargs):
         raise PermissionError(13, "Permission denied", argv[0])
