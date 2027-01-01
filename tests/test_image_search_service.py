@@ -238,7 +238,6 @@ def test_a_new_image_is_flushed_before_its_row_is_recorded(tmp_path, monkeypatch
     assert (size, 0) in flushed
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5966: orphaned JPEGs are not counted")
 def test_garbage_collection_counts_a_jpeg_left_by_a_failed_insert(tmp_path):
     store = ImageStore(str(tmp_path))
     store._db.execute("PRAGMA query_only=ON")
@@ -253,7 +252,6 @@ def test_garbage_collection_counts_a_jpeg_left_by_a_failed_insert(tmp_path):
     assert not orphan.exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5966: failed unlinks are counted as freed")
 def test_garbage_collection_keeps_a_failed_unlink_in_the_volume(tmp_path, monkeypatch):
     store = ImageStore(str(tmp_path))
     old = store.persist("https://img.example/old.jpg", _jpeg("red"), "old", None)

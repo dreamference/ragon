@@ -38,6 +38,7 @@ import re
 import socket
 import sqlite3
 import ssl
+import stat
 import threading
 import time
 import urllib.parse
@@ -574,24 +575,27 @@ class ImageStore:
                 # A power loss must not leave a row for an empty file.
                 fh.flush()
                 os.fsync(fh.fileno())
-            temporary.replace(target)
+            # GC must not see the new JPEG as an orphan before its row is recorded.
+            with self._lock, self._db:
+                temporary.replace(target)
+                self._flush_image_directory()
+                self._db.execute(
+                    "INSERT OR REPLACE INTO images (file_id, source_url, phash, title, created)"
+                    " VALUES (?,?,?,?,?)",
+                    (file_id, source_url, phash, title, time.time()),
+                )
         finally:
             temporary.unlink(missing_ok=True)
-        # The new name too; not every platform or filesystem lets a folder be flushed.
+        return file_id
+
+    def _flush_image_directory(self) -> None:
+        """Flushes the renamed entry where directory syncing is supported."""
         with contextlib.suppress(OSError):
             folder = os.open(self.images_dir, os.O_RDONLY)
             try:
                 os.fsync(folder)
             finally:
                 os.close(folder)
-        with self._lock:
-            self._db.execute(
-                "INSERT OR REPLACE INTO images (file_id, source_url, phash, title, created)"
-                " VALUES (?,?,?,?,?)",
-                (file_id, source_url, phash, title, time.time()),
-            )
-            self._db.commit()
-        return file_id
 
     def collect_garbage(
         self,
@@ -610,46 +614,43 @@ class ImageStore:
             int: Number of images removed.
         """
         now = time.time() if now is None else now
-        removed = 0
         with self._lock:
-            rows = self._db.execute(
-                "SELECT file_id, created FROM images ORDER BY created ASC"
-            ).fetchall()
-        survivors = []
-        for file_id, created in rows:
-            if now - created > max_age:
-                self._delete(file_id)
-                removed += 1
-            else:
-                survivors.append(file_id)
-        total = 0
-        sizes = []
-        for file_id in survivors:
-            try:
-                size = pathlib.Path(self.path(file_id)).stat().st_size
-            except OSError:
-                size = 0
-            sizes.append((file_id, size))
-            total += size
-        for file_id, size in sizes:  # oldest first, from the ordered query above
-            if total <= max_bytes:
-                break
-            self._delete(file_id)
-            total -= size
-            removed += 1
-        return removed
+            rows = dict(self._db.execute("SELECT file_id, COALESCE(created, 0) FROM images"))
+            files = []
+            for file_id, created in rows.items():
+                try:
+                    size = pathlib.Path(self.path(file_id)).lstat().st_size
+                except OSError:
+                    size = 0
+                files.append((created, file_id, size))
 
-    def _delete(self, file_id: str) -> None:
-        """Removes one image and its row.
+            for path in pathlib.Path(self.images_dir).glob("*.jpg"):
+                if path.stem in rows or not re.fullmatch(r"[0-9a-f]{16}", path.stem):
+                    continue
+                try:
+                    metadata = path.lstat()
+                except OSError:
+                    continue
+                if stat.S_ISREG(metadata.st_mode):
+                    files.append((metadata.st_mtime, path.stem, metadata.st_size))
 
-        Args:
-            file_id (str): The stored image's identifier.
-        """
-        with contextlib.suppress(OSError):
-            pathlib.Path(self.path(file_id)).unlink()
-        with self._lock:
+            total = sum(size for _, _, size in files)
+            removed = 0
+            for created, file_id, size in sorted(files):
+                if (now - created > max_age or total > max_bytes) and self._delete(file_id):
+                    total -= size
+                    removed += 1
+            return removed
+
+    def _delete(self, file_id: str) -> bool:
+        """Removes one image and its row while the caller holds the store lock."""
+        try:
+            pathlib.Path(self.path(file_id)).unlink(missing_ok=True)
+        except OSError:
+            return False
+        with self._db:
             self._db.execute("DELETE FROM images WHERE file_id=?", (file_id,))
-            self._db.commit()
+        return True
 
 
 class SearxngClient:
