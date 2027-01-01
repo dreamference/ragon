@@ -560,7 +560,7 @@ class ModelGate:
         """
         path = GATE_DIR.with_name(CHANGE_LOCK)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock.holding(path, wait_s):
+        with FileLock.holding(path, wait_s=wait_s):
             yield
 
     @classmethod
