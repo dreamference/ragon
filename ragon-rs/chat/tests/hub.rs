@@ -936,23 +936,19 @@ async fn a_late_end_of_an_answer_already_read_back_does_not_end_the_next_questio
     };
     let mut rig = rig("late-end", script, false, |_| {});
     rig.inbound.send(text(CHAT, "The capital of France?")).unwrap();
-    settle().await;
+    assert_eq!(next(&mut rig.telegram).await, Outbound::Draft { chat: CHAT.into(), text: String::new() });
     rig.events.send(json!({ "method": CONNECTED })).unwrap();
-    settle().await;
+    assert_eq!(next_settled(&mut rig.telegram).await, Outbound::TurnEnded { chat: CHAT.into() });
+    assert_eq!(next_settled(&mut rig.telegram).await, Outbound::Message { chat: CHAT.into(), markdown: "Paris.".into() });
+
     rig.inbound.send(text(CHAT, "And of Spain?")).unwrap();
-    settle().await;
+    assert_eq!(next(&mut rig.telegram).await, Outbound::Draft { chat: CHAT.into(), text: String::new() });
     for turn in [ended("tu1", "Paris."), ended("tu2", "Madrid.")] {
         rig.events.send(json!({ "method": "turn/completed", "params": { "threadId": "th1", "turn": turn } })).unwrap();
     }
-    settle().await;
-    let mut answers = Vec::new();
-    while let Ok(out) = rig.telegram.try_recv() {
-        if let Outbound::Message { markdown, .. } = out {
-            answers.push(markdown);
-        }
-    }
+    assert_eq!(next_settled(&mut rig.telegram).await, Outbound::TurnEnded { chat: CHAT.into() });
+    assert_eq!(next_settled(&mut rig.telegram).await, Outbound::Message { chat: CHAT.into(), markdown: "Madrid.".into() });
     assert_eq!(rig.log.params("turn/start").len(), 2);
-    assert_eq!(answers, ["Paris.", "Madrid."]);
 }
 
 /// `thread/turns/list` as the app-server answers it one look after another; the last one stays.
