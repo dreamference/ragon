@@ -569,6 +569,11 @@ def test_a_node_that_is_held_or_gone_costs_no_request(machines):
     second.start()
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=TimeoutError,
+    reason="bug #5695: the client times out during a slow replacement",
+)
 def test_a_node_killed_in_the_middle_of_a_request_is_replaced_and_the_other_is_named(machines):
     front, a, b = machines
     home = front.turn("s1")
@@ -579,8 +584,17 @@ def test_a_node_killed_in_the_middle_of_a_request_is_replaced_and_the_other_is_n
         front.until(lambda: first.engine.running == 1)
         assert front.turn("s2") == second.engine.model, "the other node is there to take over"
         before = len(second.engine.bodies)
+        second.engine.free.clear()
+        # A busy replacement starts the stream but needs longer to finish it.
+        resume = threading.Timer(21, second.engine.free.set)
         first.process.kill()
-        answer = b"".join(iter(lambda: asked.recv(65536), b""))
+        resume.start()
+        try:
+            answer = b"".join(iter(lambda: asked.recv(65536), b""))
+        finally:
+            resume.cancel()
+            resume.join()
+            second.engine.free.set()
         front.until(lambda: first.engine.left == 1)
     assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer, answer
     assert set(re.findall(rb'"model": "([^"]+)"', answer)) == {second.engine.model.encode()}

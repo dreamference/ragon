@@ -599,12 +599,18 @@ def test_a_hung_worker_does_not_outlast_the_hold(pair: Spark) -> None:
     pair.complete()
 
 
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #5695: hold can end before links are sampled"
+)
 def test_a_lost_network(pair: Spark) -> None:
     """The link says nothing more, and nothing new gets through: both boxes end the hold by themselves."""
     silent = 10
     pair.times(hold_s=60, silent_s=silent)
     assert pair("ship")[0] == 0
     driver = running(pair)
+    # Give the rig time to advance while the test thread is descheduled.
+    with suppress(subprocess.TimeoutExpired):
+        driver.wait(20)
     (pair.root / "down").touch()
     links = pair.processes("ssh", "hold")
     assert len(links) == 2
