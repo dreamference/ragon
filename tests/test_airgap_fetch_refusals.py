@@ -554,9 +554,10 @@ BROKEN = {
 
 
 @pytest.fixture
-def hub(tmp_path, monkeypatch):
-    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
-    return tmp_path
+def hub(tmp_path_factory, monkeypatch):
+    cache = tmp_path_factory.mktemp("hub")
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    return cache
 
 
 def _vllm_command(monkeypatch, speculative=None):
