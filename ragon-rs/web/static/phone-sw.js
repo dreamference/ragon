@@ -4,14 +4,15 @@
 const ID = /^[A-Za-z0-9._:-]{1,200}$/;
 const id = (value) => typeof value === "string" && ID.test(value);
 
-// Whether a visible phone page says it has the event itself. No answer in time is a no.
+// Whether a visible phone page says it heard this very turn end. No answer in time, or a page that
+// cannot be asked, is a no.
 function handled(page, m) {
   return new Promise((resolve) => {
     const { port1, port2 } = new MessageChannel();
     const end = (yes) => { clearTimeout(timer); port1.close(); resolve(yes); };
     const timer = setTimeout(() => end(false), 2000);
     port1.onmessage = (e) => end(e.data === true);
-    page.postMessage({ type: "ragon-handled", host: m.host, thread: m.thread, kind: m.kind }, [port2]);
+    try { page.postMessage({ type: "ragon-handled", host: m.host, thread: m.thread, turn: m.turn }, [port2]); } catch (_) { end(false); }
   });
 }
 
@@ -26,7 +27,8 @@ self.addEventListener("push", (event) => {
       if ([401, 403, 404].includes(r.status) || (r.ok && (await r.json())?.allowed !== true)) return;
     } catch (_) { /* not reachable now */ }
     // A visible phone page may be disconnected or listening to another host: only its answer counts.
-    const pages = (await self.clients.matchAll({ type: "window", includeUncontrolled: true }))
+    // Without the turn's id there is nothing to ask: which approval waits is not known to the node.
+    const pages = m.kind !== "turn" || !id(m.turn) ? [] : (await self.clients.matchAll({ type: "window", includeUncontrolled: true }))
       .filter((c) => c.visibilityState === "visible" && new URL(c.url).pathname === "/phone");
     if ((await Promise.all(pages.map((page) => handled(page, m)))).includes(true)) return;
     const body = m.kind === "approval" ? "An approval is waiting." : "A turn finished.";

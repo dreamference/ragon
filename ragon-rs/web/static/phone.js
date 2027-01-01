@@ -21,7 +21,7 @@
   // What came before in the attached session: the node sends it in parts, when asked. The answers of
   // the turns in `followed`, heard from their start, are in the log already.
   const followed = new Set();
-  // Thread -> when this page heard its turn end: what it answers the worker with, once.
+  // Thread and turn -> when this page heard it end: what it answers the worker with, once.
   const finished = new Map();
   let past = null;
   // Notifications: off until the user switches them on here. This node pushes them to the browser, so
@@ -417,12 +417,12 @@
       await worker.showNotification("Ragon", { body, tag: [kind, host || "", id].join("|"), renotify: true, data: { host, thread: id } });
     } catch { say($("notifyout"), "Could not show the notification."); }
   }
-  // The worker asks whether this page has the event a push names, on a connection that still stands.
+  const turnKey = (t, turn) => JSON.stringify([t, turn]);
+  // The worker asks whether this page heard the turn a push names end, on a connection that still stands.
   function has(asked) {
     if (stopped || document.hidden || asked.host !== host) return false;
-    if (asked.kind === "approval") return Boolean(approvals.get(asked.thread)?.size);
-    const at = finished.get(asked.thread);
-    return finished.delete(asked.thread) && Date.now() - at < HANDLED_MS;
+    const key = turnKey(asked.thread, asked.turn), at = finished.get(key);
+    return finished.delete(key) && Date.now() - at < HANDLED_MS;
   }
   // A tap on a notification opens exactly the computer and the thread it names, or nothing.
   async function open(id, on) {
@@ -557,9 +557,10 @@
     } else if (m.method === "turn/started" && m.params) {
       if (followed.size < MAX_ENDED) followed.add(m.params.turn?.id);
     } else if (m.method === "turn/completed" && m.params) {
-      const t = threadOf(m);
+      // A message cut for its size keeps the turn's id as `turnId` (sync_live.rs).
+      const t = threadOf(m), turn = m.params.turn?.id ?? m.params.turnId;
       if (finished.size >= MAX_THREADS) finished.delete(finished.keys().next().value);
-      finished.set(t, Date.now());
+      if (typeof turn === "string") finished.set(turnKey(t, turn), Date.now());
       if (m.params.turn?.status !== "interrupted") notify("turn", t);
     } else if (m.method === "item/agentMessage/delta" && m.params) {
       const t = threadOf(m);
