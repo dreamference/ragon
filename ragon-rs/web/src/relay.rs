@@ -91,6 +91,8 @@ pub struct ActiveTurnWatch {
     /// Set for good once the last page following the turn closed: from then on the watch itself, not a
     /// page's connection, says that the thread is busy.
     pub unfollowed: bool,
+    /// Followers of the server's own in a row that found nothing listening.
+    pub unreached: u32,
     pub watch: RepoWatch,
 }
 
