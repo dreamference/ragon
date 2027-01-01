@@ -454,6 +454,40 @@ def hosted_figure_problems(name: str, text: str, language: str = "en") -> list[s
     return problems
 
 
+def candidate_notes(path: Path, version: str) -> str:
+    """Render a candidate's notes and its versioned known issues.
+
+    Args:
+        path: The release notes spec.
+        version: The release version.
+
+    Returns:
+        The complete text of the candidate draft.
+
+    Raises:
+        ReleaseNotesError: The notes or known issues are missing or unfinished.
+    """
+    notes = render(path)
+    if version == "0.9.12":
+        # The existing notes already record this release's known issues in the draft body.
+        _, heading, issues = notes.partition("\n### Known issues\n")
+        if not heading or not issues.strip():
+            raise ReleaseNotesError(f"{path}: the Known issues section is missing or empty")
+        return notes
+
+    known_issues = path.with_name(f"DREAMFERENCE_KNOWN_ISSUES_{version}.md")
+    try:
+        issues = known_issues.read_text(encoding="utf-8").strip("\n")
+    except (OSError, UnicodeError) as error:
+        raise ReleaseNotesError(f"{known_issues}: cannot read known issues") from error
+    if not issues.strip():
+        raise ReleaseNotesError(f"{known_issues}: known issues are empty")
+    problem = unfinished(issues.splitlines())
+    if problem:
+        raise ReleaseNotesError(f"{known_issues}: {problem}")
+    return f"{notes}\n### Known issues\n\n{issues}\n"
+
+
 def bundle_dir(version: str, root: Optional[Path] = None) -> Path:
     """The folder of a version's localized notes.
 
@@ -611,7 +645,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--out", type=Path, help="write the description here instead of standard output"
     )
+    parser.add_argument(
+        "--candidate", action="store_true", help="include the version's required known issues"
+    )
     args = parser.parse_args(argv)
+    if args.candidate and not args.version:
+        parser.error("--candidate requires --version")
     if args.check_bundle or args.check_row:
         if args.check_bundle:
             folder = bundle_dir(args.check_bundle)
@@ -635,7 +674,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1 if problems else 0
     path = args.spec if args.spec else spec_path(args.version or args.check_translations)
     try:
-        notes = render(path)
+        notes = candidate_notes(path, args.version) if args.candidate else render(path)
     except ReleaseNotesError as error:
         print(f"release notes: {error}", file=sys.stderr)
         return 1

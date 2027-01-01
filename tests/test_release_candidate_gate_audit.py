@@ -104,8 +104,11 @@ def run_candidate_stage(
     (tmp_path / "ragon-rs").symlink_to(REPO / "ragon-rs", target_is_directory=True)
     specs = tmp_path / "specs"
     specs.mkdir()
+    description = "Release description.\n"
+    if version == "0.9.12":
+        description += "\n### Known issues\n\n- The preview needs a restart.\n"
     (specs / f"DREAMFERENCE_RELEASE_{version}.md").write_text(
-        "# Notes\n\n---\n\nRelease description.\n\n---\n", encoding="utf-8"
+        f"# Notes\n\n---\n\n{description}\n---\n", encoding="utf-8"
     )
     if known_issues is not None:
         (specs / f"DREAMFERENCE_KNOWN_ISSUES_{version}.md").write_text(
@@ -183,7 +186,9 @@ def test_ordinary_dispatch_makes_the_same_0912_draft(tmp_path: Path) -> None:
     assert arguments[arguments.index("--target") + 1] == "a" * 40
     assert arguments[arguments.index("--notes-file") + 1] == "notes.md"
     assert arguments[-1] == "SHA256SUMS"
-    assert (tmp_path / "draft-notes").read_text(encoding="utf-8") == "Release description.\n"
+    assert (tmp_path / "draft-notes").read_text(encoding="utf-8") == (
+        "Release description.\n\n### Known issues\n\n- The preview needs a restart.\n"
+    )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="candidate staging targets bash on Linux")

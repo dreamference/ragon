@@ -56,7 +56,7 @@ if grep -Fxq "$tag" <<<"$existing"; then
   echo "For an incomplete, unproven candidate, confirm that no proof or promotion is in progress, then delete only the draft release and rerun staging. See docs/dev/release-on-green.md." >&2
   exit 1
 fi
-python3 scripts/release_notes.py --version "$RELEASE_VERSION" > notes.md
+python3 scripts/release_notes.py --version "$RELEASE_VERSION" --candidate > notes.md
 if [[ "${CANDIDATE_TRIAL:-false}" == "true" ]]; then
   python3 scripts/promotion_checksums.py verify payload SHA256SUMS
   {

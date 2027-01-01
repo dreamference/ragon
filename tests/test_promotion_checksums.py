@@ -229,6 +229,7 @@ def test_the_stage_step_misses_no_file_of_the_last_release(
     (tmp_path / "specs").mkdir()
     notes = ROOT / "specs/DREAMFERENCE_RELEASE_0.9.12.md"
     shutil.copy(notes, tmp_path / f"specs/DREAMFERENCE_RELEASE_{version}.md")
+    (tmp_path / f"specs/DREAMFERENCE_KNOWN_ISSUES_{version}.md").write_text("- Known slow start.\n", newline="\n")
     (tmp_path / "old-names").write_text("\n".join(old) + "\n", newline="\n")
     # Neither a draft nor a pre-release is the release before this one.
     stable = [
