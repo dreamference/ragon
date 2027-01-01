@@ -33,6 +33,20 @@ py="$fixture/node/bin/python"
 "$py" -m pip --isolated install --index-url https://pypi.org/simple --upgrade --no-cache-dir "$wheel"
 "$py" -m pip --isolated check
 
+# Check that a release with generated notes still schedules the wheel proof.
+git -C "$RUN_REPO" show "$RUN_HEAD:.github/workflows/release-build.yml" |
+    "$py" -c '
+import sys
+
+import yaml
+
+jobs = yaml.safe_load(sys.stdin)["jobs"]
+for name in ("python-dist", "python-node-wheel"):
+    condition = jobs.get(name, {}).get("if")
+    if condition != "${{ !failure() && !cancelled() }}":
+        sys.exit(f"{name}: wrong release-notes skip condition: {condition!r}")
+'
+
 admin="$fixture/node/bin/ragon-admin"
 export PATH="$fixture/node/bin:$PATH"
 "$admin" --help
