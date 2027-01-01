@@ -56,6 +56,8 @@ SIGNAL_REFUSAL = (
 
 # The real comparison of the live bridge with the tested build; the `live` fixture replaces it.
 OTHER_DAEMON = signal_device.other_daemon
+DEFAULT, WORK = "ragon-signal.service", "ragon-signal@work.service"
+MATCHED = "installed (matched to the merge)"
 
 
 def _signal(tmp_path, *texts):
@@ -248,7 +250,7 @@ def live(tmp_path, monkeypatch):
     (tmp_path / "signal").mkdir()
     monkeypatch.setattr(signal_device, "own_number", lambda data: "+15550000000")
     # The daemon that answers is the tested build's, unless a test says otherwise.
-    monkeypatch.setattr(signal_device, "other_daemon", lambda ragon: None, raising=False)
+    monkeypatch.setattr(signal_device, "other_daemon", lambda *args: None, raising=False)
     return live_run
 
 
@@ -269,6 +271,12 @@ def _breaks(*args, **kwargs):
     raise RuntimeError(f"broken by {SECRET}")
 
 
+def _device(name=None, close=lambda: None):
+    """The harness's Signal device, which sees the bridge's device under this name."""
+    found = None if name is None else 2
+    return SimpleNamespace(find_bridge=lambda: found, bridge_name=name, close=close)
+
+
 def _green(messenger):
     name = "rich answer" if messenger == "telegram" else "rich answer (styles)"
 
@@ -282,7 +290,7 @@ def _green(messenger):
 def test_a_signal_device_that_breaks_leaves_a_red_report(
     tmp_path, monkeypatch, capsys, live, broken
 ):
-    device = _breaks if broken == "start" else lambda *args: SimpleNamespace(close=_breaks)
+    device = _breaks if broken == "start" else lambda *args: _device(close=_breaks)
     monkeypatch.setattr(signal_suite, "SignalRpc", device)
     monkeypatch.setattr(
         signal_suite, "SignalSuite", lambda *args: SimpleNamespace(run_all=lambda: None)
@@ -431,6 +439,69 @@ def test_a_nightly_run_that_never_came_is_reported_by_the_other_timer(
     assert len(found) == (0 if hours is None else 3 if red else 2)
 
 
+def _at(monkeypatch, hours):
+    """Moves the clock on by these hours, from now."""
+    now = time.time() + hours * 3600
+    monkeypatch.setattr(time, "time", lambda: now)
+
+
+@pytest.fixture
+def nightly(tmp_path, monkeypatch, live):
+    """`run(source)`: a green run of the published release, or of the build of a merge."""
+    monkeypatch.setattr(live, "tested_build", _load_suite_run().tested_build)
+    monkeypatch.setattr(
+        release, "install_latest", lambda *args: release.Release(tmp_path / "no-ragon", "v9.9.9")
+    )
+    monkeypatch.setattr(bridge, "RAGON", tmp_path / "no-ragon")
+    monkeypatch.setattr(gate.AfterMerge, "check", lambda self, start: 0)
+    monkeypatch.setattr(live, "run_telegram", _green("telegram"))
+    monkeypatch.setattr(live, "run_signal", _green("signal"))
+
+    def run(source="release"):
+        if source == MATCHED:
+            (tmp_path / "state" / release.USE_INSTALLED).write_text("x")
+        assert _run(live) == 0
+        assert _latest(tmp_path)["build"]["source"] == source
+
+    return run
+
+
+def _timer(monkeypatch, live_run):
+    monkeypatch.setattr(sys, "argv", ["run.py", "after-merge"])
+    assert live_run.main() == 0
+
+
+def test_a_run_after_a_merge_does_not_stand_for_the_nightly_one(monkeypatch, live, nightly):
+    nightly()
+    _at(monkeypatch, 20)
+    nightly(MATCHED)
+    _timer(monkeypatch, live)
+    assert not gate.marker_path().exists()
+    _at(monkeypatch, 11)
+    _timer(monkeypatch, live)
+    assert "harness: the run" in gate.marker_path().read_text()
+
+
+def test_a_missed_night_stays_visible_until_a_nightly_run_comes(
+    tmp_path, monkeypatch, live, nightly
+):
+    nightly()
+    _at(monkeypatch, 31)
+    _timer(monkeypatch, live)
+    _at(monkeypatch, 1)
+    nightly(MATCHED)
+    assert gate.marker_path().exists(), "main's green says nothing of the night"
+    # Reported again after another night, not every quarter hour.
+    written = len(list((tmp_path / "cache" / "reports").iterdir()))
+    _timer(monkeypatch, live)
+    assert len(list((tmp_path / "cache" / "reports").iterdir())) == written
+    _at(monkeypatch, 31)
+    _timer(monkeypatch, live)
+    assert _latest(tmp_path)["exit_code"] == 1
+    nightly()
+    assert not gate.marker_path().exists()
+
+
 # Two runs at once -----------------------------------------------------------------------------------
 
 
@@ -497,64 +568,109 @@ def test_a_release_that_could_not_be_installed_is_never_green(tmp_path, monkeypa
     assert _run(live) == 3
 
 
-@pytest.mark.parametrize("daemon", ["same", "other", "missing", "not restarted"])
-def test_signal_counts_only_when_the_tested_builds_daemon_answered(tmp_path, monkeypatch, daemon):
-    live = _load_suite_run()
-    for name in ("telegram", "signal", "cache"):
-        monkeypatch.setattr(live.paths, f"{name}_dir", lambda name=name: tmp_path / name)
-    monkeypatch.setattr(gate, "state_dir", lambda: tmp_path / "state")
-    monkeypatch.setattr(signal_device, "own_number", lambda data: "+15550000000")
-    monkeypatch.setattr(
-        signal_suite, "SignalRpc", lambda *args: SimpleNamespace(close=lambda: None)
-    )
-    monkeypatch.setattr(
-        signal_suite,
-        "SignalSuite",
-        lambda rpc, root, cache, run, queue: SimpleNamespace(run_all=lambda: _green("signal")(run)),
-    )
-    (tmp_path / "signal").mkdir()
-    tested = tmp_path / "bin" / "ragon"
-    tested.parent.mkdir()
-    tested.write_text("ragon")
-    (tested.parent / "ragon-signal").write_text("built")
-    monkeypatch.setattr(live, "tested_build", lambda cache: {"source": "release"})
-    monkeypatch.setattr(bridge, "RAGON", tested)
-    running = tmp_path / "daemon"
-    if daemon != "missing":
-        running.write_text("older" if daemon == "other" else "built")
-    started = time.time() + (-3600 if daemon == "not restarted" else 3600)
-    monkeypatch.setattr(signal_device, "DAEMON", running, raising=False)
-    monkeypatch.setattr(signal_device, "daemon_started", lambda: started, raising=False)
-    assert _run(live, "signal") == (0 if daemon == "same" else 3)
+@pytest.fixture
+def daemons(tmp_path, monkeypatch, live):
+    """The bridges of this machine: the tested build's program, and two units that run it.
 
-
-@pytest.mark.parametrize("meanwhile", ["nothing", "restarted", "replaced"])
-def test_a_daemon_changed_during_the_exchange_did_not_prove_the_build(
-    tmp_path, monkeypatch, live, meanwhile
-):
-    tested, running = tmp_path / "ragon", tmp_path / "daemon"
-    for path in (tested, tested.with_name("ragon-signal"), running):
+    systemctl and the status files are stand-ins; `device` is the name of the one that answers.
+    """
+    built = tmp_path / "built"
+    built.mkdir()
+    for path in (built / "ragon", built / "ragon-signal", tmp_path / "daemon"):
         path.write_text("built")
-    started = [time.time() + 3600]
-    monkeypatch.setattr(bridge, "RAGON", tested)
-    monkeypatch.setattr(signal_device, "DAEMON", running)
-    monkeypatch.setattr(signal_device, "daemon_started", lambda: started[0])
+    monkeypatch.setattr(bridge, "RAGON", built / "ragon")
+    monkeypatch.setattr(signal_device, "DAEMON", tmp_path / "daemon")
+    monkeypatch.setattr(signal_device, "RUNTIME", tmp_path / "run", raising=False)
     monkeypatch.setattr(signal_device, "other_daemon", OTHER_DAEMON)
-    monkeypatch.setattr(
-        signal_suite, "SignalRpc", lambda *args: SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr(signal_device.platform, "node", lambda: "node-a")
+    later = int(time.time()) + 3600
+    there = SimpleNamespace(
+        device="Ragon (node-a)",
+        program=tmp_path / "daemon",
+        started={DEFAULT: later, WORK: later},
+        pid={DEFAULT: 11, WORK: 12},
+        runs={DEFAULT: tmp_path / "daemon", WORK: tmp_path / "daemon"},
+        heard={"ragon-signal": 3600, "ragon-signal-work": 3600},
+        meanwhile=lambda: None,
     )
+    real = subprocess.run
+
+    def systemctl(argv, **kwargs):
+        if argv[0] != "systemctl":
+            return real(argv, **kwargs)
+        unit = argv[2]
+        if "--value" in argv:
+            return SimpleNamespace(returncode=0, stdout=f"@{there.started[unit]}\n")
+        shown = (
+            f"MainPID={there.pid[unit]}\nExecMainStartTimestamp=@{there.started[unit]}\n"
+            f"ExecStart={{ path={there.runs[unit]} ; argv[]=serve }}\n"
+        )
+        return SimpleNamespace(returncode=0, stdout=shown)
+
+    monkeypatch.setattr(subprocess, "run", systemctl)
+    monkeypatch.setattr(signal_suite, "SignalRpc", lambda *args: _device(there.device))
 
     def suite(rpc, root, cache, run, queue):
         def run_all():
             _green("signal")(run)
-            if meanwhile == "restarted":
-                started[0] += 60
-            if meanwhile == "replaced":
-                running.write_text("another")
+            for folder, after in there.heard.items():
+                (tmp_path / "run" / folder).mkdir(parents=True)
+                status = {"lastOwnerMessageMs": (time.time() + after) * 1000}
+                (tmp_path / "run" / folder / "status.json").write_text(json.dumps(status))
+            there.meanwhile()
 
         return SimpleNamespace(run_all=run_all)
 
     monkeypatch.setattr(signal_suite, "SignalSuite", suite)
+    return there
+
+
+@pytest.mark.parametrize("unit", [DEFAULT, WORK])
+@pytest.mark.parametrize(
+    "daemon", ["same", "other", "missing", "not restarted", "another program", "stopped"]
+)
+def test_signal_counts_only_when_the_tested_builds_daemon_answered(live, daemons, daemon, unit):
+    """The other unit always runs the tested build: it is not the one that answers."""
+    daemons.device = "Ragon (node-a)" if unit == DEFAULT else "Ragon (node-a, work)"
+    if daemon == "other":
+        daemons.program.write_text("older")
+    if daemon == "missing":
+        daemons.program.unlink()
+    if daemon == "not restarted":
+        daemons.started[unit] -= 7200
+    if daemon == "another program":
+        daemons.runs[unit] = "/opt/else/ragon-signal"
+    if daemon == "stopped":
+        daemons.pid[unit] = 0
+    assert _run(live, "signal") == (0 if daemon == "same" else 3)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["Ragon (node-b)", "Ragon (node-b, work)", "Ragon (work)", "Ragon", "Ragon (node-a, W)"],
+)
+def test_a_bridge_whose_unit_cannot_be_told_proves_no_build(tmp_path, live, daemons, device):
+    daemons.device = device
+    assert _run(live, "signal") == 3
+    assert device not in (tmp_path / "cache" / "reports" / "latest.md").read_text()
+
+
+def test_a_unit_that_took_no_message_of_this_run_did_not_answer_it(live, daemons):
+    daemons.heard["ragon-signal"] = -3600
+    assert _run(live, "signal") == 3
+
+
+@pytest.mark.parametrize("meanwhile", ["nothing", "restarted", "another process", "replaced"])
+def test_a_daemon_changed_during_the_exchange_did_not_prove_the_build(live, daemons, meanwhile):
+    def change():
+        if meanwhile == "restarted":
+            daemons.started[DEFAULT] += 60
+        if meanwhile == "another process":
+            daemons.pid[DEFAULT] += 1
+        if meanwhile == "replaced":
+            daemons.program.write_text("another")
+
+    daemons.meanwhile = change
     assert _run(live, "signal") == (0 if meanwhile == "nothing" else 3)
 
 
@@ -575,6 +691,47 @@ def test_another_messengers_green_does_not_clear_telegrams_marker(
     assert gate.marker_path().exists() == (proven == "signal")
 
 
+RELEASE, MERGE = {"source": "release"}, {"source": MATCHED}
+
+
+@pytest.mark.parametrize(
+    ("red", "green", "cleared"),
+    [
+        (RELEASE, RELEASE, True),
+        (MERGE, MERGE, True),
+        (RELEASE, MERGE, True),
+        (MERGE, RELEASE, False),
+    ],
+)
+def test_the_releases_green_does_not_clear_mains_failure(tmp_path, live, red, green, cleared):
+    """Main has every fix of the release; the release does not have main's newest fault."""
+    gate.update_marker(1, tmp_path / "r.md", ["telegram: rich answer"], red)
+    gate.update_marker(0, tmp_path / "g.md", [], green)
+    assert gate.marker_path().exists() != cleared
+
+
+def test_a_second_failure_does_not_hide_the_first(tmp_path, live):
+    md = tmp_path / "r.md"
+    gate.update_marker(1, md, ["telegram: rich answer"], RELEASE)
+    gate.update_marker(1, md, ["signal: search"], RELEASE, ())
+    assert "telegram: rich answer" in gate.marker_path().read_text()
+    assert gate.update_marker(0, md, [], RELEASE, ("signal",)) == "kept"
+    assert "telegram: rich answer" in gate.marker_path().read_text()
+    assert "signal: search" not in gate.marker_path().read_text()
+    assert gate.update_marker(0, md, [], RELEASE, ("telegram",)) == "cleared"
+
+
+@pytest.mark.parametrize(("source", "kept"), [(MATCHED, True), ("release", False)])
+def test_a_marker_from_before_the_list_keeps_its_build(tmp_path, live, source, kept):
+    gate.state_dir().mkdir(parents=True, exist_ok=True)
+    gate.marker_path().write_text(
+        "The live messenger test failed: no patch release until a green run.\nreport: r.md\n"
+        f"failed: telegram: rich answer\nat: 2027-01-01T00:00:00Z\nsource: {source}\n"
+    )
+    gate.update_marker(0, tmp_path / "g.md", [], RELEASE)
+    assert gate.marker_path().exists() == kept
+
+
 # The after-merge trigger ----------------------------------------------------------------------------
 
 
@@ -593,6 +750,9 @@ def merged(tmp_path, monkeypatch):
     monkeypatch.setattr(gate, "state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(gate, "installed_stamp", lambda: "key")
     monkeypatch.setattr(gate.AfterMerge, "checkout_key", lambda self: "key")
+    monkeypatch.setattr(
+        gate.AfterMerge, "accounts_service_has", lambda self, commit: True, raising=False
+    )
     origin, checkout = tmp_path / "origin", tmp_path / "checkout"
     origin.mkdir()
     _git(origin, "init", "-q", "-b", "main")
@@ -628,6 +788,62 @@ def test_a_merge_the_bridges_depend_on_starts_the_check(merged, path, runs):
     trigger.check(lambda: started.append(path) or 0)
     trigger.check(lambda: started.append(path) or 0)
     assert len(started) == runs
+
+
+def test_an_accounts_change_waits_for_the_running_service(merged, monkeypatch):
+    """The installed build's stamp does not hash the accounts service."""
+    trigger, merge = merged
+    has = [False]
+    monkeypatch.setattr(
+        gate.AfterMerge, "accounts_service_has", lambda self, commit: has[0], raising=False
+    )
+    started = []
+    merge("dreamference/accounts/service.py")
+    trigger.check(lambda: started.append("accounts") or 0)
+    assert started == []
+    # A bridge change is tested meanwhile, and does not pass the accounts change off as tested.
+    merge("ragon-rs/chat/src/hub.rs")
+    trigger.check(lambda: started.append("chat") or 0)
+    trigger.check(lambda: started.append("again") or 0)
+    assert started == ["chat"]
+    has[0] = True
+    trigger.check(lambda: started.append("accounts") or 0)
+    trigger.check(lambda: started.append("again") or 0)
+    assert started == ["chat", "accounts"]
+
+
+@pytest.mark.parametrize("case", ["same", "older file", "file missing", "not restarted", "no unit"])
+def test_the_running_accounts_service_is_compared_with_the_commit(tmp_path, monkeypatch, case):
+    repo, site = tmp_path / "repo", tmp_path / "site"
+    for root in (repo, site):
+        (root / "dreamference" / "accounts").mkdir(parents=True)
+        (root / "dreamference" / "__init__.py").write_text("")
+        for name in ("__init__.py", "service.py"):
+            (root / "dreamference" / "accounts" / name).write_text(f"NAME = {name!r}\n")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "start")
+    if case == "older file":
+        (site / "dreamference" / "accounts" / "service.py").write_text("NAME = 'older'\n")
+    if case == "file missing":
+        (site / "dreamference" / "accounts" / "service.py").unlink()
+    python = tmp_path / "python"
+    python.write_text(f'#!/bin/sh\nPYTHONPATH={site} exec {sys.executable} "$@"\n')
+    python.chmod(0o755)
+    started = int(time.time()) + (-3600 if case == "not restarted" else 3600)
+    real = subprocess.run
+
+    def systemctl(argv, **kwargs):
+        if argv[0] != "systemctl":
+            return real(argv, **kwargs)
+        if case == "no unit":
+            return SimpleNamespace(returncode=0, stdout="ExecMainStartTimestamp=\n")
+        shown = f"ExecStart={{ path={python} ; argv[]=x }}\nExecMainStartTimestamp=@{started}\n"
+        return SimpleNamespace(returncode=0, stdout=shown)
+
+    monkeypatch.setattr(subprocess, "run", systemctl)
+    monkeypatch.setattr(gate, "state_dir", lambda: tmp_path / "state")
+    assert gate.AfterMerge(repo).accounts_service_has("HEAD") == (case == "same")
 
 
 @pytest.mark.parametrize("unfinished", [3, 15])

@@ -39,7 +39,7 @@ def receipt(tmp_path, monkeypatch):
     for name in ("telegram", "signal", "cache"):
         monkeypatch.setattr(live.paths, f"{name}_dir", lambda name=name: tmp_path / name)
     monkeypatch.setattr(gate, "state_dir", lambda: tmp_path / "state")
-    monkeypatch.setattr(signal_device, "other_daemon", lambda ragon: None, raising=False)
+    monkeypatch.setattr(signal_device, "other_daemon", lambda *args: None, raising=False)
     monkeypatch.setattr(bridge, "RAGON", tmp_path / "ragon")
 
     def made(telegram, signal, *options) -> Path:
@@ -59,17 +59,37 @@ def receipt(tmp_path, monkeypatch):
 GREEN = (_half("telegram", "pass"), _half("signal", "pass", "rich answer (styles)"))
 
 
+# Runs the gate at the time the tests' clock shows, which a waiting run moves on.
+AT = "import runpy, sys, time; now = float(sys.argv.pop(1)); time.time = lambda: now; "
+AT += "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"
+
+
 def _gate(path: Path | None = None, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
     named = ["--receipt", str(path)] if path else []
     clean = {k: v for k, v in os.environ.items() if k != "MESSENGER_LIVE_RECEIPT"}
     return subprocess.run(
-        [sys.executable, "-I", str(GATE), *named, *(args or ("--commit", COMMIT))],
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            AT,
+            str(time.time()),
+            str(GATE),
+            *named,
+            *(args or ("--commit", COMMIT)),
+        ],
         capture_output=True,
         text=True,
         env={**clean, **env},
         timeout=60,
         check=False,
     )
+
+
+def _handed(text: str, seconds: int = HOUR) -> str:
+    """The receipt as the runner hands it over, good for this long."""
+    until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + seconds))
+    return json.dumps({**json.loads(text), "valid_until": until})
 
 
 def _refused(done: subprocess.CompletedProcess[str], why: str) -> None:
@@ -82,7 +102,9 @@ def test_a_fresh_green_run_of_the_packaged_commit_is_accepted(receipt):
     done = _gate(path)
     assert done.returncode == 0, done.stdout + done.stderr
     # GitHub's runners cannot see the box: they get the receipt as a repository variable.
-    assert _gate(None, MESSENGER_LIVE_RECEIPT=path.read_text()).returncode == 0
+    assert _gate(None, MESSENGER_LIVE_RECEIPT=_handed(path.read_text())).returncode == 0
+    _refused(_gate(None, MESSENGER_LIVE_RECEIPT=_handed(path.read_text(), -1)), "not stood by it")
+    _refused(_gate(None, MESSENGER_LIVE_RECEIPT=path.read_text()), "until when")
 
 
 @pytest.mark.parametrize(
@@ -164,6 +186,10 @@ def variable(tmp_path, monkeypatch):
     )
     (bin_dir / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    # Nobody waits here: a sleep moves the clock on.
+    real, slept = time.time, []
+    monkeypatch.setattr(time, "time", lambda: real() + sum(slept))
+    monkeypatch.setattr(time, "sleep", slept.append)
     (tmp_path / "state").mkdir()
     (tmp_path / "state" / "receipt-repo").write_text("example/product\n")
     return lambda: [p.read_text() for p in sorted(values.iterdir())]
@@ -191,11 +217,77 @@ def test_a_run_withdraws_the_last_green_before_it_asks_anything(receipt, variabl
     assert variable()[-1] == during[0], "a killed run leaves no green behind"
 
 
-def test_a_green_that_cannot_be_withdrawn_is_a_red_run(receipt, variable, tmp_path):
+@pytest.mark.parametrize("telegram", ["pass", "fail"])
+def test_a_green_that_cannot_be_withdrawn_lets_no_release_out(
+    receipt, variable, tmp_path, telegram
+):
     receipt(*GREEN)
     (tmp_path / "offline").touch()
-    path = receipt(*GREEN)
+    while_asked = []
+
+    def half(run, *args):
+        while_asked.append(_gate(None, MESSENGER_LIVE_RECEIPT=variable()[-1]))
+        _half("telegram", telegram)(run)
+
+    path = receipt(half, GREEN[1])
     _refused(_gate(path), "exit 1")
+    # The repository still holds the older green of this very commit, unchanged.
+    [older] = {text for text in variable() if '"telegram": "pass"' in text}
+    assert variable()[-1] == older
+    _refused(while_asked[0], "not stood by it")
+    _refused(_gate(None, MESSENGER_LIVE_RECEIPT=variable()[-1]), "not stood by it")
+
+
+def test_a_run_waits_for_a_copy_of_the_green_that_a_release_job_holds(receipt, variable):
+    receipt(*GREEN)
+    copy, asked = variable()[-1], []
+    assert _gate(None, MESSENGER_LIVE_RECEIPT=copy).returncode == 0
+
+    def half(run, *args):
+        asked.append(_gate(None, MESSENGER_LIVE_RECEIPT=copy))
+
+    receipt(half, GREEN[1])
+    _refused(asked[0], "not stood by it")
+
+
+def _tick(monkeypatch, minutes: int) -> None:
+    """The quarter-hourly timer's turn, this many minutes on."""
+    time.sleep(minutes * 60)
+    monkeypatch.setattr(gate.AfterMerge, "check", lambda self, start: 0)
+    monkeypatch.setattr(sys, "argv", ["run.py", "after-merge"])
+    assert _load_suite_run().main() == 0
+
+
+def test_the_box_stands_by_its_green_until_a_later_run_begins(
+    receipt, variable, tmp_path, monkeypatch
+):
+    receipt(*GREEN)
+    for _ in range(8):
+        _tick(monkeypatch, 15)
+        assert _gate(None, MESSENGER_LIVE_RECEIPT=variable()[-1]).returncode == 0
+
+    def killed(run, *args):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        receipt(killed, GREEN[1])
+    _tick(monkeypatch, 15)
+    _refused(_gate(None, MESSENGER_LIVE_RECEIPT=variable()[-1]), "telegram: missing")
+
+
+def test_a_green_that_was_not_taken_is_handed_over_at_the_next_turn(
+    receipt, variable, tmp_path, monkeypatch
+):
+    def offline_after(run, *args):
+        (tmp_path / "offline").touch()
+        GREEN[1](run)
+
+    receipt(GREEN[0], offline_after)
+    _refused(_gate(None, MESSENGER_LIVE_RECEIPT=variable()[-1]), "telegram: missing")
+    _tick(monkeypatch, 15)
+    (tmp_path / "offline").unlink()
+    _tick(monkeypatch, 15)
+    assert _gate(None, MESSENGER_LIVE_RECEIPT=variable()[-1]).returncode == 0
 
 
 def test_without_a_named_repository_nothing_leaves_the_box(receipt, variable, tmp_path):
@@ -237,7 +329,8 @@ def test_the_release_asks_the_gate_before_it_publishes():
     steps = _release_steps()
     asks = [i for i, s in enumerate(steps) if "messenger_release_gate.py" in s.get("run", "")]
     publish = next(i for i, s in enumerate(steps) if s.get("name") == "Publish GitHub release")
-    assert asks and asks[0] < publish
+    # Right before: what happens after the question is not in its answer.
+    assert asks == [publish - 1]
     assert "vars.MESSENGER_LIVE_RECEIPT" in json.dumps(steps[asks[0]].get("env", {}))
     assert "continue-on-error" not in steps[asks[0]]
     # A pre-release is what the check is run against; nothing else goes out without it.
@@ -257,10 +350,10 @@ def test_the_release_step_stops_on_every_result_but_a_green_one(receipt, tmp_pat
             shutil.copy(ROOT / name, job / "source" / name)
     (job / "python3").symlink_to(sys.executable)
     env = {"GITHUB_SHA": COMMIT, "PATH": f"{job}{os.pathsep}{os.environ['PATH']}"}
-    green = receipt(*GREEN).read_text()
+    green = _handed(receipt(*GREEN).read_text())
     assert _bash(script, job, **env, MESSENGER_LIVE_RECEIPT=green).returncode == 0
-    red = receipt(_half("telegram", "fail"), GREEN[1]).read_text()
-    for value in ("", red, green.replace(COMMIT, "b" * 40)):
+    red = _handed(receipt(_half("telegram", "fail"), GREEN[1]).read_text())
+    for value in ("", red, _handed(green, -1), green.replace(COMMIT, "b" * 40)):
         done = _bash(script, job, **env, MESSENGER_LIVE_RECEIPT=value)
         assert done.returncode == 1 and "messengers:" in done.stdout, done.stdout + done.stderr
 
