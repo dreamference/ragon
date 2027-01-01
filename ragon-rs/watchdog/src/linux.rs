@@ -21,8 +21,11 @@ use crate::service::Platform;
 use crate::shared::{self, Monitor};
 use crate::{Action, Observation, Readiness, RequestResult, Role, SERVICES, Service, manifest};
 use rustix::fs::{Mode, OFlags};
+use serde::Deserialize;
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -298,7 +301,7 @@ impl Machine for Linux {
         };
         let found = [program, socket];
         self.account().is_some()
-            && no_container_starts_itself(found, &mut |line| (self.run)(line, LOOK))
+            && no_container_starts_itself(found, Path::new("/"), &mut |line| (self.run)(line, LOOK))
     }
 
     fn escalate(&mut self, action: Action) -> RequestResult {
@@ -323,42 +326,97 @@ type Ask<'a> = dyn FnMut(&[String]) -> Option<(i32, String)> + 'a;
 /// Whether no container would start when the computer does. The model server and its sidecars are
 /// containers that Docker, or after an update Ragon's containers service, starts again at boot with
 /// none of the checks of a manual start. `found` says whether Docker's program and its socket are
-/// there. Any doubt is a "no".
-fn no_container_starts_itself(found: [bool; 2], run: &mut Ask<'_>) -> bool {
+/// there, `root` is the folder that holds the computer's files. Any doubt is a "no".
+///
+/// Docker itself is never asked. Any client starts a stopped daemon through its socket, and the
+/// daemon starts the model: also when it stops between a look at its service and the question. The
+/// daemon writes down what it starts at boot, and these files are read instead.
+fn no_container_starts_itself(found: [bool; 2], root: &Path, run: &mut Ask<'_>) -> bool {
     let [program, socket] = found;
     if !program {
-        // Without the program nothing can be asked about a daemon that is there.
+        // Without the program nothing is known about a daemon that is there.
         return !socket;
     }
-    // Docker's program would start a stopped daemon through its socket, and the daemon the model.
     let state = run(&[SYSTEMCTL, "is-active", DOCKER_SERVICE].map(str::to_owned));
     if !state.is_some_and(|(code, text)| code == 0 && text.trim() == "active") {
         return false;
     }
-    let mut ask = |words: Vec<String>| {
-        let line: Vec<String> = std::iter::once(DOCKER.to_owned()).chain(words).collect();
-        // A full buffer may have cut the answer.
-        run(&line)
-            .filter(|(code, text)| *code == 0 && text.len() < child::OUTPUT_LIMIT)
-            .map(|(_, text)| text)
-    };
-    let Some(list) = ask(["ps", "-aq", "--no-trunc"].map(str::to_owned).to_vec()) else {
+    let show = [SYSTEMCTL, "show", "-p", "ExecStart", DOCKER_SERVICE].map(str::to_owned);
+    let Some((0, shown)) = run(&show) else {
         return false;
     };
-    let containers: Vec<String> = list.split_whitespace().map(str::to_owned).collect();
-    if containers.is_empty() {
-        return true;
+    docker_folder(&shown, root).is_some_and(|folder| all_stay_stopped(&folder) == Some(true))
+}
+
+/// The folder where the daemon that systemd starts keeps its containers. None for a daemon whose
+/// command or settings could name another one in a way that is not known here.
+fn docker_folder(shown: &str, root: &Path) -> Option<PathBuf> {
+    let shown = properties(shown);
+    // A second command leaves a second line.
+    let command = shown.get("ExecStart").filter(|text| !text.contains('\n'))?;
+    let (line, _) = command.split_once("argv[]=")?.1.split_once(" ;")?;
+    let mut words = line.split_whitespace().skip(1);
+    while let Some(word) = words.next() {
+        match word {
+            "-H" | "--host" | "--containerd" => _ = words.next()?,
+            _ if word.starts_with("--host=") || word.starts_with("--containerd=") => {}
+            _ => return None,
+        }
     }
-    const FORMAT: &str =
-        r#"{{.HostConfig.RestartPolicy.Name}} {{index .Config.Labels "ragon.restart"}}"#;
-    let mut words = ["inspect", "--format", FORMAT].map(str::to_owned).to_vec();
-    words.extend(containers.iter().cloned());
-    ask(words).is_some_and(|text| {
-        text.lines().count() == containers.len()
-            && text
-                .lines()
-                .all(|line| matches!(line.split_whitespace().collect::<Vec<_>>()[..], [] | ["no"]))
-    })
+    let settings = match fs::read(root.join("etc/docker/daemon.json")) {
+        Ok(text) => serde_json::from_slice::<serde_json::Map<String, Value>>(&text).ok()?,
+        Err(error) if error.kind() == ErrorKind::NotFound => serde_json::Map::new(),
+        Err(_) => return None,
+    };
+    // The old name of the folder, and a setting that moves everything into a folder below it.
+    if settings.contains_key("graph") || settings.contains_key("userns-remap") {
+        return None;
+    }
+    let data = settings
+        .get("data-root")
+        .map_or(Some("/var/lib/docker"), Value::as_str)?;
+    Some(root.join(data.strip_prefix('/')?).join("containers"))
+}
+
+/// Whether the daemon and Ragon's containers service leave every container in `folder` stopped.
+/// None when one of them cannot be read.
+fn all_stay_stopped(folder: &Path) -> Option<bool> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Host {
+        restart_policy: Policy,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Policy {
+        name: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Container {
+        config: Labels,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Labels {
+        labels: Option<BTreeMap<String, String>>,
+    }
+    for entry in fs::read_dir(folder).ok()? {
+        let container = entry.ok()?.path();
+        let host = fs::read(container.join("hostconfig.json")).ok()?;
+        let host: Host = serde_json::from_slice(&host).ok()?;
+        let config = fs::read(container.join("config.v2.json")).ok()?;
+        let config: Container = serde_json::from_slice(&config).ok()?;
+        let labels = config.config.labels.unwrap_or_default();
+        if !matches!(host.restart_policy.name.as_str(), "" | "no")
+            || labels
+                .get("ragon.restart")
+                .is_some_and(|set| !set.is_empty())
+        {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 fn system_show(name: &str) -> Option<BTreeMap<String, String>> {

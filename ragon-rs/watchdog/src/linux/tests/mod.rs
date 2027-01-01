@@ -170,40 +170,162 @@ fn a_lock_on_another_device_is_not_the_updates_and_a_missed_read_is_repeated() {
     assert_eq!(lock_seen(&files, || None), None);
 }
 
-#[test]
-fn a_boot_loads_no_model_only_when_no_container_starts_by_itself() {
-    let quiet = |list: Option<(i32, &str)>, inspect: Option<(i32, &str)>| {
-        no_container_starts_itself([true, true], &mut |line| {
-            let answer = match line[1].as_str() {
-                "is-active" => Some((0, "active\n")),
-                "ps" => list,
-                _ => inspect,
-            };
-            answer.map(|(code, text)| (code, text.to_owned()))
-        })
-    };
-    let two = Some((0, "aaa\nbbb\n"));
-    assert!(quiet(Some((0, "")), None));
-    assert!(quiet(two, Some((0, "no \n \n"))));
-    for started in [
-        "no \nunless-stopped \n",
-        "no \nalways \n",
-        "no unless-stopped\nno \n",
-    ] {
-        assert!(!quiet(two, Some((0, started))), "{started}");
+const DOCKERD: &str = "/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock";
+
+/// A computer's files with Docker's containers in `data`.
+struct Docker {
+    root: tempfile::TempDir,
+    containers: PathBuf,
+}
+
+impl Docker {
+    fn new(data: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let containers = root.path().join(data).join("containers");
+        fs::create_dir_all(&containers).unwrap();
+        fs::create_dir_all(root.path().join("etc/docker")).unwrap();
+        Self { root, containers }
     }
-    // No answer, a failed one and a short one prove nothing.
-    assert!(!quiet(None, None));
-    assert!(!quiet(Some((1, "")), None));
-    assert!(!quiet(two, None));
-    assert!(!quiet(two, Some((0, "no \n"))));
-    let mut unasked = |_: &[String]| -> Option<(i32, String)> { panic!("nothing to ask") };
-    assert!(no_container_starts_itself([false, false], &mut unasked));
-    assert!(!no_container_starts_itself([false, true], &mut unasked));
+
+    fn write(&self, id: &str, name: &str, text: &str) {
+        fs::create_dir_all(self.containers.join(id)).unwrap();
+        fs::write(self.containers.join(id).join(name), text).unwrap();
+    }
+
+    /// As Docker 29 writes it, without what is not read.
+    fn container(&self, id: &str, policy: &str, labels: &str) {
+        let host = format!(
+            r#"{{"RestartPolicy":{{"Name":"{policy}","MaximumRetryCount":0}},"Binds":null}}"#
+        );
+        let config = format!(r#"{{"ID":"{id}","Config":{{"Image":"x","Labels":{labels}}}}}"#);
+        self.write(id, "hostconfig.json", &host);
+        self.write(id, "config.v2.json", &config);
+    }
+
+    fn settings(&self, text: &str) {
+        fs::write(self.root.path().join("etc/docker/daemon.json"), text).unwrap();
+    }
+
+    fn quiet_as(&self, shown: Option<(i32, String)>) -> bool {
+        no_container_starts_itself([true, true], self.root.path(), &mut |line| match line[1]
+            .as_str()
+        {
+            "is-active" => Some((0, "active\n".to_owned())),
+            "show" => shown.clone(),
+            _ => panic!("{line:?}"),
+        })
+    }
+
+    fn quiet(&self) -> bool {
+        self.quiet_as(Some((0, started_by(DOCKERD))))
+    }
+}
+
+fn started_by(command: &str) -> String {
+    format!("ExecStart={{ path=/usr/bin/dockerd ; argv[]={command} ; ignore_errors=no ; pid=1 }}\n")
 }
 
 #[test]
-fn docker_is_asked_only_while_its_service_runs() {
+fn a_boot_loads_no_model_only_when_no_container_starts_by_itself() {
+    let docker = Docker::new("var/lib/docker");
+    assert!(docker.quiet());
+    docker.container("aaa", "no", "{}");
+    docker.container("bbb", "", "null");
+    docker.container("ccc", "no", r#"{"ragon.component":"engine"}"#);
+    assert!(docker.quiet());
+    for (policy, labels) in [
+        ("unless-stopped", "{}"),
+        ("always", "{}"),
+        ("on-failure", "{}"),
+        ("no", r#"{"ragon.restart":"unless-stopped"}"#),
+    ] {
+        // It may have changed since the last look.
+        docker.container("bbb", policy, labels);
+        assert!(!docker.quiet(), "{policy} {labels}");
+        docker.container("bbb", "no", "{}");
+        assert!(docker.quiet());
+    }
+    // What is missing, cut off or of another form proves nothing.
+    for name in ["hostconfig.json", "config.v2.json"] {
+        for text in ["", "{", "{}", "[]"] {
+            docker.write("bbb", name, text);
+            assert!(!docker.quiet(), "{name} {text}");
+        }
+        fs::remove_file(docker.containers.join("bbb").join(name)).unwrap();
+        assert!(!docker.quiet(), "{name}");
+        docker.container("bbb", "no", "{}");
+    }
+    assert!(docker.quiet());
+    fs::remove_dir_all(&docker.containers).unwrap();
+    assert!(!docker.quiet());
+    let mut unasked = |_: &[String]| -> Option<(i32, String)> { panic!("nothing to ask") };
+    let root = docker.root.path();
+    assert!(no_container_starts_itself(
+        [false, false],
+        root,
+        &mut unasked
+    ));
+    assert!(!no_container_starts_itself(
+        [false, true],
+        root,
+        &mut unasked
+    ));
+}
+
+#[test]
+fn a_docker_that_may_keep_its_containers_elsewhere_proves_nothing() {
+    let docker = Docker::new("var/lib/docker");
+    let quiet = |command: &str| docker.quiet_as(Some((0, started_by(command))));
+    assert!(quiet("/usr/bin/dockerd"));
+    assert!(quiet(
+        "/usr/bin/dockerd --host fd:// --host=unix:///x --containerd /c"
+    ));
+    for more in [
+        "--data-root=/data",
+        "--data-root /data",
+        "-g /data",
+        "--config-file=/x.json",
+        "--userns-remap=default",
+        "$DOCKER_OPTS",
+        "-H",
+    ] {
+        assert!(!quiet(&format!("{DOCKERD} {more}")), "{more}");
+    }
+    for shown in [
+        None,
+        Some((1, started_by(DOCKERD))),
+        Some((0, String::new())),
+        Some((0, "ExecStart=\n".to_owned())),
+        Some((0, started_by(DOCKERD).repeat(2))),
+    ] {
+        assert!(!docker.quiet_as(shown.clone()), "{shown:?}");
+    }
+    docker.settings(r#"{"runtimes":{"nvidia":{"path":"nvidia-container-runtime"}}}"#);
+    assert!(docker.quiet());
+    for settings in [
+        "",
+        "[]",
+        r#"{"data-root":1}"#,
+        r#"{"data-root":"data"}"#,
+        r#"{"data-root":"/missing"}"#,
+        r#"{"graph":"/var/lib/docker"}"#,
+        r#"{"userns-remap":"default"}"#,
+    ] {
+        docker.settings(settings);
+        assert!(!docker.quiet(), "{settings}");
+    }
+
+    let moved = Docker::new("data/docker");
+    fs::create_dir_all(moved.root.path().join("var/lib/docker/containers")).unwrap();
+    moved.settings(r#"{"data-root":"/data/docker"}"#);
+    assert!(moved.quiet());
+    moved.container("aaa", "always", "{}");
+    assert!(!moved.quiet());
+}
+
+#[test]
+fn dockers_files_count_only_while_its_service_runs() {
+    let docker = Docker::new("var/lib/docker");
     for state in [
         None,
         Some((3, "inactive\n")),
@@ -213,11 +335,11 @@ fn docker_is_asked_only_while_its_service_runs() {
         Some((4, "unknown\n")),
     ] {
         let mut asked = Vec::new();
-        let quiet = no_container_starts_itself([true, true], &mut |line| {
+        let root = docker.root.path();
+        let quiet = no_container_starts_itself([true, true], root, &mut |line| {
             asked.push(line.join(" "));
-            // Docker's program would start the service through its socket, and then answer.
-            if line[0] == DOCKER {
-                return Some((0, String::new()));
+            if line[1] == "show" {
+                return Some((0, started_by(DOCKERD)));
             }
             state.map(|(code, text)| (code, text.to_owned()))
         });
@@ -231,15 +353,18 @@ fn docker_is_asked_only_while_its_service_runs() {
 }
 
 #[test]
-#[ignore = "bug #164"]
 fn a_docker_that_stops_after_the_look_at_its_service_is_not_started_again() {
+    let docker = Docker::new("var/lib/docker");
     let mut asked = Vec::new();
-    no_container_starts_itself([true, true], &mut |line| {
+    no_container_starts_itself([true, true], docker.root.path(), &mut |line| {
         asked.push(line.join(" "));
         // The service ends right after this answer. Its socket stays and starts it for any client.
         (line[1] == "is-active").then(|| (0, "active\n".to_owned()))
     });
-    assert!(!asked.iter().any(|line| line.starts_with(DOCKER)), "{asked:?}");
+    assert!(
+        !asked.iter().any(|line| line.starts_with(DOCKER)),
+        "{asked:?}"
+    );
 }
 
 #[test]
