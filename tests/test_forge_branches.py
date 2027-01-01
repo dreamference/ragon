@@ -229,7 +229,10 @@ def test_a_forge_without_a_role_or_not_running_is_never_rebound(monkeypatch, rol
 
 
 def stub_dump(monkeypatch, refs):
-    """`forgejo dump` writes its archive; the repositories' refs read as given, one per call."""
+    """`forgejo dump` writes its archive; the repositories' refs read as given, one per call.
+
+    A set reads them before the dump, after it, and then from the archive.
+    """
     from dreamference.forge.forge_container import ForgeContainer
     from dreamference.forge.forge_settings import ForgeSettings
 
@@ -243,7 +246,11 @@ def stub_dump(monkeypatch, refs):
             f"INSERT INTO repository VALUES (1, '{name.split('/')[1]}', 0);\n" for name in names
         )
     ).encode()
-    members = {"forgejo-db.sql": sql, **{f"repos/{name}.git/HEAD": b"ref" for name in names}}
+    members = {
+        "forgejo-db.sql": sql,
+        "app.ini": b"APP_NAME = forge\n",
+        **{f"repos/{name}.git/HEAD": b"ref: refs/heads/main\n" for name in names},
+    }
 
     def dump(cls, arguments, timeout=0):
         with tarfile.open(dumps / Path(arguments[-1]).name, "w:gz") as archive:
