@@ -1991,7 +1991,6 @@ def test_validation_is_not_repeated_and_force_repeats_it(bench):
     assert len(bench["harness"].calls) == calls + 2
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6876: overlapping calls can clobber validation")
 def test_validation_excludes_a_competing_grader_until_verdicts_are_recorded(bench, monkeypatch):
     from dreamference.config.file_lock import FileLock
 

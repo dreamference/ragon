@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.swe_bench import swe_bench_settings
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
 from dreamference.swe_bench.swe_bench_form import FORM_KEY, SweBenchForm
@@ -139,42 +140,53 @@ class SweBenchEvaluator:
             return outcome
 
         work = cls.validation_dir()
-        to_grade = sorted(images)
-        for run_id, model in ((VALIDATE_GOLD_RUN, "gold"), (VALIDATE_NOOP_RUN, NOOP_MODEL)):
-            for instance_id in to_grade:  # the harness returns a cached verdict if one is on disk
-                shutil.rmtree(
-                    work / HARNESS_LOG_DIR / run_id / model / instance_id, ignore_errors=True
+        # Both harness IDs and the validation record are shared by all callers.
+        work.mkdir(parents=True, exist_ok=True)
+        with FileLock.holding(work / "validate.lock"):
+            to_grade = sorted(images)
+            for run_id, model in ((VALIDATE_GOLD_RUN, "gold"), (VALIDATE_NOOP_RUN, NOOP_MODEL)):
+                for (
+                    instance_id
+                ) in to_grade:  # the harness returns a cached verdict if one is on disk
+                    shutil.rmtree(
+                        work / HARNESS_LOG_DIR / run_id / model / instance_id, ignore_errors=True
+                    )
+            dataset_file = work / "dataset.jsonl"
+            SweBenchHarness.write_dataset_file(dataset_file, (rows[i] for i in to_grade), images)
+            noop_file = work / "noop.jsonl"
+            noop_file.write_text(
+                "".join(
+                    json.dumps(
+                        {
+                            "instance_id": i,
+                            "model_name_or_path": NOOP_MODEL,
+                            "model_patch": NOOP_PATCH,
+                        }
+                    )
+                    + "\n"
+                    for i in to_grade
                 )
-        dataset_file = work / "dataset.jsonl"
-        SweBenchHarness.write_dataset_file(dataset_file, (rows[i] for i in to_grade), images)
-        noop_file = work / "noop.jsonl"
-        noop_file.write_text(
-            "".join(
-                json.dumps(
-                    {"instance_id": i, "model_name_or_path": NOOP_MODEL, "model_patch": NOOP_PATCH}
+            )
+            finished: dict[str, bool] = {}
+            for run_id, predictions in ((VALIDATE_GOLD_RUN, None), (VALIDATE_NOOP_RUN, noop_file)):
+                finished[run_id] = SweBenchHarness.evaluate(
+                    work,
+                    dataset_file,
+                    run_id,
+                    to_grade,
+                    predictions,
+                    settings.eval_workers,
+                    settings.eval_timeout_s,
+                    settings.eval_memory,
                 )
-                + "\n"
-                for i in to_grade
-            )
-        )
-        finished: dict[str, bool] = {}
-        for run_id, predictions in ((VALIDATE_GOLD_RUN, None), (VALIDATE_NOOP_RUN, noop_file)):
-            finished[run_id] = SweBenchHarness.evaluate(
-                work,
-                dataset_file,
-                run_id,
-                to_grade,
-                predictions,
-                settings.eval_workers,
-                settings.eval_timeout_s,
-                settings.eval_memory,
-            )
-        for instance_id in to_grade:
-            gold = SweBenchHarness.instance_report(work, VALIDATE_GOLD_RUN, "gold", instance_id)
-            noop = SweBenchHarness.instance_report(work, VALIDATE_NOOP_RUN, NOOP_MODEL, instance_id)
-            outcome[instance_id] = cls.judge(
-                instance_id, images[instance_id], digests[instance_id], (gold, noop), finished
-            )
+            for instance_id in to_grade:
+                gold = SweBenchHarness.instance_report(work, VALIDATE_GOLD_RUN, "gold", instance_id)
+                noop = SweBenchHarness.instance_report(
+                    work, VALIDATE_NOOP_RUN, NOOP_MODEL, instance_id
+                )
+                outcome[instance_id] = cls.judge(
+                    instance_id, images[instance_id], digests[instance_id], (gold, noop), finished
+                )
         return outcome
 
     @classmethod
