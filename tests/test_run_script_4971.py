@@ -155,3 +155,39 @@ def test_windows_rounds_do_not_require_the_unix_reset_fixture(tmp_path):
     filters = names.read_text()
     assert "an_expired_sign_in_handed_over_by_a_browser_is_renewed_for_a_cloud_task" in filters
     assert "an_answer_that_came_whole_counts_though_the_close_is_a_reset" not in filters
+
+
+def test_windows_timeout_targets_the_started_process_tree():
+    body = SCRIPT.read_text().split("<<'PY'\n")[-1].split("\nPY\n", 1)[0]
+    fixture = """
+import signal
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+sys.modules["os"] = SimpleNamespace(
+    name="nt",
+    killpg=Mock(side_effect=AssertionError("POSIX cleanup on Windows")),
+)
+child = Mock(pid=321)
+child.wait.side_effect = [subprocess.TimeoutExpired("fixture", 1), 0]
+subprocess.Popen = Mock(return_value=child)
+subprocess.run = Mock()
+script = sys.argv[1]
+sys.argv = ["fixture", "1", "fixture-command"]
+try:
+    exec(script)
+finally:
+    subprocess.run.assert_called_once()
+    assert subprocess.run.call_args.args[0] == ["taskkill", "/PID", "321", "/T", "/F"]
+    child.kill.assert_called_once()
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", fixture, body],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert done.returncode == 124, done.stderr
