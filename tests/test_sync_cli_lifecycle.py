@@ -57,6 +57,7 @@ async def saved_session(binary, home):
 
 
 def check_actions(device, thread, rollout, phone, url, cycle):
+    archived_rollout = device / "codex/archived_sessions" / rollout.name
     (db,) = (device / "codex").glob("state_*.sqlite")
     with sqlite3.connect(db) as store:
 
@@ -69,11 +70,12 @@ def check_actions(device, thread, rollout, phone, url, cycle):
             cycle()
             assert archived() == (int(flag),)
             assert rollout.is_file() != flag
-            assert (device / "codex/archived_sessions" / rollout.name).is_file() == flag
+            assert archived_rollout.is_file() == flag
         assert phone.post(url + "/delete", json={}, timeout=5).status_code == 200
         cycle()
-        assert archived() is None
+        assert archived() == (1,)
         assert not rollout.exists()
+        assert archived_rollout.is_file()
 
 
 def accounts_service(tmp_path, node):
@@ -139,7 +141,6 @@ def test_sync_cli_is_refused_on_windows(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="ragon sync is not available on Windows yet")
 @pytest.mark.installed_binary
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #7058: archives before purge")
 def test_sync_cli_applies_hub_actions_to_saved_session(claim, tmp_path):
     binary = os.environ.get("RAGON_E2E_RAGON")
     if not binary:
