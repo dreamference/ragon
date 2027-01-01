@@ -1120,6 +1120,66 @@ describe("managed worktrees", () => {
   it("loses nothing that another process stages after the first read (bug #5949)", () => stageMeanwhile("first read"), 45_000);
   it("loses nothing that another process stages as the files are deleted (bug #5949)", () => stageMeanwhile("destroy"), 45_000);
 
+  it("leaves no index to stage in once its lock goes (bug #5949)", async () => {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const admin = run(checkout, "rev-parse", "--absolute-git-dir");
+    const text = path.join(path.dirname(source), "late.txt");
+    fs.writeFileSync(text, "late\n");
+    const blob = run(source, "hash-object", "-w", text);
+    const others: (number | null)[] = [];
+    // Deleting the folder that holds the index file by file, git may take index.lock before index.
+    const stageUnlocked = () => {
+      if (others.length) return;
+      fs.rmSync(path.join(admin, "index.lock"), { force: true });
+      others.push(spawnSync("git", ["--git-dir", admin, "--work-tree", source, "update-index", "--add", "--cacheinfo", `100644,${blob},late.py`], { encoding: "utf8", env: gitEnv() }).status);
+    };
+    const realGit = gitModule.git;
+    const calls = vi.spyOn(gitModule, "git").mockImplementation(async (...args) => {
+      if (args[1][0] === "worktree" && args[1][1] === "remove") stageUnlocked();
+      return realGit(...args);
+    });
+    const realRename = fsp.rename;
+    const moves = vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
+      const held = from === admin && fs.existsSync(path.join(admin, "index.lock"));
+      await realRename(from, to);
+      if (held) stageUnlocked();
+    });
+    try {
+      await worktree.remove(source, checkout, root, "late-thread", agentHome);
+    } finally {
+      calls.mockRestore();
+      moves.mockRestore();
+    }
+    expect(others).toHaveLength(1);
+    expect({ staged: others[0] === 0, admin: fs.existsSync(admin), checkout: fs.existsSync(checkout) }).toEqual({ staged: false, admin: false, checkout: false });
+    expect(fs.readdirSync(path.join(source, ".git")).filter((name) => name.startsWith("ragon-") || name === "worktrees")).toEqual([]);
+  }, 45_000);
+
+  it("keeps a worktree whose Git folder cannot be taken away, for another try (bug #5949)", async () => {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    fs.writeFileSync(path.join(checkout, "src", "main.py"), "print('agent work')\n");
+    run(checkout, "add", "--", "src/main.py");
+    const admin = run(checkout, "rev-parse", "--absolute-git-dir");
+    const realRename = fsp.rename;
+    const moves = vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
+      if (from === admin) throw Object.assign(new Error("EBUSY: simulated"), { code: "EBUSY" });
+      await realRename(from, to);
+    });
+    try {
+      await expect(worktree.remove(source, checkout, root, "kept-thread", agentHome)).rejects.toThrow("EBUSY");
+    } finally {
+      moves.mockRestore();
+    }
+    const kept = run(source, "rev-parse", "refs/ragon/snapshots/kept-thread");
+    expect(run(source, "show", `${kept}:src/main.py`)).toBe("print('agent work')");
+    expect(run(checkout, "show", ":src/main.py")).toBe("print('agent work')");
+    expect(fs.existsSync(path.join(admin, "index.lock"))).toBe(false);
+    expect(await worktree.remove(source, checkout, root, "kept-thread", agentHome)).toBe(kept);
+    expect({ admin: fs.existsSync(admin), checkout: fs.existsSync(checkout) }).toEqual({ admin: false, checkout: false });
+  }, 45_000);
+
   it("keeps a worktree whose index another process holds, and gives the index back after a refusal (bug #5949)", async () => {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
