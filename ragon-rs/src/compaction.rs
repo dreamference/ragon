@@ -7,7 +7,7 @@
 //!    window, which on the default model (262,144 tokens) is larger than everything the server
 //!    can hold for all its streams together (about 157,000). A session that grew would exhaust
 //!    the pool long before it compacted. The launcher reads the pool from the server's
-//!    `/metrics` and passes `-c model_auto_compact_token_limit=<60% of it>`, unless the user set
+//!    `/v1/models` and passes `-c model_auto_compact_token_limit=<60% of it>`, unless the user set
 //!    that key themselves.
 //! 2. **The ledger hook.** `ragon ledger` (ledger.rs) is registered in `config.toml` as a
 //!    `SessionStart` hook with matcher `compact`, together with the hash that marks it trusted:
@@ -157,46 +157,26 @@ pub async fn prepare(args: Vec<OsString>, codex_home: &Path, host: &str, model: 
     with_limit(args, limit_for(model.max_model_len, kv_pool(host).await), &config)
 }
 
-/// The tokens of KV cache the server has for all its streams, from its `/metrics`: SGLang's
-/// `sglang:max_total_num_tokens`, or vLLM's `num_gpu_blocks` times `block_size`. `None` when the
-/// endpoint does not answer or names neither.
+/// The tokens of KV cache this node reports. Older nodes leave the catalog limit in effect.
 pub async fn kv_pool(host: &str) -> Option<u64> {
     let client = crate::proxy::direct_client(Duration::from_secs(1)).ok()?;
-    let response = client
-        .get(format!("{}/metrics", host.trim_end_matches('/')))
+    let response: serde_json::Value = client
+        .get(format!("{}/v1/models", host.trim_end_matches('/')))
         .send()
         .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
         .ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    parse_kv_pool(&response.text().await.ok()?)
-}
-
-/// Finds the pool in Prometheus text (see [`kv_pool`]).
-pub fn parse_kv_pool(metrics: &str) -> Option<u64> {
-    for line in metrics.lines() {
-        if let Some(rest) = line.strip_prefix("sglang:max_total_num_tokens") {
-            let tokens: f64 = rest.rsplit(' ').next()?.trim().parse().ok()?;
-            return (tokens >= 1.0).then_some(tokens as u64);
-        }
-        if line.starts_with("vllm:cache_config_info") {
-            let label = |name: &str| -> Option<u64> {
-                let start = line.find(&format!("{name}=\""))? + name.len() + 2;
-                line[start..].split('"').next()?.parse().ok()
-            };
-            if let (Some(blocks), Some(size)) = (label("num_gpu_blocks"), label("block_size")) {
-                return Some(blocks * size);
-            }
-        }
-    }
-    None
+    response.pointer("/ragon_node_status/kv_pool_tokens")?.as_u64()
 }
 
 /// The limit to compact at: [`POOL_SHARE_PERCENT`] of the pool, when that is below the window.
 /// `None` leaves the catalog's limit (the window) alone: the pool is unknown, or large enough.
 pub fn limit_for(max_model_len: u64, pool: Option<u64>) -> Option<u64> {
-    let limit = pool? * POOL_SHARE_PERCENT / 100;
+    let limit = (u128::from(pool?) * u128::from(POOL_SHARE_PERCENT) / 100) as u64;
     (limit > 0 && limit < max_model_len).then_some(limit)
 }
 
@@ -896,7 +876,6 @@ mod tests {
     use super::*;
 
     const SGLANG: &str = "# HELP sglang:max_total_num_tokens x\nsglang:max_total_num_tokens{engine_type=\"unified\",model_name=\"m\"} 156907.0\n";
-    const VLLM: &str = "vllm:cache_config_info{block_size=\"16\",cache_dtype=\"auto\",num_gpu_blocks=\"9000\"} 1.0\n";
 
     fn args(words: &[&str]) -> Vec<OsString> {
         words.iter().map(OsString::from).collect()
@@ -930,21 +909,6 @@ mod tests {
             assert_eq!(kv_pool(&url).await, expected);
             server.await.unwrap();
         }
-    }
-
-    #[test]
-    fn the_pool_is_read_under_both_engines_names() {
-        assert_eq!(parse_kv_pool(SGLANG), Some(156_907));
-        assert_eq!(parse_kv_pool(VLLM), Some(144_000));
-        assert_eq!(parse_kv_pool("vllm:num_requests_running 0.0\n"), None);
-    }
-
-    #[test]
-    fn an_empty_sglang_pool_is_no_pool() {
-        // Below one token the server has not sized its pool: unknown, not a pool of 0.
-        assert_eq!(parse_kv_pool("sglang:max_total_num_tokens{model_name=\"m\"} 0.0\n"), None);
-        assert_eq!(parse_kv_pool("sglang:max_total_num_tokens{model_name=\"m\"} 0.5\n"), None);
-        assert_eq!(parse_kv_pool("sglang:max_total_num_tokens{model_name=\"m\"} 1.0\n"), Some(1));
     }
 
     #[test]
