@@ -9,7 +9,7 @@ import json
 import os
 import secrets
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -72,8 +72,18 @@ def spec_results(suites: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         yield from spec_results(suite.get("suites", []))
 
 
-async def run_spec(env: dict[str, str], password: str, spec: str = "gate-signin.e2e.ts") -> bool:
-    """Require the one test of `spec` to execute and report an actual pass."""
+async def run_spec(
+    env: dict[str, str],
+    password: str,
+    spec: str = "gate-signin.e2e.ts",
+    *more: str,
+    hide: Callable[[str, str], str] | None = None,
+) -> bool:
+    """Require the one test of `spec` to execute and report an actual pass.
+
+    `hide` takes the secrets out of a named output; without it the password alone is taken out.
+    """
+    clean = hide or (lambda _artifact, text: text.replace(password, "[redacted]"))
     run = await asyncio.create_subprocess_exec(
         *DISPLAY,
         "node",
@@ -84,6 +94,7 @@ async def run_spec(env: dict[str, str], password: str, spec: str = "gate-signin.
         spec,
         "--forbid-only",
         "--reporter=json",
+        *more,
         cwd=ELECTRON,
         env=env,
         stdout=asyncio.subprocess.PIPE,
@@ -95,12 +106,14 @@ async def run_spec(env: dict[str, str], password: str, spec: str = "gate-signin.
         if run.returncode is None:
             run.kill()
             await run.wait()
+    said = clean("Playwright report", stdout.decode(errors="replace"))
+    errors_said = clean("Playwright output", stderr.decode(errors="replace"))
     try:
-        report = json.loads(stdout)
+        report = json.loads(said)
         tests = list(spec_results(report["suites"]))
     except (ValueError, KeyError, TypeError):
         sys.stderr.write("Packaged sign-in produced no readable Playwright report.\n")
-        sys.stderr.write(stderr.decode(errors="replace").replace(password, "[redacted]"))
+        sys.stderr.write(errors_said)
         return False
     statuses = [
         (test["expectedStatus"], [result["status"] for result in test["results"]]) for test in tests
@@ -115,7 +128,7 @@ async def run_spec(env: dict[str, str], password: str, spec: str = "gate-signin.
             for result in test["results"]
             for error in result.get("errors", [])
         ]
-        sys.stderr.write("\n".join(errors).replace(password, "[redacted]") + "\n")
+        sys.stderr.write("\n".join(errors) + "\n")
         return False
     sys.stdout.write("Packaged sign-in: 1 passed.\n")
     return True

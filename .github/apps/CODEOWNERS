@@ -1257,6 +1257,9 @@
 /tests/test_docs_pictures_node.py                 @dreamference/docs
 /scripts/desktop_signin_release_check.py      @dreamference/release @dreamference/desktop
 /scripts/desktop_first_signin_check.py        @dreamference/release @dreamference/desktop
+/scripts/desktop_first_signin_network.py      @dreamference/release @dreamference/desktop
+/scripts/desktop_first_signin_secrets.py      @dreamference/release @dreamference/desktop
+/tests/test_desktop_first_signin_check.py     @dreamference/release @dreamference/desktop
 /tests/test_desktop_signin_release_check.py   @dreamference/release @dreamference/desktop
 /scripts/placement_box_proof.py                  @dreamference/nodes
 /tests/test_placement_box_proof.py               @dreamference/nodes

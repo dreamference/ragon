@@ -5,16 +5,21 @@ Rows (specs/DREAMFERENCE_AUTH.md section 18.1, tracker #6889):
 
     python scripts/desktop_first_signin_check.py desktop-password-linux --app APP
 
+The app is told of no primary. It finds two on the network, both announced here, and the person picks.
+
 The model gate, the accounts service and, for the company rows, `ragon web` from the packaged app are
 the shipped ones, on loopback with a fresh store. Only the model and the company's identity provider
 (HTTPS on loopback) are stand-ins. The window is driven by desktop/electron/e2e/gate-first-signin.e2e.ts.
-A company row reads the address the app hands to the system browser, which only Linux lets a test do.
+A company row reads the address the app hands to the system browser on Linux. Mac and Windows let no test
+read it: there the fixture sees the system browser itself connect to the primary.
+A secret in any log fails the row, which names the log and the kind of secret only.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import os
 import secrets
@@ -23,11 +28,12 @@ import ssl
 import subprocess
 import sys
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -47,6 +53,8 @@ from dreamference.accounts.accounts_oauth import WEB_PORT_ON_PRIMARY, AccountsOa
 from dreamference.accounts.accounts_service import LISTEN_HOST
 from dreamference.vllm_server.model_gate_service import NODE_FILE, ModelGateService
 from dreamference.vllm_server.model_gate_tls import LOOPBACK_NAME, ModelGateTls
+from scripts import desktop_first_signin_network as network
+from scripts.desktop_first_signin_secrets import Secrets
 from scripts.desktop_signin_release_check import NODE, WINDOWS, FixtureModel, run_spec, serving
 
 SPEC: Final = "gate-first-signin.e2e.ts"
@@ -60,9 +68,13 @@ ROWS: Final = tuple(
 )
 USER: Final = "fixture-user"
 HOME: Final = "home"  # the primary's, in the scratch folder; the app has its own
-# The accounts service sends a person to the primary's `ragon web` at this port, whatever its name.
-WEB_ORIGIN: Final = f"https://{LOOPBACK_NAME}:{WEB_PORT_ON_PRIMARY}"
+OTHER_NODE: Final = "desktop-signin-decoy"
 WEB_START_S: Final = 30
+# A row takes about a minute; another run's rows may be before this one.
+TURN_S: Final = 300
+# What would tell the app of a primary, or make it another program than the packaged one.
+TELLING: Final = ("DREAMFERENCE_", "CODEX_", "OPENAI_", "RAGON_")
+HARNESS: Final = ("RAGON_GATE_", "RAGON_E2E_APP_ARGS")
 # Where `ragon web` finds its home's certificate.
 TLS_FOLDER: Final = Path(".local/share/dreamference/tls")
 
@@ -136,7 +148,7 @@ class Provider:
         raise RuntimeError("the provider sent nobody back")
 
 
-def set_up_company(oauth: AccountsOauth, provider: Provider) -> None:
+def set_up_company(oauth: AccountsOauth, provider: Provider, web_origin: str) -> None:
     """Switch company sign-in on as an admin does, and let the person make their account by it once."""
     state, flow = oauth.enterprise.state, oauth.enterprise
 
@@ -157,7 +169,7 @@ def set_up_company(oauth: AccountsOauth, provider: Provider) -> None:
         client_id=company.CLIENT_ID,
         secret=provider.secret,
         ca=provider.ca,
-        web_origin=WEB_ORIGIN,
+        web_origin=web_origin,
     )
     state.edit(endpoints=flow.provider.discover(company.ISSUER, provider.ca), approved=True)
     staged = state.staged_or_active()
@@ -170,19 +182,14 @@ def set_up_company(oauth: AccountsOauth, provider: Provider) -> None:
     post(FIRST_PATH, handle=handle, username=USER)
 
 
-def free_port() -> int:
-    """A loopback port nothing listens on."""
-    with socket.create_server((LISTEN_HOST, 0)) as probe:
-        return int(probe.getsockname()[1])
-
-
-def wait_for_web(web: subprocess.Popen[bytes], ca: Path) -> None:
+def wait_for_web(server: subprocess.Popen[bytes], ca: Path) -> None:
     """Return once the primary's page answers with the primary's own certificate."""
+    web = f"https://{LOOPBACK_NAME}:{WEB_PORT_ON_PRIMARY}"
     context = ssl.create_default_context(cafile=ca)
     deadline = time.monotonic() + WEB_START_S
-    while web.poll() is None and time.monotonic() < deadline:
+    while server.poll() is None and time.monotonic() < deadline:
         try:
-            urllib.request.urlopen(f"{WEB_ORIGIN}/device", timeout=2, context=context).close()
+            urllib.request.urlopen(f"{web}/device", timeout=2, context=context).close()
         except OSError:
             time.sleep(0.2)
         else:
@@ -191,20 +198,46 @@ def wait_for_web(web: subprocess.Popen[bytes], ca: Path) -> None:
 
 
 @contextmanager
-def web_server(ragon: Path, home: Path, accounts_port: int) -> Iterator[None]:
+def web_server(ragon: Path, home: Path, accounts_port: int, log: Path) -> Iterator[None]:
     """`ragon web` of the packaged app, in front of the accounts service."""
     # Another service on the port must never pass for the fixture.
-    with socket.create_server((LISTEN_HOST, WEB_PORT_ON_PRIMARY)):
+    with socket.create_server((network.ANY, WEB_PORT_ON_PRIMARY)):
         pass
     ports = ["--port", str(WEB_PORT_ON_PRIMARY), "--accounts-port", str(accounts_port)]
     (home / ".ragon").mkdir()
-    env = {**os.environ, "HOME": str(home), "CODEX_HOME": str(home / ".ragon")}
-    with subprocess.Popen([str(ragon), "web", "serve", *ports], env=env, stdout=sys.stderr) as web:
+    # What `ragon-admin node enable` writes: only such a node shows its page under its own name.
+    advertise = home / ".config" / "dreamference" / "node-advertise.json"
+    advertise.parent.mkdir(parents=True)
+    advertise.write_text(json.dumps({"advertise": True, "web": True}), encoding="utf-8")
+    env = {**app_env(), **dict.fromkeys(("HOME", "USERPROFILE"), str(home))}
+    env["CODEX_HOME"] = str(home / ".ragon")
+    # `--lan`: the page answers to the primary's own name, as the accounts service gives it out.
+    command = [str(ragon), "web", "serve", "--lan", *ports]
+    with (
+        log.open("wb") as out,
+        subprocess.Popen(command, env=env, stdout=out, stderr=subprocess.STDOUT) as web,
+    ):
         try:
             wait_for_web(web, home / TLS_FOLDER / "ca.pem")
             yield
         finally:
             web.terminate()
+
+
+def app_env() -> dict[str, str]:
+    """This environment without anything that names a primary or another program to the app."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith(TELLING) or key.startswith(HARNESS)
+    }
+
+
+def bundled_ragon(app: Path) -> Path:
+    """The launcher inside the packaged app."""
+    if SYSTEMS["darwin"] == SYSTEM:
+        return app.parents[1] / "Resources" / "ragon"
+    return app.parent / "resources" / ("ragon.exe" if sys.platform == WINDOWS else "ragon")
 
 
 def opener(folder: Path) -> dict[str, str]:
@@ -219,68 +252,126 @@ def opener(folder: Path) -> dict[str, str]:
     return {"PATH": path, "RAGON_GATE_OPENED": str(opened)}
 
 
+async def run_row(env: dict[str, str], root: Path, secret: str, seen: Secrets) -> bool:
+    """Run the spec, and keep what it leaves on disk in the scratch folder."""
+    left = root / "playwright"
+    passed = await run_spec(env, secret, SPEC, f"--output={left}", hide=seen.clean)
+    seen.scan("Playwright files", left)
+    return passed
+
+
 async def run_company(
-    oauth: AccountsOauth, app: Path, root: Path, accounts_port: int, env: dict[str, str]
+    oauth: AccountsOauth,
+    app: Path,
+    root: Path,
+    accounts_port: int,
+    env: dict[str, str],
+    seen: Secrets,
 ) -> bool:
-    """The company row: its provider, the primary's web page and a browser that can be read."""
+    """The company row: its provider, the primary's web page and the browser the app opens."""
     provider = Provider(root / "provider")
+    seen.add("provider secret", provider.secret)
     with serving(provider.server):
-        set_up_company(oauth, provider)
+        set_up_company(oauth, provider, oauth.web_root)
         env["RAGON_GATE_USER_ID"] = oauth.store.user_by_name(USER)["user_id"]
-        env.update(opener(root / "bin"))
-        with web_server(app.parent / "resources" / "ragon", root / HOME, accounts_port):
-            return await run_spec(env, provider.secret, SPEC)
+        if SYSTEM == LINUX:
+            env.update(opener(root / "bin"))
+        log = root / "web.log"
+        try:
+            with web_server(bundled_ragon(app), root / HOME, accounts_port, log):
+                return await run_row(env, root, provider.secret, seen)
+        finally:
+            if log.exists():
+                said = log.read_text(encoding="utf-8", errors="replace")
+                sys.stderr.write(seen.clean("web server log", said))
 
 
-async def check(method: str, app: Path, root: Path) -> bool:
-    """Start a fresh primary and run the one spec of `method` against it."""
+async def check(method: str, app: Path, root: Path, seen: Secrets) -> bool:
+    """Start a fresh primary, announce it beside another and run the one spec of `method`."""
     creds, home = root / "creds", root / HOME
-    creds.mkdir(mode=0o700)
     home.mkdir()
     password = "Ee7-" + secrets.token_urlsafe(24)
+    seen.add("password", password)
     (creds / "user").write_text(USER, encoding="utf-8")
     (creds / "pass").write_text(password, encoding="utf-8")
-    tls = ModelGateTls.ensure(home / TLS_FOLDER, [LOOPBACK_NAME])
-    gate_port = free_port()
-    issuer = f"https://{LOOPBACK_NAME}:{gate_port}"
-    node = {"node_id": NODE, "name": NODE, "accounts": True, "issuer": issuer}
+    name = network.machine_name()
+    other = f"decoy-{secrets.token_hex(3)}"
+    host = f"{name}.local"
+    tls = ModelGateTls.ensure(home / TLS_FOLDER, [host, name, LOOPBACK_NAME])
+    browsers = root / "browsers"
+    front = network.Front(host, browsers)
+    port = await front.start()
+    assert front.server is not None
+    issuer = f"https://{host}:{port}"
+    node = {"node_id": NODE, "name": name, "accounts": True, "issuer": issuer}
     (root / NODE_FILE).write_text(json.dumps(node), encoding="utf-8")
     store = AccountsStore(root / "accounts.db", NODE, audit_sink=lambda _line: None)
-    oauth = AccountsOauth(store, AccountsJwt(root / "signing-key.pem", issuer, NODE, NODE))
+    oauth = AccountsOauth(store, AccountsJwt(root / "signing-key.pem", issuer, NODE, name))
+    oauth.handle = seen.watch(oauth.handle)  # type: ignore[method-assign]
+    address = network.machine_address()
+    adverts = [
+        network.advert(name, NODE, address, port),
+        # Nothing answers there: a person who picks it gets no further.
+        network.advert(other, OTHER_NODE, address, 9),
+    ]
     with (
         closing(store.db),
         serving(AccountsService.server(oauth, port=0)) as accounts,
         serving(HTTPServer((LISTEN_HOST, 0), FixtureModel)) as model,
+        network.announced(address, adverts),
     ):
         store.create_user("fixture-owner", "Ee7-" + secrets.token_urlsafe(24))
         gate = ModelGateService(
-            (LISTEN_HOST, gate_port),
+            (LISTEN_HOST, 0),
             (LISTEN_HOST, model.server_port),
             str(root),
             accounts=(LISTEN_HOST, accounts.server_port),
             tls_dir=str(tls),
             app_server_socket=str(root / "unused-app-server.sock"),
         )
-        await gate.start()
+        front.gate_port = await gate.start()
         assert gate.server is not None
         env = {
-            **os.environ,
-            "DREAMFERENCE_VLLM_HOST": issuer,
+            **app_env(),
             "RAGON_GATE_FIRST_SIGNIN": method,
             "RAGON_GATE_E7_DIR": str(creds),
+            "RAGON_GATE_PRIMARY": issuer,
+            "RAGON_GATE_NODE": name,
+            "RAGON_GATE_OTHER_NODE": other,
             "RAGON_GATE_NODE_ID": NODE,
             "RAGON_GATE_CA": str(tls / "ca.pem"),
+            "RAGON_GATE_BROWSERS": str(browsers),
+            "RAGON_GATE_SECRETS": str(seen.file),
             "RAGON_GATE_APP": str(app),
         }
         try:
             if method == COMPANY:
-                return await run_company(oauth, app, root, accounts.server_port, env)
+                return await run_company(oauth, app, root, accounts.server_port, env, seen)
             store.create_user(USER, password)
             env["RAGON_GATE_USER_ID"] = store.user_by_name(USER)["user_id"]
-            return await run_spec(env, password, SPEC)
+            return await run_row(env, root, password, seen)
         finally:
             # No wait for the connections, as in the E7 check.
+            front.server.close()
             gate.server.close()
+
+
+def run(method: str, app: Path, root: Path) -> bool:
+    """One row, with everything the fixture says searched for the run's secrets before it is shown."""
+    (root / "creds").mkdir(mode=0o700)
+    seen = Secrets(root / "creds" / "secrets")
+    said = io.StringIO()
+    passed = False
+    with redirect_stdout(said), redirect_stderr(said):
+        try:
+            with network.one_row_at_a_time(WEB_PORT_ON_PRIMARY, TURN_S):
+                passed = asyncio.run(check(method, app, root, seen))
+        except Exception:  # noqa: BLE001  # shown below without the secrets; the row fails
+            traceback.print_exc()
+    sys.stderr.write(seen.clean("fixture output", said.getvalue()))
+    for artifact, kind in sorted(seen.found):
+        sys.stderr.write(f"The {artifact} holds a secret: {kind}.\n")
+    return passed and not seen.found
 
 
 def main() -> int:
@@ -292,16 +383,12 @@ def main() -> int:
     _, method, system = args.row.split("-")
     if system != SYSTEM:
         parser.error(f"{args.row} runs on {system} only")
-    if method == COMPANY and system != LINUX:
-        parser.error(
-            f"{args.row}: what the app opens in the system browser can be read on Linux only"
-        )
     if not args.app.is_file() or not os.access(args.app, os.X_OK):
         parser.error("--app must name an executable packaged app")
     with TemporaryDirectory(
         prefix="ragon-first-signin-", ignore_cleanup_errors=sys.platform == WINDOWS
     ) as root:
-        passed = asyncio.run(check(method, args.app.resolve(), Path(root).resolve()))
+        passed = run(method, args.app.resolve(), Path(root).resolve())
     sys.stdout.write(f"{args.row}: {'passed' if passed else 'failed'}\n")
     return 0 if passed else 1
 
