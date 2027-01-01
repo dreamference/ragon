@@ -21,4 +21,10 @@ prove --test index a_waiter_leaves_an_interrupted_pdf_index_to_the_lock_holder
 prove --test index an_interrupted_entry_without_text_or_copy_asks_for_the_pdf_again
 prove --test index a_kept_searcher_notes_a_collection_interrupted_since_it_was_opened
 prove --test index a_kept_searcher_reopens_a_replaced_database
+prove --lib read::tests::a_writer_that_dies_after_the_look_does_not_hide_the_document
+prove --lib read::tests::a_failing_query_is_not_a_missing_document
+prove --lib locate::tests::a_writer_that_dies_after_the_look_does_not_hide_the_file
+prove --lib store::tests::a_database_that_stays_locked_is_reported_as_busy
+prove --lib pdf_search::recovery_tests::a_busy_entry_is_not_taken_for_one_removed_from_the_cache
+prove --test index a_collection_interrupted_after_the_look_is_named_and_the_others_are_searched
 finish_run

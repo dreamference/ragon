@@ -95,7 +95,7 @@ fn locate_in(conn: &rusqlite::Connection, collection: &Collection, id: i64) -> R
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .map_err(|_| anyhow!("no document {name}:{id}"))?;
+        .map_err(|e| store::no_row(e, format!("no document {name}:{id}")))?;
     let root = collection
         .root
         .canonicalize()
