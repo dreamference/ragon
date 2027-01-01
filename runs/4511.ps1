@@ -20,12 +20,14 @@ Invoke-IssueRun '4511' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
             'reconciles symlinked and case-variant workspace roots and bounds Unix socket paths under SUN_LEN',
             'serves context when the editor opens an unresolved symlink root and the TUI asks by realpath',
             'canonicalPath, pathInside and collectContext reconcile symlinked and case-variant roots while blocking symlink escapes',
+            'a move target, a linked name, a notebook tab and an unknown change are guarded too',
             'undo restores unopened and background files and reports distinct skips',
             'undo of a move with an edit needs Auto Save off before it touches the file; a plain move does not',
             'speaks JSONL over a real ChildProcess end-to-end and stops it on dispose') {
             if (@($tests | Where-Object { $_.title -ceq $name -and $_.status -ceq 'passed' }).Count -ne 1) {
                 throw "Not passed: $name"
             }
+            Write-Output "Passed: $name"
         }
     } finally { Set-Location $work }
 }

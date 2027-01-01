@@ -1658,7 +1658,7 @@ describe("native IDE diffs and undo", () => {
         if (changes) await reply(fixture, "accept", index);
         else await expect(reply(fixture, "accept", index)).rejects.toThrow(STRINGS.approvalUnshown);
       }
-      expect(answers(fixture.child).map(({ id }) => id)).toEqual([0, 1, 2]);
+      expect(answers(fixture.child).map(({ id }) => id)).toEqual(links ? [0, 1, 2] : [0, 1]);
     }));
 
     const command = { command: "ls", cwd: "/work", itemId: "other" };
@@ -2747,8 +2747,11 @@ describe("native IDE diffs and undo", () => {
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(ok.document.getText()).toBe("before\n");
       expect(background.document.getText()).toBe("before\n");
-      expect(registered.editors.find(({ document }) => document.uri.fsPath === local("closed.txt"))
-        ?.document.getText()).toBe("before\n");
+      const visibleEditor = (file: string) => {
+        const uri = Uri.file(local(file)).toString();
+        return registered.editors.find(({ document }) => document.uri.toString() === uri);
+      };
+      expect(visibleEditor("closed.txt")?.document.getText()).toBe("before\n");
       expect(fs.readFileSync(local("closed.txt"), "utf8")).toBe("after\n");
       expect(fs.readFileSync(local("background.txt"), "utf8")).toBe("after\n");
       expect(dirty.document.getText()).toBe("unsaved");
@@ -2760,8 +2763,7 @@ describe("native IDE diffs and undo", () => {
       expect(fs.readFileSync(local("deleted.txt"), "utf8")).toBe("deleted contents\r\n");
       expect(fs.existsSync(local("moved.txt"))).toBe(false);
       expect(fs.readFileSync(local("old.txt"), "utf8")).toBe("after\n");
-      const old = registered.editors.find(({ document }) => document.uri.fsPath === local("old.txt"));
-      expect(old?.document.getText()).toBe("before\n");
+      expect(visibleEditor("old.txt")?.document.getText()).toBe("before\n");
       for (const name of ["outside", "link", "dirty", "changed"]) {
         expect(registered.warnings.at(-1)).toContain(name + ".txt");
       }
