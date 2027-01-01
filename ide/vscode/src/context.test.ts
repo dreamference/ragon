@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { MAX_OPEN_TABS, MAX_OPEN_TABS_BYTES, MAX_SELECTION_CHARS, MAX_SELECTION_RANGES, applyContext, canonicalPath, collectContext, pathInside, renderContext, type EditorApi, type IdeContext } from "./context";
+import { canLinkFiles } from "../test/support/can-link-files";
+
+// bug #4511: the links below need a right that an ordinary Windows token has not
+const failsWithoutLinks = canLinkFiles() ? test : test.fails;
 
 type Json = unknown;
 
@@ -221,7 +225,7 @@ describe("the collector with a requested root (red-team D8)", () => {
     expect(pathInside("/w/a/x", "")).toBe(false);
   });
 
-  test("canonicalPath, pathInside and collectContext reconcile symlinked and case-variant roots while blocking symlink escapes", () => {
+  failsWithoutLinks("canonicalPath, pathInside and collectContext reconcile symlinked and case-variant roots while blocking symlink escapes", () => {
     const scratch = mkdtempSync(join(tmpdir(), "ragon-ctx-"));
     try {
       const realWs = join(scratch, "MyProject");

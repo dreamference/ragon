@@ -4,6 +4,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DARWIN_SUN_PATH_MAX, FrameDecoder, WINDOWS_PIPE_PATH, defaultSocketPath, encodeFrame, isPipePath, startContextSocket } from "./ipc";
+import { canLinkFiles } from "../test/support/can-link-files";
+
+// bug #4511: the links below need a right that an ordinary Windows token has not
+const failsWithoutLinks = canLinkFiles() ? it : it.fails;
 
 /**
  * IE-8: the terminal's `/ide` link. The client side below sends the exact frame the TUI sends
@@ -120,7 +124,7 @@ describe("the TUI's /ide link against a running extension (IE-8)", () => {
     await expect(tuiAsk(file, "/w")).rejects.toBeDefined();
   });
 
-  it("serves context when the editor opens an unresolved symlink root and the TUI asks by realpath", async () => {
+  failsWithoutLinks("serves context when the editor opens an unresolved symlink root and the TUI asks by realpath", async () => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-sym-"));
     dirs.push(scratch);
     const realWs = path.join(scratch, "WorkspaceDir");
