@@ -105,6 +105,7 @@ class SignalRpc:
         self.notes: dict[int, Note] = {}
         self.order: list[int] = []
         self.bridge_device: int | None = None
+        self.bridge_name: str | None = None
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:
@@ -180,6 +181,7 @@ class SignalRpc:
         for device in self.request("listDevices", {}) or []:
             if str(device.get("name") or "").startswith("Ragon"):
                 self.bridge_device = int(device["id"])
+                self.bridge_name = str(device["name"])
         return self.bridge_device
 
     def send(self, text: str) -> float:

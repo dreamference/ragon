@@ -16,7 +16,8 @@
 one failed, 3 when a messenger needs the owner (a lost session: re-link) or was not verified (the
 model gate held, a failed release install, a Signal bridge of another build). With `--notify`, a
 non-zero exit sends one line through `~/.local/bin/owner-notify`. A bridge failure also writes the
-release marker `~/.local/share/dreamference/messenger-live/blocking`; the next green run removes it.
+release marker `~/.local/share/dreamference/messenger-live/blocking`; a later green run of the same
+kind removes it (mlive/gate.py).
 """
 
 from __future__ import annotations
@@ -57,7 +58,7 @@ INSTALL_TIMER = "install-timer"
 AFTER_MERGE_COMMAND = "after-merge"
 DEAD_RUN_COMMAND = "report-dead-run"
 # The row of a failure of the check itself, and of what broke outside a messenger's checks.
-HARNESS: Final = "harness"
+HARNESS: Final = report.HARNESS
 SET_UP: Final = "setup or clean-up"
 # What gate.update_marker() answers when the release marker did not change.
 MARKER_KEPT = "kept"
@@ -90,7 +91,7 @@ OnFailure={UNIT}-failed.service
 [Service]
 Type=oneshot
 ExecStart={run_sh} --notify
-TimeoutStartSec=90min
+TimeoutStartSec=140min
 MemoryMax=6G
 Nice=10
 """
@@ -118,7 +119,7 @@ Description=Ragon's live messenger test after a merge that touches the bridges
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 -I {run_sh.parent / "run.py"} after-merge
-TimeoutStartSec=100min
+TimeoutStartSec=150min
 Nice=10
 """
     check_timer = """[Unit]
@@ -175,11 +176,19 @@ def start_suite_unit() -> int:
 
 
 def after_merge() -> int:
-    """The after-merge check, against the checkout this script lives in; first, a missed nightly run."""
+    """The after-merge check, against the checkout this script lives in.
+
+    First what the nightly run cannot do for itself: its green is stood by, and its absence reported.
+    """
+    try:
+        gate.renew()
+    except (OSError, subprocess.SubprocessError) as err:
+        _say(f"⚠️ the last green was not renewed ({type(err).__name__}); it ends by itself")
     if gate.nightly_missed():
         with gate.one_run():
             if gate.nightly_missed():
-                report_silence(f"no whole run in {gate.MISSED_AFTER_S // 3600} hours")
+                report_silence(f"no nightly run in {gate.MISSED_AFTER_S // 3600} hours")
+                gate.note_silence()
     repo = Path(__file__).resolve().parents[2]
     return gate.AfterMerge(repo).check(start_suite_unit)
 
@@ -194,7 +203,7 @@ def tested_build(cache: Path) -> dict[str, str]:
     flag = gate.state_dir() / release.USE_INSTALLED
     if flag.exists():
         flag.unlink(missing_ok=True)
-        return installed_build("installed (matched to the merge)")
+        return installed_build(gate.SOURCE_MERGED)
     try:
         made = release.install_latest(cache, Path(__file__).resolve().parents[2] / "install.sh")
     except (OSError, RuntimeError, subprocess.SubprocessError) as err:
@@ -362,12 +371,14 @@ def run_signal(run: report.Run, cache: Path, queue_night: bool, debug: Path | No
     if not number:
         run.blocked["signal"] = "owner re-link needed: the harness's Signal device is not linked"
         return
-    started = signal_device.daemon_started()
-    other = signal_device.other_daemon(bridge.RAGON)
-    if other:
-        run.blocked["signal"] = other
     rpc = signal_suite.SignalRpc(data, number, debug)
+    began, other, unit, process = time.time(), None, None, None
     try:
+        # The device whose answers count names its bridge, one of up to four on this machine.
+        if rpc.find_bridge() is not None:
+            unit = signal_device.serving_unit(rpc.bridge_name)
+            process = signal_device.serving(unit)
+            other = signal_device.other_daemon(bridge.RAGON, unit)
         signal_suite.SignalSuite(
             rpc, Path.home() / ".ragon" / "sessions", cache, run, queue_night
         ).run_all()
@@ -379,9 +390,11 @@ def run_signal(run: report.Run, cache: Path, queue_night: bool, debug: Path | No
         )
     finally:
         rpc.close()
-    if signal_device.daemon_started() != started:
+    if signal_device.serving(unit) != process:
         other = other or "the bridge that answers was restarted during the run"
-    other = other or signal_device.other_daemon(bridge.RAGON)
+    other = other or signal_device.other_daemon(bridge.RAGON, unit)
+    if unit and not signal_device.heard_since(unit, began):
+        other = other or f"{unit} did not take this run's messages"
     if other:
         run.blocked.setdefault("signal", other)
 
@@ -420,7 +433,7 @@ def notify(run: report.Run, md: Path) -> None:
 
 
 def hand_over(reports: Path) -> None:
-    """Hands the receipt to the release; the run withdrew the last one, so a failure leaves none."""
+    """Hands the receipt to the release; a failure leaves none, since the last one has ended."""
     try:
         gate.hand_over((reports / "receipt.json").read_text())
     except (OSError, subprocess.SubprocessError) as err:
@@ -436,7 +449,6 @@ def report_silence(detail: str) -> None:
     hand_over(reports)
     gate.update_marker(run.exit_code(), md_path, [f"{HARNESS}: the run"], run.build)
     notify(run, md_path)
-    gate.note_whole_run()
 
 
 @gate.one_run()
@@ -478,20 +490,22 @@ def run_suite(
     the receipt for that commit only. Runs take turns, so the last result is the last run's.
     """
     whole = only is None and ragon is None
-    # The last run's kept replies go first: any set-up below may stop this run.
+    run = report.Run()
+    # No result until this run has one: a green of before must not outlive it.
+    guarded(run, HARNESS, lambda: gate.hand_over(report.to_receipt(run)))
+    # The last run's kept replies go next: any set-up below may stop this run.
     (paths.telegram_dir() / telegram_suite.REPLIES_FILE).unlink(missing_ok=True)
+    gate.wait_for_the_last_green_to_end()
     cache = paths.private_dir(paths.cache_dir())
     reports = paths.private_dir(cache / "reports")
-    run = report.Run()
+    failed_before = len(run.alerts())
     guarded(
         run,
         HARNESS,
         lambda: run.build.update(given_build(ragon, commit) if ragon else tested_build(cache)),
     )
-    if run.alerts():
+    if len(run.alerts()) > failed_before:
         only = HARNESS  # no build to test: neither messenger is asked anything
-    # No result until this run has one: a green of before must not outlive it.
-    guarded(run, HARNESS, lambda: gate.hand_over(report.to_receipt(run)))
     if run.build.get("source") == SOURCE_FALLBACK:
         run.blocked["release"] = "it could not be installed; the installed build was tested"
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(run.started))
@@ -509,13 +523,16 @@ def run_suite(
     code = run.exit_code()
     failed = [f"{r.messenger}: {r.check}" for r in run.alerts()]
     proven = [name for name, verdict in run.verdicts().items() if verdict == report.PASS]
+    if whole and not any(r.messenger == HARNESS for r in run.alerts()):
+        proven.append(HARNESS)
     marker = MARKER_KEPT if ragon else gate.update_marker(code, md_path, failed, run.build, proven)
     if marker != MARKER_KEPT:
         _say(f"Release marker {gate.marker_path()}: {marker}")
     if send_notice and code != 0:
         notify(run, md_path)
-    if whole:
-        gate.note_whole_run()
+    # The run after a merge tests main's build: the night's check of the release is still owed.
+    if whole and run.build.get("source") != gate.SOURCE_MERGED:
+        gate.note_nightly_run()
     # The last act: what stops the run before it is reported by the unit's OnFailure=.
     if os.environ.get("INVOCATION_ID"):
         gate.mark_ended(os.environ["INVOCATION_ID"])

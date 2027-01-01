@@ -28,6 +28,8 @@ SEVERITIES: Final = (BRIDGE, MODEL, "info", KNOWN)
 # Check name -> why it fails today. Every messenger's check of that name is covered.
 KNOWN_FAILING: Final[dict[str, str]] = {}
 # The messengers a whole run checks, and the checks that show an answer of the model arrived.
+# The check itself, as the reports name it beside the messengers.
+HARNESS: Final = "harness"
 MESSENGERS: Final = ("telegram", "signal")
 ANSWER_CHECKS: Final = ("rich answer", "rich answer (styles)")
 PASS: Final = "pass"

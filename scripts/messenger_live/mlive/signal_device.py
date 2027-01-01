@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -29,51 +30,84 @@ PREFIX: Final = "[ragon test]"
 ARM64: Final = "aarch64"
 
 
-# The live bridge's program and unit (`ragon signal setup`).
+# Every live bridge's program, and the first one's unit (`ragon signal setup`, ragon-rs/signal/src/unit.rs).
 DAEMON: Final = Path("/usr/local/lib/ragon/ragon-signal")
 DAEMON_UNIT: Final = "ragon-signal.service"
 
 
-def daemon_started() -> float | None:
-    """When systemd started the live bridge (seconds since the epoch), or None when it cannot say."""
+# Where a running bridge writes its public status.json, in a folder named as its system account.
+RUNTIME: Final = Path("/run")
+
+
+def serving_unit(device: str | None) -> str | None:
+    """The unit of the bridge behind a linked device, or None when its name does not tell.
+
+    A node has up to four bridges, each on an account of its own, and setup names each one's device:
+    "Ragon (HOST)" is the first's, "Ragon (HOST, NAME)" a further one's (unit.rs, `link_name`).
+    """
+    host = re.escape(platform.node())
+    named = re.fullmatch(rf"Ragon \({host}(?:, ([a-z][a-z0-9-]{{0,11}}))?\)", device or "")
+    if not host or named is None:
+        return None
+    return f"ragon-signal@{named[1]}.service" if named[1] else DAEMON_UNIT
+
+
+def serving(unit: str | None) -> tuple[str, float] | None:
+    """The unit's process id and start (seconds since the epoch), or None unless it runs DAEMON."""
+    if unit is None:
+        return None
+    names = ("MainPID", "ExecMainStartTimestamp", "ExecStart")
     try:
         shown = subprocess.run(
-            [
-                "systemctl",
-                "show",
-                DAEMON_UNIT,
-                "--property=ExecMainStartTimestamp",
-                "--timestamp=unix",
-                "--value",
-            ],
+            ["systemctl", "show", unit, "--timestamp=unix", *(f"--property={n}" for n in names)],
             capture_output=True,
             text=True,
             timeout=30,
             check=True,
         )
-        return float(shown.stdout.strip().removeprefix("@")) or None
-    except (OSError, ValueError, subprocess.SubprocessError):
+        found = dict(re.findall(r"^(\w+)=(.*)$", shown.stdout, re.MULTILINE))
+        pid, started, program = (found[name] for name in names)
+        if not int(pid) or f"path={DAEMON} ;" not in program:
+            return None
+        return pid, float(started.removeprefix("@"))
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
         return None
 
 
-def other_daemon(ragon: Path) -> str | None:
-    """Why the live bridge is not the tested build's, or None when it is.
+def other_daemon(ragon: Path, unit: str | None) -> str | None:
+    """Why the bridge that answers is not the tested build's, or None when it is.
 
-    The bridge names no build of its own, so its program is compared with the `ragon-signal` beside
-    the tested `ragon`, as `ragon signal setup` does, and it must have started since it was put there.
+    The bridge names no build of its own, and /proc does not show another account's program. So the
+    installed program is compared with the `ragon-signal` beside the tested `ragon`, as `ragon signal
+    setup` does, and the answering bridge's own process must have started since it was put there.
     """
     step = "`ragon signal setup` puts the tested one there"
+    if unit is None:
+        return (
+            "its linked device is not named as a bridge of this machine, so its build is not known"
+        )
     try:
         tested = ragon.resolve().with_name("ragon-signal").read_bytes()
-        running, placed = DAEMON.read_bytes(), DAEMON.stat().st_mtime
+        # The time of the last change of the file itself: a copy can carry an older one along.
+        running, placed = DAEMON.read_bytes(), DAEMON.stat().st_ctime
     except OSError:
         return f"the bridge that answers cannot be compared with the tested build; {step}"
     if hashlib.sha256(running).digest() != hashlib.sha256(tested).digest():
         return f"the bridge that answers is another build than the tested one; {step}"
-    started = daemon_started()
-    if started is None or started < placed:
-        return "the bridge that answers was not started since its program was replaced; restart it"
+    process = serving(unit)
+    if process is None or process[1] < placed:
+        return f"{unit} was not started since its program was replaced; restart it"
     return None
+
+
+def heard_since(unit: str, since: float) -> bool:
+    """Says whether that unit's bridge took a message of its account's owner since then."""
+    folder = unit.removesuffix(".service").replace("@", "-")
+    try:
+        status = json.loads((RUNTIME / folder / "status.json").read_text())
+        return float(status["lastOwnerMessageMs"]) >= since * 1000
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
 
 
 def signal_cli_program() -> Path:
