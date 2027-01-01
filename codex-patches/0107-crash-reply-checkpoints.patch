@@ -1,20 +1,93 @@
+diff --git a/codex-rs/app-server-protocol/src/protocol/thread_history.rs b/codex-rs/app-server-protocol/src/protocol/thread_history.rs
+--- a/codex-rs/app-server-protocol/src/protocol/thread_history.rs
++++ b/codex-rs/app-server-protocol/src/protocol/thread_history.rs
+@@ -30,2 +30,3 @@
+ use codex_extension_items::image_generation::ImageGenerationItem;
++use codex_protocol::items::TurnItem as CoreTurnItem;
+ use codex_protocol::items::parse_hook_prompt_message;
+@@ -52,2 +53,3 @@
+ use codex_protocol::protocol::PatchApplyEndEvent;
++use codex_protocol::protocol::ThreadHistoryMode;
+ use codex_protocol::protocol::ThreadRolledBackEvent;
+@@ -251,2 +253,3 @@
+     next_rollout_index: usize,
++    legacy_rollout: bool,
+     active_change_set: Option<ThreadHistoryChangeSet>,
+@@ -268,2 +271,3 @@
+             next_rollout_index: 0,
++            legacy_rollout: true,
+             active_change_set: None,
+@@ -425,2 +429,17 @@
+         match item {
++            RolloutItem::SessionMeta(meta) => {
++                self.legacy_rollout = meta.meta.history_mode == ThreadHistoryMode::Legacy;
++            }
++            RolloutItem::EventMsg(EventMsg::ItemCompleted(event))
++                if self.legacy_rollout
++                    && event.completed_at_ms == 0
++                    && matches!(event.item, CoreTurnItem::AgentMessage(_)) =>
++            {
++                if let Some(turn) = self.current_turn.as_mut()
++                    && turn.id == event.turn_id
++                {
++                    turn.assistant_checkpoint_id = Some(event.item.id());
++                    self.upsert_item_in_turn_id(&event.turn_id, event.item.clone().into());
++                }
++            }
+             RolloutItem::EventMsg(event) => self.handle_event(event),
+@@ -435,4 +454,3 @@
+             | RolloutItem::RetainedContext(_)
+-            | RolloutItem::SecurityRiskScore(_)
+-            | RolloutItem::SessionMeta(_) => {}
++            | RolloutItem::SecurityRiskScore(_) => {}
+         }
+@@ -527,3 +545,12 @@
+-        let id = self.next_item_id();
+-        self.push_item_in_current_turn(ThreadItem::AgentMessage {
++        // An asynchronous message can arrive independently while a reply is streaming.
++        let checkpoint_id = if payload.delivery.is_none() {
++            self.current_turn
++                .as_mut()
++                .and_then(|turn| turn.assistant_checkpoint_id.take())
++        } else {
++            None
++        };
++        let replaces_checkpoint = checkpoint_id.is_some();
++        let id = checkpoint_id.unwrap_or_else(|| self.next_item_id());
++        let item = ThreadItem::AgentMessage {
+             id,
+@@ -534,3 +561,8 @@
+             questions: payload.questions.clone(),
+-        });
++        };
++        if replaces_checkpoint {
++            self.upsert_item_in_current_turn(item);
++        } else {
++            self.push_item_in_current_turn(item);
++        }
+     }
+@@ -1411,2 +1443,3 @@
+             item_index: TurnItemIndex::default(),
++            assistant_checkpoint_id: None,
+             error: None,
+@@ -1691,2 +1724,3 @@
+     item_index: TurnItemIndex,
++    assistant_checkpoint_id: Option<String>,
+     error: Option<TurnError>,
 diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
 --- a/codex-rs/core/src/session/mod.rs
 +++ b/codex-rs/core/src/session/mod.rs
-@@ -112,2 +112,3 @@ use codex_protocol::dynamic_tools::DynamicToolResponse;
+@@ -112,2 +112,3 @@
  use codex_protocol::dynamic_tools::DynamicToolSpec;
 +use codex_protocol::items::AgentMessageContent;
  use codex_protocol::items::EnteredReviewModeItem;
-@@ -2321,2 +2322,62 @@ impl Session {
+@@ -2321,2 +2322,59 @@
  
 +    /// Saves the first 8 KiB of a streamed reply, each piece before it is shown, as a display-only
 +    /// snapshot. The canonical completion replaces it by ID; the zero timestamp leaves it unfinished.
 +    async fn checkpoint_assistant_reply(&self, turn: &TurnContext, msg: &EventMsg) {
 +        const MAX_BYTES: usize = 8 * 1024;
 +
-+        if turn.history_mode != ThreadHistoryMode::Paginated {
-+            return;
-+        }
 +        let mut pending = turn.assistant_reply_checkpoint.lock().await;
 +        let (id, delta) = match msg {
 +            EventMsg::ItemStarted(ItemStartedEvent {
@@ -68,7 +141,7 @@ diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
 +    }
 +
      /// Persist the event to rollout and send it to clients.
-@@ -2364,2 +2425,4 @@ impl Session {
+@@ -2364,2 +2422,4 @@
          }
 +        self.checkpoint_assistant_reply(turn_context, &event.msg)
 +            .await;
@@ -76,22 +149,71 @@ diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
 diff --git a/codex-rs/core/src/session/review.rs b/codex-rs/core/src/session/review.rs
 --- a/codex-rs/core/src/session/review.rs
 +++ b/codex-rs/core/src/session/review.rs
-@@ -189,2 +189,3 @@ pub(super) async fn spawn_review_thread(
+@@ -189,2 +189,3 @@
          turn_timing_state: Arc::new(TurnTimingState::default()),
 +        assistant_reply_checkpoint: Arc::default(),
          terminal_error: Arc::new(Mutex::new(None)),
 diff --git a/codex-rs/core/src/session/turn_context.rs b/codex-rs/core/src/session/turn_context.rs
 --- a/codex-rs/core/src/session/turn_context.rs
 +++ b/codex-rs/core/src/session/turn_context.rs
-@@ -358,2 +358,3 @@ pub struct TurnContext {
+@@ -358,2 +358,3 @@
      pub(crate) turn_timing_state: Arc<TurnTimingState>,
 +    pub(super) assistant_reply_checkpoint: Arc<Mutex<Option<ItemCompletedEvent>>>,
      pub(crate) terminal_error: Arc<Mutex<Option<ErrorEvent>>>,
-@@ -719,2 +720,3 @@ impl TurnContext {
+@@ -719,2 +720,3 @@
              turn_timing_state: Arc::clone(&self.turn_timing_state),
 +            assistant_reply_checkpoint: Arc::clone(&self.assistant_reply_checkpoint),
              terminal_error: Arc::clone(&self.terminal_error),
-@@ -1035,2 +1037,3 @@ impl Session {
+@@ -1035,2 +1037,3 @@
              turn_timing_state: Arc::new(TurnTimingState::default()),
 +            assistant_reply_checkpoint: Arc::default(),
              terminal_error: Arc::new(Mutex::new(None)),
+diff --git a/codex-rs/rollout/src/policy.rs b/codex-rs/rollout/src/policy.rs
+--- a/codex-rs/rollout/src/policy.rs
++++ b/codex-rs/rollout/src/policy.rs
+@@ -98,4 +98,5 @@
+             // Legacy rollouts keep only items with no lossless raw ResponseItem or legacy
+-            // equivalent.
++            // equivalent, including incomplete assistant display checkpoints.
+             matches!(history_mode, ThreadHistoryMode::Paginated)
++                || (event.completed_at_ms == 0 && matches!(event.item, TurnItem::AgentMessage(_)))
+                 || matches!(
+diff --git a/codex-rs/thread-store/src/local/rollout_migration/canonicalizer.rs b/codex-rs/thread-store/src/local/rollout_migration/canonicalizer.rs
+--- a/codex-rs/thread-store/src/local/rollout_migration/canonicalizer.rs
++++ b/codex-rs/thread-store/src/local/rollout_migration/canonicalizer.rs
+@@ -38,2 +38,3 @@
+     saw_user: bool,
++    assistant_checkpoint_id: Option<String>,
+ }
+@@ -149,2 +150,3 @@
+                     saw_user: false,
++                    assistant_checkpoint_id: None,
+                 });
+@@ -231,2 +233,9 @@
+                 event.thread_id = self.thread_id;
++                if event.completed_at_ms == 0
++                    && matches!(event.item, TurnItem::AgentMessage(_))
++                    && let Some(turn) = self.active_turn.as_mut()
++                    && turn.id == event.turn_id
++                {
++                    turn.assistant_checkpoint_id = Some(event.item.id());
++                }
+                 self.reasoning = None;
+@@ -240,5 +249,12 @@
+             RolloutItem::EventMsg(event) => {
+-                if let Some((item, turn_id)) =
++                if let Some((mut item, turn_id)) =
+                     legacy_event::completed_item(&event, &mut || self.next_item_id())?
+                 {
++                    if let TurnItem::AgentMessage(message) = &mut item
++                        && message.delivery.is_none()
++                        && let Some(turn) = self.active_turn.as_mut()
++                        && let Some(id) = turn.assistant_checkpoint_id.take()
++                    {
++                        message.id = id;
++                    }
+                     match turn_id {
+@@ -339,2 +355,3 @@
+             saw_user: false,
++            assistant_checkpoint_id: None,
+         });

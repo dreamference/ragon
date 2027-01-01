@@ -11,7 +11,7 @@ diff --git a/codex-rs/app-server/tests/common/test_app_server.rs b/codex-rs/app-
 diff --git a/codex-rs/app-server/tests/suite/v2/thread_resume.rs b/codex-rs/app-server/tests/suite/v2/thread_resume.rs
 --- a/codex-rs/app-server/tests/suite/v2/thread_resume.rs
 +++ b/codex-rs/app-server/tests/suite/v2/thread_resume.rs
-@@ -4660,2 +4660,220 @@ async fn thread_resume_and_read_interrupt_incomplete_rollout_turn_when_thread_is
+@@ -4660,2 +4660,219 @@ async fn thread_resume_and_read_interrupt_incomplete_rollout_turn_when_thread_is
  
 +enum ReplyEnd {
 +    Crash,
@@ -41,7 +41,6 @@ diff --git a/codex-rs/app-server/tests/suite/v2/thread_resume.rs b/codex-rs/app-
 +}
 +
 +#[tokio::test]
-+#[ignore = "bug #7255: legacy history drops the visible reply on restart"]
 +async fn resume_legacy_after_crash_retains_visible_reply_without_replaying_it() -> Result<()> {
 +    assert_reopened_reply(
 +        ThreadHistoryMode::Legacy,
