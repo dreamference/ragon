@@ -398,7 +398,6 @@ def test_a_failed_update_whose_undo_fails_too_says_that_programs_changed(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in for ragon is a shell script")
-@pytest.mark.xfail(strict=True, reason="bug #6960: only the last line is kept")
 @pytest.mark.parametrize(
     ("stdout", "stderr", "ended"),
     [

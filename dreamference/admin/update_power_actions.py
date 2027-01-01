@@ -75,6 +75,8 @@ INSTALL_LOCK_FILE: Final[str] = ".install.lock"
 ROLLBACK_SUFFIX: Final[str] = ".rollback"
 KEPT_SUFFIX: Final[str] = ".keep"
 WINDOWS: Final[str] = "nt"
+# How `ragon update` starts a warning, with or without the emoji selector after it.
+WARNING_SIGN: Final[str] = "\N{WARNING SIGN}"
 # The programs `ragon update` replaces beside `ragon`: a rollback that restored only `ragon` would leave
 # these on the newer release (the bundled Codex host in particular is version-locked to the launcher).
 SIBLING_BINARIES: Final[tuple[str, ...]] = (
@@ -648,7 +650,11 @@ class AdminUpdatePowerActions:
             return False, "Ragon update timed out."
         combined = f"{proc.stdout}\n{proc.stderr}".strip()
         lines = [line.strip() for line in combined.splitlines() if line.strip()]
-        summary = lines[-1] if lines else ("Updated." if proc.returncode == 0 else "Update failed.")
+        # The last line says how it ended. The warnings before it are in no other answer.
+        warnings = [line for line in lines[:-1] if line.startswith(WARNING_SIGN)]
+        summary = " ".join(dict.fromkeys([*warnings, *lines[-1:]]))
+        if not summary:
+            summary = "Updated." if proc.returncode == 0 else "Update failed."
         return proc.returncode == 0, summary
 
     @classmethod
