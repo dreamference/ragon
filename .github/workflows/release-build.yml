@@ -1198,6 +1198,9 @@ jobs:
           set -o pipefail
           export RAGON_MESSENGER_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_MESSENGER_BIN"
+          # The crates' tests above built the supervisor and its stand-in for the model server.
+          export RAGON_SUPERVISOR_BIN="$HOME/.cache/dreamference/ragon-codex/target/release/ragon-supervisor"
+          test -x "$RAGON_SUPERVISOR_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_round_trip.py tests/test_messenger_bound_round_trip.py 2>&1 | tee "$RUNNER_TEMP/messenger-round-trip.log"
           grep -q '^7 passed in ' "$RUNNER_TEMP/messenger-round-trip.log" || { echo "::error::not all seven messenger cases passed"; exit 1; }
       # Tracker #793: a due heartbeat, with no client open, through the built `ragon web`, runner and
