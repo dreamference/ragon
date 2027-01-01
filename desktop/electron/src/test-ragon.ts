@@ -30,7 +30,7 @@ export function nodeScript(dir: string, name: string, source: string): string {
  * Returns the `SystemRoot` under which it is found (with two slashes: here the same folder, and by the rules of
  * Windows a full name), and which command lines it was given to start.
  */
-export function holderStandIn(dir: string, told: { says: string; prints?: string; errors?: string; stays?: boolean; well?: { when: string; prints: string } }): { root: string; started: () => string[]; programs: () => string[] } {
+export function holderStandIn(dir: string, told: { says: string; prints?: string; errors?: string; stays?: boolean; delayReply?: { when: string; ms: number }; well?: { when: string; prints: string } }): { root: string; started: () => string[]; programs: () => string[] } {
   const root = path.join(dir, "Windows");
   const log = path.join(dir, "started");
   fs.mkdirSync(`${root}\\System32`);
@@ -49,10 +49,14 @@ process.stdin.on("data", (part) => {
     fs.appendFileSync(${JSON.stringify(log)}, line + "\\n");
     fs.appendFileSync(${JSON.stringify(`${log}-programs`)}, program + "\\n");
   }
-  if (well || told.prints) fs.writeSync(3, well ? told.well.prints : told.prints);
-  if (!well && told.errors) fs.writeSync(4, told.errors);
-  if (says) fs.writeSync(5, says);
-  if (well || !told.stays) process.exit(0);
+  const reply = () => {
+    if (well || told.prints) fs.writeSync(3, well ? told.well.prints : told.prints);
+    if (!well && told.errors) fs.writeSync(4, told.errors);
+    if (says) fs.writeSync(5, says);
+    if (well || !told.stays) process.exit(0);
+  };
+  if (told.delayReply && line.includes(told.delayReply.when)) setTimeout(reply, told.delayReply.ms);
+  else reply();
 });
 `, { mode: 0o755 });
   const lines = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n") : []);
