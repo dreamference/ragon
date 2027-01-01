@@ -133,3 +133,53 @@ def test_the_lan_leg_asks_no_question_of_a_primary_it_could_not_confirm(tmp_path
         assert sum("--look" in line for line in lines) == looks
         assert not any(line.startswith("exec ") for line in lines)
         assert stderr == ""
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6881: skipped Mac installs report success")
+def test_macos_qa_alerts_when_all_installs_are_skipped(monkeypatch, tmp_path):
+    import json
+
+    from scripts.qa import run_desktop_qa
+
+    checks = [
+        {"name": name, "status": "skip", "detail": "unavailable", "seconds": 0}
+        for name in (
+            "install.sh of the previous release",
+            "install.sh of the latest release, ragon --version",
+            "desktop app: dmg install",
+        )
+    ]
+    output = "\n".join(f"QA-RESULT {json.dumps(check)}" for check in checks)
+    alerts = []
+    monkeypatch.setattr(run_desktop_qa, "run_remote", lambda *_args: (0, output))
+    monkeypatch.setattr(run_desktop_qa, "notify", lambda message, platform: alerts.append(message))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["qa", "--host", "fixture", "--platform", "macos", "--report-dir", str(tmp_path)],
+    )
+
+    assert run_desktop_qa.main() == 1
+    assert json.loads((tmp_path / "latest.json").read_text())["result"] == "incomplete"
+    assert len(alerts) == 1
+    assert "install checks" in alerts[0]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6881: unrelated failures become skips")
+@pytest.mark.parametrize("script", ["macos_qa.sh", "desktop_linux_qa.sh"])
+def test_empty_api_budget_does_not_hide_unrelated_install_failure(script):
+    source = SCRIPT.with_name(script).read_text(encoding="utf-8")
+    helper = re.search(r"^rate_limited\(\) \{.*?^\}", source, re.S | re.M)
+    assert helper is not None
+    outcome = subprocess.run(
+        [
+            "bash",
+            "-c",
+            helper.group(0)
+            + '\ncurl() { echo \'{"rate":{"remaining":0}}\'; }\n'
+            + 'rate_limited "could not unpack the release archive"\n',
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert outcome.returncode == 1, outcome.stderr
