@@ -110,6 +110,8 @@ MODEL_ID_KEY: Final[str] = "id"
 # The waits of one status report. A busy engine shows its next progress within
 # `BUSY_HEALTH_TIMEOUT_S`, which a long prompt's prefill can hold up for seconds.
 STATUS_PROBE_TIMEOUT_S: Final[float] = 1.0
+# How long the end of the units all gates share waits for a gate that is being replaced.
+UNITS_WAIT_S: Final[float] = 30.0
 BUSY_HEALTH_TIMEOUT_S: Final[float] = 5.0
 PROGRESS_POLL_S: Final[float] = 0.25
 DOCKER_STATUS_TIMEOUT_S: Final[float] = 3.0
@@ -3345,8 +3347,7 @@ class VLLMServerManager:
         if local_start:
             self._startup_credential = launch["api_key"]
         ModelGate.remove(port)
-        if not self._another_gate_runs(port):
-            ModelGate.stop_web()  # One left from a launch with the gate.
+        self._end_shared_units(port, accounts=False)  # One left from a launch with the gate.
         return cmd
 
     @staticmethod
@@ -3626,16 +3627,39 @@ class VLLMServerManager:
         # No docker means no gate; the launch's own error is the one to report.
         with contextlib.suppress(OSError):
             ModelGate.stop(port)
-        if not self._another_gate_runs(port):
-            ModelGate.stop_accounts()
+        self._end_shared_units(port)
+
+    @staticmethod
+    def _end_shared_units(port: int | None = None, *, accounts: bool = True) -> None:
+        """Ends the units that serve every gate of the node, once no gate needs them.
+
+        A gate that is being replaced is not among those docker lists, so the count waits for it.
+        One that takes longer keeps the units.
+
+        Args:
+            port: The public port whose own gate does not count; None counts every gate.
+            accounts: Whether the accounts service ends too, not only the web service.
+        """
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(ModelGate.changing(UNITS_WAIT_S))
+            except OSError as error:
+                _say(f"⚠️  The services that the model gates share stay as they are: {error}")
+                return
+            if VLLMServerManager._another_gate_runs(port):
+                return
+            if accounts:
+                ModelGate.stop_accounts()
             ModelGate.stop_web()
 
     @staticmethod
-    def _another_gate_runs(port: int) -> bool:
+    def _another_gate_runs(port: int | None) -> bool:
         """Whether a gate of another port runs, or docker does not say.
 
         Args:
-            port: The public port whose own gate does not count.
+            port: The public port whose own gate does not count; None counts every gate.
 
         Returns:
             bool: False without docker, and when docker lists no other gate.
@@ -3654,7 +3678,7 @@ class VLLMServerManager:
         except (OSError, subprocess.SubprocessError):
             return True
         any_gate = re.escape(ModelGate.container_name(0).removesuffix("0")) + r"\d+"
-        own = ModelGate.container_name(port)
+        own = None if port is None else ModelGate.container_name(port)
         return listed.returncode != 0 or any(
             name != own and re.fullmatch(any_gate, name) for name in listed.stdout.split()
         )
@@ -3672,7 +3696,6 @@ class VLLMServerManager:
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
         from dreamference.advisor.serve_only import ADMISSION_TRY_S, AdvisorServeOnly
-        from dreamference.vllm_server.model_gate import ModelGate
 
         with contextlib.ExitStack() as held:
             try:
@@ -3686,9 +3709,9 @@ class VLLMServerManager:
                 _say(f"🚦 The model gate on port {port} stays: the advisor is reached through it.")
                 return
             end(port)
-            if not VLLMServerManager._another_gate_runs(port):
-                ModelGate.stop_accounts()
-                ModelGate.stop_web()
+        # Without the lock of the setup: docker may take its time, and the end of another gate
+        # waits only a moment for that lock. A gate that docker did not end counts as well.
+        VLLMServerManager._end_shared_units()
 
     def stop_server(
         self, port: int = DEFAULT_MODEL_PORT, *, container_id: str | None = None
