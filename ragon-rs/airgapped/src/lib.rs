@@ -2761,12 +2761,17 @@ mod tests {
                     "it was on in between, and its time was set back"
                 );
             }
-            "at-once" => {
+            case @ ("at-once" | "at-once-busy") => {
                 // Without a pause: the look and the change may fall into one tick of the clock that
                 // the times are taken from.
                 for round in 0..200 {
                     write(folder.join("note"), "").unwrap();
-                    let open = Open::now(&[id], &[&home.join("work")]).unwrap();
+                    if case == "at-once-busy" && round == 0 {
+                        CLOCK_STEP.set(Some(u64::MAX));
+                    }
+                    let open = Open::now(&[id], &[&home.join("work")]);
+                    CLOCK_STEP.set(None);
+                    let open = open.expect("starting policy view did not settle");
                     write(&file, on).unwrap();
                     remove_file(&file).unwrap();
                     assert!(!open.still(), "it was on in between, round {round}");
@@ -3171,6 +3176,12 @@ mod tests {
     #[test]
     fn a_policy_that_came_and_went_right_after_the_look_ends_open() {
         in_a_home_of_its_own("hidden_change_probe", "at-once");
+    }
+
+    #[test]
+    #[should_panic(expected = "starting policy view did not settle")] // bug #5265
+    fn a_policy_probe_starts_after_a_temporarily_unsettled_look() {
+        in_a_home_of_its_own("hidden_change_probe", "at-once-busy");
     }
 
     /// Run by the tests below in a child process, as [`user_policy_probe`] is: the folder of the
