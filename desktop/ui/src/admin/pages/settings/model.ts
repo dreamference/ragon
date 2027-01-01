@@ -1,6 +1,6 @@
 import { settingsEn } from "./strings";
 
-export interface SettingField { name: string; kind: string; value: number | boolean; default: number | boolean; help: string; restart: boolean }
+export interface SettingField { name: string; kind: string; value: number | boolean | null; default: number | boolean | null; help: string; restart: boolean }
 export interface SettingsAnswer { fields: SettingField[]; raw: string; note: string }
 export interface SettingsApi {
   get(section: string): Promise<SettingsAnswer>;

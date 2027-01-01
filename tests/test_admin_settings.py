@@ -92,7 +92,6 @@ def test_settings_runner_applies_safe_values_and_reads_redacted_file(tmp_path, m
     assert "fixture-secret-value" not in str(answer)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5837: wrong draft depth policy")
 @pytest.mark.parametrize(
     ("stored", "shown"),
     [("", None), ('num_speculative_tokens = "8"\n', 8)],
@@ -109,7 +108,6 @@ def test_legacy_draft_depth_and_off_match_effective_launch(tmp_path, stored, sho
     assert fields["numSpeculativeTokens"]["value"] == shown
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5837: zero leaves drafting on")
 @pytest.mark.parametrize(
     ("model", "engine", "draft_model", "draft_flag"),
     [

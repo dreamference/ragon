@@ -28,8 +28,9 @@ SECTIONS: Final[dict[str, tuple[Field, ...]]] = {
             "numSpeculativeTokens",
             "num_speculative_tokens",
             "int:0..16",
-            0,
-            "Draft tokens proposed per step; 0 switches speculation off.",
+            None,
+            "Zero disables drafting. A positive depth applies to an explicit vLLM drafter. "
+            "Otherwise the launch recipe sets the depth.",
             True,
         ),
         Field(
@@ -163,7 +164,14 @@ class AdminSettings:
         source = data
         for key in field.table.split(".") if field.table else ():
             source = source.get(key, {}) if isinstance(source, dict) else {}
-        return source.get(field.key, field.default) if isinstance(source, dict) else field.default
+        stored = source.get(field.key, field.default) if isinstance(source, dict) else field.default
+        if field.key == "num_speculative_tokens" and isinstance(stored, str):
+            # The launch config also accepts integer strings in existing TOML files.
+            try:
+                return int(stored)
+            except ValueError:
+                return stored
+        return stored
 
     @classmethod
     def get(cls, section: str, path: Path) -> dict[str, Any]:

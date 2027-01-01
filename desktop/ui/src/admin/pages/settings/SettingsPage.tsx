@@ -32,7 +32,7 @@ export function SettingsForm({ section, answer, apply, filter = "" }: {
         return <div key={id} className="admin-field">
           <label htmlFor={id}>{field.name}</label>
           {range ? <input id={id} data-ask-part="settings.set" data-admin-control={id} type="number" min={range[0]} max={range[1]} step={1}
-            value={Number.isNaN(value) ? "" : Number(value)} onChange={e => update(e.target.valueAsNumber)} />
+            value={value === null || Number.isNaN(value) ? "" : Number(value)} onChange={e => update(e.target.valueAsNumber)} />
             : <input id={id} data-ask-part="settings.set" data-admin-control={id} type="checkbox" checked={Boolean(value)} onChange={e => update(e.target.checked)} />}
           <p className="admin-help">{field.help} {range && t.range(...range)}</p>
           {field.restart && <p className="admin-restart">{t.restartNeeded}</p>}
@@ -63,7 +63,7 @@ async function readSettings(transport: AdminTransport, node: string, section: st
   const data = await transport.read(node, "settings.get", { section }) as SettingsAnswer;
   if (!data || !Array.isArray(data.fields) || typeof data.raw !== "string" ||
     !data.fields.every(f => f && typeof f.name === "string" && typeof f.help === "string" &&
-      (f.kind === "bool" ? typeof f.value === "boolean" : rangeOf(f.kind) !== null && typeof f.value === "number"))) throw Error();
+      (f.kind === "bool" ? typeof f.value === "boolean" : rangeOf(f.kind) !== null && (typeof f.value === "number" || (f.name === "numSpeculativeTokens" && f.value === null))))) throw Error();
   return data;
 }
 

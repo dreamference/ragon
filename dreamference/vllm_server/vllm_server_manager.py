@@ -1117,6 +1117,7 @@ class VLLMServerManager:
             recipe = self.with_platform_plan(recipe) or recipe
         if ragon_sessions:
             recipe = self.with_ragon_sessions(recipe, ragon_sessions)
+        no_draft = no_draft or num_speculative_tokens == 0
         if no_draft:
             # A retry after a failed start: the recipe's drafter is left out, not just unnamed.
             recipe = ModelMatrixRegistry.without_drafter(recipe)
@@ -2058,6 +2059,8 @@ class VLLMServerManager:
         """
         from dreamference.hardware import get_model_launch_overrides, resolve_model_hf_repo
 
+        if num_speculative_tokens == 0:
+            return None
         recipe = dict(get_model_launch_overrides(model).get("speculative_config") or {})
         if not draft_model:
             # No override: the recipe's config exactly, whatever the depth argument's default.
@@ -2631,6 +2634,7 @@ class VLLMServerManager:
         from dreamference.hardware import get_model_launch_overrides
 
         overrides = get_model_launch_overrides(model, engine)
+        no_draft = no_draft or num_speculative_tokens == 0
         if max_context is not None or no_draft:
             # The retry after a failed start: the memory check below plans the smaller start.
             overrides = dict(overrides)

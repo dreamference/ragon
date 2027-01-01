@@ -3531,3 +3531,6 @@
 /runs/5244.sh @dreamference/nodes
 /desktop/electron/src/real-ragon-selection.test.ts @dreamference/desktop
 /runs/5158.sh @dreamference/desktop
+/codex-patches/0104-writable-memory-default.patch @dreamference/agent
+/runs/6552.sh @dreamference/agent
+/runs/5837.sh @dreamference/models
