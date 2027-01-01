@@ -1331,7 +1331,17 @@ def test_a_failed_second_setup_loads_no_half_beside_a_model_server(box, monkeypa
 # -- a setup that is cut off ------------------------------------------------------------------------------
 
 
-@pytest.fixture(params=["SIGTERM", "SIGHUP"])
+@pytest.fixture(
+    params=[
+        "SIGTERM",
+        pytest.param(
+            "SIGHUP",
+            marks=pytest.mark.xfail(
+                "sys.platform == 'win32'", strict=True, reason="bug #7119: SIGHUP is absent"
+            ),
+        ),
+    ]
+)
 def cut(request):
     """A signal that ends a program, with a handler of the caller's in place."""
     number = getattr(signal, request.param)
@@ -1341,6 +1351,9 @@ def cut(request):
     signal.signal(number, before)
 
 
+@pytest.mark.xfail(
+    "sys.platform == 'win32'", strict=True, run=False, reason="bug #7119: os.kill exits pytest"
+)
 def test_a_setup_that_a_signal_cuts_off_is_undone(box, monkeypatch, cut):
     """A dropped session sends SIGHUP, `kill` and a shutdown SIGTERM."""
     box.set_containers({SERVER: "running"})
@@ -1365,6 +1378,9 @@ def test_a_setup_that_a_signal_cuts_off_is_undone(box, monkeypatch, cut):
     assert ignored.read_text().strip() == "False"  # the model server can still be ended
 
 
+@pytest.mark.xfail(
+    "sys.platform == 'win32'", strict=True, run=False, reason="bug #7119: os.kill exits pytest"
+)
 def test_a_signal_does_not_cut_the_undo_off(box, monkeypatch, cut):
     box.set_containers({SERVER: "running"})
     monkeypatch.setattr(box.engine, "load", Mock(side_effect=RuntimeError("the engine ended")))
@@ -1388,6 +1404,9 @@ def test_a_setup_puts_the_signal_handlers_back(box, cut):
     assert signal.getsignal(cut.number) is cut.kept
 
 
+@pytest.mark.xfail(
+    "sys.platform == 'win32'", strict=True, reason="bug #7119: SIGHUP is absent"
+)
 def test_a_setup_under_nohup_goes_on(box, monkeypatch):
     before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
     try:
