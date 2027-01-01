@@ -756,7 +756,9 @@ impl Agent {
         for local in locals {
             // A recorded name is a file's name alone; live files sit in dated folders, archived ones do not.
             let in_place = (or_live && !local.archived) || local.path.parent() == Some(root.as_path());
-            let Some(expected) = archive.files.get(&local.file).filter(|_| in_place) else {
+            // An intent saved by an earlier build may name a rollout with its `.zst`.
+            let recorded = archive.files.get(&local.file).or_else(|| archive.files.get(&format!("{}.zst", local.file)));
+            let Some(expected) = recorded.filter(|_| in_place) else {
                 return Ok(false);
             };
             let chain = chain_of(&local, u64::MAX).map_err(|err| format!("could not verify {}: {err}", local.file))?;

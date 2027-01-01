@@ -12,7 +12,8 @@ rm "$fixture/source/ragon-rs/Cargo.toml"
 for name in an_archive_that_never_ran_is_retried a_family_archived_only_in_part_is_finished \
     a_turn_after_an_interrupted_archive_keeps_the_conversation a_family_archive_survives_an_offline_first_cycle \
     an_interrupted_archive_is_finished_without_the_hub a_family_archive_that_failed_is_finished_later \
-    a_rollout_compressed_after_its_archive_is_deleted_after_the_grace; do
+    a_rollout_compressed_after_its_archive_is_deleted_after_the_grace \
+    an_intent_saved_with_a_compressed_name_still_matches; do
     cargo test --manifest-path "$fixture/source/ragon-rs/sync/Cargo.toml" --test sync \
         "$name" -- --exact --nocapture 2>&1 | tee "$RUN_EVIDENCE/$name.log"
     expect_cargo_pass "$RUN_EVIDENCE/$name.log" "$name"

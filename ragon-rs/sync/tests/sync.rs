@@ -1827,6 +1827,27 @@ async fn a_rollout_compressed_after_its_archive_is_deleted_after_the_grace() {
     assert!(!compressed.exists(), "{:?}", report.errors);
 }
 
+/// Bug #6725: an intent saved by an earlier build names a compressed rollout with its `.zst`.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_intent_saved_with_a_compressed_name_still_matches() {
+    let (_scratch, _hub, home, ragon, client) = archived_on_laptop("intent-with-zst-name").await;
+    let plain = archived_path(&home);
+    let compressed = plain.with_extension("jsonl.zst");
+    std::fs::write(&compressed, zstd::encode_all(&std::fs::read(&plain).unwrap()[..], 3).unwrap()).unwrap();
+    std::fs::remove_file(&plain).unwrap();
+    let state = files_under(&home).into_iter().find(|path| path.ends_with("sync/agent.json")).expect("saved state");
+    let name = plain.file_name().unwrap().to_str().unwrap();
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let files = saved["archives"][THREAD]["files"].as_object_mut().expect("a pending deletion");
+    let fingerprint = files.remove(name).expect("recorded under the plain name");
+    files.insert(format!("{name}.zst"), fingerprint);
+    std::fs::write(&state, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let report = writer.cycle_with_clock(&client, || 2 * DAY).await;
+    assert!(!writer.state.kept.contains_key(THREAD), "{:?}", report.errors);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn day_three_turn_keeps_the_archive() {
