@@ -2065,6 +2065,48 @@ mod tests {
         assert_eq!(env_of(&dotnet, "DOTNET_CLI_TELEMETRY_OPTOUT"), Some("1"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #7057: the scratch copy omits tracked sibling build inputs"]
+    fn nested_java_and_dotnet_plans_keep_in_repo_siblings() {
+        let (dir, repo) = make_repo(&[
+            ("parent/pom.xml", "<project/>"),
+            ("jvm/pom.xml", "<project><parent><relativePath>../parent/pom.xml</relativePath></parent></project>"),
+            ("lib/Lib.csproj", "<Project/>"),
+            ("net/App.csproj", "<Project><ItemGroup><ProjectReference Include=\"../lib/Lib.csproj\" /></ItemGroup></Project>"),
+        ]);
+        std::fs::write(repo.root.join("lib/untracked.txt"), "leave in checkout").unwrap();
+        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let tools = fake_tools(dir.path());
+        let targets = detect(&repo);
+        let mut missing = Vec::new();
+        for (indexer, module, module_file, sibling) in [
+            ("scip-java", "jvm", "pom.xml", "../parent/pom.xml"),
+            ("scip-dotnet", "net", "App.csproj", "../lib/Lib.csproj"),
+        ] {
+            let target = targets
+                .iter()
+                .find(|target| target.indexer == indexer && target.root == module)
+                .unwrap();
+            let run = run_for(&repo, &tools, target.clone());
+            assert_eq!(run.path_prefix, format!("{}/", target.root));
+            // Exercise the real staging and working-directory steps, before invoking a toolchain.
+            let (stage, rest) = run.spec.argv[2].split_once(" && cd ").unwrap();
+            let (workdir, _) = rest.split_once(" && ").unwrap();
+            run_sh(&format!(
+                "{stage} && cd {workdir} && test -f {module_file} && test ! -f ../lib/untracked.txt && : > .staged-module"
+            ));
+            let workdir = run.spec.scratch.join("src").join(&target.root);
+            if !workdir.join(".staged-module").is_file() || !workdir.join(sibling).is_file() {
+                missing.push(indexer);
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "bug #7057: missing staged module or sibling for {missing:?}"
+        );
+    }
+
     #[test]
     fn linked_worktree_submodule_copy_can_read_its_git_directory() {
         let (_source_dir, source) = make_repo(&[("src/lib.rs", "pub fn example() {}")]);
