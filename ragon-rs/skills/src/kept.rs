@@ -521,8 +521,11 @@ mod windows_tests {
     /// #6204: the access list the user gave the file, and no entry of the folder's, is on the new one.
     #[test]
     fn a_linked_file_keeps_its_windows_access_list() {
-        let target = scratch("kept-windows-access").join("mine.toml");
+        let dir = scratch("kept-windows-access");
+        let target = dir.join("mine.toml");
+        let config = dir.join("config.toml");
         std::fs::write(&target, "old").unwrap();
+        std::os::windows::fs::symlink_file(&target, &config).expect("proof runner must allow file symlinks");
         let icacls = |args: &[&str]| {
             let output = std::process::Command::new("icacls.exe").arg(&target).args(args).output().unwrap();
             assert!(output.status.success(), "{output:?}");
@@ -533,9 +536,24 @@ mod windows_tests {
         icacls(&["/inheritance:r", "/grant:r", "*S-1-1-0:F", "/deny", "*S-1-5-32-546:(W)"]);
         let before = icacls(&[]);
         assert_ne!(before, folder_list);
-        linked(&target).write(b"new").unwrap();
+        Kept::find(&config).unwrap().write(b"new").unwrap();
+        assert!(config.is_symlink(), "the config link was replaced");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
         assert_eq!(icacls(&[]), before, "the access list was lost");
+    }
+
+    /// #6204: the real replacement keeps the old file under the backup name, which the recovery needs.
+    #[test]
+    fn the_windows_replacement_keeps_the_old_file_as_the_backup() {
+        let target = scratch("kept-windows-backup").join("mine.toml");
+        std::fs::write(&target, "old").unwrap();
+        let (staging, backup, mut file) = reserve(&target).unwrap();
+        file.write_all(b"new").unwrap();
+        drop(file);
+        replace_file(&target, &staging, &backup).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&backup).ok().as_deref(), Some("old"), "no backup was kept");
+        assert!(!staging.exists());
     }
 
     /// #6204: another program takes the file's name in the moment it is free, so `ReplaceFileW` fails
