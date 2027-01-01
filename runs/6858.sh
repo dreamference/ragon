@@ -5,6 +5,10 @@ set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 6858 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+if [[ $(git -C "$RUN_REPO" rev-parse --verify HEAD) != "$RUN_HEAD" ]]; then
+    printf '%s\n' 'The harness checkout must match RUN_HEAD.' >&2
+    exit 1
+fi
 require_kit || exit 1
 RAGON_MESSENGER_BIN=$(linux_launcher) || exit 1
 # With the gate on, a missing executable fails here instead of being skipped.
@@ -22,5 +26,6 @@ if [[ -z ${RAGON_SUPERVISOR_BIN:-} ]]; then
             --bin ragon-supervisor --bin ragon-standin-engine) || exit 1
     export RAGON_SUPERVISOR_BIN=$target/debug/ragon-supervisor
 fi
-run_pytest 5 tests/test_messenger_bound_round_trip.py || exit 1
+run_pytest 6 tests/test_messenger_bound_round_trip.py \
+    tests/test_messenger_node.py::test_the_tap_waits_for_the_app_server_and_closes_its_loop || exit 1
 finish_run
