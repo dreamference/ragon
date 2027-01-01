@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use ragon_supervisor::mac_pictures;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -714,6 +715,13 @@ fn format_command(action: &str, inputs: &Value) -> String {
 }
 
 pub fn has_native_handler(action: &str) -> bool {
+    has_native_handler_on(action, platform_code())
+}
+
+fn has_native_handler_on(action: &str, platform: &str) -> bool {
+    if matches!(action, "settings.get" | "settings.set") {
+        return platform == "darwin";
+    }
     matches!(
         action,
         "dashboard.summary"
@@ -810,7 +818,7 @@ fn availability_op(home: &Path, request: &Value) -> Value {
         let risk = entry["risk"].as_str().unwrap_or("read");
         let long = entry.get("long").and_then(Value::as_bool).unwrap_or(false);
         let network = entry.get("network").and_then(Value::as_bool).unwrap_or(false);
-        let handler = has_native_handler(name);
+        let handler = has_native_handler_on(name, platform);
 
         let (state, reason): (&str, Option<String>) =
             if root != "none" && !RUNTIME_ROOT_ACTIONS.contains(&name.as_str()) {
@@ -1141,6 +1149,10 @@ fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
             ok_answer(id.clone(), json!({ "id": id }))
         }
         "node.status" | "node.list" => action_node_list(home),
+        "settings.get" | "settings.set" => {
+            action_mac_settings(home, mac_pictures::memory_gb(), action, inputs)
+        }
+
         "fleet.tag.set" | "fleet.tag.remove" => action_fleet_tag(home, action, inputs),
         "model.list" => action_model_list(home),
         "main-model.set" => action_main_model_set(home, inputs),
@@ -1169,6 +1181,42 @@ fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
             greyed(BACKUP_UNAVAILABLE, None)
         }
         _ => greyed("This node's runner does not carry this action yet.", None),
+    }
+}
+
+fn action_mac_settings(home: &Path, memory_gb: Option<u32>, action: &str, inputs: &Value) -> Value {
+    let server = inputs["section"] == "server";
+    if action == "settings.get" {
+        let offered = server && mac_pictures::available(memory_gb);
+        let fields = if offered {
+            vec![json!({
+                "name": mac_pictures::FIELD,
+                "kind": "bool",
+                "value": mac_pictures::requested(home),
+                "help": format!("Enable picture input. {}", mac_pictures::HELP),
+                "restart": true,
+            })]
+        } else {
+            Vec::new()
+        };
+        let note = if offered { "" } else if server {
+            mac_pictures::UNAVAILABLE
+        } else {
+            "This section has no settings yet."
+        };
+        return ok_answer(note, json!({
+            "section": inputs["section"], "fields": fields, "items": fields, "raw": "", "note": note,
+        }));
+    }
+    let Some(values) = inputs["values"].as_object().filter(|values| server && values.len() == 1) else {
+        return refused("This setting is not available on the node.", "inputs");
+    };
+    let Some(on) = values.get(mac_pictures::FIELD).and_then(Value::as_bool) else {
+        return refused("This setting is not available on the node.", "inputs");
+    };
+    match mac_pictures::change(home, memory_gb, on) {
+        Ok(()) => ok_answer(mac_pictures::RESTART, json!({"restart": true})),
+        Err(why) => refused(&why, "inputs"),
     }
 }
 
@@ -3170,6 +3218,30 @@ mod cancel_tests;
 mod tests {
     /// Bug #6462: each `mach_host_self` hands out one more reference to the host port.
     #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_admin_offers_picture_input_only_from_64_gb() {
+        let home = tempfile::tempdir().unwrap();
+        let read = |gb| action_mac_settings(home.path(), Some(gb), "settings.get", &json!({"section":"server"}));
+        let write = |gb, on| action_mac_settings(home.path(), Some(gb), "settings.set",
+            &json!({"section":"server","values":{"pictureInput":on}}));
+        for gb in [32, 36, 48] {
+            assert_eq!(read(gb)["fields"]["fields"], json!([]));
+            let refused = write(gb, true);
+            assert_eq!(refused["ok"], false, "{refused}");
+            assert_eq!(refused["summary"], mac_pictures::UNAVAILABLE);
+        }
+        let reply = read(64);
+        let field = &reply["fields"]["fields"][0];
+        assert_eq!(field["name"], "pictureInput");
+        assert_eq!(field["value"], false);
+        assert!(field["help"].as_str().unwrap().contains(mac_pictures::HELP));
+        assert_eq!(field["restart"], true);
+        assert_eq!(write(64, true)["ok"], true);
+        assert_eq!(read(64)["fields"]["fields"][0]["value"], true);
+        assert_eq!(write(64, false)["ok"], true);
+        assert_eq!(read(64)["fields"]["fields"][0]["value"], false);
+    }
+
     #[test]
     fn reading_the_memory_again_keeps_no_further_host_port_reference() {
         unsafe extern "C" {
