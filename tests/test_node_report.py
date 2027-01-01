@@ -339,6 +339,19 @@ def test_a_node_reports_itself_and_the_history_it_dropped(rig):
     assert rig.turn(KEYS[1]) == LEAST_LOADED
 
 
+def test_a_node_names_the_version_of_a_gate_that_was_replaced_alone(linux, rig):
+    """`updates:restart` starts no engine, so the start that wrote the file was the version before."""
+    (rig.folder / "served.json").write_text(json.dumps({"version": "1", "build": "m"}))
+    (rig.folder / "gate-version.json").write_text(json.dumps({"version": "2"}))
+    assert rig.read().version == "2"
+
+
+def test_a_node_ignores_a_non_string_gate_version(linux, rig):
+    (rig.folder / "served.json").write_text(json.dumps({"version": "1", "build": "m"}))
+    (rig.folder / "gate-version.json").write_text(json.dumps({"version": 2}))
+    assert rig.read().version == "1"
+
+
 def test_a_node_offers_no_more_seats_than_its_tier_has(linux, rig, monkeypatch):
     """The engine here runs 8 at once; its machine's cap, from the one table, counts when lower."""
     monkeypatch.setattr(model_gate, "GATE_DIR", rig.folder)

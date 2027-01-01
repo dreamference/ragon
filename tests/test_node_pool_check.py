@@ -328,6 +328,21 @@ def test_another_version_or_an_unsupported_build_is_held_out_with_the_reason(
     cluster.front.until(lambda: cluster.answered() == "a")
 
 
+def test_the_primary_compares_with_the_version_its_gate_runs(tmp_path, monkeypatch):
+    """After `updates:restart` the gate is newer than the start that wrote the file."""
+    monkeypatch.setattr(DoorNodeList, "path", lambda: tmp_path / "nodes.json")
+    (tmp_path / "served.json").write_text(json.dumps({"version": "1", "build": "m"}))
+    (tmp_path / "gate-version.json").write_text(json.dumps({"version": "2"}))
+    assert NodePoolCheck.own_model() == ("2", "m")
+
+
+def test_the_pool_ignores_a_non_string_gate_version(tmp_path, monkeypatch):
+    monkeypatch.setattr(DoorNodeList, "path", lambda: tmp_path / "nodes.json")
+    (tmp_path / "served.json").write_text(json.dumps({"version": "1", "build": "m"}))
+    (tmp_path / "gate-version.json").write_text(json.dumps({"version": 2}))
+    assert NodePoolCheck.own_model() == ("1", "m")
+
+
 def test_an_upgraded_primary_gets_its_list_without_a_new_pairing(cluster, primary):  # noqa: F811
     """Two nodes that were paired before this release; one serves another supported build."""
     cluster.node(NODE, "a", key=MINIMA)

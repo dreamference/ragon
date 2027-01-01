@@ -119,6 +119,23 @@ def test_a_pass_counts_only_for_what_the_primary_serves(tmp_path, row, served, p
     assert read_door_nodes(tmp_path) == {NODE: DoorNode("192.0.2.7", 18200, False, problem)}
 
 
+def test_a_pass_counts_only_for_the_version_of_a_gate_that_was_replaced_alone(tmp_path):
+    """The gate is newer than the model start that wrote what the primary serves (#7123)."""
+    rows = {NODE: {**ROW, **PASSED}}
+    (tmp_path / NODES_FILE).write_text(json.dumps({"version": 1, "nodes": rows}))
+    (tmp_path / SERVED_FILE).write_text(json.dumps({"version": "1", "build": "p"}))
+    (tmp_path / "gate-version.json").write_text(json.dumps({"version": "2"}))
+    assert read_door_nodes(tmp_path) == {NODE: DoorNode(ROW["host"], ROW["port"], False, "version")}
+
+
+def test_the_door_ignores_a_non_string_gate_version(tmp_path):
+    rows = {NODE: {**ROW, **PASSED}}
+    (tmp_path / NODES_FILE).write_text(json.dumps({"version": 1, "nodes": rows}))
+    (tmp_path / SERVED_FILE).write_text(json.dumps({"version": "1", "build": "p"}))
+    (tmp_path / "gate-version.json").write_text(json.dumps({"version": 2}))
+    assert read_door_nodes(tmp_path) == {NODE: DoorNode(ROW["host"], ROW["port"], True, "", ("1", "b"))}
+
+
 @pytest.mark.parametrize(
     "text",
     [
