@@ -5,8 +5,12 @@
 import fs from "node:fs";
 import { command } from "./platform";
 
-import type { AdvisorAnswer, AdvisorStatus } from "./api";
 import { execTimed, resultLost } from "../../shared/server";
+
+/** What the launcher knows about the advisor node and level. */
+export interface AdvisorStatus { state: "on" | "off" | "unknown"; node: string | null; level: "auto" | "verdict" | "off" | null }
+/** What `/advisor <question>` came to: the advice, or the one line that says why there is none. */
+export type AdvisorAnswer = { ok: true; text: string } | { ok: false; reason: string };
 
 /** How long a `/advisor` question waits for the advisor before the app says so (the hook's own limit is the launcher's). */
 export const ADVISE_LIMIT_MS = 10 * 60_000;

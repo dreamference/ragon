@@ -67,6 +67,7 @@ export function restartDelay(policy: RestartPolicy, attempt: number): number {
 export interface TimedOptions {
   timeout: number;
   shell: boolean;
+  signal?: AbortSignal;
   windowsHide?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
@@ -121,7 +122,7 @@ export function execTimed(
   options: TimedOptions,
   callback: (error: TimedError | null, stdout: string, stderr: string) => void,
 ): void {
-  const { timeout, startTime = 0, input, maxBuffer = 1 << 20, stdin = "pipe", look = "Look at what it was meant to change.", shell, cwd, env } = options;
+  const { timeout, startTime = 0, input, maxBuffer = 1 << 20, stdin = "pipe", look = "Look at what it was meant to change.", shell, cwd, env, signal } = options;
   const encoding = options.encoding ?? "utf8";
   const out = { stdout: "", stderr: "" };
   let endAll = (): void => undefined;
@@ -133,6 +134,7 @@ export function execTimed(
     if (answered) return;
     answered = true;
     clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
     callback(error, out.stdout, out.stderr);
   };
   /** The error of a run we ended ourselves, with what is known of the command by then. */
@@ -227,6 +229,9 @@ export function execTimed(
       ended(end);
     });
   };
+  const cancel = () => giveUp(Object.assign(new Error("The run was cancelled."), { code: "ABORT_ERR" }));
+  if (signal?.aborted) return cancel();
+  signal?.addEventListener("abort", cancel, { once: true });
   if (holder) void holder.then(begin);
   else begin();
 }

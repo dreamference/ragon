@@ -1,14 +1,21 @@
 /** Ragon's VS Code extension: entry point. Registers the panel view, editor tab, child router, and auth watcher. */
 
 import fs from "node:fs";
+import { BlockList, isIP } from "node:net";
+import path from "node:path";
 import * as vscode from "vscode";
 import type { Run } from "../../../desktop/electron/src/account";
 import { codexHome } from "../../../desktop/electron/src/bridge";
 import { listNodes } from "../../../desktop/electron/src/nodes";
-import { restartDelay, type RestartPolicy } from "../../../desktop/shared/server";
+import { advise, advisorStatus, type AdviseRunner } from "../../../desktop/electron/src/advisor";
+import { writeWorkAttachment } from "../../../desktop/electron/src/attachments";
+import { webUrl } from "../../../desktop/electron/src/links";
+import { command } from "../../../desktop/electron/src/platform";
+import { execTimed, restartDelay, resultLost, type RestartPolicy } from "../../../desktop/shared/server";
 import { AccountGate, isAccountMessage, pinFolder, watchAbove, watchFolder, type Watch } from "./account";
 import {
   AppServer,
+  countsAsAirgapOn,
   DEFAULT_RESTART,
   findRagon,
   notInstalled,
@@ -90,6 +97,42 @@ function approvalsWaiting(documents: DiffDocuments): void {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const UNKNOWN_ADVISOR = { state: "unknown", node: null, level: null } as const;
+
+const loopback = new BlockList();
+loopback.addSubnet("127.0.0.0", 8);
+loopback.addAddress("::1", "ipv6");
+
+function localAddress(url: string): boolean {
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const family = isIP(host);
+  return host === "localhost" || host.endsWith(".localhost")
+    || (family !== 0 && loopback.check(host, family === 4 ? "ipv4" : "ipv6"));
+}
+
+const touchesGit = (file: string): boolean =>
+  file.split(/[\\/]/).some((part) => /^(?:\.git|git~[0-9]+)[. ]*$/i.test(part));
+
+function within(root: string, file: string): boolean {
+  const relative = path.relative(root, file);
+  return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
+
+/** Check both the requested name and what it resolves to, within the same open workspace. */
+function workspaceEntry(file: unknown, folder: boolean): string | null {
+  if (typeof file !== "string" || !path.isAbsolute(file) || touchesGit(file)) return null;
+  try {
+    const target = fs.realpathSync.native(file);
+    if (touchesGit(target)) return null;
+    const info = fs.statSync(target);
+    if (!(folder ? info.isDirectory() : info.isFile())) return null;
+    return (vscode.workspace.workspaceFolders ?? []).some(({ uri }) =>
+      uri.scheme === "file" && within(uri.fsPath, file) && within(canonicalPath(uri.fsPath), target)) ? target : null;
+  } catch {
+    return null;
+  }
+}
+
 interface DirectoryIdentity {
   dev: bigint;
   ino: bigint;
@@ -161,6 +204,7 @@ function attachSurface(
   const checkAirgapped = options.airgapped ?? readAirgapped;
   const updateAirgappedDefault = options.setAirgappedDefault ?? writeAirgappedDefault;
 
+  const advisorRuns = new AbortController();
   let disposed = false;
   let authWatch: {
     home: string;
@@ -436,6 +480,26 @@ function attachSurface(
     return started;
   }
 
+  const runAdvisor: AdviseRunner = async (ragon, args, { cwd, thread }, timeout) => {
+    try {
+      const invocation = command(ragon, args, platform);
+      const childEnv = { ...env };
+      delete childEnv.CODEX_THREAD_ID;
+      if (thread !== null) childEnv.CODEX_THREAD_ID = thread;
+      return await new Promise((resolve) => execTimed(invocation.file, invocation.args, {
+        shell: invocation.shell, cwd: cwd ?? undefined, env: childEnv, timeout,
+        signal: advisorRuns.signal, windowsHide: true, maxBuffer: 4 << 20,
+        look: "The advisor may have been asked; its answer did not arrive.",
+      }, (error, stdout, stderr) => resolve({
+        stdout, stderr: resultLost(error, stderr) ?? stderr,
+        status: !error ? 0 : typeof error.code === "number" ? error.code : null,
+        timedOut: error?.killed === true,
+      })));
+    } catch (error) {
+      return { stdout: "", stderr: error instanceof Error ? error.message : "", status: null, timedOut: false };
+    }
+  };
+
   async function dispatchMessage(message: unknown): Promise<unknown> {
     if (isAccountMessage(message)) {
       const answer = await gate.handle(message);
@@ -475,6 +539,66 @@ function attachSurface(
           const next = { ...prefs?.get<Record<string, unknown>>(PREFS_KEY), ...message.values };
           await prefs?.update(PREFS_KEY, next);
           return next;
+        }
+        case "work/attach": {
+          const home = codexHome(env);
+          if (!home || message.kind !== "image" || typeof message.name !== "string" || typeof message.data !== "string") {
+            throw new Error("An image and a home folder are required.");
+          }
+          return writeWorkAttachment(home, { kind: "image", name: message.name, data: message.data });
+        }
+        case "work/advisor-status":
+        case "work/advise": {
+          const found = resolveBinary();
+          const requested = message.cwd === null ? workspaceFolder() : message.cwd;
+          const folder = workspaceEntry(requested, true);
+          const thread = typeof message.thread === "string" ? message.thread : null;
+          if (!found || !folder) {
+            return message.type === "work/advisor-status" ? UNKNOWN_ADVISOR
+              : { ok: false, reason: "The advisor needs Ragon and a folder in this workspace." };
+          }
+          const chat = { cwd: folder, thread };
+          return message.type === "work/advisor-status" ? advisorStatus(found.path, chat, runAdvisor)
+            : advise(found.path, typeof message.question === "string" ? message.question : "", chat, undefined, runAdvisor);
+        }
+        case "open/url": {
+          const url = webUrl(message.url);
+          if (!url || ((options.remoteName ?? (() => vscode.env.remoteName))() && localAddress(url))) {
+            throw new Error("This address cannot be opened in the browser.");
+          }
+          const found = resolveBinary();
+          const thread = message.thread ?? null;
+          if (thread !== null && (typeof thread !== "string" || !/^[A-Za-z0-9-]+$/.test(thread))) {
+            throw new Error("The link must belong to a valid thread.");
+          }
+          const folder = workspaceFolder();
+          if (!found || (folder && !workspaceEntry(folder, true))) throw new Error("The air-gapped level could not be read.");
+          const levels = await Promise.all([null, ...(folder ? [folder] : [])]
+            .map((place) => checkAirgapped(found.path, thread, env, place)));
+          if (levels.some(countsAsAirgapOn) || disposed) throw new Error("Opening a link is restricted by the air-gapped level.");
+          if (!await vscode.env.openExternal(vscode.Uri.parse(url))) throw new Error("The editor could not open this address.");
+          return url;
+        }
+        case "editor/open": {
+          const { root, path: requested, line } = message;
+          if (typeof root !== "string" || !path.isAbsolute(root) || typeof requested !== "string" || touchesGit(requested)) {
+            throw new Error("Choose a file inside the workspace.");
+          }
+          const named = path.resolve(root, requested);
+          const file = workspaceEntry(named, false);
+          if (!within(root, named) || !file || !within(canonicalPath(root), file)) {
+            throw new Error("Choose a file inside the workspace.");
+          }
+          const selection = typeof line === "number" && Number.isSafeInteger(line) && line >= 1
+            ? new vscode.Range(line - 1, 0, line - 1, 0) : undefined;
+          await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(file), selection ? { selection } : undefined);
+          return null;
+        }
+        case "open/editor": {
+          const folder = workspaceEntry(message.dir, true);
+          if (!folder) throw new Error("Choose a folder inside the workspace.");
+          await vscode.commands.executeCommand("revealInExplorer", vscode.Uri.file(folder));
+          return null;
         }
         case "work/airgapped": {
           if (message.thread !== undefined && message.thread !== null && typeof message.thread !== "string") {
@@ -601,6 +725,7 @@ function attachSurface(
     dispose() {
       if (disposed) return;
       disposed = true;
+      advisorRuns.abort();
       activeSessions.delete(session);
       onDisposed?.();
       if (authRetry) clearTimeout(authRetry);

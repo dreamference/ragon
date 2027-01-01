@@ -171,7 +171,7 @@ function parseAirgapAnswer(stdout: string | null, status: number | null): Airgap
   return { level, source: typeof source === "string" ? source : "" };
 }
 
-function countsAsAirgapOn(level: AirgapStatus): boolean {
+export function countsAsAirgapOn(level: AirgapStatus): boolean {
   return level.level === "on" || level.source.startsWith("unknown");
 }
 
