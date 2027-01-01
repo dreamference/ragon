@@ -19,6 +19,7 @@ from tests.test_install_mac_node import (
     engine_tarball,
     installed,
     mac_release,
+    reads_the_switch,
     serve_model,
     sha,
 )
@@ -273,7 +274,7 @@ def test_a_second_run_keeps_the_record_and_notes_the_new_files(home, release_ser
     assert again.returncode == 0, again.stdout + again.stderr
     noted = entries(prefix / RECORD)
     assert noted[: len(first)] == first
-    assert ("file", sha(launcher), str(prefix / "bin/ragon")) in noted
+    assert ("file", sha(reads_the_switch(launcher)), str(prefix / "bin/ragon")) in noted
     assert ("dir", "-", str(state)) in noted and "older" not in {kind for kind, _, _ in noted}
     serve = sha(b"#!/bin/sh\n# newer\n")
     assert ("file", serve, "bin/ragon-serve") in entries(prefix / "engine/.install-record")
@@ -466,7 +467,7 @@ def test_a_line_that_was_cut_short_does_not_run_into_the_next(home, release_serv
         assert noted[: len(first)] == first
         assert all(len(line) == 3 and "bin/cut" not in line[2] for line in noted), noted
         assert "cut sho" not in record.read_text(encoding="utf-8")
-        assert sha(launcher) in {value for _, value, _ in noted}
+        assert sha(reads_the_switch(launcher)) in {value for _, value, _ in noted}
 
 
 def node_with_a_client(home, release_server):
