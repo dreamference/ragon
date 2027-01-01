@@ -2027,7 +2027,7 @@ class SweBenchRunner:
         """
         if not until:
             return None
-        if "-" in until:
+        if until.count("-"):
             deadline = datetime.fromisoformat(until)
             if deadline.tzinfo is None:
                 raise ValueError("the --until date requires a UTC offset")
