@@ -1,0 +1,74 @@
+"""Drive the image recipe with synthetic inputs and stop before Docker runs."""
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+IMAGE_SCRIPT = ROOT / "scripts" / "build_ragon_serve_image.sh"
+
+
+@pytest.fixture
+def image_environment(tmp_path: Path) -> dict[str, str]:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    glog = tmp_path / "libglog.so.1"
+    glog.touch()
+    for name, script in {
+        "ldd": f'printf "libglog.so.1 => %s\\n" "{glog}"\n',
+        "patchelf": "exit 0\n",
+        "docker": "exit 86\n",
+    }.items():
+        tool = tools / name
+        tool.write_text(f"#!/bin/bash\n{script}")
+        tool.chmod(0o755)
+    return {
+        **os.environ,
+        "WORK": str(tmp_path / "work"),
+        "DEPS": str(tmp_path / "deps"),
+        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+    }
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #5505: Spark omits XGrammar notices"
+)
+def test_spark_image_stages_linked_xgrammar_notices(
+    tmp_path: Path, image_environment: dict[str, str]
+) -> None:
+    texts = {
+        "LICENSE": "XGrammar licence\n",
+        "3rdparty/dlpack/LICENSE": "DLPack licence\n",
+        "3rdparty/picojson/picojson.h": "/* picojson licence */\n#define FIXTURE 1\n",
+    }
+    source = Path(image_environment["DEPS"]) / "src" / "xgrammar"
+    for name, contents in texts.items():
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+    serve = tmp_path / "ragon-serve"
+    serve.write_text("structured output on:\n")
+
+    result = subprocess.run(
+        ["bash", IMAGE_SCRIPT, "a" * 40, serve],
+        env=image_environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 86:
+        raise RuntimeError(f"image recipe did not reach Docker: {result.stderr}")
+
+    context = Path(image_environment["WORK"]) / "context"
+    notices = context / "licenses" / "xgrammar"
+    assert {path.name: path.read_text() for path in notices.glob("*")} == {
+        "LICENSE": texts["LICENSE"],
+        "dlpack-LICENSE": texts["3rdparty/dlpack/LICENSE"],
+        "picojson-LICENSE": "/* picojson licence */\n",
+    }
+    assert (
+        "COPY licenses/xgrammar/ /usr/share/doc/ragon-serve/xgrammar/"
+        in (context / "Dockerfile").read_text()
+    )

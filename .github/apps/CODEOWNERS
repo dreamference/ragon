@@ -601,6 +601,7 @@
 /scripts/run_vllm_gb10.sh                       @dreamference/models
 /scripts/check_nvfp4_fused_scales.py            @dreamference/models
 /scripts/long_prompt_probe.py                    @dreamference/models
+/tests/test_engine_package_inputs.py              @dreamference/models
 /scripts/build_ragon_serve_image.sh              @dreamference/models
 /scripts/pin_ragon_serve_image.py                 @dreamference/models
 /docker/ragon-serve/                             @dreamference/models
