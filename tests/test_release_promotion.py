@@ -571,6 +571,7 @@ def test_prerelease_of_the_promoted_version_fails_with_a_message(tmp_path):
 
 
 SERVED = ["0.9.12", "0.9.13"]
+OLDER = pytest.mark.xfail(strict=True, reason="bug #6786: every promoted version becomes Latest")
 linux_only = pytest.mark.skipif(sys.platform == "win32", reason="bash release steps, run on Linux")
 
 
@@ -648,17 +649,59 @@ def test_the_same_verifier_serves_a_version(tmp_path, version, phase):
     assert (tmp_path / "outputs").read_text() == f"phase={phase}\n"
 
 
+def publish(folder, version, latest):
+    """Run the publish step; ``latest`` is the stable channel's release, empty when GitHub fails."""
+    program(
+        folder,
+        "gh",
+        'case "$*" in\n'
+        '  "api repos/dreamference/ragon/releases/latest "*) [ "$LATEST" ] && echo "$LATEST";;\n'
+        '  "release edit "*) echo "$*" > published-as;;\n'
+        "  *) exit 99;;\nesac\n",
+    )
+    text = step_text("release-promote.yml", "publish", "Publish the verified draft")
+    return bash(["-e", "-c", text], folder, version, LATEST=latest)
+
+
 @linux_only
 @pytest.mark.parametrize("version", SERVED)
 def test_the_same_publish_step_names_a_version(tmp_path, version):
-    program(tmp_path, "gh", 'echo "$*" > published-as\n')
-    text = step_text("release-promote.yml", "publish", "Publish the verified draft")
-    done = bash(["-e", "-c", text], tmp_path, version)
+    done = publish(tmp_path, version, "v0.9.11.1")
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "published-as").read_text() == (
         f"release edit candidate-{version}-{'b' * 12} --tag v{version} --target {'b' * 40} "
         f"--title Ragon v{version} --draft=false --latest\n"
     )
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("version", "latest", "flag"),
+    [
+        ("0.9.13", "v0.9.12", "--latest"),
+        ("0.9.10", "v0.9.9", "--latest"),
+        ("0.9.12.1", "v0.9.12", "--latest"),
+        pytest.param("0.9.12", "v0.9.13", "--latest=false", marks=OLDER),
+        pytest.param("0.9.12.1", "v0.9.13", "--latest=false", marks=OLDER),
+        pytest.param("0.9.9", "v0.9.10", "--latest=false", marks=OLDER),
+    ],
+)
+def test_an_older_version_never_takes_the_stable_channel(tmp_path, version, latest, flag):
+    """#6786: it is published all the same; installs and updates keep the newer release."""
+    done = publish(tmp_path, version, latest)
+    assert done.returncode == 0, done.stdout + done.stderr
+    published = (tmp_path / "published-as").read_text().split()
+    assert published[2] == f"candidate-{version}-{'b' * 12}"
+    assert "--draft=false" in published
+    assert [word for word in published if word.startswith("--latest")] == [flag]
+
+
+@linux_only
+@pytest.mark.parametrize("latest", ["", "nightly"])
+@OLDER
+def test_an_unknown_stable_release_stops_the_publish_step(tmp_path, latest):
+    assert publish(tmp_path, "0.9.13", latest).returncode != 0
+    assert not (tmp_path / "published-as").exists()
 
 
 @linux_only
