@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux,spark scope=shared kit=none tools=python3.11,bwrap,ip,nft,sysctl
+# est_minutes=2 needs=none platform=linux,spark scope=platform-specific kit=none tools=python3.11,bwrap,ip,nft,sysctl
 # covers: One command builds a company network: routed subnets, a firewall that logs its drops, no multicast, and an inspecting proxy as the only way out, under strict certificate checks; it fails when its log or proxy is lost, also beside the end of the command, or is never ready.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
