@@ -2097,6 +2097,7 @@
 /tests/test_model_gate_claude.py                 @dreamference/nodes @dreamference/models
 /tests/test_gate_vendor_sdks.py                  @dreamference/nodes @dreamference/models
 /tests/test_gate_api_services.py                 @dreamference/nodes @dreamference/models
+/tests/test_run_4876.py                          @dreamference/nodes @dreamference/models
 /tests/test_api_sidecars.py                      @dreamference/nodes @dreamference/models
 /tests/fake_model_hub.py                         @dreamference/nodes
 /tests/test_embedding_service.py                 @dreamference/nodes @dreamference/models
@@ -2349,6 +2350,8 @@
 /runs/920.sh @dreamference/nodes
 /runs/920.py @dreamference/nodes
 /runs/920.ps1 @dreamference/nodes
+/runs/4876.sh @dreamference/nodes
+/runs/4876.py @dreamference/nodes
 /runs/6929.ps1 @dreamference/nodes
 /tests/test_run_920.py @dreamference/nodes
 /runs/4253.sh @dreamference/nodes
