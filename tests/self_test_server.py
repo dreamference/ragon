@@ -6,16 +6,18 @@ goes there, and the folder goes with the run. The ticket is its only credential.
 the environment and is in no file. `tests/test_self_test_gate.py` holds what this rests on.
 
 `self-test/self-test.sqlite3` records the runs (ST-30). A run is in it before its folder is made, with
-a lease that only its living program renews (ST-26). So a start knows from the record alone which
-runs are over, and which folders are theirs (ST-32).
+a lease that only its living program renews (ST-26). So a start knows from the record which runs are
+over (ST-32). The record says that the folder is the run's only once the run has made it. After a
+crash before that, a start removes the folder only when it is empty.
 """
 
+import os
 import shutil
 import sqlite3
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from tests.test_heartbeat_real_app_server import AppServer
@@ -50,7 +52,9 @@ def record(home: Path) -> Iterator[sqlite3.Connection]:
     db = sqlite3.connect(runs / "self-test.sqlite3", timeout=30, isolation_level=None)
     try:
         db.execute("BEGIN IMMEDIATE")
-        db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, lease_until REAL)")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, lease_until REAL, made INTEGER)"
+        )
         yield db
         db.execute("COMMIT")
     finally:
@@ -59,11 +63,17 @@ def record(home: Path) -> Iterator[sqlite3.Connection]:
 
 def clear(home: Path, db: sqlite3.Connection) -> None:
     """Removes the folders of the runs that are over: real folders directly in `self-test/`."""
-    over = db.execute("SELECT id FROM runs WHERE lease_until <= ?", (time.time(),)).fetchall()
-    for (run_id,) in over:
+    over = db.execute("SELECT id, made FROM runs WHERE lease_until <= ?", (time.time(),)).fetchall()
+    for run_id, made in over:
         folder = home / "self-test" / run_id
-        if folder.name == run_id and folder.is_dir() and not folder.is_symlink():
+        if folder.name != run_id or folder.is_symlink() or not folder.is_dir():
+            continue
+        if made:
             shutil.rmtree(folder)
+        else:
+            # A crash came before the run had its folder: what is in this one is not the run's.
+            with suppress(OSError):
+                folder.rmdir()
 
 
 def claim(home: Path, run_id: str) -> Path:
@@ -71,7 +81,9 @@ def claim(home: Path, run_id: str) -> Path:
     folder = home / "self-test" / run_id
     with record(home) as db:
         clear(home, db)
-        db.execute("INSERT INTO runs VALUES (?, ?)", (run_id, time.time() + LEASE_S))
+        if os.path.lexists(folder):
+            raise FileExistsError(f"{folder} was there before the run")
+        db.execute("INSERT INTO runs VALUES (?, ?, 0)", (run_id, time.time() + LEASE_S))
     try:
         folder.mkdir(mode=0o700)
     except OSError:
@@ -79,6 +91,8 @@ def claim(home: Path, run_id: str) -> Path:
         with record(home) as db:
             db.execute("DELETE FROM runs WHERE id = ?", (run_id,))
         raise
+    with record(home) as db:
+        db.execute("UPDATE runs SET made = 1 WHERE id = ?", (run_id,))
     return folder
 
 
