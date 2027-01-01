@@ -648,7 +648,8 @@ def _refuse_real_docker(monkeypatch, request):
             program = (
                 argv[0] if isinstance(argv, (list, tuple)) and argv else str(argv).split(" ")[0]
             )
-            args, kwargs = _windows_call(program, args, kwargs)
+            caller = sys._getframe(1).f_code.co_filename
+            args, kwargs = _windows_call(program, args, kwargs, caller)
             _check_overlay_docker_daemon(request, program, argv, kwargs.get("env"))
             _check_night_systemd_docker_daemon(request, program, argv, kwargs.get("env"))
             _check_remote_revoke_docker_daemon(request, program, argv, kwargs.get("env"))
@@ -4192,12 +4193,15 @@ def _windows_child_env(env: Mapping[str, str]) -> dict[str, str]:
     return made
 
 
-def _windows_call(program: str, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
-    """A subprocess call's arguments; on Windows with the program's own path and a whole `env`."""
+def _windows_call(program: str, args: tuple, kwargs: dict, caller: str) -> tuple[tuple, dict]:
+    """Give Windows test subprocesses the program paths and environment they need."""
     if sys.platform != "win32":
         return args, kwargs
     if kwargs.get("env") is not None:
         kwargs = {**kwargs, "env": _windows_child_env(kwargs["env"])}
+    if program == "bash" and not Path(caller).is_relative_to(Path(__file__).parent):
+        # Let product callers see the same bare command lookup as outside pytest.
+        return args, kwargs
     argv = args[0] if args else kwargs.get("args")
     if program in _WINDOWS_PROGRAMS and isinstance(argv, (list, tuple)):
         argv = [_WINDOWS_PROGRAMS[program], *argv[1:]]

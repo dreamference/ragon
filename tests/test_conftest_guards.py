@@ -79,9 +79,6 @@ def test_windows_simulation_rejects_posix_import_during_collection(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses Linux stand-ins for Windows shell lookup")
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #3784: product bash is rewritten"
-)
 def test_windows_bare_bash_mapping_only_applies_to_test_callers(tmp_path, monkeypatch):
     git_bash = write_python_standin(tmp_path / "git", "bash", 'print("Git bash")')
     native = tmp_path / "native"
