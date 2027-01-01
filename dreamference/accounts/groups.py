@@ -46,6 +46,11 @@ TEXT: Final[dict[str, str]] = {
     "taken": "That user is already in another group; remove them from it first.",
     "too_many": "There are too many groups or members.",
     "bad_store": "The groups file is damaged; fix or remove it.",
+    "kept": (
+        " The group and limits of {name} could not be cleared from the groups file (groups.json),"
+        " which is damaged or cannot be written. Fix or remove it: otherwise a later account"
+        " called {name} gets them."
+    ),
     "limit_sessions": "sessions at once",
     "limit_tokens": "tokens per day",
 }
@@ -247,6 +252,21 @@ class AccountsGroups:
             for group in data["groups"].values():
                 group["members"] = [m for m in group["members"] if m != username]
             self._save(data)
+
+    def forget_removed(self, username: str) -> str:
+        """`forget_user` for an account that is already removed: a failure must not undo the answer.
+
+        Args:
+            username: The user name.
+
+        Returns:
+            str: Empty, or the sentence to add to the removal's message when nothing was cleared.
+        """
+        try:
+            self.forget_user(username)
+        except (OSError, AccountsError):
+            return TEXT["kept"].format(name=username)
+        return ""
 
     def effective_limits(self, username: str) -> dict[str, int | None]:
         """Returns the limits that count for a user: own, else group, else fleet, else None.
