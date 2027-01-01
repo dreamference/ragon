@@ -482,6 +482,30 @@ def test_a_refusal_is_answered_when_its_record_cannot_be_taken_back(
     assert "No space left on device" in said and "15 minutes" in said
 
 
+def test_a_refusal_says_that_its_record_could_not_be_read(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bug #6840: the record stays, and the monitor can read it again later."""
+    record, read = NodeRebootRecord.path(home), Path.read_text
+
+    def broken(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == record:
+            raise OSError(5, "Input/output error")
+        return read(path, *args, **kwargs)
+
+    def refuse(*_a: Any) -> tuple[bool, str]:
+        monkeypatch.setattr(Path, "read_text", broken)
+        return False, "refused"
+
+    monkeypatch.setattr(Act, "POWER_CALL", refuse)
+    answer = Act.node_reboot({"name": OWN})
+    monkeypatch.setattr(Path, "read_text", read)
+    assert [entry["reason"] for entry in NodeRebootRecord.expected(home)] == ["reboot"]
+    assert answer["ok"] is False
+    said = str(answer)
+    assert "refused" in said and "Input/output error" in said and "15 minutes" in said
+
+
 def test_a_rollback_that_stops_part_way_says_whether_programs_changed(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
