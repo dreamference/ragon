@@ -3267,6 +3267,27 @@ done
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Bug #6864: an answer that fails, or never starts, left its reason in the chat alone. An answer
+    /// the owner stopped is no failure.
+    #[tokio::test]
+    #[ignore = "bug #6864"]
+    async fn a_failed_answer_leaves_its_reason_in_the_log() {
+        let dir = std::env::temp_dir().join(format!("signal-failed-answer-{:032x}", rand::random::<u128>()));
+        let mut daemon = fake_daemon(&dir, 1);
+        let ended = |turn: Value| Incoming::Message(json!({ "method": "turn/completed", "params": { "threadId": "t1", "turn": turn } }));
+        daemon.on_incoming(ended(json!({ "status": "interrupted" }))).await;
+        daemon.on_incoming(ended(json!({ "status": "completed" }))).await;
+        assert_eq!(daemon.last_error, None);
+        daemon.on_incoming(ended(json!({ "status": "failed", "error": { "message": "the model server is down\nAuthorization: Bearer sk-ragon-hunter2hunter2hunter2" } }))).await;
+        let failed = daemon.last_error.take().expect("the failed answer is not in the log");
+        assert!(failed.starts_with("the answer failed: the model server is down"), "{failed}");
+        assert!(!failed.contains("hunter2") && !failed.contains('\n'), "{failed}");
+        daemon.translator.expect(&json!(1), Pending::StartTurn { thread: "t1".to_string() });
+        daemon.on_incoming(Incoming::Message(json!({ "id": 1, "error": { "code": -32600, "message": "the server is draining" } }))).await;
+        assert_eq!(daemon.last_error.take().as_deref(), Some("the answer failed: the server is draining"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn dropped_notifications_are_told_to_the_owner_once_and_counted_in_the_status() {
         let dir = exclusive_dir();

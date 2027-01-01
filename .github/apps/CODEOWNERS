@@ -354,6 +354,8 @@
 /tests/test_messenger_stop.py                    @dreamference/quality
 /tests/test_messenger_topics_and_groups.py       @dreamference/quality
 /tests/test_release_build_messenger_people_gate.py @dreamference/quality
+/tests/messenger_faults.py                       @dreamference/quality
+/tests/test_messenger_failures.py                @dreamference/quality
 /scripts/desk_eval.py                           @dreamference/quality
 /scripts/browser_eval.py                        @dreamference/quality
 /tests/test_desk_eval.py                        @dreamference/quality
@@ -3979,3 +3981,4 @@
 /runs/7210.sh @dreamference/quality
 /runs/5182.sh @dreamference/nodes
 /runs/5439.sh @dreamference/nodes
+/runs/6864.sh                                    @dreamference/messengers

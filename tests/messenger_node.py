@@ -701,6 +701,21 @@ class MessengerNode:
         self.stack.push(started)
         return started
 
+    def start_web(self, port, web_env=None):
+        """Starts `ragon web` on `port`; `node.web.close()` stops it before the node ends."""
+        ready = self.codex_home / "web" / "server.json"
+        ready.unlink(missing_ok=True)  # an earlier one's
+        args = ["web", "serve", "--port", str(port)]
+        if self.server.accounts:
+            args += ["--accounts-port", str(self.server.accounts)]
+        with ExitStack() as stack:
+            env = {**self.env, **(web_env or {})}
+            web = stack.enter_context(round_trip.foreground(self.binary, args, self.home, env))
+            round_trip.wait_for_web(web, ready.parent)
+            self.web = stack.pop_all()
+        self.web_port = port
+        self.stack.push(self.web)
+
     def start_bridge(self, *args):
         """Starts a bridge with the node's own key, which redeems pairing codes."""
         return self.start("chat", *(args or ["serve"]), RAGON_API_KEY=self.service_key)
@@ -946,12 +961,14 @@ def accounts_service(tmp_path, checks=None):
 
 
 @contextmanager
-def running(claim, tmp_path, *, tap=False, web_env=None) -> Iterator[MessengerNode]:
+def running(claim, tmp_path, *, tap=None, web_env=None) -> Iterator[MessengerNode]:
     """A node with accounts, its user signed in and `ragon web` up.
 
-    With `tap` the app-server is started here and `node.tap` keeps its requests; without, `ragon web`
-    starts it by itself. `web_env` is added to the environment of `ragon web` alone.
+    With `tap`, `AppServerTap` or a class like it, the app-server is started here and `node.tap` keeps
+    its requests; without, `ragon web` starts it by itself. `web_env` is added to the environment of
+    `ragon web` alone.
     """
+    tap = AppServerTap if tap is True else tap
     binary = built_ragon()
     home = tmp_path / "home"
     (home / ".ragon" / "chat").mkdir(parents=True)
@@ -993,9 +1010,6 @@ def running(claim, tmp_path, *, tap=False, web_env=None) -> Iterator[MessengerNo
             upstream = Path(runtime) / "app-server.sock"
             node.start("app-server", "--listen", f"unix://{upstream}")
             front = Path(runtime) / "ragon" / "app-server.sock"
-            node.tap = stack.enter_context(AppServerTap(front, upstream))
-        serve = ["web", "serve", "--port", str(port), "--accounts-port", str(accounts)]
-        web_env = {**node.env, **(web_env or {})}
-        web = stack.enter_context(round_trip.foreground(binary, serve, home, web_env))
-        round_trip.wait_for_web(web, node.codex_home / "web")
+            node.tap = stack.enter_context(tap(front, upstream))
+        node.start_web(port, web_env)
         yield node
