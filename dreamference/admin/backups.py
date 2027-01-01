@@ -204,8 +204,8 @@ MESSAGES: Final[dict[str, str]] = {
     "backup.later_certificates": (
         " The old primary's certificate is revoked. Certificates that it or a node was given"
         " after this backup was made are not known here: they cannot be revoked and stay valid"
-        " until they end, a node's also after it got a new one. Keep the old machine off and"
-        " erase it."
+        " until they end, a node's also after it got a new one. A node that was removed after it"
+        " is accepted again: remove it again. Keep the old machine off and erase it."
     ),
     "backup.nodes_missed": " These nodes have not got the new revocation list yet: {why}.",
     "backup.failed": "The backup failed: {why}",
