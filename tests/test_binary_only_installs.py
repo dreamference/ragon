@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -167,6 +168,79 @@ def test_python_lock_rejects_direct_source_references_and_wrong_hashes(
     assert tampered.returncode == 1
     assert "DO NOT MATCH THE HASHES" in tampered.stderr
     assert "Source compilation refused" not in tampered.stderr
+
+
+def test_npm_entry_prefers_javascript_cli_over_windows_shell_shim(tmp_path: Path) -> None:
+    npm_entry = runpy.run_path(str(HELPER))["npm_entry"]
+    node = tmp_path / "node.exe"
+    shell_shim = tmp_path / "npm"
+    shell_shim.write_text("#!/bin/sh\n", encoding="utf-8")
+    cli = tmp_path / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+
+    assert npm_entry(node) == cli
+
+    cli.unlink()
+    assert npm_entry(node) == shell_shim.resolve()
+
+
+@pytest.mark.parametrize(
+    ("case", "dependency"),
+    [
+        ("pinned-rebuild", "node-gyp"),
+        ("different-artifact", "node-gyp"),
+        ("binding-gyp", "node-gyp"),
+        ("dependency-only", "node-gyp"),
+        ("dependency-only", "prebuild-install"),
+        ("dependency-only", "node-pre-gyp"),
+    ],
+)
+def test_native_verifier_checks_dependency_only_packages(
+    tmp_path: Path, case: str, dependency: str
+) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("pinned Node is required for native addon verification")
+
+    rebuild = case != "dependency-only"
+    name = "@electron/rebuild" if rebuild else "fixture-native"
+    location = f"node_modules/{name}"
+    lockfile = ROOT / "desktop" / "electron" / "package-lock.json"
+    entry = (
+        json.loads(lockfile.read_text(encoding="utf-8"))["packages"][location]
+        if rebuild
+        else {"version": VERSION}
+    )
+    if case == "different-artifact":
+        entry.pop("integrity")
+    package = tmp_path / location
+    package.mkdir(parents=True)
+    manifest = {
+        "name": name,
+        "version": entry["version"],
+        "dependencies": {dependency: "*"},
+    }
+    (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (package / "index.js").write_text("module.exports = {};", encoding="utf-8")
+    if case == "binding-gyp":
+        (package / "binding.gyp").write_text("{}", encoding="utf-8")
+    (tmp_path / "package-lock.json").write_text(
+        json.dumps({"packages": {location: entry}}), encoding="utf-8"
+    )
+
+    result = subprocess.run(
+        [node, str(HELPER.with_name("verify_test_native_addons.cjs")), "verify", tmp_path, "test"],
+        check=False,
+        text=True,
+        capture_output=True,
+        timeout=40,
+    )
+    if case == "pinned-rebuild":
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1, result.stderr
+        assert f"npm package '{name}@{entry['version']}' has no prebuilt binary" in result.stderr
 
 
 def _npm_tarball(folder: Path, manifest: dict, files: dict[str, bytes]) -> Path:
