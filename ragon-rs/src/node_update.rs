@@ -1568,6 +1568,31 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_recovery_does_not_start_the_node_until_its_sidecars_are_restored() {
+        // As when a sidecar's folder is still set aside (`put_folders_back`): a start would make it
+        // again, empty.
+        let install = node("interrupted-sidecars-not-restored");
+        let mut updating = host(&install, 0, &[]);
+        updating.interrupt_after_rename = Some(2);
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| swap(&install, &updating, "v0.9.10")));
+        assert_eq!(interrupted.unwrap_err().downcast_ref::<&str>(), Some(&"fixture interrupted the swap"));
+
+        let mut stopped = host(&install, 0, &[]);
+        stopped.failing_restore = true;
+        for _ in 0..2 {
+            let error = format!("{:#}", preflight_node(&install, &stopped).unwrap_err());
+            assert!(error.contains("the firewall service is not running"), "{error}");
+            assert!(!stopped.calls.borrow().iter().any(|call| call.starts_with("start")), "{:?}", stopped.calls.borrow());
+            assert!(install.root.join("failed").exists() && install.root.join(SWAP_RECORD).exists(), "the retry needs both");
+        }
+
+        let retry = host(&install, 0, &[]);
+        preflight_node(&install, &retry).unwrap();
+        assert!(retry.calls.borrow().iter().any(|call| call == "start old"));
+        assert!(!install.root.join("failed").exists() && !install.root.join(SWAP_RECORD).exists());
+    }
+
+    #[test]
     fn interrupted_recovery_restarts_a_running_advisor_when_the_old_service_stays_down() {
         let install = node("interrupted-unhealthy-old-version-advisor");
         let mut updating = host(&install, 0, &[]);
