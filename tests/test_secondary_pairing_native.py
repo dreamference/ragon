@@ -298,7 +298,6 @@ def _service_key(pair):
     return key
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6457: it asks for no key")
 def test_a_node_whose_account_was_reserved_gets_its_service_key(pair):
     """#6457: and one that follows its primary already, without a key, gets it the same way."""
     store = pair.service.store
@@ -321,7 +320,6 @@ def test_a_node_whose_account_was_reserved_gets_its_service_key(pair):
     assert _service_key(pair) != first and pair.follows() == pair.id
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6457: it asks for no key")
 def test_a_service_key_that_could_not_be_written_comes_with_the_next_run(pair):
     """#6457: the primary gives it once."""
     place = pair.home / ".config/dreamference/service-key"

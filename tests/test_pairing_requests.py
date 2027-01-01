@@ -1260,7 +1260,6 @@ def test_a_service_key_is_used_only_once_the_pairing_is_confirmed(
     assert pair.service.store.verify_key(key) is not None
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6457: a failed write loses the key")
 @pytest.mark.parametrize("migrated", [True, False], ids=["follows", "alone"])
 @pytest.mark.parametrize("resume", [False, True], ids=["again", "resumed"])
 def test_a_service_key_that_could_not_be_written_is_installed_by_the_next_run(
@@ -1291,7 +1290,6 @@ def test_a_service_key_that_could_not_be_written_is_installed_by_the_next_run(
     assert pair.service.store.verify_key(key) is not None
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6457: a failed write loses the key")
 def test_a_service_key_that_could_not_be_staged_is_still_installed(completion_pair, monkeypatch):
     pair, save = completion_pair, PairingCompletion._save_attempt
     _migrated(pair, monkeypatch)
@@ -1359,7 +1357,6 @@ def _reserve_elsewhere(store, node, *, keyed):
     return not keyed or _mint_and_revoke_elsewhere(store, name)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6457: the account and its key are two steps")
 @pytest.mark.parametrize("keyed", [False, True], ids=["reserved", "keyed-and-revoked"])
 def test_a_node_that_registers_gets_no_key_beside_an_earlier_one(completion_pair, keyed):
     store = completion_pair.service.store

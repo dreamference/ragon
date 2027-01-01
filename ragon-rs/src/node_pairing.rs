@@ -449,7 +449,10 @@ pub(crate) fn answer_unpair(path: &Path, tag: &str, out: &mut dyn std::io::Write
 /// nothing. A service that is not running keeps the pin, and holds up nobody else's key.
 pub(crate) fn unpair(path: &Path, tag: &str, files: impl FnOnce() -> Result<NodeFiles, String>, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> i32 {
     if !tag.starts_with(PROBE_PREFIX)
-        && let Err(reason) = files().and_then(|files| files.leave())
+        && let Err(reason) = files().and_then(|files| match path.ancestors().nth(2) {
+            Some(home) => files.leave_from(home),
+            None => files.leave(),
+        })
     {
         let _ = writeln!(err, "The pin of this node's primary was not looked at: {reason}");
     }
@@ -1900,9 +1903,12 @@ mod tests {
         let laptop = "ssh-ed25519 AAAAlaptop b";
         let (tag, unpaired) = (key_tag(KEY).unwrap(), (0, "unpaired\n".to_string(), String::new()));
 
+        let service_key = pin.with_file_name("service-key");
+        std::fs::write(&service_key, "sk-ragon-a").unwrap();
+
         authorize(&path, laptop, &command).unwrap();
         assert_eq!(asked(&key_tag(laptop).unwrap(), own()), unpaired);
-        assert!(pin.exists(), "a laptop that only ran jobs here");
+        assert!(pin.exists() && service_key.exists(), "a laptop that only ran jobs here");
 
         std::fs::write(pin.with_extension("withdrawn"), "").unwrap();
         stage(&path, KEY).unwrap();
@@ -1912,6 +1918,7 @@ mod tests {
         authorize(&path, KEY, &command).unwrap();
         assert_eq!(asked(&tag, own()), unpaired);
         assert!(!pin.exists());
+        assert!(!service_key.exists(), "#6457: a later primary would get the former one's key");
 
         authorize(&path, KEY, &command).unwrap();
         let (code, _, err) = asked(&tag, Err("the service does not answer".into()));

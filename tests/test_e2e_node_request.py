@@ -490,7 +490,6 @@ def test_a_used_request_whose_key_was_removed_says_how_to_pair_again(world, memb
     _assert_one_member(world)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6457: a failed write loses the key")
 def test_a_service_key_that_could_not_be_written_comes_with_the_next_run(world, monkeypatch):
     monkeypatch.setattr(AccountsMigrate, "advertise", classmethod(lambda cls: None))
     store = world.service.store

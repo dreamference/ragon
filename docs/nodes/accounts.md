@@ -485,7 +485,8 @@ that has no accounts yet.
 
 A node whose account was made by `node migrate` gets its key after an admin approves it. If
 `ragon-admin node primary <primary-id>` says on that node that there is no service key, run
-`ragon-admin node request` there, choose the same primary, and approve the
+`ragon-admin node request` there (on macOS and Windows `ragon node request`), choose the same
+primary, and approve the
 [pairing request](connect.md#by-a-request-from-the-new-node) on the primary. Both nodes need the
 [switch for pairing by request](connect.md#pairing-by-request).
 

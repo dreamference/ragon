@@ -43,7 +43,7 @@ use ragon_supervisor::macos_launchd::STATE_DIR;
 
 use crate::box_deploy::shell_quote;
 use crate::cluster_certificate::{ClusterNode, MAX_BYTES, NODE_FILE, OPERATIONS, PENDING_KEY, READ_OPERATION, TRUST_FILE, directory};
-use crate::pairing_request::CERTIFICATE_COMES;
+use crate::pairing_request::{CERTIFICATE_COMES, service_key_path};
 use crate::primary_only::{LOOKUP, Places, certified, primary, tell, turn};
 use crate::primary_pin::{self, Pin};
 
@@ -630,6 +630,24 @@ impl NodeFiles {
         match self {
             NodeFiles::Own(home, _) => primary_pin::leave(&primary_pin::path(home)),
             NodeFiles::Service(service) => service.said(LEAVE, "").map(|_| ()),
+        }
+    }
+
+    /// [`NodeFiles::leave`], asked by the paired account, whose home is `home`. The service key that
+    /// the primary gave goes with its pin, so that no later primary gets it.
+    ///
+    /// # Errors
+    /// As [`NodeFiles::leave`], or the key could not be deleted.
+    pub fn leave_from(&self, home: &Path) -> Result<(), String> {
+        let followed = self.follows()?.is_some();
+        self.leave()?;
+        if !followed || self.follows()?.is_some() {
+            return Ok(());
+        }
+        let key = service_key_path(home);
+        match fs::remove_file(&key) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(format!("could not delete {}: {error}", key.display())),
+            _ => Ok(()),
         }
     }
 

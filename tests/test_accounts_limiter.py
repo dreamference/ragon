@@ -466,6 +466,7 @@ def test_a_node_whose_account_was_reserved_is_told_what_its_admin_has_to_do(monk
     AccountsMigrate.register_node_key({"address": "primary.example"}, NODE)
     said = capsys.readouterr().out
     assert ServiceKey.read() is None and "No service key" in said
+    assert "`ragon node request`" in said  # macOS and Windows have no `ragon-admin node request`
     assert "`ragon-admin node request`" in said and "`ragon-admin node approve`" in said
 
 

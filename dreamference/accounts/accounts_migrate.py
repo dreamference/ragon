@@ -30,7 +30,8 @@ MIGRATE_COMMAND: Final[str] = "migrate"
 KEY_NEEDS_APPROVAL: Final[str] = (
     "💡 The primary knows this node's account already, so its admin has to approve the key. On both"
     " nodes, set node_pairing_v2 = true under [features] in ~/.config/dreamference/config.toml."
-    " Then run `ragon-admin node request` here and choose the same primary; there, the admin"
+    " Then run `ragon-admin node request` here (on macOS and Windows `ragon node request`) and"
+    " choose the same primary; there, the admin"
     " compares the code and runs `ragon-admin node approve`. If this node had a key before, the"
     " pairing brings none, and says how the admin makes a new one."
 )

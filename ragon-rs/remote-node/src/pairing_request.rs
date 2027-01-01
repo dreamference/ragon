@@ -30,6 +30,12 @@ const PROBE_PREFIX: &str = "probe-";
 const PENDING: &str = "pending";
 const APPROVED: &str = "approved";
 const COMPLETED: &str = "completed";
+/// This account's service key, as on Linux (dreamference/node/service_key.py), and how a completion
+/// asks for it (join_transport.py).
+const SERVICE_KEY_FILE: &str = "service-key";
+const SERVICE_KEY: &str = "service_key";
+const SERVICE_KEY_WANTED: &str = "wanted";
+const SERVICE_KEY_PREFIX: &str = "sk-ragon-";
 
 const INVALID_STATUS: &str = "The primary returned an invalid pairing status.";
 const REFUSED: &str = "The primary refused the pairing request.";
@@ -166,6 +172,10 @@ pub struct Record {
     pub overlay_name: String,
     /// The primary's key staged here, from before it could confirm the membership.
     pub probe_tag: String,
+    /// The service key that the primary gave, until it is in use. It gives one once.
+    pub service_key: String,
+    /// It had chosen this primary before it asked.
+    pub followed_before: bool,
 }
 
 impl Record {
@@ -190,6 +200,8 @@ impl Record {
             ssh_user: text("ssh_user")?,
             overlay_name: text("overlay_name")?,
             probe_tag: text("probe_tag").unwrap_or_default(),
+            service_key: text(SERVICE_KEY).unwrap_or_default(),
+            followed_before: data.get("followed_before") == Some(&Value::Bool(true)),
         };
         (record.node_id == node_id).then_some(record)
     }
@@ -207,7 +219,9 @@ impl Record {
             ("ssh_user", &self.ssh_user),
             ("overlay_name", &self.overlay_name),
             ("probe_tag", &self.probe_tag),
+            (SERVICE_KEY, &self.service_key),
         ]);
+        fields.set("followed_before", Value::Bool(self.followed_before));
         fields.set("port", Value::num(self.port));
         private_file::write(&Record::path(home), fields.to_json().as_bytes())
     }
@@ -215,6 +229,19 @@ impl Record {
     fn clear(home: &Path) {
         let _ = std::fs::remove_file(Record::path(home));
     }
+}
+
+/// Where this account keeps its node's service key.
+pub fn service_key_path(home: &Path) -> PathBuf {
+    home.join(".config").join("dreamference").join(SERVICE_KEY_FILE)
+}
+
+fn has_service_key(home: &Path) -> bool {
+    std::fs::read_to_string(service_key_path(home)).is_ok_and(|key| is_service_key(key.trim()))
+}
+
+fn is_service_key(key: &str) -> bool {
+    key.starts_with(SERVICE_KEY_PREFIX) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
 fn object(fields: &[(&str, &str)]) -> Value {
@@ -273,15 +300,19 @@ pub struct Flow<'a> {
     /// A primary's door, and the model port that one without a door answers at.
     ports: (u16, u16),
     joining: bool,
+    /// An installer runs this, which asks for no service key.
+    installer: bool,
     /// Why this node did not take the certificate that a finished pairing gave it.
     declined: Option<String>,
     /// The primary has the membership, and its key is not here: only a new request pairs.
     key_gone: bool,
+    /// Why the service key that the primary gave is not in use yet.
+    key_waits: Option<String>,
 }
 
 impl<'a> Flow<'a> {
     pub fn new(node: &'a dyn ThisNode, console: Console<'a>) -> Flow<'a> {
-        Flow { node, files: node.files(), console, poll: POLL, pending_ttl: PENDING_TTL, ports: (wire::DOOR_PORT, wire::DEFAULT_PORT), declined: None, key_gone: false, joining: false }
+        Flow { node, files: node.files(), console, poll: POLL, pending_ttl: PENDING_TTL, ports: (wire::DOOR_PORT, wire::DEFAULT_PORT), declined: None, key_gone: false, key_waits: None, joining: false, installer: false }
     }
 
     fn files(&self) -> Result<&NodeFiles, String> {
@@ -313,8 +344,10 @@ impl<'a> Flow<'a> {
     /// 130 when they stopped it. With `installer` it asks first, and a machine that cannot ask for
     /// a pairing is skipped without a word.
     pub fn run(mut self, installer: bool) -> i32 {
+        self.installer = installer;
         let id = self.node.node_id();
         let record = id.as_deref().and_then(|id| Record::read(self.node.home(), id));
+        let record = record.map(|record| self.without_former_key(record));
         let id = match self.available(id, record.as_ref()) {
             Ok(id) => id,
             Err(_) if installer => return 0,
@@ -342,11 +375,29 @@ impl<'a> Flow<'a> {
         let follows = self.follows().map_err(|reason| format!("This machine cannot ask for a pairing: {}.", printable(&reason)))?;
         // Stopped after the last step but one: this node follows the primary of its open request.
         let finishing = record.is_some_and(|record| follows.as_ref() == Some(&record.primary_id));
+        // The approval brings the service key that this node lacks. An installer does not ask for it.
+        let keyless = record.is_none()
+            && !self.installer
+            && !self.joining
+            && follows.as_deref().is_some_and(wire::is_node_id)
+            && !has_service_key(self.node.home());
         let id = id.filter(|id| wire::is_node_id(id));
-        if (id.is_none() && !self.joining) || (follows.is_some() && !finishing) {
+        if (id.is_none() && !self.joining) || (follows.is_some() && !(finishing || keyless)) {
             return Err(NOT_ALONE.into());
         }
         if self.node.terminal() { Ok(id) } else { Err("Open a terminal to request pairing.".into()) }
+    }
+
+    /// The record without the service key of a primary that this node has left for another one.
+    fn without_former_key(&self, mut record: Record) -> Record {
+        let left = self.follows().is_ok_and(|primary| primary.is_some_and(|primary| primary != record.primary_id));
+        if left && !record.service_key.is_empty() {
+            record.service_key.clear();
+            if record.save(self.node.home()).is_err() {
+                Record::clear(self.node.home());
+            }
+        }
+        record
     }
 
     /// Asks for the primary and checks both ends.
@@ -373,6 +424,10 @@ impl<'a> Flow<'a> {
         let primaries = primaries.unwrap_or_else(|| self.node.primaries());
         let (address, ports, expected) = self.choose(&primaries)?;
         let (link, port) = self.reach(&address, &ports, expected.as_deref())?;
+        let follows = self.follows().map_err(|_| Ending::Failed)?;
+        if let Some(primary) = follows.as_ref().filter(|primary| **primary != link.node) {
+            return Err(Ending::Exit(self.console.said(&other_primary(primary), 1)));
+        }
         let (public_key, _) = self.node.key().ok_or(Ending::Failed)?;
         let record = Record {
             address,
@@ -387,6 +442,8 @@ impl<'a> Flow<'a> {
             ssh_user: self.node.account(),
             overlay_name: self.node.overlay_name().unwrap_or_default(),
             probe_tag: String::new(),
+            service_key: String::new(),
+            followed_before: follows.is_some(),
         };
         Ok((link, record))
     }
@@ -579,6 +636,10 @@ impl<'a> Flow<'a> {
     /// The primary keeps the request no longer: this node joined earlier, or it expired.
     fn over(&mut self, link: &dyn Wire, record: Record) -> Option<i32> {
         let follows = self.follows().is_ok_and(|primary| primary.as_ref() == Some(&record.primary_id));
+        // It followed this primary before it asked, and goes on to: only the service key is an answer.
+        let unanswered = record.followed_before
+            && !(has_service_key(self.node.home()) && self.node.lets_in(&record.primary_id) == Ok(true));
+        let follows = follows && !unanswered;
         // Without its key that primary cannot use this node, which then asks anew.
         let member = match follows.then(|| self.node.lets_in(&record.primary_id)) {
             Some(Ok(false)) => self.files().and_then(|files| files.unfollow(&record.primary_id)).map(|()| false),
@@ -625,6 +686,7 @@ impl<'a> Flow<'a> {
     fn finish(&mut self, link: &dyn Wire, mut record: Record, quiet: bool) -> i32 {
         let mut last: LastAnswer = None;
         let (message, code) = match self.complete(link, &mut record, &mut last) {
+            Ok(true) if self.key_waits.is_some() => (key_waits(&self.key_waits.take().unwrap_or_default()), 1),
             Ok(true) => match self.declined.take() {
                 None => (joined(&record), 0),
                 Some(reason) => (not_complete(&record, &reason), 1),
@@ -706,13 +768,35 @@ impl<'a> Flow<'a> {
                 Ok(request) => fields.set("certificate_request", Value::str(request)),
                 Err(reason) => self.console.say(&format!("No cluster certificate could be asked for: {reason}")),
             }
+            // A node that joins asks also when it holds a key, which may be a former primary's.
+            if record.service_key.is_empty() && !(record.followed_before && has_service_key(&home)) {
+                fields.set(SERVICE_KEY, Value::str(SERVICE_KEY_WANTED));
+            }
             (status, answer) = post(wire::COMPLETE_PATH, &fields)?;
         }
         if status != 200 || text(&answer, "status") != COMPLETED || text(&answer, "id") != record.request_id {
             return Ok(false);
         }
-        // The pin and the full key go together: neither stays without the other.
-        if self.files().and_then(|files| files.keep(&key, || self.node.promote(&key))).is_err() {
+        // Before the steps that may fail here: the primary gives no second one.
+        let given = text(&answer, SERVICE_KEY);
+        if is_service_key(given) {
+            record.service_key = given.into();
+            if let Err(error) = record.save(&home) {
+                self.console.say(&format!("The service key could not be kept for another run: {error}"));
+            }
+        }
+        // The pin and the full key go together: neither stays without the other. The service key is
+        // used from then on, and no other primary can be chosen before it is in its place.
+        let mut stored = Ok(());
+        let kept = self.files().and_then(|files| {
+            files.keep(&key, || {
+                self.node.promote(&key)?;
+                stored = store_service_key(&home, &record.service_key);
+                Ok(())
+            })
+        });
+        if kept.is_err() {
+            *record = self.without_former_key(record.clone());
             if self.node.holds(&key) == Ok(false) {
                 // Nor does this node follow a primary that it does not let in: it could not ask again.
                 self.files().and_then(|files| files.unfollow(&record.primary_id)).map_err(Fault::Invalid)?;
@@ -722,6 +806,15 @@ impl<'a> Flow<'a> {
         }
         // An answer from an earlier run brought the certificate; this one brings none.
         self.declined = if earlier { self.uncertified() } else { self.install_certificate(&answer) };
+        self.key_waits = stored.err();
+        if self.key_waits.is_none() && !record.service_key.is_empty() {
+            // Used once: a later run does not put it back over a newer one.
+            record.service_key.clear();
+            let _ = record.save(&home);
+        }
+        if self.key_waits.is_none() && !has_service_key(&home) {
+            self.console.say(&without_service_key(&record.node_id, &home));
+        }
         Ok(true)
     }
 
@@ -761,6 +854,39 @@ impl From<Fault> for Ending {
     fn from(fault: Fault) -> Ending {
         if fault == Fault::Stopped { Ending::Stopped } else { Ending::Failed }
     }
+}
+
+/// Puts the service key of a confirmed pairing in use; nothing for an empty one.
+fn store_service_key(home: &Path, key: &str) -> Result<(), String> {
+    if key.is_empty() {
+        return Ok(());
+    }
+    private_file::write(&service_key_path(home), format!("{key}\n").as_bytes()).map_err(|error| error.to_string())
+}
+
+/// The other client says the same (secondary_pairing.py, OTHER_PRIMARY).
+fn other_primary(primary: &str) -> String {
+    format!("This machine follows another primary ({}). Only that one can give it its service key: choose it.", printable(primary))
+}
+
+/// The primary gave the service key, and it is not in its place.
+fn key_waits(reason: &str) -> String {
+    format!(
+        "The primary accepted this machine, but its service key could not be stored here ({}). \
+         Check that ~/.config/dreamference can be written; then {RUN_AGAIN}",
+        printable(reason)
+    )
+}
+
+/// What the admin can do for a paired node that got no key (pairing_completion.py says the same).
+fn without_service_key(node_id: &str, home: &Path) -> String {
+    let account = format!("ragon-node-{}", node_id.replace('-', "").chars().take(8).collect::<String>().to_lowercase());
+    format!(
+        "Paired without a service key: the primary gives a node its key once. An admin can make a new one there: \
+         `ragon-admin node user key {account} --name node` (if that name is taken, first the same with \
+         `--revoke node` in place of `--name node`). Put the key in {}, readable by you alone.",
+        service_key_path(home).display()
+    )
 }
 
 /// The private word that alone can read, finish or withdraw a request: 32 random bytes in hex.

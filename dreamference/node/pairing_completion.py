@@ -49,6 +49,9 @@ class PairingCompletion:
         self.post = post
         # The primary has the membership, and its key is not here: only a new request pairs.
         self.key_gone = False
+        # The service key that this run brought, and whether it still has to be put in use.
+        self._service_key = ""
+        self._key_waits = False
 
     def complete(
         self,
@@ -218,7 +221,10 @@ class PairingCompletion:
             self.primary_id, attempt["id"], lambda: self._install_service_key(path, attempt)
         )
         if paired:
+            # Also when the key has to wait: no later answer brings the certificate.
             self._install_certificate(answer)
+            if self._key_waits:
+                return False  # The attempt stays, and the next run installs the key.
             self._tell_without_service_key(attempt["node_id"])
         elif not self._may_follow():
             self._clear_attempt(path, attempt, revoke_probe=True)
@@ -259,6 +265,7 @@ class PairingCompletion:
         key = answer.get(SERVICE_KEY)
         if not isinstance(key, str) or not key:
             return
+        self._service_key = key
         try:
             with NodeAdminRuntime.pin_lock():
                 if self._may_follow():
@@ -276,15 +283,16 @@ class PairingCompletion:
         saved.pop(PROBE_TAG, None)
         return {SERVICE_KEY: key} if key and saved == attempt else {}
 
-    @classmethod
-    def _install_service_key(cls, path: Path, attempt: dict[str, str]) -> None:
+    def _install_service_key(self, path: Path, attempt: dict[str, str]) -> None:
         """Puts the staged key in use; the caller holds the pin lock and follows its primary."""
-        key = cls._staged_service_key(path, attempt).get(SERVICE_KEY)
+        staged = self._staged_service_key(path, attempt).get(SERVICE_KEY)
+        key = staged or self._service_key
         if key and not ServiceKey.read():
             try:
                 ServiceKey.write(key)
             except OSError as error:
                 LOG.warning(f"The service key could not be stored: {error}")
+                self._key_waits = True
 
     @staticmethod
     def _tell_without_service_key(node_id: str) -> None:

@@ -242,7 +242,10 @@ fn a_machine_that_cannot_ask_says_why_and_the_installer_passes_it_by() {
     let cases: [(&str, fn(&mut Machine)); 3] = [
         ("switched off", |machine| machine.enabled = false),
         ("Open a terminal", |machine| machine.terminal = false),
-        ("without a primary", |machine| private_file::write(&primary_pin::path(&machine.home), b"Primary-Node: other\nkey").unwrap()),
+        ("without a primary", |machine| {
+            private_file::write(&primary_pin::path(&machine.home), b"Primary-Node: other\nkey").unwrap();
+            private_file::write(&service_key(machine), SERVICE.as_bytes()).unwrap(); // Without one it may ask (#6457).
+        }),
     ];
     for (words, change) in cases {
         let mut machine = Machine::new();
@@ -630,7 +633,6 @@ fn finished(machine: &Machine, table: &Table, record: Record) -> (i32, String) {
 
 /// Tracker #6457.
 #[test]
-#[ignore = "bug #6457"]
 fn the_approval_brings_this_nodes_service_key() {
     for former in [None, Some("sk-ragon-former")] {
         let machine = Machine::new();
@@ -663,7 +665,6 @@ fn the_approval_brings_this_nodes_service_key() {
 
 /// Tracker #6457: the primary gives the key once.
 #[test]
-#[ignore = "bug #6457"]
 fn a_service_key_that_could_not_be_written_is_installed_by_the_next_run() {
     let machine = Machine::new();
     machine.record().save(&machine.home).unwrap();
@@ -680,7 +681,6 @@ fn a_service_key_that_could_not_be_written_is_installed_by_the_next_run() {
 
 /// Tracker #6457: also a pairing that is not confirmed here yet.
 #[test]
-#[ignore = "bug #6457"]
 fn a_service_key_is_used_only_once_this_node_follows_its_primary() {
     let mut machine = Machine::new();
     machine.full_disk = true;
@@ -706,7 +706,6 @@ fn a_service_key_is_used_only_once_this_node_follows_its_primary() {
 
 /// Tracker #6457: a node paired before gets its key with a new approval of the same primary.
 #[test]
-#[ignore = "bug #6457"]
 fn a_node_that_follows_a_primary_may_ask_only_that_one_for_its_service_key() {
     let own = authority();
     let (port, asked) = gate(&own, &own.pem, PRIMARY, PRIMARY);
@@ -727,7 +726,6 @@ fn a_node_that_follows_a_primary_may_ask_only_that_one_for_its_service_key() {
 
 /// Tracker #6457: such a request that expires leaves the node with its primary, and is no success.
 #[test]
-#[ignore = "bug #6457"]
 fn an_expired_request_for_a_service_key_leaves_the_node_with_its_primary() {
     for (gone, held) in [(false, false), (true, false), (false, true)] {
         let mut machine = Machine::new();

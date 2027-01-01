@@ -1595,13 +1595,11 @@ class AccountsOauth:
             return self.api_error(400, "invalid_request", "Send the node's node_id.")
         if fields is not None and site_request:
             return self.remote_policy.register(headers, fields, node_id)
-        name = self.store.service_name(node_id)
-        existed = any(u["username"] == name for u in self.store.list_users())
-        account = self.store.ensure_service_account(node_id)
-        answer: dict[str, Any] = {"username": account["username"], "created": not existed}
-        if not existed and (key := self.store.first_node_key(node_id, "admin")):
+        name, key = self.store.register_node_account(node_id)
+        answer: dict[str, Any] = {"username": name, "created": key is not None}
+        if key is not None:
             answer["key"] = key
-        return (200 if existed else 201), {}, answer
+        return (200 if key is None else 201), {}, answer
 
     def register_forgejo(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /ragon/v1/nodes/forgejo`: records a node's Forgejo OAuth client (§14.2, §14.4).

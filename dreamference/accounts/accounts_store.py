@@ -384,6 +384,10 @@ class AccountsStore:
             raise AccountsError(f"No user named {name}.")
         return row
 
+    def _has_account(self, name: str) -> bool:
+        taken = "SELECT 1 FROM users WHERE username_lower = ? AND removed IS NULL"
+        return self.db.execute(taken, (name.lower(),)).fetchone() is not None
+
     def _admins(self) -> int:
         return self.db.execute(
             "SELECT COUNT(*) FROM users WHERE role = ? AND removed IS NULL", (ROLE_ADMIN,)
@@ -428,12 +432,17 @@ class AccountsStore:
             self.check_password(password)
         if not service:
             self.policy.require(password, name)
-        if self.db.execute(
-            "SELECT 1 FROM users WHERE username_lower = ? AND removed IS NULL", (name.lower(),)
-        ).fetchone():
+        if self._has_account(name):
             raise AccountsError(f"{name} already exists.")
         has_admin = self._admins() > 0
         role = ROLE_ADMIN if not service and not has_admin else ROLE_USER
+        user_id = self._insert_user(name, self._hasher.hash(password), role, service=service)
+        self.db.commit()
+        self.policy.after_new_password(user_id)
+        self.audit("create", name, "admin", "ok")
+        return self._public(self._row(name))
+
+    def _insert_user(self, name: str, password_hash: str, role: str, *, service: bool) -> str:
         user_id = uuid.uuid4().hex
         self.db.execute(
             "INSERT INTO users (user_id, username, username_lower, password_hash, role, service,"
@@ -442,16 +451,13 @@ class AccountsStore:
                 user_id,
                 name,
                 name.lower(),
-                self._hasher.hash(password),
+                password_hash,
                 role,
                 int(service),
                 time.time(),
             ),
         )
-        self.db.commit()
-        self.policy.after_new_password(user_id)
-        self.audit("create", name, "admin", "ok")
-        return self._public(self._row(name))
+        return user_id
 
     def has_empty_password(self, row: sqlite3.Row) -> bool:
         """Whether the account's password is the empty one."""
@@ -1159,6 +1165,34 @@ class AccountsStore:
             return self._public(self._row(name))
         except AccountsError:
             return self.create_user(name, secrets.token_urlsafe(24), service=True)
+
+    def register_node_account(self, node_id: str) -> tuple[str, str | None]:
+        """Makes the service account of a node with its key, when it has none (AUTH §13).
+
+        One step for every program that writes accounts: the key goes only with an account that
+        this call made.
+
+        Args:
+            node_id: The node's id.
+
+        Returns:
+            The account's name and its key; no key for an account that was there.
+        """
+        name = self.service_name(node_id)
+        if self._has_account(name):
+            return name, None
+        # Before the store is taken: a hash is slow by design.
+        password_hash = self._hasher.hash(secrets.token_urlsafe(24))
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self._has_account(name):  # Another program made it since the look above.
+                return name, None
+            user_id = self._insert_user(name, password_hash, ROLE_USER, service=True)
+            key = self._insert_plain_key(self._row(name), KEY_NAME)
+        self.policy.after_new_password(user_id)
+        self.audit("create", name, "admin", "ok")
+        self.audit("key", name, "admin", "ok")
+        return name, key
 
     def first_node_key(self, node_id: str, client: str = "node-pairing") -> str | None:
         """Mints the service key of a node whose account never had one (AUTH §13).
