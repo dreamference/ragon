@@ -433,8 +433,19 @@ def generate(out):
     return counts
 
 
+def _words(text):
+    return f" {' '.join(re.findall(r'[^\W_]+', text.casefold()))} "
+
+
+def _evaluation_cases():
+    """Read the words of each Ask evaluation case, which no training turn may contain."""
+    source = ROOT / "tests/data/ask_conformance/cases.json"
+    return {c["id"]: _words(c["words"]) for c in json.loads(source.read_text(encoding="utf-8"))["cases"]}
+
+
 def _write_splits(out, rows):
     counts = Counter()
+    evaluation = _evaluation_cases()
     seen = set()
     with (out / "train.jsonl").open("w", encoding="utf-8") as train, (out / "validation.jsonl").open("w", encoding="utf-8") as val:
         for row in rows:
@@ -442,6 +453,11 @@ def _write_splits(out, rows):
             if key in seen:
                 raise ValueError(f"duplicate conversation: {row['group']}")
             seen.add(key)
+            for message in row["messages"]:
+                turn = _words(message["content"]) if message["role"] == "user" else ""
+                for case, words in evaluation.items():
+                    if words in turn:
+                        raise ValueError(f"evaluation case {case} in the training data: {row['group']}")
             # All locales and paraphrases about one target stay in the same split.
             held = row["group"] in {
                 "airgap.set",

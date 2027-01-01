@@ -69,7 +69,6 @@ def test_generated_conversations_match_the_product(tmp_path):
     assert len(unique_prompts) >= 3000
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4985: an evaluation question is written into the training data")
 @pytest.mark.parametrize("turn", ["question", "history"])
 @pytest.mark.parametrize("variant", ["{}", "  {}!!", "Please help: {} Thanks."])
 def test_an_evaluation_question_blocks_the_corpus(tmp_path, monkeypatch, turn, variant):
