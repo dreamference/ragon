@@ -852,3 +852,113 @@ def test_the_release_scripts_refuse_a_malformed_version(tmp_path, command, versi
     )
     assert done.returncode != 0
     assert not [p for p in ("payload", "download") if (tmp_path / p).exists()]
+
+
+def test_stable_publishers_hold_one_lock():
+    publishers = {"release.yml": "release", "release-promote.yml": "publish"}
+    locks = [jobs(file)[job].get("concurrency") for file, job in publishers.items()]
+    assert all(locks) and locks[0] == locks[1]
+    assert locks[0]["cancel-in-progress"] is False
+    assert "${{" not in locks[0]["group"]
+    for file in publishers:
+        assert (
+            locks[0]["group"]
+            != yaml.safe_load((WORKFLOWS / file).read_text())["concurrency"]["group"]
+        )
+
+
+@linux_only
+@pytest.mark.parametrize("promotion_first", [False, True])
+def test_second_stable_publisher_cannot_move_latest_back(tmp_path, promotion_first):
+    """Run both real publish steps against the same release channel."""
+    (tmp_path / "source").symlink_to(ROOT, target_is_directory=True)
+    (tmp_path / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
+    (tmp_path / "artifacts").mkdir()
+    latest = tmp_path / "latest"
+    latest.write_text("v0.9.9\n")
+    program(
+        tmp_path,
+        "gh",
+        'case "$1 $2" in\n'
+        '  "api repos/example/product/releases/latest") cat latest;;\n'
+        '  "release create"|"release edit")\n'
+        '    case " $* " in *" --latest=false "*) ;; *) echo "v$VERSION" > latest;; esac\n'
+        '    echo "$*" >> published;;\n'
+        "  *) exit 99;;\nesac\n",
+    )
+    ordinary = step_text("release.yml", "release", "Publish GitHub release")
+    for expression in ("inputs.prerelease", "inputs.draft"):
+        ordinary = ordinary.replace("${{ " + expression + " }}", "false")
+    promotion = step_text("release-promote.yml", "publish", "Publish the verified draft")
+    newer, older = (
+        ((promotion, "0.9.12"), (ordinary, "0.9.11"))
+        if promotion_first
+        else ((ordinary, "0.9.13"), (promotion, "0.9.12"))
+    )
+    for source, version in (newer, older):
+        done = bash(
+            ["-e", "-c", source],
+            tmp_path,
+            version,
+            GITHUB_REPOSITORY="example/product",
+            GH_REPO="example/product",
+            VERSION=version,
+            TAG=f"v{version}",
+            SKIP_RELEASE_NOTES="true",
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+    assert latest.read_text().strip() == f"v{newer[1]}"
+    assert "--latest=false" in (tmp_path / "published").read_text().splitlines()[-1]
+
+
+@linux_only
+@pytest.mark.parametrize("latest", ["", "nightly"])
+def test_ordinary_stable_publish_stops_without_readable_latest(tmp_path, latest):
+    (tmp_path / "source").symlink_to(ROOT, target_is_directory=True)
+    (tmp_path / "artifacts").mkdir()
+    program(
+        tmp_path,
+        "gh",
+        'case "$1" in api) test -n "$LATEST" && echo "$LATEST";; '
+        "release) touch published;; *) exit 99;; esac\n",
+    )
+    source = step_text("release.yml", "release", "Publish GitHub release")
+    for expression in ("inputs.prerelease", "inputs.draft"):
+        source = source.replace("${{ " + expression + " }}", "false")
+    done = bash(
+        ["-e", "-c", source],
+        tmp_path,
+        "0.9.13",
+        VERSION="0.9.13",
+        TAG="v0.9.13",
+        GITHUB_REPOSITORY="example/product",
+        LATEST=latest,
+        SKIP_RELEASE_NOTES="true",
+    )
+    assert done.returncode != 0
+    assert not (tmp_path / "published").exists()
+
+
+@linux_only
+def test_ordinary_inventory_uses_the_closest_lower_stable_version(tmp_path):
+    (tmp_path / "source").symlink_to(ROOT, target_is_directory=True)
+    (tmp_path / "artifacts").mkdir()
+    program(
+        tmp_path,
+        "gh",
+        'case "$1 $2" in\n'
+        '  "release list"|"api --paginate") printf "%s\\n" v0.9.13 v0.9.12 v0.9.9 v0.9.10;;\n'
+        '  "release view") echo "$3" > compared;;\n'
+        "  *) exit 99;;\nesac\n",
+    )
+    program(tmp_path, "python3", "exit 0\n")
+    source = step_text("release.yml", "release", "Check the assets against the previous release")
+    done = bash(
+        ["-e", "-c", source.replace("${{ inputs.allow_fewer_assets }}", "false")],
+        tmp_path,
+        "0.9.12",
+        VERSION="0.9.12",
+        GITHUB_REPOSITORY="example/product",
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "compared").read_text().strip() == "v0.9.10"
