@@ -4237,3 +4237,4 @@
 /tests/test_test_times.py @dreamference/release
 /scripts/test_times.py @dreamference/release
 /tests/test_test_times_other.py @dreamference/release
+/scripts/test_times_other.py @dreamference/release
