@@ -104,17 +104,18 @@ describe.skipIf(!posix)("writeAirgappedDefault", () => {
     }
   }
 
+  // Each test can wait for two launcher calls with their own deadlines.
   it("does not say what it printed where Windows lost it while starting (#4178)", async () => {
     await expectLostDefault("starting\n", "Ragon lost this command while Windows was starting it, so it may have run. Look at the air-gap level before you rely on it.");
-  });
+  }, 25_000);
 
-  it.fails("waits for a delayed Windows holder before restoring the environment (#7006)", async () => {
+  it("waits for a delayed Windows holder before restoring the environment (#7006)", async () => {
     await expectLostDefault(
       "starting\nstarted\nexit 0\n",
       "This command ran and ended, but Windows may have ended what it left running. Look at the air-gap level before you rely on it.",
       { when: "airgapped default on", ms: 5500 },
     );
-  });
+  }, 25_000);
   it("runs `airgapped default <level>` and returns trimmed stdout", async () => {
     const r = fakeRagon("default is on\n");
     expect(await writeAirgappedDefault(r.bin, "on")).toBe("default is on");

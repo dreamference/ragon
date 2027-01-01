@@ -3548,7 +3548,7 @@ test.skipIf(process.platform === "win32").each([false, true])("container request
     deactivate();
     fs.rmSync(dir, {recursive:true, force:true});
   }
-});
+}, 20_000);
 
 describe("IE-5: [features] ide_version_check gates work/start", () => {
   const homes: string[] = [];

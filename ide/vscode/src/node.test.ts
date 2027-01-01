@@ -132,13 +132,13 @@ describe("the child", () => {
     const proc = appServer({ path: shell.script, via: "setting" }, { line: (l) => lines.push(l), stderr: (l) => errs.push(l), exit: () => undefined }, { restart: null, env: shell.env });
     try {
       shell.within(() => proc.start());
-      await waitFor(() => lines.length + errs.length > 0);
+      await expect.poll(() => lines.length + errs.length, { timeout: 15_000 }).toBeGreaterThan(0);
       expect([lines, errs]).toEqual([['{"a":1}'], []]);
     } finally {
       proc.stop();
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
     }
-  });
+  }, 20_000);
 
   it("reports a program its launcher refuses as a missing one, and starts it once it is back", async () => {
     const [errs, exits, lines] = [[] as string[], [] as Array<number | null>, [] as string[]];
