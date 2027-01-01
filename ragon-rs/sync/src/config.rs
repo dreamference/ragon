@@ -219,12 +219,14 @@ fn resolved(folder: &Path) -> Vec<PathBuf> {
     vec![folder.to_path_buf()]
 }
 
-/// The ways a thread may have recorded the folder that `canonicalize` calls `real`.
+/// The ways a thread may have recorded the folder that `canonicalize` calls `real`: as it is, and
+/// without the `\\?\` of Windows where a drive or a share follows. Nothing else has a plain form.
 fn spellings(real: PathBuf) -> Vec<PathBuf> {
-    match real.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
-        Some(plain) => vec![PathBuf::from(plain.strip_prefix(r"UNC\").map_or(plain.to_string(), |share| format!(r"\\{share}")))],
-        None => vec![real],
-    }
+    let plain = real.to_str().and_then(|text| text.strip_prefix(r"\\?\")).and_then(|text| match text.strip_prefix(r"UNC\") {
+        Some(share) => Some(format!(r"\\{share}")),
+        None => (text.as_bytes().get(1) == Some(&b':')).then(|| text.to_string()),
+    });
+    std::iter::once(real).chain(plain.map(PathBuf::from)).collect()
 }
 
 /// `ragon sync exclude <folder>`: adds the folder to `[sync] exclude` in the user's configuration,
