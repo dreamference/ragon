@@ -1613,6 +1613,7 @@
 /.github/workflows/desktop-remote-awake.yml     @dreamference/release @dreamference/desktop
 /tests/test_linux_node_update.py                @dreamference/release
 /tests/test_update_secondary_bridges.py         @dreamference/release
+/tests/test_secondary_bridge_migration.py       @dreamference/nodes
 /tests/test_ci_bubblewrap_permission.py                 @dreamference/quality
 /tests/test_ci_skip_guards.py                           @dreamference/quality
 /tests/test_ragon_rs_small_workspaces.py                @dreamference/quality
