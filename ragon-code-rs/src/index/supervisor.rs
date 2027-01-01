@@ -781,6 +781,82 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #7048: failed status capture can make a reverted file look fresh"]
+    fn capture_with_failed_git_status_detects_a_later_revert() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = FakeHost::new(dir.path(), 100);
+        let mut plan = repo_and_plan(dir.path(), Kind::Static, 1);
+        let run = &mut plan.runs[0];
+        run.indexer = "scip-python".into();
+        let scip = dir.path().join("input.scip");
+        let converted = dir.path().join("input.db");
+        std::fs::write(&scip, b"").unwrap();
+        rusqlite::Connection::open(&converted)
+            .unwrap()
+            .execute_batch("CREATE TABLE global_symbols (id INTEGER PRIMARY KEY, symbol TEXT);")
+            .unwrap();
+        run.scip_output = Some(scip);
+        run.converted = Some(converted);
+        let repo = Repo {
+            root: plan.repo_root.clone(),
+            main_root: plan.main_root.clone(),
+            is_git: true,
+        };
+        let git = |args: &[&str]| crate::paths::git(&repo.root, args);
+        git(&["init", "-q"]).unwrap();
+        let file = repo.abs("a.py");
+        std::fs::write(&file, "a = 1\n").unwrap();
+        git(&["add", "a.py"]).unwrap();
+        git(&[
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "initial",
+        ])
+        .unwrap();
+        std::fs::write(&file, "a = 123456\n").unwrap();
+        git(&["config", "status.showUntrackedFiles", "invalid"]).unwrap();
+        assert!(git(&["status", "--porcelain"]).is_err());
+        assert_eq!(
+            execute(
+                &plan,
+                &host,
+                &FixedProbe(ModelState::Absent),
+                Duration::from_millis(1)
+            )[0]
+            .1,
+            Outcome::Ok
+        );
+        let manifest = crate::manifest::Manifest::load(&repo.scip_dir());
+        let entry = &manifest.runs["scip-python:"];
+        assert!(entry.file_hashes.contains_key("a.py"));
+        git(&["config", "--unset", "status.showUntrackedFiles"]).unwrap();
+        git(&["restore", "a.py"]).unwrap();
+
+        let mut view = crate::changed::GitView::with_included(&repo, vec![]);
+        assert!(!view.complete_status().unwrap().contains("a.py"));
+        let changes = crate::changed::layer_changes(
+            &repo,
+            &mut view,
+            entry.commit.as_deref(),
+            &entry.dirty_files,
+            &entry.file_hashes.clone().into_iter().collect(),
+            None,
+            &|_| false,
+        );
+        assert!(
+            changes.changed.contains("a.py"),
+            "bug #7048: the reverted file must be stale, got {:?}",
+            changes.method
+        );
+    }
+
+    #[test]
     fn a_run_that_installs_no_index_records_its_failure() {
         // The last run's "ok" stays in the manifest only while it is the last run's outcome.
         let dir = tempfile::tempdir().unwrap();
