@@ -17,12 +17,12 @@ fn system() -> &'static str {
 /// This machine's place in the installation. A test that names its system has no node installed,
 /// whatever the machine that builds it has.
 fn role_here() -> Option<ragon_web_server::primary_only::Role> {
-    use ragon_web_server::primary_only::{Role, role};
+    use ragon_web_server::primary_only;
     #[cfg(test)]
     if tests::SYSTEM.get().is_some() {
-        return Some(Role::Single);
+        return Some(primary_only::Role::Single);
     }
-    ragon_node_locator::home_dir().map(|home| role(&home))
+    ragon_node_locator::home_dir().map(|home| primary_only::role(&home))
 }
 
 /// Whether `gate`, which did not answer, is a Mac's own: a Mac runs no accounts service, so one
@@ -152,7 +152,8 @@ impl Login {
             .flatten();
         let primary = match connect(secure.as_deref().unwrap_or(gate), home).await {
             Ok(primary) => primary,
-            Err(_) if keeps_no_accounts_here(gate, home) => {
+            // A gate that answered, and one the person named, keep their own error.
+            Err(error) if self.choice.is_none() && error.is::<prove::Away>() && keeps_no_accounts_here(gate, home) => {
                 return self.failure(Some(signin_rpc::UNREACHABLE), NO_ACCOUNTS_HERE.into(), io);
             }
             Err(error) => return self.unreachable(home, &error, io),
