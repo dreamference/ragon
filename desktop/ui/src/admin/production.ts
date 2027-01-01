@@ -683,6 +683,7 @@ const accountsActions: Action[] = [
   { id: "node.group.set", area: "accounts", label: accountsText.saveGroup, risk: "change",
     inputs: { group: { label: accountsText.groupName, kind: "name" },
       members: { label: accountsText.groupMembers, kind: "list:pick:node.user.list?" },
+      expectedMembers: { label: accountsText.groupExpectedMembers, kind: "text:17501?" },
       sessions: { label: accountsText.groupSessions, kind: "int:0..64?" },
       tokensPerDay: { label: accountsText.groupTokens, kind: "int:0..100000000?" } },
     effect: (node, inputs) => [accountsText.groupSetEffect(String(inputs.group ?? ""), node),

@@ -346,7 +346,7 @@ function parseOptionalInt(raw: string, max: number): number | undefined {
 export interface OpenField { action: string; target: unknown; field: string; save: Inputs; lost: boolean }
 
 export function fieldsOfSave({ action, inputs }: Request): OpenField[] {
-  const { name, group, ...fields } = inputs;
+  const { name, group, expectedMembers: _, ...fields } = inputs;
   return Object.keys(fields).map(field => ({ action, target: name ?? group, field, save: inputs, lost: false }));
 }
 
@@ -455,7 +455,10 @@ export function groupSetRequest(
   const inputs: Inputs = { group };
   const draft = groupDraft(saved, edits, users);
   const membersOpen = open.includes("members") && Object.keys(edits.ticks).length > 0;
-  if (membersOpen || users.some(name => draft.members.includes(name) !== (saved?.members.includes(name) ?? false))) inputs.members = draft.members;
+  if (membersOpen || users.some(name => draft.members.includes(name) !== (saved?.members.includes(name) ?? false))) {
+    inputs.members = draft.members;
+    inputs.expectedMembers = JSON.stringify([...(saved?.members ?? [])].sort());
+  }
   const sessions = parseOptionalInt(draft.sessions, 64);
   const tokens = parseOptionalInt(draft.tokens, 100_000_000);
   if (edits.sessions !== undefined && (sessions !== undefined || open.includes("sessions") || (saved?.sessions ?? null) !== null)) inputs.sessions = sessions ?? null;

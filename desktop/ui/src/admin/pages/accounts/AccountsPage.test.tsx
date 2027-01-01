@@ -87,7 +87,8 @@ function server(state: State) {
         if (typeof inputs.expectedMembers === "string" && inputs.expectedMembers !== JSON.stringify([...kept.members].sort())) {
           return { summary: "Group membership changed. Reload and try again.", ok: false };
         }
-        const next = { ...kept, ...(inputs as Partial<typeof kept>), name: group };
+        const { expectedMembers: _, ...changes } = inputs;
+        const next = { ...kept, ...(changes as Partial<typeof kept>), name: group };
         next.members = [...new Set(next.members)].sort();
         state.groups = [...state.groups.filter(g => g.name !== group), next];
       } else if (action === "node.group.remove") state.groups = state.groups.filter(g => g.name !== inputs.group);
@@ -503,7 +504,7 @@ describe("Admin Accounts page buttons", () => {
     expect(asked).toContain("Clears the group's daily token limit.");
     expect(asked).not.toContain("Clears the group's session limit.");
     await confirm(n);
-    expect(n.received[1]).toEqual({ action: "node.group.set", inputs: { group: "crew", members: [], tokensPerDay: null } });
+    expect(n.received[1]).toEqual({ action: "node.group.set", inputs: { group: "crew", members: [], expectedMembers: '["root"]', tokensPerDay: null } });
     expect(groupRow("crew")).toEqual(["crew", "No members", "4 sessions · No limit tokens / day"]);
   });
 
@@ -597,7 +598,7 @@ describe("Admin Accounts page buttons", () => {
   // The edit that is saved, and the same field put back to what the list showed before the save.
   const putBack = [
     ["limit", (f: CrewForm) => typeInto(f.sessions, "4"), (f: CrewForm) => typeInto(f.sessions, "3"), { sessions: 3 }, ["3", false]],
-    ["member tick", (f: CrewForm) => press(f.ana), (f: CrewForm) => press(f.ana), { members: ["root"] }, ["3", false]],
+    ["member tick", (f: CrewForm) => press(f.ana), (f: CrewForm) => press(f.ana), { members: ["root"], expectedMembers: '["ana","root"]' }, ["3", false]],
   ] as const;
 
   it.each(putBack)("keeps a group %s put back while its save is running when the answer is lost (bug #6998)", async (_, edit, back, sent, shown) => {
@@ -668,7 +669,7 @@ describe("Admin Accounts page buttons", () => {
 
   it.each([
     ["unwritten", { sessions: 4 }],
-    ["written", { members: ["root", "bob"], sessions: 4 }],
+    ["written", { members: ["root", "bob"], expectedMembers: '["ana","bob","root"]', sessions: 4 }],
   ] as const)("keeps another administrator's member when a tick of a lost save (%s) is undone and the group saved (bug #6998)", async (lost, changes) => {
     const { state, n, form, sent } = await lostTickThenBob(lost);
     await press(form.ana);
@@ -680,7 +681,7 @@ describe("Admin Accounts page buttons", () => {
 
   it("retains a tick edit when another administrator adds a member during confirmation (bug #6998)", async () => {
     const state: State = { ...fresh(), groups: [{ ...crew, members: [] }], lost: "written" };
-    await open(state);
+    const n = await open(state);
     const form = await crewForm();
     await press(form.ana);
     await press(form.save);
@@ -697,14 +698,16 @@ describe("Admin Accounts page buttons", () => {
     await press(buttons[buttons.length - 1]);
 
     expect(state.groups[0].members).toEqual(["ana", "bob"]);
-    expect(await alerted()).toContain("Group membership changed");
+    await alerted();
     expect(form.ana.checked).toBe(false);
+    await pressAndSettle(n, form.save);
+    expect(state.groups[0].members).toEqual(["bob"]);
   });
 
   it("keeps another administrator's member when a lost tick is saved again (bug #6998)", async () => {
     const { state, n, form, sent } = await lostTickThenBob("unwritten");
     await pressAndSettle(n, form.save);
-    expect(sent()).toEqual({ group: "crew", members: ["root", "ana", "bob"] });
+    expect(sent()).toEqual({ group: "crew", members: ["root", "ana", "bob"], expectedMembers: '["bob","root"]' });
     expect(state.groups[0].members).toEqual(["ana", "bob", "root"]);
   });
 
@@ -721,7 +724,7 @@ describe("Admin Accounts page buttons", () => {
     expect(form.shown()).toEqual(["4", false]);
     state.unread = false;
     await pressAndSettle(n, form.save);
-    expect(sent()).toEqual({ group: "crew", members: ["root", "bob"], sessions: 4 });
+    expect(sent()).toEqual({ group: "crew", members: ["root", "bob"], expectedMembers: '["ana","bob","root"]', sessions: 4 });
   });
 
   it("takes no group edit while the list is read before a save, and goes on from that list (bug #6998)", async () => {
@@ -744,7 +747,7 @@ describe("Admin Accounts page buttons", () => {
     state.unread = false;
     await press(form.ana);
     await pressAndSettle(n, form.save);
-    expect(sent()).toEqual({ group: "crew", members: ["root", "bob"], sessions: 4 });
+    expect(sent()).toEqual({ group: "crew", members: ["root", "bob"], expectedMembers: '["ana","bob","root"]', sessions: 4 });
   });
 
   it("sends a group limit emptied again after the answer to its save was lost (bug #6998)", async () => {
@@ -867,7 +870,7 @@ describe("Admin Accounts page buttons", () => {
     await typeInto(name, "ne");
     await typeInto(name, "new");
     await pressAndSettle(n, form.querySelector<HTMLElement>("button"));
-    expect(n.received).toEqual([{ action: "node.group.set", inputs: { group: "new", members: ["ana"] } }]);
+    expect(n.received).toEqual([{ action: "node.group.set", inputs: { group: "new", members: ["ana"], expectedMembers: "[]" } }]);
   });
 
   it("does not tick an account whose name every object inherits (bug #6377)", async () => {
@@ -910,12 +913,12 @@ describe("Admin Accounts page buttons", () => {
     };
 
     await fill("team-a", ["ana"], "2", "7000");
-    expect(received).toEqual([{ action: "node.group.set", inputs: { group: "team-a", members: ["ana"], sessions: 2, tokensPerDay: 7000 } }]);
+    expect(received).toEqual([{ action: "node.group.set", inputs: { group: "team-a", members: ["ana"], expectedMembers: "[]", sessions: 2, tokensPerDay: 7000 } }]);
     expect(groupRow("team-a")).toEqual(["team-a", "ana", "2 sessions · 7000 tokens / day"]);
     expect([groupOf("ana"), groupOf("bob")]).toEqual(["team-a", "—"]);
 
     await fill("team-a", ["ana", "bob"], "4", "9000");
-    expect(received[1]).toEqual({ action: "node.group.set", inputs: { group: "team-a", members: ["ana", "bob"], sessions: 4, tokensPerDay: 9000 } });
+    expect(received[1]).toEqual({ action: "node.group.set", inputs: { group: "team-a", members: ["ana", "bob"], expectedMembers: '["ana"]', sessions: 4, tokensPerDay: 9000 } });
     expect(groupRow("team-a")).toEqual(["team-a", "ana, bob", "4 sessions · 9000 tokens / day"]);
     expect(groupOf("bob")).toBe("team-a");
 

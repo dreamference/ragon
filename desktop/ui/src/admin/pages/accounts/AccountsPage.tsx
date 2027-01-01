@@ -548,8 +548,9 @@ export function AccountsPage({
           setProblem(text.refreshFailed);
         },
         onActionFailed(error) {
-          // The node may have written it: the next read says so.
-          if (error instanceof AdminRunOutcomeUnknown) {
+          // A membership refusal can mean the snapshot went stale. Re-read before retrying,
+          // as for a save whose outcome the node did not confirm.
+          if (error instanceof AdminRunOutcomeUnknown || typeof groupSave?.expectedMembers === "string") {
             openFields.current = openFields.current.map(entry => (entry.save === inputs ? { ...entry, lost: true } : entry));
           }
           setProblem(failure(error));

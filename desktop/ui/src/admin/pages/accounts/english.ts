@@ -145,6 +145,7 @@ export const accountsText = localized({
     msg("{sessions} sessions · {tokens} tokens / day", { sessions, tokens }),
   groupName: "Group name",
   groupMembers: "Group members",
+  groupExpectedMembers: "Previously read group members",
   groupSessions: "Group max sessions (optional)",
   groupTokens: "Group max tokens per day (optional)",
   saveGroup: "Save group",
