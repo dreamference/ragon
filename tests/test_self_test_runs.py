@@ -5,7 +5,9 @@ run that fails removes its folder at once. A start removes only what the record 
 over. `tests/test_self_test_gate.py` has the killed program, and says how to run this.
 """
 
+import os
 import sys
+import threading
 import time
 
 import pytest
@@ -53,14 +55,27 @@ def test_a_run_that_fails_in_its_turn_leaves_nothing(node: Node, what: str) -> N
     assert programs_of(node.folder("run-1")) == []
 
 
-def test_a_run_that_fails_at_its_start_leaves_nothing(node: Node) -> None:
+def test_a_run_that_fails_at_its_start_leaves_nothing(
+    node: Node, monkeypatch: pytest.MonkeyPatch
+) -> None:
     program, wrote = node.base / "refuses", node.marks / "wrote"
     program.write_text(REFUSES % wrote)
     program.chmod(0o700)
+    kill, killed = os.kill, []
+
+    def kill_late(pid: int, sent: int) -> None:
+        """A killed program may take a while to end, and writes until then."""
+        if pid not in killed:
+            killed.append(pid)
+            threading.Timer(1, kill, [pid, sent]).start()
+
+    monkeypatch.setattr(os, "kill", kill_late)
     started = isolated(program, node.home, "run-1", node.host, TICKET)
     with pytest.raises(AssertionError, match="refused"), started:
         pass
     assert wrote.exists()
+    assert len(killed) == 1
+    assert programs_of(node.folder("run-1")) == []
     assert not node.folder("run-1").exists()
 
 
