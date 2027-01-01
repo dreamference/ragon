@@ -11934,7 +11934,7 @@
      "kind": "time",
      "optional": true,
      "pageOnly": false,
-     "help": "HH:MM after which no new instance starts",
+     "help": "HH:MM or an ISO 8601 date and time with a UTC offset to stop starting instances",
      "helpKey": "swe-bench.run.until"
     },
     "idleMinutes": {
@@ -16749,7 +16749,7 @@
     {
      "name": "--until",
      "dest": "until",
-     "help": "HH:MM after which no new instance starts"
+     "help": "HH:MM or an ISO 8601 date and time with a UTC offset to stop starting instances"
     },
     {
      "name": "--idle-minutes",
