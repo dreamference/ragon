@@ -246,10 +246,11 @@ def topics_due(api, text, chat):
     That is where its question came from, else where the chat last spoke. Without a topic there, one
     that the bot opened for the chat will do too.
     """
-    heard = getattr(api, "heard", [])  # the stand-ins of other messengers have no topics
+    if not isinstance(api, TelegramApi):  # the stand-in of another messenger has no topics
+        return {None}
     asked = QUESTION_ID.search(text)
-    named = [each for each in heard if asked and asked[0] in each.words]
-    there = [each.topic for each in heard if each.chat == chat]
+    named = [each for each in api.heard if asked and asked[0] in each.words]
+    there = [each.topic for each in api.heard if each.chat == chat]
     due = (
         {each.topic for each in named if each.chat == chat} if named else set(there[-1:] or [None])
     )
@@ -260,7 +261,7 @@ def topics_due(api, text, chat):
 
 def opened_topics(api):
     """(chat, topic) of each topic that the bot opened."""
-    answers = [(chat, answer["result"]) for chat, answer in getattr(api, "opened", [])]
+    answers = [(chat, answer["result"]) for chat, answer in api.opened]
     return [(chat, made["message_thread_id"]) for chat, made in answers if isinstance(made, dict)]
 
 
