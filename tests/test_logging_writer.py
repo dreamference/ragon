@@ -525,11 +525,11 @@ def test_diag_and_server_start_prune_closed_logs(tmp_path, monkeypatch, hook):
     from dreamference.vllm_server.model_gate import ModelGate
     from dreamference.vllm_server.port_transition import PortTransition
 
-    class Reached(Exception):
+    class ReachedError(Exception):
         pass
 
     def stop(*args, **kwargs):
-        raise Reached
+        raise ReachedError
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr("dreamference.config.log_file_sink.DIAGNOSTICS_MAX_BYTES", 4)
@@ -541,7 +541,7 @@ def test_diag_and_server_start_prune_closed_logs(tmp_path, monkeypatch, hook):
     monkeypatch.setattr(ModelGate, "require_ports", lambda *args: None)
     monkeypatch.setattr(PortTransition, "locked", stop)
 
-    with pytest.raises(Reached):
+    with pytest.raises(ReachedError):
         if hook == "diag":
             DreamferenceCLIController.run_diag(str(tmp_path / "bundle.tar.gz"), [])
         else:
