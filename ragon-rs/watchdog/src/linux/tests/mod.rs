@@ -222,7 +222,12 @@ impl Docker {
 }
 
 fn started_by(command: &str) -> String {
-    format!("ExecStart={{ path=/usr/bin/dockerd ; argv[]={command} ; ignore_errors=no ; pid=1 }}\n")
+    let program = command.split_whitespace().next().unwrap();
+    format!(concat!(
+        "ExecStart={{ path={} ; argv[]={command} ; ignore_errors=no ; pid=1 }}\n",
+        "User=\nGroup=\nDynamicUser=no\nPrivateUsers=no\nRootDirectory=\nRootImage=\n",
+        "BindPaths=\nBindReadOnlyPaths=\nTemporaryFileSystem=\nMountImages=\nExtensionImages=\nExtensionDirectories=\n"
+    ), program, command = command)
 }
 
 #[test]
@@ -321,6 +326,39 @@ fn a_docker_that_may_keep_its_containers_elsewhere_proves_nothing() {
     assert!(moved.quiet());
     moved.container("aaa", "always", "{}");
     assert!(!moved.quiet());
+}
+
+#[test]
+fn docker_store_requires_the_expected_service_executable() {
+    let docker = Docker::new("var/lib/docker");
+    assert!(docker.quiet());
+    for command in [
+        started_by("/usr/bin/docker-service-wrapper"),
+        started_by(DOCKERD).replace("path=/usr/bin/dockerd", "path=/usr/bin/docker-service-wrapper"),
+    ] {
+        assert!(!docker.quiet_as(Some((0, command))));
+    }
+}
+
+#[test]
+fn docker_store_requires_the_host_service_context() {
+    let docker = Docker::new("var/lib/docker");
+    assert!(docker.quiet());
+    let standard = started_by(DOCKERD);
+    for (default, custom) in [
+        ("User=\n", "User=docker-service\n"),
+        ("Group=\n", "Group=docker-service\n"),
+        ("DynamicUser=no\n", "DynamicUser=yes\n"),
+        ("PrivateUsers=no\n", "PrivateUsers=yes\n"),
+        ("RootDirectory=\n", "RootDirectory=/service-root\n"),
+        ("RootImage=\n", "RootImage=/service.img\n"),
+        ("BindPaths=\n", "BindPaths=/service-data:/var/lib/docker\n"),
+        ("TemporaryFileSystem=\n", "TemporaryFileSystem=/var/lib/docker\n"),
+        ("RootDirectory=\n", ""),
+    ] {
+        let shown = standard.replace(default, custom);
+        assert!(!docker.quiet_as(Some((0, shown))), "{custom:?}");
+    }
 }
 
 #[test]
