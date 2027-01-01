@@ -4103,3 +4103,4 @@
 /ragon-rs/update-rollback/tests/tables.rs @dreamference/release
 /ragon-rs/update-rollback/src/schema.rs @dreamference/release
 /ragon-rs/update-rollback/src/table_forms.json @dreamference/release
+/tests/test_update_rollback_table_forms.py @dreamference/quality
