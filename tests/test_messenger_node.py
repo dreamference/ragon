@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 from contextlib import suppress
 from pathlib import Path
+from queue import Queue
 from tempfile import TemporaryDirectory
 from threading import Event, Thread, Timer
 from types import SimpleNamespace
@@ -139,6 +140,25 @@ def test_two_chats_are_read_in_any_order():
         for user in (PHONE, OTHER):
             api.wait_for(answers[user], user=user, seconds=2)
         assert api.transcript(OTHER) == [(OTHER, None, answers[OTHER])]
+
+
+class OtherMessenger:
+    """A stand-in without topics that reads like `TelegramApi` and has an `opened` of its own."""
+
+    wait_for = TelegramApi.wait_for
+
+    def __init__(self, body):
+        self.messages = Queue()
+        self.messages.put(body)
+
+    def opened(self):
+        return True
+
+
+def test_the_stand_in_of_another_messenger_reads_its_answers_too():
+    question = MessengerNode.question()
+    body = {"chat_id": 7, "text": MessengerNode.reply_to(question)}
+    assert OtherMessenger(body).wait_for(body["text"], seconds=1) == body
 
 
 def test_the_sender_of_a_group_message_is_not_its_destination():
