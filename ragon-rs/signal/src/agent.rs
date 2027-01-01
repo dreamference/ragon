@@ -577,14 +577,18 @@ pub enum NodeRole {
 /// How long `ragon web` may take to tell the role; it looks up to 3 s for the primary's name.
 const ROLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Asks for [`NodeRole`]. Every answer without a role is an error, for it says nothing of the role: a
-/// `ragon web` from before this route sends a paired node's bridge to the primary or refuses it.
+/// Asks for [`NodeRole`]. A 404 is the answer of a single node or a primary whose `ragon web` is from
+/// before this route: a paired node's sends its bridge to the primary (307) or refuses it (403, 503)
+/// before it looks for a route. Every other answer without a role is an error, for it says nothing.
 pub async fn node_role(port: u16, cookie: &str) -> Result<NodeRole, String> {
     let auth = credential_line(cookie);
     let request = format!("GET /api/node/role HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n");
     let (status, _, body) = tokio::time::timeout(ROLE_DEADLINE, http_limited(port, request.as_bytes(), 64 * 1024))
         .await
         .map_err(|_| format!("ragon web did not report the node's role within {} s", ROLE_DEADLINE.as_secs()))??;
+    if status == 404 {
+        return Ok(NodeRole::Here);
+    }
     let value: Value = if status == 200 { serde_json::from_slice(&body).unwrap_or_default() } else { Value::Null };
     match value["role"].as_str() {
         Some("single" | "primary") => Ok(NodeRole::Here),

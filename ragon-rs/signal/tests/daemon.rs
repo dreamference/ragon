@@ -399,7 +399,6 @@ async fn a_bridge_that_is_told_no_role_does_not_connect_to_signal() {
         ("403 Forbidden", "primary_only"),
         ("503 Service Unavailable", "The primary node-7c1e0c7a was not found.\n"),
         ("401 Unauthorized", "{}"),
-        ("404 Not Found", "{}"),
         ("500 Internal Server Error", r#"{"role":"single"}"#),
         ("200 OK", "<!doctype html>"),
         ("200 OK", r#"{"role":"other"}"#),
@@ -421,7 +420,6 @@ async fn a_bridge_that_is_told_no_role_does_not_connect_to_signal() {
 /// BRIDGES_ON_PRIMARY §3: on a single node nothing changes. Its `ragon web` from before `/api/node/role`
 /// does not know the route and answers 404; a paired node's answers 307, 403 or 503 instead.
 #[tokio::test]
-#[ignore = "bug #6932"]
 async fn a_bridge_whose_web_does_not_know_the_role_route_connects_to_signal() {
     let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-older-web-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&dir.0);
