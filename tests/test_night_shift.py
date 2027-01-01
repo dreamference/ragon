@@ -3518,6 +3518,18 @@ def test_a_lane_still_in_use_gets_no_task_while_the_idle_one_takes_them(
             }
         ),
     )
+    monkeypatch.setattr(
+        FakeHost,
+        "node_status",
+        classmethod(
+            lambda cls, host, timeout=3.0: {
+                "kv_pool_tokens": 144870,
+                "running_requests": 0,
+                "queued_requests": 0,
+                "idle_seconds": 0 if host == in_use else 3600,
+            }
+        ),
+    )
     assert (
         NightShiftRunner.run(
             minutes=1,
