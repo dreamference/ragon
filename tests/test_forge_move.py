@@ -88,7 +88,7 @@ def test_a_set_that_does_not_restore_restarts_the_forge_and_keeps_the_role(
     monkeypatch, _no_systemd
 ):
     ForgeSettings.update_state(role=ROLE_MIRROR)
-    monkeypatch.setattr(ForgeBackup, "install_data", classmethod(lambda cls, f: (None, None)))
+    monkeypatch.setattr(ForgeBackup, "install_data", classmethod(lambda cls, f, **_: (None, None)))
     result = ForgeMove.restore_here(Path("/nonexistent") / NAME, "node-a-9f8e")
     assert result == {"ok": False, "error": "the set did not restore"}
     assert _no_systemd[-1][0] == "start" and ForgeSettings.role() == ROLE_MIRROR
@@ -436,7 +436,7 @@ def restorable(monkeypatch):
 
     ForgeSettings.update_state(role=ROLE_RECORD)
     monkeypatch.setattr(
-        ForgeBackup, "install_data", classmethod(lambda cls, f: ({"refs": 1}, None))
+        ForgeBackup, "install_data", classmethod(lambda cls, f, **_: ({"refs": 1}, None))
     )
     monkeypatch.setattr(ForgeService, "install_units", classmethod(lambda cls: None))
     monkeypatch.setattr(ForgeService, "advertise", classmethod(lambda cls, role: None))

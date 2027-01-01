@@ -594,7 +594,7 @@ def restore_here(monkeypatch):
     monkeypatch.setattr(ForgeService, "systemctl", classmethod(systemctl))
     monkeypatch.setattr(ForgeService, "install_units", classmethod(lambda cls: None))
     monkeypatch.setattr(
-        ForgeBackup, "install_data", classmethod(lambda cls, folder: (state["manifest"], None))
+        ForgeBackup, "install_data", classmethod(lambda cls, folder, **_: (state["manifest"], None))
     )
     monkeypatch.setattr(ForgeContainer, "stopped", classmethod(lambda cls: True))
     monkeypatch.setattr(ForgeMove, "freeze", classmethod(lambda cls, on: seen["freeze"].append(on)))
