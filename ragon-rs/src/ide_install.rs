@@ -684,12 +684,14 @@ mod tests {
         assert!(known_locations("linux", Some(Path::new("/L"))).is_empty());
     }
 
-    #[cfg(unix)]
     fn tool(dir: &Path, name: &str, script: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         path
     }
 
@@ -705,7 +707,6 @@ mod tests {
     }
 
     /// The editors' tools on Windows are scripts of a known name; a name with its ending is only itself.
-    #[cfg(unix)]
     #[test]
     fn ide_install_takes_a_windows_name_with_its_ending_as_it_is() {
         let root = tempfile::tempdir().unwrap();
@@ -726,25 +727,23 @@ mod tests {
     }
 
     /// The command runs in a project: an entry of the search path that is read there is not one.
-    #[cfg(unix)]
     #[test]
     fn ide_install_takes_no_editor_from_a_relative_entry_of_the_path() {
-        let root = tempfile::tempdir().unwrap();
+        let current = std::env::current_dir().unwrap();
+        let root = tempfile::tempdir_in(&current).unwrap();
         let (project, tools) = (root.path().join("project"), root.path().join("tools"));
         for dir in [&project, &tools] {
             std::fs::create_dir(dir).unwrap();
             tool(dir, "code", "exit 0");
         }
-        let up: PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
-        let relative = up.join(project.strip_prefix("/").unwrap());
+        let relative = project.strip_prefix(&current).unwrap();
         assert!(relative.join("code").is_file(), "{}", relative.display());
-        let path = std::env::join_paths([&relative, &tools]).unwrap();
+        let path = std::env::join_paths([relative, &tools]).unwrap();
         let found = find_editors(&[], Some(&path), &[], "linux").unwrap();
         assert_eq!(found, vec![Editor { name: "code".into(), path: tools.join("code") }]);
         assert!(find_editors(&["code".to_string()], Some(relative.as_os_str()), &[], "linux").is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn ide_install_finds_the_editors_on_path_then_in_their_install_folders() {
         let root = tempfile::tempdir().unwrap();
@@ -753,10 +752,13 @@ mod tests {
             std::fs::create_dir(dir).unwrap();
         }
         let code = tool(&first, "code", "exit 0");
-        // Not executable: not an editor.
-        std::fs::write(second.join("code-insiders"), "").unwrap();
-        // The same tool reached by a second name is listed once.
-        std::os::unix::fs::symlink(&code, second.join("codium")).unwrap();
+        #[cfg(unix)]
+        {
+            // Not executable: not an editor.
+            std::fs::write(second.join("code-insiders"), "").unwrap();
+            // The same tool reached by a second name is listed once.
+            std::os::unix::fs::symlink(&code, second.join("codium")).unwrap();
+        }
         let insiders = tool(&bundle, "code-insiders", "exit 0");
         let known = vec![("code-insiders", insiders.clone()), ("codium-insiders", bundle.join("missing"))];
         let path = std::env::join_paths([&first, &second]).unwrap();
@@ -769,7 +771,7 @@ mod tests {
         assert!(find_editors(&[], None, &[], "linux").unwrap().is_empty());
 
         // --editor by name and by path; an unknown one is an error, not a skip.
-        let fork = tool(root.path(), "my-editor", "exit 0");
+        let fork = tool(root.path(), "my-editor.cmd", "exit 0");
         let named = vec!["code".to_string(), fork.to_string_lossy().into_owned()];
         let found = find_editors(&named, Some(&path), &known, "linux").unwrap();
         assert_eq!(found.iter().map(|editor| editor.path.clone()).collect::<Vec<_>>(), vec![code, fork]);
