@@ -149,6 +149,9 @@ def test_a_wheel_that_pip_rejects_leaves_the_old_version_stamp(
 
     bad = _install(tmp_path, release_server, _bundle(tmp_path, NEW, invalid=True))
     assert bad.returncode != 0, bad.stdout
-    assert "invalid" in bad.stderr.lower(), bad.stdout + bad.stderr
+    # Older pip reports the archive error directly; newer pip labels the wheel invalid.
+    assert "invalid" in bad.stderr.lower() or "BadZipFile: File is not a zip file" in bad.stderr, (
+        bad.stdout + bad.stderr
+    )
     assert _admin_version(tmp_path) == f"ragon-admin {OLD}"
     assert stamp.read_text().strip() == OLD
