@@ -3450,7 +3450,7 @@ class VLLMServerManager:
         return False
 
     @staticmethod
-    def _remove_container(container_name: str) -> str:
+    def _remove_container(container_name: str, *, wait_for_removal: bool = False) -> str:
         """Removes a container; what docker said when it is not proven gone, empty otherwise."""
         removed = subprocess.run(
             ["docker", "rm", "-f", container_name], capture_output=True, text=True, check=False
@@ -3459,15 +3459,26 @@ class VLLMServerManager:
             return ""
         by_id = FULL_CONTAINER_ID.fullmatch(container_name)
         wanted = f"id={container_name}" if by_id else f"name=^/{container_name}$"
-        listed = subprocess.run(
-            ["docker", "ps", "-a", "-q", "--filter", wanted],
-            capture_output=True,
-            text=True,
-            check=False,
+        problem = removed.stderr.strip()
+        concurrent = wait_for_removal and (
+            f"removal of container {container_name} is already in progress" in problem
         )
-        if listed.returncode == 0 and not listed.stdout.strip():
-            return ""
-        return removed.stderr.strip()[-200:] or str(removed.returncode)
+        for attempt in range(5 if concurrent else 1):
+            if attempt:
+                time.sleep(0.25)
+            try:
+                listed = subprocess.run(
+                    ["docker", "ps", "-a", "-q", "--filter", wanted],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=1 if concurrent else None,
+                )
+            except subprocess.TimeoutExpired:
+                break
+            if listed.returncode == 0 and not listed.stdout.strip():
+                return ""
+        return problem[-200:] or str(removed.returncode)
 
     @staticmethod
     def _prepare_record(container_name: str, *, after_removal: bool = False) -> bool:
@@ -3552,7 +3563,7 @@ class VLLMServerManager:
         Raises:
             SystemExit: The removal failed and docker does not say the container is gone.
         """
-        if not (problem := self._remove_container(container_name)):
+        if not (problem := self._remove_container(container_name, wait_for_removal=True)):
             return
         from dreamference.node.node_settings import NodeSettings
 

@@ -282,7 +282,6 @@ class FakeWatchdog:
         self.events.append("watchdog stopped")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #2628: Docker is still removing the old engine")
 def test_start_waits_for_docker_to_finish_removing_the_old_engine(monkeypatch):
     name = "dreamference-vllm-8000"
     listings = iter((f"{name}\n", ""))
