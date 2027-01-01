@@ -902,6 +902,36 @@ mod tests {
         words.iter().map(OsString::from).collect()
     }
 
+    #[tokio::test]
+    async fn pool_comes_from_model_status_with_legacy_metrics_still_present() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        for expected in [Some(10_000), None] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(stream.read_u8().await.unwrap());
+                }
+                let body = if head.starts_with(b"GET /v1/models ") {
+                    serde_json::json!({"data": [], "ragon_node_status": {"kv_pool_tokens": expected}})
+                        .to_string()
+                } else {
+                    SGLANG.to_owned()
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            });
+            assert_eq!(kv_pool(&url).await, expected);
+            server.await.unwrap();
+        }
+    }
+
     #[test]
     fn the_pool_is_read_under_both_engines_names() {
         assert_eq!(parse_kv_pool(SGLANG), Some(156_907));
