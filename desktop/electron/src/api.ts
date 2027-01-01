@@ -351,9 +351,7 @@ export interface BrowserStatus {
   chats: string[];
 }
 
-export interface AdvisorStatus { state: "on" | "off" | "unknown"; node: string | null; level: "auto" | "verdict" | "off" | null }
-/** What `/advisor <question>` came to: the advice, or the one line that says why there is none. */
-export type AdvisorAnswer = { ok: true; text: string } | { ok: false; reason: string };
+export type { AdvisorAnswer, AdvisorStatus } from "./advisor";
 
 export interface Airgapped {
   level: "off" | "on";

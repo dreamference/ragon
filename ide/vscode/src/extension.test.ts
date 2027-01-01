@@ -3696,7 +3696,7 @@ esac
     return { home, project, log, children, view, send: connectPreload(view.webview).bridge.sendMessageFromView };
   }
 
-  test.fails("work/attach stores a pasted image under the home folder and answers its path (bug #5892)", async () => {
+  test("work/attach stores a pasted image under the home folder and answers its path (bug #5892)", async () => {
     const { home, children, send } = hostPanel();
     const image = Buffer.from("a picture");
     const answer = (await send({ type: "work/attach", name: "../shot.png", kind: "image", data: image.toString("base64") })) as { path: string; bytes: number };
@@ -3712,24 +3712,24 @@ esac
     expect(children[0].written).toContainEqual(turn);
   });
 
-  test.fails("work/advisor-status answers the launcher's node and level (bug #5892)", async () => {
+  test("work/advisor-status answers the launcher's node and level (bug #5892)", async () => {
     const { project, send } = hostPanel();
     expect(await send({ type: "work/advisor-status", cwd: project, thread: null })).toEqual({ state: "on", node: "box", level: "auto" });
   });
 
-  test.fails("work/advise asks once, in the thread's folder and for its thread (bug #5892)", async () => {
+  test("work/advise asks once, in the thread's folder and for its thread (bug #5892)", async () => {
     const { project, log, send } = hostPanel();
     expect(await send({ type: "work/advise", question: "Which way?", cwd: project, thread: "t1" })).toEqual({ ok: true, text: "Take the smaller change." });
     expect(fs.readFileSync(log, "utf8")).toBe(`${project}|t1|Which way?`);
   });
 
-  test.fails("open/url opens the address in the browser and answers it (bug #5892)", async () => {
+  test("open/url opens the address in the browser and answers it (bug #5892)", async () => {
     const { send } = hostPanel();
     expect(await send({ type: "open/url", url: "https://example.com/docs?q=1", thread: null })).toBe("https://example.com/docs?q=1");
     expect(registered.externalUrls).toEqual(["https://example.com/docs?q=1"]);
   });
 
-  test.fails("editor/open opens a project file in this window (bug #5892)", async () => {
+  test("editor/open opens a project file in this window (bug #5892)", async () => {
     const { project, send } = hostPanel();
     expect(await send({ type: "editor/open", root: project, path: "src/a.ts", line: 2, editor: null })).toBeNull();
     const opened = registered.executions.filter(({ id }) => id === "vscode.open");
@@ -3737,14 +3737,14 @@ esac
     expect(opened[0]?.args[1]).toEqual({ selection: expect.objectContaining({ startLine: 1, startCharacter: 0, endLine: 1, endCharacter: 0 }) });
   });
 
-  test.fails("open/editor shows a project folder in this window's Explorer (bug #5892)", async () => {
+  test("open/editor shows a project folder in this window's Explorer (bug #5892)", async () => {
     const { project, send } = hostPanel();
     expect(await send({ type: "open/editor", dir: path.join(project, "src"), editor: null })).toBeNull();
     const shown = registered.executions.filter(({ id }) => id === "revealInExplorer");
     expect(shown.map(({ args }) => (args[0] as Uri).fsPath)).toEqual([path.join(project, "src")]);
   });
 
-  test.fails("invalid attachments are refused without writing in the workspace or home (bug #5892)", async () => {
+  test("invalid attachments are refused without writing in the workspace or home (bug #5892)", async () => {
     const { home, project, send } = hostPanel();
     for (const attachment of [{ kind: "file", data: "QQ==" }, { kind: "image", data: "" }]) {
       await expect(send({ type: "work/attach", name: "shot.png", ...attachment }))
@@ -3754,7 +3754,7 @@ esac
     expect(fs.existsSync(path.join(project, "shot.png"))).toBe(false);
   });
 
-  test.fails("the advisor refuses an outside cwd or empty question without starting a run (bug #5892)", async () => {
+  test("the advisor refuses an outside cwd or empty question without starting a run (bug #5892)", async () => {
     const { home, project, log, send } = hostPanel();
     await expect(send({ type: "work/advisor-status", cwd: home, thread: null }))
       .resolves.toEqual({ state: "unknown", node: null, level: null });
@@ -3765,7 +3765,7 @@ esac
     expect(fs.existsSync(log)).toBe(false);
   });
 
-  test.fails("external links require both air-gap checks and a non-loopback web address in remote windows (bug #5892)", async () => {
+  test("external links require both air-gap checks and a non-loopback web address in remote windows (bug #5892)", async () => {
     const airgapped = vi.fn<NonNullable<ExtensionOptions["airgapped"]>>();
     const { project, send } = hostPanel({ airgapped, remoteName: () => "ssh-remote" });
     airgapped.mockImplementation(async (_ragon, _thread, _env, place) =>
@@ -3781,7 +3781,7 @@ esac
     expect(registered.externalUrls).toEqual([]);
   });
 
-  test.fails("editor requests refuse escapes, Git metadata and the wrong entry type (bug #5892)", async () => {
+  test("editor requests refuse escapes, Git metadata and the wrong entry type (bug #5892)", async () => {
     const { home, project, send } = hostPanel();
     fs.writeFileSync(path.join(home, "private.txt"), "fixture");
     fs.mkdirSync(path.join(project, ".git"));
