@@ -158,9 +158,26 @@ SUITES: tuple[Suite, ...] = (
     ),
     Suite(
         "web-user-service",
-        ("tests/test_web_user_service.py",),
+        (
+            "tests/test_web_user_service.py::test_the_service_starts_serves_sign_in_stops_and_starts_again",
+        ),
         needs=("RAGON_E2E_RAGON",),
         sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
+    Suite(
+        "night-shift-systemd",
+        (
+            "tests/test_web_user_service.py::test_a_night_task_runs_on_the_paired_primary_and_its_branch_comes_back",
+            "tests/test_web_user_service.py::test_the_enabled_night_runs_through_the_release_web_scheduler",
+            "tests/test_web_user_service.py::test_a_release_night_uses_three_attempts_and_the_default_systemd_limit",
+        ),
+        needs=("RAGON_E2E_RAGON", "RAGON_BIN"),
+        sets={
+            "RAGON_E2E_REQUIRE": "1",
+            "RAGON_E2E_NIGHT": "1",
+            "RAGON_NIGHT_DEFAULT_SYSTEMD": "1",
+        },
+        explicit_only=True,
     ),
     Suite(
         "admin-developer",
@@ -273,6 +290,7 @@ FILE_SWITCHES = (
     "RAGON_TEST_MAKENSIS",
     "RAGON_E2E_RAGON",
     "RAGON_WEB_SIGNIN_NODE",
+    "RAGON_BIN",
 )
 
 
@@ -333,7 +351,7 @@ def verdict(
     return None
 
 
-CANDIDATE_BINARIES = ("RAGON_CONFORM_RAGON", "RAGON_T9_BINARY", "RAGON_E2E_RAGON")
+CANDIDATE_BINARIES = ("RAGON_CONFORM_RAGON", "RAGON_T9_BINARY", "RAGON_E2E_RAGON", "RAGON_BIN")
 
 
 def _normal(version: str) -> str:
@@ -378,18 +396,20 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
         return wrong
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "junit.xml"
-        files = sorted(
-            str(p)
-            for t in suite.targets
-            for p in ([Path(t)] if Path(t).is_absolute() else ROOT.glob(t))
-        )
-        if not files:
+        targets = []
+        for target in suite.targets:
+            file, separator, case = target.partition("::")
+            paths = [Path(file)] if Path(file).is_absolute() else list(ROOT.glob(file))
+            if not paths:
+                return f"no test files matched {file}"
+            targets.extend(f"{path}{separator}{case}" for path in paths)
+        if not targets:
             return "no test files matched"
         cmd = [
             sys.executable,
             "-m",
             "pytest",
-            *files,
+            *sorted(targets),
             "-q",
             "-rs",
             "-p",

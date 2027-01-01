@@ -45,7 +45,7 @@ def test_every_documented_switch_belongs_to_a_suite() -> None:
         "RAGON_SIDECAR_FORGE_SSH",
     } <= needed
     for suite in rcs.SUITES:
-        assert [p for t in suite.targets if not list(ROOT.glob(t)) for p in [t]] == []
+        assert [p for t in suite.targets if not list(ROOT.glob(t.partition("::")[0])) for p in [t]] == []
 
 
 def test_an_unarmed_suite_fails_instead_of_passing(tmp_path: Path) -> None:
@@ -554,7 +554,7 @@ def test_the_workflow_fetches_every_submodule_a_suite_reads_before_it_runs_the_s
 def test_a_suite_whose_file_reads_the_codex_sources_declares_the_submodule() -> None:
     reads = re.compile(r'"codex" / "codex-rs"|codex/codex-rs|`codex` submodule')
     for suite in rcs.SUITES:
-        files = [path for target in suite.targets for path in ROOT.glob(target)]
+        files = [path for target in suite.targets for path in ROOT.glob(target.partition("::")[0])]
         if any(reads.search(path.read_text(encoding="utf-8")) for path in files):
             assert "codex" in suite.submodules, suite.name
 
