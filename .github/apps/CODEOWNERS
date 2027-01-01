@@ -3710,3 +3710,4 @@
 /runs/5515.sh @dreamference/release
 /runs/6879.sh @dreamference/release
 /desktop/electron/e2e/settings-language.ts @dreamference/desktop
+/runs/5107.sh @dreamference/desktop

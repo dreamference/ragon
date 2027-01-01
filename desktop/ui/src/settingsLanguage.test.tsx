@@ -232,7 +232,7 @@ describe("Settings in the chosen language", () => {
     }
   });
 
-  it.fails("collects Settings translations without the launcher warning (bug #5107)", async () => {
+  it("collects Settings translations without the launcher warning (bug #5107)", async () => {
     const warning = "WARNING: proceeding, even though we could not create PATH aliases";
     vi.mocked(bridge.statusText).mockResolvedValue(warning);
     try {
