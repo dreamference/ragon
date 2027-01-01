@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # est_minutes=30 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo,python3,git
-# covers: the writers of config.toml at the start of a session keep a linked file a link; Unix links only.
+# covers: the writers of config.toml at the start of a session keep a linked file a link, and so does ragon-skills.toml.
+# Unix links only; what Windows does with the file is in 6204.ps1.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6204 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
@@ -13,7 +14,10 @@ acl=kept::tests::a_linked_file_keeps_its_access_list
 if [[ $RUN_PLATFORM == mac ]]; then acl=kept::tests::a_linked_file_keeps_its_mac_access_list; fi
 for name in tests::a_start_keeps_a_linked_config_toml "$acl" \
     kept::tests::the_file_read_is_the_file_written kept::tests::plain_writers_use_private_staging_files \
-    kept::tests::linked_writers_use_private_staging_files kept::tests::keeping_an_owner_either_sets_it_or_reports_denial; do
+    kept::tests::linked_writers_use_private_staging_files kept::tests::keeping_an_owner_either_sets_it_or_reports_denial \
+    settings::tests::a_linked_file_stays_a_link_and_its_target_is_written \
+    kept::recovery_tests::a_half_done_replacement_puts_the_old_file_back \
+    kept::recovery_tests::a_half_done_replacement_keeps_both_when_another_file_took_the_name; do
     log="$RUN_EVIDENCE/skills-${name##*::}.log"
     (cd "$fixture/source/ragon-rs/skills" && CARGO_TARGET_DIR="${RUN_TARGET_CACHE:-$fixture}/target-skills" cargo test --lib "$name" -- --exact) 2>&1 | tee "$log"
     expect_cargo_pass "$log" "$name" || exit 1
