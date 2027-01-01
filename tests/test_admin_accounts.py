@@ -267,7 +267,7 @@ def test_unrepresentable_legacy_key_marks_key_inventory_unavailable(
     assert "node.user.keys" not in AdminAccounts(primary_env.home).lists()
 
 
-@pytest.mark.parametrize("damage", ["{", "[" * 2000 + "]" * 2000], ids=["syntax", "nesting"])
+@pytest.mark.parametrize("damage", ["{", "[" * 10_000 + "]" * 10_000], ids=["syntax", "nesting"])
 def test_damaged_groups_hide_only_the_group_picker(
     primary_env: PrimaryAccountsEnv, damage: str
 ) -> None:
@@ -308,7 +308,7 @@ def _account_rows(env: PrimaryAccountsEnv) -> list[str]:
 
 
 @pytest.mark.parametrize("purge_too", [False, True], ids=["remove", "purge"])
-@pytest.mark.parametrize("damage", ["{", "[" * 2000 + "]" * 2000], ids=["syntax", "nesting"])
+@pytest.mark.parametrize("damage", ["{", "[" * 10_000 + "]" * 10_000], ids=["syntax", "nesting"])
 def test_remove_and_purge_succeed_and_say_so_with_damaged_groups(
     primary_env: PrimaryAccountsEnv, purge_too: bool, damage: str
 ) -> None:
