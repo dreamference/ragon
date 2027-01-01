@@ -191,7 +191,7 @@ def test_an_answer_signal_does_not_deliver(claim, tmp_path):
         signal = NoteToSelf(node, tmp_path / "signal")
         signal.set_up()
         signal.start()
-        asked = signal.ask()
+        signal.ask()
         refuses = signal.folder / "refuses"
         refuses.touch()  # signal-cli refuses every message from here on, and quotes it
         question = node.question()
@@ -206,8 +206,14 @@ def test_an_answer_signal_does_not_deliver(claim, tmp_path):
         for where, text in (("log", log), ("status", status.read_text())):
             private = [question, answer, NUMBER, "capital of France", SECRET]
             assert not [each for each in private if each in text], f"the {where} has private words"
+        # The chat is told of it last; only then does signal-cli take messages again.
+        part = "Part of the answer above could not be delivered."
+        until(lambda: any(part in each for each in signal.sent()), 60, "the chat was not told")
         refuses.unlink()
-        signal.ask([asked])
+        question = node.question()
+        signal.say(question)
+        answer = node.reply_to(question)
+        until(lambda: any(answer in each for each in signal.sent()), 60, "no answer afterwards")
 
 
 def test_an_old_signal_status_does_not_read_as_running(claim, tmp_path):
