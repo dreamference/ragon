@@ -36,7 +36,7 @@ function failedTurn(payload) {
 
 const steps = {
   // `deaf`: this tab never hears that a request was settled, as a phone that lost those messages.
-  async open({ tab, deaf, noPush }) {
+  async open({ tab, deaf, pushFixture }) {
     const page = await context.newPage();
     page.setDefaultTimeout(30000);
     page.on("websocket", (socket) => {
@@ -50,14 +50,31 @@ const steps = {
         });
       });
     }
-    if (noPush) {
+    if (pushFixture) {
       await context.grantPermissions(["notifications"], { origin: new URL(env.BASE).origin });
-      await page.addInitScript(() => {
-        // Keep Chromium's worker and permission handling. The delivery provider is offline.
-        PushManager.prototype.subscribe = async () => {
-          throw new DOMException("fixture push provider is unavailable", "AbortError");
+      await page.addInitScript((fixture) => {
+        // Keep Chromium's worker and permissions. Replace only the delivery provider.
+        let subscription = null;
+        PushManager.prototype.getSubscription = async () => subscription;
+        PushManager.prototype.subscribe = async (options) => {
+          if (fixture === "offline") {
+            throw new DOMException("fixture push provider is unavailable", "AbortError");
+          }
+          subscription = {
+            options,
+            unsubscribe: async () => { subscription = null; return true; },
+            toJSON: () => ({
+              endpoint: "https://fcm.googleapis.com/fcm/send/phone-page-fixture",
+              keys: {
+                // Public fixture key from RFC 8291, Appendix A.
+                p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+                auth: "BTBZMqHH6r4Tts7J_aSIgg",
+              },
+            }),
+          };
+          return subscription;
         };
-      });
+      }, pushFixture);
     }
     tabs.set(tab, page);
   },
@@ -131,8 +148,11 @@ const steps = {
     await page.waitForSelector("#sessions button");
   },
   // What the page's own answer to `click` was.
-  async post({ page, at, to }) {
-    const [answer] = await Promise.all([page.waitForResponse((r) => r.url().endsWith(to)), page.click(at)]);
+  async post({ page, at, to, method = "POST" }) {
+    const [answer] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith(to) && r.request().method() === method),
+      page.click(at),
+    ]);
     return answer.status();
   },
   async worker({ page }) {

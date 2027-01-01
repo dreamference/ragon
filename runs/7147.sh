@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=4 needs=none platform=linux,spark scope=shared tools=node,npm,python3.11
-# Phone worker registration and truthful fallback when a delivery provider is unavailable.
+# Phone worker registration and truthful fallback when a delivery provider rejects the subscription.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 7147 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
@@ -23,5 +23,5 @@ else
 fi
 export RAGON_E2E_RAGON RAGON_E2E_PLAYWRIGHT_DIR RAGON_E2E_REQUIRE=1
 cd "$RUN_REPO"
-run_pytest 1 tests/test_phone_page_browser.py::test_notify_uses_the_real_phone_worker_when_push_is_unavailable
+run_pytest 2 tests/test_phone_page_browser.py::test_notify_registers_the_real_phone_worker
 finish_run

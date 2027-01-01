@@ -585,21 +585,29 @@ def test_a_reset_account_can_open_its_session_from_a_phone(
         opened.attach()
 
 
-def test_notify_uses_the_real_phone_worker_when_push_is_unavailable(
+@pytest.mark.parametrize("provider", ["available", "offline"])
+def test_notify_registers_the_real_phone_worker(
     phone: Browser,
     tmp_path: Path,
+    provider: str,
 ) -> None:
     home = tmp_path / "home"
     switch(home, "on")
     config = home / ".ragon" / "config.toml"
     with config.open("a") as out:
         out.write("\n[features]\nremote_sessions = true\n")
-    phone("open", "notify", noPush=True)
+    phone("open", "notify", pushFixture=provider)
     phone.attach("notify")
-    phone("click", "notify", at="#notify", text="Notify me")
-    phone("see", "notify", at="#notifyout", text="fixture push provider is unavailable")
-    phone("see", "notify", at="#notifyout", text="Only while this page runs in the background")
+    if provider == "available":
+        assert phone("post", "notify", at="#notify", to="/api/phone/push") == 200
+        phone("see", "notify", at="#notify", text="Stop notifying me")
+        assert phone("text", "notify", at="#notifyout") == ""
+    else:
+        phone("click", "notify", at="#notify", text="Notify me")
+        phone("see", "notify", at="#notifyout", text="fixture push provider is unavailable")
+        phone("see", "notify", at="#notifyout", text="Only while this page runs in the background")
     assert phone("worker", "notify") == {"scope": "/phone", "script": "/phone-sw.js"}
+    assert phone("post", "notify", at="#notify", to="/api/phone/push", method="DELETE") == 200
 
 
 @pytest.fixture
