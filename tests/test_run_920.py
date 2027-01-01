@@ -41,6 +41,11 @@ case "$*" in
 esac
 """
 
+NEEDS_PWSH = pytest.mark.skipif(
+    not PWSH and not os.environ.get("RAGON_REQUIRE_PWSH"),
+    reason="pwsh is not installed (CI sets RAGON_REQUIRE_PWSH=1)",
+)
+
 
 def program(path, text):
     path.write_text(text)
@@ -127,10 +132,7 @@ def run_sh(tmp_path, engine, on_amd, on_nvidia):
     )
 
 
-@pytest.mark.skipif(
-    not PWSH and not os.environ.get("RAGON_REQUIRE_PWSH"),
-    reason="pwsh is not installed (CI sets RAGON_REQUIRE_PWSH=1)",
-)
+@NEEDS_PWSH
 @pytest.mark.parametrize(
     ("module", "expected"),
     [
@@ -161,3 +163,74 @@ exit $LASTEXITCODE
     )
     assert expected in done.stdout, done.stdout + done.stderr
     assert done.returncode == (75 if expected == "BLOCKED: " else 1)
+
+
+# Stands for runs/common.ps1, whose fixture needs a real Windows: it names the issue and runs the proof.
+COMMON = """
+function Invoke-IssueRun([string]$Issue, [string]$Receipt, [scriptblock]$Proof) {
+    $evidence = $env:RUN_EVIDENCE
+    $fixture = Join-Path $evidence 'fixture'
+    & $Proof
+    Write-Output ($Receipt -f $Issue, 'PASS', 'windows', 'x')
+    exit 7
+}
+function Copy-RunSource { $env:RUN_EVIDENCE }
+function Invoke-Logged([string]$Log) {
+    Set-Content -Path (Join-Path $evidence $Log) -Value 'log'
+    Write-Output "LOG $(Join-Path $evidence $Log)"
+}
+"""
+
+
+def run_windows(tmp_path, script, owners, name="start"):
+    """A script of runs/ on a box whose listeners are (address, process, module); its code and words."""
+    runs = tmp_path / "repo" / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    (runs / "common.ps1").write_text(COMMON)
+    for file in ("920.ps1", "6929.ps1"):
+        if (ROOT / "runs" / file).exists():
+            shutil.copy(ROOT / "runs" / file, runs)
+    (tmp_path / "evidence").mkdir(exist_ok=True)
+    rows = ", ".join(
+        f"[pscustomobject]@{{ LocalAddress = '{address}'; OwningProcess = {process} }}"
+        for address, process, _ in owners
+    )
+    modules = "; ".join(f"{process} = '{module}'" for _, process, module in owners)
+    (tmp_path / f"{name}.ps1").write_text(f"""
+Set-StrictMode -Version Latest
+function Invoke-RestMethod {{ [pscustomobject]@{{ data = @([pscustomobject]@{{ owned_by = 'ragon-engine' }}) }} }}
+function Get-NetTCPConnection {{ {rows} }}
+$held = @{{ {modules} }}
+function Get-Process($Id) {{ [pscustomobject]@{{ Modules = @([pscustomobject]@{{ ModuleName = $held[[int]$Id] }}) }} }}
+& '{runs / script}'
+exit $LASTEXITCODE
+""")
+    done = subprocess.run(
+        [PWSH, "-NoProfile", "-NonInteractive", "-File", str(tmp_path / f"{name}.ps1")],
+        cwd=tmp_path,
+        env={**os.environ, "RUN_REPO": str(tmp_path / "repo"), "HOME": str(tmp_path)}
+        | {"RUN_EVIDENCE": str(tmp_path / "evidence")},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
+@NEEDS_PWSH
+@pytest.mark.xfail(strict=True, reason="bug #6929: no run script of its own")
+def test_the_windows_amd_proof_gives_a_receipt_for_its_own_issue(tmp_path):
+    amd = [("127.0.0.1", 4, "amdhip64_7.dll")]
+    code, said = run_windows(tmp_path, "6929.ps1", amd)
+    assert "RUN-RESULT issue=6929 result=PASS" in said, said
+    assert code == 7, "the exit code of the run comes through"
+    code, said = run_windows(tmp_path, "920.ps1", amd)
+    assert "RUN-RESULT issue=920 result=PASS" in said, said
+
+
+@NEEDS_PWSH
+@pytest.mark.xfail(strict=True, reason="bug #6929: no run script of its own")
+def test_the_windows_amd_proof_gives_no_receipt_on_another_card(tmp_path):
+    code, said = run_windows(tmp_path, "6929.ps1", [("127.0.0.1", 4, "nvcuda.dll")])
+    assert code == 75 and "BLOCKED: " in said and "RUN-RESULT" not in said, said
