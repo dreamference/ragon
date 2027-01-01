@@ -7,7 +7,7 @@
   const APPROVALS = ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"];
   // The agent's other questions: this page has no form for them, so it says that the session waits.
   const ELSEWHERE = ["item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request"];
-  const MAX_FRAME = 1 << 20, MAX_THREADS = 64, MAX_PENDING = 128, MAX_LOG = 64 << 10, MAX_ITEMS = 64, MAX_ENDED = 16384;
+  const MAX_FRAME = 1 << 20, MAX_THREADS = 64, MAX_PENDING = 128, MAX_LOG = 64 << 10, MAX_ITEMS = 64, MAX_ENDED = 16384, HANDLED_MS = 60000;
   let connection = null, stopped = "";
   // The public front's CSRF value: it goes with everything that changes something and, as a
   // subprotocol, with the socket. The other routes have none.
@@ -21,6 +21,8 @@
   // What came before in the attached session: the node sends it in parts, when asked. The answers of
   // the turns in `followed`, heard from their start, are in the log already.
   const followed = new Set();
+  // Thread -> when this page heard its turn end: what it answers the worker with, once.
+  const finished = new Map();
   let past = null;
   // Notifications: off until the user switches them on here. This node pushes them to the browser, so
   // they reach a suspended or closed page (phone_push.rs, phone-sw.js). A browser without push gets
@@ -415,6 +417,13 @@
       await worker.showNotification("Ragon", { body, tag: [kind, host || "", id].join("|"), renotify: true, data: { host, thread: id } });
     } catch { say($("notifyout"), "Could not show the notification."); }
   }
+  // The worker asks whether this page has the event a push names, on a connection that still stands.
+  function has(asked) {
+    if (stopped || document.hidden || asked.host !== host) return false;
+    if (asked.kind === "approval") return Boolean(approvals.get(asked.thread)?.size);
+    const at = finished.get(asked.thread);
+    return finished.delete(asked.thread) && Date.now() - at < HANDLED_MS;
+  }
   // A tap on a notification opens exactly the computer and the thread it names, or nothing.
   async function open(id, on) {
     if (typeof id !== "string" || !THREAD.test(id) || (on !== null && !(typeof on === "string" && THREAD.test(on)))) return;
@@ -482,6 +491,7 @@
     $("notify").hidden = false;
     navigator.serviceWorker.addEventListener("message", (event) => {
       if (event.data?.type === "ragon-open") open(event.data.thread, event.data.host ?? null);
+      if (event.data?.type === "ragon-handled") event.ports[0].postMessage(has(event.data));
     });
     showSwitch();
     $("notify").onclick = async () => {
@@ -547,7 +557,10 @@
     } else if (m.method === "turn/started" && m.params) {
       if (followed.size < MAX_ENDED) followed.add(m.params.turn?.id);
     } else if (m.method === "turn/completed" && m.params) {
-      if (m.params.turn?.status !== "interrupted") notify("turn", threadOf(m));
+      const t = threadOf(m);
+      if (finished.size >= MAX_THREADS) finished.delete(finished.keys().next().value);
+      finished.set(t, Date.now());
+      if (m.params.turn?.status !== "interrupted") notify("turn", t);
     } else if (m.method === "item/agentMessage/delta" && m.params) {
       const t = threadOf(m);
       if (!t || typeof t !== "string" || t.length > 256) return;

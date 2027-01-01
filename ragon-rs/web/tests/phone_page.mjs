@@ -85,7 +85,7 @@ async function page({ reject, holdDecision, holdTurn, taskResponse, browser, has
   ctx.location.hash = hash || "";
   vm.runInNewContext(source, ctx);
   await flush(); await flush(); await flush();
-  return { els, document, node, sent, context: ctx, browserMessage: (data) => browser.message({ data }), get socket() { return socket; } };
+  return { els, document, node, sent, context: ctx, browserMessage: (data, ports) => browser.message({ data, ports }), get socket() { return socket; } };
 }
 const approval = (id, thread) => ({ id, method: "item/commandExecution/requestApproval", params: { threadId: thread, command: "cmd-" + id } });
 const click = async (el) => { el.onclick(); await flush(); await flush(); };
@@ -476,14 +476,15 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
   const run = async (kind, event, windows = [], node = [200, { allowed: true }]) => {
     const done = [], handlers = {};
     let waited;
-    vm.runInNewContext(worker, { URL, encodeURIComponent,
+    // The worker's bounded wait is cut short here: a page that answers does so at once.
+    vm.runInNewContext(worker, { URL, encodeURIComponent, MessageChannel, clearTimeout, setTimeout: (f) => setTimeout(f, 50),
       fetch: async (url) => {
         done.push(["ask", url]);
         if (!node) throw new Error("offline");
         return new Response(JSON.stringify(node[1]), { status: node[0] });
       },
       self: { addEventListener: (name, h) => { handlers[name] = h; }, registration: { showNotification: async (title, o) => done.push(["show", title, o]) }, clients: {
-        matchAll: async () => windows.map(([url, visibilityState]) => ({ url, visibilityState, postMessage: (m) => done.push(["post", url, m.host, m.thread]), focus: async () => done.push(["focus", url]) })),
+        matchAll: async () => windows.map(([url, visibilityState, live]) => ({ url, visibilityState, postMessage: (m, ports) => (live ? live.browserMessage(m, ports) : done.push(["post", url, m.host, m.thread])), focus: async () => done.push(["focus", url]) })),
         openWindow: async (url) => done.push(["open", url]),
       } } });
     handlers[kind]({ ...event, waitUntil: (p) => { waited = p; } });
@@ -511,10 +512,49 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
     const other = await page({ browser, hash: "#host=h2&thread=t2" });
     await flush(); await flush();
     assert.ok(other.socket.sent.some((frame) => frame.message?.type === "work/start" && frame.message.host === "h2"));
-    const windows = [["https://h/phone#host=h2&thread=t2", "visible"]];
+    const windows = [["https://h/phone#host=h2&thread=t2", "visible", other]];
+    // The same thread and kind, heard from the other computer.
+    other.socket.emit(approval("o1", "t2"));
     assert.equal(shown(await push(event, windows)).length, 1, "an unrelated phone page cannot handle this push");
   }
   await visible_page_on_other_host_preserves_push();
+  // A visible page that has the event itself answers for it, and no notification is shown.
+  const watching = async (hash = "#host=h1&thread=t2") => {
+    const p = await page({ browser: on({ node: { linked: new Set(["h1"]) } }), hash });
+    await flush(); await flush();
+    return [p, [["https://h/phone" + hash, "visible", p]]];
+  };
+  const turn = { ...event, kind: "turn" };
+  async function a_page_that_has_the_event_suppresses_the_push() {
+    const [p, windows] = await watching();
+    p.socket.emit(approval("w1", "t2"));
+    assert.equal(shown(await push(event, windows)).length, 0, "the page has the approval");
+    assert.equal(shown(await push(turn, windows)).length, 1, "an approval card is not a finished turn");
+    p.socket.emit(completed("t2"));
+    assert.equal(shown(await push(turn, windows)).length, 0, "the page saw the turn end");
+    assert.equal(shown(await push(turn, windows)).length, 1, "one end of a turn answers one push");
+    assert.equal(shown(await push({ ...event, thread: "t1" }, windows)).length, 1, "another thread");
+    assert.equal(shown(await push({ ...event, host: null }, windows)).length, 1, "another computer");
+  }
+  await a_page_that_has_the_event_suppresses_the_push();
+  async function an_old_turn_does_not_answer_a_later_push() {
+    const [p, windows] = await watching();
+    p.socket.emit(completed("t2"));
+    p.context.Date = { now: () => Date.now() + 120000 };
+    assert.equal(shown(await push(turn, windows)).length, 1);
+  }
+  await an_old_turn_does_not_answer_a_later_push();
+  async function a_page_with_a_closed_socket_does_not_suppress() {
+    const [p, windows] = await watching();
+    p.socket.emit(approval("c1", "t2"));
+    p.socket.close();
+    assert.equal(shown(await push(event, windows)).length, 1);
+  }
+  await a_page_with_a_closed_socket_does_not_suppress();
+  async function a_page_that_does_not_answer_does_not_suppress() {
+    assert.equal(shown(await push(event, [["https://h/phone", "visible"]])).length, 1);
+  }
+  await a_page_that_does_not_answer_does_not_suppress();
   for (const node of [[401, {}], [403, {}], [404, {}], [200, { allowed: false }], [200, {}]]) {
     assert.equal(shown(await push(event, [], node)).length, 0, "refused: " + JSON.stringify(node));
   }
