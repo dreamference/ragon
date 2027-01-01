@@ -306,6 +306,31 @@ fn removal_keeps_the_binding_for_the_original_account() {
 }
 
 #[test]
+fn removal_keeps_the_bound_bridge_until_accounts_are_enabled_again() {
+    let web = ragon_web();
+    let node = scratch_node("accounts-off");
+    let made = signal(&node, &["setup", "--number", NUMBER], &answers("123456"), Some(web));
+    assert_eq!(made.code, Some(0), "{}", made.output);
+    let state = node.0.join("root/var/lib/ragon-signal");
+    let off = node.0.join("accounts-off");
+    std::fs::write(&off, "").unwrap();
+
+    let refused = signal(&node, &["remove"], "y\n", Some(web));
+    assert_eq!(refused.code, Some(1), "{}", refused.output);
+    assert!(refused.called(&["ragon", "pair", "signal", "--identity", NUMBER, "--remove", "--owner", "fixture"]));
+    assert!(state.join("bridge.json").is_file() && state.join("binding.json").is_file());
+    assert!(first_call(&refused, "removePin").is_none());
+    assert!(first_call(&refused, "unregister").is_none());
+    assert!(!refused.called(&["sudo", "rm", "-rf", "--one-file-system", "/var/lib/ragon-signal"]));
+
+    std::fs::remove_file(off).unwrap();
+    let removed = signal(&node, &["remove"], "y\n", Some(web));
+    assert_eq!(removed.code, Some(0), "{}", removed.output);
+    assert!(first_call(&removed, "unregister").is_some());
+    assert!(removed.called(&["sudo", "rm", "-rf", "--one-file-system", "/var/lib/ragon-signal"]));
+}
+
+#[test]
 fn removal_rejects_an_overlapping_setup_or_remove() {
     let node = scratch_node("held-setup-lock");
     let state_parent = std::fs::File::open(node.0.join("root/var/lib")).unwrap();

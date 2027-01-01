@@ -16,6 +16,7 @@ mod tls_gate;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -46,12 +47,13 @@ struct Stub {
     /// Its authority; empty for a server without TLS.
     ca_pem: String,
     seen: Arc<Mutex<Vec<String>>>,
+    accounts: Arc<AtomicBool>,
 }
 
 impl Stub {
     /// A server without TLS, which has no accounts or is none of Ragon's.
     fn plain(gate: String) -> Self {
-        Self { gate, ca_pem: String::new(), seen: Arc::default() }
+        Self { gate, ca_pem: String::new(), seen: Arc::default(), accounts: Arc::default() }
     }
 }
 
@@ -69,6 +71,8 @@ fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: boo
     let gate = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
+    let accounts = Arc::new(AtomicBool::new(true));
+    let advertised_accounts = accounts.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
@@ -102,7 +106,7 @@ fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: boo
             let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
             let user = parsed.get("username").and_then(Value::as_str).unwrap_or("");
             let (status, answer) = match (method.as_str(), path.as_str()) {
-                ("GET", "/ragon/v1/info") => (200, json!({"node_id": id, "node_name": "box", "primary_id": id, "primary_name": "main-box", "accounts": true, "follows": null})),
+                ("GET", "/ragon/v1/info") => (200, json!({"node_id": id, "node_name": "box", "primary_id": id, "primary_name": "main-box", "accounts": advertised_accounts.load(Ordering::Relaxed), "follows": null})),
                 ("POST", "/oauth/token") if parsed["refresh_token"] == "down" => (503, json!({"error": {"message": "authentication server unreachable", "type": "invalid_request_error", "param": null, "code": "accounts_unavailable"}})),
                 ("POST", "/oauth/token") if parsed["grant_type"] == "refresh_token" && parsed["refresh_token"] == "rt-old" => {
                     (200, json!({"id_token": jwt(id, "ann", "user"), "access_token": "at", "refresh_token": "rt-new"}))
@@ -161,7 +165,7 @@ fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: boo
     let front = tls_gate::TlsGate::before(&gate);
     // SAFETY: each test runs in a process of its own.
     unsafe { std::env::set_var("RAGON_CLUSTER_FINGERPRINT", pin::fingerprint(&front.ca_pem)) };
-    Stub { gate: front.gate, ca_pem: front.ca_pem, seen }
+    Stub { gate: front.gate, ca_pem: front.ca_pem, seen, accounts }
 }
 
 async fn run(which: &str, args: &[&str], stub: &Stub, home: &PathBuf, stdin: &str) -> (commands::Outcome, String) {
@@ -1783,6 +1787,29 @@ async fn pair_signal_remove_checks_the_binding_owner_before_listing() {
     let (code, out) = pair_in(&args, &stub, &home, &home, "").await;
     assert_eq!(code, 0, "{out}");
     assert_eq!(asked(&stub, "DELETE /ragon/v1/bindings/b-signal"), 1);
+}
+
+#[test]
+#[ignore = "bug #4833: removal does not explain how to re-enable accounts"]
+async fn pair_signal_remove_needs_accounts_enabled_again() {
+    let (stub, home) = (stub(&[]), tempdir("unbind-accounts-off"));
+    let args = ["signal", "--identity", "+15551234567", "--remove", "--owner", "ann"];
+
+    stub.accounts.store(false, Ordering::Relaxed);
+    let (code, refused) = pair_in(&args, &stub, &home, &home, "").await;
+    assert_eq!(code, 1, "{refused}");
+    assert_eq!(asked(&stub, "GET /ragon/v1/bindings"), 0);
+    assert_eq!(asked(&stub, "DELETE /ragon/v1/bindings/b-signal"), 0);
+
+    stub.accounts.store(true, Ordering::Relaxed);
+    let (login, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    assert_eq!(login.code, 0, "{out}");
+    let (code, out) = pair_in(&args, &stub, &home, &home, "").await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(asked(&stub, "DELETE /ragon/v1/bindings/b-signal"), 1);
+
+    assert!(refused.contains("[accounts] enabled = true"), "missing accounts recovery instructions: {refused}");
+    assert!(refused.contains("sign in as ann and retry"), "{refused}");
 }
 
 #[cfg(target_os = "linux")]

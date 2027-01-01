@@ -227,6 +227,8 @@ elif NAME == "ragon":
     elif ARGS == ["login", "status", "--json"]:
         print(json.dumps({"reachable": True, "accounts": True, "setup": False, "signedIn": True}))
     elif ARGS[:3] == ["pair", "signal", "--identity"] and ARGS[4] == "--remove":
+        if (HOME / "accounts-off").exists():
+            sys.exit("fixture accounts are disabled")
         if (HOME / "switched-account").exists() and ARGS[5:] == ["--owner", "fixture"]:
             sys.exit("Sign in as fixture to remove the binding.")
     elif ARGS[:2] == ["web", "revoke"]:
