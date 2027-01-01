@@ -943,6 +943,15 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6020"]
+    fn a_word_after_the_separator_is_the_prompt_and_not_a_command() {
+        let command = codex_like();
+        let found = |words: &[&str]| exec_prompt(&command, &strings(words));
+        assert_eq!(found(&["exec", "--", "review"]), Some(ExecPrompt { exec: 0, prompt: Some(2) }));
+        assert_eq!(found(&["--", "exec", "fix it"]), None);
+    }
+
+    #[test]
     fn the_study_step_runs_read_only_ephemeral_with_its_own_output_and_the_task_on_stdin() {
         let command = codex_like();
         let out = Path::new("/tmp/r.md");

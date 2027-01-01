@@ -3642,6 +3642,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6020"]
+    async fn a_word_after_the_separator_is_not_run_as_a_command() {
+        const CASE: &str = "RAGON_TEST_WORD_AFTER_SEPARATOR";
+        const NAME: &str = "tests::a_word_after_the_separator_is_not_run_as_a_command";
+        if let Ok(word) = std::env::var(CASE) {
+            let args: Vec<OsString> = ["ragon", "--", word.as_str(), "--help"].iter().map(OsString::from).collect();
+            uninstall::exit_if_requested(&codex_like(), &args);
+            assert_eq!(prepare_args(&codex_like(), args.clone()).await.unwrap(), args);
+            return;
+        }
+        // A command ends its process, so each word gets one of its own.
+        for word in ["threads", "uninstall"] {
+            let end = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--include-ignored"])
+                .env(CASE, word)
+                .env(UPSTREAM_TESTS_ENV, "1")
+                .output()
+                .unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr));
+            assert!(end.status.success() && text.contains("test result: ok. 1 passed"), "{word} ran as a command:\n{text}");
+        }
+    }
+
+    #[test]
     fn cloud_and_apply_receive_the_primary_gate_backend_url() {
         let raw: Vec<OsString> = ["ragon", "apply", "task_42"].iter().map(OsString::from).collect();
         let rewritten = with_backend_base_url(raw, "https://primary.node.internal:8000/");

@@ -550,6 +550,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6020"]
+    fn a_prompt_after_the_separator_is_not_refused_on_a_secondary() {
+        let home = tempfile::tempdir().unwrap();
+        let advert = home.path().join(".config/dreamference/node-advertise.json");
+        std::fs::create_dir_all(advert.parent().unwrap()).unwrap();
+        std::fs::write(&advert, "{\"primary\": \"7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001\"}\n").unwrap();
+        let refusal = |argv: &[&str]| secondary_refusal_for_argv(startup_command(), argv, Some(home.path()), None, &|_| None);
+        for word in ["chat", "signal"] {
+            assert!(refusal(&["ragon", word, "start"]).is_some(), "{word}");
+            assert_eq!(refusal(&["ragon", "--", word, "start"]), None, "{word}");
+        }
+    }
+
+    #[test]
     fn real_use_ragon_home_exits_2_on_secondary_chat_without_touching_disk_or_codex_home() {
         const CHILD_ENV: &str = "RAGON_HOME_STARTUP_REFUSAL_CHILD";
         if std::env::var_os(CHILD_ENV).is_some() {
