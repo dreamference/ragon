@@ -1419,6 +1419,7 @@ async fn an_open_socket_ends_after(name: &str, change: fn(&Path)) {
 /// A tab visiting the machine's LAN name stays open across the pairing and its periodic role check.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "bug #4690: the fixture briefly publishes a secondary role"]
 async fn an_own_interface_tab_stays_open_after_node_add() {
     use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
@@ -1430,7 +1431,7 @@ async fn an_own_interface_tab_stays_open_after_node_add() {
     let mut config = Config::for_test(&dir, home.join(".ragon"), port);
     config.lan_names = vec!["node.local".into()];
     let server = Server::new(config).unwrap();
-    server.primary.follow(&home);
+    server.primary.follow_beside(&home, || Ok(None));
     let peer = std::net::SocketAddr::from(([192, 0, 2, 20], 40000));
     let router = server::router(server.clone())
         .layer(axum::Extension(ConnectInfo(peer)))
@@ -1444,9 +1445,14 @@ async fn an_own_interface_tab_stays_open_after_node_add() {
     request.headers_mut().insert("cookie", format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session()).parse().unwrap());
     let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
     let (mut socket, _) = tokio_tungstenite::client_async(request, stream).await.unwrap();
+    assert!(!server.primary.ends_tabs(true), "the local tab starts open");
     pair(&home);
+    assert!(!server.primary.ends_tabs(true), "the pairing fixture must keep the local tab open throughout");
     std::fs::write(home.join(".config/dreamference/node-advertise.json"), "{}").unwrap();
     std::fs::write(cluster_certificate::directory(&home).join("paired"), "").unwrap();
+    assert!(server.primary.closed().is_some(), "pairing is visible to the server");
+    assert!(!server.primary.ends_tabs(true), "the local tab stays open on the paired machine");
+    // Give the socket's periodic role check a chance to observe the completed pairing.
     tokio::time::sleep(Duration::from_secs(6)).await;
     socket.send(Message::Ping(vec![42].into())).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
