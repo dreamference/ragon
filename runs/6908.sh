@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Tracker #6908, adopted-generation desktop handover. On Linux also with two packaged apps: the handover at the
-# real paths, `ragon update` from one to the next, and what the update says about an app that is open.
-# est_minutes=60 needs=none platform=linux,mac,windows scope=shared kit=none tools=git,node,npm,cargo
+# Tracker #6908, Linux only: the adopted-generation desktop handover, what an update does when it cannot tell whether
+# the app is open, and with two packaged apps of this commit the handover at the real paths and `ragon update` from one
+# to the next. It proves nothing about a shipped earlier installer or about Mac and Windows, so it gives no result there.
+# est_minutes=75 needs=none platform=linux scope=shared kit=none tools=git,node,npm,cargo
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6908 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+[[ $RUN_PLATFORM == linux ]] || block_run 'the packaged upgrade is proven on Linux only'
 src="$fixture/src"
 mkdir -p "$src"
 git -C "$RUN_REPO" archive "$RUN_HEAD" desktop ragon-rs/update-rollback \
     ragon-rs/watchdog/src/mac_acl.rs | tar -xf - -C "$src"
 cargo build --locked -j "${CARGO_BUILD_JOBS:-4}" \
     --manifest-path "$src/ragon-rs/update-rollback/Cargo.toml" --target-dir "$fixture/target" --example rescue_fixture
-suffix=
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) suffix=.exe ;; esac
-export RAGON_DESKTOP_RESCUE_BIN="$fixture/target/debug/examples/rescue_fixture$suffix"
+export RAGON_DESKTOP_RESCUE_BIN="$fixture/target/debug/examples/rescue_fixture"
 export RAGON_DESKTOP_RESCUE_REQUIRED=1
 cd "$src/desktop/electron"
 npm ci --ignore-scripts --no-audit --no-fund
@@ -21,10 +21,6 @@ npx --no-install vitest run --maxWorkers=4 --reporter=default --reporter=json \
     --outputFile.json="$RUN_EVIDENCE/desktop-rescue-6908.json" \
     src/installed-version.test.ts -t 'starts the adopted desktop generation'
 expect_vitest_passes "$RUN_EVIDENCE/desktop-rescue-6908.json" 1 'starts the adopted desktop generation'
-if [[ $RUN_PLATFORM != linux ]]; then
-    finish_run
-    exit 0
-fi
 
 for tool in python3 bwrap dpkg-deb ssh-keygen ssh curl; do
     command -v "$tool" > /dev/null || block_run "no $tool"
@@ -42,10 +38,24 @@ prepare_run_python
 new=$(PYTHONPATH="$fixture/source" python3 -c 'import dreamference; print(dreamference.__version__)')
 old=0.8.9
 cd "$fixture/src/codex-rs"
-probe=update::e2e::an_update_tells_a_failed_look_for_the_app_from_an_open_app
-cargo test --release -p ragon-launcher --lib -- --exact "$probe" > "$RUN_EVIDENCE/app-probe.log" 2>&1 ||
-    { tail -n 40 "$RUN_EVIDENCE/app-probe.log"; exit 1; }
-expect_cargo_pass "$RUN_EVIDENCE/app-probe.log" "$probe"
+for probe in update::e2e::an_update_tells_a_failed_look_for_the_app_from_an_open_app \
+    update::tests::a_pgrep_that_gives_no_answer_is_a_failed_look \
+    update::tests::a_tasklist_that_gives_no_answer_is_a_failed_look \
+    update::tests::a_late_open_desktop_defers_windows_setup \
+    update::tests::a_late_look_for_the_app_says_what_it_found; do
+    log="$RUN_EVIDENCE/${probe##*::}.log"
+    cargo test --release -p ragon-launcher --lib -- --exact "$probe" > "$log" 2>&1 || { tail -n 40 "$log"; exit 1; }
+    expect_cargo_pass "$log" "$probe"
+done
+# The real `ragon update` against a signed release of this machine, without an answer from `pgrep`.
+probe=an_app_that_could_not_be_looked_for_is_kept_and_named
+log="$RUN_EVIDENCE/$probe.log"
+RAGON_VERSION=0.9.1 cargo test --release -p ragon-launcher --features standin-release --test update_standin_release \
+    -- "$probe" > "$log" 2>&1 || { tail -n 40 "$log"; exit 1; }
+expect_cargo_pass "$log" "$probe"
+cd "$fixture/source"
+run_pytest 1 tests/test_admin_update_real_binary.py::test_a_warning_of_a_successful_update_is_answered_and_kept
+cd "$fixture/src/codex-rs"
 resources="$fixture/source/desktop/electron/resources"
 mkdir -p "$resources" "$fixture/kit"
 cargo build --release -p codex-code-mode-host --bin codex-code-mode-host > "$RUN_EVIDENCE/helper.log" 2>&1
