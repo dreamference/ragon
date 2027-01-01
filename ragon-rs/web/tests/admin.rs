@@ -719,7 +719,6 @@ async fn a_key_without_the_grant_is_answered_alike_for_a_paired_and_an_unknown_n
 
 /// Tracker #4403: the same for a key that holds the action but not the list its value is looked up in.
 #[tokio::test]
-#[should_panic(expected = "bug #4403")]
 async fn a_key_without_the_lists_grant_is_answered_alike_for_a_paired_and_an_unknown_node() {
     let env = env("t4403-list", true, &[]).await;
     key_user(&env, "admin", json!({}));

@@ -209,18 +209,16 @@ async fn lists_for_slashes(server: &Server, node: &str, action: &str, inputs_val
     if !sources.is_empty() && caller.key.is_some() {
         let effective = resolve(server, caller, action, inputs_value);
         key_confirmation(server, caller, headers, named_route, action, inputs_value, &effective).ok_or(())?;
-    }
-    // After the grant: an answer before it must not depend on which nodes are paired.
-    if !parts.fleet.nodes().iter().any(|known| known.id == node) {
-        return Ok(lists);
-    }
-    if !sources.is_empty() && caller.key.is_some() {
         let record = live_key_record(&parts, caller).ok_or(())?;
         let primary = authoritative_primary(parts.fleet.as_ref());
         let visible = |op: &registry::Operation| discovery::permitted(server, caller, Some(&record), op, node, primary.as_deref());
         if !sources.iter().all(|list| discovery::picker_permitted(list, visible)) {
             return Err(());
         }
+    }
+    // After both grants: an answer before them must not depend on which nodes are paired.
+    if !parts.fleet.nodes().iter().any(|known| known.id == node) {
+        return Ok(lists);
     }
     for list in sources {
         let admin = (caller.user_id.clone(), caller.username.clone());
