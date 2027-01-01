@@ -891,6 +891,9 @@ class FakeDocker:
             process = FakeProcess(0, hang=True)
             self.processes.append(process)
             return process
+        if mode == "partial_error":
+            (box["repo"] / "partial.py").write_text("# half done\n", encoding="utf-8")
+            return FakeProcess(1)
         if mode == "error":
             return FakeProcess(1)
         if "ragon-code" in box["env"].get("PATH", ""):
@@ -1728,6 +1731,17 @@ def test_a_timeout_stops_the_container_and_still_submits_what_was_changed(bench)
     assert store.state("acme__widget-1")["status"] == "timeout"
     assert "partial.py" in store.predictions()[0]["model_patch"]
     assert any(call[0] == "stop" for call in bench["docker"].calls)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5287: partial patch masks agent error")
+def test_an_agent_error_still_submits_the_partial_patch(bench):
+    bench["docker"].default_mode = "partial_error"
+    assert run(bench, instances=["acme__widget-1"]) == 0
+    store = SweBenchRunStore("r1")
+    state = store.state("acme__widget-1")
+    assert state["exec"] == "error"
+    assert "partial.py" in store.predictions()[0]["model_patch"]
+    assert state["status"] == "error"
 
 
 def test_binary_files_are_left_out_of_the_patch_and_named(bench):
