@@ -384,6 +384,26 @@ mod windows_tests {
         Kept { target: target.to_path_buf(), linked: true }
     }
 
+    /// #6204: the access list the user gave the file, and no entry of the folder's, is on the new one.
+    #[test]
+    fn a_linked_file_keeps_its_windows_access_list() {
+        let target = scratch("kept-windows-access").join("mine.toml");
+        std::fs::write(&target, "old").unwrap();
+        let icacls = |args: &[&str]| {
+            let output = std::process::Command::new("icacls.exe").arg(&target).args(args).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let folder_list = icacls(&[]);
+        // Nothing inherited; everyone (S-1-1-0) has full access but guests (S-1-5-32-546) may not write.
+        icacls(&["/inheritance:r", "/grant:r", "*S-1-1-0:F", "/deny", "*S-1-5-32-546:(W)"]);
+        let before = icacls(&[]);
+        assert_ne!(before, folder_list);
+        linked(&target).write(b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(icacls(&[]), before, "the access list was lost");
+    }
+
     /// #6204: another program takes the file's name in the moment it is free, so `ReplaceFileW` fails
     /// half done. The old text must still be somewhere.
     #[test]
