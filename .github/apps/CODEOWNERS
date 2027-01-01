@@ -3917,3 +3917,5 @@
 /runs/7064.sh @dreamference/desktop
 
 /runs/5271.sh                                    @dreamference/security
+/ragon-rs/airgapped/tests/settings_lock.rs @dreamference/security
+/runs/7092.sh @dreamference/security
