@@ -4,7 +4,9 @@ Each stand-in node has its own home folder; the transport hands the stream to th
 """
 
 import errno
+import io
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -395,3 +397,67 @@ def test_a_low_disk_never_takes_the_newest_backup_apart(monkeypatch, started_nam
     assert (newest / "dump.tar.gz").is_file() and (newest / "manifest.json").is_file()
     assert (started / "dump.tar.gz").is_file(), "a set being written is left alone"
     assert "forge move" not in said and "Still below" in said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot flush a file opened for reading")
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6761: publish before flushing")
+@pytest.mark.parametrize("destination", ["folder", "node"])
+def test_a_published_set_is_flushed_before_retention(tmp_path, monkeypatch, destination):
+    source = tmp_path / NAME
+    (source / "bundles").mkdir(parents=True)
+    (source / "bundles" / "repo.bundle").write_bytes(b"bundle")
+    (source / "manifest.json").write_text("{}", encoding="utf-8")
+    root = tmp_path / "external" if destination == "folder" else ForgeBackup.received_dir()
+    older = root / "forge-20151027-060000"
+    older.mkdir(parents=True)
+    (older / "manifest.json").write_text("{}", encoding="utf-8")
+    if destination == "folder":
+        ForgeBackup.configure(folder=root)
+
+    target = root / NAME
+    staged_flushes = set()
+    order = []
+    actual_flush, actual_keep = ForgeBackup._flush, ForgeBackup.keep
+
+    def flush(path):
+        actual_flush(path)
+        staged = path
+        while staged != root and staged.name != NAME:
+            staged = staged.parent
+        if staged != root and staged != target:
+            staged_flushes.add(path.relative_to(staged).as_posix())
+        if path == root and target.is_dir():
+            order.append("published directory flushed")
+
+    def watch_publish(rename):
+        def publish(path, to):
+            if to == target:
+                order.append(("publish", staged_flushes.copy()))
+            return rename(path, to)
+
+        return publish
+
+    def keep(cls, folder):
+        order.append("retention")
+        actual_keep(folder)
+
+    monkeypatch.setattr(ForgeBackup, "_flush", staticmethod(flush))
+    monkeypatch.setattr(ForgeBackup, "keep", classmethod(keep))
+    monkeypatch.setattr(Path, "rename", watch_publish(Path.rename))
+    monkeypatch.setattr(Path, "replace", watch_publish(Path.replace))
+    if destination == "folder":
+        ForgeBackup.copy_to_folder(source, root)
+    else:
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w") as archive:
+            archive.add(source, arcname=NAME)
+        stream.seek(0)
+        assert ForgeBackup.receive(NAME, stream) == 0
+
+    assert not older.exists()
+    assert (target / "bundles" / "repo.bundle").read_bytes() == b"bundle"
+    assert order == [
+        ("publish", {".", "manifest.json", "bundles", "bundles/repo.bundle"}),
+        "published directory flushed",
+        "retention",
+    ]
