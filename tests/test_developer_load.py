@@ -262,9 +262,18 @@ def test_both_paired_limits_and_contiguous_capacity(monkeypatch, delay, tokens, 
 def test_three_power_windows_and_raw_receipts(endpoint, rig, tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(KIT))
     import power
+    import replay
     import run
     import summarize
 
+    # Keep monotonic apart from perf_counter, as on native Windows: the power samples and the
+    # turn records pass the window checks only while both modules read the same clock.
+    apart = SimpleNamespace(
+        monotonic=lambda: time.perf_counter() + 1000.0,
+        perf_counter=time.perf_counter, sleep=time.sleep, time=time.time,
+    )
+    monkeypatch.setattr(power, "time", apart)
+    monkeypatch.setattr(replay, "time", apart)
     monkeypatch.setattr(power, "SECONDS", 2)
     monkeypatch.setattr(summarize, "SECONDS", 2)
     for phase in ["idle", "one", "several", "curve"]:
