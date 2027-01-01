@@ -29,10 +29,13 @@ start_run "$issue" 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none
 cd "$RUN_REPO"
 if [[ -n ${PYTHON:-} ]]; then
     run_python=$(command -v "$PYTHON") || exit 1
+    export RUN_PYTHON=$run_python
     python3() { "$run_python" "$@"; }
 else
     prepare_run_python
 fi
+run_pytest 2 tests/test_remote_public_certificate.py \
+    -k 'test_a_refused_renewal_hint_is_tried_once_more_without_it and live' || exit 1
 mkdir "$fixture/home"
 if ! HOME="$fixture/home" PYTHONPATH="$RUN_REPO" python3 runs/5708.py > "$RUN_EVIDENCE/5708.log" 2>&1; then
     tail -n 20 "$RUN_EVIDENCE/5708.log"

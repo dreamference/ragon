@@ -487,10 +487,23 @@ def _refusing_lego(monkeypatch, dns_name, first=ARI_REFUSAL, second=None):
     [(BOX, module.ACCOUNT_ID), ("relay.example.org", "ragon-relay")],
     ids=["public", "relay"],
 )
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(ARI_REFUSAL, id="legacy"),
+        pytest.param(
+            "retry: acme: error: 403 :: urn:ietf:params:acme:error:unauthorized :: "
+            "Could not validate ARI 'replaces' field :: requester account did not request the "
+            "certificate being replaced by this order",
+            id="live",
+            marks=pytest.mark.xfail(strict=True, reason="bug #5708: live ARI refusal is missed"),
+        ),
+    ],
+)
 def test_a_refused_renewal_hint_is_tried_once_more_without_it(
-    monkeypatch, caplog, dns_name, account
+    monkeypatch, caplog, dns_name, account, error
 ):
-    calls = _refusing_lego(monkeypatch, dns_name)
+    calls = _refusing_lego(monkeypatch, dns_name, first=error)
     with caplog.at_level("WARNING"):
         if account == module.ACCOUNT_ID:
             assert RemotePublicCertificate.obtain(dns_name) is True
