@@ -144,6 +144,8 @@
 /runs/5092.sh @dreamference/security
 /runs/6560.sh @dreamference/agent
 /runs/1800.sh @dreamference/nodes
+/runs/4389.sh @dreamference/release
+/runs/4390.sh @dreamference/release
 /runs/5493.sh @dreamference/agent
 /runs/6029.sh                                   @dreamference/release
 /runs/6966.sh @dreamference/release
