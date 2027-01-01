@@ -1173,18 +1173,19 @@ class MovePrimary:
             path, copy = paths[name], folder / name
             if not path.exists():
                 (folder / f"{name}.absent").write_text("")
-            elif name == ACCOUNTS:
+                continue
+            if name == ACCOUNTS:  # SQLite's backup writes it back, never a rename
                 cls.sqlite_copy(path, copy, PRIVATE_MODE)
-            else:
-                cls.write(copy, path.read_bytes(), PRIVATE_MODE)
-            if path.exists():
                 mode = path.stat().st_mode & 0o777
-                (folder / f"{name}.mode").write_text(f"{mode:o}")
-                if name != ACCOUNTS:  # SQLite's backup writes it back, never a rename
-                    private = name in SECRET_FILES or mode & 0o077 == 0
-                    cls.write(
-                        cls.kept_beside(path, folder), path.read_bytes(), mode, private=private
-                    )
+            else:
+                # A settings writer can replace the live path independently of the move.
+                with path.open("rb") as source:
+                    data = source.read()
+                    mode = os.fstat(source.fileno()).st_mode & 0o777
+                cls.write(copy, data, PRIVATE_MODE)
+                private = name in SECRET_FILES or mode & 0o077 == 0
+                cls.write(cls.kept_beside(path, folder), data, mode, private=private)
+            (folder / f"{name}.mode").write_text(f"{mode:o}")
         return {"ok": True}
 
     @classmethod
