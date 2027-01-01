@@ -1,6 +1,7 @@
 """Promotion compares downloaded bytes and the complete asset inventory."""
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -169,7 +170,9 @@ INTEL_APP = "Ragon-0.9.12-x64-preview.dmg"
         ("0.9.13", None, True),
     ],
 )
-def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, version, absent, stages):
+def test_the_stage_step_misses_no_file_of_the_last_release(
+    tmp_path, version, absent, stages, latest="v0.9.11.1"
+):
     """scripts/stage_candidate.sh itself, GitHub replaced by the file names of v0.9.11.1.
 
     The switch that let 0.9.12 go out without its Intel Mac app is set, and changes nothing now.
@@ -210,13 +213,25 @@ def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, version, ab
     notes = ROOT / "specs/DREAMFERENCE_RELEASE_0.9.12.md"
     shutil.copy(notes, tmp_path / f"specs/DREAMFERENCE_RELEASE_{version}.md")
     (tmp_path / "old-names").write_text("\n".join(old) + "\n")
+    # Neither a draft nor a pre-release is the release before this one.
+    stable = [
+        {"tag_name": tag, "draft": False, "prerelease": False}
+        for tag in dict.fromkeys([latest, "v0.9.9", "v0.9.11.1", "v0.9.10"])
+    ]
+    unfit = [
+        {"tag_name": "v0.9.11.2", "draft": True, "prerelease": False},
+        {"tag_name": "v0.9.11.3", "draft": False, "prerelease": True},
+    ]
+    (tmp_path / "releases").write_text(json.dumps(unfit + stable))
     gh = tmp_path / "bin/gh"
     gh.parent.mkdir()
     gh.write_text(
         "#!/bin/sh\n"
         'case "$*" in\n'
-        "  *tagName*) echo v0.9.11.1 ;;\n"
-        '  *"--json assets"*) cat old-names ;;\n'
+        f"  *tagName*) echo {latest} ;;\n"
+        '  "api --paginate "*) jq -r "$5" releases ;;\n'
+        '  "release view v0.9.11.1 "*"--json assets"*) cat old-names ;;\n'
+        '  *"--json assets"*) echo "only-in-$3" ;;\n'
         '  "release create "*) echo "$*" > created ;;\n'
         "esac\n"
     )
@@ -244,3 +259,12 @@ def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, version, ab
         assert INTEL_APP.replace("0.9.12", version) in created
     else:
         assert f"Missing against v0.9.11.1: {absent}." in done.stdout
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6786: staging compares with Latest, newer or not")
+@pytest.mark.parametrize(
+    ("version", "latest"), [("0.9.12", "v0.9.13"), ("0.9.12", "v0.9.12.1"), ("0.9.13", "v0.9.14")]
+)
+def test_a_newer_release_is_not_the_one_before_a_candidate(tmp_path, version, latest):
+    """#6786: another version published meanwhile does not change what staging compares with."""
+    test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, version, None, True, latest)
