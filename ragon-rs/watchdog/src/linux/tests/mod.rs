@@ -466,3 +466,30 @@ fn the_computer_is_restarted_by_one_fixed_command_and_only_while_it_may_be() {
         assert_eq!(computer.escalate(reboot), RequestResult::Failed);
     }
 }
+
+/// No timer of the hardware resets the computer, and the page says so (W4).
+#[test]
+#[ignore = "bug #5182"]
+fn the_page_says_that_there_is_no_hardware_reset_timer() {
+    use crate::Probes;
+    use crate::repair::Repairs;
+    use crate::status::{Status, respond};
+    let home = tempfile::tempdir().unwrap();
+    let repairs = Repairs::new(Linux::new(home.path().to_owned()));
+    (&repairs).observe();
+    let status = Status {
+        report: Probes::report(&&repairs),
+        ..Status::default()
+    };
+    let bound = "127.0.0.1:3197".parse().unwrap();
+    let request = b"GET / HTTP/1.1\r\nHost: 127.0.0.1:3197\r\n\r\n";
+    let page = String::from_utf8(respond(bound, request, &status)).unwrap();
+    let (_, unavailable) = page
+        .split_once("<h2>Unavailable on this computer</h2>")
+        .unwrap();
+    let (unavailable, _) = unavailable.split_once("</ul>").unwrap();
+    assert!(
+        unavailable.contains("<li>hardware reset timer</li>"),
+        "{page}"
+    );
+}
