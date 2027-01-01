@@ -296,6 +296,19 @@ fn help_uses_the_launcher_commands_own_usage() {
 }
 
 #[test]
+#[ignore = "bug #5908: launcher subcommands reject their help flags"]
+fn apps_refine_and_sidecars_show_command_help() {
+    for command in ["apps", "refine", "sidecars"] {
+        for flag in ["--help", "-h"] {
+            let run = ragon(&home(), &[command, flag]);
+            assert_eq!(run.code, Some(0), "{command} {flag}: {}{}", run.out, run.err);
+            let usage = format!("usage: ragon {command} ");
+            assert!(run.out.starts_with(&usage), "{command} {flag}: {}", run.out);
+        }
+    }
+}
+
+#[test]
 fn doctor_preamble_stays_off_with_flags_before_or_after_doctor() {
     for flag in ["--help", "-h", "--version", "-V", "--json"] {
         for words in [[flag, "doctor"], ["doctor", flag]] {
