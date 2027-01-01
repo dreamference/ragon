@@ -65,12 +65,17 @@ fn replace_keeping_access(target: &Path, staging: &Path, mut new: std::fs::File,
     let backup = staging.with_extension("old");
     let written = new.write_all(contents);
     drop(new);
-    written.and_then(|()| replace_file(target, staging)).map_err(|error| after_failure(target, staging, &backup, error))
+    written
+        .and_then(|()| replace_file(target, staging, &backup))
+        .map_err(|error| after_failure(target, staging, &backup, error))?;
+    let _ = std::fs::remove_file(&backup);
+    Ok(())
 }
 
 /// `ReplaceFileW` gives the new file the replaced one's access list and attributes.
+/// Without a backup name it can fail with the old file already gone.
 #[cfg(windows)]
-fn replace_file(target: &Path, staging: &Path) -> io::Result<()> {
+fn replace_file(target: &Path, staging: &Path, backup: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     // Declared here: one call does not warrant another dependency.
     #[link(name = "kernel32")]
@@ -85,19 +90,28 @@ fn replace_file(target: &Path, staging: &Path) -> io::Result<()> {
         ) -> i32;
     }
     let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
-    let (replaced, replacement) = (wide(target), wide(staging));
-    // SAFETY: both names end in a zero and live through the call; the other pointers may be null.
+    let (replaced, replacement, backup) = (wide(target), wide(staging), wide(backup));
+    // SAFETY: the names end in a zero and live through the call; the other pointers may be null.
     let done = unsafe {
-        ReplaceFileW(replaced.as_ptr(), replacement.as_ptr(), std::ptr::null(), 0, std::ptr::null(), std::ptr::null())
+        ReplaceFileW(replaced.as_ptr(), replacement.as_ptr(), backup.as_ptr(), 0, std::ptr::null(), std::ptr::null())
     };
     if done == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
-/// Clears up after a replacement that failed.
+/// Puts the old file back when it only has the backup name, and removes the new one. Where that is
+/// not possible both stay, and the error names them.
 #[cfg(any(windows, test))]
-fn after_failure(_target: &Path, staging: &Path, _backup: &Path, error: io::Error) -> io::Error {
-    let _ = std::fs::remove_file(staging);
-    error
+fn after_failure(target: &Path, staging: &Path, backup: &Path, error: io::Error) -> io::Error {
+    if backup.exists() && !target.exists() {
+        let _ = std::fs::rename(backup, target);
+    }
+    if target.exists() && !backup.exists() {
+        let _ = std::fs::remove_file(staging);
+        return error;
+    }
+    let left: Vec<String> =
+        [backup, staging].iter().filter(|path| path.exists()).map(|path| path.display().to_string()).collect();
+    io::Error::new(error.kind(), format!("{error}; the text is kept in {}", left.join(" and ")))
 }
 
 /// Owner, mode, then every attribute, the access list among them.
@@ -326,7 +340,6 @@ mod recovery_tests {
     }
 
     #[test]
-    #[ignore = "bug #6204"]
     fn a_half_done_replacement_puts_the_old_file_back() {
         let (target, staging, backup) = half_replaced("kept-half-done");
         let error = after_failure(&target, &staging, &backup, failure());
@@ -336,7 +349,6 @@ mod recovery_tests {
     }
 
     #[test]
-    #[ignore = "bug #6204"]
     fn a_half_done_replacement_keeps_both_when_another_file_took_the_name() {
         let (target, staging, backup) = half_replaced("kept-name-taken");
         std::fs::write(&target, "another writer").unwrap();
@@ -375,7 +387,6 @@ mod windows_tests {
     /// #6204: another program takes the file's name in the moment it is free, so `ReplaceFileW` fails
     /// half done. The old text must still be somewhere.
     #[test]
-    #[ignore = "bug #6204"]
     fn a_name_taken_halfway_loses_no_text() {
         let dir = scratch("kept-taken-halfway");
         let target = dir.join("mine.toml");
