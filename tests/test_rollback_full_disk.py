@@ -148,7 +148,6 @@ def test_a_node_restore_on_a_full_disk_puts_the_files_back(
     assert names(live) == ["node.toml", "primary.key"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6831: an atomic update can split the snapshot copies")
 def test_a_node_snapshot_keeps_one_revision_for_full_disk_restore(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
