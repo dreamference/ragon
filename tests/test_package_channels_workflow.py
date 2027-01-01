@@ -67,6 +67,37 @@ def test_a_published_stable_release_is_installed_from_its_channels() -> None:
     }
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6884: release does not require the AMD receipt")
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a step of an Ubuntu job")
+@pytest.mark.parametrize("case", ["valid", "missing", "old-head", "old-version", "skipped"])
+def test_the_release_requires_this_candidates_amd_install(case: str) -> None:
+    jobs = yaml.safe_load((WORKFLOWS / "release.yml").read_text(encoding="utf-8"))["jobs"]
+    (gate,) = [s for s in jobs["validate"]["steps"] if s.get("name") == "Require AMD install proof"]
+    assert "if" not in gate
+    assert "validate" in jobs["release"]["needs"]
+    head = "a" * 40
+    version = "0.9.13"
+    receipt = (
+        "AMD_LINUX_RELEASE_RECEIPT PASS "
+        f"version={'0.9.12' if case == 'old-version' else version} "
+        f"head={'b' * 40 if case == 'old-head' else head} "
+        f"install={'skipped' if case == 'skipped' else 'ok'}"
+    )
+    result = subprocess.run(
+        ["bash", "-e", "-c", gate["run"]],
+        env={
+            "VERSION": version,
+            "GITHUB_SHA": head,
+            "AMD_RECEIPT": receipt if case != "missing" else "",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert (result.returncode == 0) == (case == "valid"), result.stdout + result.stderr
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a step of an Ubuntu job")
 @pytest.mark.parametrize(
     ("published", "previous"),

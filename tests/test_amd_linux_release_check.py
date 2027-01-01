@@ -50,6 +50,8 @@ FAKE_INSTALL = r"""#!/bin/bash
 [[ " $* " == *" --no-model "* ]] || note "install.sh starts a server on port 8000"
 if [ -z "${FAKE_NO_ADMIN:-}" ]; then
   mkdir -p "$HOME/.local/bin"; cp "$FAKE_ADMIN_SRC" "$HOME/.local/bin/ragon-admin"
+  printf '#!/bin/bash\necho ragon %s\n' "${FAKE_RAGON_VERSION:-}" > "$HOME/.local/bin/ragon"
+  chmod +x "$HOME/.local/bin/ragon"
 fi
 fire install
 [ -z "${FAKE_INSTALL_RACE:-}" ] || echo "$FAKE_INSTALL_RACE" >> "$FAKE_BOX/containers"
@@ -485,6 +487,38 @@ def test_a_server_that_lists_the_model_but_cannot_answer_fails_the_check(box, br
     asked = json.loads((tmp / "boxstate" / "asked").read_text())
     assert asked["model"] == MODEL and "17 times 23" in asked["messages"][0]["content"]
     assert _holds(tmp) == NOTHING_LEFT
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6884: accepts an incorrect answer mentioning 391")
+@pytest.mark.parametrize("answer", ["391 is wrong, the answer is 401", "391.5", "-391"])
+def test_a_mention_of_391_is_not_the_answer(box, answer):
+    env, _, tmp = box
+    out = _run({**env, "FAKE_ANSWER": answer}, tmp)
+    assert out.returncode != 0, out.stdout
+    assert "install=FAIL(" in out.stdout
+    assert _holds(tmp) == NOTHING_LEFT
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6884: no candidate-bound install receipt")
+@pytest.mark.parametrize("installed", ["0.9.13+g123456789abc", "0.9.12+g123456789abc"])
+def test_a_release_receipt_requires_the_installed_candidate(box, installed):
+    env, _, tmp = box
+    head = "123456789abc" * 3 + "1234"
+    out = _run(
+        {**env, "FAKE_RAGON_VERSION": installed},
+        tmp,
+        "--release-version",
+        "0.9.13",
+        "--release-head",
+        head,
+    )
+    receipt = f"AMD_LINUX_RELEASE_RECEIPT PASS version=0.9.13 head={head} install=ok"
+    if installed.startswith("0.9.13"):
+        assert out.returncode == 0, out.stdout
+        assert out.stdout.splitlines()[-1] == receipt
+    else:
+        assert out.returncode != 0 and "install=FAIL(" in out.stdout
+        assert receipt not in out.stdout
 
 
 @pytest.mark.parametrize("answer", ["**391**", "17 * 23 = 391."])
