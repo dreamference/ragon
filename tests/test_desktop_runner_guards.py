@@ -58,10 +58,18 @@ def test_desktop_proof_reports_missing_xkbcomp(tmp_path):
     xvfb_run.chmod(0o755)
     completed = subprocess.run(
         [
-            "bash", "-ec", 'source "$1"; prepare_linux_desktop_runtime "$2"',
-            "--", str(common), str(xvfb_run),
+            "bash",
+            "-ec",
+            'source "$1"; prepare_linux_desktop_runtime "$2"',
+            "--",
+            str(common),
+            str(xvfb_run),
         ],
-        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "RUN_EVIDENCE": str(tmp_path)},
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "RUN_EVIDENCE": str(tmp_path),
+        },
         capture_output=True,
         text=True,
         check=False,
