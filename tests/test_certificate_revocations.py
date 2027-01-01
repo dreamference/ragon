@@ -1,0 +1,118 @@
+"""The revocation list past its end, and what stays refused (CT-21): the root helper's part."""
+
+import subprocess
+from datetime import timedelta
+
+import pytest
+from certificate_clock import certificate_clock as certificate_clock
+from cryptography import x509
+
+from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
+from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
+from tests.test_certificate_authority_life import DAY, Cluster
+from tests.test_certificate_authority_life import cluster as cluster
+from tests.test_cluster_certificates import NODE, OTHER
+from tests.test_cluster_certificates import pytestmark as pytestmark
+
+LIST_LIFE = "'36500 days'"
+NEW_KEY = NodeCertificateReceiver.new_key
+REQUEST = NodeCertificateReceiver.request_for
+
+
+def _list(trust: str) -> tuple[int, set[int], x509.CertificateRevocationList]:
+    made = NodeCertificateReceiver.parse_trust(trust)[1]
+    return NodeCertificateReceiver.list_number(made), {row.serial_number for row in made}, made
+
+
+def _serial(leaf: str) -> int:
+    return x509.load_pem_x509_certificate(leaf.encode()).serial_number
+
+
+def _restore_elsewhere(cluster: Cluster) -> str:
+    """Backs the authority up and puts it on a new machine, as a restore does."""
+    opener = cluster.folder / "opener"
+    opener.write_bytes(NEW_KEY())
+    command = ["openssl", "req", "-x509", "-key", str(opener), "-subj", "/CN=backup"]
+    made = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    ClusterAuthority.backup_key(made)
+    sealed = ClusterAuthority.export()
+    cluster.move("restored")
+    return ClusterAuthority.restore(opener.read_text(), sealed)
+
+
+def test_past_the_old_lists_end_a_member_connects_and_a_removed_one_is_refused(cluster):
+    member = cluster.sign(NEW_KEY())
+    removed = ClusterAuthority.sign_node(OTHER, REQUEST(NEW_KEY()))
+    with cluster.earlier_helper(LIST_LIFE, "'400 days'"):
+        old = ClusterAuthority.revoke_node(OTHER)
+
+    cluster.clock.advance(401 * DAY)  # the machine was off
+    assert "CRL has expired" in cluster.refusal(old, member)
+    new = ClusterAuthority.ensure()
+    assert cluster.refusal(new, member) == ""
+    assert "certificate revoked" in cluster.refusal(new, removed)
+    assert _list(new)[0] > _list(old)[0]
+    assert ClusterAuthority.ensure() == new, "a list that is good is not made again"
+
+
+def test_the_list_is_made_again_before_its_end_and_keeps_every_revocation(cluster):
+    """Nobody was removed since. The row stays long after the certificate itself has ended."""
+    removed = ClusterAuthority.sign_node(OTHER, REQUEST(NEW_KEY()))
+    old = ClusterAuthority.revoke_node(OTHER)
+    number, serials, made = _list(old)
+    assert serials == {_serial(removed)}
+    cluster.clock.set(made.next_update_utc - 1001 * DAY)
+    assert _list(ClusterAuthority.ensure())[0] == number
+    for left in (999 * DAY, -100 * DAY):
+        cluster.clock.set(made.next_update_utc - left)
+        new = ClusterAuthority.ensure()
+        before, (number, serials, made) = number, _list(new)
+        assert number > before and serials == {_serial(removed)}
+        assert made.next_update_utc > cluster.clock.now + 1000 * DAY
+        assert cluster.refusal(new, cluster.sign(NEW_KEY())) == ""
+
+
+@pytest.mark.parametrize("where", ["here", "renewed", "restored"])
+def test_a_revoked_key_gets_no_new_certificate(cluster, where):
+    """Whatever name it asks for, and in whatever form it is written."""
+    node, primary = NEW_KEY(), NEW_KEY()
+    ClusterAuthority.sign_node(NODE, REQUEST(node))
+    ClusterAuthority.sign_primary(["ragon.local"], REQUEST(primary))
+    ClusterAuthority.revoke_node(NODE)
+    trust = ClusterAuthority.revoke_primary()
+    if where == "renewed":
+        cluster.clock.advance(timedelta(days=29 * 365))
+        assert ClusterAuthority.ensure() != trust
+    if where == "restored":
+        restored = _restore_elsewhere(cluster)
+        assert _list(restored)[0] > _list(trust)[0] and _list(restored)[1] == _list(trust)[1]
+
+    for key in (node, primary):
+        (cluster.folder / "key").write_bytes(key)
+        short = cluster.folder / "short"
+        files = ["-in", str(cluster.folder / "key"), "-out", str(short)]
+        command = ["openssl", "ec", *files, "-conv_form", "compressed"]
+        subprocess.run(command, capture_output=True, check=True)
+        compressed = subprocess.run(
+            ["openssl", "req", "-new", "-key", str(short), "-subj", "/CN=x"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for request in (REQUEST(key), compressed):
+            with pytest.raises(ClusterAuthorityError, match="revoked"):
+                ClusterAuthority.sign_node(NODE, request)
+            with pytest.raises(ClusterAuthorityError, match="revoked"):
+                ClusterAuthority.sign_primary(["ragon.local"], request)
+    # A member that was removed may be added again: it makes a new key.
+    assert cluster.refusal(ClusterAuthority.ensure(), cluster.sign(NEW_KEY())) == ""
+
+
+def test_the_number_never_falls_when_the_clock_does(cluster):
+    numbers = [_list(ClusterAuthority.ensure())[0]]
+    for days in (40000, -40000, -365, 365):
+        cluster.clock.advance(days * DAY)
+        numbers.append(_list(ClusterAuthority.ensure())[0])
+        cluster.sign(NEW_KEY())
+        numbers.append(_list(ClusterAuthority.revoke_node(NODE))[0])
+    assert numbers == sorted(numbers) and numbers[-1] > numbers[0]

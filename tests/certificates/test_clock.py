@@ -109,7 +109,8 @@ def test_the_copied_helper_sees_jumps_and_recovery_in_one_environment(
         assert result.returncode == 0, result.stderr
         certificate = x509.load_pem_x509_certificate((authority.ca / "ca.pem").read_bytes())
         assert certificate.not_valid_before_utc == certificate_clock.now - timedelta(days=1)
-        assert certificate.not_valid_after_utc == certificate_clock.now + timedelta(days=3650)
+        thirty_years_on = certificate_clock.now.replace(year=certificate_clock.now.year + 30)
+        assert certificate.not_valid_after_utc == thirty_years_on
 
 
 def test_process_env_supplies_the_moving_timestamp_to_a_stand_in(
