@@ -11,7 +11,10 @@ start_run 6645 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 export_codex
 cd "$fixture/src/codex-rs"
 name=night::tests::empty_client_queue_suggests_sending_to_the_primary
-cargo test --profile ci-test -p ragon-launcher --lib -j "${CARGO_BUILD_JOBS:-4}" \
+# An empty HOME makes a node or a ragon-admin box a client for this one test, so it cannot skip.
+mkdir -p "$fixture/home"
+env HOME="$fixture/home" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+    cargo test --profile ci-test -p ragon-launcher --lib -j "${CARGO_BUILD_JOBS:-4}" \
     -- --exact "$name" 2>&1 | tee "$RUN_EVIDENCE/regression.log"
 expect_cargo_pass "$RUN_EVIDENCE/regression.log" "$name"
 cargo test --profile ci-test -p ragon-launcher --lib -j "${CARGO_BUILD_JOBS:-4}" \

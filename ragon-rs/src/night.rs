@@ -1607,7 +1607,10 @@ mod tests {
     #[test]
     fn empty_client_queue_suggests_sending_to_the_primary() {
         let (repo, dir) = repo("empty-client");
-        assert!(!runner_present(), "the fixture must be a client without a runner");
+        if runner_present() {
+            eprintln!("skipped: this machine has a Night Shift runner, so it is not a client");
+            return;
+        }
         let (lines, failed) = run_as_client(&dir, Request::List, &repo);
         assert!(!failed, "{lines:?}");
         assert!(lines[0].starts_with("No Night Shift tasks for this repository."), "{lines:?}");
