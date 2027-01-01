@@ -488,7 +488,13 @@ describe("desktop automations bridge", () => {
           fs.writeFileSync(state, JSON.stringify({ last_tick_ms: Date.now() + 6 * 60_000 }));
           await expect(automationsRequest(codexHome, home, "POST", "/api/automations", DAILY, undefined, platform)).rejects.toThrow(why);
           fs.writeFileSync(state, JSON.stringify({ last_tick_ms: Date.now() + 3 * 60_000 }));
-          await expect(automationsRequest(codexHome, home, "POST", "/api/automations", DAILY, undefined, platform)).resolves.toBeTruthy();
+          const request = automationsRequest(codexHome, home, "POST", "/api/automations", DAILY, undefined, platform);
+          // The store lock follows the real host: on Windows a local write is refused (bug #5938).
+          if (process.platform === "win32") {
+            await expect(request).rejects.toMatchObject({ status: 503, message: expect.stringContaining("lock the store") });
+          } else {
+            await expect(request).resolves.toBeTruthy();
+          }
         } finally {
           cleanup();
         }
@@ -1317,7 +1323,7 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it.fails("#5938 Windows fallback refuses edits without the store lock", async () => {
+  it("#5938 Windows fallback refuses edits without the store lock", async () => {
     const { home, codexHome, cleanup } = tempHome();
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     try {

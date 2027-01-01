@@ -387,6 +387,9 @@ function posixLockCommands(): Array<[string, string[]]> {
  * this process until closed, failing closed (503) if the lock times out or cannot be acquired.
  */
 function openStoreLockFd(codexHome: string): number {
+  if (process.platform === "win32") {
+    throw new HttpStatusError(503, "Local automation edits need ragon web on Windows to lock the store.");
+  }
   const sidecars = path.join(codexHome, "ragon-automations");
   privateDir(sidecars);
   const lockPath = path.join(sidecars, ".lock");
@@ -397,28 +400,26 @@ function withStoreLock<T>(codexHome: string, alreadyLocked: boolean, fn: () => T
   if (alreadyLocked) return fn();
   const fd = openStoreLockFd(codexHome);
   try {
-    if (process.platform !== "win32") {
-      let locked = false;
-      for (const [cmd, args] of posixLockCommands()) {
-        const res = spawnSync(cmd, args, {
-          stdio: ["ignore", "ignore", "ignore", fd],
-        });
-        if (res.error) {
-          const code = (res.error as NodeJS.ErrnoException).code;
-          if (code === "ENOENT" || code === "EACCES") continue;
-          throw new HttpStatusError(503, "automations store lock failed");
-        }
-        if (res.status === 0) {
-          locked = true;
-          break;
-        }
-        if ((cmd === "flock" && res.status === 1) || res.status === 75) {
-          throw new HttpStatusError(503, "automations store lock timed out");
-        }
+    let locked = false;
+    for (const [cmd, args] of posixLockCommands()) {
+      const res = spawnSync(cmd, args, {
+        stdio: ["ignore", "ignore", "ignore", fd],
+      });
+      if (res.error) {
+        const code = (res.error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "EACCES") continue;
+        throw new HttpStatusError(503, "automations store lock failed");
       }
-      if (!locked) {
-        throw new HttpStatusError(503, "automations store lock unavailable");
+      if (res.status === 0) {
+        locked = true;
+        break;
       }
+      if ((cmd === "flock" && res.status === 1) || res.status === 75) {
+        throw new HttpStatusError(503, "automations store lock timed out");
+      }
+    }
+    if (!locked) {
+      throw new HttpStatusError(503, "automations store lock unavailable");
     }
     return fn();
   } finally {
@@ -455,24 +456,22 @@ function runLockCommandAsync(cmd: string, args: string[], fd: number): Promise<"
 async function withStoreLockAsync<T>(codexHome: string, fn: () => T): Promise<T> {
   const fd = openStoreLockFd(codexHome);
   try {
-    if (process.platform !== "win32") {
-      let locked = false;
-      for (const [cmd, args] of posixLockCommands()) {
-        const outcome = await runLockCommandAsync(cmd, args, fd);
-        if (outcome === "locked") {
-          locked = true;
-          break;
-        }
-        if (outcome === "timed_out") {
-          throw new HttpStatusError(503, "automations store lock timed out");
-        }
-        if (outcome === "failed") {
-          throw new HttpStatusError(503, "automations store lock failed");
-        }
+    let locked = false;
+    for (const [cmd, args] of posixLockCommands()) {
+      const outcome = await runLockCommandAsync(cmd, args, fd);
+      if (outcome === "locked") {
+        locked = true;
+        break;
       }
-      if (!locked) {
-        throw new HttpStatusError(503, "automations store lock unavailable");
+      if (outcome === "timed_out") {
+        throw new HttpStatusError(503, "automations store lock timed out");
       }
+      if (outcome === "failed") {
+        throw new HttpStatusError(503, "automations store lock failed");
+      }
+    }
+    if (!locked) {
+      throw new HttpStatusError(503, "automations store lock unavailable");
     }
     return fn();
   } finally {
