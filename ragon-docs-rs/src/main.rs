@@ -335,8 +335,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         Command::Remove { name } => {
-            let removed = index::remove_collection(&name)?;
-            writeln!(out, "Removed `{name}` ({}); its index, which held the documents' text, is deleted. The files are untouched.", removed.root.display())?;
+            let (removed, deleted) = index::remove_collection(&name)?;
+            let when = if deleted {
+                "is deleted"
+            } else {
+                "is deleted when the indexing run that is using it ends; searches no longer see it"
+            };
+            writeln!(out, "Removed `{name}` ({}); its index, which held the documents' text, {when}. The files are untouched.", removed.root.display())?;
             if removed.default {
                 writeln!(
                     out,

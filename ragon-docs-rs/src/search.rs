@@ -222,6 +222,7 @@ impl Searcher {
                 .opened
                 .iter()
                 .position(|o| o.collection.name == collection.name && o.stamp == now)
+                .filter(|_| !store::removal_mark(&path).exists())
             {
                 let mut opened = self.opened.swap_remove(index);
                 opened.collection = collection.clone();

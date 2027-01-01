@@ -258,6 +258,7 @@ pub fn run_with_lock_wait(
     if host::flock(&lock, wait_for_lock).is_err() {
         bail!("another ragon-docs index run is in progress");
     }
+    finish_removals();
     // `remove` takes no index lock: a collection removed during the wait must stay removed.
     let reloaded;
     let docs = if wait_for_lock {
@@ -273,20 +274,12 @@ pub fn run_with_lock_wait(
             out.push((collection.name.clone(), Outcome::Deferred(reason.into())));
             continue;
         }
-        let _collection_lock = lock_collection(&collection.name)?;
-        // A queued collection may have been removed while another one was being indexed.
-        // Removal takes the same lock, so it cannot delete this database during the run.
-        let current = DocsToml::load()?;
-        let Some(collection) = current.get(&collection.name).filter(|c| c.enabled) else {
-            continue;
-        };
-        let outcome = index_collection(env, collection, rebuild)
-            .unwrap_or_else(|e| Outcome::Failed(format!("{e:#}")));
-        if let Ok(conn) = store::open_rw(&config::db_path(&collection.name)) {
-            let _ = store::set_meta(&conn, "last_status", &outcome.status());
-            let _ = store::set_meta(&conn, "last_run", &now().to_string());
+        // What stops one collection is reported for it; the others are still indexed.
+        match index_configured(env, &collection.name, rebuild) {
+            Ok(Some(outcome)) => out.push((collection.name.clone(), outcome)),
+            Ok(None) => {}
+            Err(e) => out.push((collection.name.clone(), Outcome::Failed(format!("{e:#}")))),
         }
-        out.push((collection.name.clone(), outcome));
     }
     if let Some(name) = only {
         match docs.get(name) {
@@ -300,31 +293,117 @@ pub fn run_with_lock_wait(
     Ok(out)
 }
 
-/// Uses a stable file beside the database, since removal unlinks the database itself.
-fn lock_collection(name: &str) -> Result<std::fs::File> {
+/// Indexes the collection `name` as `docs.toml` has it now. Nothing when it was removed or
+/// disabled since the run began, or removed while it was being indexed.
+fn index_configured(env: &Env, name: &str, rebuild: bool) -> Result<Option<Outcome>> {
     collections::validate_name(name)?;
+    let db = config::db_path(name);
+    let lock = open_collection_lock(&db)?;
+    host::flock(&lock, true)?;
+    // Under the lock of `docs.toml`, so that a removal is seen whole: its mark and its entry.
+    let (_, collection) = DocsToml::update(|docs| {
+        if store::removal_mark(&db).exists() {
+            delete_index(&db)?;
+        }
+        Ok(docs.get(name).filter(|c| c.enabled).cloned())
+    })?;
+    let Some(collection) = collection else {
+        return Ok(None);
+    };
+    let outcome = index_collection(env, &collection, rebuild)
+        .unwrap_or_else(|e| Outcome::Failed(format!("{e:#}")));
+    let removed = store::removal_mark(&db).exists();
+    if !removed {
+        if let Ok(conn) = store::open_rw(&db) {
+            let _ = store::set_meta(&conn, "last_status", &outcome.status());
+            let _ = store::set_meta(&conn, "last_run", &now().to_string());
+        }
+    }
+    drop(lock);
+    // Looked for again now that the lock is free: a removal that found it held left its mark first.
+    let removed = removed || store::removal_mark(&db).exists();
+    finish_removal(&db)?;
+    Ok((!removed).then_some(outcome))
+}
+
+/// A stable file beside the database, since removal unlinks the database itself. It stays: a lock
+/// on an unlinked file would exclude nobody.
+fn open_collection_lock(db: &Path) -> Result<std::fs::File> {
     store::create_private_dir(&config::docs_dir())?;
-    let lock = std::fs::OpenOptions::new()
+    let path = db.with_extension("db.lock");
+    std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(config::db_path(name).with_extension("db.lock"))?;
-    host::flock(&lock, true)?;
-    Ok(lock)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))
 }
 
-/// Removes the configuration and the index after any active writer has finished.
-pub fn remove_collection(name: &str) -> Result<Collection> {
-    if DocsToml::load()?.get(name).is_none() {
-        bail!("no collection named `{name}`");
-    }
-    let _lock = lock_collection(name)?;
-    let (_, removed) = DocsToml::update(|docs| docs.remove(name))?;
+/// Removes a collection from `docs.toml` and deletes its index, without waiting for a run that is
+/// indexing it: that run, or the next one or removal if it is killed, deletes the index then, and
+/// no reader opens it meanwhile. Returns the collection and whether its index is deleted already.
+pub fn remove_collection(name: &str) -> Result<(Collection, bool)> {
     let db = config::db_path(name);
-    remove_if_present(&db)?;
-    remove_database_sidecars(&db)?;
-    Ok(removed)
+    if collections::validate_name(name).is_err() {
+        // Written into docs.toml by hand. No run indexes it, so nothing holds its index; a name that
+        // is a path names no file of ours.
+        let (_, removed) = DocsToml::update(|docs| docs.remove(name))?;
+        if Path::new(name).file_name() == Some(name.as_ref()) {
+            delete_index(&db)?;
+        }
+        return Ok((removed, true));
+    }
+    let (_, removed) = DocsToml::update(|docs| {
+        let removed = docs.remove(name)?;
+        store::create_private_dir(&config::docs_dir())?;
+        let mark = store::removal_mark(&db);
+        std::fs::write(&mark, "").with_context(|| format!("writing {}", mark.display()))?;
+        Ok(removed)
+    })?;
+    let deleted = finish_removal(&db)?;
+    finish_removals();
+    Ok((removed, deleted))
+}
+
+/// Deletes the index at `db` if its collection was removed and no run holds it. Whether no removal
+/// waits any more.
+fn finish_removal(db: &Path) -> Result<bool> {
+    let mark = store::removal_mark(db);
+    if !mark.exists() {
+        return Ok(true);
+    }
+    let lock = open_collection_lock(db)?;
+    if host::flock(&lock, false).is_err() {
+        return Ok(false);
+    }
+    // Another process may have finished it, and a run made a new index, before the lock was ours.
+    if mark.exists() {
+        delete_index(db)?;
+    }
+    Ok(true)
+}
+
+/// Finishes the removals a killed run left. One that cannot be finished keeps its mark for the next
+/// run.
+fn finish_removals() {
+    for entry in std::fs::read_dir(config::docs_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "removed") {
+            let _ = finish_removal(&path.with_extension(""));
+        }
+    }
+}
+
+/// Deletes a database with its journals, then the mark that asked for it.
+fn delete_index(db: &Path) -> Result<()> {
+    remove_if_present(db)?;
+    remove_database_sidecars(db)?;
+    remove_if_present(&store::removal_mark(db))
 }
 
 fn remove_database_sidecars(db: &Path) -> Result<()> {

@@ -229,7 +229,7 @@ pub(crate) fn recover(path: &Path) -> Result<()> {
 /// Opens a database read-only for one read, as queries do ([`begin_read`]): writers wait until
 /// the connection is dropped. None when it does not exist yet.
 pub fn open_ro(path: &Path) -> Result<Option<Connection>> {
-    if !path.is_file() {
+    if !path.is_file() || removal_mark(path).exists() {
         return Ok(None);
     }
     let conn = Connection::open_with_flags(
@@ -245,6 +245,13 @@ pub fn open_ro(path: &Path) -> Result<Option<Connection>> {
         return Ok(None);
     }
     Ok(Some(conn))
+}
+
+/// The file that says the database at `path` belongs to a removed collection and waits for the run
+/// that holds it to let go. Until then it counts as absent for every reader, also when a collection
+/// of the same name was added since.
+pub fn removal_mark(path: &Path) -> std::path::PathBuf {
+    path.with_extension("db.removed")
 }
 
 /// `mkdir -p` with mode 700 on the last component.
