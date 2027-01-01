@@ -398,6 +398,7 @@ class Fixture:
         )
 
         def ready():
+            self.require_running(self.control, "control plane")
             try:
                 status, _, text = self.http("Python", "GET", "/api/instance")
                 return status == 200 and json.loads(text)["setup_required"] == first
@@ -405,6 +406,34 @@ class Fixture:
                 return False
 
         eventually("control plane", ready)
+
+    def require_running(self, container, stage):
+        """Detect a stopped fixture container without revealing its logs."""
+        state = docker("inspect", "-f", "{{.State.Status}}:{{.State.ExitCode}}", container)
+        status = state.stdout.decode().strip()
+        if status == "running:0":
+            return
+        logs = docker("logs", "--tail", "30", container, check=False)
+        captured = (logs.stdout + logs.stderr).decode(errors="replace").lower()
+        symptoms = [
+            symptom
+            for symptom in (
+                "permission denied",
+                "connection refused",
+                "no such host",
+                "no such file",
+                "certificate",
+                "database",
+                "configure",
+                "panic",
+                "address already in use",
+                "network is unreachable",
+                "unsupported",
+                "timed out",
+            )
+            if symptom in captured
+        ]
+        require(False, f"{stage} stopped ({status}); matched diagnostics: {', '.join(symptoms)}")
 
     def stop_control(self):
         """Stop the server cleanly before copying SQLite data."""
