@@ -27,6 +27,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -836,65 +839,155 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def session_cookie(run: Run) -> str:
-    """This machine's sign-in to ragon web: the one-time link `ragon web open` prints, then the
-    `ragon_session` cookie its redirect sets (never printed). Spec: DREAMFERENCE_RAGON_ASK.md
-    ("the URL is exchanged for a session cookie"); `ragon_device` is for a paired device."""
-    proc = subprocess.run(
-        ["ragon", "web", "open", "--print-url"], capture_output=True, text=True, timeout=60
+@contextmanager
+def isolated_web(run: Run) -> Iterator[str]:
+    """Serve the run's signed-in home over loopback HTTPS without changing the node's web service."""
+    env = run.env("home")
+    home = Path(env["CODEX_HOME"])
+    env["HOME"] = str(home)
+    for name in (
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_CACHE_HOME",
+        "RAGON_NODE_DIR",
+        "RAGON_ACCOUNTS_URL",
+    ):
+        env.pop(name, None)
+    tls = home / ".local/share/dreamference/tls"
+    tls.mkdir(parents=True, mode=0o700, exist_ok=True)
+    certificate = tls / "server.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost",
+            "-keyout",
+            str(tls / "server.key"),
+            "-out",
+            str(certificate),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+        check=True,
     )
-    check(proc.returncode == 0, f"ragon web open --print-url exits 0 ({proc.returncode})")
-    link = urllib.parse.urlparse(proc.stdout.strip())
-    opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=run.ctx))
-    status, _, headers = run.http("GET", f"{WEB}{link.path}?{link.query}", opener=opener)
-    pair = headers.get("Set-Cookie", "").split(";")[0]
-    check(
-        status in (302, 303) and pair.startswith("ragon_session="),
-        f"the one-time link sets the sign-in cookie ({status})",
-    )
-    return pair
+    ctx = run.ctx
+    web_ctx = ssl.create_default_context(cafile=str(certificate))
+    accounts_port = str(urllib.parse.urlsplit(ACCOUNTS).port)
+    with subprocess.Popen(
+        ["ragon", "web", "serve", "--port", "0", "--accounts-port", accounts_port],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as server:
+        try:
+            state = home / "web" / "server.json"
+            deadline = time.monotonic() + 30
+            while server.poll() is None and time.monotonic() < deadline:
+                if state.is_file():
+                    bound = json.loads(state.read_text())
+                    if bound["pid"] == server.pid:
+                        web = f"https://localhost:{bound['port']}"
+                        check(f"{web}/" in bound["https_urls"], "the test web server offers HTTPS")
+                        run.ctx = web_ctx
+                        yield web
+                        return
+                time.sleep(0.1)
+            raise Failed("the test web server did not start")
+        finally:
+            run.ctx = ctx
+            if server.poll() is None:
+                server.terminate()
+                try:
+                    server.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
 
 
 def cmd_web(run: Run) -> None:
     """E8 over HTTP: the sign-in page, its login API, the Account page and the API it calls."""
+    with isolated_web(run) as web:
+        check_web_signin(run, web)
+
+
+def check_web_signin(run: Run, web: str) -> None:
+    """Drive the browser sign-in requests and verify the resulting Account access."""
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoRedirect(), urllib.request.HTTPSHandler(context=run.ctx)
+    )
+    request = partial(run.http, opener=opener)
     for path in ("/signin", "/signin.js"):
-        status, _, _ = run.http("GET", WEB + path)
+        status, _, _ = request("GET", web + path)
         check(status == 200, f"ragon web {path} answers 200")
-    status, _, _ = run.http("GET", f"{WEB}/account")
+    status, _, _ = request("GET", f"{web}/account")
     check(status == 401, f"ragon web /account answers 401 without the sign-in cookie ({status})")
-    cookie = session_cookie(run)
-    for path in ("/account", "/account.js"):
-        status, _, _ = run.http("GET", WEB + path, headers={"Cookie": cookie})
-        check(status == 200, f"ragon web {path} answers 200 with the sign-in cookie ({status})")
-    status, body, _ = run.http(
+    access = f"{web}/api/admin/v1/access"
+    origin = {"Origin": web}
+    login = {"username": run.user, "create": False, "remember_device": True}
+    status, _, _ = request(
         "POST",
-        f"{WEB}/api/auth/login",
-        {"username": run.user, "password": "wrong-" + secrets.token_hex(4), "create": False},
+        f"{access}/logins",
+        {**login, "password": "wrong-" + secrets.token_hex(4)},
+        headers=origin,
     )
     check(status in (400, 401, 403), f"the login form refuses a wrong password ({status})")
-    status, body, _ = run.http(
+    status, body, headers = request(
         "POST",
-        f"{WEB}/api/auth/login",
-        {"username": run.user, "password": run.secret("pass"), "create": False},
+        f"{access}/logins",
+        {**login, "password": run.secret("pass")},
+        headers=origin,
     )
     token = body.get("access_token") if isinstance(body, dict) else None
-    check(status == 200 and bool(token), f"the login form signs the test user in ({status})")
-    status, me, _ = run.http(
-        "GET", f"{WEB}/ragon/v1/users/me", bearer=str(token), headers={"Cookie": cookie}
+    refresh = body.get("refresh_token") if isinstance(body, dict) else None
+    check(
+        status == 200
+        and isinstance(token, str)
+        and bool(token)
+        and isinstance(refresh, str)
+        and bool(refresh),
+        f"the login form signs the test user in ({status})",
     )
+    cookie = headers.get("Set-Cookie", "").split(";", 1)[0]
+    check(
+        bool(re.fullmatch(r"ragon_browser_device(?:_[0-9]+)?=[^;\s]+", cookie)),
+        "the login form sets the browser sign-in cookie",
+    )
+    signed_in = {"Cookie": cookie}
+    status, body, _ = request(
+        "POST",
+        f"{access}/session",
+        {"refresh_token": refresh},
+        bearer=token,
+        headers={**origin, **signed_in},
+    )
+    check(
+        status == 200 and isinstance(body, dict) and body.get("username") == run.user,
+        f"web session handover names the test user ({status})",
+    )
+    for path in ("/account", "/account.js"):
+        status, _, _ = request("GET", web + path, headers=signed_in)
+        check(status == 200, f"ragon web {path} answers 200 with the sign-in cookie ({status})")
+    status, me, _ = request("GET", f"{web}/ragon/v1/users/me", bearer=token, headers=signed_in)
     check(
         status == 200 and isinstance(me, dict) and me.get("username") == run.user,
         "the Account page's /ragon/v1/users/me names the test user",
     )
-    status, _, _ = run.http(
-        "GET", f"{WEB}/ragon/v1/users/me/keys", bearer=str(token), headers={"Cookie": cookie}
-    )
+    status, _, _ = request("GET", f"{web}/ragon/v1/users/me/keys", bearer=token, headers=signed_in)
     check(status == 200, "the Account page's key list answers 200")
-    # The same signed-in browser context as the positive control above: without the cookie the outer
-    # web guard answers 401 before the request reaches the accounts service (server.rs), so a bare
-    # request would pass whatever the accounts service does with the bearer.
-    status, _, _ = run.http(
-        "GET", f"{WEB}/ragon/v1/users/me", bearer=tampered(str(token)), headers={"Cookie": cookie}
+    # Keep the cookie so the outer web guard passes the request to the accounts service.
+    status, _, _ = request(
+        "GET", f"{web}/ragon/v1/users/me", bearer=tampered(str(token)), headers=signed_in
     )
     check(status == 401, f"the Account API refuses a tampered token ({status})")
 

@@ -279,12 +279,6 @@ def test_e0d_reads_the_password_without_a_tty(tmp_path: Path) -> None:
     assert len(adds) == 1 and "setsid -w ragon-admin node user add" in adds[0]
 
 
-def test_e8_expects_the_session_cookie_the_sign_in_link_sets() -> None:
-    text = HELPER.read_text(encoding="utf-8")
-    assert 'startswith("ragon_session=")' in text
-    assert "ragon_device=" not in text.split("def cmd_web", 1)[0].split("def session_cookie", 1)[-1]
-
-
 def test_a_red_fake_run_still_removes_the_test_user(tmp_path: Path) -> None:
     done, calls, evidence = _real(tmp_path, fail=" device ")
     assert done.returncode == 1
@@ -573,7 +567,6 @@ def test_e9_checks_the_signed_in_dashboard_not_the_api() -> None:
         helper.cmd_forgejo(_FakeRun(_forgejo_responder('{"message": "Only signed in user"}')))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5271: web open prints a bare address")
 def test_e8_signs_in_through_the_web_form_and_hands_over_its_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
