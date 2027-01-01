@@ -935,6 +935,7 @@ def accounts_service(tmp_path, checks=None):
     finally:
         service.shutdown()
         thread.join()
+        service.server_close()
 
 
 @contextmanager

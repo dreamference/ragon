@@ -32,22 +32,3 @@
 6951 tests/test_first_sign_in_by_address.py::test_a_one_time_code_signs_in_at_a_primary_reached_by_another_address
 6964 tests/test_accounts_open_faults.py::test_another_account_of_the_primarys_machine_goes_on_when_the_primary_is_back
 6969 tests/test_accounts_open_faults.py::test_the_status_of_a_node_without_accounts_does_not_ask_for_a_sign_in
-6311 desktop/ui/src/appSendOrder.test.tsx::reach the server or come back in the order typed, with their pictures: two sends, every order of events (bug #6311)
-6311 desktop/ui/src/appSendOrder.test.tsx::reach the server or come back in the order typed, with their pictures: three sends, every order of events (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::queues a second message sent while the first is still being sent, and a repeated Enter once (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::goes after it, also when its picture takes longer to store (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::keeps its own picture (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::keeps its own long paste (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::is sent when it has the same words and another picture (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::leaves the refused one in the composer, words and picture (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::comes back after the first when both are refused, before what was typed since (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::does not lend a new chat's first message its picture (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::reaches its chat when another chat is opened meanwhile (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::stays in the composer while a new chat's first message waits (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::comes back after the first when the server refuses both, before what was typed since (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::steers the turn that the first one started, which did not run at its own Enter (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::starts a turn when the one that ran at its Enter has ended, also before that is drawn (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::goes after a new chat's first message, which is not answered yet (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::waits behind /init, whose turn it then finds (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::typed while a command waits for the checkout is not cleared with the command (bug #6311)
-6311 desktop/ui/src/appWorktreeHandoff.test.tsx::typed while a picked command waits is kept when the command is refused (bug #6311)
