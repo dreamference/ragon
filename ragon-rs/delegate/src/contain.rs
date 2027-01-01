@@ -271,15 +271,24 @@ mod supervisor {
 impl Contained {
     pub fn spawn(cmd: &mut Given) -> io::Result<Self> {
         use std::os::unix::process::CommandExt;
-        cmd.configure(|cmd| {
-            cmd.process_group(0);
-        });
         let before = family::Before::now()?;
+        let guard = guard::Guard::start()?;
+        let line = guard.line();
+        cmd.configure(|cmd| {
+            // SAFETY: system calls alone, which is what a forked child may do.
+            unsafe {
+                cmd.pre_exec(move || {
+                    // A session, and so a process group, by which the guard knows its processes.
+                    if libc::setsid() < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    guard::announce(line)
+                });
+            }
+        });
         let mut child = cmd.spawn()?;
-        let held = family::Family::of(child.id() as i32, before)
-            .and_then(|family| Ok((guard::Guard::of(&family)?, family)));
-        match held {
-            Ok((_guard, family)) => Ok(Self { child, family, _guard }),
+        match guard.command() {
+            Ok(own) => Ok(Self { child, family: family::Family::of(own, before), _guard: guard }),
             Err(e) => {
                 // SAFETY: the group is the one this command was started in.
                 unsafe {
@@ -336,23 +345,40 @@ impl Contained {
 }
 
 /// Ends a command's family when this process ends first, on macOS, which has no signal for that and
-/// no job: a forked child that only waits for it.
+/// no job: a forked child that learns who belongs to the command until then. One that has left the
+/// command's session, and whose parent ended between two looks, it cannot tell from a stranger.
 #[cfg(target_os = "macos")]
 mod guard {
     use std::ffi::c_int;
-    use std::io;
+    use std::io::{self, Read};
+    use std::os::fd::{AsRawFd, RawFd};
+    use std::os::unix::net::UnixStream;
     use std::ptr::null_mut;
 
-    use super::family::{Family, unique};
+    use super::family::unique;
     use super::kin::{Kin, PROCESSES, Seen, System};
 
-    pub struct Guard(libc::pid_t);
+    pub struct Guard {
+        pub pid: libc::pid_t,
+        line: UnixStream,
+    }
 
     impl Guard {
-        pub fn of(family: &Family) -> io::Result<Self> {
+        /// Started before the command, which runs nothing until the guard knows it ([`announce`]).
+        pub fn start() -> io::Result<Self> {
+            let (own_end, line) = UnixStream::pair()?;
+            let on: c_int = 1;
+            let size = size_of::<c_int>() as libc::socklen_t;
+            let value = (&raw const on).cast();
+            // A guard that is gone is an error for the command and not its end.
+            // SAFETY: a plain option of this process's own socket.
+            if unsafe { libc::setsockopt(line.as_raw_fd(), libc::SOL_SOCKET, libc::SO_NOSIGPIPE, value, size) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
             // The child must not allocate: it is forked from a process with other threads.
-            let mut kin = Kin::of(family.own, PROCESSES);
-            let mut macos = MacOs { runner: std::process::id() as libc::pid_t, own: family.own, pids: vec![0; PROCESSES] };
+            let mut kin = Kin::with_room(PROCESSES);
+            let runner = std::process::id() as libc::pid_t;
+            let mut macos = MacOs { runner, command: 0, own: 0, pids: vec![0; PROCESSES] };
             // SAFETY: the child makes system calls only, then `_exit`.
             match unsafe { libc::fork() } {
                 -1 => Err(io::Error::last_os_error()),
@@ -360,23 +386,72 @@ mod guard {
                     // What ends the runner's terminal or its group leaves this process alone.
                     libc::setsid();
                     // It holds no pipe open: others wait for their ends.
-                    for fd in 0..65536 {
+                    libc::dup2(own_end.as_raw_fd(), 0);
+                    for fd in 1..65536 {
                         libc::close(fd);
                     }
-                    kin.guard(&mut macos);
+                    if macos.meet() {
+                        kin.guard(macos.own, &mut macos);
+                    }
                     libc::_exit(0)
                 },
-                guard => Ok(Self(guard)),
+                pid => Ok(Self { pid, line }),
             }
         }
+
+        /// What the command is to call [`announce`] with.
+        pub fn line(&self) -> RawFd {
+            self.line.as_raw_fd()
+        }
+
+        /// The number of the command, once it runs.
+        pub fn command(&self) -> io::Result<u64> {
+            let mut own = [0; 8];
+            (&self.line).read_exact(&mut own)?;
+            Ok(u64::from_ne_bytes(own))
+        }
+    }
+
+    /// Tells the guard who the command is and waits until it knows. Both the runner and the guard
+    /// may end at any moment: the command then runs not at all, or with a guard that knows it.
+    ///
+    /// # Safety
+    /// Only in the forked command before its exec: system calls alone.
+    pub unsafe fn announce(line: RawFd) -> io::Result<()> {
+        unsafe {
+            let pid = libc::getpid().to_ne_bytes();
+            let mut own = [0u8; 8];
+            if libc::write(line, pid.as_ptr().cast(), pid.len()) != pid.len() as isize
+                || !fill(line, &mut own)
+            {
+                return Err(io::Error::from_raw_os_error(libc::EPIPE));
+            }
+            Ok(())
+        }
+    }
+
+    /// Reads until `to` is full; `false` when the other end is closed first.
+    unsafe fn fill(from: RawFd, to: &mut [u8]) -> bool {
+        let mut got = 0;
+        while got < to.len() {
+            let rest = &mut to[got..];
+            // SAFETY: the buffer is as long as said.
+            match unsafe { libc::read(from, rest.as_mut_ptr().cast(), rest.len()) } {
+                n if n > 0 => got += n as usize,
+                // SAFETY: the thread's own error number.
+                -1 if unsafe { *libc::__error() } == libc::EINTR => {}
+                _ => return false,
+            }
+        }
+        true
     }
 
     impl Drop for Guard {
         fn drop(&mut self) {
             // SAFETY: this process's own child, waited for only here.
             unsafe {
-                libc::kill(self.0, libc::SIGKILL);
-                while libc::waitpid(self.0, null_mut(), 0) < 0
+                libc::kill(self.pid, libc::SIGKILL);
+                while libc::waitpid(self.pid, null_mut(), 0) < 0
                     && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
                 {}
             }
@@ -386,8 +461,33 @@ mod guard {
     /// System calls alone, nothing allocated.
     struct MacOs {
         runner: libc::pid_t,
+        /// The command, which leads a session.
+        command: libc::pid_t,
         own: u64,
         pids: Vec<i32>,
+    }
+
+    impl MacOs {
+        /// Waits for the command and answers it; `false` when there is none.
+        unsafe fn meet(&mut self) -> bool {
+            let mut pid = [0; 4];
+            // SAFETY: the guard's end of the line is its only open file.
+            if !unsafe { fill(0, &mut pid) } {
+                return false;
+            }
+            self.command = i32::from_ne_bytes(pid);
+            let Some(found) = unique(self.command) else {
+                return false;
+            };
+            self.own = found.id;
+            // Once for the command and once for the runner.
+            let mut twice = [0; 16];
+            twice[..8].copy_from_slice(&found.id.to_ne_bytes());
+            twice[8..].copy_from_slice(&found.id.to_ne_bytes());
+            // SAFETY: as above. Without an answer the command does not run.
+            unsafe { libc::write(0, twice.as_ptr().cast(), twice.len()) };
+            true
+        }
     }
 
     impl System for MacOs {
@@ -404,7 +504,9 @@ mod guard {
             let mut met = 0;
             for pid in self.pids[..n].iter().filter(|pid| **pid > 0) {
                 if let Some(found) = unique(*pid).filter(|found| found.id >= self.own) {
-                    seen[met] = Seen { pid: *pid, id: found.id, parent: found.parent, in_session: false };
+                    // SAFETY: a plain system call.
+                    let in_session = unsafe { libc::getsid(*pid) } == self.command;
+                    seen[met] = Seen { pid: *pid, id: found.id, parent: found.parent, in_session };
                     met += 1;
                 }
             }
@@ -424,7 +526,8 @@ mod guard {
     }
 }
 
-/// What the [`guard`] does, apart from the system it asks. Nothing here allocates after [`Kin::of`].
+/// What the [`guard`] does, apart from the system it asks. Nothing here allocates after
+/// [`Kin::with_room`].
 #[cfg(any(target_os = "macos", test))]
 mod kin {
     /// The processes of one look, at most.
@@ -452,47 +555,79 @@ mod kin {
 
     pub struct Kin {
         seen: Vec<Seen>,
-        known: Vec<u64>,
+        /// Numbers of the family, each with the last look that met it.
+        known: Vec<(u64, u64)>,
         len: usize,
+        looks: u64,
     }
 
     impl Kin {
-        /// The family of the command `own`, with room for `processes` at a time.
-        pub fn of(own: u64, processes: usize) -> Self {
-            let mut known = vec![0; processes];
-            known[0] = own;
-            Self { seen: vec![Seen::default(); processes], known, len: 1 }
+        /// The family of a command, with room for `processes` at a time.
+        pub fn with_room(processes: usize) -> Self {
+            // Those of this look and of the one before.
+            let known = vec![(0, 0); 2 * processes];
+            Self { seen: vec![Seen::default(); processes], known, len: 0, looks: 0 }
         }
 
-        /// Waits for the runner's end, then ends the family.
-        pub fn guard(&mut self, system: &mut impl System) {
+        /// Learns who belongs to the command `own` while the runner lives, then ends them all.
+        pub fn guard(&mut self, own: u64, system: &mut impl System) {
+            self.known[0] = (own, 0);
+            self.len = 1;
             while system.runner_lives() {
-                system.pause(50);
+                self.look(system);
+                system.pause(20);
             }
+            // One look can miss what was started during it by a process that ended during it.
+            let mut nobody = 0;
             for _ in 0..super::ENDS.as_millis() / 5 {
-                if !self.end_known(system) {
+                match self.look(system) {
+                    None => nobody = 0,
+                    Some(n) => {
+                        let ours = self.seen[..n].iter().filter(|found| self.at(found.id).is_some());
+                        let met = ours.map(|found| system.kill(found.pid)).count();
+                        nobody = if met == 0 { nobody + 1 } else { 0 };
+                    }
+                }
+                if nobody == 2 {
                     break;
                 }
                 system.pause(5);
             }
         }
 
-        fn end_known(&mut self, system: &mut impl System) -> bool {
-            let n = system.look(&mut self.seen).unwrap_or(0);
-            let mut met = false;
-            for found in &self.seen[..n] {
-                let is_known = self.known[..self.len].contains(&found.id);
-                if !is_known && !self.known[..self.len].contains(&found.parent) {
-                    continue;
+        fn at(&self, id: u64) -> Option<usize> {
+            self.known[..self.len].iter().position(|(known, _)| *known == id)
+        }
+
+        /// Learns from what runs now. `None`: the system did not tell it, and nothing is forgotten.
+        fn look(&mut self, system: &mut impl System) -> Option<usize> {
+            let n = system.look(&mut self.seen)?;
+            self.looks += 1;
+            // A process can be listed before the one that started it.
+            let mut more = true;
+            while more {
+                more = false;
+                for i in 0..n {
+                    let found = self.seen[i];
+                    if let Some(at) = self.at(found.id) {
+                        self.known[at].1 = self.looks;
+                    } else if self.len < self.known.len() && (found.in_session || self.at(found.parent).is_some()) {
+                        self.known[self.len] = (found.id, self.looks);
+                        self.len += 1;
+                        more = true;
+                    }
                 }
-                if !is_known && self.len < self.known.len() {
-                    self.known[self.len] = found.id;
-                    self.len += 1;
-                }
-                met = true;
-                system.kill(found.pid);
             }
-            met
+            // What one that is gone had started was met by the look after its last.
+            let mut kept = 0;
+            for i in 0..self.len {
+                if self.known[i].1 + 1 >= self.looks {
+                    self.known[kept] = self.known[i];
+                    kept += 1;
+                }
+            }
+            self.len = kept;
+            Some(n)
         }
     }
 }
@@ -531,7 +666,7 @@ mod family {
 
     pub struct Family {
         /// The number of the command.
-        pub own: u64,
+        own: u64,
         before: Before,
         /// Who started whom, of the processes seen that are younger than the command.
         parents: HashMap<u64, u64>,
@@ -602,15 +737,9 @@ mod family {
     }
 
     impl Family {
-        /// Of the command `pid`, a child of this process that was not waited for yet.
-        pub fn of(pid: i32, before: Before) -> io::Result<Self> {
-            let own = unique(pid)
-                .ok_or_else(|| io::Error::other("the system does not say who starts whom"))?;
-            Ok(Self {
-                own: own.id,
-                before,
-                parents: HashMap::new(),
-            })
+        /// Of the command with the number `own`.
+        pub fn of(own: u64, before: Before) -> Self {
+            Self { own, before, parents: HashMap::new() }
         }
 
         /// The processes that may come from the command. One of them may have ended before it was
@@ -931,7 +1060,7 @@ mod tests {
 
         /// Which of the processes still run after the guard has done its work.
         fn left(mut self, room: usize) -> Vec<u64> {
-            Kin::of(COMMAND, room).guard(&mut self);
+            Kin::with_room(room).guard(COMMAND, &mut self);
             self.processes.iter().filter(|p| self.lives(p)).map(|p| p.id).collect()
         }
     }
@@ -955,6 +1084,19 @@ mod tests {
         fn pause(&mut self, _milliseconds: u64) {
             self.now += 1;
         }
+    }
+
+    /// The command waits for its guard, so the guard is the older one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_guard_is_there_before_the_command() {
+        let mut cmd = ragon_safegit::programs::given("/bin/sleep").unwrap();
+        cmd.args(["30"]);
+        let mut contained = super::Contained::spawn(&mut cmd).unwrap();
+        let id = |pid| super::family::unique(pid).unwrap().id;
+        let (guard, command) = (contained._guard.pid, contained.child.id() as i32);
+        assert!(id(guard) < id(command));
+        contained.end(None).unwrap();
     }
 
     const ALWAYS: Range<u32> = 0..u32::MAX;
