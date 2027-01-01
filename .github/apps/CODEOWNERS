@@ -4023,3 +4023,5 @@
 
 /tests/ask_candidate_browser.py @dreamference/quality
 /runs/7263.sh @dreamference/desktop
+
+/tests/test_closed_model_port_fixture.py @dreamference/nodes
