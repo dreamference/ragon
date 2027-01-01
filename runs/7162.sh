@@ -11,14 +11,15 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" CARGO_INCREMENTAL
 cargo test --locked -j "${CARGO_BUILD_JOBS:-4}" \
     --manifest-path "$RUN_REPO/ragon-code-rs/Cargo.toml" --test router index_state_ > "$log" 2>&1 ||
     { tail -n 35 "$log"; exit 1; }
+grep -Eq '^test result: ok\. 6 passed; 0 failed; 0 ignored;' "$log"
+grep -Fxq 'test index_state_damaged_only_status_gives_recovery ... ok' "$log"
 for name in \
     damaged_only_cli_definition_gives_recovery \
-    damaged_only_status_gives_recovery \
     damaged_only_does_not_advertise_ready_tools \
     graph_data_error_preserves_exact_definition \
     status_distinguishes_a_truncated_manifest_from_absence \
     mcp_distinguishes_absent_building_and_damaged
 do
-    expect_cargo_pass "$log" "index_state_$name"
+    grep -Fxq "test index_state_$name - should panic ... ok" "$log"
 done
 finish_run
