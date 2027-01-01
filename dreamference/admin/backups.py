@@ -984,6 +984,9 @@ class AdminBackups:
                 os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
+                # On disk before it gets its name: a power cut must not leave it empty.
+                handle.flush()
+                os.fsync(handle.fileno())
             Path(name).chmod(0o600)
             Path(name).replace(path)
         except BaseException:
@@ -999,6 +1002,7 @@ class AdminBackups:
             with os.fdopen(excl_fd, "wb") as excl_handle:
                 excl_handle.write(data)
                 excl_handle.flush()
+                os.fsync(excl_handle.fileno())
             path.chmod(0o600)
         except BaseException:
             path.unlink(missing_ok=True)
@@ -1032,6 +1036,7 @@ class AdminBackups:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
                 handle.flush()
+                os.fsync(handle.fileno())
             staged.chmod(0o600)
             self._link_or_exclusive(staged, path, data)
         except BaseException:

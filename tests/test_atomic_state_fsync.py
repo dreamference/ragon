@@ -27,9 +27,6 @@ WRITERS = {
     "backup_state": lambda folder: AdminBackups(folder)._save_state({"every": "day"}),
     "backup_archive": lambda folder: AdminBackups(folder)._publish_exclusive(folder / "a", b"data"),
 }
-not_synced = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6101: the backup files are not synced"
-)
 
 
 @pytest.fixture
@@ -47,10 +44,7 @@ def synced(monkeypatch):
     return seen
 
 
-@pytest.mark.parametrize(
-    "writer",
-    [pytest.param(name, marks=not_synced if "backup" in name else ()) for name in WRITERS],
-)
+@pytest.mark.parametrize("writer", WRITERS)
 def test_state_writers_fsync_before_replace_or_link(writer, tmp_path, monkeypatch, synced):
     published = []
 
@@ -73,7 +67,6 @@ def test_state_writers_fsync_before_replace_or_link(writer, tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows publishes by rename, without a link")
-@not_synced
 def test_a_backup_on_a_share_without_hard_links_is_synced(tmp_path, monkeypatch, synced):
     def no_links(*_args, **_kwargs):
         # The copy made next may get the inode of the staged file: only its own sync counts.
