@@ -8,11 +8,12 @@
 - `mirror` on the forge of record only: a plain account whose read token the mirror nodes pull
   with. It sees what any signed-in account sees, so a private repository never reaches a mirror.
 
-Forgejo generates the passwords (`--random-password`), so none is ever on a command line; they are
-read back from its output and never printed by anything but `show_password_once`.
+Forgejo generates the initial passwords (`--random-password`). Recovery uses its loopback API
+so no password is passed on a command line.
 """
 
 import re
+import secrets
 import sys
 from http import HTTPStatus
 from typing import Final
@@ -129,14 +130,48 @@ class ForgeAccounts:
                 )
                 return False, None
             ForgeSettings.write_secret("admin-token", token)
-        if ForgeSettings.read_secret("owner-password"):
-            return True, None
+        with ForgeSettings.state_lock():
+            return cls._ensure_owner()
+
+    @classmethod
+    def _ensure_owner(cls) -> tuple[bool, str | None]:
+        # Only a missing or empty file permits recovery. A read error must not rotate a password.
+        try:
+            if ForgeSettings.secret_path("owner-password").read_text().strip():
+                return True, None
+        except FileNotFoundError:
+            pass
         password = cls.create_user(OWNER, admin=False)
+        if password is None:
+            password = cls._recover_owner()
         if password is None:
             print(f"❌ Could not create the forge's `{OWNER}` account.")
             return False, None
         ForgeSettings.write_secret("owner-password", password)
         return True, password
+
+    @classmethod
+    def _recover_owner(cls) -> str | None:
+        token = cls.admin_token()
+        if token is None:
+            return None
+        status, owner = ForgeContainer.api("GET", f"/users/{OWNER}", token)
+        if (
+            status != HTTPStatus.OK
+            or not isinstance(owner, dict)
+            or owner.get("email") != f"{OWNER}@{EMAIL_DOMAIN}"
+            or owner.get("is_admin") is not False
+            or owner.get("source_id") != 0
+        ):
+            return None
+        password = secrets.token_urlsafe(PASSWORD_LENGTH)[:PASSWORD_LENGTH]
+        status, _ = ForgeContainer.api(
+            "PATCH",
+            f"/admin/users/{OWNER}",
+            token,
+            {"password": password, "must_change_password": False},
+        )
+        return password if status == HTTPStatus.OK else None
 
     @classmethod
     def owner_is_admin(cls) -> bool | None:

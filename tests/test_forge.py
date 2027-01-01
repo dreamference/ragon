@@ -547,12 +547,12 @@ def test_a_running_forge_with_no_token_gets_the_token_and_with_one_is_left_alone
 def test_an_admin_account_made_but_never_kept_still_gets_its_token(monkeypatch):
     # `create` fails because the account exists; the token is made all the same.
     calls = forgejo_replies(monkeypatch, password=None)
+    monkeypatch.setattr(ForgeContainer, "api", classmethod(lambda cls, *args: (404, None)))
     assert ForgeAccounts.ensure() == (False, None), "the owner cannot be made by this stub"
     assert ForgeAccounts.admin_token() == TOKEN
     assert [c[2] for c in calls][:2] == ["create", "generate-access-token"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5971: setup cannot recover an existing owner")
 def test_retry_recovers_an_owner_created_before_its_password_was_kept(monkeypatch):
     ForgeSettings.write_secret("admin-token", TOKEN)
     calls = forgejo_replies(monkeypatch, password=None)
