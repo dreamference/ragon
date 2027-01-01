@@ -94,7 +94,10 @@ def node_without_accounts(claim, tmp_path):
             "DREAMFERENCE_CONFIG_PATH": str(config),
             "DREAMFERENCE_RAGON_GMAIL": "false",
         }
-        node.start_web(port)
+        serve = ["web", "serve", "--port", str(port)]
+        web = stack.enter_context(round_trip.foreground(binary, serve, home, node.env))
+        round_trip.wait_for_web(web, node.codex_home / "web")
+        node.web_port = port
         yield node
 
 
