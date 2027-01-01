@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -145,31 +147,190 @@ def test_the_receipt_holds_verdicts_and_no_text(receipt):
     assert "sk-made-up-key-0001" not in json.dumps(made)
 
 
+# The latest result reaches the release ---------------------------------------------------------------
+
+
+@pytest.fixture
+def variable(tmp_path, monkeypatch):
+    """GitHub's side: a stand-in `gh` that keeps every value the repository variable was given."""
+    bin_dir, values = tmp_path / "bin", tmp_path / "values"
+    bin_dir.mkdir()
+    values.mkdir()
+    (bin_dir / "gh").write_text(
+        "#!/bin/sh\n"
+        f"[ -e {tmp_path}/offline ] && exit 1\n"
+        '[ "$*" = "variable set MESSENGER_LIVE_RECEIPT --repo example/product" ] || exit 9\n'
+        f"n=$(ls {values} | wc -l); cat > {values}/$(printf %03d $n)\n"
+    )
+    (bin_dir / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "receipt-repo").write_text("example/product\n")
+    return lambda: [p.read_text() for p in sorted(values.iterdir())]
+
+
+def test_a_later_red_of_the_same_commit_takes_the_green_away(receipt, variable):
+    assert _gate(receipt(*GREEN)).returncode == 0
+    assert _gate(None, MESSENGER_LIVE_RECEIPT=variable()[-1]).returncode == 0
+    path = receipt(_half("telegram", "fail"), GREEN[1])
+    _refused(_gate(path), "telegram: fail")
+    _refused(_gate(None, MESSENGER_LIVE_RECEIPT=variable()[-1]), "telegram: fail")
+
+
+def test_a_run_withdraws_the_last_green_before_it_asks_anything(receipt, variable):
+    receipt(*GREEN)
+    during = []
+
+    def half(run, *args):
+        during.append(variable()[-1])
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        receipt(half, GREEN[1])
+    _refused(_gate(None, MESSENGER_LIVE_RECEIPT=during[0]), "telegram: missing")
+    assert variable()[-1] == during[0], "a killed run leaves no green behind"
+
+
+def test_a_green_that_cannot_be_withdrawn_is_a_red_run(receipt, variable, tmp_path):
+    receipt(*GREEN)
+    (tmp_path / "offline").touch()
+    path = receipt(*GREEN)
+    _refused(_gate(path), "exit 1")
+
+
+def test_without_a_named_repository_nothing_leaves_the_box(receipt, variable, tmp_path):
+    (tmp_path / "state" / "receipt-repo").unlink()
+    assert _gate(receipt(*GREEN)).returncode == 0
+    assert variable() == []
+
+
 # The workflows' own part ----------------------------------------------------------------------------
-# Proposals until the workflows are wired: the step and the variable's name are the owner's to change.
+
+
+WORKFLOWS = ROOT / ".github" / "workflows"
+GATE_STEP = "Require a green messenger result for this commit"
+E2E_TARGET = re.compile(r"\b(real_\w+):(\d+)")
 
 
 def _workflow(name: str) -> dict:
-    return yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6868: release.yml does not call the gate yet")
+def _release_steps() -> list[dict]:
+    return _workflow("release.yml")["jobs"]["release"]["steps"]
+
+
+def _bash(script: str, cwd: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """Runs a step's script as GitHub does without a `shell:`."""
+    return subprocess.run(
+        ["bash", "-e", "-c", script],
+        cwd=cwd,
+        env={"PATH": os.environ["PATH"], **env},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
 def test_the_release_asks_the_gate_before_it_publishes():
-    steps = _workflow("release.yml")["jobs"]["release"]["steps"]
+    steps = _release_steps()
     asks = [i for i, s in enumerate(steps) if "messenger_release_gate.py" in s.get("run", "")]
     publish = next(i for i, s in enumerate(steps) if s.get("name") == "Publish GitHub release")
     assert asks and asks[0] < publish
     assert "vars.MESSENGER_LIVE_RECEIPT" in json.dumps(steps[asks[0]].get("env", {}))
     assert "continue-on-error" not in steps[asks[0]]
+    # A pre-release is what the check is run against; nothing else goes out without it.
+    assert steps[asks[0]].get("if") == "${{ !inputs.prerelease }}"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6868: the e2e job counts nothing yet")
+@pytest.mark.skipif(sys.platform == "win32", reason="the release job's shell")
+def test_the_release_step_stops_on_every_result_but_a_green_one(receipt, tmp_path):
+    steps = _release_steps()
+    [script] = [s["run"] for s in steps if s.get("name") == GATE_STEP]
+    checkout = next(s for s in steps if s.get("with", {}).get("path") == "source")
+    job = tmp_path / "job"
+    # Only what the job checks out is there.
+    for name in checkout["with"]["sparse-checkout"].split():
+        if (ROOT / name).is_file():
+            (job / "source" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, job / "source" / name)
+    (job / "python3").symlink_to(sys.executable)
+    env = {"GITHUB_SHA": COMMIT, "PATH": f"{job}{os.pathsep}{os.environ['PATH']}"}
+    green = receipt(*GREEN).read_text()
+    assert _bash(script, job, **env, MESSENGER_LIVE_RECEIPT=green).returncode == 0
+    red = receipt(_half("telegram", "fail"), GREEN[1]).read_text()
+    for value in ("", red, green.replace(COMMIT, "b" * 40)):
+        done = _bash(script, job, **env, MESSENGER_LIVE_RECEIPT=value)
+        assert done.returncode == 1 and "messengers:" in done.stdout, done.stdout + done.stderr
+
+
+def test_every_workflow_that_publishes_a_release_asks_the_gate():
+    """The 0.9.12 promotion is older than the rule; the same file for another version is not."""
+    publishes = re.compile(r"gh release (?:create|edit)(?![^\n]*--draft(?:\s|$))[^\n]*")
+    open_paths = []
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for name, job in (_workflow(path.name).get("jobs") or {}).items():
+            runs = [s.get("run", "") for s in job.get("steps", [])]
+            publishing = [
+                i
+                for i, run in enumerate(runs)
+                for call in publishes.findall(run)
+                if "gh release create" in call or "--draft=false" in call
+            ]
+            asked = [i for i, run in enumerate(runs) if "messenger_release_gate.py" in run]
+            if publishing and not (asked and asked[0] < publishing[0]):
+                text = "".join(runs)
+                versions = set(re.findall(r"candidate-(\d+\.\d+\.\d+)-", text))
+                open_paths.append((path.name, name, versions))
+    assert open_paths == [("release-promote.yml", "publish", {"0.9.12"})]
+
+
+def _e2e_step() -> dict:
+    steps = _workflow("messengers-e2e.yml")["jobs"]["messengers-e2e"]["steps"]
+    [step] = [s for s in steps if "cargo test" in s.get("run", "")]
+    return step
+
+
 def test_the_e2e_job_counts_its_tests_and_starts_on_every_change_it_depends_on():
     flow = _workflow("messengers-e2e.yml")
     # YAML reads the key `on` as true.
-    assert {"codex-patches/**", "ragon-rs/**"} <= set(flow[True]["pull_request"]["paths"])
-    [step] = [
-        s for s in flow["jobs"]["messengers-e2e"]["steps"] if "cargo test" in s.get("run", "")
-    ]
+    wanted = {"codex-patches/**", "ragon-rs/**", "dreamference/accounts/**"}
+    wanted.add(".github/workflows/messengers-e2e.yml")
+    assert wanted <= set(flow[True]["pull_request"]["paths"])
+    # A landing is a fast-forward push, which no pull request event sees.
+    assert "main" in flow[True]["push"]["branches"]
+    assert flow[True]["push"]["paths"] == flow[True]["pull_request"]["paths"]
+    step = _e2e_step()
     assert step["env"].get("RAGON_RELEASE_GATE") == "1"
     assert " passed" in step["run"]
+    written = {
+        path.stem: len(
+            re.findall(r"^#\[(?:tokio::)?test\b", path.read_text(encoding="utf-8"), re.MULTILINE)
+        )
+        for path in (ROOT / "ragon-rs" / "chat" / "tests").glob("real_*.rs")
+    }
+    assert {name: int(n) for name, n in E2E_TARGET.findall(step["run"])} == written
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a shell stand-in for cargo")
+@pytest.mark.parametrize(
+    ("case", "ok"), [("all", True), ("fewer", False), ("ignored", False), ("red", False)]
+)
+def test_the_e2e_step_needs_every_test_of_every_target(tmp_path, case, ok):
+    step = _e2e_step()
+    counts = dict(E2E_TARGET.findall(step["run"]))
+    lines = []
+    for name, count in counts.items():
+        last = name == list(counts)[-1]
+        passed = int(count) - (last and case == "fewer")
+        said = f"test result: ok. {passed} passed; 0 failed; {int(last and case == 'ignored')} ignored; 0"
+        # The crash comes after the summary: only the exit status shows it.
+        lines.append(f'*"--test {name} "*) echo "{said}"; exit {int(last and case == "red")};;')
+    cargo = tmp_path / "bin" / "cargo"
+    cargo.parent.mkdir()
+    cargo.write_text('#!/bin/sh\ncase "$* " in\n' + "\n".join(lines) + "\nesac\nexit 9\n")
+    cargo.chmod(0o755)
+    path = f"{cargo.parent}{os.pathsep}{os.environ['PATH']}"
+    done = _bash(step["run"], tmp_path, PATH=path, RUNNER_TEMP=str(tmp_path))
+    assert counts and (done.returncode == 0) == ok, done.stdout + done.stderr
