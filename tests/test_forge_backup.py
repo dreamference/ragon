@@ -317,7 +317,7 @@ def test_restore_refuses_database_repositories_missing_from_the_dump(
     capsys,
 ):
     folder = tmp_path / "sets" / NAME
-    new_repo = "INSERT INTO repository VALUES (1, 'new');"
+    new_repo = "INSERT INTO repository (owner_id, lower_name) VALUES (1, 'new');"
     if with_snapshot:
         make_set(folder, repositories)
         source = _live_database()
@@ -870,7 +870,7 @@ def test_backup_keeps_the_previous_set_when_a_repository_is_added_after_the_ref_
 
     def snapshot_after_create(source_path, target):
         with sqlite3.connect(source) as live:
-            live.execute("INSERT INTO repository VALUES (1, 'new')")
+            live.execute("INSERT INTO repository (owner_id, lower_name) VALUES (1, 'new')")
         live.close()
         return snapshot(source_path, target)
 
@@ -882,6 +882,39 @@ def test_backup_keeps_the_previous_set_when_a_repository_is_added_after_the_ref_
     assert ForgeBackup.latest() == previous
     assert "owner/new" in capsys.readouterr().out
     assert ForgeBackup.check(previous) == 0
+
+
+@pytest.mark.parametrize("with_snapshot", [False, True])
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #4463: a migration blocks it")
+def test_a_repository_still_being_migrated_blocks_neither_backup_nor_restore(
+    tmp_path, monkeypatch, with_snapshot
+):
+    # Forgejo keeps the row of a queued, running or failed migration at status 1, without Git data.
+    migrating = "INSERT INTO repository (owner_id, lower_name, status) VALUES (1, 'moving', 1);"
+    repos_root, _ = _build_repositories(tmp_path)
+    NodeIdentity.ensure()
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
+    ForgeSettings.update_state(role=ROLE_RECORD)
+    if with_snapshot:
+        with sqlite3.connect(_live_database()) as live:
+            live.execute(migrating)
+        live.close()
+        external = tmp_path / "external"
+        external.mkdir()
+        ForgeBackup.configure(folder=external)
+        assert ForgeBackup.run() == 0
+        folder = ForgeBackup.latest()
+        assert (folder / "forgejo.db").is_file()
+    else:  # A set from before the snapshot: the database is rebuilt from the dump's SQL.
+        folder = tmp_path / "sets" / NAME
+        make_set(folder, repos_root, sql=FORGE_SQL + migrating.encode())
+
+    assert ForgeBackup.check(folder) == 0
+    manifest, _ = ForgeBackup.install_data(folder)
+    assert manifest and set(manifest["refs"]) == {"owner/demo"}
+    with sqlite3.connect(ForgeSettings.data_dir() / DATABASE_RELATIVE) as restored:
+        assert restored.execute("SELECT count(*) FROM repository").fetchone() == (2,)
+    restored.close()
 
 
 @pytest.mark.parametrize("phase", ["staged", "publishing"])
