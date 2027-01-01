@@ -47,6 +47,7 @@ GIT_BLOB: Final[re.Pattern] = re.compile(r"[0-9a-f]{40}")
 # The parts of a hub cache folder a copy may carry links in, and the parent a link may climb to.
 BLOBS: Final[str] = "blobs"
 SNAPSHOTS: Final[str] = "snapshots"
+_SNAPSHOT_FILE_MIN_DEPTH: Final[int] = 4  # Model folder, snapshots, revision, file.
 PARENT: Final[str] = ".."
 _SLASH: Final[str] = "/"
 _BACKSLASH: Final[str] = "\\"
@@ -680,7 +681,7 @@ class NodeModelSync:
 
     @classmethod
     def _merge(cls, staging: Path, hub: Path) -> tuple:
-        """Moves every staged file and link into the cache where nothing is yet, or a damaged blob.
+        """Moves staged files and links into missing or damaged entries in the cache.
 
         Returns:
             tuple: (files added, files already there).
@@ -690,7 +691,7 @@ class NodeModelSync:
             if path.is_dir() and not path.is_symlink():
                 continue
             target = hub / path.relative_to(staging)
-            if (target.exists() or target.is_symlink()) and not cls._repairs(path, target):
+            if (target.exists() or target.is_symlink()) and not cls._repairs(path, target, hub):
                 kept += 1
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -699,8 +700,11 @@ class NodeModelSync:
         return added, kept
 
     @classmethod
-    def _repairs(cls, staged: Path, target: Path) -> bool:
-        """Whether a blob in the cache does not match its name and the staged one does."""
+    def _repairs(cls, staged: Path, target: Path, hub: Path) -> bool:
+        """Whether a received file can replace a damaged blob or plain snapshot file."""
+        parts = target.relative_to(hub).parts
+        if len(parts) >= _SNAPSHOT_FILE_MIN_DEPTH and parts[1] == SNAPSHOTS:
+            return cls._repairs_snapshot(staged, target, hub.resolve() / parts[0] / BLOBS)
         files = staged.is_file() and target.is_file()
         if not files or staged.is_symlink() or target.is_symlink() or target.parent.name != BLOBS:
             return False
@@ -712,4 +716,24 @@ class NodeModelSync:
         return (
             cls._file_digest(target, git_blob=git) != name
             and cls._file_digest(staged, git_blob=git) == name
+        )
+
+    @classmethod
+    def _repairs_snapshot(cls, staged: Path, target: Path, blobs: Path) -> bool:
+        """Compare a received plain file to the cache entry without reading outside its blobs."""
+        if staged.is_symlink() or not staged.is_file():
+            return False
+        cached = target
+        if target.is_symlink():
+            try:
+                cached = target.resolve()
+            except (OSError, RuntimeError):
+                return False
+            if cached.parent != blobs:
+                return False
+            if not cached.exists():
+                return True
+        return cached.is_file() and (
+            cached.stat().st_size != staged.stat().st_size
+            or cls._sha256(cached) != cls._sha256(staged)
         )

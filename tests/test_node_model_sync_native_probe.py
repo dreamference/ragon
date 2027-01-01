@@ -193,7 +193,6 @@ def test_a_received_model_replaces_a_damaged_blob(tmp_path):
     assert (hub / blob).read_bytes() == b"complete weights"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6274: a damaged plain snapshot is kept")
 @pytest.mark.parametrize(
     ("cached", "linked"),
     [(b"short", False), (b"corrupt weights!", False), (b"short", True)],
