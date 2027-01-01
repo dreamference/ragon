@@ -3512,3 +3512,5 @@
 /runs/5158.sh @dreamference/desktop
 /runs/5151.sh @dreamference/agent
 /runs/5159.sh @dreamference/desktop
+/runs/2574-chromium.bash @dreamference/release
+/tests/test_browser_soak_download.py @dreamference/release
