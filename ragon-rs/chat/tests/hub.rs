@@ -2052,22 +2052,28 @@ async fn night_with_the_bots_name_reads_its_verb() {
 /// The morning report is pushed to Signal and Matrix chats by default, never twice, and the first
 /// look after a fresh start sends nothing old.
 #[tokio::test(start_paused = true)]
-#[ignore = "bug #6974: the first report can arrive after the fixed observation window"]
 async fn the_morning_report_is_pushed_once_to_the_messengers_named() {
     // Make the first delivery happen after the original 500 ms observation window.
-    let mut rig = rig("reports", default_script(), false, |config| config.report_interval = Duration::from_millis(600));
+    let interval = Duration::from_millis(600);
+    let mut rig = rig("reports", default_script(), false, |config| config.report_interval = interval);
     rig.inbound.send(text("matrix:!r:x", "hello")).unwrap();
     rig.inbound.send(text(CHAT, "hello")).unwrap();
-    settle().await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let mut pushed = Vec::new();
-    while let Ok(out) = rig.matrix.try_recv() {
-        if let Outbound::Message { markdown, .. } = out {
-            pushed.push(markdown);
+    let report = tokio::time::timeout(interval * 3, async {
+        while let Some(out) = rig.matrix.recv().await {
+            if let Outbound::Message { markdown, .. } = out {
+                return markdown;
+            }
         }
+        panic!("Matrix closed before the report");
+    })
+    .await
+    .expect("Matrix did not receive the report");
+    assert!(report.starts_with("**Night Shift's report** (2015-10-21)") && report.contains("done"));
+
+    tokio::time::sleep(interval * 2).await;
+    while let Ok(out) = rig.matrix.try_recv() {
+        assert!(!matches!(out, Outbound::Message { .. }), "duplicate Matrix report: {out:?}");
     }
-    assert_eq!(pushed.len(), 1, "once: {pushed:?}");
-    assert!(pushed[0].starts_with("**Night Shift's report** (2015-10-21)") && pushed[0].contains("done"));
     while let Ok(out) = rig.telegram.try_recv() {
         assert!(!matches!(&out, Outbound::Message { markdown, .. } if markdown.contains("Night Shift's report")), "Telegram only when named");
     }
