@@ -457,6 +457,20 @@ def test_queue_position_keeps_its_seats_when_answers_end_early(rig, how):
     assert (code, row["result"]) == (suite.GOOD, "pass"), said
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #6943: the held answers must outlast the wait for the second waiter's answer",
+)
+def test_queue_position_passes_when_an_engine_begins_the_second_answer_late(rig):
+    """The engine has the second request, but every held answer ends before it says anything.
+
+    A try lasts three of the engine's waits and both watches, 24 s; the seats are needed for 18 s.
+    """
+    engines(rig, SLOT_S=6, LASTS_S=21)
+    code, (row,), said = rig.run("queue-position")
+    assert (code, row["result"], row.get("detail")) == (suite.GOOD, "pass", None), said
+
+
 @pytest.mark.parametrize(
     ("name", "how"),
     [
