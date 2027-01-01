@@ -205,9 +205,13 @@ class LogFileSink:
             line: The line without its newline.
         """
         now = self.clock()
-        if self._fd is None or (now - self._checked >= REOPEN_CHECK_S and not self._current()):
+        if self._fd is None:
             self._open()
-        self._checked = now if self._fd is not None else self._checked
+        elif now - self._checked >= REOPEN_CHECK_S:
+            if self._current():
+                self._checked = now
+            else:
+                self._open()
         assert self._fd is not None
         os.write(self._fd, (line + "\n").encode("utf-8", "replace"))
         # A rotation that was delayed is tried again after a second, not at every line.
