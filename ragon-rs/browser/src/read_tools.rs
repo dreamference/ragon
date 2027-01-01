@@ -7908,6 +7908,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6979: the download fixture inherits a linked temp path"]
+    fn a_download_test_works_with_a_linked_temp_directory() {
+        let root = crate::downloads::canonical_tempdir();
+        let real = root.path().join("real");
+        let linked = root.path().join("linked");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "read_tools::tests::a_download_is_saved_under_the_one_home_folder",
+            ])
+            .env("TMPDIR", linked)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    #[test]
     fn a_download_in_the_users_own_browser_is_refused_even_when_the_origin_allows_it() {
         let (dir, dispatcher, recorded, _injector, channel, _turn) = bu18_dispatcher(true);
         let home = dir.path().join("dlhome");
