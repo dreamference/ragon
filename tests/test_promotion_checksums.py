@@ -155,6 +155,16 @@ def test_a_release_that_lists_its_programs_twice_reads_the_same(tmp_path):
 INTEL_APP = "Ragon-0.9.12-x64-preview.dmg"
 
 
+def python3_on_windows(folder: Path) -> None:
+    """On Windows `python3` is a Store alias (tests/test_release_asset_plan.py): a stand-in for it."""
+    if sys.platform == "win32":
+        python3 = folder / "python3"
+        python3.write_text(
+            f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', newline="\n"
+        )
+        python3.chmod(0o755)
+
+
 @pytest.mark.parametrize(
     ("absent", "stages"),
     [
@@ -220,13 +230,7 @@ def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, monkeypatch
         newline="\n",
     )
     gh.chmod(0o755)
-    if sys.platform == "win32":
-        # On Windows `python3` is a Store alias (tests/test_release_asset_plan.py).
-        python3 = gh.parent / "python3"
-        python3.write_text(
-            f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', newline="\n"
-        )
-        python3.chmod(0o755)
+    python3_on_windows(gh.parent)
     path = [str(gh.parent), str(Path(sys.executable).parent), os.environ["PATH"]]
     done = subprocess.run(
         ["bash", "scripts/stage_candidate.sh"],
