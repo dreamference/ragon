@@ -17,6 +17,7 @@ ids of a small stand-in tokenizer.
 
 import hashlib
 import json
+import os
 import re
 import socket
 import subprocess
@@ -746,6 +747,27 @@ def test_code_checks(rig, name, changes, meaning):
         by_program(rig, name, meaning)
     else:
         by_judges(rig, name)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6629: the execution case runs without bubblewrap")
+def test_execution_case_requires_a_sandbox(tmp_path):
+    target = f"{__file__}::test_code_checks[code-02 low-changes1-SAME]"
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", target],
+        env=os.environ | {"PATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0 and "1 skipped" in done.stdout, done.stdout + done.stderr
+
+
+def test_scorer_asks_the_judges_without_a_sandbox(rig, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    name = "code-02 low"
+    rig.put("D", name, edited(name, (STEP, "c = a + b\n        a = b\n        b = c")))
+    by_judges(rig, name)
 
 
 def test_changed_python_comment_cannot_hide_a_wrong_result(rig):
