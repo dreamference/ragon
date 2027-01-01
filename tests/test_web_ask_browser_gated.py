@@ -17,6 +17,7 @@ when the release check sets the variables below; without them they skip.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -29,6 +30,7 @@ import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from test_accounts_page_browser import PASSWORD
@@ -207,6 +209,38 @@ def test_the_chat_driver_accepts_only_a_completed_exact_answer(
         assert "did not complete with the exact answer" in run.stdout, said
 
 
+def _served_by(binary: Path, port: int) -> bool:
+    """Whether a process that runs exactly `binary` listens on `port` (Linux).
+
+    Read from the process, not asked of the node: its version comes from the `ragon-admin` it was
+    given. Each process's own socket table is read, so a node in a network namespace counts too.
+    """
+    wanted = hashlib.sha256(binary.read_bytes()).digest()
+    size = binary.stat().st_size
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            program = process / "exe"
+            if program.stat().st_size != size:
+                continue
+            rows = [
+                line.split()
+                for table in ("tcp", "tcp6")
+                for line in (process / "net" / table).read_text().splitlines()[1:]
+            ]
+            # column 1 is address:port in hexadecimal, 3 the state (0A: listening), 9 the socket
+            listening = {
+                f"socket:[{row[9]}]"
+                for row in rows
+                if row[3] == "0A" and int(row[1].rpartition(":")[2], 16) == port
+            }
+            held = {os.readlink(handle) for handle in (process / "fd").iterdir()}
+            if listening & held and hashlib.sha256(program.read_bytes()).digest() == wanted:
+                return True
+        except OSError:  # it ended, or belongs to another account
+            continue
+    return False
+
+
 @pytest.mark.installed_binary
 def test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path: Path) -> None:
     given = os.environ.get("RAGON_ASK_CONF_ARGS")
@@ -248,6 +282,11 @@ def test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path: P
         cwd=ROOT,
     )
     assert judged.returncode == 0, judged.stdout[-1500:] + judged.stderr[-500:]
+    if os.environ.get("RAGON_RELEASE_GATE") == "1":
+        words = shlex.split(given)
+        url = words[words.index("--url") + 1]
+        if not _served_by(Path(os.environ["RAGON_E2E_RAGON"]), urlsplit(url).port or 80):
+            pytest.fail(f"the Admin node at {url} is not served by the candidate RAGON_E2E_RAGON")
 
 
 @pytest.mark.installed_binary
