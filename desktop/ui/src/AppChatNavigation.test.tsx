@@ -39,7 +39,7 @@ const SIDEBAR = ["t9", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
 const RECENT = ["t1", "t2", "t3", "t4", "t5", "t6"];
 
 /** The main process and, behind `work/send`, the app-server, which answers every request at once. */
-function fakeBridge(pinned: string[], more: Record<string, unknown> = {}) {
+function fakeBridge(pinned: string[], more: Record<string, unknown> = {}, prefs: Record<string, unknown> = {}) {
   const requests: Request[] = [];
   const asked: Message[] = [];
   /** What `thread/read` answers for each chat; a test adds what a chat holds. */
@@ -77,7 +77,7 @@ function fakeBridge(pinned: string[], more: Record<string, unknown> = {}) {
         case "work/target": return { cwd: FOLDER, thread: null };
         // No summaries: three seconds after start the window reads an old chat for one, which on a
         // busy machine falls in the middle of a test as a chat "opened" (tracker #4247).
-        case "prefs/read": return { welcomed: true, pinnedThreads: pinned, summarizeThreads: false };
+        case "prefs/read": return { welcomed: true, pinnedThreads: pinned, summarizeThreads: false, ...prefs };
         case "prefs/write": return message.values;
         case "app/home": return HOME;
         case "env/list": return { found: [], problems: [] };
@@ -137,9 +137,9 @@ afterEach(() => {
 });
 
 /** Opens the window in Ask, or in Work, and waits until it is up. */
-async function start({ pinned = ["t9"], work = false, answers = {} }: { pinned?: string[]; work?: boolean; answers?: Record<string, unknown> } = {}) {
+async function start({ pinned = ["t9"], work = false, answers = {}, prefs = {} }: { pinned?: string[]; work?: boolean; answers?: Record<string, unknown>; prefs?: Record<string, unknown> } = {}) {
   window.location.hash = work ? "#work" : "";
-  const server = fakeBridge(pinned, answers);
+  const server = fakeBridge(pinned, answers, prefs);
   await act(async () => root.render(<App />));
   // The window is up when Work has its composer, or when Ask's sidebar lists every chat.
   if (work) await vi.waitFor(() => expect(host.querySelector(".work.view-work .composer textarea")).not.toBeNull(), { timeout: 5000 });
@@ -236,6 +236,39 @@ describe("go to chat 1-9 with a Mac's ABC layout (#5774)", () => {
     expect(composer.value).toBe("");
     expect((await pressOption(4, composer)).defaultPrevented).toBe(true);
     await vi.waitFor(() => expect(shown()).toBe(SIDEBAR[3]));
+  }, 20_000);
+
+  /** Starts with the user's own keys and a composer that holds text, which has the focus. */
+  async function startTyping(keyOverrides: Record<string, string[]>) {
+    const server = await start({ prefs: { keyOverrides } });
+    const composer = host.querySelector<HTMLTextAreaElement>(".composer-card textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(composer, "It costs ");
+      composer.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    composer.focus();
+    return { server, composer };
+  }
+  const picker = () => host.querySelector(".model-menu");
+
+  it("#5774 leaves the symbol to the field when the user gave Option+3 to the model picker", async () => {
+    const { server, composer } = await startTyping({ goToChat3: [], modelPicker: ["Alt+3"] });
+    expect((await pressOption(3, composer)).defaultPrevented).toBe(false);
+    expect(picker()).toBeNull();
+    expect(composer.value).toBe("It costs ");
+    expect(server.opened()).toEqual([]);
+    // The user's keys are in effect: a layout that reports the digit itself opens the picker.
+    composer.blur();
+    await press("3", { alt: true });
+    expect(picker()).not.toBeNull();
+    expect(server.opened()).toEqual([]);
+  }, 20_000);
+
+  it("#5774 opens the model picker from a field with a binding that names the symbol", async () => {
+    const { server, composer } = await startTyping({ modelPicker: ["Alt+£"] });
+    expect((await pressOption(3, composer)).defaultPrevented).toBe(true);
+    expect(picker()).not.toBeNull();
+    expect(server.opened()).toEqual([]);
   }, 20_000);
 });
 

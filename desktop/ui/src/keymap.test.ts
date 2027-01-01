@@ -110,6 +110,24 @@ describe("on a Mac", () => {
     }
   });
 
+  it("#5774 reads the symbol as Option+digit for the sidebar chat shortcuts alone", () => {
+    setMacKeys(true);
+    const event = { ...key("£", { altKey: true }), code: "Digit3" };
+    // These are matched in the window, the composer and the terminal, where the symbol may be typed text.
+    const others = KEYMAP.filter((action) => !/^goToChat[1-9]$/.test(action.id)).map((action) => action.id);
+    try {
+      for (const id of others) {
+        setOverrides({ goToChat3: [], [id]: ["Alt+3"] });
+        expect(matches(event, keyAction(id)), id).toBe(false);
+        expect(matches(key("3", { altKey: true }), keyAction(id)), id).toBe(true);
+      }
+      setOverrides({ goToChat3: [], goToChat1: ["Alt+3"] });
+      expect(matches(event, keyAction("goToChat1"))).toBe(true);
+    } finally {
+      setOverrides({});
+    }
+  });
+
   it("keeps Option-digit fallback specific to Mac ABC and honors explicit symbol bindings", () => {
     const event = { ...key("¡", { altKey: true }), code: "Digit1" };
     const chat = keyAction("goToChat1");
