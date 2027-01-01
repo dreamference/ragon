@@ -203,6 +203,7 @@ From the phone, in Element X (Matrix) or Telegram, a private chat with **Ragon**
   - **Revisit if** the homeserver ever runs somewhere other than the node.
 - **Sync.**
   - **Request:** the bridge long-polls `/sync` (v3, `timeout` 30 s), keeping `next_batch` in its state file. The filter asks only for the event types it handles: `m.room.message` and `m.reaction` in the timeline, `m.room.member` and `m.room.encryption` in the state.
+  - **A batch over 64 MiB** is not read. The bridge asks again from the same `next_batch` without the member state, then with one event a room, and reads each room's other missed events (up to 50 in all) from `/messages`. Who can read such a room is asked of the homeserver first, as always.
   - **What it ignores:** events older than its start and its own events.
   - **Typing:** "Ragon is typing…" is `PUT /typing` (30 s, renewed) while a turn runs.
 

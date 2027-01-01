@@ -224,7 +224,6 @@ fn not_private() -> BTreeSet<String> {
 }
 
 #[tokio::test]
-#[ignore = "bug #5199"]
 async fn a_matrix_batch_with_too_much_member_state_is_taken_without_it() {
     let stand = Backlog::default();
     let (mut read, left) = stand.run(Some("1")).await;
@@ -236,7 +235,6 @@ async fn a_matrix_batch_with_too_much_member_state_is_taken_without_it() {
 }
 
 #[tokio::test]
-#[ignore = "bug #5199"]
 async fn a_matrix_backlog_larger_than_the_limit_is_read_room_by_room() {
     let stand = Backlog { long: true, ..Backlog::default() };
     let (mut read, left) = stand.run(Some("1")).await;
@@ -249,7 +247,6 @@ async fn a_matrix_backlog_larger_than_the_limit_is_read_room_by_room() {
 }
 
 #[tokio::test]
-#[ignore = "bug #5199"]
 async fn a_first_matrix_sync_larger_than_the_limit_answers_nothing_old() {
     for long in [false, true] {
         let stand = Backlog { long, ..Backlog::default() };
