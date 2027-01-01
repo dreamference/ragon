@@ -418,6 +418,39 @@ async fn a_bridge_that_is_told_no_role_does_not_connect_to_signal() {
     }
 }
 
+/// BRIDGES_ON_PRIMARY §3: on a single node nothing changes. Its `ragon web` from before `/api/node/role`
+/// does not know the route and answers 404; a paired node's answers 307, 403 or 503 instead.
+#[tokio::test]
+#[ignore = "bug #6932"]
+async fn a_bridge_whose_web_does_not_know_the_role_route_connects_to_signal() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-older-web-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let (state, runtime, log) = (dir.0.join("state"), dir.0.join("run"), dir.0.join("signal-cli.log"));
+    std::fs::create_dir_all(&state).unwrap();
+    let port = web_answering(|request| {
+        Some(if request.starts_with("GET /api/airgapped ") { answer("200 OK", r#"{"level":"off"}"#) } else { answer("404 Not Found", "{}") })
+    })
+    .await;
+    linked_config(port, &log, &[]).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    let daemon = {
+        let (state, runtime) = (state.clone(), runtime.clone());
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, Some(&runtime)).await })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut status = Value::Null;
+    // Until it is connected and signal-cli runs, or it says what it waits for.
+    while !(status["running"] == true && log.exists() || status["running"] == false && status["lastError"].is_string())
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        status = std::fs::read_to_string(runtime.join("status.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    }
+    daemon.abort();
+    assert_eq!(status["running"], true, "the bridge of a single node waits: {status}");
+    assert!(log.exists(), "signal-cli was not started");
+}
+
 /// A `ragon web` that takes the connection and never answers does not hold up the start for good: the
 /// bridge says what it waits for, and asks again.
 #[tokio::test]
