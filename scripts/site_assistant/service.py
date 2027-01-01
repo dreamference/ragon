@@ -15,6 +15,7 @@ import mimetypes
 import os
 import re
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -133,7 +134,7 @@ def time_left(until: float) -> float:
     return left
 
 
-class TimedSocket(socket.socket):
+class Timed:
     """A connection that ends at one moment; a plain timeout starts again with every piece that comes."""
 
     until = 0.0
@@ -148,30 +149,57 @@ class TimedSocket(socket.socket):
         self.settimeout(time_left(self.until))
         super().sendall(*args)
 
+    def send(self, *args: Any) -> int:
+        """Send one part before the moment; over TLS ``sendall`` is many of these."""
+        self.settimeout(time_left(self.until))
+        return super().send(*args)
+
+
+class TimedSocket(Timed, socket.socket):
+    """A plain connection that ends at one moment."""
+
+
+class TimedTlsSocket(Timed, ssl.SSLSocket):
+    """A TLS connection that ends at one moment."""
+
 
 class TimedConnection(http.client.HTTPConnection):
-    """An HTTP connection on a ``TimedSocket``."""
+    """An HTTP connection on a ``TimedSocket``, or with a context over TLS."""
 
-    def __init__(self, host: str, until: float, **options: Any) -> None:
+    def __init__(self, host: str, until: float, context: ssl.SSLContext | None = None, **options: Any) -> None:
+        self.default_port = 443 if context else 80
         super().__init__(host, **options)
         self.until = until
+        self.context = context
 
     def connect(self) -> None:
         """Connect before the moment, and keep to it from then on."""
         self.timeout = time_left(self.until)
         super().connect()
-        self.sock = TimedSocket(fileno=self.sock.detach())
+        if self.context:
+            self.sock.settimeout(time_left(self.until))  # for the whole handshake
+            name = self._tunnel_host or self.host
+            self.sock = self.context.wrap_socket(self.sock, server_hostname=name)
+        else:
+            self.sock = TimedSocket(fileno=self.sock.detach())
         self.sock.until = self.until
 
 
-class TimedHandler(urllib.request.HTTPHandler):
-    """Opens HTTP addresses so that the headers and the body are all read before one moment."""
+class TimedHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+    """Opens addresses so that the handshake, the headers and the body all end before one moment."""
 
     until = 0.0
 
     def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
         """Open one request."""
         return self.do_open(TimedConnection, req, until=self.until)
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        """Open one request over TLS, with the usual check of the certificate."""
+        context = ssl.create_default_context()
+        context.set_alpn_protocols(["http/1.1"])
+        context.sslsocket_class = TimedTlsSocket
+        return self.do_open(TimedConnection, req, until=self.until, context=context)
 
 
 class ModelServer:
