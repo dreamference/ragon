@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { WorktreeLink } from "./prefs";
 import type { Thread } from "./protocol/v2/Thread";
 import { initialState, projects, reduce } from "./store";
-import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, DEFAULT_KEEP, defaultCheckout, projectFolder, protectedOwners, turnCwd, worktreeSettings } from "./worktrees";
+import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, DEFAULT_KEEP, defaultCheckout, projectFolder, protectedOwners, sourceFolder, turnCwd, worktreeSettings } from "./worktrees";
 
 const link: WorktreeLink = {
   checkout: "/home/u/.ragon/worktrees/ab12/app", cwd: "/home/u/.ragon/worktrees/ab12/app/src",
@@ -37,6 +37,24 @@ describe("worktree threads", () => {
     expect(projects(state, null, (entry) => projectFolder(entry, links)).map((project) => [project.cwd, project.threads.map((entry) => entry.id).sort()])).toEqual([
       [link.sourceCwd, ["l", "w"]],
     ]);
+  });
+
+  it("are listed under the folder they were asked for, spelled as the app server spells it (#2944)", () => {
+    const app = String.raw`D:\p\app`;
+    for (const named of ["D:/p/app", "D:/p/app/", "D:/p//app", String.raw`D:\p/app`, String.raw`D:\p\app` + "\\", app]) expect(sourceFolder(named, app, []), named).toBe(app);
+    expect(sourceFolder("D:/", "D:\\", [])).toBe("D:\\");
+    expect(sourceFolder("//srv/share/app/", String.raw`\\srv\share\app`, [])).toBe(String.raw`\\srv\share\app`);
+    expect(sourceFolder("//srv/share", "\\\\srv\\share\\", [])).toBe("\\\\srv\\share\\");
+    // The drive letter's case is the listed group's; the case of a folder's name is not guessed (#2803).
+    expect(sourceFolder("d:/p/app", app, [app])).toBe(app);
+    expect(sourceFolder("d:/p/app", app, [app, String.raw`d:\p\app`])).toBe(String.raw`d:\p\app`);
+    expect(sourceFolder("d:/p/app", app, [])).toBe(String.raw`d:\p\app`);
+    expect(sourceFolder("D:/P/app", app, [app])).toBe(String.raw`D:\P\app`);
+    for (const named of [String.raw`\\?\C:\work\sample.`, String.raw`\\?\UNC\server\share\sample.`]) expect(sourceFolder(named, String.raw`C:\work\sample`, [])).toBe(named);
+    // Elsewhere a backslash is part of a name.
+    expect(sourceFolder("/p/app/", "/p/app", [])).toBe("/p/app");
+    expect(sourceFolder("/", "/", [])).toBe("/");
+    expect(sourceFolder("/w/app\\", "/w/app\\", [])).toBe("/w/app\\");
   });
 
   it("are cleaned up oldest first beyond the limit, never a running, pinned, permanent or new one", () => {

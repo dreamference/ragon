@@ -180,7 +180,7 @@ import { ProjectPage } from "./ProjectPage";
 import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, looksLikeFilesTask, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
 import { elicitationAnswer, shownElicitation } from "./elicitation";
-import { ACROSS_REPOS_KEY, carry, defaultCheckout, projectFolder, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
+import { ACROSS_REPOS_KEY, carry, defaultCheckout, projectFolder, sourceFolder, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
 import { AppSendQueue, SendQueue, type Refused, type Sends, type Turn as SendTurn } from "./sendQueue";
@@ -2046,8 +2046,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
     if (browserUse) await readBrowserStatus();
     await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
-    // Group Windows spellings that differ only in separators, while keeping the folder the user picked if Git resolved a different path.
-    const sourceCwd = cwd.replaceAll("/", "\\") === created.sourceCwd ? created.sourceCwd : cwd;
+    const listed = projects(stateRef.current, askRoot, (thread) => projectFolder(thread, prefsRef.current.worktreeThreads)).map((group) => group.cwd);
+    const sourceCwd = sourceFolder(cwd, created.sourceCwd, listed);
     setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd, location: "worktree", snapshot: null });
     if (showOpened(started.thread, front)) setDrawer(false);
     const environment = newEnvs.find((entry) => entry.file === choice.environment) ?? null;

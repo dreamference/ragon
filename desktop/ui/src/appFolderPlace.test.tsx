@@ -323,7 +323,7 @@ describe("a chat started from a Windows link (#2944)", { timeout: 60_000 }, () =
     expect(groups()).toEqual(["D:\\p\\app"]);
   });
 
-  it.fails.each([
+  it.each([
     ["ends in a slash", "D:/p/app/", "D:\\p\\app", "D:\\p\\app"],
     ["has the drive in lower case", "d:/p/app", "D:\\p\\app", "D:\\p\\app"],
     ["has the drive in lower case, as its Local chats do", "d:/p/app", "d:\\p\\app", "D:\\p\\app"],

@@ -21,6 +21,22 @@ export function turnCwd(link: WorktreeLink | undefined): string | null {
   return link.location === "local" ? carry(link.cwd, link.checkout, link.source) : link.cwd;
 }
 
+/**
+ * The folder a new worktree chat is listed under: `named`, the folder it was asked for, spelled as the app server spells a Local
+ * chat's, so both are one group (tracker #2944). `real` is that folder on the disk; it says whether this is Windows, and its name
+ * is not taken, since a junction is listed as it was picked. Of `listed`, the groups there are, one that differs only in the case
+ * of the drive letter is the same folder. A verbatim name stays as it is: without its prefix it can be another folder (#4393).
+ */
+export function sourceFolder(named: string, real: string, listed: readonly string[]): string {
+  if (/^[\\/]{2}[?.][\\/]/.test(named)) return named;
+  if (!/^([A-Za-z]:\\|\\\\)/.test(real)) return named.replace(/(?!^)\/+$/, "");
+  const spelled = named.replaceAll("/", "\\").replace(/(?!^)\\{2,}/g, "\\").replace(/\\$/, "");
+  // The top of a drive or of a share ends in a backslash.
+  const folder = /^([A-Za-z]:|\\\\[^\\]+\\[^\\]+)$/.test(spelled) ? `${spelled}\\` : spelled;
+  if (listed.includes(folder) || !/^[A-Za-z]:/.test(folder)) return folder;
+  return listed.find((other) => other.slice(1) === folder.slice(1) && other[0].toLowerCase() === folder[0].toLowerCase()) ?? folder;
+}
+
 /** The project folder a thread is listed under: a worktree thread under the folder it was started for. */
 export function projectFolder(thread: { id: string; cwd: string }, links: Record<string, WorktreeLink>): string {
   return links[thread.id]?.sourceCwd ?? thread.cwd;

@@ -12,6 +12,6 @@ start_run 2944 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source desktop ragon-rs/web/policy.json ragon-rs/web/admin-rest.json
 cd "$fixture/source/desktop/ui"
 install_js
-npm test -- src/appFolderPlace.test.tsx -t '#2944' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/ui.json"
-expect_vitest_passes "$RUN_EVIDENCE/ui.json" 1 '#2944'
+npm test -- src/appFolderPlace.test.tsx src/worktrees.test.ts -t '#2944' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/ui.json"
+expect_vitest_passes "$RUN_EVIDENCE/ui.json" 8 '#2944'
 finish_run
