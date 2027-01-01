@@ -103,13 +103,36 @@ def test_air_gap_mode_refuses_a_public_address_before_connecting(monkeypatch):
     assert refused.value.code == "airgapped"
 
 
+@pytest.mark.xfail(strict=True, reason="bug #7097: another listener can answer the first address")
 def test_every_resolved_address_is_tried(server, monkeypatch):
     base, ca_pem = server
     port = int(base.rsplit(":", 1)[1])
+    unreachable = "127.0.0.2"
     found = [
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))
-        for address in ("127.0.0.2", "127.0.0.1")
+        for address in (unreachable, "127.0.0.1")
     ]
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: found)
+    resolve = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, *a, **k: found if host == "localhost" else resolve(host, *a, **k),
+    )
+    connect = socket.create_connection
 
-    assert get(base + "/", ca_pem)[0] == 200
+    with QuietServer(("127.0.0.1", 0), Handler) as other:
+        listener = threading.Thread(target=other.serve_forever, daemon=True)
+        listener.start()
+
+        def connect_to_fixture(address, timeout):
+            if address == (unreachable, port):
+                # Route the test's first address to a real unrelated HTTP listener.
+                return connect(other.server_address, timeout)
+            return connect(address, timeout)
+
+        monkeypatch.setattr(socket, "create_connection", connect_to_fixture)
+        try:
+            assert get(base + "/", ca_pem)[0] == 200
+        finally:
+            other.shutdown()
+            listener.join()
