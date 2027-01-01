@@ -572,3 +572,35 @@ def test_a_restore_that_was_put_back_is_not_finished_later(broken_off, monkeypat
     assert not result["ok"] and "as it was" in result["error"]
     assert broken_off.start() == [FORMER]
     assert beside(broken_off.data, "restoring") == beside(broken_off.data, "before") == []
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6760: rollback has no journal")
+@pytest.mark.parametrize("prepared", [False, True])
+def test_interrupted_rollback_puts_former_data_back_before_start(broken_off, monkeypatch, prepared):
+    data = broken_off.data
+    aside = data.with_name("data.before-20151027-063000")
+    data.replace(aside)
+    (data / "git" / "repositories" / "owner" / "demo.git").mkdir(parents=True)
+    replace = Path.replace
+
+    def cut(path, target):
+        if path == aside and target == data:
+            os._exit(CUT)
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", cut)
+        child = os.fork()
+        if not child:
+            try:
+                ForgeBackup.put_data_back(aside)
+            finally:
+                os._exit(1)
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == CUT
+
+    assert not data.exists(), "the rollback was interrupted between its two renames"
+    if prepared:
+        (ForgeSettings.make_private_dirs() / "ragon").mkdir(exist_ok=True)
+    assert broken_off.start() == [FORMER]
+    assert not aside.exists()
+    assert broken_off.start() == [FORMER]
