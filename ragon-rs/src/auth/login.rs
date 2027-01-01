@@ -495,4 +495,72 @@ mod tests {
         assert!(said.contains("This Mac keeps no accounts"), "{said}");
         assert_eq!(outcome.code, 1);
     }
+
+    /// A gate on loopback that says who it is over TLS and serves `authority` as its CA, if any.
+    async fn local_gate(authority: Option<String>) -> String {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let made = rcgen::generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(made.signing_key.serialize_der().into());
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![made.cert.der().clone()], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(tls));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let Ok(mut stream) = acceptor.accept(socket).await else { continue };
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let Ok(byte) = stream.read_u8().await else { break };
+                    head.push(byte);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let (status, body) = if head.starts_with("GET /ragon/v1/info ") {
+                    ("200 OK", r#"{"node_id":"gate","primary_id":"gate","accounts":true}"#.to_string())
+                } else if let Some(pem) = authority.as_ref().filter(|_| head.starts_with("GET /ragon/v1/ca.pem ")) {
+                    ("200 OK", pem.clone())
+                } else {
+                    ("404 Not Found", String::new())
+                };
+                let answer = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(answer.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// Bug #5595: a local gate that answers and cannot prove who it is, and one the person named, are
+    /// told as they are, not as a Mac that keeps no accounts.
+    #[tokio::test]
+    async fn a_mac_without_a_primary_keeps_the_error_of_a_gate_that_answers() {
+        SYSTEM.set(Some("macos"));
+        let _mac = RunsOn;
+        let home = tempfile::tempdir().unwrap();
+        let another = rcgen::generate_simple_self_signed(vec!["another".to_string()]).unwrap().cert.pem();
+        let (silent, stranger) = (local_gate(None).await, local_gate(Some(another)).await);
+        let dead = "http://127.0.0.1:1".to_string();
+        let named = ["--primary", dead.as_str(), "--create"];
+        let mut wrong = Vec::new();
+        for (gate, args, expected) in [
+            (&silent, &["--create"][..], "The primary did not present its authority."),
+            (&stranger, &["--create"][..], "The primary could not prove its authority."),
+            (&dead, &named[..], "The primary did not answer."),
+        ] {
+            let (mut input, mut out) = (std::io::BufReader::new(std::io::empty()), Vec::new());
+            let mut io = Io { input: &mut input, out: &mut out, tty: false };
+            let args: Vec<String> = args.iter().map(|word| word.to_string()).collect();
+            let outcome = Login::parse(&args).unwrap().run(gate, home.path(), &mut io).await.unwrap();
+            let said = String::from_utf8_lossy(&out).into_owned();
+            if outcome.code != 1 || !said.contains(expected) || said.contains("keeps no accounts") {
+                wrong.push(format!("expected {expected:?}, exit 1; got {said:?}, exit {}", outcome.code));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }
