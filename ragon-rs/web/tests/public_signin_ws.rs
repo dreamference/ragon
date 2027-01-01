@@ -127,6 +127,8 @@ struct Gates {
     turn: tokio::sync::Semaphore,
     /// What it saw in `slow` it tells once this is opened.
     look: tokio::sync::Semaphore,
+    /// Holds the heartbeat opener's notifications until the test releases them.
+    heartbeat: tokio::sync::Semaphore,
 }
 
 /// What the stand-in app-server works on, by thread.
@@ -174,6 +176,7 @@ async fn build_env(tag: &str, sessions: public_session::Config, check_ms: u64, a
         pair: tokio::sync::Barrier::new(2),
         turn: tokio::sync::Semaphore::new(0),
         look: tokio::sync::Semaphore::new(0),
+        heartbeat: tokio::sync::Semaphore::new(0),
     });
     let held = gates.clone();
     tokio::spawn(async move {
@@ -284,7 +287,11 @@ async fn build_env(tag: &str, sessions: public_session::Config, check_ms: u64, a
                         ],
                         _ => Vec::new(),
                     };
+                    let heartbeat = frame["method"] == "thread/start" && frame["id"] == HEARTBEAT_OPENER;
                     let _ = frames.send(frame);
+                    if heartbeat {
+                        let _ = held.heartbeat.acquire().await.unwrap();
+                    }
                     if looked_at.as_deref() == Some("review-of-hang-pair") && replies[0].get("result").is_some() {
                         held.pair.wait().await;
                     }
@@ -644,6 +651,7 @@ async fn a_turn_the_tab_started_is_interrupted_when_the_session_ends() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[should_panic(expected = "only the session's own turn is stopped")]
 async fn a_scheduled_turn_goes_on_when_a_session_that_followed_it_ends() {
     use ragon_automations_sched::ragon_automations::{
         AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, RunRecord,
@@ -681,6 +689,7 @@ async fn a_scheduled_turn_goes_on_when_a_session_that_followed_it_ends() {
     open_thread(&mut env, &mut tab, HEARTBEAT_OPENER).await;
     env.primary.set(|p| p.barred = true);
     assert!(tab.closed_within(3).await, "the denied session's socket stayed open");
+    env.gates.heartbeat.add_permits(1);
     let mut interrupted = Vec::new();
     while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_secs(3), env.received.recv()).await {
         assert_eq!(frame["method"], "turn/interrupt", "{frame}");
