@@ -5,32 +5,391 @@
 
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::{ClientHello, NoServerSessionStorage, ParsedCertificate, ResolvesServerCert};
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
-use std::path::Path;
-use std::sync::Arc;
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+const DAY: i64 = 86_400;
+const HOUR: i64 = 3_600;
+const PEM_LIMIT: u64 = 1 << 20;
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
-/// The server's configuration from a PEM chain and a PEM private key. An unreadable, empty or
-/// mismatched file is an error; the caller stops (it never serves plain instead).
-pub fn server_config(cert_pem: &Path, key_pem: &Path) -> Result<Arc<ServerConfig>, String> {
-    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_pem)
-        .map_err(|e| format!("cannot read the certificate file: {e}"))?
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("the certificate file is damaged: {e}"))?;
-    if certs.is_empty() {
-        return Err("the certificate file holds no certificate".to_string());
+fn read_pem(path: &Path) -> std::io::Result<Vec<u8>> {
+    if !path.metadata()?.is_file() {
+        return Err(std::io::Error::other("expected a regular PEM file"));
     }
-    let key = PrivateKeyDer::from_pem_file(key_pem).map_err(|e| format!("cannot read the key file: {e}"))?;
-    let cfg = ServerConfig::builder_with_provider(provider())
+    let mut pem = Vec::new();
+    File::open(path)?
+        .take(PEM_LIMIT + 1)
+        .read_to_end(&mut pem)?;
+    if pem.len() as u64 > PEM_LIMIT {
+        return Err(std::io::Error::other("PEM file exceeds 1 MiB"));
+    }
+    Ok(pem)
+}
+
+#[derive(PartialEq, Eq)]
+struct Pems {
+    cert: Vec<u8>,
+    key: Vec<u8>,
+}
+
+impl Pems {
+    fn read(cert: &Path, key: &Path) -> Result<Self, String> {
+        Ok(Self {
+            cert: read_pem(cert).map_err(|e| format!("cannot read the certificate file: {e}"))?,
+            key: read_pem(key).map_err(|e| format!("cannot read the key file: {e}"))?,
+        })
+    }
+
+    fn certified_key(&self) -> Result<CertifiedKey, String> {
+        let certs = CertificateDer::pem_slice_iter(&self.cert)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "the certificate PEM is damaged")?;
+        // A PEM iterator may return the intact first block of a chain with a truncated tail.
+        let markers = |marker: &[u8]| {
+            self.cert
+                .windows(marker.len())
+                .filter(|w| *w == marker)
+                .count()
+        };
+        if certs.is_empty()
+            || markers(b"-----BEGIN CERTIFICATE-----") != certs.len()
+            || markers(b"-----END CERTIFICATE-----") != certs.len()
+        {
+            return Err("the certificate PEM chain is empty or incomplete".into());
+        }
+        for cert in &certs {
+            ParsedCertificate::try_from(cert).map_err(|_| "the certificate chain is damaged")?;
+        }
+        let mut keys = PrivateKeyDer::pem_slice_iter(&self.key);
+        let key = keys
+            .next()
+            .and_then(Result::ok)
+            .ok_or("the key PEM is damaged")?;
+        if keys.next().is_some()
+            || self
+                .key
+                .windows(11)
+                .filter(|w| *w == b"-----BEGIN ")
+                .count()
+                != 1
+        {
+            return Err("the key PEM must contain one complete private key".into());
+        }
+        let pair = CertifiedKey::from_der(certs, key, &provider())
+            .map_err(|e| format!("the certificate/key pair is invalid: {e}"))?;
+        pair.keys_match()
+            .map_err(|e| format!("the certificate and key do not match: {e}"))?;
+        Ok(pair)
+    }
+}
+
+fn server_with(resolver: Arc<dyn ResolvesServerCert>) -> Result<ServerConfig, String> {
+    Ok(ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .map_err(|e| format!("the certificate and key do not match: {e}"))?;
-    Ok(Arc::new(cfg))
+        .with_cert_resolver(resolver))
+}
+
+/// The server's configuration from a PEM chain and a PEM private key.
+pub fn server_config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>, String> {
+    let pair = Pems::read(cert, key)?.certified_key()?;
+    server_with(Arc::new(SingleCertAndKey::from(pair))).map(Arc::new)
+}
+
+#[derive(Debug)]
+struct LivePair(RwLock<Arc<CertifiedKey>>);
+
+impl ResolvesServerCert for LivePair {
+    fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.0.read().unwrap().clone())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Leaf {
+    serial: String,
+    fingerprint: String,
+    starts_at: i64,
+    expires_at: i64,
+    expiry_utc: String,
+}
+
+impl Leaf {
+    fn read(der: &[u8]) -> Result<Self, String> {
+        let mut child = Command::new("openssl")
+            .args([
+                "x509",
+                "-inform",
+                "DER",
+                "-noout",
+                "-startdate",
+                "-enddate",
+                "-serial",
+                "-fingerprint",
+                "-sha256",
+            ])
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("cannot start openssl to inspect the certificate: {e}"))?;
+        let written = child.stdin.take().unwrap().write_all(der);
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        if written.is_err() || !output.status.success() {
+            return Err("openssl could not inspect the certificate".into());
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let field = |key| text.lines().find_map(|line| line.strip_prefix(key));
+        let leaf = (|| {
+            let expiry = field("notAfter=")?;
+            Some(Self {
+                serial: field("serial=")?.into(),
+                fingerprint: text
+                    .lines()
+                    .find_map(|line| line.split_once(" Fingerprint="))?
+                    .1
+                    .into(),
+                starts_at: openssl_date(field("notBefore=")?)?,
+                expires_at: openssl_date(expiry)?,
+                expiry_utc: expiry.into(),
+            })
+        })();
+        leaf.ok_or_else(|| "could not read the certificate validity and serial from openssl".into())
+    }
+}
+
+// OpenSSL prints "Jan  1 00:00:00 2051 GMT" for both X.509 time encodings.
+fn openssl_date(text: &str) -> Option<i64> {
+    let mut words = text.split_whitespace();
+    let month_name = words.next()?;
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .iter()
+    .position(|m| *m == month_name)?;
+    let day: i64 = words.next()?.parse().ok()?;
+    let mut time = words.next()?.split(':');
+    let hour: i64 = time.next()?.parse().ok()?;
+    let minute: i64 = time.next()?.parse().ok()?;
+    let second: i64 = time.next()?.parse().ok()?;
+    let year: i64 = words.next()?.parse().ok()?;
+    if words.next()? != "GMT" || !(1..=9999).contains(&year) {
+        return None;
+    }
+    let leap = |y| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let leap_days = |y| y / 4 - y / 100 + y / 400;
+    let before_month = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    let days = (year - 1970) * 365 + leap_days(year - 1) - leap_days(1969)
+        + before_month[month]
+        + i64::from(month > 1 && leap(year))
+        + day
+        - 1;
+    Some(days * DAY + hour * HOUR + minute * 60 + second)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Current,
+    Expiring,
+    Expired,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Notice {
+    at: i64,
+    status: Status,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct State {
+    #[serde(flatten)]
+    leaf: Leaf,
+    status: Status,
+    warning: Option<String>,
+    last_warning: Option<Notice>,
+    reload_error: Option<String>,
+}
+
+impl State {
+    fn save(&self, path: &Path) -> std::io::Result<()> {
+        let mut staged = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        serde_json::to_writer_pretty(&mut staged, self)?;
+        staged.as_file().sync_all()?;
+        staged.persist(path)?;
+        Ok(())
+    }
+}
+
+struct Watch {
+    cert: PathBuf,
+    key: PathBuf,
+    path: PathBuf,
+    seen: Result<Pems, String>,
+    pending: Option<(CertifiedKey, Leaf)>,
+    live: Arc<LivePair>,
+    leaf: Leaf,
+    reload_error: Option<String>,
+    published: Option<State>,
+    state_write_failed: bool,
+}
+
+impl Watch {
+    fn refresh(&mut self, now: i64) {
+        let found = Pems::read(&self.cert, &self.key);
+        if found != self.seen {
+            let loaded = found.as_ref().map_err(Clone::clone).and_then(|pems| {
+                let pair = pems.certified_key()?;
+                let leaf = Leaf::read(&pair.cert[0])?;
+                Ok((pair, leaf))
+            });
+            self.seen = found;
+            self.pending = match loaded {
+                Ok(pair) => Some(pair),
+                Err(error) => {
+                    self.reject(error);
+                    None
+                }
+            };
+        }
+        if let Some((pair, leaf)) = self.pending.take() {
+            if leaf != self.leaf && now < leaf.starts_at {
+                self.reject("the replacement certificate is not yet valid".into());
+                self.pending = Some((pair, leaf));
+            } else if leaf != self.leaf && now >= leaf.expires_at {
+                self.reject("the replacement certificate has expired".into());
+            } else {
+                *self.live.0.write().unwrap() = Arc::new(pair);
+                self.leaf = leaf;
+                self.reload_error = None;
+            }
+        }
+        self.publish(now);
+    }
+
+    fn reject(&mut self, error: String) {
+        if self.reload_error.as_ref() != Some(&error) {
+            eprintln!("TLS: {error}; keeping the certificate in use");
+        }
+        self.reload_error = Some(error);
+    }
+
+    fn publish(&mut self, now: i64) {
+        let remaining = self.leaf.expires_at - now;
+        let (status, interval, warning) = if remaining <= 0 {
+            (
+                Status::Expired,
+                DAY,
+                Some(format!(
+                    "The name service certificate expired on {}. TLS clients reject it. Install a valid certificate and key.",
+                    self.leaf.expiry_utc
+                )),
+            )
+        } else if remaining <= 21 * DAY {
+            (
+                Status::Expiring,
+                if remaining <= 3 * DAY { HOUR } else { DAY },
+                Some(format!(
+                    "The name service certificate expires on {}. Install a renewed certificate and key.",
+                    self.leaf.expiry_utc
+                )),
+            )
+        } else {
+            (Status::Current, DAY, None)
+        };
+        let last = self
+            .published
+            .as_ref()
+            .filter(|s| s.leaf.fingerprint == self.leaf.fingerprint)
+            .and_then(|s| s.last_warning);
+        let due =
+            warning.is_some() && last.is_none_or(|n| n.status != status || now - n.at >= interval);
+        let next = State {
+            leaf: self.leaf.clone(),
+            status,
+            warning,
+            last_warning: if due {
+                Some(Notice { at: now, status })
+            } else {
+                last
+            },
+            reload_error: self.reload_error.clone(),
+        };
+        if self.state_write_failed || self.published.as_ref() != Some(&next) {
+            match next.save(&self.path) {
+                Ok(()) => self.state_write_failed = false,
+                Err(e) if !self.state_write_failed => {
+                    eprintln!("TLS: cannot write certificate status: {e}");
+                    self.state_write_failed = true;
+                }
+                Err(_) => {}
+            }
+            if due {
+                eprintln!(
+                    "TLS certificate warning: {}",
+                    next.warning.as_deref().unwrap()
+                );
+            }
+            self.published = Some(next);
+        }
+    }
+}
+
+/// Keep reading the supplied pair while the standalone service is running.
+pub fn watched_server_config(
+    cert: PathBuf,
+    key: PathBuf,
+    data: &Path,
+) -> Result<Arc<ServerConfig>, String> {
+    let pems = Pems::read(&cert, &key)?;
+    let pair = pems.certified_key()?;
+    let leaf = Leaf::read(&pair.cert[0])?;
+    let live = Arc::new(LivePair(RwLock::new(Arc::new(pair))));
+    let mut config = server_with(live.clone())?;
+    // Resumed sessions would not present the new serial to returning clients.
+    config.session_storage = Arc::new(NoServerSessionStorage {});
+    config.send_tls13_tickets = 0;
+    let path = data.join("tls-status.json");
+    let published = File::open(&path)
+        .ok()
+        .and_then(|file| serde_json::from_reader(file).ok());
+    let mut watch = Watch {
+        cert,
+        key,
+        path,
+        seen: Ok(pems),
+        pending: None,
+        live,
+        leaf,
+        reload_error: None,
+        published,
+        state_write_failed: false,
+    };
+    watch.publish(crate::http::now_secs() as i64);
+    std::thread::Builder::new()
+        .name("names-tls-watch".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                watch.refresh(crate::http::now_secs() as i64);
+            }
+        })
+        .map_err(|e| format!("cannot start the certificate watcher: {e}"))?;
+    Ok(Arc::new(config))
 }
 
 /// The client's configuration: `roots` when given (tests), else the system's trust store. An empty
@@ -48,7 +407,9 @@ pub fn client_config(roots: Option<RootCertStore>) -> Result<Arc<ClientConfig>, 
         }
     };
     if roots.is_empty() {
-        return Err("no trusted certificate roots are available to verify the name service".to_string());
+        return Err(
+            "no trusted certificate roots are available to verify the name service".to_string(),
+        );
     }
     let cfg = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
