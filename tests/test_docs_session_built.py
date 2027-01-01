@@ -234,9 +234,13 @@ def test_the_first_file_can_be_searched_after_a_restart(index):
     assert "docs_search" in _tools_after_the_first_file(index, restart=True)
 
 
+class MissingDocsRegistration(AssertionError):
+    """The first file is indexed, but search is absent."""
+
+
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=MissingDocsRegistration,
     reason="bug #7166: the launcher offers docs_search only when a collection was there at its start",
 )
 def test_the_first_file_can_be_searched_without_a_restart(index):
@@ -245,7 +249,8 @@ def test_the_first_file_can_be_searched_without_a_restart(index):
     A fix that leaves the tool out takes the sentence out of the context instead; then this test
     belongs to where the context is made (desktop/ui/src/projects.ts).
     """
-    assert "docs_search" in _tools_after_the_first_file(index, restart=False)
+    if "docs_search" not in _tools_after_the_first_file(index, restart=False):
+        raise MissingDocsRegistration("The first file is indexed, but search is absent.")
 
 
 def _with_a_broken_block(index) -> subprocess.CompletedProcess[str]:
@@ -283,14 +288,21 @@ def test_a_chat_works_when_the_index_fails_to_describe_itself(index):
     assert MARKER not in ran.stdout + ran.stderr
 
 
+class MissingDocsDiagnostic(AssertionError):
+    """The chat succeeded, but the helper error was lost."""
+
+
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=MissingDocsDiagnostic,
     reason="bug #7166: the launcher drops the failure of `ragon-docs prompt-block` without a word",
 )
 def test_an_index_that_fails_to_describe_itself_is_named(index):
     """D07: a line of the launcher, or of a log in its home, names the helper and what it was doing."""
     ran = _with_a_broken_block(index)
+    assert ran.returncode == 0, ran.stderr
+    assert "Hello there." in ran.stdout
     logs = [path.read_text("utf-8", "replace") for path in index.home.rglob("*.log")]
     lines = [line for text in (ran.stderr, *logs) for line in text.splitlines()]
-    assert [line for line in lines if "ragon-docs" in line and "prompt-block" in line]
+    if not any("ragon-docs" in line and "prompt-block" in line for line in lines):
+        raise MissingDocsDiagnostic("The chat succeeded, but the helper error was lost.")
