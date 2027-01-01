@@ -424,23 +424,32 @@ class ModelGateClaudeRoute:
         # The session's node first, as for its messages (CL-33). The own engine counts what that
         # node cannot, unless it is held.
         status, body = await self.count_at_front_door(call, chat) if routed else (0, b"")
-        if status != HTTP_OK and not held:
+        count = self.tokenizer_count(status, body)
+        if count is None and not held:
             status, body = await self.count_on_own_engine(call, chat, (status, body), routed=routed)
-        if routed and status != HTTP_OK:
-            if status in (0, 404, 502, 503):
-                self.check_own(call)
-            if status not in (0, 404):
-                raise Claude.engine_error(status, body)
-        with contextlib.suppress(ValueError, RecursionError):
-            answer = json.loads(body) if status == HTTP_OK else None
-            count = answer.get("count") if isinstance(answer, dict) else None
-            if type(count) is int and count >= 0:
-                return {"input_tokens": count}
+            count = self.tokenizer_count(status, body)
+        if count is not None:
+            return {"input_tokens": count}
         if routed:
-            self.check_own(call)
+            if status in (0, HTTP_OK, 404, 502, 503):
+                self.check_own(call)
+            if status not in (0, HTTP_OK, 404):
+                raise Claude.engine_error(status, body)
         raise ClaudeError(
             claude.NOT_FOUND, f"This node's model server cannot count tokens for {call.path}."
         )
+
+    @classmethod
+    def tokenizer_count(cls, status: int, body: bytes) -> int | None:
+        """Return a count only from a usable tokenizer response."""
+        if status != HTTP_OK:
+            return None
+        try:
+            answer = json.loads(body)
+        except (ValueError, RecursionError):
+            return None
+        count = answer.get("count") if isinstance(answer, dict) else None
+        return count if type(count) is int and count >= 0 else None
 
     async def count_on_own_engine(
         self,
@@ -451,12 +460,14 @@ class ModelGateClaudeRoute:
         routed: bool,
     ) -> tuple[int, bytes]:
         """The own engine's count of what no node has counted, or the answer that stands instead."""
+        self.check_own(call)
         ragon_serve = Claude.is_ragon_serve(self.gate.listed)
         if ragon_serve and not await self.counts_tokens():
             return nodes_answer
         refusal, data = await self.adapted(call, chat)
         if refusal is not None:
             raise Claude.engine_error(*refusal)
+        self.check_own(call)
         status, body = await self.gate.adapters.engine_call(POST, TOKENIZE_PATH, json.loads(data))
         if not routed:
             if status != HTTP_OK and ragon_serve:
