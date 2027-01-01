@@ -163,6 +163,37 @@ def test_saved_zero_does_not_launch_a_recipe_drafter(
     assert commands[0] == commands[1]
 
 
+@pytest.mark.usefixtures("airgap_off", "vllm_recipes")
+def test_blank_draft_depth_help_names_the_depth_the_launch_uses(tmp_path, monkeypatch):
+    import json
+
+    from dreamference.config import DreamferenceConfig
+    from dreamference.vllm_server import VLLMServerManager
+
+    path = tmp_path / "config.toml"
+    fields = {f["name"]: f for f in AdminSettings.get("server", path)["fields"]}
+    assert fields["numSpeculativeTokens"]["value"] is None
+    unset = DreamferenceConfig(config_file=path).num_speculative_tokens
+    manager = VLLMServerManager()
+    monkeypatch.setattr(manager, "is_docker_available", lambda: True)
+
+    def depth(draft_model):
+        command = manager.build_launch_command(
+            model="test-vllm-dflash",
+            engine="vllm",
+            draft_model=draft_model,
+            num_speculative_tokens=unset,
+        )
+        drafter = json.loads(command[command.index("--speculative-config") + 1])
+        return drafter["num_speculative_tokens"]
+
+    explicit, recipe = depth("test-vllm-dflash-draft"), depth(None)
+    assert explicit != recipe
+    words = fields["numSpeculativeTokens"]["help"]
+    assert f"Blank gives an explicit vLLM drafter a depth of {explicit}." in words
+    assert "Without an explicit vLLM drafter, the launch recipe sets the depth." in words
+
+
 def test_the_scheduler_steps_setting_is_refused_because_no_engine_takes_it(tmp_path: Path):
     path = tmp_path / "config.toml"
     answer = AdminSettings.set("server", {"numSchedulerSteps": 4}, path)
