@@ -19,4 +19,11 @@ exec "$(dirname "$0")/advisor-crate.sh" 6172 \
     every_known_fragment_without_a_kind_is_context \
     a_turn_is_sent_back_once_also_after_a_message_of_codexs_own \
     a_new_turn_does_not_inherit_the_block_of_the_one_before \
-    a_block_that_an_earlier_build_saved_still_counts
+    a_block_that_an_earlier_build_saved_still_counts \
+    a_short_kind_list_keeps_a_users_quoted_skill \
+    a_short_kind_list_keeps_runtime_prose_out_of_the_task \
+    an_idless_stop_replay_after_a_refresh_keeps_the_recorded_block \
+    an_idless_replay_uses_the_same_identity_as_the_callback \
+    an_idless_new_turn_with_the_same_message_gets_its_review \
+    a_legacy_index_is_bound_only_to_its_first_identified_turn \
+    markerless_history_uses_the_index_until_an_identity_is_available

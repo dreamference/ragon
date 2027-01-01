@@ -278,6 +278,28 @@ fn every_known_fragment_without_a_kind_is_context() {
     }
 }
 
+fn short_kinds(first: &str, kind: &str) -> Vec<Item> {
+    let tail = "<environment_context>docs</environment_context>";
+    let mut record: serde_json::Value = serde_json::from_str(&message(&[(kind, Some(first)), ("unknown", Some(tail))])).unwrap();
+    record["payload"]["internal_chat_message_metadata_passthrough"]["content_item_kinds"] = json!([kind]);
+    parse(&record.to_string()).items
+}
+
+#[test]
+fn a_short_kind_list_keeps_a_users_quoted_skill() {
+    let skill = "<skill>\n<name>parser</name>\n</skill>";
+    assert_eq!(short_kinds(skill, "user.text"), [Item::Parts {
+        task: skill.into(), context: "<environment_context>docs</environment_context>".into(),
+    }]);
+}
+
+#[test]
+fn a_short_kind_list_keeps_runtime_prose_out_of_the_task() {
+    assert_eq!(short_kinds("The page is open.", "additional_content.open_page"), [Item::Parts {
+        task: String::new(), context: "The page is open.\n<environment_context>docs</environment_context>".into(),
+    }]);
+}
+
 /// Kinds that do not match the parts one to one say nothing: the text decides, and prose is the user's.
 #[test]
 fn kinds_that_do_not_fit_the_parts_are_not_used() {

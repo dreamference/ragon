@@ -577,6 +577,76 @@ fn a_block_that_an_earlier_build_saved_still_counts() {
     assert_eq!(stub.completions(), 0);
 }
 
+fn turn_marker(kind: &str, id: &str) -> String {
+    json!({"type": "event_msg", "payload": {"type": kind, "turn_id": id}}).to_string()
+}
+
+fn review_box() -> (Stub, Box_) {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.replace("src/parser.py", "src/cli.py"); 3]);
+    let mut b = session_box(&stub);
+    ample_limits(&mut b);
+    (stub, b)
+}
+
+#[test]
+fn an_idless_stop_replay_after_a_refresh_keeps_the_recorded_block() {
+    let (stub, b) = review_box();
+    let mut lines = turn_lines();
+    lines.insert(0, turn_marker("task_started", "one"));
+    assert!(hook(&b, Event::Stop, &lines, false).is_some());
+    lines.extend([user("<environment_context>docs</environment_context>"), patch("src/cli.py")]);
+    assert_eq!(hook(&b, Event::Stop, &lines, false), None);
+    assert_eq!(stub.completions(), 1);
+}
+
+#[test]
+fn an_idless_replay_uses_the_same_identity_as_the_callback() {
+    let (stub, b) = review_box();
+    let mut lines = turn_lines();
+    lines.insert(0, turn_marker("turn_started", "one"));
+    assert!(stop(&b, &lines, "one").is_some());
+    lines.push(patch("src/cli.py"));
+    assert_eq!(hook(&b, Event::Stop, &lines, false), None);
+    assert_eq!(stub.completions(), 1);
+}
+
+#[test]
+fn an_idless_new_turn_with_the_same_message_gets_its_review() {
+    let (stub, b) = review_box();
+    let mut lines = turn_lines();
+    lines.insert(0, turn_marker("task_started", "one"));
+    assert!(hook(&b, Event::Stop, &lines, false).is_some());
+    lines.extend([turn_marker("task_started", "two"), patch("src/cli.py")]);
+    assert!(hook(&b, Event::Stop, &lines, false).is_some(), "the second turn changed a file");
+    assert_eq!(stub.completions(), 2);
+}
+
+#[test]
+fn a_legacy_index_is_bound_only_to_its_first_identified_turn() {
+    let (stub, b) = review_box();
+    std::fs::create_dir_all(&b.env.home).unwrap();
+    std::fs::write(b.env.home.join("s1.state.json"), r#"{"head":"","consult_at":1,"commands":{},"blocked_turns":[0]}"#).unwrap();
+    let mut lines = turn_lines();
+    assert_eq!(stop(&b, &lines, "one"), None);
+    lines.push(patch("src/cli.py"));
+    assert_eq!(stop(&b, &lines, "one"), None);
+    assert!(stop(&b, &lines, "two").is_some(), "the old index belonged to turn one");
+    assert_eq!(stub.completions(), 1);
+}
+
+#[test]
+fn markerless_history_uses_the_index_until_an_identity_is_available() {
+    let (stub, b) = review_box();
+    let mut lines = turn_lines();
+    assert!(hook(&b, Event::Stop, &lines, false).is_some());
+    lines.push(patch("src/cli.py"));
+    assert_eq!(hook(&b, Event::Stop, &lines, false), None, "same index without any identity");
+    assert_eq!(stop(&b, &lines, "one"), None, "first identity at the index");
+    lines.extend([user("<goal_context>continue</goal_context>"), patch("src/cli.py")]);
+    assert_eq!(stop(&b, &lines, "one"), None, "the identity survives a later message");
+    assert_eq!(stub.completions(), 1);
+}
+
 #[test]
 fn accept_and_unsure_do_not_block() {
     for answer in [r#"{"verdict":"accept","findings":[],"next_step":""}"#, r#"{"verdict":"unsure","findings":[],"next_step":""}"#] {
