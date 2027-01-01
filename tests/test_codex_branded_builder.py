@@ -3173,6 +3173,12 @@ fn main() {
     assert _snapshots_that_tell_codex(export / "codex-rs") == []
 
 
+@pytest.mark.xfail(
+    sys.version_info >= (3, 13) and sys.platform != "win32",
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6824: pathlib glob bypasses the simulated Windows path handling",
+)
 def test_the_snapshot_scan_reads_long_windows_paths(tmp_path, monkeypatch):
     workspace = tmp_path.resolve() / ("export-" + "x" * 170) / "codex-rs"
     old = _long_snapshot(workspace, "No, and tell Codex what to do differently", name="old")
