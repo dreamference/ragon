@@ -61,6 +61,13 @@ FRONT_PORT = 3443
 # Longer than the driver's own limit for a step (90 s) and for the page's text after it (5 s).
 ANSWER_SECONDS = 150
 
+REFUSED_PROMPT = "fixture request that the model rejects"
+REFUSAL = "fixture model refused the turn"
+
+
+class FailedTurnNotShown(AssertionError):
+    """The node sent its failed turn to the phone without a visible error."""
+
 
 class Model(StandIn):
     """Asks to run `run NAME: COMMAND` outside the sandbox, then says how that ended."""
@@ -68,6 +75,17 @@ class Model(StandIn):
     def do_POST(self) -> None:  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         items = [item for item in body.get("input", []) if isinstance(item, dict)]
+        if any(
+            part.get("text") == REFUSED_PROMPT
+            for item in items
+            if item.get("role") == "user"
+            for part in item.get("content") or []
+        ):
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": {"message": REFUSAL}}).encode())
+            return
         asked = [
             RUN.fullmatch(part.get("text", ""))
             for item in items
@@ -282,6 +300,20 @@ def until(what: str, holds: Callable[[], bool], seconds: float = 30) -> None:
 
 def lines(file: Path) -> list[str]:
     return file.read_text().splitlines() if file.exists() else []
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=FailedTurnNotShown,
+    reason="bug #7145 P01: a failed turn's reason is missing from the conversation",
+)
+def test_a_failed_turn_shows_its_model_error(phone: Browser, tmp_path: Path) -> None:
+    switch(tmp_path / "home", "on")
+    phone.attach()
+    failure = phone("refuseTurn", text=REFUSED_PROMPT)
+    assert REFUSAL in failure
+    if not phone("hasText", at="#log", text=REFUSAL):
+        raise FailedTurnNotShown(failure)
 
 
 def test_an_approval_left_open_is_answered_once_after_the_phone_comes_back(

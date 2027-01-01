@@ -24,13 +24,24 @@ async function within(ms, what, work) {
 }
 
 const tabs = new Map();
+const sockets = new WeakMap();
 let context;
+
+function failedTurn(payload) {
+  const frame = JSON.parse(String(payload));
+  const message = frame.event?.payload;
+  const turn = message?.params?.turn;
+  return message?.method === "turn/completed" && turn?.status === "failed" ? turn.error : null;
+}
 
 const steps = {
   // `deaf`: this tab never hears that a request was settled, as a phone that lost those messages.
   async open({ tab, deaf, noPush }) {
     const page = await context.newPage();
     page.setDefaultTimeout(30000);
+    page.on("websocket", (socket) => {
+      if (new URL(socket.url()).pathname === "/ws") sockets.set(page, socket);
+    });
     if (deaf) {
       await page.routeWebSocket(/\/ws$/, (socket) => {
         const node = socket.connectToServer();
@@ -68,6 +79,23 @@ const steps = {
     await page.fill("#new-password", password);
     await page.press("#new-password", "Enter");
     await page.locator("#done").waitFor();
+  },
+  async refuseTurn({ page, text }) {
+    const socket = sockets.get(page);
+    const [frame] = await Promise.all([
+      socket.waitForEvent("framereceived", { predicate: ({ payload }) => Boolean(failedTurn(payload)), timeout: 30000 }),
+      page.fill("#say", text).then(() => page.click("#send")),
+    ]);
+    return failedTurn(frame.payload).message;
+  },
+  async hasText({ page, at, text }) {
+    try {
+      await page.locator(at, { hasText: text }).waitFor({ timeout: 2000 });
+      return true;
+    } catch (error) {
+      if (error.name !== "TimeoutError") throw error;
+      return false;
+    }
   },
   async fill({ page, at, text }) {
     await page.fill(at, text);
