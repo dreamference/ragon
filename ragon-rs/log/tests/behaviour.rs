@@ -351,6 +351,65 @@ fn rotation_archive_rename_failure_keeps_previous_log() {
     );
 }
 
+/// A rotation that got as far as the compressed copy leaves a pending archive and the previous log beside
+/// it. The next writer does not count that copy as a generation (tracker #6601).
+#[test]
+fn a_pending_copy_of_the_previous_log_is_not_a_generation() {
+    use std::{fs, io::{Read, Write}};
+
+    for live in ["short\n", "a current log over the limit\n"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(format!("engine.{name}"));
+        let gz = |text: &[u8]| {
+            let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            out.write_all(text).unwrap();
+            out.finish().unwrap()
+        };
+        let text = |name: &str| {
+            let mut text = String::new();
+            flate2::read::GzDecoder::new(fs::File::open(path(name)).unwrap()).read_to_string(&mut text).unwrap();
+            text
+        };
+        fs::write(path("log"), live).unwrap();
+        fs::write(path("1.log"), "previous\n").unwrap();
+        fs::write(path("rotation.pending"), gz(b"previous\n")).unwrap();
+        for (number, old) in [(2, "second\n"), (3, "third\n"), (4, "fourth\n")] {
+            fs::write(path(&format!("{number}.log.gz")), gz(old.as_bytes())).unwrap();
+        }
+        let mut sink = FileSink::new(dir.path(), "engine", Rotation { max_bytes: 16, ..Rotation::default() });
+        assert!(sink.write(Level::Info, "next", 1_000));
+        assert!(!path("rotation.pending").exists());
+        if live.len() < 16 {
+            assert_eq!(fs::read_to_string(path("log")).unwrap(), format!("{live}next\n"));
+            assert_eq!(fs::read_to_string(path("1.log")).unwrap(), "previous\n");
+            assert_eq!([text("2.log.gz"), text("3.log.gz"), text("4.log.gz")], ["second\n", "third\n", "fourth\n"]);
+        } else {
+            assert_eq!(fs::read_to_string(path("log")).unwrap(), "next\n");
+            assert_eq!(fs::read_to_string(path("1.log")).unwrap(), live);
+            assert_eq!([text("2.log.gz"), text("3.log.gz"), text("4.log.gz")], ["previous\n", "second\n", "third\n"]);
+        }
+    }
+}
+
+/// A previous log that cannot be read is an error, which is counted, and not a quiet delay (tracker #6601).
+#[test]
+fn a_pending_archive_beside_an_unreadable_previous_log_stays() {
+    use std::{fs, io::Write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut archive = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    archive.write_all(b"previous\n").unwrap();
+    let archive = archive.finish().unwrap();
+    let pending = dir.path().join("engine.rotation.pending");
+    fs::write(&pending, &archive).unwrap();
+    fs::write(dir.path().join("engine.2.log.gz"), b"second").unwrap();
+    fs::create_dir(dir.path().join("engine.1.log")).unwrap();
+    let mut sink = FileSink::new(dir.path(), "engine", Rotation::default());
+    assert!(!sink.write(Level::Info, "next", 1_000));
+    assert_eq!(fs::read(&pending).unwrap(), archive);
+    assert_eq!(fs::read(dir.path().join("engine.2.log.gz")).unwrap(), b"second");
+}
+
 #[test]
 fn an_unwritable_directory_drops_counts_and_never_raises() {
     let dir = tempfile::tempdir().unwrap();

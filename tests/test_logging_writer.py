@@ -686,6 +686,88 @@ def test_a_live_log_that_cannot_be_moved_is_tried_once_a_second_and_loses_no_lin
     sink.close()
 
 
+def test_a_compression_that_is_refused_is_an_error_and_not_a_delay(tmp_path, monkeypatch):
+    """Tracker #6601: only a live log that cannot be moved delays the rotation quietly."""
+    import dreamference.config.log_file_sink as sink_module
+
+    files = {"held.log": b"over the limit\n", "held.1.log": b"previous\n"}
+    real_open, real_replace = Path.open, Path.replace
+
+    def refuse_read(self, *args, **kwargs):
+        if self.name == "held.1.log":
+            raise PermissionError(errno.EACCES, "read")
+        return real_open(self, *args, **kwargs)
+
+    def refuse_archive(*_args, **_kwargs):
+        raise PermissionError(errno.EACCES, "create")
+
+    def refuse_staging(self, target):
+        if Path(target).name == "held.rotation.pending":
+            raise PermissionError(errno.EACCES, "stage")
+        return real_replace(self, target)
+
+    for owner, name, refuse in (
+        (Path, "open", refuse_read),
+        (sink_module.gzip, "open", refuse_archive),
+        (Path, "replace", refuse_staging),
+    ):
+        for file, data in files.items():
+            (tmp_path / file).write_bytes(data)
+        sink = LogFileSink(tmp_path, "held", max_bytes=8, clock=lambda: EPOCH)
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, name, refuse)
+            with pytest.raises(PermissionError):
+                sink.rotate()
+        sink.close()
+        found = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.suffix != ".lock"}
+        assert found == files
+
+
+def test_a_staged_archive_that_stays_behind_is_not_a_generation(tmp_path, monkeypatch):
+    """Tracker #6601: the live log and the staged copy are both held; the next writer starts afresh."""
+    now = [EPOCH]
+    previous, pending = tmp_path / "held.1.log", tmp_path / "held.rotation.pending"
+    previous.write_bytes(b"previous\n")
+    for number, data in ((2, b"second"), (3, b"third"), (4, b"fourth")):
+        (tmp_path / f"held.{number}.log.gz").write_bytes(gzip.compress(data))
+    real_replace, real_unlink = Path.replace, Path.unlink
+
+    def replace(self, target):
+        if self.name == "held.log":
+            raise PermissionError(errno.EACCES, "a reader holds it")
+        return real_replace(self, target)
+
+    def unlink(self, missing_ok=False):
+        if self == pending:
+            raise PermissionError(errno.EACCES, "a scanner holds it")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    def generations():
+        return [
+            gzip.decompress((tmp_path / f"held.{number}.log.gz").read_bytes())
+            for number in range(2, 5)
+        ]
+
+    first = LogFileSink(tmp_path, "held", max_bytes=8, clock=lambda: now[0])
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", replace)
+        patch.setattr(Path, "unlink", unlink)
+        first.write("first line")
+        assert pending.exists()
+        now[0] += 1
+        first.write("second line")  # still held: a delay, and nothing moves
+    first.close()
+    assert previous.read_bytes() == b"previous\n"
+    assert generations() == [b"second", b"third", b"fourth"]
+
+    other = LogFileSink(tmp_path, "held", max_bytes=8, clock=lambda: now[0])
+    other.write("other process")
+    other.close()
+    assert previous.read_bytes() == b"first line\nsecond line\nother process\n"
+    assert generations() == [b"previous\n", b"second", b"third"]
+    assert not pending.exists()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="only Windows keeps a file in place for a reader")
 @pytest.mark.parametrize("during", [False, True], ids=["before", "during"])
 def test_on_windows_a_reader_never_makes_the_previous_log_compressed_for_nothing(
@@ -711,8 +793,8 @@ def test_on_windows_a_reader_never_makes_the_previous_log_compressed_for_nothing
     if not during:
         readers.append(sink.path.open("rb"))
     sink.write("first line")
-    sink.write("second line")
     if not during:
+        sink.write("second line")
         assert compressed == [] and previous.read_bytes() == b"previous\n"
         readers.pop().close()
         now[0] += 1
