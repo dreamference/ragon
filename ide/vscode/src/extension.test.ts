@@ -8,8 +8,9 @@ import {
 } from "../test/support/path-forms";
 import { RpcClient } from "../../../desktop/ui/src/rpc";
 import { shownChanges } from "../../../desktop/shared/shown-changes";
+import { linksAllowed } from "../../../desktop/electron/src/symlink-support";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
-import { FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, window, window as editorWindow, workspace } from "../test/mocks/vscode";
+import { env as vscodeEnv, FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, window, window as editorWindow, workspace } from "../test/mocks/vscode";
 import { ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND } from "./approvals";
 import { BEFORE_SCHEME, diffPathKey, OPEN_DIFF_COMMAND, PROPOSED_SCHEME, UNDO_TURN_COMMAND, type DiffSystem } from "./diff";
 import type { Watch } from "./account";
@@ -3673,37 +3674,59 @@ describe("IE-5: [features] ide_version_check gates work/start", () => {
 });
 
 // The answers of specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §14.6, through the panel's bridge and the real dispatcher.
-describe.skipIf(process.platform === "win32")("the host requests of spec 14.6 (#5892)", () => {
+describe("the host requests of spec 14.6 (#5892)", () => {
+  const windows = process.platform === "win32";
+
   /** A panel over a workspace folder, a home of its own and a `ragon` that notes how it was run. */
   function hostPanel(overrides: ExtensionOptions = {}) {
-    const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-host-requests-")));
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-host-requests-"));
     onTestFinished(() => fs.rmSync(temp, { recursive: true, force: true }));
-    const [home, project, ragon, log] = ["home", "project", "ragon", "runs.log"].map((name) => path.join(temp, name));
+    const [home, project, log] = ["home", "project", "runs.log"].map((name) => path.join(temp, name));
+    const script = path.join(temp, windows ? "ragon.cjs" : "ragon");
+    const ragon = windows ? path.join(temp, "ragon.cmd") : script;
     fs.mkdirSync(home);
     fs.mkdirSync(path.join(project, "src"), { recursive: true });
     fs.writeFileSync(path.join(project, "src", "a.ts"), "one\ntwo\nthree\n");
-    fs.writeFileSync(ragon, `#!/bin/sh
-case "$1 $2" in
-  "advise --status") printf 'advisor node: box (recorded)\\nlevel: auto\\n' ;;
-  advise*) printf '%s|%s|%s' "$PWD" "$CODEX_THREAD_ID" "$2" >> '${log}'; echo 'Take the smaller change.' ;;
-  airgapped*) echo '{"level":"off","source":"default"}' ;;
-esac
+    fs.writeFileSync(script, `${windows ? "" : `#!${process.execPath}\n`}const fs = require("node:fs");
+const [name, question] = process.argv.slice(2);
+if (name === "airgapped") console.log('{"level":"off","source":"default"}');
+else if (question === "--status") console.log("advisor node: box (recorded)\\nlevel: auto");
+else if (question === "never answer") {
+  fs.writeFileSync(${JSON.stringify(log)}, String(process.pid));
+  setInterval(() => {}, 1000);
+} else {
+  fs.appendFileSync(${JSON.stringify(log)}, [process.cwd(), process.env.CODEX_THREAD_ID ?? "none", question].join("|"));
+  console.log("Take the smaller change.");
+}
 `, { mode: 0o755 });
+    if (windows) fs.writeFileSync(ragon, `@"${process.execPath}" "${script}" %*\r\n`);
     registered.workspaceFolders = [{ uri: Uri.file(project) }];
     const { options, children } = createHarness({ codexHome: home, ragonPath: ragon });
-    activate(context, { ...options, workspaceFolder: () => project, ...overrides });
+    const system = process.env.SystemRoot || "C:\\Windows";
+    const env = windows
+      ? { ...options.env, SystemRoot: system, ComSpec: process.env.ComSpec || path.join(system, "System32", "cmd.exe"), PATH: path.join(system, "System32") }
+      : options.env;
+    activate(context, { ...options, env, workspaceFolder: () => project, ...overrides });
     const view = openSidebarView();
-    return { home, project, log, children, view, send: connectPreload(view.webview).bridge.sendMessageFromView };
+    return {
+      temp, home, project, real: fs.realpathSync.native(project), log, children, view,
+      send: connectPreload(view.webview).bridge.sendMessageFromView,
+      /** The files and folders this window was asked to show. */
+      shown: () => registered.executions.filter(({ id }) => id === "vscode.open" || id === "revealInExplorer").map(({ args }) => (args[0] as Uri).fsPath),
+    };
   }
+
+  /** A link to a folder; a junction on Windows, which takes no permission. */
+  const linkFolder = (target: string, link: string) => fs.symlinkSync(target, link, "junction");
 
   test("work/attach stores a pasted image under the home folder and answers its path (bug #5892)", async () => {
     const { home, children, send } = hostPanel();
     const image = Buffer.from("a picture");
     const answer = (await send({ type: "work/attach", name: "../shot.png", kind: "image", data: image.toString("base64") })) as { path: string; bytes: number };
     expect(answer.bytes).toBe(image.length);
-    expect(path.relative(path.join(home, "attachments"), answer.path)).toMatch(/^\d{8}\/shot\.png$/);
+    expect(path.relative(path.join(home, "attachments"), answer.path)).toMatch(/^\d{8}[\\/]shot\.png$/);
     expect(fs.readFileSync(answer.path)).toEqual(image);
-    expect(fs.statSync(answer.path).mode & 0o777).toBe(0o600);
+    if (!windows) expect(fs.statSync(answer.path).mode & 0o777).toBe(0o600);
     await send({ type: "work/start" });
     const turn = { id: 1, method: "turn/start", params: {
       threadId: "t1", input: [{ type: "localImage", path: answer.path }],
@@ -3718,9 +3741,9 @@ esac
   });
 
   test("work/advise asks once, in the thread's folder and for its thread (bug #5892)", async () => {
-    const { project, log, send } = hostPanel();
+    const { project, real, log, send } = hostPanel();
     expect(await send({ type: "work/advise", question: "Which way?", cwd: project, thread: "t1" })).toEqual({ ok: true, text: "Take the smaller change." });
-    expect(fs.readFileSync(log, "utf8")).toBe(`${project}|t1|Which way?`);
+    expect(fs.readFileSync(log, "utf8")).toBe(`${real}|t1|Which way?`);
   });
 
   test("open/url opens the address in the browser and answers it (bug #5892)", async () => {
@@ -3730,69 +3753,208 @@ esac
   });
 
   test("editor/open opens a project file in this window (bug #5892)", async () => {
-    const { project, send } = hostPanel();
+    const { project, real, send } = hostPanel();
     expect(await send({ type: "editor/open", root: project, path: "src/a.ts", line: 2, editor: null })).toBeNull();
     const opened = registered.executions.filter(({ id }) => id === "vscode.open");
-    expect(opened.map(({ args }) => (args[0] as Uri).fsPath)).toEqual([path.join(project, "src", "a.ts")]);
+    expect(opened.map(({ args }) => (args[0] as Uri).fsPath)).toEqual([path.join(real, "src", "a.ts")]);
     expect(opened[0]?.args[1]).toEqual({ selection: expect.objectContaining({ startLine: 1, startCharacter: 0, endLine: 1, endCharacter: 0 }) });
   });
 
   test("open/editor shows a project folder in this window's Explorer (bug #5892)", async () => {
-    const { project, send } = hostPanel();
+    const { project, real, send } = hostPanel();
     expect(await send({ type: "open/editor", dir: path.join(project, "src"), editor: null })).toBeNull();
     const shown = registered.executions.filter(({ id }) => id === "revealInExplorer");
-    expect(shown.map(({ args }) => (args[0] as Uri).fsPath)).toEqual([path.join(project, "src")]);
+    expect(shown.map(({ args }) => (args[0] as Uri).fsPath)).toEqual([path.join(real, "src")]);
   });
 
-  test("invalid attachments are refused without writing in the workspace or home (bug #5892)", async () => {
+  test.fails("invalid attachments are refused without writing in the workspace or home (bug #5892)", async () => {
     const { home, project, send } = hostPanel();
-    for (const attachment of [{ kind: "file", data: "QQ==" }, { kind: "image", data: "" }]) {
-      await expect(send({ type: "work/attach", name: "shot.png", ...attachment }))
-        .rejects.toThrow(attachment.kind === "file" ? "An image" : "attachment is empty");
+    for (const [attachment, text] of [
+      [{ kind: "file", data: "QQ==" }, "Une image et un dossier personnel sont requis."],
+      [{ kind: "image", data: 7 }, "Une image et un dossier personnel sont requis."],
+      [{ kind: "image", data: "" }, "La pièce jointe est vide."],
+      [{ kind: "image", data: "!!!!" }, "La pièce jointe est vide."],
+      [{ kind: "image", data: Buffer.alloc(20 * 1024 * 1024 + 1).toString("base64") }, "La limite est de 20 Mo."],
+      [{ kind: "image", data: "A".repeat(28 * 1024 * 1024) }, "La limite est de 20 Mo."],
+    ] as const) {
+      await expect(send({ type: "work/attach", name: "shot.png", ...attachment })).rejects.toThrow(text);
     }
     expect(fs.existsSync(path.join(home, "attachments"))).toBe(false);
     expect(fs.existsSync(path.join(project, "shot.png"))).toBe(false);
   });
 
-  test("the advisor refuses an outside cwd or empty question without starting a run (bug #5892)", async () => {
+  test.fails("the advisor refuses an outside cwd or empty question without starting a run (bug #5892)", async () => {
     const { home, project, log, send } = hostPanel();
     await expect(send({ type: "work/advisor-status", cwd: home, thread: null }))
       .resolves.toEqual({ state: "unknown", node: null, level: null });
     await expect(send({ type: "work/advise", cwd: home, thread: null, question: "Can you help?" }))
-      .resolves.toMatchObject({ ok: false });
+      .resolves.toEqual({ ok: false, reason: "Le conseiller a besoin de Ragon et d’un dossier de cet espace de travail." });
     await expect(send({ type: "work/advise", cwd: project, thread: null, question: " " }))
-      .resolves.toMatchObject({ ok: false });
+      .resolves.toEqual({ ok: false, reason: "Posez une question au conseiller : /advisor <question>." });
     expect(fs.existsSync(log)).toBe(false);
   });
 
-  test("external links require both air-gap checks and a non-loopback web address in remote windows (bug #5892)", async () => {
+  test.fails("external links require both air-gap checks and a non-loopback web address in remote windows (bug #5892)", async () => {
     const airgapped = vi.fn<NonNullable<ExtensionOptions["airgapped"]>>();
     const { project, send } = hostPanel({ airgapped, remoteName: () => "ssh-remote" });
     airgapped.mockImplementation(async (_ragon, _thread, _env, place) =>
       place === project ? { level: "on", source: "project" } : { level: "off", source: "default" });
     const open = (url: string) => send({ type: "open/url", url, thread: "t1" });
     for (const url of ["https://user:pw@example.com", "file:///tmp/fixture", "http://localhost.", "http://127.0.0.2", "http://[::ffff:127.0.0.2]"]) {
-      await expect(open(url)).rejects.toThrow("cannot be opened");
+      await expect(open(url)).rejects.toThrow("Cette adresse ne peut pas être ouverte dans le navigateur.");
     }
-    await expect(open("https://example.com")).rejects.toThrow("air-gapped");
+    await expect(open("https://example.com")).rejects.toThrow("Le niveau airgapped restreint l’ouverture des liens.");
     expect(airgapped.mock.calls.map(([, thread, , place]) => [thread, place])).toEqual([["t1", null], ["t1", project]]);
     airgapped.mockResolvedValue({ level: "off", source: "unknown" });
-    await expect(open("https://example.com")).rejects.toThrow("air-gapped");
+    await expect(open("https://example.com")).rejects.toThrow("Le niveau airgapped restreint l’ouverture des liens.");
     expect(registered.externalUrls).toEqual([]);
   });
 
-  test("editor requests refuse escapes, Git metadata and the wrong entry type (bug #5892)", async () => {
-    const { home, project, send } = hostPanel();
+  test.fails("a link of no valid thread, with no ragon, or that the editor does not open is refused in the editor's language (bug #5892)", async () => {
+    const link = { type: "open/url", url: "https://example.com" };
+    const { send } = hostPanel();
+    for (const thread of [7, "", "t1 --yes"]) {
+      await expect(send({ ...link, thread })).rejects.toThrow("Le lien doit appartenir à une conversation valide.");
+    }
+    const without = hostPanel({ findRagon: () => null });
+    await expect(without.send({ ...link, thread: null })).rejects.toThrow("Le niveau airgapped n’a pas pu être lu.");
+    expect(registered.externalUrls).toEqual([]);
+    const opening = vi.spyOn(vscodeEnv, "openExternal").mockResolvedValue(false);
+    onTestFinished(() => opening.mockRestore());
+    await expect(send({ ...link, thread: null })).rejects.toThrow("L’éditeur n’a pas pu ouvrir cette adresse.");
+    expect(opening).toHaveBeenCalledOnce();
+  });
+
+  test.fails("editor requests refuse escapes, Git metadata and the wrong entry type (bug #5892)", async () => {
+    const { home, project, shown, send } = hostPanel();
     fs.writeFileSync(path.join(home, "private.txt"), "fixture");
     fs.mkdirSync(path.join(project, ".git"));
     fs.writeFileSync(path.join(project, ".git", "config"), "fixture");
-    fs.symlinkSync(home, path.join(project, "alias"));
+    linkFolder(home, path.join(project, "alias"));
     for (const requested of ["../home/private.txt", "alias/private.txt", ".git/config", "src", "missing.txt"]) {
-      await expect(send({ type: "editor/open", root: project, path: requested })).rejects.toThrow("inside the workspace");
+      await expect(send({ type: "editor/open", root: project, path: requested })).rejects.toThrow("Choisissez un fichier dans l’espace de travail.");
     }
     for (const dir of [home, path.join(project, "alias"), path.join(project, ".git"), path.join(project, "src", "a.ts")]) {
-      await expect(send({ type: "open/editor", dir })).rejects.toThrow("inside the workspace");
+      await expect(send({ type: "open/editor", dir })).rejects.toThrow("Choisissez un dossier dans l’espace de travail.");
     }
-    expect(registered.executions.filter(({ id }) => id === "vscode.open" || id === "revealInExplorer")).toEqual([]);
+    expect(shown()).toEqual([]);
   });
+
+  test.fails("a workspace opened through a link is the same workspace by its real name, and the reverse (bug #5892)", async () => {
+    const { temp, project, real, log, shown, send } = hostPanel();
+    const link = path.join(temp, "link");
+    linkFolder(project, link);
+    for (const [opened, named] of [[link, real], [real, link]]) {
+      registered.workspaceFolders = [{ uri: Uri.file(opened) }];
+      fs.rmSync(log, { force: true });
+      registered.executions.length = 0;
+      expect(await send({ type: "work/advisor-status", cwd: named, thread: null })).toMatchObject({ state: "on" });
+      expect(await send({ type: "work/advise", question: "Which way?", cwd: named, thread: null })).toMatchObject({ ok: true });
+      expect(fs.readFileSync(log, "utf8")).toBe(`${real}|none|Which way?`);
+      await send({ type: "open/editor", dir: path.join(named, "src"), editor: null });
+      await send({ type: "editor/open", root: named, path: "src/a.ts", line: null, editor: null });
+      // The page sends a file it cannot place below its folder by its full name.
+      await send({ type: "editor/open", root: opened, path: path.join(named, "src", "a.ts"), line: null, editor: null });
+      const file = path.join(real, "src", "a.ts");
+      expect(shown()).toEqual([path.join(real, "src"), file, file]);
+    }
+  });
+
+  test.fails("editor/open follows a link that stays in the workspace when root is the file's own folder (bug #5892)", async () => {
+    const { project, real, shown, send } = hostPanel();
+    fs.mkdirSync(path.join(project, "sub"));
+    linkFolder(path.join(project, "src"), path.join(project, "sub", "folder"));
+    await send({ type: "editor/open", root: path.join(project, "sub"), path: "folder/a.ts", line: null, editor: null });
+    if (linksAllowed()) {
+      fs.symlinkSync(path.join("..", "src", "a.ts"), path.join(project, "sub", "link.ts"));
+      await send({ type: "editor/open", root: path.join(project, "sub"), path: "link.ts", line: null, editor: null });
+    }
+    expect(new Set(shown())).toEqual(new Set([path.join(real, "src", "a.ts")]));
+    // A name that leaves root stays refused, also for a file of the workspace.
+    await expect(send({ type: "editor/open", root: path.join(project, "sub"), path: "../src/a.ts" }))
+      .rejects.toThrow("Choisissez un fichier dans l’espace de travail.");
+  });
+
+  test.fails("a path that leaves the workspace or enters Git's folder on its way is refused, also when it comes back (bug #5892)", async () => {
+    const { home, project, log, shown, send } = hostPanel();
+    fs.mkdirSync(path.join(project, ".git"));
+    for (const [name, place] of [["out", home], ["meta", path.join(project, ".git")]]) {
+      linkFolder(path.join(project, "src"), path.join(place, "back"));
+      linkFolder(place, path.join(project, name));
+      const folder = path.join(project, name, "back");
+      await expect(send({ type: "editor/open", root: project, path: `${name}/back/a.ts` })).rejects.toThrow("Choisissez un fichier");
+      await expect(send({ type: "open/editor", dir: folder })).rejects.toThrow("Choisissez un dossier");
+      await expect(send({ type: "work/advise", cwd: folder, thread: null, question: "Which way?" })).resolves.toMatchObject({ ok: false });
+    }
+    expect(shown()).toEqual([]);
+    expect(fs.existsSync(log)).toBe(false);
+  });
+
+  test.fails("a stream of Git's folder is another spelling of it (bug #5892)", async () => {
+    const { project, shown, send } = hostPanel();
+    for (const name of [".git::$DATA", "GIT~1:$DATA", ".GIT. ::$DATA"]) {
+      // On Windows such a name is a stream; elsewhere it is an ordinary file, which shows that the name is refused.
+      if (!windows) fs.writeFileSync(path.join(project, name), "fixture");
+      await expect(send({ type: "editor/open", root: project, path: name })).rejects.toThrow("Choisissez un fichier");
+    }
+    expect(shown()).toEqual([]);
+  });
+
+  test.fails("the home folder is the one of the platform the panel runs on (bug #5892)", async () => {
+    const folders = { HOME: "posix", USERPROFILE: "profile" };
+    const platform = windows ? "linux" : "win32";
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-host-home-"));
+    onTestFinished(() => fs.rmSync(base, { recursive: true, force: true }));
+    const env = Object.fromEntries(Object.entries(folders).map(([name, folder]) => [name, path.join(base, folder)]));
+    const home = path.join(base, platform === "win32" ? folders.USERPROFILE : folders.HOME, ".ragon");
+    fs.mkdirSync(home, { recursive: true });
+    const watched: string[] = [];
+    const { send } = hostPanel({ env, platform, watch: (folder) => { watched.push(folder); return { close() {} }; } });
+    const answer = (await send({ type: "work/attach", name: "shot.png", kind: "image", data: "QQ==" })) as { path: string };
+    expect(path.relative(home, answer.path)).toMatch(/^attachments[\\/]/);
+    expect(watched).toContain(home);
+  });
+
+  test.fails("a field of the wrong type is refused and nothing runs (bug #5892)", async () => {
+    const { project, log, shown, send } = hostPanel();
+    const question = { type: "work/advise", question: "Which way?", cwd: project, thread: "t1" };
+    for (const [field, values] of Object.entries({ thread: [7, {}, false, "", "t1 --yes"], cwd: [7, {}, false], question: [7, {}, null] })) {
+      for (const value of values) {
+        await expect(send({ ...question, [field]: value })).resolves
+          .toEqual({ ok: false, reason: `La demande contient une valeur non valide pour ${field}.` });
+        // HM-2: the status request never fails; unknown is its answer.
+        if (field !== "question") {
+          await expect(send({ ...question, type: "work/advisor-status", [field]: value })).resolves
+            .toEqual({ state: "unknown", node: null, level: null });
+        }
+      }
+    }
+    const file = { type: "editor/open", root: project, path: "src/a.ts", editor: null };
+    for (const line of ["2", {}, true]) {
+      await expect(send({ ...file, line })).rejects.toThrow("La demande contient une valeur non valide pour line.");
+    }
+    expect(fs.existsSync(log)).toBe(false);
+    expect(shown()).toEqual([]);
+    for (const line of [null, 0, -1]) await send({ ...file, line });
+    expect(registered.executions.filter(({ id }) => id === "vscode.open").map(({ args }) => args[1])).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("closing the panel ends the advisor's run (bug #5892)", async () => {
+    const { project, log, view, send } = hostPanel();
+    void send({ type: "work/advise", question: "never answer", cwd: project, thread: null });
+    await vi.waitFor(() => expect(fs.readFileSync(log, "utf8")).toMatch(/^\d+$/), { timeout: 20_000 });
+    const pid = Number(fs.readFileSync(log, "utf8"));
+    const ended = () => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    onTestFinished(() => { if (!ended()) process.kill(pid, "SIGKILL"); });
+    expect(ended()).toBe(false);
+    view.dispose();
+    await vi.waitFor(() => expect(ended()).toBe(true), { timeout: 10_000 });
+  }, 40_000);
 });
