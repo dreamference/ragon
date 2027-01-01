@@ -1790,7 +1790,6 @@ async fn pair_signal_remove_checks_the_binding_owner_before_listing() {
 }
 
 #[test]
-#[ignore = "bug #4833: removal does not explain how to re-enable accounts"]
 async fn pair_signal_remove_needs_accounts_enabled_again() {
     let (stub, home) = (stub(&[]), tempdir("unbind-accounts-off"));
     let args = ["signal", "--identity", "+15551234567", "--remove", "--owner", "ann"];

@@ -30,7 +30,8 @@ git archive HEAD ragon-rs .github/workflows/messengers-e2e.yml | tar -xm -C "$wo
     cd "$work/bridge"
     sed -n '/cat > ragon-rs\/Cargo.toml/,/^          TOML$/s/^          //p' .github/workflows/messengers-e2e.yml | bash -e
     cd ragon-rs
-    cargo test -p ragon-signal --test register_terminal
+    cargo test -p ragon-signal --test register_terminal | tee "$work/signal-tests.log"
+    grep -Fxq 'test removal_keeps_the_bound_bridge_until_accounts_are_enabled_again ... ok' "$work/signal-tests.log"
     cargo test -p ragon-signal --lib setup::
 )
 
@@ -58,6 +59,7 @@ print(result.stdout, end="")
 tests = (
     "pair_signal_remove_ends_that_signal_binding_only",
     "pair_signal_remove_checks_the_binding_owner_before_listing",
+    "pair_signal_remove_needs_accounts_enabled_again",
     "pair_signal_reports_how_to_end_a_binding_after_write_failure",
 )
 passed = set(result.stdout.splitlines())

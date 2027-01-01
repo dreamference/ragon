@@ -1240,8 +1240,8 @@ pub const SIGNAL_KIND: &str = "signal";
 pub const PAIR_NO_ACCOUNTS: i32 = 3;
 
 /// `ragon pair signal --identity +NUMBER --remove`, what `ragon signal remove` and a failed setup run:
-/// ends the signed-in user's binding of that Signal account, which also revokes its key. Nothing to
-/// end (no accounts, or no such binding) is success.
+/// ends the signed-in user's binding of that Signal account, which also revokes its key.
+/// An owner-named binding requires accounts to be enabled before removal.
 #[cfg(any(unix, windows))]
 async fn unbind_signal(identity: &str, owner: Option<&str>, gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
     let by_hand = match owner {
@@ -1249,8 +1249,11 @@ async fn unbind_signal(identity: &str, owner: Option<&str>, gate: &str, codex_ho
         None => format!("Signal {identity} may still be bound to your account: remove it on the Account page under Bindings."),
     };
     if super::gate_accounts_lenient(gate).await == Some(false) {
-        if owner.is_some() {
-            writeln!(io.out, "{by_hand}")?;
+        if let Some(owner) = owner {
+            writeln!(
+                io.out,
+                "Accounts are disabled. Temporarily enable accounts on the node ([accounts] enabled = true or DREAMFERENCE_ACCOUNTS_ENABLED=1), then sign in as {owner} and retry `ragon signal remove`."
+            )?;
             return Ok(Outcome::done(1));
         }
         return Ok(Outcome::done(0));
