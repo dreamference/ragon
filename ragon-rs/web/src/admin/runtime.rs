@@ -954,10 +954,13 @@ impl LocalRuntime {
         match tokio::time::timeout(ACTION_TIMEOUT, collect).await {
             Ok(Ok(result)) => Self::finish_short_result(result),
             _ => {
-                // A child that started may already have applied the action. Keep the nonce answer.
-                RunAnswer::Done {
-                    result: json!({ "ok": false, "summary": "The node did not confirm the action's result." }),
+                // A child that started may already have applied the action. Keep the nonce answer, and do
+                // not let a change pass for a refusal: the page then keeps what it cannot know.
+                let mut result = json!({ "ok": false, "summary": "The node did not confirm the action's result." });
+                if request.risk != "read" {
+                    result["refused"] = json!("outcome_unconfirmed");
                 }
+                RunAnswer::Done { result }
             }
         }
     }

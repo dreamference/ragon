@@ -2487,7 +2487,6 @@ sys.exit(2)
 /// The page reads these bodies in desktop/ui/src/admin/pages/accounts/AccountsPage.test.tsx.
 #[cfg(unix)]
 #[tokio::test]
-#[ignore = "bug #6998"]
 async fn a_change_whose_runner_gives_no_answer_is_answered_as_unconfirmed() {
     use std::os::unix::fs::PermissionsExt;
 

@@ -385,6 +385,8 @@ export function AccountsPage({
   const openFields = useRef<readonly OpenField[]>([]);
   const [groupName, setGroupName] = useState("");
   const [groupEdits, setGroupEdits] = useState<GroupEdits>({ ticks: {} });
+  /** The list is read before a group is saved; the form waits, so what is sent is what it showed. */
+  const [readingGroup, setReadingGroup] = useState(false);
   /** The group the form names now, for an answer that arrives later. */
   const namedGroup = useRef("");
   const [stopKind, setStopKind] = useState<"device" | "session">("device");
@@ -463,7 +465,8 @@ export function AccountsPage({
     setLimitEdits(prev => unsavedLimitEdits(prev, account.username, saved, open));
   }
 
-  async function execute(item: Pending, proof?: string) {
+  /** `list` is the one the request was built from, where it is newer than the list of this render. */
+  async function execute(item: Pending, proof?: string, list = snapshot) {
     const asked = required;
     const currentSelected = selectedUser;
     setPending(undefined);
@@ -473,7 +476,7 @@ export function AccountsPage({
     const { action, inputs } = item.request;
     if (action === "node.user.limits" || action === "node.group.set") openFields.current = [...openFields.current, ...fieldsOfSave(item.request)];
     const groupSave = item.request.action === "node.group.set" ? item.request.inputs : undefined;
-    const groupBeforeSave = groupSave && snapshot?.groups.find(g => g.name === groupSave.group);
+    const groupBeforeSave = groupSave && list?.groups.find(g => g.name === groupSave.group);
     try {
       await runAccountsMutation(transport, node.id, item, proof, {
         wasRequired: asked,
@@ -556,21 +559,21 @@ export function AccountsPage({
       // Still open and not lost: the node wrote nothing, so a field put back to its listed value is no edit.
       if (openFields.current.some(entry => entry.save === inputs && !entry.lost)) {
         openFields.current = openFields.current.filter(entry => entry.save !== inputs);
-        if (snapshot) forgetUnchanged(snapshot);
+        if (list) forgetUnchanged(list);
       }
       setBusy(false);
     }
   }
 
   function dispatch(baseAction: Action | undefined, request: Request, custom?: Partial<Action>, handOverUser?: string,
-    named?: Pick<Pending, "verb" | "details">) {
+    named?: Pick<Pending, "verb" | "details">, list = snapshot) {
     if (!baseAction) return;
     const action: Action = { ...baseAction, ...custom };
     const resolved = inputRisk(action, request.inputs);
     const item: Pending = { request, action, handOverUser, ...named };
     const clears = Object.entries(request.inputs).some(([key, value]) => clearsField(action.id, key, value));
     if (resolved === "danger" || resolved === "risky" || clears) setPending(item);
-    else void execute(item);
+    else void execute(item, undefined, list);
   }
 
   if (!snapshot) return checkStatus;
@@ -585,6 +588,35 @@ export function AccountsPage({
       ? raw
       : unsavedLimit(raw, savedGroup?.[field] ?? null);
     setGroupEdits(prev => ({ ...prev, [key]: value }));
+  }
+  async function saveGroup() {
+    const name = groupName.trim();
+    let list = snapshot!;
+    let edits = groupEdits;
+    // A save replaces the whole member list. After a lost one the list shown may be older than what the node has,
+    // so the ticks go on top of a list read now; without it nothing is sent.
+    if (Object.keys(edits.ticks).length && openFieldsOf(openFields.current, "node.group.set", name).includes("members")) {
+      const lost = openFields.current.filter(entry => entry.lost);
+      setBusy(true);
+      setReadingGroup(true);
+      const next = await loadAccounts(transport, node.id).catch(() => null);
+      setReadingGroup(false);
+      setBusy(false);
+      if (!next) {
+        setProblem(text.unreadable);
+        return;
+      }
+      showRead(next, lost);
+      list = next;
+      edits = unsavedGroupEdits(edits, next.groups.find(g => g.name === name));
+    }
+    try {
+      const req = groupSetRequest(node.id, name, list.groups.find(g => g.name === name), edits, list.users.map(u => u.username),
+        openFieldsOf(openFields.current, "node.group.set", name));
+      dispatch(find("node.group.set"), req, undefined, undefined, undefined, list);
+    } catch {
+      setProblem(text.failed);
+    }
   }
   const openInviteIds = snapshot.invites.map(i => i.id);
   const selectedAccount = selectedUser ? snapshot.users.find(u => u.username === selectedUser) : undefined;
@@ -930,15 +962,9 @@ export function AccountsPage({
       </table>}
       {find("node.group.set") && <form onSubmit={event => {
         event.preventDefault();
-        try {
-          const req = groupSetRequest(node.id, groupName.trim(), savedGroup, groupEdits, usernames,
-            openFieldsOf(openFields.current, "node.group.set", groupName.trim()));
-          dispatch(find("node.group.set"), req);
-        } catch {
-          setProblem(text.failed);
-        }
+        void saveGroup();
       }}>
-        <label>{text.groupName} <input {...askAnchor("accounts", "node.group.set.group")} value={groupName} required onChange={e => {
+        <label>{text.groupName} <input {...askAnchor("accounts", "node.group.set.group")} value={groupName} required disabled={readingGroup} onChange={e => {
           const next = e.target.value;
           // Edits belong to the saved group they were made on; another one shows as it was saved.
           if (snapshot.groups.find(g => g.name === next.trim()) !== savedGroup) setGroupEdits({ ticks: {} });
@@ -947,7 +973,7 @@ export function AccountsPage({
         }} autoComplete="off" /></label>
         <fieldset {...askAnchor("accounts", "node.group.set.members")}><legend>{text.groupMembers}</legend>
           {usernames.map(name => <label key={name}>
-            <input data-ask-part="node.group.set.members" type="checkbox" checked={group.members.includes(name)} onChange={e => {
+            <input data-ask-part="node.group.set.members" type="checkbox" checked={group.members.includes(name)} disabled={readingGroup} onChange={e => {
               const { checked } = e.target;
               const keep = openFieldsOf(openFields.current, "node.group.set", groupName.trim()).includes("members")
                 || checked !== (savedGroup?.members.includes(name) ?? false);
@@ -960,9 +986,9 @@ export function AccountsPage({
             {name}
           </label>)}
         </fieldset>
-        <label>{text.groupSessions} <input {...askAnchor("accounts", "node.group.set.sessions")} type="number" min={0} max={64} value={group.sessions}
+        <label>{text.groupSessions} <input {...askAnchor("accounts", "node.group.set.sessions")} type="number" min={0} max={64} value={group.sessions} disabled={readingGroup}
           onChange={e => changeGroupLimit("sessions", e.target.value)} /></label>
-        <label>{text.groupTokens} <input {...askAnchor("accounts", "node.group.set.tokensPerDay")} type="number" min={0} max={100_000_000} value={group.tokens}
+        <label>{text.groupTokens} <input {...askAnchor("accounts", "node.group.set.tokensPerDay")} type="number" min={0} max={100_000_000} value={group.tokens} disabled={readingGroup}
           onChange={e => changeGroupLimit("tokensPerDay", e.target.value)} /></label>
         <button {...askAnchor("accounts", "node.group.set")} disabled={busy || !groupName.trim()}>{text.saveGroup}</button>
       </form>}

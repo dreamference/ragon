@@ -490,7 +490,7 @@ pub(super) async fn command(
             StatusCode::FORBIDDEN
         } else if code == "confirmation_required" {
             StatusCode::PRECONDITION_REQUIRED
-        } else if matches!(code, "busy" | "busy_now" | "conflict" | "stale_confirmation" | "rollback_disabled") {
+        } else if matches!(code, "busy" | "busy_now" | "conflict" | "outcome_unconfirmed" | "stale_confirmation" | "rollback_disabled") {
             StatusCode::CONFLICT
         } else {
             StatusCode::BAD_REQUEST

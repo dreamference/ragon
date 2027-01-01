@@ -422,6 +422,12 @@ function successful({ status, body }: Answer): ObjectValue {
   return object(body);
 }
 
+/** The node took the change but has no result for it: v1 and the unversioned route each carry the code in their own place. */
+function unconfirmed(body: unknown): boolean {
+  const said = body as { code?: unknown; error?: { code?: unknown } | null; result?: { refused?: unknown } | null } | null;
+  return [said?.code, said?.error?.code, said?.result?.refused].includes("outcome_unconfirmed");
+}
+
 function errorMessage(body: unknown, fallback: string): string {
   if (body !== null && typeof body === "object" && !Array.isArray(body)) {
     // v1 refusals are {error: {code, message}}; the older routes answer {error: "..."}.
@@ -1475,6 +1481,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
           throw Object.assign(new Error(message || en.failed), { refused });
         }
       }
+      if (unconfirmed(reply.body)) throw new AdminRunOutcomeUnknown();
       if (isSidecarsActionId(request.action) && reply.status === 503 && request.action === "desktop.install") {
         return {
           ok: false,
