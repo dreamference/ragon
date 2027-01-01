@@ -2645,7 +2645,6 @@ def test_an_index_is_cached_by_repository_and_commit_and_its_time_is_not_the_age
     assert state["index"]["seconds"] == 5000.0 and state["wall_s"] < 60
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5310: every index failed but the run succeeded")
 def test_an_instance_whose_index_cannot_be_built_is_left_out_after_retries(
     bench, monkeypatch, capsys
 ):
@@ -2670,8 +2669,9 @@ def test_an_instance_whose_index_cannot_be_built_is_left_out_after_retries(
     assert result == 1
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5310: retries with no universal index builder")
-def test_a_missing_universal_index_builder_fails_without_retries(bench, monkeypatch, tmp_path, capsys):
+def test_a_missing_universal_index_builder_fails_without_retries(
+    bench, monkeypatch, tmp_path, capsys
+):
     monkeypatch.setenv("RAGON_CODE_TOOLS_DIR", str(tmp_path / "missing-tools"))
     sleeps = []
     monkeypatch.setattr(SweBenchRunner, "sleep", staticmethod(sleeps.append))

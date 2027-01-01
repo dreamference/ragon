@@ -34,6 +34,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.runner.codex_branded_builder import INSTALL_SUBDIR
 from dreamference.swe_bench import swe_bench_settings
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
 from dreamference.swe_bench.swe_bench_runtime import SweBenchRuntime
@@ -187,6 +188,13 @@ class SweBenchCodeIndex:
         shutil.rmtree(target, ignore_errors=True)
         Path(staging).replace(target)
         return wanted
+
+    @staticmethod
+    def universal_builder_available() -> bool:
+        """Check the same tools directory as the ragon-code universal index planner."""
+        tools = os.environ.get("RAGON_CODE_TOOLS_DIR")
+        directory = Path(tools) if tools is not None else Path.home() / INSTALL_SUBDIR / "bin"
+        return (directory / "codebase-memory-mcp").is_file()
 
     # -- one instance's index ------------------------------------------------------------------
 

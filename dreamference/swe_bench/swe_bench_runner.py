@@ -1123,6 +1123,12 @@ class SweBenchRunner:
             with Path(store.directory / "ragon-code.sha256").open("a") as hash_file:
                 hash_file.write(f"{code_hash}  {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n")
             arm = manifest["code_index"]
+            if arm != EXACT_TEXT and not SweBenchCodeIndex.universal_builder_available():
+                _say(
+                    "⚠️  codebase-memory-mcp is not installed. Run `ragon-admin code setup` "
+                    "to build missing universal indexes."
+                )
+                pending = [i for i in pending if SweBenchCodeIndex.record(rows[i], arm) is not None]
             layer = "SCIP stores only" if arm == EXACT_TEXT else "universal layer"
             _say(
                 f"🗂️  Indexing {len(pending)} repositories on the host ({layer})...",
@@ -1257,7 +1263,6 @@ class SweBenchRunner:
         run_prompt = str(manifest.get("prompt") or DEFAULT_RUN_PROMPT)
         lanes, lane_notes = cls.lanes(vllm_host, served, settings, parallel)
         lanes[0]["fingerprint"] = route.fingerprint
-        relays = cls.lane_relays(gateway, lanes, model_url, vllm_host if remote else None)
         for note in lane_notes:
             _say(f"   {note}")
         extra_env = cls._session_env(manifest, settings, run_prompt)
@@ -1287,6 +1292,7 @@ class SweBenchRunner:
             + left_out
             + f"; up to {parallel} at once on {served[0]}."
         )
+        relays = cls.lane_relays(gateway, lanes, model_url, vllm_host if remote else None)
         interrupted = False
         previous = signal.getsignal(signal.SIGTERM)
         if threading.current_thread() is threading.main_thread():
@@ -1340,7 +1346,7 @@ class SweBenchRunner:
             f"✅ {done} of {len(manifest['instances'])} instance(s) have a prediction: "
             f"{store.predictions_path}"
         )
-        return 130 if interrupted else 0
+        return 130 if interrupted else int(not pending and bool(left_out))
 
     @classmethod
     def _raise_interrupt(cls, *_: object) -> None:
