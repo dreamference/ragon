@@ -294,6 +294,7 @@
 /scripts/advisor_gate_prompts.py               @dreamference/quality
 /tests/test_advisor_stage_answers.py           @dreamference/quality
 /scripts/ask_conformance_rig/                  @dreamference/quality
+/tests/test_messenger_matrix_supervised.py       @dreamference/quality
 /tests/test_messenger_round_trip.py              @dreamference/quality
 /tests/test_messenger_bound_fixture.py          @dreamference/quality
 /tests/test_messenger_bound_round_trip.py        @dreamference/quality
