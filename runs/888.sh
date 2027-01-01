@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # est_minutes=10 needs=none platform=linux scope=shared kit=none
 # A turn soon after remote sessions are switched off and on again reaches the phone's push service (a stand-in),
-# also when the gate answers late or slowly, or the connection to the linked computer ended.
+# also when the gate or the accounts service answers late or slowly, or the connection to the linked computer ended.
 set -u
 export PATH="$PATH:$HOME/.cargo/bin"
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -17,6 +17,10 @@ names=(
     a_listener_that_ends_is_replaced_soon
     a_host_that_cannot_be_reached_is_not_tried_over_and_over
     the_quick_looks_do_not_check_every_browser_again
+    a_slow_sign_in_check_after_switching_on_loses_no_turn
+    a_listener_that_ends_during_a_slow_sign_in_check_is_replaced_soon
+    the_sign_ins_are_checked_once_at_a_time
+    a_signed_out_browser_ends_the_listening
 )
 all_passed() {
     local name

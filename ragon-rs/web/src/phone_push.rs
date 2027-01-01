@@ -493,19 +493,13 @@ impl Drop for Listening {
     }
 }
 
-/// Forgets the browsers that are signed out, if `browsers` says to ask, and asks which hosts are linked.
-async fn look(server: Arc<Server>, browsers: bool) -> Result<Vec<String>, String> {
-    if browsers {
-        for cookie in server.push.cookies() {
-            if server.browser_device_status(&cookie).await == BrowserDeviceStatus::Refused {
-                server.push.remove(&cookie);
-            }
+/// Forgets the browsers that are signed out.
+async fn forget_signed_out(server: Arc<Server>) {
+    for cookie in server.push.cookies() {
+        if server.browser_device_status(&cookie).await == BrowserDeviceStatus::Refused {
+            server.push.remove(&cookie);
         }
     }
-    if server.push.devices().is_empty() {
-        return Ok(Vec::new());
-    }
-    phone_hosts::linked(&server).await
 }
 
 /// Keeps one listener on this node and on each linked host while a signed-in browser wants to be told;
@@ -517,6 +511,7 @@ pub(crate) async fn listen(server: Arc<Server>) {
     let mut was_on = false;
     // When it was switched on, or last lost a connection; when the browsers were last asked about.
     let (mut soon_from, mut checked) = (None::<Instant>, None::<Instant>);
+    let mut checking = None::<tokio::task::JoinHandle<()>>;
     loop {
         let on = wanted();
         if on && !was_on {
@@ -531,10 +526,16 @@ pub(crate) async fn listen(server: Arc<Server>) {
         };
         tokio::pin!(switched);
         if on && !server.push.devices().is_empty() {
-            let browsers = checked.is_none_or(|at| at.elapsed() >= LOOK_EVERY);
+            // Beside the look, one at a time: an accounts service that is slow to answer holds up no
+            // listener. Whether a browser may be told is asked again for every message.
+            if checked.is_none_or(|at| at.elapsed() >= LOOK_EVERY) && checking.as_ref().is_none_or(|task| task.is_finished()) {
+                checked = Some(Instant::now());
+                checking = Some(tokio::spawn(forget_signed_out(server.clone())));
+            }
             // A task of its own, left to finish when its answer is not waited for: it may be renewing
             // this node's sign-in, which cut short would be lost.
-            let asked = tokio::spawn(look(server.clone(), browsers));
+            let asking = server.clone();
+            let asked = tokio::spawn(async move { phone_hosts::linked(&asking).await });
             let linked = tokio::select! {
                 linked = asked => linked.unwrap_or_else(|err| Err(err.to_string())),
                 () = &mut switched => continue,
@@ -542,9 +543,6 @@ pub(crate) async fn listen(server: Arc<Server>) {
             if !wanted() || server.push.devices().is_empty() {
                 was_on = false;
                 continue;
-            }
-            if browsers {
-                checked = Some(Instant::now());
             }
             listening.retain(|host, task| {
                 let gone = match (host, &linked) {
