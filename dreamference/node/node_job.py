@@ -860,8 +860,8 @@ class NodeJob:
             str: The name of the environment folder: the repository, then a digest of the setup
             command and the content of every lock file at the worktree's top.
         """
-        # Old entries were cached without checking for worktree output.
-        digest = hashlib.sha256(b"worktree-check\0" + setup.encode())
+        # Older checks could cache setups that left empty directories in their worktrees.
+        digest = hashlib.sha256(b"worktree-check-empty-dirs\0" + setup.encode())
         for name in LOCK_FILES:
             path = tree / name
             if path.is_file():
@@ -899,7 +899,9 @@ class NodeJob:
         )
 
     @classmethod
-    def _worktree_state(cls, tree: Path, admin: Path) -> list[tuple[bytes, int, bytes]] | None:
+    def _worktree_state(
+        cls, tree: Path, admin: Path
+    ) -> tuple[list[tuple[bytes, int, bytes]], set[str]] | None:
         """Lists what differs from the commit in a job's worktree, with its content.
 
         Git looks through the checkout's original metadata, and ignored dependency folders such
@@ -913,8 +915,8 @@ class NodeJob:
             admin: Its administrative folder in the job repository.
 
         Returns:
-            list[tuple[bytes, int, bytes]] | None: Status and path, mode, and content digest (a
-            link's target) of each path; None when git or a path could not be read.
+            Status and path, mode, and content digest (a link's target) of each path, plus the
+            relative paths of empty directories omitted by Git. None when a check fails.
         """
         look = ["--work-tree", str(tree), "-c", "core.fsmonitor=false", "status", "--porcelain"]
         look += ["-z", "--no-renames", "--untracked-files=normal", "--ignored"]
@@ -924,9 +926,36 @@ class NodeJob:
         # An entry is two status letters, a space and the path, unquoted under `-z`.
         entries = [entry for entry in status.stdout.split(b"\0") if entry]
         try:
-            return [(entry, *cls._path_state(tree / os.fsdecode(entry[3:]))) for entry in entries]
+            changes = [
+                (entry, *cls._path_state(tree / os.fsdecode(entry[3:]))) for entry in entries
+            ]
+            return changes, cls._empty_worktree_directories(tree)
         except OSError:
             return None
+
+    @staticmethod
+    def _empty_worktree_directories(tree: Path) -> set[str]:
+        """Find the empty leaves of the worktree without walking Git metadata or directory links."""
+
+        def unreadable(error: OSError) -> None:
+            raise error
+
+        empty = set()
+        for root, dirs, files in os.walk(tree, onerror=unreadable, followlinks=False):
+            if not dirs and not files:
+                empty.add(os.path.relpath(root, tree))
+            if ".git" in dirs:
+                dirs.remove(".git")
+            if os.name == "nt":
+                dirs[:] = [
+                    name
+                    for name in dirs
+                    if not (
+                        os.lstat(os.path.join(root, name)).st_file_attributes
+                        & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    )
+                ]
+        return empty
 
     @staticmethod
     def _path_state(path: Path) -> tuple[int, bytes]:
