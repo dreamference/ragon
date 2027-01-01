@@ -546,6 +546,55 @@ fn a_manifest_names_only_a_store_file_in_its_own_directory() {
 }
 
 #[test]
+#[ignore = "bug #7171: an invalid manifest is mistaken for an absent index"]
+fn damaged_index_manifest_is_reported_in_status_and_queries() {
+    let f = fixture();
+    let manifest = f.repo.scip_dir().join("manifest.json");
+    std::fs::write(&manifest, "{").unwrap();
+
+    let (code, status) = f.run(&["status"]);
+    assert_eq!(code, 0, "{status}");
+    assert!(status.contains("exact: unreadable: manifest.json"), "{status}");
+    assert!(!status.contains("exact: no SCIP index yet"), "{status}");
+
+    let (code, answer) = f.run(&["refs", "make_circle"]);
+    assert_eq!(code, 0, "{answer}");
+    assert!(answer.contains("exact layer unavailable: manifest.json"), "{answer}");
+    assert!(answer.contains("heuristic shapes/cli.py:9"), "{answer}");
+}
+
+#[test]
+#[ignore = "bug #7171: unreadable graph rows abort queries against an intact exact store"]
+fn damaged_index_graph_does_not_hide_exact_results() {
+    let f = fixture();
+    // SQLite permits a blob in a text column. The schema fingerprint still matches, but reading
+    // a file stamp fails at row decoding.
+    let graph = rusqlite::Connection::open(&f.graph_db).unwrap();
+    let changed = graph
+        .execute(
+            "UPDATE file_hashes SET sha256 = x'00' WHERE project = ?1",
+            [&f.project],
+        )
+        .unwrap();
+    assert!(changed > 0);
+    drop(graph);
+
+    let (code, answer) = f.run(&["refs", "make_circle"]);
+    assert_eq!(code, 0, "{answer}");
+    assert!(answer.contains("universal layer unavailable"), "{answer}");
+    assert_eq!(rows(&answer, "exact").len(), 6, "{answer}");
+
+    let (code, search) = f.run(&["search", "make_circle"]);
+    assert_eq!(code, 0, "{search}");
+    assert!(search.contains("universal layer unavailable"), "{search}");
+    assert!(search.contains("shapes/geometry.py:26"), "{search}");
+
+    let (code, status) = f.run(&["status"]);
+    assert_eq!(code, 0, "{status}");
+    assert!(status.contains("universal: unavailable"), "{status}");
+}
+
+#[test]
 fn an_unknown_graph_schema_is_not_read() {
     let f = fixture();
     rusqlite::Connection::open(&f.graph_db)
