@@ -5051,7 +5051,7 @@ describe("a cloud task being started from a new chat", { timeout: 120_000 }, () 
     expect(count(), host.textContent?.slice(0, 600)).toBe(before + 1);
   }
 
-  it("a finished task stops reading once the view has refreshed (bug #4189)", async () => {
+  it("a finished task is read once, when it is opened (bug #4189)", async () => {
     cloud = [{ id: "env-1", label: "Spark" }];
     mainAnswers["cloud/tasks"] = () => ({
       enabled: true,
@@ -5062,11 +5062,11 @@ describe("a cloud task being started from a new chat", { timeout: 120_000 }, () 
     let reads = 0;
     mainAnswers["cloud/task"] = () => {
       // Cap the replies so a regression stays a bounded assertion failure.
-      if (++reads > 2) return new Promise(() => {});
+      if (++reads > 1) return new Promise(() => {});
       return {
         id: "task-1", title: "in the cloud", prompt: "in the cloud", status: "completed",
         environmentId: "env-1", environmentLabel: "Spark", branch: "main",
-        assistantMessages: [reads === 1 ? "First answer" : "Refreshed answer"],
+        assistantMessages: ["The answer"],
         diff: "", updatedAt: null, url: null,
       };
     };
@@ -5075,8 +5075,9 @@ describe("a cloud task being started from a new chat", { timeout: 120_000 }, () 
     await click(host.querySelector(".location-chip"));
     await until(() => host.querySelector('[role="menuitem"][title="in the cloud"]'), "the earlier task");
     await click(host.querySelector('[role="menuitem"][title="in the cloud"]'));
-    await until(() => host.querySelector(".cloud-task-view")?.textContent?.includes("Refreshed answer"), "the refreshed answer is shown");
-    expect(reads).toBe(2);
+    await until(() => host.querySelector(".cloud-task-view")?.textContent?.includes("The answer"), "the answer is shown");
+    await settle();
+    expect(reads).toBe(1);
   });
 
   it("is one task when Enter comes again before the window shows that it is being sent (bug #6702)", async () => {

@@ -132,9 +132,15 @@ describe("CloudTaskView and cloud NewThreadOptions", () => {
       );
     };
 
-    await act(async () => {
-      rerender(initial);
-    });
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        rerender(initial);
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(taskSpy).toHaveBeenCalledTimes(1);
     expect(host.querySelector('[aria-label="Cloud task status"]')?.textContent).toBe("Completed");
     expect(host.textContent).toContain("Cloud: Beta Cloud");
@@ -158,6 +164,7 @@ describe("CloudTaskView and cloud NewThreadOptions", () => {
       const notice = vi.fn();
       const poll = vi.spyOn(bridge.cloud, "task").mockRejectedValue(new Error("The primary node could not be reached."));
       await act(async () => root.render(<CloudTaskView task={RUNNING} onUpdate={vi.fn()} onNewChat={vi.fn()} notice={notice} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
       expect(refreshLine()).toContain("Could not refresh this task: The primary node could not be reached.");
       expect(host.querySelector('[aria-label="Cloud task status"]')?.textContent).toBe("Running");
       // The polls go on, without a notice for each.
@@ -172,13 +179,54 @@ describe("CloudTaskView and cloud NewThreadOptions", () => {
   });
 
   it("an answer that comes after the view was left does not bring the task back", async () => {
-    let answer!: (task: bridge.CloudTaskSnapshot) => void;
-    vi.spyOn(bridge.cloud, "task").mockReturnValue(new Promise((resolve) => { answer = resolve; }));
-    const onUpdate = vi.fn();
-    await act(async () => root.render(<CloudTaskView task={RUNNING} onUpdate={onUpdate} onNewChat={vi.fn()} notice={vi.fn()} />));
-    await act(async () => root.render(<p>New chat</p>));
-    await act(async () => answer({ ...RUNNING, status: "completed" }));
-    expect(onUpdate).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    try {
+      let answer!: (task: bridge.CloudTaskSnapshot) => void;
+      const read = vi.spyOn(bridge.cloud, "task").mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      const onUpdate = vi.fn();
+      await act(async () => root.render(<CloudTaskView task={RUNNING} onUpdate={onUpdate} onNewChat={vi.fn()} notice={vi.fn()} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => root.render(<p>New chat</p>));
+      await act(async () => answer({ ...RUNNING, status: "completed" }));
+      expect(onUpdate).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["completed", "failed"] as const)("does not read a %s task again (bug #4189)", async (status) => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.spyOn(bridge.cloud, "task").mockResolvedValue({ ...RUNNING, status });
+      await act(async () => root.render(<CloudTaskView task={{ ...RUNNING, status }} onUpdate={vi.fn()} onNewChat={vi.fn()} notice={vi.fn()} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads a running task once per interval, and not at once when its status changes (bug #4189)", async () => {
+    vi.useFakeTimers();
+    try {
+      const answers: bridge.CloudTaskStatus[] = ["pending", "in_progress", "in_progress", "completed"];
+      const read = vi.spyOn(bridge.cloud, "task").mockImplementation(async () => ({ ...RUNNING, status: answers.shift() ?? "completed" }));
+      const onUpdate = (task: bridge.CloudTaskSnapshot) => root.render(view(task));
+      const view = (task: bridge.CloudTaskSnapshot) => <CloudTaskView task={task} onUpdate={onUpdate} onNewChat={noop} notice={noop} />;
+      const noop = () => undefined;
+      await act(async () => root.render(view({ ...RUNNING, status: "pending" })));
+      const reads = [read.mock.calls.length];
+      for (let interval = 0; interval < 6; interval++) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+        reads.push(read.mock.calls.length);
+      }
+      // The fourth answer says that it is completed: no read follows it.
+      expect(reads).toEqual([0, 1, 2, 3, 4, 4, 4]);
+      expect(host.querySelector('[aria-label="Cloud task status"]')?.textContent).toBe("Completed");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

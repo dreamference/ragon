@@ -12,6 +12,6 @@ start_run 4189 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source desktop ragon-rs/web/policy.json ragon-rs/web/admin-rest.json
 cd "$fixture/source/desktop/ui"
 install_js
-npm test -- src/appWorktrees.test.tsx -t '#4189' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/ui.json"
-expect_vitest_passes "$RUN_EVIDENCE/ui.json" 1 '#4189'
+npm test -- src/appWorktrees.test.tsx src/CloudTaskView.test.tsx -t '#4189' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/ui.json"
+expect_vitest_passes "$RUN_EVIDENCE/ui.json" 4 '#4189'
 finish_run
