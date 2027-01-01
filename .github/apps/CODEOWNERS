@@ -1020,6 +1020,7 @@
 /ragon-docs-rs/                                  @dreamference/local-index
 /dreamference/runner/docs_index_setup.py        @dreamference/local-index
 /tests/test_docs_index_shipped.py               @dreamference/local-index
+/tests/test_docs_session_built.py               @dreamference/local-index
 /ragon-rs/src/docs_index.rs                      @dreamference/local-index
 
 # Messengers
@@ -3883,3 +3884,4 @@
 /runs/7057.sh                                     @dreamference/code-index
 /runs/7135.sh @dreamference/web
 /runs/7126.sh @dreamference/web
+/runs/7166.sh @dreamference/local-index
