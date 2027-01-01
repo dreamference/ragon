@@ -37,7 +37,7 @@ import pytest
 
 from dreamference.admin.local_reads import AdminLocalReads
 from dreamference.admin.runner import AdminRunner
-from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+from dreamference.admin.update_power_actions import UPDATE_STATUS_FILE, AdminUpdatePowerActions
 from dreamference.node.node_identity import NodeIdentity
 
 LOCAL_NODE = "11111111-1111-4111-8111-111111111111"
@@ -229,6 +229,40 @@ def test_update_run_invokes_ragon_update_and_keeps_the_previous_binary(
     assert log.read_text().splitlines() == ["update"]
     kept = update_home / ".ragon.rollback"
     assert "0.9.10" in kept.read_text()
+
+
+def test_a_warning_of_a_successful_update_is_answered_and_kept(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6908: the desktop app stayed behind, so a later look at the update must still say so."""
+    warning = (
+        "⚠️  The desktop app could not be looked for, so it was not updated: quit Ragon, then run"
+        " `ragon update` in a terminal on the machine itself"
+    )
+    binary = update_home / "ragon"
+    binary.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  --version) echo 'ragon 0.9.10';;\n"
+        "  update) printf '#!/bin/sh\\necho \"ragon 0.9.11\"\\n' > \"$0\"\n"
+        f"    cat <<'SAID'\n{warning}\nRagon 0.9.11 installed\nSAID\n"
+        "    ;;\n"
+        "esac\n"
+    )
+    binary.chmod(0o755)
+    monkeypatch.setattr(
+        AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(binary))
+    )
+
+    result = _run("update.run")
+
+    assert result["ok"] is True, result
+    assert warning in result["summary"]
+    status = AdminUpdatePowerActions._read_state_json(UPDATE_STATUS_FILE)
+    assert (status["ok"], status["state"], status["version"]) == (True, "ok", "0.9.11")
+    assert warning in status["detail"]
+    problems = _run("dashboard.summary")["fields"]["problems"]
+    assert "update-failed" not in [problem["kind"] for problem in problems]
 
 
 def test_update_run_against_the_real_built_ragon_and_a_loopback_signed_release(
