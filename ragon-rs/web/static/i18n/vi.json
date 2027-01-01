@@ -146,7 +146,7 @@
   "access.js.tooManyMinutes": "Đã thử quá nhiều lần. Hãy đợi {n} phút rồi thử lại.",
   "access.js.tooManySeconds": "Đã thử quá nhiều lần. Hãy đợi {n} giây rồi thử lại.",
   "access.js.nameTaken": "{name} đã có người dùng. Hãy chọn tên người dùng khác.",
-  "access.js.createInvalid": "Chọn tên người dùng gồm 1 đến 32 chữ cái, chữ số, '.', '_' hoặc '-', và mật khẩu tối đa 256 ký tự.",
+  "access.js.createInvalid": "Chọn tên người dùng gồm 1 đến 32 chữ cái (A-Z, a-z), chữ số, '.', '_' hoặc '-', và mật khẩu tối đa 256 ký tự.",
   "access.js.createFailed": "Không thể tạo tài khoản.",
   "access.js.newPasswordNeeded": "Hãy chọn mật khẩu mới để đăng nhập.",
   "access.js.pairingCode": "Gửi mã này cho bot từ điện thoại của bạn: {code}",

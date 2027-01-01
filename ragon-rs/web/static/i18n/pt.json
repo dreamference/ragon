@@ -146,7 +146,7 @@
   "access.js.tooManyMinutes": "Tentativas demais. Aguarde {n} min e tente de novo.",
   "access.js.tooManySeconds": "Tentativas demais. Aguarde {n} s e tente de novo.",
   "access.js.nameTaken": "{name} já está em uso. Escolha outro nome de usuário.",
-  "access.js.createInvalid": "Escolha um nome de usuário de 1 a 32 letras, dígitos, '.', '_' ou '-', e uma senha de no máximo 256 caracteres.",
+  "access.js.createInvalid": "Escolha um nome de usuário de 1 a 32 letras (A-Z, a-z), dígitos, '.', '_' ou '-', e uma senha de no máximo 256 caracteres.",
   "access.js.createFailed": "Não foi possível criar a conta.",
   "access.js.newPasswordNeeded": "Escolha uma nova senha para entrar.",
   "access.js.pairingCode": "Envie este código para o bot do seu celular: {code}",

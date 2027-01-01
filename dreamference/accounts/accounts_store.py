@@ -377,7 +377,7 @@ class AccountsStore:
         """Raises AccountsError unless the name is 1-32 characters of A-Za-z0-9._-."""
         if not USERNAME_PATTERN.match(name):
             raise AccountsError(
-                "A username is 1 to 32 characters of letters, digits, '.', '_' and '-'."
+                "A username is 1 to 32 characters using A-Z and a-z, digits, '.', '_' and '-'."
             )
 
     @classmethod

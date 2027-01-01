@@ -31,7 +31,7 @@ The sign-in screen has four choices:
 A computer that is not a node skips these choices and opens the username and password form directly. With
 `node_pairing_v2 = false` under `[features]` in `~/.config/dreamference/config.toml`, it shows them.
 
-A username is 1 to 32 letters, digits, `.`, `_` or `-`. A password cannot be empty: creating an
+A username is 1 to 32 characters using letters A-Z and a-z, digits, `.`, `_` or `-`. A password cannot be empty: creating an
 account or changing a password with an empty one is refused, in the terminal as well. An account that
 still has an empty password from an older version cannot sign in with it any more; its next sign-in,
 on any surface, asks for a new password first, as after an admin reset. There is no email address and no

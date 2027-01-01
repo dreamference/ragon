@@ -40,7 +40,6 @@ def test_accounts_admin_add_list_promote_demote_remove(tmp_path, capsys):
     assert AccountsAdmin.run(_parse("remove", "ghost"), store) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6522: the allowed letters are not specified")
 def test_accounts_admin_reports_ascii_username_requirement(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

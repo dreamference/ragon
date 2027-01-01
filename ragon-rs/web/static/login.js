@@ -280,7 +280,7 @@
     if (/ already exists\.$/.test(why.words)) {
       return t("access.js.nameTaken", "{name} is already taken. Choose a different username.", { name: $("username").value });
     }
-    return t("access.js.createInvalid", "Choose a username of 1 to 32 letters, digits, '.', '_' or '-', and a password of at most 256 characters.");
+    return t("access.js.createInvalid", "Choose a username of 1 to 32 characters using letters A-Z and a-z, digits, '.', '_' or '-', and a password of at most 256 characters.");
   }
   // A sign-in limit answers like a wrong password, with `Retry-After`: the page says to wait, and how long.
   function waitText(header) {
