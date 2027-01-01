@@ -26,6 +26,7 @@ from typing import NamedTuple
 import pytest
 
 from tests.built_ragon import scratch_folder
+from tests.self_test_server import isolated
 from tests.test_automation_run_one_real_app_server import StandIn, event
 from tests.test_heartbeat_real_app_server import RAGON, AppServer
 
@@ -33,16 +34,6 @@ QUESTION = "What is 40 plus 23? Answer with the number only."
 ANSWER = "sixty-three-by-the-stand-in"
 TICKET = f"rst-{os.urandom(16).hex()}"
 PERSON = "Remember the word heron."
-METADATA = {"ragon_class": "background", "ragon_self_test": TICKET}
-# What ST-5 adds to `thread/start`. `notify` is a hook of the older kind, with a key of its own. Each
-# key is written out: a table `features` would replace all that the launcher sets under that name.
-SETTINGS = {
-    "features.hooks": False,
-    "features.apps": False,
-    "features.memories": False,
-    "features.plugins": False,
-    "notify": [],
-}
 WAIT_S = 60
 TOOLS = ("function_call", "custom_tool_call", "local_shell_call")
 
@@ -77,6 +68,8 @@ class GateServer(ThreadingHTTPServer):
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), Gate)
         self.requests: list[Asked] = []
+        # The paths of all other requests.
+        self.looks: list[str] = []
         # For the question, one after the other; then `ANSWER`.
         self.answers: list[dict] = []
         self.takes_tools_out = False
@@ -88,6 +81,11 @@ class Gate(StandIn):
     """The model, with the gate's rule for a ticket before it: no tool call is passed on."""
 
     server: GateServer
+
+    def do_GET(self) -> None:  # noqa: N802
+        """Records the path and answers as the model does."""
+        self.server.looks.append(self.path)
+        super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
         """Records the request and gives the next answer."""
@@ -122,17 +120,17 @@ class KilledError(Exception):
 class Run:
     """A run that has started: its app-server, its id, and what starts a thread and a turn in it."""
 
-    def __init__(self, server: AppServer, run_id: str, config: dict, asks: dict) -> None:
-        self.server, self.run_id, self.config, self.asks = server, run_id, config, asks
+    def __init__(self, server: AppServer, run_id: str) -> None:
+        self.server, self.run_id = server, run_id
 
     def start(self, folder: Path, **more) -> str:
         """The run's thread."""
-        asked = {"cwd": str(folder), "ephemeral": True, "config": self.config, **more}
+        asked = {"cwd": str(folder), "ephemeral": True, **more}
         return self.server.request("thread/start", asked)["thread"]["id"]
 
     def turn(self, thread: str) -> None:
         """Asks the question."""
-        turn(self.server, thread, QUESTION, **self.asks)
+        turn(self.server, thread, QUESTION)
 
 
 class Node:
@@ -174,14 +172,8 @@ class Node:
     @contextmanager
     def run(self, run_id: str, ended: tuple[str, ...] = ()) -> Iterator[Run]:
         """A run, after those that have `ended`."""
-        folder = self.folder(run_id)
-        folder.mkdir()
-        with self.server() as server:
-            known = server.request("config/read", {"cwd": str(folder)})["config"]["mcp_servers"]
-            # There is no one key for all MCP servers: each is switched off by its name.
-            servers = {f"mcp_servers.{name}.enabled": False for name in known}
-            asks = {"responsesapiClientMetadata": METADATA}
-            yield Run(server, run_id, {**SETTINGS, **servers}, asks)
+        with isolated(RAGON, self.home, run_id, self.host, TICKET, ended) as server:
+            yield Run(server, run_id)
 
     def start(self, server: AppServer, config: dict, *, ephemeral: bool = False) -> str:
         """A thread of the person."""
@@ -258,18 +250,15 @@ def node() -> Iterator[Node]:
 
 
 def without_ticket(requests: list[Asked]) -> list[Asked]:
-    """The requests whose turn metadata does not name the ticket."""
-
-    def metadata(asked: Asked) -> dict:
-        sent = json.loads(asked.body).get("client_metadata") or {}
-        return json.loads(sent.get("x-codex-turn-metadata", "{}"))
-
-    return [asked for asked in requests if metadata(asked).get("ragon_self_test") != TICKET]
+    """The requests that do not have the ticket as their credential."""
+    return [asked for asked in requests if asked.authorization != f"Bearer {TICKET}"]
 
 
 def test_every_request_of_a_run_carries_the_ticket(node: Node) -> None:
     node.gate.answers = [function_call("exec_command", {"cmd": "true"})]
     with node.run("run-1") as run:
+        # The launcher has looked at the model and the node, without a credential. That was all.
+        looks = list(node.gate.looks)
         thread = run.start(node.folder("run-1"))
         # A warm-up would come now: nothing waits for it, so it gets the time.
         time.sleep(3)
@@ -279,6 +268,7 @@ def test_every_request_of_a_run_carries_the_ticket(node: Node) -> None:
     # The call and its result: a turn of more than one request.
     assert len(node.requests) >= 2
     assert without_ticket(node.requests) == []
+    assert node.gate.looks == looks
     with node.server() as server:
         turn(server, node.start(server, {}), PERSON)
         wait_for("a person's request", lambda: without_ticket(node.requests))
@@ -333,11 +323,6 @@ def asks_and_waits(node: Node, run: Run) -> str:
     return thread
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6846: the log of a shared app-server keeps rows of an ephemeral thread",
-)
 def test_nothing_is_left_after_a_run(node: Node) -> None:
     with node.server():  # Its first start writes much; what a run adds is the question.
         pass
@@ -374,11 +359,6 @@ def programs_of(folder: Path) -> list[str]:
     return found
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6846: the log of a shared app-server keeps rows of an ephemeral thread",
-)
 def test_nothing_is_left_after_a_killed_run_and_the_next_start(node: Node) -> None:
     folders = node.home / "self-test"
     kept, linked = folders / "selftest-notes", node.person / "linked"
@@ -476,11 +456,6 @@ def a_person_has_programs(node: Node) -> None:
     (node.home / "memories" / "memory_summary.md").write_text("v1\nThe bird is a heron-6846.\n")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6846: a run in a person's home reads the person's AGENTS.md",
-)
 def test_a_run_starts_no_program_of_a_person_and_reads_nothing_of_theirs(node: Node) -> None:
     a_person_has_programs(node)
     names = {"SessionStart", "UserPromptSubmit", "Stop", "notify", "mcp", "app"}

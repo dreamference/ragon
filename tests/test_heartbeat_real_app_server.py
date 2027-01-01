@@ -139,9 +139,9 @@ class Model(StandIn):
 class AppServer:
     """A private `ragon app-server`: how the chat is made before, and read after, the heartbeat."""
 
-    def __init__(self, ragon: Path, work: Path, env: dict[str, str]) -> None:
+    def __init__(self, ragon: Path, work: Path, env: dict[str, str], *args: str) -> None:
         self.proc = subprocess.Popen(
-            [ragon, "app-server"],
+            [ragon, *args, "app-server"],
             cwd=work,
             env=env,
             stdin=subprocess.PIPE,
