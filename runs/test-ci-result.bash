@@ -60,6 +60,7 @@ fresh() {
     mkdir "$STUB/api"
     : > "$STUB/runs"
     : > "$STUB/windows"
+    : > "$STUB/candidate"
 }
 
 # run ID HEAD [STATUS] [BRANCH] [REPO] [EVENT] [ATTEMPT]; the first one named is the newest
@@ -96,7 +97,11 @@ import sys
 from pathlib import Path
 
 stub = Path(sys.argv[1])
-for record, workflows in (("runs", ("w.yml", "release-dry-run.yml")), ("windows", ("windows.yml",))):
+for record, workflows in (
+    ("runs", ("w.yml", "release-dry-run.yml")),
+    ("windows", ("windows.yml",)),
+    ("candidate", ("release-candidate.yml",)),
+):
     runs = []
     for line in (stub / record).read_text().splitlines():
         number, head, status, branch, repo, event, attempt = line.split()
@@ -275,18 +280,18 @@ cp "$test_dir/../.github/workflows/"{build-clients,windows}.yml "$STUB/origin/.g
 origin add -A
 entry_head=$(commit 'Full release workflows')
 jobs() {
-    python3 - "$STUB/api/runs_1_attempts_1_jobs" "$entry_head" "$@" <<'PYTHON'
+    python3 - "$STUB/api" "${JOB_RUN_ID:-1}" "${JOB_HEAD:-$entry_head}" "$@" <<'PYTHON'
 import json
 from pathlib import Path
 import sys
 
-file, head, *specs = sys.argv[1:]
+api, run_id, head, *specs = sys.argv[1:]
 records = []
 for spec in specs:
     identity, *steps = spec.split("|")
     name, _, label = identity.partition("@")
     records.append({
-        "name": name, "head_sha": head, "run_id": 1, "run_attempt": 1,
+        "name": name, "head_sha": head, "run_id": int(run_id), "run_attempt": 1,
         "status": "completed", "conclusion": "success", "labels": [label],
         "html_url": f"https://example.invalid/{len(records) + 1}",
         "steps": [
@@ -294,9 +299,34 @@ for spec in specs:
             for step in steps
         ],
     })
-Path(file).write_text(json.dumps({"jobs": records, "total_count": len(records)}))
+Path(api, f"runs_{run_id}_attempts_1_jobs").write_text(
+    json.dumps({"jobs": records, "total_count": len(records)})
+)
 PYTHON
 }
+
+issue=1222
+entry=$scratch/1222.sh
+sed "s/44a1501c055fb4c25d7c776b1f076d885cc494e0/$fix/" "$test_dir/1222.sh" > "$entry"
+desktop_proof='build / desktop (arm64)|Python for the node with accounts|Desktop first account and sign-out'
+fresh; WORKFLOW=candidate run 1 "$entry_head" completed next/0.9.12 dreamference/ragon workflow_dispatch
+jobs "$desktop_proof"
+# Strict expected failure, bug #6798. An unexpected pass fails the test suite.
+if [[ ${RUN_TEST_6798_UNMARKED:-0} == 1 ]]; then
+    expect '1222 matching release candidate' 0
+else
+    expect 'bug #6798: release candidate is never queried' 75
+    grep -Fxq 'Hosted evidence pending: no release-branch run found' "$scratch/out" || failed=1
+fi
+fresh; WORKFLOW=candidate run 1 "$aside" completed next/0.9.12 dreamference/ragon workflow_dispatch
+JOB_HEAD=$aside jobs "$desktop_proof"
+expect '1222 candidate SHA outside the release history' 75
+fresh; WORKFLOW=candidate run 1 "$entry_head" completed trial dreamference/ragon workflow_dispatch
+jobs "$desktop_proof"
+expect '1222 candidate run from another branch' 75
+fresh; WORKFLOW=candidate run 42 "$entry_head" completed next/0.9.12 dreamference/ragon workflow_dispatch
+JOB_RUN_ID=42 jobs "$desktop_proof"
+expect '1222 unsuccessful candidate run' 75
 
 issue=5089
 entry=$scratch/5089.sh
