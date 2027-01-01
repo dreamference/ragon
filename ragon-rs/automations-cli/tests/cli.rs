@@ -2314,7 +2314,7 @@ fn the_command_line_manages_an_automation_from_before_the_first_identity() {
     std::fs::write(h.env.home.join(".config/dreamference/node-id"), "box-a\n").unwrap();
     let sidecar = h.store().sidecar_toml_path("local-job");
     let settings = std::fs::read_to_string(&sidecar).unwrap();
-    for text in ["node = ", settings.as_str()] {
+    let start = |text: &str| {
         std::fs::write(&sidecar, text).unwrap();
         drop(ragon_automations_sched::serve::prepare_on(
             "linux",
@@ -2322,6 +2322,15 @@ fn the_command_line_manages_an_automation_from_before_the_first_identity() {
             h.env.home.clone(),
             std::sync::Arc::new(|| false),
         ));
+    };
+    start("node = ");
+    // The child of another case holds the first start's lock from its fork to its exec, and a start
+    // that does not get the lock takes nothing over: the next one does.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    start(&settings);
+    while std::fs::read_to_string(&sidecar).unwrap() == settings && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        start(&settings);
     }
 
     h.env.machine = ragon_automations_sched::host::machine_name(&h.env.home);
