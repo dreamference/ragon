@@ -401,8 +401,7 @@ def test_every_workflow_that_publishes_a_release_asks_the_gate():
             ]
             asked = [i for i, run in enumerate(runs) if "messenger_release_gate.py" in run]
             if publishing and not (asked and asked[0] < publishing[0]):
-                if "candidate-0.9.12-" not in "".join(runs):
-                    open_paths.append((path.name, name))
+                open_paths.append((path.name, name))
     assert open_paths == []
 
 

@@ -31,7 +31,9 @@ fi
 releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select((.draft or .prerelease) | not) | .tag_name | select(test("^v[0-9]+([.][0-9]+){2,3}$"))')
 previous=$(printf '%s\n' "$releases" "v$RELEASE_VERSION" | sort -V | awk -v own="v$RELEASE_VERSION" '$0 == own { seen = 1 } !seen { last = $0 } END { print last }')
 [[ -n $previous ]]
-gh release view "$previous" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(. != "SHA256SUMS" and . != "SHA256SUMS.sig")' > previous-assets
+# Signing metadata is generated during publication, outside the staged payload.
+gh release view "$previous" -R "$GITHUB_REPOSITORY" --json assets \
+  --jq '.assets[].name | select(IN("SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.digest", "SHA256SUMS.digest.sig") | not)' > previous-assets
 # 0.9.12 has no desktop app for Windows on Arm; its other Windows on Arm files are still needed.
 if [[ $RELEASE_VERSION == 0.9.12 ]]; then
   awk -v excluded="Ragon-Setup-${previous#v}-arm64.exe" '$0 != excluded' previous-assets > without-arm
@@ -42,7 +44,8 @@ for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; d
   flags+=(--require "ragon-rescue-$target.gz" --require "ragon-telemetry-export-$target.gz")
 done
 if [[ $RELEASE_VERSION != 0.9.12 ]]; then
-  flags+=(--require "ragon-desktop-$RELEASE_VERSION-windows-arm64.files")
+  flags+=(--require "Ragon-Setup-$RELEASE_VERSION-arm64.exe"
+    --require "ragon-desktop-$RELEASE_VERSION-windows-arm64.files")
 fi
 python3 scripts/release_asset_check.py --previous-assets previous-assets --previous-version "${previous#v}" --version "$RELEASE_VERSION" --files payload "${flags[@]}" \
   --require "ragon-sidecars-$RELEASE_VERSION-windows-x86_64.zip" --require plugins-mirror.tar.zst \

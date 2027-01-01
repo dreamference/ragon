@@ -47,6 +47,7 @@ def test_release_cannot_build():
         "promotion_checksums.py",
         "release_workflow_files.py",
         "stable_release_channel.sh",
+        "messenger_release_gate.py",
     ):
         data = (ROOT / "scripts" / name).read_bytes()
         if (
@@ -54,7 +55,7 @@ def test_release_cannot_build():
         ):  # A checkout there may hold CRLF; the pin is of the committed text.
             data = data.replace(b"\r\n", b"\n")
         digest.update(data)
-    assert digest.hexdigest() == "e4d196f4dc0e5fb6ca71c3d48fe83d3fd06cba4d84e900eb78dd952a39d22fb5"
+    assert digest.hexdigest() == "7193b888b97cf469d967c1d7d15fbbbf31b994b58cf59147f8d2260b36ae06d5"
 
 
 @pytest.mark.skipif(
