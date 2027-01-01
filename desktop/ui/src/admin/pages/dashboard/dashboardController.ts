@@ -2,7 +2,7 @@ import type { CheckState } from "../../CheckStatus";
 import { submit } from "../../ActionForm";
 import { en } from "../../english";
 import { nextSort, type SortState } from "../../TableToolbar";
-import { inputRisk, madeForPrimary, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request } from "../../transport";
+import { inputRisk, madeForPrimary, needsStepUp, primaryNow, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request } from "../../transport";
 
 export type DashboardSortColumn =
   | "name"
@@ -121,7 +121,7 @@ export class DashboardController {
     this.viewNodeId = transport.primary;
     this.activeLoadNodeId = transport.primary;
     for (const node of transport.nodes) {
-      this.cardsMap.set(node.id, placeholderCard(node, transport.primary));
+      this.cardsMap.set(node.id, placeholderCard(node, primaryNow(transport)));
     }
     this.cachedSnapshot = this.computeSnapshot();
   }
@@ -140,7 +140,7 @@ export class DashboardController {
 
   private computeSnapshot(): DashboardSnapshot {
     const cards = this.transport.nodes.map(node => {
-      const card = this.cardsMap.get(node.id) ?? placeholderCard(node, this.transport.primary);
+      const card = this.cardsMap.get(node.id) ?? placeholderCard(node, primaryNow(this.transport));
       return { ...card, tags: this.fleetTags[node.id] ?? [] };
     });
     const problems = buildProblems(cards, this.alerts, nodeId => this.transport.catalogue(nodeId));
@@ -311,7 +311,7 @@ export class DashboardController {
     requestedPeriod: ChartPeriod,
   ): Promise<void> {
     if (node.state === "offline") {
-      this.cardsMap.set(node.id, placeholderCard(node, this.transport.primary));
+      this.cardsMap.set(node.id, placeholderCard(node, primaryNow(this.transport)));
       return Promise.resolve();
     }
     let settled = false;
@@ -319,10 +319,11 @@ export class DashboardController {
       .then(answer => {
         if (version !== this.loadVersion) return;
         settled = true;
-        const parsed = parseSummaryAnswer(node, this.transport.primary, answer);
+        const primary = primaryNow(this.transport);
+        const parsed = parseSummaryAnswer(node, primary, answer);
         this.cardsMap.set(node.id, parsed.card);
         this.finishFleetRead(`node:${node.id}`, version, "complete");
-        if (node.id === this.transport.primary) this.fleetTags = parsed.fleetTags;
+        if (node.id === primary) this.fleetTags = parsed.fleetTags;
         if (
           parsed.history.length > 0
           && historyVersion === this.historyVersion
@@ -337,7 +338,7 @@ export class DashboardController {
       .catch(() => {
         if (version !== this.loadVersion) return;
         settled = true;
-        const offlineCard = { ...placeholderCard(node, this.transport.primary), status: "offline" as const, up: false, state: "offline" as const };
+        const offlineCard = { ...placeholderCard(node, primaryNow(this.transport)), status: "offline" as const, up: false, state: "offline" as const };
         this.cardsMap.set(node.id, offlineCard);
         this.finishFleetRead(`node:${node.id}`, version, "failed");
         this.emit();
@@ -363,7 +364,7 @@ export class DashboardController {
       const timer = setTimeout(() => {
         if (!settled && version === this.loadVersion) {
           this.finishFleetRead(`node:${node.id}`, version, "failed");
-          const current = this.cardsMap.get(node.id) ?? placeholderCard(node, this.transport.primary);
+          const current = this.cardsMap.get(node.id) ?? placeholderCard(node, primaryNow(this.transport));
           if (current.status !== "slow") {
             this.cardsMap.set(node.id, { ...current, status: "slow" });
           }
@@ -487,12 +488,13 @@ export class DashboardController {
     const probeNode: NodeInfo = { ...node, state: "online" };
     try {
       const answer = await this.transport.read(node.id, "dashboard.summary", {});
-      const parsed = parseSummaryAnswer(probeNode, this.transport.primary, answer);
+      const primary = primaryNow(this.transport);
+      const parsed = parseSummaryAnswer(probeNode, primary, answer);
       this.cardsMap.set(node.id, parsed.card);
-      if (node.id === this.transport.primary) this.fleetTags = parsed.fleetTags;
+      if (node.id === primary) this.fleetTags = parsed.fleetTags;
       this.finishFleetRead(`node:${node.id}`, this.loadVersion, "complete");
     } catch {
-      const offlineCard = { ...placeholderCard(node, this.transport.primary), status: "offline" as const, up: false, state: "offline" as const };
+      const offlineCard = { ...placeholderCard(node, primaryNow(this.transport)), status: "offline" as const, up: false, state: "offline" as const };
       this.cardsMap.set(node.id, offlineCard);
       this.finishFleetRead(`node:${node.id}`, this.loadVersion, "failed");
     }

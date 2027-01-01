@@ -262,7 +262,7 @@ export function AdminPage({
     : area === "keys" ? areas.keys : area === "usage" ? usageText.heading : area === "traces" ? areas.traces : en.page(areas[area], node.name);
   return <><h1>{heading}</h1>
     {area === "messengers" && node.state !== "offline" && actions.length > 0 && <p>{en.messengerThreadHelp}</p>}
-    {transport.primaryUnknown && ["dashboard", "nodes", "accounts", "keys", "backups", "updates"].includes(area) &&
+    {transport.primaryUnknown && ["dashboard", "nodes", "accounts", "keys", "backups", "updates", "audit"].includes(area) &&
       <div role="status"><p>{en.primaryUnknown}</p>
         {transport.refreshAskMode && <button type="button" data-admin-control="primary-unknown-retry"
           onClick={() => void transport.refreshAskMode!()}>{checkText.retry}</button>}</div>}
@@ -282,7 +282,7 @@ export function AdminPage({
       </> : unavailable)
     : area === "keys" ? (actions.some(action => action.id === "cert.list")
       ? <KeysPage key={drawnFor} {...{ node, session, transport, openJob }} /> : unavailable)
-    : area === "audit" ? <>
+    : area === "audit" ? !transport.primaryUnknown && <>
         <AuditPage key={transport.primary} source={transportAudit(transport, transport.primary)} save={save} />
         {transport.messageLogOn?.() && canAdmin(session) && <MessageLogPage key={`${transport.primary}:messages`} source={messageLog} />}
       </>

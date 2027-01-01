@@ -191,7 +191,7 @@ describe("T15 shared renderer", () => {
   });
 });
 
-it.fails.each([null, "outside-the-inventory"])("bug #4231: Admin reports an unknown primary (%s)", async primary => {
+it.each([null, "outside-the-inventory"])("bug #4231: Admin reports an unknown primary (%s)", async primary => {
   const transport = await connectAdmin(async ({ type }) => type === "admin/nodes"
     ? { status: 200, body: { primary, nodes: [{ id: "n", name: "Node One" }] } }
     : { status: 200, body: { actions: {} } }, false);
