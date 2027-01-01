@@ -231,6 +231,18 @@ fn docker_is_asked_only_while_its_service_runs() {
 }
 
 #[test]
+#[ignore = "bug #164"]
+fn a_docker_that_stops_after_the_look_at_its_service_is_not_started_again() {
+    let mut asked = Vec::new();
+    no_container_starts_itself([true, true], &mut |line| {
+        asked.push(line.join(" "));
+        // The service ends right after this answer. Its socket stays and starts it for any client.
+        (line[1] == "is-active").then(|| (0, "active\n".to_owned()))
+    });
+    assert!(!asked.iter().any(|line| line.starts_with(DOCKER)), "{asked:?}");
+}
+
+#[test]
 fn the_computer_is_restarted_by_one_fixed_command_and_only_while_it_may_be() {
     let home = tempfile::tempdir().unwrap();
     let programs = home.path().join(PROGRAMS);
