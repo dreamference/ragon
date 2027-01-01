@@ -21,7 +21,7 @@ const flush = async () => {
   for (let quiet = 0; quiet < 2; quiet = pending ? 0 : quiet + 1) await new Promise((r) => setTimeout(r, 2));
 };
 
-async function page({ reject, holdDecision, holdTurn, taskResponse, browser, hash, csrf, release = { notifications: true } }) {
+async function page({ reject, refuseMethod, holdDecision, holdTurn, taskResponse, browser, hash, csrf, release = { notifications: true } }) {
   const els = Object.fromEntries(["notify", "back"].map((id) => [id, Object.assign(new El(), { hidden: html.includes(`<button id="${id}" hidden>`) })]));
   const document = {
     getElementById: (id) => (els[id] ||= new El()),
@@ -42,6 +42,10 @@ async function page({ reject, holdDecision, holdTurn, taskResponse, browser, has
       later(() => {
         this.onmessage({ data: JSON.stringify(answer) });
         const inner = m.message;
+        if (inner?.method && inner.method === refuseMethod) {
+          this.emit({ id: inner.id, error: { message: "refused " + refuseMethod } });
+          return;
+        }
         if (holdTurn && inner?.method === "turn/start") {
           this.turnAcknowledged = true;
           return;
@@ -89,6 +93,34 @@ async function page({ reject, holdDecision, holdTurn, taskResponse, browser, has
 }
 const approval = (id, thread) => ({ id, method: "item/commandExecution/requestApproval", params: { threadId: thread, command: "cmd-" + id } });
 const click = async (el) => { el.onclick(); await flush(); await flush(); };
+
+// #7145 P04. Both refusals go through real page handlers and an app-server error frame.
+{
+  const p = await page({ refuseMethod: "initialize" });
+  assert.match(p.els.route.textContent, /refused initialize/);
+  assert.equal(p.els.sessions.children.length, 0);
+  assert.ok(!p.socket.sent.some((frame) => frame.message.message?.method === "thread/list"));
+}
+{
+  const p = await page({ refuseMethod: "turn/start" });
+  await click(p.els.sessions.children[0]);
+  p.els.say.value = "unfinished draft";
+  await click(p.els.send);
+  assert.match(p.els.route.textContent, /refused turn\/start/);
+  assert.equal(p.els.say.value, "unfinished draft");
+}
+
+// #7145 P01. Strict expected failure for the missing error on a completed, failed turn.
+{
+  const p = await page({});
+  await click(p.els.sessions.children[0]);
+  p.socket.emit({ method: "turn/completed", params: {
+    threadId: "t1",
+    turn: { id: "failed-turn", status: "failed", error: { message: "fixture model refused the turn" } },
+  } });
+  assert.throws(() => assert.match(p.els.log.textContent, /fixture model refused the turn/),
+    { code: "ERR_ASSERTION" }, "bug #7145 P01: a failed turn's reason should appear in the conversation");
+}
 
 // 1. A relay refusal keeps the card, enables the buttons again and says so.
 {
