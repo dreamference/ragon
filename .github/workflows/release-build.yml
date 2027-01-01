@@ -1009,6 +1009,13 @@ jobs:
           test -x "$RAGON_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_local_session_resume_built.py 2>&1 | tee "$RUNNER_TEMP/local-session-resume.log"
           grep -q '^2 passed in ' "$RUNNER_TEMP/local-session-resume.log" || { echo "::error::not both local session resume cases passed"; exit 1; }
+      - name: Go back with accounts after an update
+        run: |
+          set -o pipefail
+          export RAGON_CANDIDATE_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_CANDIDATE_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_node_rollback_with_accounts.py tests/test_update_rollback_table_forms.py 2>&1 | tee "$RUNNER_TEMP/update-bridges-rollback.log"
+          grep -qE '^9 passed(, [0-9]+ warnings?)? in ' "$RUNNER_TEMP/update-bridges-rollback.log" || { echo "::error::not all cases of the rollback with accounts passed"; exit 1; }
       - name: Check Linux node update, Night Shift migration and rollback
         run: |
           export RAGON_LINUX_UPDATE_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
