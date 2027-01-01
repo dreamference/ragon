@@ -15,6 +15,12 @@ describe("a project's knowledge", () => {
     expect(knowledgeCollection("a.b c")).toBe("project-a-b-c");
   });
 
+  // The name keeps 32 characters of the id, so a question in the later project is told to search the earlier one's files.
+  it.fails("is told to search its own collection, not that of a long id which begins the same (bug #7167, D16)", () => {
+    const told = (id: string) => projectContext(project, files, knowledgeCollection(id));
+    expect(told("quarterly-report-of-the-northern-region-x-two")).not.toBe(told("quarterly-report-of-the-northern-region-x-one"));
+  });
+
   it("tells the agent to search it only when it is indexed", () => {
     expect(projectContext(project, files)).not.toContain("docs_search");
     expect(projectContext(project, files, "project-p-1")).toContain('docs_search with collection "project-p-1"');

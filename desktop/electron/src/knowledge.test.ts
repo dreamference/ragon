@@ -58,10 +58,22 @@ describe("a project's knowledge files", () => {
   });
 });
 
+/** 40 characters two accepted project ids begin with. */
+const SHARED = "quarterly-report-of-the-northern-region-x";
+
 describe("the knowledge's collection (DESKTOP_PARITY_CLAUDE §4.7)", () => {
   it("is named as the page names it, and never for a path", () => {
     expect(knowledgeCollection("p-1A2b")).toBe("project-p-1a2b");
     expect(knowledgeCollection("0199f3c2-7b1e-7a10-9a5b-3f1c2d4e5f60")).toHaveLength(40);
     expect(() => knowledgeCollection("../x")).toThrow(/not a project id/);
+  });
+
+  it("is a name ragon-docs takes, however long the id (bug #7167, D16)", () => {
+    for (const id of [`${SHARED}-one`, `${SHARED}-two`]) expect(knowledgeCollection(id)).toMatch(/^[a-z][a-z0-9_-]{0,39}$/);
+  });
+
+  // The name keeps 32 characters of the id, so the later project is searched in the earlier one's files.
+  it.fails("names a collection of its own for each long id (bug #7167, D16)", () => {
+    expect(knowledgeCollection(`${SHARED}-two`)).not.toBe(knowledgeCollection(`${SHARED}-one`));
   });
 });

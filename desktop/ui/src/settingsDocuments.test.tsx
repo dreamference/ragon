@@ -103,6 +103,13 @@ afterEach(() => {
 });
 
 describe("the folders of Your documents (#3594)", () => {
+  it("says that a folder which was moved away cannot be read (bug #7167, D14)", async () => {
+    // The status a run leaves once the folder is gone (ragon-docs-rs/src/index.rs).
+    index = [collection("contracts", "/home/owner/contracts", { last_status: "failed: /home/owner/contracts is not accessible", last_run: NOW / 1000 })];
+    await show();
+    expect(rows()[0].textContent).toContain("/home/owner/contracts is not accessible");
+  });
+
   it("shows each folder with its counts, what failed, the last run and the disk it takes", async () => {
     await show();
     expect(rows().map((row) => [...row.children].slice(0, 2).map((line) => line.textContent))).toEqual([

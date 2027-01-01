@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import type { BrowserWindow } from "electron";
-import { afterEach, expect, it, vi } from "vitest";
+import { describe, afterEach, expect, it, vi } from "vitest";
 import { startProgram } from "../../shared/leader";
 import { systemProgram } from "../../shared/programs";
 import { runProgram } from "../../shared/server";
@@ -2270,4 +2270,73 @@ it.each([
   expect(fs.readdirSync(root)).toEqual(queueRemoval ? [] : [replacement]);
   const expected = queueRemoval ? {} : { [replacement]: expect.objectContaining({ cwd: path.join(root, replacement) }) };
   expect(servers).toEqual({ unrelated: { command: "other" }, ...manual, ...expected });
+});
+
+describe("a project's files that are saved while their index is not (bug #7167)", () => {
+  /** `ragon docs` refuses `refused` with `why`; every other command of it is done. */
+  function docsRefuses(home: string, refused: string, why: string) {
+    const executable = fixtureProgram(home, "RAGON_BIN");
+    const asked: string[] = [];
+    desktop.execFile.mockImplementation((file: string, args: string[], _options, callback) => {
+      expect(file).toBe(executable);
+      asked.push(args.slice(0, 2).join(" "));
+      if (args[1] === refused) callback(Object.assign(new Error("exit 1"), { code: 1 }), "", `ragon-docs: ${why}\n`);
+      else callback(null, args[1] === "status" ? JSON.stringify({ collections: [], runtime_missing: null }) : "done", "");
+    });
+    return asked;
+  }
+
+  /** The handler's answer, and all the page was told by the time the index calls are over: the answer, a message, the next status. */
+  async function press(f: Fixture, message: FromView, asked: string[], last: string) {
+    const told: unknown[] = [];
+    const answer = await f.handle(message, f.own).catch((error: unknown) => void told.push(String(error)));
+    await vi.waitFor(() => expect(asked).toContain(last));
+    await new Promise((resolve) => setImmediate(resolve));
+    told.push(answer, f.send.mock.calls, f.deliver.mock.calls, await f.handle({ type: "docs/status" }, f.own));
+    return { answer, told: JSON.stringify(told) };
+  }
+
+  const cases = ["add", "reindex"].map((refused) => ({ refused, why: `no space left on device during ${refused}` }));
+
+  async function addOne(refused: string, why: string) {
+    const f = fixture();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    desktop.openDialog.mockResolvedValue({ canceled: false, filePaths: [f.file] });
+    const asked = docsRefuses(f.home, refused, why);
+    return { f, ...await press(f, { type: "project/knowledge-add", projectId: "p-1" }, asked, `docs ${refused}`) };
+  }
+
+  async function removeLast(why: string) {
+    const f = fixture();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const folder = path.join(f.agent, "projects", "p-1", "knowledge");
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "a.md"), "old");
+    const asked = docsRefuses(f.home, "remove", why);
+    return { folder, ...await press(f, { type: "project/knowledge-remove", projectId: "p-1", name: "a.md" }, asked, "docs remove") };
+  }
+
+  it.each(cases)("keeps the file when docs $refused fails (D05)", async ({ refused, why }) => {
+    const { f } = await addOne(refused, why);
+    expect(fs.readdirSync(path.join(f.agent, "projects", "p-1", "knowledge"))).toEqual([document]);
+  });
+
+  // The reason goes to the app's log alone.
+  it.fails.each(cases)("tells the page why docs $refused failed (D05)", async ({ refused, why }) => {
+    expect((await addOne(refused, why)).told).toContain(why);
+  });
+
+  it("removes the last file though its collection stays (D04)", async () => {
+    const { folder } = await removeLast("database is locked");
+    expect(fs.readdirSync(folder)).toEqual([]);
+  });
+
+  it("says nothing of a collection which was never there (D04)", async () => {
+    expect((await removeLast("no collection named `project-p-1`")).told).not.toContain("no collection named");
+  });
+
+  // Nobody is told, not even the log: the removed file's text stays in the index.
+  it.fails("tells the page that the collection of the last file could not be removed (D04)", async () => {
+    expect((await removeLast("database is locked")).told).toContain("database is locked");
+  });
 });

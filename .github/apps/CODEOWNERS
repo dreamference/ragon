@@ -3895,3 +3895,4 @@
 /runs/7171.sh @dreamference/code-index
 /runs/7156.sh @dreamference/quality
 /scripts/qa/browser_smoke_nightly.sh @dreamference/quality
+/runs/7167.sh @dreamference/local-index

@@ -161,6 +161,44 @@ describe("ProjectPage", () => {
     expect(host.querySelector(".knowledge-reach")?.textContent).toContain("Restart Ragon to search these files");
   });
 
+  describe("where the files are saved and the index is not (bug #7167)", () => {
+    const reach = () => host.querySelector(".knowledge-reach")?.textContent ?? "";
+    const failed = { ...counts(0, 0), name: "project-p1", last_status: "failed: no space left on device", last_run: 1 };
+    const LINUX_ONLY = "The local file index (ragon-docs) is available on Linux only.";
+
+    it("keeps the saved file on the page (D05)", async () => {
+      vi.mocked(bridge.docs.status).mockResolvedValue({ collections: [failed], runtime_missing: null } as unknown as Awaited<ReturnType<typeof bridge.docs.status>>);
+      vi.mocked(bridge.knowledge.list).mockResolvedValue([file("a.txt", 5)]);
+      await render();
+      expect(Array.from(host.querySelectorAll(".project-files li"), (li) => li.textContent)).toEqual(["a.txt5 B"]);
+      expect(reach()).not.toContain("searches these files");
+    });
+
+    // It says "Being indexed for search", for good.
+    it.fails("says that the index failed, and why (D05)", async () => {
+      vi.mocked(bridge.docs.status).mockResolvedValue({ collections: [failed], runtime_missing: null } as unknown as Awaited<ReturnType<typeof bridge.docs.status>>);
+      vi.mocked(bridge.knowledge.list).mockResolvedValue([file("a.txt", 5)]);
+      await render();
+      expect(host.textContent).toContain("no space left on device");
+    });
+
+    it("offers the reading of the files on a computer that has no index (D15)", async () => {
+      // What `ragon docs status` answers on a Mac and on Windows (ragon-rs/src/docs_index.rs).
+      vi.mocked(bridge.docs.status).mockRejectedValue(new Error(LINUX_ONLY));
+      vi.mocked(bridge.knowledge.list).mockResolvedValue([file("a.txt", 5)]);
+      await render();
+      expect(reach()).toContain("reads these files whole");
+    });
+
+    // It says "search over them needs the local file index: Settings › Your documents", which no Mac or Windows computer can have.
+    it.fails("says there that the search is for Linux, and sends nobody to set it up (D15)", async () => {
+      vi.mocked(bridge.docs.status).mockRejectedValue(new Error(LINUX_ONLY));
+      vi.mocked(bridge.knowledge.list).mockResolvedValue([file("a.txt", 5)]);
+      await render();
+      expect({ linux: /Linux/.test(reach()), setup: /needs the local file index|Settings/.test(reach()) }).toEqual({ linux: true, setup: false });
+    });
+  });
+
   it("reports a failed add through notice", async () => {
     const failure = new Error("denied");
     vi.mocked(bridge.knowledge.add).mockRejectedValue(failure);

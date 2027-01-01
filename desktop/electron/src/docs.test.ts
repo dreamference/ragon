@@ -8,7 +8,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { type DocsCollection, docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
-import { knowledgeCollection, knowledgeFolder } from "./knowledge";
+import { knowledgeCollection, knowledgeFolder, removeKnowledge } from "./knowledge";
+import { readProgram } from "../../shared/leader";
 import { docsIndexes, realRagon, realRagonDocs, withCleanDocsHome } from "./real-ragon";
 import { nodeScript } from "./test-ragon";
 
@@ -201,5 +202,67 @@ describe.skipIf(!ragon || !ragonDocs || !docsIndexes(ragonDocs))("local file ind
       expect(fs.readFileSync(alpha, "utf8")).toBe(alphaText);
       expect(fs.readFileSync(beta, "utf8")).toBe(betaText);
     });
+  }, 120_000);
+
+  /** The files of `collection` a search finds with the word `marker` in their text. */
+  const found = (launcher: string, collection: string, marker: string): string[] => {
+    const answer = readProgram(launcher, ["docs", "search", marker, "--collection", collection, "--json"], { timeout: 60_000 });
+    return (JSON.parse(answer) as { hits: { path: string; text: string }[] }).hits.filter((hit) => hit.text.includes(marker)).map((hit) => path.basename(hit.path));
+  };
+  const write = (folder: string, name: string, marker: string) => {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, name), `# ${name}\n\nThe word of this page is ${marker}.\n`);
+  };
+
+  it("no longer finds a knowledge file that was removed, and still finds the one beside it (bug #7167, D04)", async () => {
+    await withCleanDocsHome(ragonDocs as string, async (_home, codexHome) => {
+      const launcher = ragon as string;
+      const [folder, name] = [knowledgeFolder(codexHome, "p-1"), knowledgeCollection("p-1")];
+      write(folder, "stays.md", "larkspurmark");
+      write(folder, "goes.md", "foxglovemark");
+      await syncKnowledge(launcher, folder, name, 2);
+      await waitForIndexed(launcher, name, 2);
+      expect([found(launcher, name, "larkspurmark"), found(launcher, name, "foxglovemark")]).toEqual([["stays.md"], ["goes.md"]]);
+
+      await syncKnowledge(launcher, folder, name, (await removeKnowledge(codexHome, "p-1", "goes.md")).length);
+      await waitForIndexed(launcher, name, 1);
+      expect([found(launcher, name, "larkspurmark"), found(launcher, name, "foxglovemark")]).toEqual([["stays.md"], []]);
+      await expect(locate(launcher, `${name}/1`)).resolves.toBe(path.join(folder, "stays.md"));
+    });
+  }, 120_000);
+
+  it("says that an indexed folder which was moved away cannot be read, and finds nothing in it (bug #7167, D14)", async () => {
+    await withCleanDocsHome(ragonDocs as string, async (home) => {
+      const launcher = ragon as string;
+      const papers = path.join(home, "papers");
+      write(papers, "guide.md", "larkspurmark");
+      await docsAdd(launcher, papers);
+      await waitForIndexed(launcher, "papers", 1);
+      expect(found(launcher, "papers", "larkspurmark")).toEqual(["guide.md"]);
+
+      fs.renameSync(papers, path.join(home, "elsewhere"));
+      expect(() => readProgram(launcher, ["docs", "index", "--collection", "papers"], { timeout: 60_000 })).toThrow("Command failed");
+      const [gone] = (await docsStatus(launcher)).collections;
+      expect(gone.last_status).toContain(`failed: ${papers} is not `);
+      expect(found(launcher, "papers", "larkspurmark")).toEqual([]);
+    });
+  }, 120_000);
+
+  const LONG = "quarterly-report-of-the-northern-region-x";
+
+  // Both are one collection, whose folder stays the first project's: the second finds the first one's text and not its own.
+  it.fails("finds in each of two projects with long ids that one's own files (bug #7167, D16)", async () => {
+    const hits = await withCleanDocsHome(ragonDocs as string, async (_home, codexHome) => {
+      const launcher = ragon as string;
+      const names = [`${LONG}-one`, `${LONG}-two`].map(knowledgeCollection);
+      for (const [at, id] of [`${LONG}-one`, `${LONG}-two`].entries()) {
+        const folder = knowledgeFolder(codexHome, id);
+        write(folder, `${at}.md`, ["larkspurmark", "foxglovemark"][at]);
+        await syncKnowledge(launcher, folder, names[at], 1);
+        await waitForIndexed(launcher, names[at], 1);
+      }
+      return names.map((name) => ["larkspurmark", "foxglovemark"].map((marker) => found(launcher, name, marker)));
+    });
+    expect(hits).toEqual([[["0.md"], []], [[], ["1.md"]]]);
   }, 120_000);
 });
