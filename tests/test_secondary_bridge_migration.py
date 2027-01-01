@@ -45,6 +45,7 @@ state='{state}'
 [ ! -e "$state/docker-silent" ] || exit 1
 case "$1" in
   stop) [ ! -e "$state/docker-dies" ] || {{ touch "$state/docker-silent"; exit 1; }}
+    if [ -e "$state/admin-fails-off" ]; then rm -f "$state/container"; exit 1; fi
     [ ! -e "$state/admin-fails" ] || {{ echo refused >&2; exit 1; }}; rm -f "$state/container" ;;
   inspect) [ -e "$state/container" ] || exit 1; echo true ;;
   *) [ ! -e "$state/container" ] || echo dreamference-matrix ;;
@@ -56,10 +57,11 @@ echo "$*" >>"$state/tailscale"
 case "$*" in
   *off*) [ -e "$state/serve-stuck" ] || rm -f "$state/served" ;;
   *) [ ! -e "$state/tailscale-silent" ] || exit 1
+    if [ -e "$state/tailscale-garbled" ]; then echo garbled; exit 0; fi
     port=6167
     [ -e "$state/served" ] || port=8080
     if [ -e "$state/served" ] || [ -e "$state/served-other" ]; then
-      echo '{{"TCP": {{"443": {{"HTTPS": true}}}}, "Web": {{"box.ts.net:443": {{"Handlers":'
+      echo '{{"TCP": {{"443": {{"HTTPS": true}}}}, "Web": {{"box.test:443": {{"Handlers":'
       echo '{{"/": {{"Proxy": "http://127.0.0.1:'"$port"'"}}}}}}}}}}'
     else
       echo '{{}}'
@@ -265,6 +267,13 @@ def test_provisioning_fails_when_the_notice_of_a_user_bridge_is_not_kept(
     assert "check secondary phone bridges" in out
     assert "its notice was not kept" in out
 
+    node.moved.rmdir()
+    assert provision() == 0
+    assert "The Telegram bridge was stopped" in node.kept()
+    assert MATRIX_STOPPED in node.kept()
+    assert provision() == 0
+    assert node.kept().count(MATRIX_STOPPED) == 1
+
 
 @pytest.mark.parametrize(
     ("fault", "said"),
@@ -365,7 +374,7 @@ def test_the_way_in_to_a_homeserver_without_its_socket_file_is_stopped(node) -> 
     units = node.home / ".config/systemd/user"
     for gone in (units / MATRIX, node.state / "on" / MATRIX, node.state / "container"):
         gone.unlink()
-    (node.home / ".ragon/chat/matrix-admin.json").write_text('{"server_name": "box.ts.net"}')
+    (node.home / ".ragon/chat/matrix-admin.json").write_text('{"server_name": "box.test"}')
     said = node.start()
     assert not (node.state / "served").exists(), said
     for text in (said, node.kept()):
@@ -395,3 +404,68 @@ def test_stopping_matrix_leaves_another_service_on_port_443_alone(node) -> None:
     said = node.start()
     assert MATRIX_STOPPED in said
     assert "off" not in (node.state / "tailscale").read_text()
+
+
+def test_provisioning_rejects_an_unknown_socketless_homeserver(node) -> None:
+    for gone in (node.state / "on" / MATRIX, node.state / "container", node.state / "served"):
+        gone.unlink()
+    (node.home / ".ragon/chat/matrix-admin.json").write_text('{"server_name": "box.test"}')
+    node.mark("tailscale-silent")
+    done = node.run(CLI, *MIGRATE)
+    assert done.returncode == 1
+    assert "Tailscale" in done.stderr
+    assert MATRIX_STOPPED not in node.kept()
+
+
+@pytest.mark.parametrize("fault", ["admin-fails-off", "tailscale-garbled"])
+def test_provisioning_requires_matrix_stop_confirmation(node, fault) -> None:
+    (node.state / "served").unlink()
+    flag = node.mark(fault)
+    done = node.run(CLI, *MIGRATE)
+    assert done.returncode == 1
+    assert MATRIX_STOPPED not in node.kept()
+    flag.unlink()
+    assert node.run(CLI, *MIGRATE).returncode == 0
+    assert MATRIX_STOPPED in node.kept()
+
+
+def test_a_socketless_route_in_the_configured_home_is_stopped(node) -> None:
+    for gone in (
+        node.home / ".config/systemd/user" / MATRIX,
+        node.state / "on" / MATRIX,
+        node.state / "container",
+    ):
+        gone.unlink()
+    chat = node.home / "custom/chat"
+    chat.mkdir(parents=True)
+    (chat / "matrix-admin.json").write_text('{"server_name": "box.test"}')
+    done = node.run(
+        "import os; from pathlib import Path; os.environ['CODEX_HOME'] = str(Path.home() / 'custom'); "
+        + START
+    )
+    assert done.returncode == 0, done.stderr
+    assert not (node.state / "served").exists()
+    assert MATRIX_STOPPED in node.kept()
+
+
+def test_provisioning_does_not_move_bridges_if_the_migration_lock_fails(node) -> None:
+    # Hold the same directory lock as an update and inject an error in the second mover.
+    import fcntl
+
+    node.moved.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(node.moved.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        done = node.run(
+            "import fcntl, sys; "
+            "real_lock = fcntl.flock; "
+            "fcntl.flock = lambda fd, op: real_lock(fd, op | fcntl.LOCK_NB); "
+            "from dreamference.chat.secondary_bridge_migration import migrate_secondary_bridges; "
+            "sys.exit(0 if migrate_secondary_bridges(for_provision=True) else 1)"
+        )
+        assert done.returncode == 1
+        assert (node.state / "on" / CHAT).exists()
+        assert (node.state / "container").exists()
+        assert not node.moved.exists()
+    finally:
+        os.close(fd)
