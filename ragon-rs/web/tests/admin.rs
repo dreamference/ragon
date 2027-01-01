@@ -717,6 +717,39 @@ async fn a_key_without_the_grant_is_answered_alike_for_a_paired_and_an_unknown_n
     assert_eq!(send(&env, &run(unknown, "dashboard.summary", json!({}), 3)).await.0, StatusCode::NOT_FOUND);
 }
 
+/// Tracker #4403: the same for a key that holds the action but not the list its value is looked up in.
+#[tokio::test]
+#[should_panic(expected = "bug #4403")]
+async fn a_key_without_the_lists_grant_is_answered_alike_for_a_paired_and_an_unknown_node() {
+    let env = env("t4403-list", true, &[]).await;
+    key_user(&env, "admin", json!({}));
+    let store = keyed(&env);
+    let hash = ragon_web_server::auth::sha256_hex("tok-key");
+    store.revoke("u1", "ci", &hash).unwrap();
+    store.mint(&env.server.policy.admin_actions, "u1", "ana", "ci", &hash, &["main-model.set".into()], "1h").unwrap();
+    let unknown = "99999999-9999-4999-8999-999999999999";
+    let inputs = json!({ "modelName": "org/model" });
+    let run = |node: &str, id: u32| Spec::post("run", run_body(node, "main-model.set", inputs.clone(), id)).as_token("tok-key");
+    let rest = |node: &str, id: u32| rest_post(node, "main-model:set", inputs.clone(), id).as_token("tok-key");
+    let mut wrong = Vec::new();
+    for (route, paired, other) in [("run", run(N1, 1), run(unknown, 2)), ("v1", rest(N1, 3), rest(unknown, 4))] {
+        let (paired, other) = (send(&env, &paired).await, send(&env, &other).await);
+        // Each v1 refusal has an ID of its own.
+        let [paired, other] = [paired, other].map(|(status, body)| {
+            let mut body = json_of(&body);
+            if let Some(error) = body["error"].as_object_mut() {
+                error.remove("requestId");
+            }
+            (status, body)
+        });
+        assert_eq!(paired.0, StatusCode::FORBIDDEN, "{route}: {}", paired.1);
+        if other != paired {
+            wrong.push(format!("{route}: {other:?}, not {paired:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "bug #4403: {}", wrong.join("\n"));
+}
+
 // T25: the key store.
 
 fn key_user(env: &Env, role: &str, extra: Value) {
