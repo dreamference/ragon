@@ -43,7 +43,7 @@ diff --git a/codex-rs/exec-server/src/lib.rs b/codex-rs/exec-server/src/lib.rs
 diff --git a/codex-rs/exec-server/src/local_process.rs b/codex-rs/exec-server/src/local_process.rs
 --- a/codex-rs/exec-server/src/local_process.rs
 +++ b/codex-rs/exec-server/src/local_process.rs
-@@ -450,4 +450,20 @@ impl LocalProcess {
+@@ -450,3 +450,19 @@ impl LocalProcess {
              }
          };
 +        // A program with an open stdin may speak a protocol: its bytes stay as they are.
@@ -63,4 +63,3 @@ diff --git a/codex-rs/exec-server/src/local_process.rs b/codex-rs/exec-server/sr
 +            }
 +        };
          let metrics = self.inner.telemetry.process_started(&process_id);
- 

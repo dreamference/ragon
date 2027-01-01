@@ -18,10 +18,14 @@ type Output = mpsc::Receiver<Vec<u8>>;
 const QUIET: Duration = Duration::from_millis(100);
 /// The same where it may be UTF-16 but could also be names with a NUL after each.
 const UNSURE: Duration = Duration::from_millis(500);
+/// From this length on, printable ASCII is not taken for UTF-16 that has no ASCII in it.
+const SHORT: usize = 16;
 /// A longer line is decoded in parts.
 const LONGEST: usize = 64 * 1024;
 
-/// The output of a command with every chunk in UTF-8, in the order in which the two streams gave it.
+/// The output of a command with every chunk in UTF-8. Each stream keeps its own order, and what one of them
+/// still holds goes out before what the other gives later. Of two chunks that are both ready, either may
+/// come first, as in Codex itself: two pipes do not say which was written first.
 /// `together`: all of it comes from the first receiver, since two receivers keep no order.
 pub(super) fn decoded(stdout: Output, stderr: Output, together: bool) -> (Output, Output) {
     let (stdout_tx, stdout_rx) = mpsc::channel(128);
@@ -120,6 +124,58 @@ impl Decoder {
         (self.wide || other || bytes.ends_with(b"\r\0\n\0")).then_some(text)
     }
 
+    /// The length of the first line of `rest`; nothing where more output has to show it. The byte of a line
+    /// feed is also half of other UTF-16 characters, 0A 4E (上) or 2A 0A (ਪ).
+    fn first_line(&self, rest: &[u8]) -> Option<usize> {
+        let end = rest.iter().position(|byte| *byte == b'\n')?;
+        // Where a line of UTF-16 from `start` ends.
+        let wide_end = |start: usize| {
+            let feed = rest[start..].chunks_exact(2).position(|pair| pair == b"\n\0")?;
+            let to = start + (feed + 1) * 2;
+            self.utf16(&rest[start..to]).map(|_| to)
+        };
+        let whole = wide_end(0);
+        if whole == Some(end + 2) {
+            return whole;
+        }
+        // Plain lines first and UTF-16 after them? Then that starts after the last plain line feed.
+        let plain = rest.iter().position(|byte| odd(u16::from(*byte))).unwrap_or(rest.len());
+        let after = |even: bool| {
+            let to = whole.unwrap_or(rest.len()).min(plain);
+            let last = rest[..to].iter().enumerate().rposition(|(at, byte)| *byte == b'\n' && (at % 2 == 1) == even)?;
+            wide_end(last + 1)
+        };
+        if after(/*even*/ false).is_some_and(|to| whole.is_none_or(|whole| to < whole)) {
+            return Some(end + 1);
+        }
+        if let Some(whole) = whole {
+            let between = after(/*even*/ true).is_some() && !Self::indic(&rest[..whole]);
+            return Some(if between { end + 1 } else { whole });
+        }
+        let may_be_wide = if end > plain {
+            wide(&rest[..rest.len() & !1]).is_some()
+        } else if rest[..end].ends_with(b"\r") || (!self.wide && utf8_not_ascii(&rest[..end])) {
+            false
+        } else if let Some(next) = rest.get(end + 1).filter(|next| odd(u16::from(**next))) {
+            *next != 0
+        } else if self.wide || (self.fresh && end % 2 == 0) {
+            let no_ascii = !rest.contains(&0) && (rest.len() < SHORT || plain < rest.len());
+            no_ascii || wide(&rest[..rest.len() & !1]).is_some()
+        } else {
+            false
+        };
+        (!may_be_wide).then_some(end + 1)
+    }
+
+    /// Whether UTF-16 in which a high byte is 0A is Gurmukhi or Gujarati rather than short plain lines
+    /// with UTF-16 after them.
+    fn indic(line: &[u8]) -> bool {
+        let text = wide(line).unwrap_or_default();
+        let letters = text.chars().filter(|c| ('\u{A00}'..='\u{AFF}').contains(c)).count();
+        let others = text.chars().any(|c| !c.is_ascii() && !('\u{A01}'..='\u{AFF}').contains(&c) || c == '\u{A0D}');
+        !others && letters > 1
+    }
+
     /// How long what is held waits for more.
     fn patience(&self) -> Duration {
         if utf16(&self.held).is_some() && self.utf16(&self.held).is_none() { UNSURE } else { QUIET }
@@ -130,13 +186,7 @@ impl Decoder {
         let held = std::mem::take(&mut self.held);
         let mut text = Vec::with_capacity(held.len());
         let mut rest = held.as_slice();
-        while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
-            // In UTF-16 the line feed has a second byte.
-            let length = match rest.get(end + 1) {
-                Some(0) if self.utf16(&rest[..end + 2]).is_some() => end + 2,
-                None if end % 2 == 0 && wide(&rest[..end]).is_some() => break,
-                _ => end + 1,
-            };
+        while let Some(length) = self.first_line(rest) {
             self.line(&rest[..length], &mut text);
             rest = &rest[length..];
         }
@@ -161,7 +211,7 @@ impl Decoder {
     fn rest(&mut self, ended: bool) -> Vec<u8> {
         let held = std::mem::take(&mut self.held);
         let mut text = Vec::new();
-        let half = if self.utf16(&held).is_some() || (self.wide && held.len() == 1) {
+        let half = if self.utf16(&held).is_some() || (self.wide && held.len() == 1 && held != b"\n") {
             held.len() % 2
         } else {
             match std::str::from_utf8(&held) {
@@ -217,6 +267,11 @@ fn legacy(page: u32, of_region: u32) -> u32 {
         unsafe { GetLocaleInfoEx(std::ptr::null(), of_region | AS_NUMBER, (&raw mut number).cast(), 2) };
     }
     if number == 0 { page } else { number }
+}
+
+/// Text that is hardly anything but UTF-8.
+fn utf8_not_ascii(bytes: &[u8]) -> bool {
+    !bytes.is_ascii() && std::str::from_utf8(bytes).is_ok()
 }
 
 /// A control character that text does not have.
