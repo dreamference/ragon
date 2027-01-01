@@ -1014,3 +1014,80 @@ fn a_stopped_step_gives_the_programs_under_its_shell_the_grace() {
     assert_eq!(text(&rec, "status"), "failed", "{}", rec.to_json());
     let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
 }
+
+/// Tracker #6828: the job sees for itself that its runner is gone, so a full disk, or here a folder in
+/// the stop file's place, does not keep it running.
+#[cfg(unix)]
+#[test]
+fn a_job_ends_with_its_killed_runner_when_no_stop_file_can_be_written() {
+    let (jobs, commit) = jobs_dir("orphan-no-file");
+    let id = submit(&jobs, &request(&commit, &[STANDIN, "spawn", "300000"], &[]));
+    std::fs::create_dir(jobs.join(&id).join("stop")).unwrap();
+    let runner = RunnerProcess::start(&jobs, &std::env::var_os("PATH").unwrap());
+    let log = jobs.join(&id).join("output.log");
+    wait_until(60, "the command's child", || std::fs::read_to_string(&log).is_ok_and(|text| text.contains("child ")));
+    let left: Vec<i32> = descendants(runner.0.id()).iter().map(|pid| pid.parse().unwrap()).collect();
+    assert!(left.len() >= 3, "the job's process, its command and the child: {left:?}");
+    drop(runner);
+    let until = Instant::now() + Duration::from_secs(15);
+    while left.iter().any(|pid| alive(*pid)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let running: Vec<String> = left.iter().filter(|pid| alive(**pid)).map(i32::to_string).collect();
+    if !running.is_empty() {
+        let _ = Command::new("kill").arg("-9").args(&running).status();
+    }
+    assert!(running.is_empty(), "still running without a runner: {running:?} of {left:?}");
+    let rec = record(&jobs, &id);
+    assert_eq!(text(&rec, "status"), "failed", "{}", rec.to_json());
+    assert!(text(&rec, "note").contains("its runner ended"), "{}", rec.to_json());
+    let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+}
+
+/// Tracker #6828: the runner is gone before its job's process does anything: the job stays queued for
+/// the next runner, which starts it.
+#[cfg(unix)]
+#[test]
+fn a_job_whose_runner_is_gone_at_its_start_stays_queued() {
+    let (jobs, commit) = jobs_dir("orphan-start");
+    let id = submit(&jobs, &request(&commit, &[STANDIN, "write", "out.txt", "hello"], &[]));
+    let before = record(&jobs, &id).to_json();
+    // The parent of this process is the test, not process 1.
+    let out = job_cmd(&jobs, &["exec", &id, "--sandbox", "none", "--runner-pid", "1"], None);
+    assert!(!out.status.success());
+    assert_eq!(record(&jobs, &id).to_json(), before, "{}", String::from_utf8_lossy(&out.stderr));
+    let mut runner = exec_runner(&jobs);
+    drive(&mut runner, 60, "the job", |r| r.active_ids().is_empty());
+    assert_eq!(text(&record(&jobs, &id), "status"), "done");
+    let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+}
+
+/// Tracker #6830: the time limit passes while the worktree of a job that is recorded done is removed.
+#[cfg(unix)]
+#[test]
+fn a_job_that_is_done_stays_done_when_its_limit_passes_during_the_removal() {
+    use std::os::unix::fs::PermissionsExt;
+    let (jobs, commit) = jobs_dir("slow-removal");
+    let root = jobs.parent().unwrap().to_path_buf();
+    let path = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&path).map(|dir| dir.join("git")).find(|file| file.is_file()).unwrap();
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = format!("#!/bin/sh\ncase \" $* \" in *' worktree remove '*) sleep 9 ;; esac\nexec '{}' \"$@\"\n", real.display());
+    std::fs::write(bin.join("git"), script).unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap();
+
+    let id = submit(&jobs, &request(&commit, &[STANDIN, "write", "out.txt", "hello"], &[("time", "6s")]));
+    let runner = RunnerProcess::start(&jobs, &path);
+    let rec = final_record(&jobs, &id, 60);
+    assert_eq!(text(&rec, "status"), "done", "{}", rec.to_json());
+    let stop = jobs.join(&id).join("stop");
+    wait_until(30, "the limit", || stop.is_file());
+    wait_until(30, "the end of the job's process", || !stop.exists());
+    drop(runner);
+    let rec = record(&jobs, &id);
+    assert_eq!((text(&rec, "status"), text(&rec, "stop_reason")), ("done", ""), "{}", rec.to_json());
+    assert!(!jobs.join(&id).join("tree").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}

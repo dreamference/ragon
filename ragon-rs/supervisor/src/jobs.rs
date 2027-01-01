@@ -920,4 +920,31 @@ mod tests {
         assert_eq!((together.into_inner(), writes), (1, Some((WRITERS * ROUNDS) as u64)));
         let _ = std::fs::remove_dir_all(&store.root);
     }
+
+    /// Tracker #6835: a process of an earlier version locks a record by making the folder `record.lock`,
+    /// so a change waits for that folder and holds it.
+    #[test]
+    fn a_change_and_an_earlier_version_keep_each_other_out() {
+        let store = temp_store("old-lock");
+        let id = id_of(&store.submit(&request(&[]), &node(), "2026-11-25T11:30:00Z").unwrap()).to_string();
+        let folder = store.job_dir(&id).unwrap().join("record.lock");
+        let mut theirs = None;
+        store.update(&id, |_| theirs = Some(std::fs::create_dir(&folder).map_err(|e| e.kind()))).unwrap();
+        assert_eq!(theirs, Some(Err(std::io::ErrorKind::AlreadyExists)));
+
+        // Free again, and now held by the earlier version.
+        std::fs::create_dir(&folder).unwrap();
+        let inside = std::sync::atomic::AtomicBool::new(false);
+        let early = std::thread::scope(|scope| {
+            let change = scope.spawn(|| store.update(&id, |_| inside.store(true, std::sync::atomic::Ordering::SeqCst)));
+            std::thread::sleep(Duration::from_millis(300));
+            let early = inside.load(std::sync::atomic::Ordering::SeqCst);
+            std::fs::remove_dir(&folder).unwrap();
+            change.join().unwrap().unwrap();
+            early
+        });
+        assert!(!early, "changed while an earlier version held the record");
+        assert!(inside.into_inner() && !folder.exists());
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
 }

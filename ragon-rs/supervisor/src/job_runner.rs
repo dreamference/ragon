@@ -937,6 +937,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&store.root);
     }
 
+    /// Tracker #6830: the limits go on while the job's process removes its worktree, but the end that it
+    /// recorded before has been read by then.
+    #[test]
+    fn a_limit_after_the_recorded_end_changes_nothing_in_it() {
+        for grace in [Duration::ZERO, Duration::from_millis(1)] {
+            let store = temp_store("limitafter");
+            let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
+            let spawner = FakeSpawner::default();
+            let mut r = runner(Store::new(store.root.clone()), spawner.clone());
+            r.grace = grace;
+            r.tick();
+            store.update(&id, |r| r.set("status", Value::str("done"))).unwrap();
+            fake_of(&spawner, 0).lock().unwrap().tripped = true;
+            r.tick();
+            std::thread::sleep(Duration::from_millis(5));
+            r.tick();
+            assert!(fake_of(&spawner, 0).lock().unwrap().killed, "a cleanup that hangs is still ended");
+            r.tick();
+            assert!(r.active_ids().is_empty());
+            let rec = store.read(&id).unwrap();
+            assert_eq!(jobs::status_of(&rec), "done", "{rec:?}");
+            assert!(["stopped", "stop_reason"].iter().all(|key| rec.get(key).is_none_or(Value::is_null)), "{rec:?}");
+            let _ = std::fs::remove_dir_all(&store.root);
+        }
+    }
+
+    /// Tracker #6827: what a job's process left running is killed while its group's number is still held.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_ended_job_signals_no_group_whose_number_is_free_again() {
+        let store = temp_store("freed");
+        std::fs::create_dir_all(&store.root).unwrap();
+        let argv = ["/bin/sh", "-c", "sleep 300 & exit 3"].map(String::from);
+        crate::footprint::fixture::FREED.take();
+        let mut job = unix::spawn(&argv, 0, &store.root.join("log")).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        let code = loop {
+            if let Some(code) = job.try_wait().unwrap() {
+                break code;
+            }
+            assert!(Instant::now() < until, "the job did not end");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!((code, crate::footprint::fixture::FREED.take()), (3, vec![]));
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
     #[test]
     fn a_job_orphaned_before_its_commit_says_where_its_files_are() {
         let store = temp_store("orphan-unsaved");

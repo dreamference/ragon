@@ -919,6 +919,47 @@ mod tests {
         assert!(!left, "process {pid} still runs after its step ended");
     }
 
+    /// Tracker #6827: a group is signalled only while its leader, ended or not, still holds its number.
+    /// The step that is stopped has a program in a session of its own that ignores SIGTERM, so the
+    /// group is signalled again after the grace, long after its last member ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_step_signals_no_group_whose_number_is_free_again() {
+        let dir = std::env::temp_dir().join(format!("ragon-freed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = File::create(dir.join("log")).unwrap();
+        let stop = dir.join("stop");
+        let step = |script: String| {
+            crate::footprint::fixture::FREED.take();
+            let ended = run(&["/bin/sh".into(), "-c".into(), script], &dir, None, &log, "t", &stop, &mut None);
+            (ended, crate::footprint::fixture::FREED.take())
+        };
+        let (ended, by_itself) = step("sleep 300 & exit 3".into());
+        assert!(matches!(ended, Ended::Exited(3)));
+        let (ended, stopped) =
+            step(format!("setsid sh -c 'trap \"\" TERM; echo limit > {}; exec sleep 300' & wait", stop.display()));
+        assert!(matches!(ended, Ended::Stopped(note) if note == "limit"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((by_itself, stopped), (vec![], vec![]), "signalled after the leader was reaped");
+    }
+
+    /// Tracker #6828: the stop is there before the command, and nothing else holds the command back.
+    #[test]
+    fn a_command_is_not_started_after_the_stop() {
+        let dir = std::env::temp_dir().join(format!("rsj-stopped-before-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = File::create(dir.join("log")).unwrap();
+        let stop = dir.join("stop");
+        std::fs::write(&stop, "limit\n").unwrap();
+        let argv = ["git", "config", "--file", "ran.txt", "a.b", "c"].map(String::from);
+        let ended = run(&argv, &dir, None, &log, "t", &stop, &mut None);
+        let ran = dir.join("ran.txt").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(ended, Ended::NotStarted(note) if note == "limit") && !ran);
+    }
+
     #[cfg(windows)]
     #[test]
     fn containment_failure_stops_the_suspended_command() {
@@ -1186,6 +1227,68 @@ mod tests {
         let tree = store.job_dir(id).unwrap().join(TREE_DIR);
         assert!(record.get("note").and_then(Value::as_str).unwrap().contains(&path_str(&tree)), "{record:?}");
         assert!(std::fs::read_to_string(tree.join("result.txt")).is_ok_and(|text| text.contains("saved")), "{record:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Tracker #6828: the next runner settles the job during its setup, before the worker notes that its
+    /// command starts.
+    #[test]
+    fn a_job_settled_during_its_setup_starts_no_command() {
+        let root = std::env::temp_dir().join(format!("rsj-settled-setup-{}", std::process::id()));
+        let id = "20261231-0000-002";
+        let store = queued_job(&root, id, r#""setup":"exit 0""#);
+        let (seen, log) = (store.clone(), store.job_dir(id).unwrap().join(OUTPUT_LOG));
+        let settled = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let first = std::sync::Arc::clone(&settled);
+        let level = move || {
+            if std::fs::read_to_string(&log).is_ok_and(|text| text.contains("--- setup:"))
+                && !seen.settle_orphans("2026-12-31T00:00:00Z").is_empty()
+            {
+                *first.lock().unwrap() = seen.read(id);
+            }
+            Ok(false)
+        };
+        let code = execute(&store, id, &Sandbox::None, &mut Permit::new(Some(Box::new(level))));
+        let settled = settled.lock().unwrap().take().expect("settled during the setup");
+        assert_eq!(store.read(id).unwrap().to_json(), settled.to_json());
+        assert_ne!(code, 0);
+        assert!(!store.job_dir(id).unwrap().join(TREE_DIR).join("result.txt").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Tracker #6830: the changes could not be committed and the record cannot be read: the worktree is
+    /// their only copy.
+    #[test]
+    fn an_unreadable_record_keeps_the_worktree() {
+        let root = std::env::temp_dir().join(format!("rsj-unreadable-{}", std::process::id()));
+        let id = "20261231-0000-003";
+        let store = queued_job(&root, id, r#""setup":"git init -q sub","test":"exit 0""#);
+        let dir = store.job_dir(id).unwrap();
+        let (log, file) = (dir.join(OUTPUT_LOG), dir.join(jobs::RECORD_FILE));
+        let level = move || {
+            if std::fs::read_to_string(&log).is_ok_and(|text| text.contains("--- test:")) {
+                std::fs::write(&file, "{").unwrap();
+            }
+            Ok(false)
+        };
+        execute(&store, id, &Sandbox::None, &mut Permit::new(Some(Box::new(level))));
+        assert!(store.read(id).is_none());
+        assert!(std::fs::read_to_string(dir.join(TREE_DIR).join("result.txt")).is_ok_and(|text| text.contains("saved")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Tracker #6830: a limit that came before the end is on disk is in the first end that is recorded.
+    #[test]
+    fn a_stop_before_the_end_is_recorded_counts_at_once() {
+        let root = std::env::temp_dir().join(format!("rsj-stop-first-{}", std::process::id()));
+        let id = "20261231-0000-004";
+        let store = queued_job(&root, id, r#""lane":"a""#);
+        let mut record = store.update(id, |r| r.set("status", Value::str("running"))).unwrap().unwrap();
+        std::fs::write(store.job_dir(id).unwrap().join(JOB_STOP_FILE), "the time limit\n").unwrap();
+        let written = finish(&store, id, &mut record, 0, Instant::now()).unwrap().unwrap();
+        assert_eq!(jobs::status_of(&written), "failed", "{written:?}");
+        assert_eq!(written.get("stopped"), Some(&Value::Bool(true)));
+        assert_eq!(written.get("note").and_then(Value::as_str), Some("the time limit"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

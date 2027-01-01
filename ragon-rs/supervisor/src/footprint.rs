@@ -19,10 +19,22 @@ unsafe extern "C" {
 /// Sends `sig` to the process group `pgid` and to every process in `pids` (a child that left the
 /// group with `setpgid` is still caught by its parentage).
 pub fn signal_job(pgid: i32, pids: &BTreeSet<i32>, sig: i32) {
+    #[cfg(test)]
+    if pgid > 1 && SystemFootprint.started(pgid).is_none() {
+        fixture::FREED.with_borrow_mut(|freed| freed.push(pgid));
+    }
     signal_job_with(pgid, pids, sig, |pid, sig| {
         // SAFETY: plain system call; a negative pid addresses the group.
         unsafe { kill(pid, sig) };
     });
+}
+
+#[cfg(test)]
+pub mod fixture {
+    thread_local! {
+        /// The groups this thread signalled after their leader was reaped: the number can be another's by then.
+        pub static FREED: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
 }
 
 /// [`signal_job`] through `send(target, sig)`; a negative target is a group. Pids 0 and 1 (and a
