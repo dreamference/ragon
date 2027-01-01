@@ -1,6 +1,9 @@
 """The harness wrapper's refusals: no venv, a failed install, a failed grading, the memory cap."""
 
 import subprocess
+from pathlib import Path
+
+import pytest
 
 from dreamference.swe_bench import swe_bench_harness as module
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
@@ -126,3 +129,50 @@ def test_a_failed_memory_update_is_retried_until_it_succeeds(monkeypatch):
     monkeypatch.setattr(SweBenchDocker, "run", classmethod(fake_run))
     SweBenchHarness._cap_containers("run1", "8g", StopAfter(3))
     assert updates == [["update", "--memory", "8g", "--memory-swap", "8g", "sweb.eval.a.run1"]] * 2
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6897: corrupt metadata aborts dataset setup")
+def test_download_repairs_corrupt_cached_metadata(monkeypatch):
+    snapshot = SweBenchHarness.snapshot_path("lite")
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    snapshot.write_text('{"instance_id": "old"}\n', encoding="utf-8")
+    metadata = snapshot.with_suffix(".meta.json")
+    metadata.write_text("{", encoding="utf-8")
+    dump = '{"revision": "new", "rows": 1}\n{"instance_id": "new"}\n'
+    monkeypatch.setattr(
+        SweBenchHarness, "execute", classmethod(lambda cls, *a, **k: done(out=dump))
+    )
+
+    meta = SweBenchHarness.download_dataset("lite")
+
+    assert meta == SweBenchHarness.dataset_meta("lite")
+    assert meta["revision"] == "new"
+    assert SweBenchHarness.rows("lite") == [{"instance_id": "new"}]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6897: failed metadata writes truncate the cache")
+def test_download_keeps_cached_metadata_if_its_replacement_write_fails(monkeypatch):
+    snapshot = SweBenchHarness.snapshot_path("lite")
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    old_snapshot = '{"instance_id": "old"}\n'
+    snapshot.write_text(old_snapshot, encoding="utf-8")
+    metadata = snapshot.with_suffix(".meta.json")
+    old_meta = '{"revision": "old", "rows": 1}\n'
+    metadata.write_text(old_meta, encoding="utf-8")
+    dump = '{"revision": "new", "rows": 1}\n{"instance_id": "new"}\n'
+    monkeypatch.setattr(
+        SweBenchHarness, "execute", classmethod(lambda cls, *a, **k: done(out=dump))
+    )
+    write_text = Path.write_text
+
+    def interrupted(path, content, *args, **kwargs):
+        if '"revision": "new"' in content:
+            write_text(path, "{", encoding="utf-8")
+            raise OSError("metadata write interrupted")
+        return write_text(path, content, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", interrupted)
+    with pytest.raises(OSError, match="metadata write interrupted"):
+        SweBenchHarness.download_dataset("lite", force=True)
+    assert metadata.read_text(encoding="utf-8") == old_meta
+    assert snapshot.read_text(encoding="utf-8") == old_snapshot
