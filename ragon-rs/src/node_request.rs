@@ -77,6 +77,7 @@ pub fn run(flags: &[String]) -> Option<i32> {
         node_id: node_pairing::own_node_id(),
         terminal: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
         browse: || crate::node::MdnsBrowser.browse(None),
+        switched_on: options.switched_on,
         only_looks: other_account(cfg!(windows), &account).is_some(),
         account,
         found: Cell::new(false),
@@ -119,6 +120,8 @@ struct Machine {
     /// Whether a person sits at both ends of this command.
     terminal: bool,
     browse: fn() -> Vec<Advert>,
+    /// `Options::switched_on`: the switch is not this account's to read.
+    switched_on: bool,
     /// `--join` as another account than the job's, on Windows: the installer's own look for a primary,
     /// before it needs SSH or that account's password. It sends no request.
     only_looks: bool,
@@ -150,7 +153,7 @@ impl Machine {
 
 impl ThisNode for Machine {
     fn enabled(&self) -> bool {
-        true // `run` looked, before anything else.
+        self.switched_on || crate::auth::node_pairing_v2()
     }
 
     fn terminal(&self) -> bool {
@@ -396,6 +399,7 @@ mod tests {
                 node_id: Some("this-node".into()),
                 terminal: true,
                 browse,
+                switched_on: true,
                 only_looks: true,
                 found: Cell::new(false),
                 files: own_files(home.path()),
@@ -429,6 +433,7 @@ mod tests {
                 node_id: None,
                 terminal: true,
                 browse: Vec::new,
+                switched_on: true,
                 only_looks: false,
                 found: Cell::new(false),
                 files: own_files(home.path()),

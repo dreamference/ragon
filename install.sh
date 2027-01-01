@@ -544,6 +544,11 @@ mac_offer_remote_login() {
         "macOS Remote Login (SSH) lets accounts allowed by macOS sign in over the network." \
         "This starts the SSH service using the Mac's existing access settings." \
         "Enable Remote Login (SSH)? [y/N]"; then
+        # Read again: the person may have turned pairing off while the question stood there.
+        if ! mac_pairing_enabled; then
+            step todo "Remote Login (SSH) was left off: node pairing was switched off in $NODE_CONFIG/config.toml"
+            return 0
+        fi
         if mac_change_remote_login on; then
             step done "Remote Login (SSH) enabled. Undo locally with bash install.sh --role node --undo-remote-login, or use $MAC_SSH_SETTINGS."
         else
@@ -2798,14 +2803,15 @@ fi
 # first machine instead, which needs no Remote Login: the request looks for a primary before it looks
 # for the SSH server. Anything else: the answer is kept, and the next run goes on with it.
 mac_join_cluster() {
-    local request=0 again="ragon node request --switched-on"
+    local request=0 again="ragon node request"
     if ! mac_pairing_enabled; then
         step todo "not paired yet: node pairing is off in $NODE_CONFIG/config.toml, or Ragon cannot read that file; set \`node_pairing_v2 = true\` under [features], then run \`ragon node request\`"
         return 0
     fi
     if ( : < /dev/tty ) 2>/dev/null; then
         say ""
-        "$MAC_PREFIX/bin/ragon" node request --join --switched-on < /dev/tty > /dev/tty 2>&1 || request=$?
+        # Without --switched-on: ragon reads the switch itself, also after its last question.
+        "$MAC_PREFIX/bin/ragon" node request --join < /dev/tty > /dev/tty 2>&1 || request=$?
     else
         request="no terminal"
     fi

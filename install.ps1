@@ -421,10 +421,15 @@ function Remove-NodeSshdInstalledText([string]$Text, [string]$Installed, [bool]$
 }
 
 # The switch for pairing by request, as this release's own ragon.exe reads it: this script has no reader
-# of config.toml of its own. Any answer but a clear yes is off, also none at all.
+# of config.toml of its own. Any answer but a clear yes counts as off; nothing ($null) when it gave none,
+# as a ragon.exe from before `ragon node features`.
 function Test-NodeSshConsentEnabled([string]$Ragon) {
-    try { return (Invoke-NodeNative $Ragon @("node", "features")) -eq 0 -and "$script:NodeNativeOutput".Contains('"node_pairing_v2": true') }
-    catch { return $false }
+    try {
+        if ((Invoke-NodeNative $Ragon @("node", "features")) -ne 0) { return $null }
+        if ("$script:NodeNativeOutput".Contains('"node_pairing_v2": true')) { return $true }
+        if ("$script:NodeNativeOutput".Contains('"node_pairing_v2": false')) { return $false }
+    } catch { }
+    return $null
 }
 
 # The consent record is separate from the update record, in the administrator-owned install
@@ -555,6 +560,11 @@ function Invoke-NodePairingRequest([bool]$Enabled, [string]$Record, [string]$Rag
     try { $Answer = & $Control.Ask "Ask an existing primary to pair with this PC now? Type yes to ask [default: no]" }
     catch { $Answer = "" }
     if ($Answer -eq "yes") {
+        # And again: the request runs as the job account, which has no such setting of its own.
+        if (-not (& $Control.Enabled $Ragon)) {
+            & $Control.Tell "No primary was asked: node pairing was switched off in $env:USERPROFILE\.config\dreamference\config.toml."
+            return
+        }
         try { & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request --switched-on" | Out-Null; return }
         catch { & $Control.Tell "The pairing request did not start: $($_.Exception.Message)" }
     }
@@ -629,13 +639,20 @@ function Invoke-NodeWindow([string]$Program, [string]$Words, $Login) {
 # which needs neither SSH nor the job account. Then the request itself, which lists the primaries and
 # waits for the admin, as the job account the primary logs in to. With the pairing switch off nothing is
 # asked. Returns what the machine is in the end; $Joining stays until it is paired or a first machine.
-function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Control, [string]$Joining) {
-    if (-not (& $Control.Enabled $Ragon)) {
+# $Reader is the ragon.exe that is asked for the switch: this release's, where the node's own is older.
+function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Control, [string]$Joining, [string]$Reader = $Ragon) {
+    $Off = {
+        param($Answer)
         $Again = if (Test-Path -LiteralPath $Record) { "run this install again at this PC" }
                  else { "remove the node with install.ps1 -Role node -Uninstall (weights and data are kept) and run this install again at this PC" }
-        & $Control.Tell "Not paired yet: node pairing is off in $env:USERPROFILE\.config\dreamference\config.toml, or Ragon cannot read that file. To go on, set node_pairing_v2 = true under [features] there, then $Again."
-        return "join"
+        if ($null -eq $Answer) {
+            & $Control.Tell "Not paired yet: $Reader did not say whether node pairing is on. To go on, run the installer of the newest release at this PC."
+        } else {
+            & $Control.Tell "Not paired yet: node pairing is off in $env:USERPROFILE\.config\dreamference\config.toml, or Ragon cannot read that file. To go on, set node_pairing_v2 = true under [features] there, then $Again."
+        }
     }
+    $On = & $Control.Enabled $Reader
+    if (-not $On) { & $Off $On; return "join" }
     $Look = $null
     if (& $Control.CanAsk) {
         try { $Look = & $Control.Look $Ragon "node request --join --switched-on" }
@@ -659,6 +676,9 @@ function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Cont
                 & $Control.Tell "Type the password of $NodeJobAccount to ask a primary (it was shown at the end of the install; to set a new one: net user $NodeJobAccount * in an elevated shell)."
                 $Secret = & $Control.AskSecret "Password of $NodeJobAccount"
             }
+            # Read again after the last question here: the job account has no such setting of its own.
+            $On = & $Control.Enabled $Reader
+            if (-not $On) { & $Off $On; return "join" }
             # Not runas.exe, which returns as soon as the window is open.
             if ($Secret) { $Code = & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request $Join--switched-on" }
         } catch { & $Control.Tell "The pairing request did not start: $($_.Exception.Message)" }
@@ -1261,6 +1281,13 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             $Healthy = (Invoke-NodeNative $Tools.Ragon @("sidecars", "health", "--state-dir", $Paths.NodeState, "--ragon", $Tools.Ragon, "--bin", $Paths.Bin, "--since-s", "$Since")) -eq 0
         }
         # Finish SSH setup while the replaced models are still available for rollback.
+        # Read again: the person may have turned it off since the yes. Then it is as after a no.
+        if ($SshPrior -and -not (& $Hooks.SshControl.Enabled $Client)) {
+            & $Hooks.SshControl.Tell "SSH was not set up: node pairing was switched off while the install ran."
+            $SshPrior = $null
+            # A job account of this run stays disabled, so its password is of no use.
+            $script:NodeJobPassword = ""
+        }
         if ($SshPrior) {
             Invoke-NodeSshConsent $SshPrior $SshdConfig $Tools.Sshd $Paths.SshConsent $Hooks.SshControl $CreatedJobUser
         }
@@ -2237,6 +2264,7 @@ try {
     # -- the node role: where it goes, who does it, and uninstall ---------------------------------
 
     $NodeEngineZip = ""
+    $NodeResumes = $false
     if ($Role -eq "node") {
         $NodePaths = Get-NodePaths $(if ($env:RAGON_NODE_PROGRAM_FILES) { $env:RAGON_NODE_PROGRAM_FILES } else { $env:ProgramFiles }) `
             $(if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }) `
@@ -2457,23 +2485,20 @@ try {
         $Problems = Test-NodeHost $Build $Arch $Elevated
         if ($Problems.Count -gt 0) { Fail ("not a node host: " + ($Problems -join " ") + " Nothing was changed.") }
         # An install that was stopped after "Add to my cluster" goes on with it. With the SSH consent
-        # recorded the node itself is complete, and only the pairing is missing. This comes before the
-        # preflight, which refuses a node that is installed.
+        # recorded the node itself is complete, and only the pairing is missing: the preflight would refuse
+        # it, and its programs stay. The join goes on at the end, once this release's ragon.exe is in place
+        # to say whether pairing is on: the node's own may be too old to know.
         $NodeWaits = @($NodePaths.Current, $NodePaths.SshConsent, $NodeJoinFile | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -eq 0
-        if ($NodeWaits -and (Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile $true) -eq "join") {
-            Save-NodeInstallKind $NodeKindFile (Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon "" $NodeHooks.SshControl $NodeJoinFile)
-            Say "The node was installed before and stays as it is."
-            return
-        }
+        $NodeResumes = $NodeWaits -and (Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile $true) -eq "join"
         # Before install payloads are downloaded or the client is touched.
         # The installing administrator, and the node's own accounts when they exist (a kept state folder
         # holds the job queue and the node id they wrote).
         $NodeTrustedAlso = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) +
             @(@($NodeJobAccount) + $NodeSandboxAccounts | ForEach-Object { (Get-LocalUser -Name $_ -ErrorAction SilentlyContinue).SID.Value } | Where-Object { $_ })
-        $Problems = @(Test-NodePreflight $NodePaths $NodeHooks $NodeTrustedAlso)
+        $Problems = @(if (-not $NodeResumes) { Test-NodePreflight $NodePaths $NodeHooks $NodeTrustedAlso })
         if ($Problems.Count -gt 0) { Fail ("the node cannot be installed: " + ($Problems -join " ") + " Nothing was changed.") }
 
-        $NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile (Test-Path -LiteralPath $NodePaths.Record)
+        $NodeKind = if ($NodeResumes) { "join" } else { Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile (Test-Path -LiteralPath $NodePaths.Record) }
     }
 
     $Required = @("ragon", "codex-code-mode-host")
@@ -2518,7 +2543,7 @@ try {
     # The node's engine: the zip must be named in the signed SHA256SUMS. A node install with no
     # signed sums fails (unlike the desktop app below, which is skipped), because the driver runs
     # whatever code object it is given (spec section 7).
-    if ($Role -eq "node") {
+    if ($Role -eq "node" -and -not $NodeResumes) {
         if ($null -eq $Signed) { Fail "the node role needs a signed release; $Tag has no SHA256SUMS.sig, so no engine can be checked. Nothing was installed." }
         $ZipName = "ragon-engine-$($Tag.TrimStart('v'))-windows-gfx1151.zip"
         if (-not $Assets.ContainsKey($ZipName)) { Fail "release $Tag carries no $ZipName; nothing was installed." }
@@ -2993,14 +3018,19 @@ if ($NoSandbox) {
     }
 }
 
-if ($Role -eq "node") {
+if ($NodeResumes) {
+    Say ""
+    $NodeKind = Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon "" $NodeHooks.SshControl $NodeJoinFile (Join-Path $InstallDir "ragon.exe")
+    Save-NodeInstallKind $NodeKindFile $NodeKind
+    Say "The node was installed before and stays as it is."
+} elseif ($Role -eq "node") {
     Say ""
     Say "Installing the node under $($NodePaths.Root) (state under $($NodePaths.State))"
     try {
         $Binaries = @($Ready | ForEach-Object { Join-Path $InstallDir "$_.exe" })
         if ($EngineArgs.Count -eq 0) { $EngineArgs = Get-DefaultEngineArgs $NodePaths.Models $Port }
         # Also after "Add to my cluster": that answer does not stand for the switch.
-        $PairingV2 = Test-NodeSshConsentEnabled (Join-Path $InstallDir "ragon.exe")
+        [bool]$PairingV2 = Test-NodeSshConsentEnabled (Join-Path $InstallDir "ragon.exe")
         $NodeExpect.PluginMirror = $PluginMirrorInstalled
         $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso $NodeWeb $PairingV2
     } finally {
@@ -3072,7 +3102,7 @@ Say "  cd <your project>; ragon # start working; it finds the node by itself"
 Say "  ragon login --primary <address> # if your network is marked Public and discovery finds nothing"
 
 # Last: a yes restarts this PC, and everything above is done and said by then.
-if ($Role -eq "node") {
+if ($Role -eq "node" -and -not $NodeResumes) {
     Say ""
     $SetupExit = Invoke-NodeSetup $NodeTools ([bool]$HostSetup) ([bool](& $NodeHooks.SshControl.CanAsk))
     # 4: something is missing that Ragon cannot set, and the report has named it. The node works without it.

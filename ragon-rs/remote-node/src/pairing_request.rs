@@ -41,6 +41,7 @@ const SERVICE_KEY_PREFIX: &str = "sk-ragon-";
 const INVALID_STATUS: &str = "The primary returned an invalid pairing status.";
 const REFUSED: &str = "The primary refused the pairing request.";
 const CANCELLED: &str = "Pairing request cancelled.";
+const SWITCHED_OFF: &str = "Node pairing requests are switched off.";
 const NOT_CANCELLED: &str = "Stopped waiting. The primary did not confirm cancellation.";
 /// The command to go on with, as the messages below name it. Without the flag it is there only while
 /// `node_pairing_v2` is on, and an installer starts it whatever that says.
@@ -371,7 +372,7 @@ impl<'a> Flow<'a> {
     /// machine, and only a request needs the id.
     fn available(&self, id: Option<String>, record: Option<&Record>) -> Result<Option<String>, String> {
         if !self.node.enabled() {
-            return Err("Node pairing requests are switched off.".into());
+            return Err(SWITCHED_OFF.into());
         }
         let follows = self.follows().map_err(|reason| format!("This machine cannot ask for a pairing: {}.", printable(&reason)))?;
         // Stopped after the last step but one: this node follows the primary of its open request.
@@ -424,6 +425,10 @@ impl<'a> Flow<'a> {
         };
         let primaries = primaries.unwrap_or_else(|| self.node.primaries());
         let (address, ports, expected) = self.choose(&primaries)?;
+        // Read again: the person may have turned it off while the questions stood there.
+        if !self.node.enabled() {
+            return Err(Ending::Exit(self.console.said(SWITCHED_OFF, 1)));
+        }
         let (link, port) = self.reach(&address, &ports, expected.as_deref())?;
         let follows = self.follows().map_err(|_| Ending::Failed)?;
         if let Some(primary) = follows.as_ref().filter(|primary| **primary != link.node) {
