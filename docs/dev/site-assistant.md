@@ -33,7 +33,7 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    `retrieval.py`; they stand first, so the model server reads them once) and the 12 the search finds. It names
    up to six likely ones, then up to three of those that answer, or `NONE`, and is then asked about each one
    alone, under its number. The passage is shown only when that reply is, as a whole, one of the written forms of
-   yes with the same number (`YES` in `service.py`: `yes [2]`, with a capital letter or a full stop). Every other
+   yes with the same number (`YES` in `service.py`: `yes [2]` or `yes 2`, with a capital letter or a full stop). Every other
    reply counts as not known; there is no list of the ways to be unsure. The two rules below apply in code, whatever the model
    says. **Nothing it writes is shown**, on any subject: the
    service holds no text of the model that could be cut, wrong or in the wrong language. Sentences of the pages
