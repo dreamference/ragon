@@ -452,13 +452,18 @@ def stand_in_terminal(typed):
 
     def read():
         while True:
-            ready, _, _ = select.select([controller], [], [], 0.05)
+            # After teardown starts, poll again so a timeout from before teardown cannot
+            # discard output written just before the session ended.
+            draining = finished.is_set()
+            ready, _, _ = select.select([controller], [], [], 0 if draining else 0.05)
             text = os.read(controller, 65536) if ready else b""
             printed.extend(text)
-            # Once the session that held the terminal is gone, macOS reports it ready for ever and
-            # gives nothing to read.
-            if not text and finished.wait(0.05 if ready else 0):
-                return
+            if not text:
+                if draining:
+                    return
+                # macOS can keep reporting EOF as readable until teardown starts.
+                if ready:
+                    finished.wait(0.05)
 
     reader = threading.Thread(target=read, daemon=True)
     try:
@@ -480,7 +485,6 @@ def stand_in_terminal(typed):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX pseudo-terminal")
-@pytest.mark.xfail(strict=True, reason="bug #5110: teardown can miss terminal output")
 def test_stand_in_terminal_drains_output_after_the_last_select_timeout(monkeypatch):
     polled_empty = threading.Event()
     teardown_started = threading.Event()
