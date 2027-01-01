@@ -16,6 +16,13 @@ for name in tests::a_start_keeps_a_linked_config_toml "$acl" \
     kept::tests::the_file_read_is_the_file_written kept::tests::plain_writers_use_private_staging_files \
     kept::tests::linked_writers_use_private_staging_files kept::tests::keeping_an_owner_either_sets_it_or_reports_denial \
     settings::tests::a_linked_file_stays_a_link_and_its_target_is_written \
+    settings::tests::a_file_that_cannot_be_read_is_not_written_over \
+    settings::tests::a_linked_file_that_cannot_be_read_is_not_written_over \
+    settings::tests::a_link_moved_during_a_change_does_not_move_the_write \
+    settings::tests::two_changes_at_once_are_both_kept \
+    kept::recovery_tests::a_file_saved_just_before_the_old_one_is_put_back_stays \
+    kept::recovery_tests::a_failed_write_of_the_new_file_puts_nothing_back \
+    kept::recovery_tests::a_backup_left_from_another_time_is_not_used_again \
     kept::recovery_tests::a_half_done_replacement_puts_the_old_file_back \
     kept::recovery_tests::a_half_done_replacement_keeps_both_when_another_file_took_the_name; do
     log="$RUN_EVIDENCE/skills-${name##*::}.log"
