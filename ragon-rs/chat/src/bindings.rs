@@ -1211,26 +1211,26 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("chat");
         let primary = dir.join("primary.json");
-        for changed in [false, true] {
+        for (changed, read_first) in [(false, true), (true, true), (false, false), (true, false)] {
             write_primary(&dir, "https://a.test", "a", authority("a")).unwrap();
-            let former = std::fs::read(&primary).unwrap();
             let mut bindings = Bindings::default();
             bindings.bind("matrix", "room", bound("a"));
             bindings.save(&dir).unwrap();
-            // The on-disk state left when the writer exits after archiving the bindings.
-            std::fs::write(dir.join("bindings.json.former-primary"), former).unwrap();
-            std::fs::rename(path(&dir), dir.join("bindings.json.former")).unwrap();
+            // The writer exits just after archiving the bindings, or just after installing the primary.
+            set_aside(&dir).unwrap();
             let gate = if changed { "https://b.test" } else { "https://a.test" };
             let name = if changed { "b" } else { "a" };
             if changed {
                 std::fs::write(&primary, r#"{"gate":"https://b.test","node":"b","node_id":"b","ca_pem":"b"}"#).unwrap();
             }
-            // On restart and on retry, only the primary that owns the keys may see them.
-            assert_eq!(Bindings::load(&dir).get("matrix", "room").cloned(), (!changed).then(|| bound("a")));
+            let expected = (!changed).then(|| bound("a"));
+            if read_first {
+                assert_eq!(Bindings::load(&dir).get("matrix", "room"), expected.as_ref());
+            }
             write_primary(&dir, gate, name, authority(name)).unwrap();
-            assert_eq!(Bindings::load(&dir).get("matrix", "room").cloned(), (!changed).then(|| bound("a")));
-            assert!(!dir.join("bindings.json.former").exists());
-            assert!(!dir.join("bindings.json.former-primary").exists());
+            assert_eq!(Bindings::load(&dir).get("matrix", "room"), expected.as_ref());
+            assert!(!dir.join(FORMER_BINDINGS).exists());
+            assert!(!dir.join(FORMER_PRIMARY).exists());
         }
     }
 
