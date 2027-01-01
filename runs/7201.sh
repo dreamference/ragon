@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=10 needs=none platform=linux scope=shared kit=none
-# A linked host reconnects while a host lookup is pending, whether its connection ended during the lookup or just before it.
+# A linked host reconnects while a host lookup is pending, whether its connection ended during the lookup, just before it, or brought it on.
 set -u
 export PATH="$PATH:$HOME/.cargo/bin"
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -10,6 +10,7 @@ tests=(
     a_listener_that_ends_during_a_slow_host_lookup_is_replaced_soon
     a_listener_that_ends_before_a_slow_host_lookup_is_replaced_soon
     a_listener_that_ends_before_a_browser_subscribes_is_replaced_soon
+    a_listener_that_ends_between_regular_looks_is_replaced_during_a_slow_one
 )
 passed() {
     local test

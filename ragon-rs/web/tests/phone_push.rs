@@ -713,6 +713,22 @@ async fn a_listener_that_ends_before_a_browser_subscribes_is_replaced_soon() {
     release.send(()).expect("the lookup should still be held");
 }
 
+/// The connection ends early in the wait for the next regular look, and nothing but that loss brings on
+/// a look, which is slow. The first question for the hosts is that look's; the new connection asks its own.
+#[tokio::test]
+async fn a_listener_that_ends_between_regular_looks_is_replaced_during_a_slow_one() {
+    let mut node = Node::settled().await;
+    let before = node.world.asked_hosts.load(Ordering::SeqCst);
+    let (release, held) = oneshot::channel();
+    *node.world.held_hosts.lock().unwrap() = Some(held);
+    node.loses_h1();
+    node.listens_to_h1_again().await;
+    assert!(node.world.held_hosts.lock().unwrap().is_none(), "no lookup was held");
+    assert_eq!(node.world.asked_hosts.load(Ordering::SeqCst), before + 2, "the lookup and the new connection's own check");
+    node.tells_a_turn_after(0).await;
+    release.send(()).expect("the lookup should still be held");
+}
+
 /// Switched off until the listener has stopped, and on again while the accounts service, asked for the
 /// browser's sign-in, does not answer: a turn on the linked host is told meanwhile.
 #[tokio::test]
