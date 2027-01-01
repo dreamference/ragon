@@ -13,6 +13,7 @@ from dreamference.admin.backups import AdminBackups
 from dreamference.advisor import rename_new
 from dreamference.chat.gmail_search_service import GmailSearchService
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
+from dreamference.node.move_primary import MovePrimary
 from dreamference.node.node_power_settings import NodePowerSettings
 from dreamference.node.node_settings import NodeSettings
 
@@ -27,6 +28,7 @@ WRITERS = {
     "backup_key": lambda folder: AdminBackups(folder)._save_key(b"k" * 32, b"s" * 16),
     "backup_state": lambda folder: AdminBackups(folder)._save_state({"every": "day"}),
     "backup_archive": lambda folder: AdminBackups(folder)._publish_exclusive(folder / "a", b"data"),
+    "move_primary": lambda folder: MovePrimary.write(folder / "move.json", b"state", 0o644),
 }
 
 
@@ -45,7 +47,20 @@ def synced(monkeypatch):
     return seen
 
 
-@pytest.mark.parametrize("writer", WRITERS)
+@pytest.mark.parametrize(
+    "writer",
+    [
+        pytest.param(
+            writer,
+            marks=pytest.mark.xfail(
+                strict=True, raises=AssertionError, reason="bug #6101: primary move publishes before sync"
+            ),
+        )
+        if writer == "move_primary"
+        else writer
+        for writer in WRITERS
+    ],
+)
 def test_state_writers_fsync_before_replace_or_link(writer, tmp_path, monkeypatch, synced):
     published = []
 
