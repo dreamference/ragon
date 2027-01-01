@@ -437,7 +437,6 @@ pub(crate) struct BridgePrimary {
     gate: String,
     node: String,
     node_id: Option<String>,
-    ca_pem: Option<Vec<u8>>,
 }
 
 /// The CA that `primary.json` itself holds.
@@ -447,6 +446,11 @@ fn own_ca(setup: &Value) -> Option<Vec<u8>> {
 
 impl BridgePrimary {
     pub(crate) fn read(dir: &Path) -> std::io::Result<Option<Self>> {
+        Ok(Self::read_with_ca(dir)?.map(|(primary, _)| primary))
+    }
+
+    /// The primary and the CA that the same file names for it, read at once.
+    fn read_with_ca(dir: &Path) -> std::io::Result<Option<(Self, Option<Vec<u8>>)>> {
         let bytes = match std::fs::read(dir.join("primary.json")) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -455,12 +459,12 @@ impl BridgePrimary {
         let value: Value = serde_json::from_slice(&bytes)?;
         let gate = value.get("gate").and_then(Value::as_str)
             .ok_or_else(|| std::io::Error::other("primary.json has no gate"))?;
-        Ok(Some(Self {
+        let primary = Self {
             gate: gate.trim_end_matches('/').to_string(),
             node: value.get("node").and_then(Value::as_str).unwrap_or("this node").to_string(),
             node_id: value.get("node_id").and_then(Value::as_str).map(str::to_string),
-            ca_pem: own_ca(&value),
-        }))
+        };
+        Ok(Some((primary, own_ca(&value))))
     }
 }
 
@@ -596,7 +600,7 @@ impl Primary {
         if set_up_elsewhere(dir) {
             return None;
         }
-        let BridgePrimary { gate, node, node_id, ca_pem } = BridgePrimary::read(dir).ok()??;
+        let (BridgePrimary { gate, node, node_id }, ca_pem) = BridgePrimary::read_with_ca(dir).ok()??;
         Some(Primary { gate, node, service_key, ca_pem: ca_pem.or_else(|| std::fs::read(dir.join("primary-ca.pem")).ok()), node_id })
     }
 
