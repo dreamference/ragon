@@ -192,7 +192,7 @@ fn update_with(
     offer_prerelease: bool,
     here: Option<crate::update_rollback::Here>,
 ) -> anyhow::Result<()> {
-    update_with_probe(release, bin, signer, offer_prerelease, here, || false)
+    update_with_probe(release, bin, signer, offer_prerelease, here, || AppProbe::NotRunning)
 }
 
 fn update_with_probe(
@@ -201,7 +201,7 @@ fn update_with_probe(
     signer: &SigningKey,
     offer_prerelease: bool,
     here: Option<crate::update_rollback::Here>,
-    app_running: fn() -> bool,
+    app_running: fn() -> AppProbe,
 ) -> anyhow::Result<()> {
     update_from(ReleaseSource {
         api: release.api.clone(),
@@ -264,7 +264,7 @@ fn installed_release(
         running: None,
         here: None,
         generations: None,
-        app_running: || false,
+        app_running: || AppProbe::NotRunning,
         spark_node: || false,
         target: None,
         mac_node: None,
@@ -482,7 +482,7 @@ fn node_source(release: &Served, bin: &Path, signer: &SigningKey, running: &'sta
         running: Some(running),
         here: None,
         generations: None,
-        app_running: || false,
+        app_running: || AppProbe::NotRunning,
         spark_node: if spark { || true } else { || false },
         target: None,
         mac_node: None,
@@ -1171,7 +1171,7 @@ fn an_update_started_from_a_kept_version_does_not_change_it() {
             running: Some(OLD),
             here,
             generations,
-            app_running: || false,
+            app_running: || AppProbe::NotRunning,
             spark_node: || false,
             target: None,
             mac_node: None,
@@ -1668,7 +1668,7 @@ mod through_the_record {
                 running: Some(OLD),
                 here: Some(node.here()),
                 generations: None,
-                app_running: || false,
+                app_running: || AppProbe::NotRunning,
                 spark_node: || false,
                 target: Some(MAC.into()),
                 mac_node: None,
@@ -1753,7 +1753,7 @@ mod through_the_record {
             running: Some(OLD),
             here: Some(node.here()),
             generations: None,
-            app_running: || false,
+            app_running: || AppProbe::NotRunning,
             spark_node: || false,
             target: Some(WINDOWS.into()),
             mac_node: None,
@@ -1989,7 +1989,7 @@ impl RunningRagon {
         std::os::unix::fs::symlink("/bin/sleep", &exe).unwrap();
         let child = std::process::Command::new(&exe).arg("60").spawn().unwrap();
         let running = Self { child, _dir: dir };
-        assert!(app_is_running(), "the host process probe sees the running Ragon process");
+        assert_eq!(app_is_running(), AppProbe::Running, "the host process probe sees the running Ragon process");
         running
     }
 }
@@ -2065,7 +2065,7 @@ fn another_running_ragon_app_does_not_stop_the_app_update_tests() {
     assert_eq!(app_version(&app), format!("Ragon {OLD}"));
     assert_eq!(recorded_version(root.path()), format!("v{OLD}"));
 
-    assert!(app_is_running());
+    assert_eq!(app_is_running(), AppProbe::Running);
     let (root, bin, app) = make_client();
     update(&release, &bin, &key, false).expect("the release installs with the stand-in probe");
     assert_eq!(version_of(&bin), NEW);
@@ -2077,7 +2077,6 @@ fn another_running_ragon_app_does_not_stop_the_app_update_tests() {
 /// the app as it is, and `ragon update` says which of the two it was.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #6908"]
 fn an_update_tells_a_failed_look_for_the_app_from_an_open_app() {
     const TEST: &str = "update::e2e::an_update_tells_a_failed_look_for_the_app_from_an_open_app";
     const CHILD: &str = "RAGON_UPDATE_APP_PROBE_CHILD";
@@ -2285,7 +2284,7 @@ mod mac_app {
         assert_eq!(app_version(&app), format!("Ragon {OLD}"));
         assert_eq!(recorded_version(root.path()), format!("v{OLD}"));
 
-        assert!(app_is_running());
+        assert_eq!(app_is_running(), AppProbe::Running);
         let (root, bin, app) = installed_client();
         update(&release, &bin, &key, false).expect("the release installs with the stand-in probe");
         assert_eq!(version_of(&bin), NEW);
@@ -2422,7 +2421,7 @@ mod mac_node_exporter {
                 running: Some(running),
                 here: None,
                 generations: None,
-                app_running: || false,
+                app_running: || AppProbe::NotRunning,
                 spark_node: || false,
                 target: Some(TARGET.into()),
                 // Looked up again in every run, as the product does.

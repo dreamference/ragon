@@ -821,9 +821,18 @@ pub(crate) fn run_tool(program: &str, args: &[&OsStr]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What a look for the running desktop app found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppProbe {
+    NotRunning,
+    Running,
+    /// The look itself failed, so the app may be running.
+    Failed,
+}
+
 /// Whether the desktop app is running: it is then not replaced under itself (and on Windows the
 /// installer would close it, with any `ragon update` running in one of its terminals).
-fn app_is_running() -> bool {
+fn app_is_running() -> AppProbe {
     let probe = if cfg!(windows) {
         std::process::Command::new(ragon_safegit::programs::system("tasklist.exe"))
             .args(["/FI", "IMAGENAME eq Ragon.exe", "/NH"])
@@ -837,12 +846,12 @@ fn app_is_running() -> bool {
 
 /// What the probe of [`app_is_running`] said: whether it succeeded, and its output; `None` when it
 /// did not start. Windows refuses `tasklist` to an ordinary account over ssh: the app may be running then.
-fn said_running(windows: bool, answer: Option<(bool, String)>) -> bool {
+fn said_running(windows: bool, answer: Option<(bool, String)>) -> AppProbe {
     match answer {
-        Some((true, text)) if windows => text.contains("Ragon.exe"),
-        _ if windows => true,
-        Some((found, _)) => found,
-        None => false,
+        Some((true, text)) if windows && !text.contains("Ragon.exe") => AppProbe::NotRunning,
+        Some((true, _)) => AppProbe::Running,
+        _ if windows => AppProbe::Failed,
+        _ => AppProbe::NotRunning,
     }
 }
 
@@ -1293,7 +1302,7 @@ struct ReleaseSource {
     /// Where the kept versions are, also when `here` is `None`.
     generations: Option<PathBuf>,
     /// Whether the installed desktop app is running; production asks the machine ([`app_is_running`]).
-    app_running: fn() -> bool,
+    app_running: fn() -> AppProbe,
     /// Whether this machine is a DGX Spark node; production asks the machine ([`is_spark_node`]).
     spark_node: fn() -> bool,
     /// A test's release target and nodes; production finds them itself.
@@ -1909,12 +1918,18 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             may_start_setup(place, administrator, ragon_update_rollback::only_administrators_write).err()
         });
         let refused = refused.map(|why| format!("{why:#}"));
+        let probed = asset.as_ref().filter(|_| refused.is_none()).map(|_| (source.app_running)());
         match asset {
             None => println!("ℹ️  release {tag} carries no desktop app for this machine; keeping the installed one"),
             Some(_) if refused.is_some() => {
                 println!("⚠️  The desktop app was not updated: {}", refused.unwrap_or_default());
             }
-            Some(_) if (source.app_running)() => println!("{APP_UPDATE_DEFERRED}"),
+            Some(_) if probed == Some(AppProbe::Running) => {
+                println!("⚠️  The desktop app is running, so it was not updated: quit Ragon, then run `ragon update` again");
+            }
+            Some(_) if probed == Some(AppProbe::Failed) => println!(
+                "⚠️  The desktop app could not be looked for, so it was not updated: quit Ragon, then run `ragon update` in a terminal on the machine itself"
+            ),
             Some(asset) => {
                 let expected = parse_sums(&String::from_utf8_lossy(&all_sums))
                     .remove(&asset)
@@ -2190,7 +2205,7 @@ fn finish_app(
     staged: Option<(PathBuf, PathBuf, AppRecord)>,
     work: &Path,
     tag: &str,
-    app_running: fn() -> bool,
+    app_running: fn() -> AppProbe,
 ) -> anyhow::Result<()> {
     finish_app_with(staged, work, tag, root(), app_running)
 }
@@ -2201,7 +2216,7 @@ fn finish_app_with(
     work: &Path,
     tag: &str,
     root: Option<u32>,
-    app_running: fn() -> bool,
+    app_running: fn() -> AppProbe,
 ) -> anyhow::Result<()> {
     let Some((staged, record_file, record)) = staged else {
         let _ = std::fs::remove_dir_all(work);
@@ -2220,7 +2235,7 @@ fn finish_app_with(
         }
     };
     // Silent Setup can close Desktop, including a session opened during the download.
-    if staged.extension() == Some(OsStr::new("exe")) && app_running() {
+    if staged.extension() == Some(OsStr::new("exe")) && app_running() != AppProbe::NotRunning {
         println!("{APP_UPDATE_DEFERRED}");
         let _ = std::fs::remove_dir_all(work);
         return Ok(());
@@ -3512,7 +3527,7 @@ pub(crate) mod tests {
                 running: None,
                 here: None,
                 generations: None,
-                app_running: || false,
+                app_running: || AppProbe::NotRunning,
                 spark_node: || false,
                 target: None,
                 mac_node: None,
@@ -3602,7 +3617,8 @@ pub(crate) mod tests {
     fn a_late_open_desktop_defers_windows_setup() {
         use std::os::unix::fs::PermissionsExt;
 
-        for (running, probe) in [(false, (|| false) as fn() -> bool), (true, (|| true) as fn() -> bool)] {
+        let probes: [(bool, fn() -> AppProbe); 2] = [(false, || AppProbe::NotRunning), (true, || AppProbe::Running)];
+        for (running, probe) in probes {
             let dir = tempfile::tempdir().unwrap();
             let work = dir.path().join("work");
             std::fs::create_dir(&work).unwrap();
@@ -3743,7 +3759,7 @@ pub(crate) mod tests {
             let (file, record) = installed_app_with(&bin, None).unwrap();
             Some((setup.clone(), file, record))
         };
-        let finish = |staged| finish_app_with(staged, &folder.join("work"), "v0.9.12", Some(me), || false);
+        let finish = |staged| finish_app_with(staged, &folder.join("work"), "v0.9.12", Some(me), || AppProbe::NotRunning);
         let written = || parse_app_record(&std::fs::read_to_string(&file).unwrap()).unwrap().version;
         let ready = staged("/usr/bin/false");
         mode(&file, 0o666);
@@ -3873,15 +3889,17 @@ pub(crate) mod tests {
     #[test]
     fn an_app_that_could_not_be_looked_for_counts_as_running() {
         let said = |ok: bool, text: &str| Some((ok, text.to_string()));
-        assert!(said_running(true, said(true, "Ragon.exe   4242 Console   1   90,000 K")));
+        assert_eq!(said_running(true, said(true, "Ragon.exe   4242 Console   1   90,000 K")), AppProbe::Running);
         // A filter that matches nothing is a success.
-        assert!(!said_running(true, said(true, "INFO: No tasks are running which match the specified criteria.")));
-        assert!(said_running(true, said(false, "")));
-        assert!(said_running(true, None));
+        let none = said(true, "INFO: No tasks are running which match the specified criteria.");
+        assert_eq!(said_running(true, none), AppProbe::NotRunning);
+        // Neither replaces the app: only `NotRunning` does.
+        assert_eq!(said_running(true, said(false, "")), AppProbe::Failed);
+        assert_eq!(said_running(true, None), AppProbe::Failed);
         // `pgrep` fails when it finds nothing, and need not be there.
-        assert!(said_running(false, said(true, "4242")));
-        assert!(!said_running(false, said(false, "")));
-        assert!(!said_running(false, None));
+        assert_eq!(said_running(false, said(true, "4242")), AppProbe::Running);
+        assert_eq!(said_running(false, said(false, "")), AppProbe::NotRunning);
+        assert_eq!(said_running(false, None), AppProbe::NotRunning);
     }
 
     #[test]
@@ -6447,7 +6465,7 @@ mod windows_candidate {
             running: Some(running.leak()),
             here: None,
             generations: None,
-            app_running: || false,
+            app_running: || AppProbe::NotRunning,
             spark_node: || false,
             target: None,
             mac_node: None,
