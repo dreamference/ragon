@@ -114,6 +114,19 @@ function Test-NodeProcesses {
         $Far = Join-Path $Temp "far"
         New-Item -ItemType Directory -Path "$($Paths.Root)X", $Far, (Join-Path $Paths.Root "current/engine") | Out-Null
         foreach ($Program in $Exe, (Join-Path $Paths.Root "current/engine/ragon-serve.exe"), "$($Paths.Root)X/ragon.exe", (Join-Path $Temp "ragon.exe"), (Join-Path $Temp "cmd.exe"), (Join-Path $Temp "other.exe")) { [IO.File]::WriteAllText($Program, "") }
+        if (-not (Get-Item -Force -LiteralPath $Linked -ErrorAction SilentlyContinue)) {
+            # Uninstall itself requires elevation. A restricted token can create a junction
+            # but still fail to read a file through it. Keep failures visible in elevated runs.
+            $Restricted = $false
+            if ($Kind -eq "Junction") {
+                $Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+                $Restricted = -not $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            }
+            if ($Restricted -or $UnavailableProcessLink) {
+                Write-Host "SKIP node process checks: the fixture link cannot expose ragon.exe"
+                return
+            }
+        }
         $To = $Bin
         foreach ($Hop in 1..17) { $To = (New-Item -ItemType $Kind -Path (Join-Path $Far "$Hop") -Value $To).FullName }
         $Endless = Join-Path $To "ragon.exe"
@@ -449,7 +462,7 @@ function Test-NodeProcesses {
 if ($ProcessesOnly) {
     Test-NodeProcesses
     if ($Failures) { throw "$Failures of $Count node process checks failed" }
-    Write-Host "All $Count node process checks passed."
+    if ($Count) { Write-Host "All $Count node process checks passed." }
     return
 }
 

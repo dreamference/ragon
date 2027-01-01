@@ -571,7 +571,6 @@ def test_the_uninstall_ends_the_node_folder_s_programs_before_it_removes_anythin
 
 
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
-@pytest.mark.xfail(strict=True, reason="bug #4865: the process fixture assumes its link resolves")
 def test_the_process_fixture_reports_an_unavailable_install_link() -> None:
     pwsh = _find_pwsh()
     assert pwsh is not None
