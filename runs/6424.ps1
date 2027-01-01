@@ -1,6 +1,7 @@
 # est_minutes=30 needs=none platform=windows scope=platform-specific kit=none tools=git,cargo.exe,tar.exe,python3
 # Tracker #6424: what cmd.exe writes to a pipe in an ANSI, an OEM, the UTF-8 or the UTF-16 page reaches the
-# model, the live output and the receipt as the same text.
+# model, the live output and the receipt as the same text, also when the exec server runs the command.
+# Needs a Windows with a Western region.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 
 Invoke-IssueRun '6424' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
@@ -54,12 +55,16 @@ CodexBrandedBuilder.git_apply(str(export), str(tests)).check_returncode()
     try {
         Invoke-Logged 'pipe.log' cargo.exe @('test', '-p', 'codex-core', '--test', 'all', 'windows_pipe_text')
         Invoke-Logged 'decoder.log' cargo.exe @('test', '-p', 'codex-core', '--lib', 'pipe_text')
+        Invoke-Logged 'server.log' cargo.exe @('test', '-p', 'codex-exec-server', '--test', 'windows_pipe_text')
     } finally {
         Pop-Location
     }
     Assert-CargoPass 'pipe.log' 'suite::windows_pipe_text::cmd_pipe_output_is_text_in_every_code_page'
+    Assert-CargoPass 'server.log' 'cmd_pipe_output_is_text_through_the_exec_server'
     foreach ($case in 'utf8_is_passed_on_at_once_and_never_changed', 'utf16_is_read_across_any_split',
-        'a_quiet_command_is_not_kept_waiting', 'the_likelier_page_has_less_doubt') {
+        'a_quiet_command_is_not_kept_waiting', 'the_likelier_page_has_less_doubt',
+        'the_two_pages_it_is_given_are_told_apart', 'a_system_set_to_utf8_reads_the_pages_of_its_region',
+        'the_two_streams_stay_in_order') {
         if ((Get-Content -LiteralPath (Join-Path $evidence 'decoder.log')) -notcontains "test unified_exec::pipe_text::tests::$case ... ok") {
             throw "The decoder test $case did not pass"
         }

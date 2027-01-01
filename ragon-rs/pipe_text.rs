@@ -5,61 +5,93 @@
 //! A pipe does not say how its bytes are encoded: a console program uses the console's code page, which
 //! `chcp` changes inside the child, others the system's, and `cmd /u` UTF-16. So each line is taken for
 //! UTF-8 if it is that, for UTF-16 if it reads as that, and otherwise for the system's console (OEM) or
-//! Windows (ANSI) code page, whichever gives the more plausible text.
+//! Windows (ANSI) code page, whichever gives the more plausible text. A page that only the command itself
+//! knows, because it set another one than these two, is not recognised.
 
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 type Output = mpsc::Receiver<Vec<u8>>;
 
 /// How long a line whose encoding is not clear yet waits for its end.
 const QUIET: Duration = Duration::from_millis(100);
+/// The same where it may be UTF-16 but could also be names with a NUL after each.
+const UNSURE: Duration = Duration::from_millis(500);
 /// A longer line is decoded in parts.
 const LONGEST: usize = 64 * 1024;
 
-/// The output of a command with every chunk in UTF-8. `together`: all of it comes from the first receiver.
+/// The output of a command with every chunk in UTF-8, in the order in which the two streams gave it.
+/// `together`: all of it comes from the first receiver, since two receivers keep no order.
 pub(super) fn decoded(stdout: Output, stderr: Output, together: bool) -> (Output, Output) {
     let (stdout_tx, stdout_rx) = mpsc::channel(128);
     let (stderr_tx, stderr_rx) = mpsc::channel(128);
-    decode(stderr, if together { stdout_tx.clone() } else { stderr_tx });
-    decode(stdout, stdout_tx);
-    (stdout_rx, stderr_rx)
-}
-
-fn decode(mut raw: Output, text_tx: mpsc::Sender<Vec<u8>>) {
+    let stderr_tx = if together { stdout_tx.clone() } else { stderr_tx };
     tokio::spawn(async move {
-        let mut decoder = Decoder::new(system_pages());
-        loop {
-            let received = if decoder.held.is_empty() {
-                Ok(raw.recv().await)
-            } else {
-                tokio::time::timeout(QUIET, raw.recv()).await
-            };
-            let text = match &received {
-                Ok(Some(chunk)) => decoder.push(chunk),
-                Ok(None) => decoder.rest(/*ended*/ true),
-                Err(_) => decoder.rest(/*ended*/ false),
-            };
-            if (!text.is_empty() && text_tx.send(text).await.is_err()) || matches!(received, Ok(None)) {
-                break;
-            }
-            if received.is_err() && !decoder.held.is_empty() {
-                // Half a character: only more output can complete it.
-                match raw.recv().await {
-                    Some(chunk) => {
-                        let text = decoder.push(&chunk);
-                        if !text.is_empty() && text_tx.send(text).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => {
-                        let _ = text_tx.send(decoder.rest(/*ended*/ true)).await;
-                        break;
-                    }
+        let pages = system_pages();
+        let mut out = Stream { raw: Some(stdout), text: stdout_tx, decoder: Decoder::new(pages), until: None };
+        let mut err = Stream { raw: Some(stderr), text: stderr_tx, decoder: Decoder::new(pages), until: None };
+        while out.raw.is_some() || err.raw.is_some() {
+            let until = [out.until, err.until].into_iter().flatten().min();
+            let sent = tokio::select! {
+                chunk = next(&mut out.raw) => out.take(chunk, &mut err).await,
+                chunk = next(&mut err.raw) => err.take(chunk, &mut out).await,
+                () = tokio::time::sleep_until(until.unwrap_or_else(Instant::now)), if until.is_some() => {
+                    let due = if out.until == until { &mut out } else { &mut err };
+                    due.let_go().await
                 }
+            };
+            if sent.is_err() {
+                break;
             }
         }
     });
+    (stdout_rx, stderr_rx)
+}
+
+async fn next(raw: &mut Option<Output>) -> Option<Vec<u8>> {
+    match raw {
+        Some(raw) => raw.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+type Sent = Result<(), mpsc::error::SendError<Vec<u8>>>;
+
+struct Stream {
+    /// Nothing once it has ended.
+    raw: Option<Output>,
+    text: mpsc::Sender<Vec<u8>>,
+    decoder: Decoder,
+    /// When what the decoder holds is passed on although its line has no end yet.
+    until: Option<Instant>,
+}
+
+impl Stream {
+    async fn take(&mut self, chunk: Option<Vec<u8>>, other: &mut Stream) -> Sent {
+        let Some(chunk) = chunk else {
+            self.raw = None;
+            self.until = None;
+            let text = self.decoder.rest(/*ended*/ true);
+            return self.send(text).await;
+        };
+        // What the other stream still holds came first.
+        other.let_go().await?;
+        let text = self.decoder.push(&chunk);
+        self.until = (!self.decoder.held.is_empty()).then(|| Instant::now() + self.decoder.patience());
+        self.send(text).await
+    }
+
+    /// Half a character stays: only more output can complete it.
+    async fn let_go(&mut self) -> Sent {
+        self.until = None;
+        let text = self.decoder.rest(/*ended*/ false);
+        self.send(text).await
+    }
+
+    async fn send(&self, text: Vec<u8>) -> Sent {
+        if text.is_empty() { Ok(()) } else { self.text.send(text).await }
+    }
 }
 
 struct Decoder {
@@ -71,11 +103,26 @@ struct Decoder {
     ansi: bool,
     /// The last line was UTF-16: the start of the next one may look like UTF-8.
     wide: bool,
+    /// Nothing was passed on yet: also what looks like UTF-8 may be the start of UTF-16.
+    fresh: bool,
 }
 
 impl Decoder {
     fn new(pages: (u32, u32)) -> Self {
-        Decoder { pages, held: Vec::new(), ansi: false, wide: false }
+        Decoder { pages, held: Vec::new(), ansi: false, wide: false, fresh: true }
+    }
+
+    /// `bytes` read as UTF-16 where that is certain. What is valid UTF-8 stays as it is, NULs too, unless
+    /// UTF-16 came before it or it ends as a line of UTF-16 does.
+    fn utf16(&self, bytes: &[u8]) -> Option<String> {
+        let text = utf16(bytes)?;
+        let other = std::str::from_utf8(bytes).is_err_and(|error| error.error_len().is_some());
+        (self.wide || other || bytes.ends_with(b"\r\0\n\0")).then_some(text)
+    }
+
+    /// How long what is held waits for more.
+    fn patience(&self) -> Duration {
+        if utf16(&self.held).is_some() && self.utf16(&self.held).is_none() { UNSURE } else { QUIET }
     }
 
     fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
@@ -86,7 +133,7 @@ impl Decoder {
         while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
             // In UTF-16 the line feed has a second byte.
             let length = match rest.get(end + 1) {
-                Some(0) if utf16(&rest[..end + 2]).is_some() => end + 2,
+                Some(0) if self.utf16(&rest[..end + 2]).is_some() => end + 2,
                 None if end % 2 == 0 && wide(&rest[..end]).is_some() => break,
                 _ => end + 1,
             };
@@ -100,7 +147,7 @@ impl Decoder {
         }
         // What is plain UTF-8 so far does not wait for the end of its line.
         let clear = match std::str::from_utf8(rest) {
-            _ if self.wide || rest.iter().any(|byte| odd(u16::from(*byte))) => 0,
+            _ if self.fresh || self.wide || rest.iter().any(|byte| odd(u16::from(*byte))) => 0,
             Ok(_) => rest.len(),
             Err(error) if error.error_len().is_none() => error.valid_up_to(),
             Err(_) => 0,
@@ -114,7 +161,7 @@ impl Decoder {
     fn rest(&mut self, ended: bool) -> Vec<u8> {
         let held = std::mem::take(&mut self.held);
         let mut text = Vec::new();
-        let half = if utf16(&held).is_some() {
+        let half = if self.utf16(&held).is_some() || (self.wide && held.len() == 1) {
             held.len() % 2
         } else {
             match std::str::from_utf8(&held) {
@@ -124,13 +171,16 @@ impl Decoder {
         };
         let whole = if ended { held.len() } else { held.len() - half };
         self.held = held[whole..].to_vec();
-        self.line(&held[..whole], &mut text);
+        if whole > 0 {
+            self.line(&held[..whole], &mut text);
+        }
         text
     }
 
     fn line(&mut self, line: &[u8], text: &mut Vec<u8>) {
-        let read = if line.len() % 2 == 0 { utf16(line) } else { None };
+        let read = if line.len() % 2 == 0 { self.utf16(line) } else { None };
         self.wide = read.is_some();
+        self.fresh = false;
         if let Some(read) = read {
             text.extend_from_slice(read.as_bytes());
         } else if std::str::from_utf8(line).is_ok() {
@@ -159,8 +209,14 @@ fn system_pages() -> (u32, u32) {
     unsafe { (legacy(GetOEMCP(), OEM_OF_REGION), legacy(GetACP(), ANSI_OF_REGION)) }
 }
 
-fn legacy(page: u32, _of_region: u32) -> u32 {
-    page
+/// `page`, or where the whole system is set to UTF-8 the one programs of the user's region still write in.
+fn legacy(page: u32, of_region: u32) -> u32 {
+    let mut number = 0u32;
+    if page == UTF8 {
+        // SAFETY: no name means the user's region, and a number takes the room of two UTF-16 units.
+        unsafe { GetLocaleInfoEx(std::ptr::null(), of_region | AS_NUMBER, (&raw mut number).cast(), 2) };
+    }
+    if number == 0 { page } else { number }
 }
 
 /// A control character that text does not have.
@@ -228,6 +284,7 @@ fn doubt(text: &str) -> u32 {
 
 const MB_ERR_INVALID_CHARS: u32 = 8;
 const UTF8: u32 = 65001;
+const AS_NUMBER: u32 = 0x2000_0000;
 const OEM_OF_REGION: u32 = 0x0B;
 const ANSI_OF_REGION: u32 = 0x1004;
 
@@ -235,6 +292,7 @@ const ANSI_OF_REGION: u32 = 0x1004;
 unsafe extern "system" {
     fn GetACP() -> u32;
     fn GetOEMCP() -> u32;
+    fn GetLocaleInfoEx(region: *const u16, kind: u32, to: *mut u16, room: i32) -> i32;
     fn MultiByteToWideChar(page: u32, flags: u32, from: *const u8, length: i32, to: *mut u16, room: i32) -> i32;
 }
 

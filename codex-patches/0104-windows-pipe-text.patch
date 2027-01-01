@@ -29,3 +29,38 @@ diff --git a/codex-rs/core/src/unified_exec/process_manager.rs b/codex-rs/core/s
 +        };
          UnifiedExecProcess::from_spawned(spawned, request.sandbox, spawn_lifecycle).await
      }
+diff --git a/codex-rs/exec-server/src/lib.rs b/codex-rs/exec-server/src/lib.rs
+--- a/codex-rs/exec-server/src/lib.rs
++++ b/codex-rs/exec-server/src/lib.rs
+@@ -25,4 +25,7 @@ mod local_process;
+ mod network_policy_decisions;
+ mod no_follow;
++#[cfg(windows)]
++#[path = "../../ragon/pipe_text.rs"]
++mod pipe_text;
+ mod noise_channel;
+ mod noise_relay;
+diff --git a/codex-rs/exec-server/src/local_process.rs b/codex-rs/exec-server/src/local_process.rs
+--- a/codex-rs/exec-server/src/local_process.rs
++++ b/codex-rs/exec-server/src/local_process.rs
+@@ -450,4 +450,20 @@ impl LocalProcess {
+             }
+         };
++        // A program with an open stdin may speak a protocol: its bytes stay as they are.
++        #[cfg(windows)]
++        let spawned = if params.tty || params.pipe_stdin {
++            spawned
++        } else {
++            let (stdout_rx, stderr_rx) = crate::pipe_text::decoded(
++                spawned.stdout_rx,
++                spawned.stderr_rx,
++                /*together*/ false,
++            );
++            codex_utils_pty::SpawnedPty {
++                stdout_rx,
++                stderr_rx,
++                ..spawned
++            }
++        };
+         let metrics = self.inner.telemetry.process_started(&process_id);
+ 
