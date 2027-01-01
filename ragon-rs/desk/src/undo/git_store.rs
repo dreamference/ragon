@@ -662,9 +662,8 @@ pub(crate) fn tree_exists(store_dir: &Path, id: u64) -> bool {
 /// Lets go of a snapshot. What only it held is removed by the next [`prune_unreachable_objects`].
 pub(crate) fn delete_snapshot_refs(store_dir: &Path, record: &SnapshotRecord) -> Result<(), UndoError> {
     run_git_checked(store_dir, &["update-ref", "-d", &snapshot_ref(record.id)], &[])?;
-    if record.streams.is_some() || record.attributes.is_some() {
-        run_git_checked(store_dir, &["update-ref", "-d", &streams_ref(record.id)], &[])?;
-    }
+    // Also without a list in the record: an interrupted snapshot of the same id may have left one.
+    run_git_checked(store_dir, &["update-ref", "-d", &streams_ref(record.id)], &[])?;
     Ok(())
 }
 
@@ -695,6 +694,8 @@ pub(super) fn write_streams(
         }
     }
     if list.is_empty() {
+        // An interrupted snapshot may have left a list under this id, which no record would name.
+        run_git_checked(store_dir, &["update-ref", "-d", &streams_ref(id)], &[])?;
         return Ok(None);
     }
     let list = hash_blob(store_dir, io::Cursor::new(list))?;

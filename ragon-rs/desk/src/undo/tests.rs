@@ -452,7 +452,6 @@ fn files_over_200_mib_are_not_stored_reported_and_preserved_across_undo() {
 }
 
 #[test]
-#[ignore = "bug #5480"]
 fn a_stream_list_left_by_an_interrupted_snapshot_is_dropped() {
     let fx = Fixture::new();
     let store = fx.store();
@@ -506,7 +505,6 @@ fn a_stream_list_left_by_an_interrupted_snapshot_is_dropped() {
 }
 
 #[test]
-#[ignore = "bug #5480"]
 fn a_stream_list_an_older_release_left_is_dropped_with_its_snapshot() {
     let fx = Fixture::new();
     let store = fx.store();
