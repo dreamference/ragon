@@ -1131,6 +1131,55 @@ def test_refused_retry_keeps_legacy_schedule_and_reports_no_registration(
     assert not (night_dir / UPDATE_MIGRATION_DONE).exists()
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #6901: a missing launcher leaves no reason in the scheduled run record",
+)
+def test_a_scheduled_night_records_why_it_could_not_start(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    codex_home = home / ".ragon"
+    NightShiftAutomations.write_window(codex_home, WINDOW_CUSTOM, active=True)
+    run_id = "run-missing-launcher"
+    record_path = codex_home / "ragon-automations" / "night-shift" / "runs" / f"{run_id}.json"
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_text(
+        json.dumps({"run_id": run_id, "automation_id": "night-shift", "state": "starting"}),
+        encoding="utf-8",
+    )
+    env = {
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "CODEX_HOME": str(codex_home),
+        "RAGON_AUTOMATION_ID": "night-shift",
+        "RAGON_AUTOMATION_RUN_ID": run_id,
+    }
+    for key in ("PATH", "SYSTEMROOT", "WINDIR"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from dreamference.night_shift import NightShiftRunner; "
+            "raise SystemExit(NightShiftRunner.run(minutes=1))",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert "ragon is not built" in result.stdout, (result.stdout, result.stderr)
+
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert record["state"] in {"failed", "skipped"} and "ragon is not built" in (
+        record.get("error") or record.get("skip_reason") or ""
+    ), record
+
+
 def test_night_runner_writes_per_task_run_records_linked_to_task_ids(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

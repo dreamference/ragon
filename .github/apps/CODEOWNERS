@@ -1025,6 +1025,7 @@
 /tests/integration/matrix_homeserver_smoke.py   @dreamference/messengers
 
 # Night Shift
+/runs/6901.sh                                    @dreamference/night-shift
 /dreamference/night_shift/                      @dreamference/night-shift
 /ragon-rs/src/night.rs                           @dreamference/night-shift
 /ragon-rs/src/night_node.rs                      @dreamference/night-shift
