@@ -7,9 +7,11 @@ import asyncio
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -94,6 +96,26 @@ def test_the_shared_server_is_a_user_unit_of_the_gates_user(systemd, folders):
     assert "Environment=DREAMFERENCE_VLLM_HOST=http://localhost:8000" in text
     assert "Environment=RAGON_SHARED_REALTIME_PORT=0" in text
     assert "SyslogIdentifier=ragon-app-server" in text
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5722: a downgraded relay retries without its module")
+def test_the_gate_relay_skips_start_when_the_installed_release_has_no_relay(systemd, tmp_path):
+    assert ModelGate.start_app_server(8000)
+    unit = unit_file().with_name(model_gate.RELAY_UNIT).read_text(encoding="utf-8")
+    condition = next((line for line in unit.splitlines() if line.startswith("ExecCondition=")), "")
+    assert condition, "The relay starts and retries even when its Python module is missing"
+
+    installed = tmp_path / "dreamference" / "node"
+    installed.mkdir(parents=True)
+    for package in (installed.parent, installed):
+        (package / "__init__.py").touch()
+    command = shlex.split(condition.removeprefix("ExecCondition="))
+    after_downgrade = subprocess.run(command, cwd=tmp_path, check=False, timeout=10)
+    assert after_downgrade.returncode == 1
+
+    (installed / "gate_app_server_relay.py").touch()
+    after_upgrade = subprocess.run(command, cwd=tmp_path, check=False, timeout=10)
+    assert after_upgrade.returncode == 0
 
 
 @pytest.mark.parametrize(
