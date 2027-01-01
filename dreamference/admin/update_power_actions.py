@@ -12,6 +12,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -146,6 +147,10 @@ PROGRAM_UNITS: Final[tuple[str, ...]] = (
     "ragon-node-monitor.service",
 )
 UNIT_STARTED: Final[str] = "ExecMainStartTimestampMonotonic"
+UNIT_ACTIVE: Final[str] = "active"
+UNIT_INACTIVE: Final[str] = "inactive"
+UNIT_NOT_FOUND: Final[str] = "not-found"
+LINUX: Final[str] = "linux"
 MICROSECONDS: Final[int] = 1_000_000
 
 
@@ -529,10 +534,17 @@ class AdminUpdatePowerActions:
                     if failure
                     else "The update was cut off and undone"
                 )
-                detail = f"{reason}: this node is back on {version}."
-                cls._restart_program_units(
-                    PROGRAM_UNITS if restart else cls._units_started_since(pending.get("at"))
+                detail = f"{reason}: the installed programs are back on {version}."
+                outstanding = cls._restart_program_units(
+                    PROGRAM_UNITS if restart else cls._units_started_since(pending.get("at")),
+                    Path(str(kept["binaryPath"])),
                 )
+                if outstanding:
+                    units = " ".join(outstanding)
+                    detail += (
+                        f" Could not verify these units on the restored programs: {units}."
+                        f" Run `systemctl --user restart {units}`."
+                    )
         if ok:
             if pending.get("installing") is True:
                 # Once the programs match, a restart must only settle the older backups.
@@ -619,23 +631,58 @@ class AdminUpdatePowerActions:
                 found.append(fields.get("Id", ""))
         return [unit for unit in PROGRAM_UNITS if unit in found]
 
+    @staticmethod
+    def _program_unit_state(unit: str) -> dict[str, str]:
+        result = subprocess.run(
+            ["systemctl", "--user", "show", "--property=LoadState,ActiveState,MainPID", unit],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        return dict(line.partition("=")[::2] for line in result.stdout.splitlines())
+
     @classmethod
-    def _restart_program_units(cls, units: Sequence[str]) -> None:
-        """Restarts those of `units` that run now, without waiting; a stopped one stays so."""
+    def _restart_program_units(cls, units: Sequence[str], launcher: Path) -> list[str]:
+        """Restarts running units and returns the ones whose restored program cannot be verified."""
         if cls.SERVICE_RESTART is not None:
-            for unit in units:
-                cls.SERVICE_RESTART(unit)
-            return
-        if not units:
-            return
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(
-                ["systemctl", "--user", "--no-block", "try-restart", *units],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=30,
-                check=False,
-            )
+            return [unit for unit in units if not cls.SERVICE_RESTART(unit)[0]]
+        if sys.platform != LINUX:
+            return []
+        outstanding = []
+        for unit in units:
+            try:
+                before = cls._program_unit_state(unit)
+                if (
+                    before.get("LoadState") == UNIT_NOT_FOUND
+                    or before.get("ActiveState") == UNIT_INACTIVE
+                ):
+                    continue
+                subprocess.run(
+                    ["systemctl", "--user", "try-restart", unit],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
+                )
+                after = cls._program_unit_state(unit)
+                pid = after.get("MainPID", "")
+                program = launcher
+                if unit in ("ragon-automations.service", "ragon-node-monitor.service"):
+                    program = launcher.with_name(unit.removesuffix(".service"))
+                if (
+                    after.get("ActiveState") == UNIT_ACTIVE
+                    and pid.isascii()
+                    and pid.isdecimal()
+                    and int(pid) > 0
+                    and filecmp.cmp(f"/proc/{pid}/exe", program, shallow=False)
+                ):
+                    continue
+            except (OSError, subprocess.SubprocessError):
+                pass
+            outstanding.append(unit)
+        return outstanding
 
     @classmethod
     def _invoke_ragon_update(cls, binary: str, lock: int | None = None) -> tuple[bool, str]:

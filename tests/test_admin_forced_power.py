@@ -430,7 +430,6 @@ def test_a_service_that_started_during_an_undone_update_starts_again(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="systemd user units")
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #7000: failed restart omitted")
 def test_undone_update_reports_a_service_that_did_not_restart(
     node: Path, programs: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
