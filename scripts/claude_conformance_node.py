@@ -478,10 +478,10 @@ def run(
     checks = suite.checks(counts)
     report: dict[str, Any] = {
         "rows": dict(tally),
-        "disagreements": sorted(
-            {problem for _, problem, _ in verdicts.values() if problem}
-            | {problem for problem in [suite.images_problem()] if problem}
-        ),
+        "disagreements": [
+            *filter(None, [suite.images_problem()]),  # first: it explains the image rows
+            *sorted({problem for _, problem, _ in verdicts.values() if problem}),
+        ],
         UNSEEN: dict(suite.reasons),
         "checks": checks,
         "requests": suite.sent,
