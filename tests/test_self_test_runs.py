@@ -117,8 +117,12 @@ def test_a_folder_that_was_there_before_the_run_stays(
 
 
 def dies_at_its_folder(home: Path, host: str, run_id: str, when: str) -> None:
-    """A program of its own that is killed where a run makes its folder, after the run is on record."""
+    """A program killed before or after it records ownership of its folder."""
     folder, mkdir = home / "self-test" / run_id, Path.mkdir
+
+    if when == "owned":
+        claim(home, run_id)
+        os.kill(os.getpid(), signal.SIGKILL)
 
     def dying(path: Path, *given: int, **more: int) -> None:
         if path == folder:
@@ -172,7 +176,6 @@ def test_a_crash_never_costs_a_folder_that_came_just_before_the_runs_own(
     assert (node.folder("run-1") / "note").is_file()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7195: a pending row can remove an unrelated folder")
 def test_an_expired_pending_run_leaves_an_unowned_empty_folder(tmp_path: Path) -> None:
     with record(tmp_path) as db:
         db.execute("INSERT INTO runs VALUES (?, ?, ?)", ("old-run", 0, 0))
@@ -185,7 +188,6 @@ def test_an_expired_pending_run_leaves_an_unowned_empty_folder(tmp_path: Path) -
     assert next_folder.is_dir()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7195: older records have no ownership column")
 def test_a_start_accepts_a_legacy_record_without_claiming_its_folders(tmp_path: Path) -> None:
     runs = tmp_path / "self-test"
     unrelated = runs / "old-run"
@@ -200,13 +202,18 @@ def test_a_start_accepts_a_legacy_record_without_claiming_its_folders(tmp_path: 
     assert next_folder.is_dir()
 
 
-@pytest.mark.parametrize("when", ["not made", "made"])
-def test_a_crash_at_the_runs_own_folder_leaves_nothing(
+@pytest.mark.parametrize("when", ["not made", "made", "owned"])
+def test_a_restart_leaves_a_folder_if_the_crash_preceded_ownership(
     node: Node, monkeypatch: pytest.MonkeyPatch, when: str
 ) -> None:
     ended = crash_and_start(node, when, monkeypatch)
     assert ended == -signal.SIGKILL
-    assert not node.folder("run-1").exists()
+    folder = node.folder("run-1")
+    if when == "made":
+        assert folder.is_dir()
+        assert not list(folder.iterdir())
+    else:
+        assert not folder.exists()
 
 
 def test_a_link_in_the_place_of_the_runs_folder_is_refused(node: Node) -> None:

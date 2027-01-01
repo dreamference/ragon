@@ -12,5 +12,5 @@ RAGON_BIN=$(linux_launcher) || exit 1
 export RAGON_BIN RAGON_RELEASE_GATE=1
 prepare_run_python pytest-xdist || exit 1
 cd "$RUN_REPO"
-run_pytest 17 -n 4 tests/test_self_test_gate.py tests/test_self_test_runs.py || exit 1
+run_pytest 20 -n 4 tests/test_self_test_gate.py tests/test_self_test_runs.py || exit 1
 finish_run

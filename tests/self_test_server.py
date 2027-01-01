@@ -7,8 +7,7 @@ the environment and is in no file. `tests/test_self_test_gate.py` holds what thi
 
 `self-test/self-test.sqlite3` records the runs (ST-30). A run is in it before its folder is made, with
 a lease that only its living program renews (ST-26). So a start knows from the record which runs are
-over (ST-32). The record says that the folder is the run's only once the run has made it. After a
-crash before that, a start removes the folder only when it is empty.
+over (ST-32). A start cleans up a folder only when the expired run recorded that it made the folder.
 """
 
 import os
@@ -17,7 +16,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 
 from tests.test_heartbeat_real_app_server import AppServer
@@ -55,6 +54,10 @@ def record(home: Path) -> Iterator[sqlite3.Connection]:
         db.execute(
             "CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, lease_until REAL, made INTEGER)"
         )
+        columns = {column[1] for column in db.execute("PRAGMA table_info(runs)")}
+        if "made" not in columns:
+            # A legacy record can show that a run expired, but cannot prove who made its folder.
+            db.execute("ALTER TABLE runs ADD COLUMN made INTEGER NOT NULL DEFAULT 0")
         yield db
         db.execute("COMMIT")
     finally:
@@ -62,18 +65,15 @@ def record(home: Path) -> Iterator[sqlite3.Connection]:
 
 
 def clear(home: Path, db: sqlite3.Connection) -> None:
-    """Removes the folders of the runs that are over: real folders directly in `self-test/`."""
-    over = db.execute("SELECT id, made FROM runs WHERE lease_until <= ?", (time.time(),)).fetchall()
-    for run_id, made in over:
+    """Removes real folders directly in `self-test/` with an expired ownership record."""
+    over = db.execute(
+        "SELECT id FROM runs WHERE lease_until <= ? AND made = 1", (time.time(),)
+    ).fetchall()
+    for (run_id,) in over:
         folder = home / "self-test" / run_id
         if folder.name != run_id or folder.is_symlink() or not folder.is_dir():
             continue
-        if made:
-            shutil.rmtree(folder)
-        else:
-            # A crash came before the run had its folder: what is in this one is not the run's.
-            with suppress(OSError):
-                folder.rmdir()
+        shutil.rmtree(folder)
 
 
 def claim(home: Path, run_id: str) -> Path:
