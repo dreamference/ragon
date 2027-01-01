@@ -2,6 +2,11 @@
 pub(crate) fn bundle_policy_domain(identifier: &str) -> &str {
     if identifier.starts_with("com.google.Chrome") {
         "com.google.Chrome"
+    } else if identifier == "com.microsoft.edgemac"
+        || identifier.starts_with("com.microsoft.edgemac.")
+    {
+        // Edge uses one preference domain across its macOS release channels.
+        "com.microsoft.Edge"
     } else {
         identifier
     }
@@ -12,7 +17,6 @@ mod tests {
     use super::bundle_policy_domain;
 
     #[test]
-    #[ignore = "bug #6982: Edge bundles must share the Edge preference domain"]
     fn edge_channels_share_one_policy_domain() {
         for identifier in [
             "com.microsoft.edgemac",
