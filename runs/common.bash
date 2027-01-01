@@ -298,12 +298,29 @@ linux_app() {
     return 1
 }
 
+# Verify that the X server can compile a keymap before starting Electron.
+check_linux_desktop_display() {
+    local log="$RUN_EVIDENCE/desktop-runtime-xvfb.log"
+    : > "$log"
+    if xvfb-run -a -e "$log" true; then
+        return 0
+    fi
+    if grep -Eq '(^|/)xkbcomp: (not found|No such file or directory)' "$log"; then
+        run_blocked=1
+        printf '%s\n' 'TOOLS-MISSING xkbcomp'
+        return 75
+    fi
+    tail -n 25 "$log" >&2
+    return 1
+}
+
 # Unpack any Xvfb or Electron/Chromium shared libraries missing on a headless Debian/Ubuntu host into $fixture.
 prepare_linux_desktop_runtime() {
     local target=$1
     if command -v xvfb-run >/dev/null 2>&1 && command -v Xvfb >/dev/null 2>&1 &&
        command -v xauth >/dev/null 2>&1 && ! ldd "$target" | grep -q '=> not found'; then
-        return 0
+        check_linux_desktop_display
+        return $?
     fi
     if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-deb >/dev/null 2>&1; then
         printf 'Missing desktop runtime dependencies for %s\n' "$target" >&2
@@ -361,6 +378,7 @@ prepare_linux_desktop_runtime() {
         ldd "$target" | grep '=> not found' >&2
         return 1
     fi
+    check_linux_desktop_display
 }
 
 # Chromium needs its setuid helper or an unprivileged user namespace. AppArmor's

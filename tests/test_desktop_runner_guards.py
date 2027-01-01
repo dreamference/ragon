@@ -44,7 +44,6 @@ def test_an_install_that_left_no_node_modules_is_not_stamped(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the headless desktop helper runs on Linux")
-@pytest.mark.xfail(strict=True, reason="bug #6957: a missing keymap compiler is ignored", raises=AssertionError)
 def test_desktop_proof_reports_missing_xkbcomp(tmp_path):
     common = Path(__file__).resolve().parents[1] / "runs" / "common.bash"
     for tool in ("Xvfb", "xauth", "ldd"):
@@ -58,7 +57,10 @@ def test_desktop_proof_reports_missing_xkbcomp(tmp_path):
     )
     xvfb_run.chmod(0o755)
     completed = subprocess.run(
-        ["bash", "-ec", 'source "$1"; prepare_linux_desktop_runtime "$2"', "--", str(common), str(xvfb_run)],
+        [
+            "bash", "-ec", 'source "$1"; prepare_linux_desktop_runtime "$2"',
+            "--", str(common), str(xvfb_run),
+        ],
         env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "RUN_EVIDENCE": str(tmp_path)},
         capture_output=True,
         text=True,
