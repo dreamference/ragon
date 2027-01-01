@@ -328,7 +328,7 @@ impl Agent {
 
     async fn check_archives(&mut self, now: &impl Fn() -> u64, report: &mut Report) {
         for thread in self.state.archives.keys().cloned().collect::<Vec<_>>() {
-            self.check_archive(&thread, now(), report).await;
+            self.check_archive(&thread, now, report).await;
         }
     }
 
@@ -678,20 +678,38 @@ impl Agent {
         }
     }
 
-    async fn archive_live_members(&self, thread: &str, family: &BTreeSet<String>, mut locals: Vec<Local>) -> Result<(), String> {
-        let descendants = family.iter().map(String::as_str).filter(|member| *member != thread);
-        let members: Vec<_> = std::iter::once(thread).chain(descendants).collect();
-        for (index, &member) in members.iter().enumerate() {
-            if !locals.iter().any(|local| local.thread == member && !local.archived) {
-                continue;
+    /// The family as it is now, when its files are the recorded ones, unchanged; `None` when they are
+    /// not. Listed again after the files were read: one that appeared meanwhile was not verified.
+    fn verified_family(&self, thread: &str) -> Result<Option<(BTreeSet<String>, Vec<Local>)>, String> {
+        let (mut family, mut locals) = self.family_files(thread)?;
+        for _ in 0..3 {
+            if !self.archive_matches(&locals, &self.state.archives[thread], true)? {
+                return Ok(None);
             }
-            self.codex(&["archive", member]).await.map_err(|err| format!("could not archive {member} here: {err}"))?;
-            // Codex may have archived spawned descendants along with this member.
-            if index + 1 < members.len() {
-                locals = self.family_files(thread)?.1;
+            let (family_now, now) = self.family_files(thread)?;
+            if now.len() == locals.len() && now.iter().all(|local| locals.contains(local)) {
+                return Ok(Some((family, locals)));
             }
+            (family, locals) = (family_now, now);
         }
-        Ok(())
+        Err(format!("the files of {thread} keep changing; sync will retry"))
+    }
+
+    /// Archives what is still live of a recorded family. True when every file was then seen archived
+    /// and unchanged; false when a file changed, appeared, went, or did not move.
+    async fn archive_family(&self, thread: &str) -> Result<bool, String> {
+        let mut asked = BTreeSet::new();
+        loop {
+            // Before every command: Codex archives spawned descendants along with a member, and a
+            // turn may have been written while the last command ran.
+            let verified = self.verified_family(thread).map_err(|err| format!("could not verify archive {thread}: {err}"))?;
+            let Some((family, locals)) = verified else { return Ok(false) };
+            let live = |member: &str| locals.iter().any(|local| local.thread == member && !local.archived);
+            let next = std::iter::once(thread).chain(family.iter().map(String::as_str)).find(|member| live(member) && !asked.contains(*member));
+            let Some(member) = next else { return Ok(locals.iter().all(|local| local.archived)) };
+            self.codex(&["archive", member]).await.map_err(|err| format!("could not archive {member} here: {err}"))?;
+            asked.insert(member.to_owned());
+        }
     }
 
     async fn archive_deleted(&mut self, thread: &str, now: &impl Fn() -> u64, report: &mut Report) -> Result<(), String> {
@@ -716,57 +734,28 @@ impl Agent {
 
         // Record the evidence before the command. Recovery verifies the archive before starting a fresh grace period.
         self.state.archives.insert(thread.to_owned(), ArchivedFamily { archived_at: None, files });
+        self.finish_archive(thread, now, report).await
+    }
+
+    /// Carries out a recorded archive, also one that was interrupted or failed, without the hub. The
+    /// intent stays on an error: `check_archive` tries again every cycle (§5.4).
+    async fn finish_archive(&mut self, thread: &str, now: &impl Fn() -> u64, report: &mut Report) -> Result<(), String> {
+        // No file moves before the intent is on disk; an earlier save may have failed.
         self.save().map_err(|err| format!("could not record archive intent for {thread}: {err}"))?;
-        // The intent stays when a command fails: `check_archive` tries again every cycle (§5.4).
-        self.archive_live_members(thread, &family, locals).await?;
+        let unchanged = self.archive_family(thread).await?;
+        // The seven days start here, with the family seen archived, not when a command returned.
         let now = now();
-        self.archived(thread, &family, now, report);
-        // A writer could have finished between the hash check and Codex taking its locks.
-        self.check_archive(thread, now, report).await;
-        Ok(())
-    }
-
-    fn archived(&mut self, thread: &str, family: &BTreeSet<String>, now: u64, report: &mut Report) {
-        self.suppress_family(thread, family);
-        self.state.archives.get_mut(thread).expect("recorded archive intent").archived_at = Some(now);
+        let family = self.family_files(thread).map(|(family, _)| family).unwrap_or_default();
+        self.suppress_family(thread, &family);
+        if unchanged {
+            self.state.archives.get_mut(thread).expect("recorded archive intent").archived_at = Some(now);
+            report.applied.push(format!("archived {thread}"));
+        } else {
+            self.keep(thread, "its archive changed", report);
+            self.state.archives.remove(thread);
+        }
         self.forget_thread(thread);
-        report.applied.push(format!("archived {thread}"));
-    }
-
-    /// Carries out an archive that was interrupted or failed, without the hub. True when the family
-    /// is archived now; otherwise the intent waits, or went because a file has changed since.
-    async fn finish_archive(&mut self, thread: &str, now: u64, report: &mut Report) -> bool {
-        // One inventory for the check and the commands: what appears in between was not verified.
-        let verified = self.family_files(thread).and_then(|(family, locals)| {
-            Ok((self.archive_matches(&locals, &self.state.archives[thread], true)?, family, locals))
-        });
-        let (family, locals) = match verified {
-            Ok((true, family, locals)) => (family, locals),
-            Ok((false, ..)) => {
-                self.keep(thread, "its archive changed", report);
-                self.state.archives.remove(thread);
-                return false;
-            }
-            Err(err) => {
-                report.errors.push(format!("could not verify archive {thread}: {err}"));
-                return false;
-            }
-        };
-        // The save that should have recorded this intent may have failed: no file moves before one succeeds.
-        if let Err(err) = self.save() {
-            report.errors.push(format!("could not record archive intent for {thread}: {err}"));
-            return false;
-        }
-        match self.archive_live_members(thread, &family, locals).await {
-            Ok(()) => {
-                self.archived(thread, &family, now, report);
-                true
-            }
-            Err(err) => {
-                report.errors.push(err);
-                false
-            }
-        }
+        Ok(())
     }
 
     /// Whether the family's files are the recorded ones, unchanged, all of them archived; with
@@ -793,14 +782,16 @@ impl Agent {
         Ok(true)
     }
 
-    async fn check_archive(&mut self, thread: &str, now: u64, report: &mut Report) {
-        if self.state.archives[thread].archived_at.is_none() && !self.finish_archive(thread, now, report).await {
-            return;
-        }
+    async fn check_archive(&mut self, thread: &str, now: &impl Fn() -> u64, report: &mut Report) {
         let archive = &self.state.archives[thread];
-        let Some(start) = archive.archived_at else { return };
+        let Some(start) = archive.archived_at else {
+            if let Err(err) = self.finish_archive(thread, now, report).await {
+                report.errors.push(err);
+            }
+            return;
+        };
         match self.family_files(thread).and_then(|(_, locals)| self.archive_matches(&locals, archive, false)) {
-            Ok(true) if now.saturating_sub(start) < REMOTE_DELETE_GRACE_SECONDS => return,
+            Ok(true) if now().saturating_sub(start) < REMOTE_DELETE_GRACE_SECONDS => return,
             Ok(true) => match self.codex(&["delete", "--force", thread]).await {
                 Ok(()) => report.applied.push(format!("deleted {thread}")),
                 Err(err) => {
