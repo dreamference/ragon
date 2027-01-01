@@ -30,6 +30,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import REAL_GATE_PROBE
 
+from dreamference import __version__
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.hardware import get_model_launch_overrides
 from dreamference.vllm_server import model_gate, model_gate_service
@@ -806,6 +807,255 @@ def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
     assert asked == ["http://127.0.0.1:8000"]  # started is not enough: it must answer
 
 
+def test_a_model_start_during_a_gate_restart_keeps_its_build_and_seats(monkeypatch):
+    """The restart is held where it writes; the start writes its whole document meanwhile (#7123)."""
+    served = model_gate.GATE_DIR / model_gate.SERVED_FILE
+    served.parent.mkdir(parents=True, exist_ok=True)
+    served.write_text('{"version": "1", "build": "old", "seats": 1}')
+    write = ModelGate._write
+    started = {}
+
+    def start_first(path, record):
+        if not started:
+            started["build"] = "new@abc"
+            ModelGate.write_served("new", "abc")
+            started.update(json.loads(served.read_text()))
+        write(path, record)
+
+    monkeypatch.setattr(ModelGate, "_write", start_first)
+    ModelGate.write_gate_version()
+    assert started["build"] == "new@abc"
+    assert json.loads(served.read_text()) == started
+
+
+def test_model_start_and_gate_restart_share_the_replacement_lock(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import dreamference
+    from dreamference.config.file_lock import FileLock
+
+    port = 8215
+    name = ModelGate.container_name(port)
+    running = {name: "old-image"}
+    restart_at_run = threading.Event()
+    release_restart = threading.Event()
+    start_at_lock = threading.Event()
+    holding = FileLock.holding
+
+    @contextlib.contextmanager
+    def observe_lock(path, **kwargs):
+        if threading.current_thread().name.endswith("_1") and path.name == model_gate.CHANGE_LOCK:
+            start_at_lock.set()
+        with holding(path, **kwargs):
+            yield
+
+    def docker(command, **_kwargs):
+        status = 0
+        if command[:2] == ["docker", "rm"]:
+            status = 0 if running.pop(command[-1], None) is not None else 1
+        elif command[:2] == ["docker", "run"]:
+            container = command[command.index("--name") + 1]
+            if "restart-image" in command:
+                restart_at_run.set()
+                assert release_restart.wait(10)
+                image = "restart-image"
+            else:
+                image = "start-image"
+                assert image in command
+            assert container not in running
+            running[container] = image
+        return subprocess.CompletedProcess(command, status, "", "")
+
+    monkeypatch.setattr(FileLock, "holding", observe_lock)
+    monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(ModelGate, "probe", classmethod(lambda cls, *a, **kw: {"gate": "ragon"}))
+    for sidecar in ("start_accounts", "start_web", "start_app_server", "follow_nodes"):
+        monkeypatch.setattr(ModelGate, sidecar, lambda *args: None)
+
+    model = "qwen3.8-27b-nvfp4-dflash2"
+    manager = VLLMServerManager()
+    launch = {"port": port, "docker_image": "start-image", "model": model}
+    command = ["docker", "run"]
+    monkeypatch.setattr(dreamference, "__version__", "restart-version")
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        restart = threads.submit(ModelGate.replace, port, "restart-image")
+        try:
+            assert restart_at_run.wait(10)
+            with pytest.raises(BlockingIOError), ModelGate.changing(wait_s=0.0):
+                pytest.fail("the gate restart did not hold the replacement lock")
+            monkeypatch.setattr(dreamference, "__version__", "start-version")
+            start = threads.submit(manager._take_public_port, command, launch, "abc", True)
+            assert start_at_lock.wait(10)
+            assert running == {}
+        finally:
+            release_restart.set()
+        assert restart.result()[0]
+        assert start.result() is command
+
+    claim = model_gate.GATE_DIR / "gate-version.json"
+    assert json.loads(claim.read_text()) == {"version": "start-version"}
+    served = model_gate.GATE_DIR / model_gate.SERVED_FILE
+    assert json.loads(served.read_text())["build"].endswith("@abc")
+    assert running == {name: "start-image"}
+
+
+@pytest.mark.parametrize("auth", [False, True])
+@pytest.mark.parametrize("removed", [False, True])
+def test_start_without_a_gate_clears_its_version_only_after_removal(monkeypatch, auth, removed):
+    from dreamference.node.node_settings import NodeSettings
+
+    port = 8215
+    claim = model_gate.GATE_DIR / "gate-version.json"
+    claim.parent.mkdir(parents=True, exist_ok=True)
+    claim.write_text('{"version": "old"}')
+
+    def docker(command, **_kwargs):
+        assert command == ["docker", "rm", "-f", ModelGate.container_name(port)]
+        return subprocess.CompletedProcess(command, 0 if removed else 1)
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(NodeSettings, "auth_enforce", lambda: auth)
+    manager = VLLMServerManager()
+    if auth:
+        with pytest.raises(SystemExit, match="engine was not started"):
+            manager._refuse_without_gate(port)
+    else:
+        monkeypatch.setattr(manager, "_end_shared_units", lambda **kwargs: None)
+        manager._take_public_port(["docker", "run"], {"port": port, "api_key": None}, None, False)
+
+    if removed:
+        assert not claim.exists()
+    else:
+        assert json.loads(claim.read_text()) == {"version": "old"}
+
+
+def _gate_restart(monkeypatch, run_status=0):
+    """A gate that runs, and the Docker commands that its restart gives."""
+    from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+
+    calls = []
+
+    def run(command, **_kwargs):
+        calls.append(command[:2])
+        outputs = {"ps": "dreamference-gate-8215\n", "inspect": "sha256:gate-image []\n"}
+        status = run_status if command[:2] == ["docker", "run"] else 0
+        return subprocess.CompletedProcess(command, status, outputs.get(command[1], ""), "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    answers = classmethod(lambda cls, host, timeout: {"gate": "ragon"})
+    monkeypatch.setattr(ModelGate, "probe", answers)
+    return AdminUpdatePowerActions.update_restart({"which": "server"}), calls
+
+
+@pytest.mark.parametrize("start", ["restart", "server"])
+def test_a_gate_whose_version_cannot_be_written_serves_on(monkeypatch, start):
+    """A write that fails ends the restart before the gate that serves is removed (#7123)."""
+    served = model_gate.GATE_DIR / model_gate.SERVED_FILE
+    served.parent.mkdir(parents=True, exist_ok=True)
+    served.write_text('{"version": "1", "build": "m"}')
+
+    write = ModelGate._write
+
+    def full(path, record):
+        if path.name in (model_gate.SERVED_FILE, "gate-version.json"):
+            raise OSError(28, "No space left on device")
+        write(path, record)
+
+    monkeypatch.setattr(ModelGate, "_write", full)
+    if start == "restart":
+        result, calls = _gate_restart(monkeypatch)
+        assert (result["ok"], result["fields"]["changed"]) == (False, False)
+    else:
+        calls = []
+        monkeypatch.setattr(subprocess, "run", lambda command, **_kwargs: calls.append(command[:2]))
+        with pytest.raises(OSError):
+            ModelGate.replace(8215, "image")
+    assert ["docker", "rm"] not in calls
+
+
+def test_a_gate_that_did_not_start_leaves_no_version(monkeypatch):
+    """Nothing runs then, so nothing says which version does (#7123)."""
+    claim = model_gate.GATE_DIR / "gate-version.json"
+    claim.parent.mkdir(parents=True, exist_ok=True)
+    claim.write_text('{"version": "1"}')
+    result, calls = _gate_restart(monkeypatch, run_status=125)
+    assert result["ok"] is False
+    assert ["docker", "run"] in calls
+    assert not claim.exists()
+
+
+@pytest.mark.parametrize("raises", [True, False])
+def test_a_gate_that_cannot_be_removed_keeps_its_version(monkeypatch, raises):
+    claim = model_gate.GATE_DIR / "gate-version.json"
+    claim.parent.mkdir(parents=True, exist_ok=True)
+    claim.write_text('{"version": "old"}')
+
+    def docker(command, **_kwargs):
+        if command[1] == "rm" and raises:
+            raise OSError("Docker removal failed")
+        return subprocess.CompletedProcess(command, 125, "", "old gate still exists")
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    if raises:
+        with pytest.raises(OSError, match="Docker removal failed"):
+            ModelGate.replace(8215, "image")
+    else:
+        assert ModelGate.replace(8215, "image")[0] is False
+
+    assert json.loads(claim.read_text()) == {"version": "old"}
+
+
+def test_a_failed_gate_replacement_keeps_a_concurrent_successful_gates_version(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import dreamference
+    from dreamference.config.file_lock import FileLock
+
+    first_running = threading.Event()
+    release_first = threading.Event()
+    second_progress = threading.Event()
+    holding = FileLock.holding
+
+    @contextlib.contextmanager
+    def observe_lock(path, **kwargs):
+        if path.name == model_gate.CHANGE_LOCK and threading.current_thread().name.endswith("_1"):
+            second_progress.set()
+        with holding(path, **kwargs):
+            yield
+
+    def docker(command, **_kwargs):
+        if command[:2] == ["docker", "run"] and "first-image" in command:
+            first_running.set()
+            assert release_first.wait(10)
+            return subprocess.CompletedProcess(command, 125, "", "start failed")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def replace_second():
+        try:
+            return ModelGate.replace(8215, "second-image")
+        finally:
+            second_progress.set()
+
+    monkeypatch.setattr(FileLock, "holding", observe_lock)
+    monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(ModelGate, "probe", classmethod(lambda cls, *a, **kw: {"gate": "ragon"}))
+    monkeypatch.setattr(dreamference, "__version__", "first")
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        first = threads.submit(ModelGate.replace, 8215, "first-image")
+        try:
+            assert first_running.wait(10)
+            monkeypatch.setattr(dreamference, "__version__", "second")
+            second = threads.submit(replace_second)
+            assert second_progress.wait(10)
+        finally:
+            release_first.set()
+        assert first.result()[0] is False
+        assert second.result()[0] is True
+
+    claim = model_gate.GATE_DIR / "gate-version.json"
+    assert json.loads(claim.read_text()) == {"version": "second"}
+
+
 @pytest.mark.parametrize(
     "gate_args", [[], ["--base-only"], ["--adapter-list", "adapters-8215.json"]]
 )
@@ -842,6 +1092,9 @@ def test_model_server_restart_uses_installed_server_lifecycle(
     )
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "node"))
+    served = model_gate.GATE_DIR / model_gate.SERVED_FILE  # of a start of another version
+    served.parent.mkdir(parents=True, exist_ok=True)
+    served.write_text('{"version": "1", "build": "m"}')
     if which_action == "update":
         result = AdminUpdatePowerActions.update_restart({"which": "server"})
     else:
@@ -858,12 +1111,16 @@ def test_model_server_restart_uses_installed_server_lifecycle(
         (replacement,) = calls[3:]
         assert replacement[:3] == ["docker", "run", "-d"]
         assert replacement[replacement.index("--name") + 1] == name
+        assert json.loads(served.read_text()) == {"version": "1", "build": "m"}
+        claim = served.with_name("gate-version.json")
+        assert json.loads(claim.read_text()) == {"version": __version__}
         assert "sha256:gate-image" in replacement
         assert ("--base-only" in replacement) == ("--base-only" in gate_args)
         assert ("--adapter-list" in replacement) == ("--adapter-list" in gate_args)
         if "--adapter-list" in gate_args:
             assert replacement[replacement.index("--adapter-list") + 1] == gate_args[1]
     else:
+        assert json.loads(served.read_text()) == {"version": "1", "build": "m"}
         assert "ragon-admin server start" in result["summary"]
         assert len(calls) == 1
         assert calls[0][:2] == ["docker", "ps"]
