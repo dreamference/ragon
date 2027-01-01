@@ -2425,6 +2425,98 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("server sidecar prepare --name ragon-node --state-dir {state}\n"));
     }
 
+    /// The arguments of a node's `server sidecar`, one on each line, for [`the_supervisors_own_sidecar_command`].
+    #[cfg(unix)]
+    const SIDECAR_ARGS: &str = "RAGON_TEST_SIDECAR_ARGS";
+
+    /// No test by itself: the supervisor's real `server sidecar`, run by the node of [`node_with_a_sidecar`].
+    #[cfg(unix)]
+    #[test]
+    fn the_supervisors_own_sidecar_command() {
+        if let Ok(args) = std::env::var(SIDECAR_ARGS) {
+            let args: Vec<String> = args.lines().map(String::from).collect();
+            std::process::exit(ragon_supervisor::sidecar_run::request_cli(&args, PathBuf::new()));
+        }
+    }
+
+    /// A running node and its staged update, each describing one sidecar, with `settings` as the person's
+    /// `sidecars.json`. Their `ragon.exe` keeps the service's state in the file `running`, logs to `calls.log`
+    /// and hands `server sidecar` to the supervisor's own command, as a case of its own in this one's home
+    /// (test_home.rs). The start takes a moment: a file written at once can seem older than the start.
+    #[cfg(unix)]
+    fn node_with_a_sidecar(name: &str, settings: &str) -> NodeInstall {
+        use std::os::unix::fs::PermissionsExt;
+        let install = node(name);
+        std::fs::create_dir_all(&install.state_dir).unwrap();
+        std::fs::write(install.root.join("running"), "").unwrap();
+        std::fs::write(install.root.join("sidecars.json"), settings).unwrap();
+        let supervisor = format!("{}::the_supervisors_own_sidecar_command", module_path!().split_once("::").unwrap().1);
+        for (tree, version) in [(install.current(), "old"), (install.staging(), "new")] {
+            let sidecars = tree.join("bin/sidecars");
+            std::fs::create_dir_all(&sidecars).unwrap();
+            std::fs::write(sidecars.join("policy.json"), include_str!("../supervisor/sidecars/policy.json")).unwrap();
+            std::fs::write(
+                sidecars.join("standin.json"),
+                r#"{"schema": 1, "id": "standin", "program": "standin.exe", "ports": [{"name": "http", "port": 18431}]}"#,
+            )
+            .unwrap();
+            let script = format!(
+                r#"#!/bin/sh
+echo "{version}: $*" >> '{root}/calls.log'
+shift
+case "$1" in
+job) echo '[]' ;;
+stop) rm -f '{root}/running' ;;
+start) sleep 0.1; : > '{root}/running'; echo '[{{"id": "standin", "state": "running"}}]' > '{state}/sidecars-state.json' ;;
+status) test -e '{root}/running' ;;
+sidecar)
+    shift
+    {SIDECAR_ARGS}=$(printf '%s\n' "$@" --sidecars-dir "$(dirname "$0")/sidecars")
+    RAGON_TEST_CASE_FILE=$HOME/supervisor-case
+    printf %s '{supervisor}' > "$RAGON_TEST_CASE_FILE"
+    export {SIDECAR_ARGS} RAGON_TEST_CASE_FILE
+    exec '{exe}' --exact '{supervisor}' --nocapture ;;
+esac
+"#,
+                root = install.root.display(),
+                state = install.state_dir.display(),
+                exe = std::env::current_exe().unwrap().display(),
+            );
+            let ragon = tree.join("bin/ragon.exe");
+            std::fs::write(&ragon, script).unwrap();
+            std::fs::set_permissions(&ragon, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        install
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_whose_sidecar_settings_are_accepted_goes_through() {
+        let install = node_with_a_sidecar("settings-accepted", r#"{"standin": {"ports": {"http": 18432}}}"#);
+        let outcome = swap(&install, &CommandHost { install: &install, wait_s: 1 }, "v0.9.10").unwrap();
+        assert!(matches!(outcome, Outcome::Updated), "{outcome:?}");
+        assert!(install.root.join("running").exists());
+        assert!(std::fs::read_to_string(install.root.join("calls.log")).unwrap().contains("new: server sidecar prepare "));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6609"]
+    fn an_update_that_refuses_the_sidecar_settings_leaves_the_node_running() {
+        let install = node_with_a_sidecar("settings-refused", r#"{"standin": {"ports": {"web": 18432}}}"#);
+        let outcome = swap(&install, &CommandHost { install: &install, wait_s: 1 }, "v0.9.10");
+        let calls = std::fs::read_to_string(install.root.join("calls.log")).unwrap();
+        assert!(install.root.join("running").exists(), "the healthy node was stopped and stays down: {outcome:?}\n{calls}");
+        assert!(!calls.contains("server stop"), "{calls}");
+        assert!(std::fs::read_to_string(install.ragon()).unwrap().contains("old: "), "the old version is still in place");
+        assert!(!install.root.join(SWAP_RECORD).exists());
+        let error = format!("{:#}", outcome.unwrap_err());
+        let settings = install.root.join("sidecars.json").display().to_string();
+        for part in ["nothing was changed", settings.as_str(), "standin has no port \"web\"", "`ragon update`"] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_failed_rule_removal_after_a_legacy_restore_keeps_what_the_retry_needs() {

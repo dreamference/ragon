@@ -2813,6 +2813,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What an update asks the new version before it stops the node: whether `prepare` would take the
+    /// sidecars as they are set up. Nothing is made.
+    #[test]
+    #[ignore = "bug #6609"]
+    fn server_sidecar_check_refuses_what_prepare_refuses_and_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("sidecar-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (state, sidecars) = (dir.join("node"), dir.join("sidecars"));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&sidecars).unwrap();
+        let (state_arg, sidecars_arg) = (state.display().to_string(), sidecars.display().to_string());
+        let check = |name: &str| {
+            let args = ["check", "--name", name, "--state-dir", &state_arg, "--sidecars-dir", &sidecars_arg].map(String::from);
+            request_cli(&args, PathBuf::new())
+        };
+        assert_eq!(check("ragon-node"), 1, "no policy.json");
+        std::fs::write(sidecars.join(sidecar::POLICY_FILE), include_str!("../sidecars/policy.json")).unwrap();
+        std::fs::write(sidecars.join("standin.json"), r#"{"schema": 1, "id": "standin", "program": "standin.exe", "ports": [{"name": "http", "port": 18431}]}"#).unwrap();
+        assert_eq!(check("ragon-node"), 0, "no settings");
+        let settings = dir.join(sidecar::SETTINGS_FILE);
+        std::fs::write(&settings, r#"{"standin": {"ports": {"http": 18432}}}"#).unwrap();
+        assert_eq!(check("ragon-node"), 0);
+        std::fs::write(&settings, r#"{"standin": {"ports": {"web": 18432}}}"#).unwrap();
+        assert_eq!(check("ragon-node"), 1, "a port the sidecar does not have");
+        assert_eq!(check("a-SC-b"), 2);
+        assert!(!dir.join("standin").exists() && std::fs::read_dir(&state).unwrap().next().is_none(), "nothing was made");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Windows does not answer for a descriptor of a revision it does not know: that is no "it inherits".
     #[cfg(windows)]
     #[test]

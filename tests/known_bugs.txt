@@ -33,3 +33,5 @@
 6939 ragon-rs/tests/auth_commands.rs::pair_matrix_gives_the_supervised_bridge_its_primary
 6939 ragon-rs/tests/auth_commands.rs::pair_matrix_prints_no_code_the_supervised_bridge_cannot_redeem
 6947 ragon-rs/safegit/src/nested.rs::a_bare_repository_with_mixed_case_store_names_is_found
+6609 ragon-rs/src/node_update.rs::an_update_that_refuses_the_sidecar_settings_leaves_the_node_running
+6609 ragon-rs/supervisor/src/sidecar_run.rs::server_sidecar_check_refuses_what_prepare_refuses_and_changes_nothing
