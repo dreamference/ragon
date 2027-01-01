@@ -3826,6 +3826,10 @@ def test_a_paired_node_serving_the_same_model_is_a_lane_and_every_other_is_named
                 "kv_pool": 300000.0 if "106" in host else 100000.0,
             }
 
+        @classmethod
+        def node_status(cls, host):
+            return {"kv_pool_tokens": 300000 if "106" in host else 100000}
+
     def budget(pool):
         return (int(pool // 100000), 50000)
 
@@ -4879,6 +4883,10 @@ def test_a_lane_and_a_job_follow_the_node_to_its_new_address(monkeypatch):
         @classmethod
         def metrics(cls, host, timeout=3.0):
             return {"kv_pool": 200000.0}
+
+        @classmethod
+        def node_status(cls, host):
+            return {"kv_pool_tokens": 200000}
 
     lanes, notes = NodeLanes.lanes(
         "http://127.0.0.1:8000", ("m", 1), "paired", Host, lambda pool: (2, None)

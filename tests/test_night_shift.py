@@ -2238,6 +2238,18 @@ class FakeHost(NightShiftHost):
         )
 
     @classmethod
+    def node_status(cls, host, timeout=3.0):
+        metrics = cls.metrics(host, timeout)
+        if metrics is None:
+            return None
+        return {
+            "kv_pool_tokens": int(metrics.get("kv_pool", 144870)),
+            "running_requests": int(metrics["running"]),
+            "queued_requests": 0,
+            "idle_seconds": 3600,
+        }
+
+    @classmethod
     def scope_memory_current(cls, unit):
         return 0
 
