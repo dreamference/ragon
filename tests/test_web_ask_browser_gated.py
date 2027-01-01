@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -387,53 +388,111 @@ def test_the_chat_driver_keeps_the_network_error_code_but_not_the_link(tmp_path:
     assert "SECRET-CODE" not in run.stdout + run.stderr
 
 
+# Who serves the Admin node, and whether its passing rows are then a proof of the candidate (#6895).
+ADMIN_NODES = {
+    "candidate": None,
+    "candidate restarted by a reset": None,
+    "another build": "not served by the candidate",
+    "another build, then the candidate": "not served by the candidate",
+    "another build, the candidate at another address": "not served by the candidate",
+    "another build, the candidate in another namespace": "not served by the candidate",
+    "nothing": "not served by the candidate",
+    "candidate from before the run": "already served before the run",
+}
+
+
+class _AdminNodes:
+    """The servers of one case, all on one port."""
+
+    alone = ("unshare", "--user", "--map-root-user", "--net", "sh", "-c")
+    code = (
+        "import socket, sys, time; s = socket.create_server((sys.argv[1], int(sys.argv[2])));"
+        " print('up', flush=True); time.sleep(600)"
+    )
+
+    def __init__(self, candidate: Path, other: Path) -> None:
+        self.candidate, self.other = candidate, other
+        self.servers: list[subprocess.Popen[str]] = []
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            self.port = free.getsockname()[1]
+
+    def start(self, program: Path, host: str = "127.0.0.1", *under: str) -> subprocess.Popen[str]:
+        server = subprocess.Popen(
+            [*under, str(program), "-c", self.code, host, str(self.port)],
+            env={**os.environ, "PYTHONHOME": sys.base_prefix},
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.servers.append(server)
+        assert server.stdout
+        assert server.stdout.readline() == "up\n", "the node did not start"
+        return server
+
+    def stop(self, server: subprocess.Popen[str]) -> None:
+        server.kill()
+        server.wait()
+
+    def journeys(self, served_by: str) -> None:
+        """What the run's own --reset and its rows do to the node."""
+        if served_by in ("nothing", "candidate from before the run"):
+            return
+        if served_by.endswith("another address"):
+            self.start(self.candidate, "127.0.0.2")
+        if served_by.endswith("another namespace"):
+            self.start(
+                self.candidate, "127.0.0.1", *self.alone, 'ip link set lo up; exec "$@"', "sh"
+            )
+        node = self.start(self.candidate if served_by.startswith("candidate") else self.other)
+        time.sleep(1)
+        if served_by in ("candidate restarted by a reset", "another build, then the candidate"):
+            self.stop(node)
+            time.sleep(0.5)
+            self.start(self.candidate)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the release check's machine is Linux")
-@pytest.mark.parametrize("served_by", ["candidate", "another build"])
+@pytest.mark.parametrize("served_by", ADMIN_NODES)
 def test_the_admin_receipt_counts_only_when_the_candidate_served_the_node(
     served_by: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Passing Admin rows of a node that runs another build are no proof of this candidate (#6895)."""
+    if served_by.endswith("another namespace"):
+        probe = [*_AdminNodes.alone, "ip link set lo up"]
+        if subprocess.run(probe, capture_output=True, check=False).returncode:
+            pytest.skip("this account may not make a network namespace")
     interpreter = Path(sys.executable).resolve()
     candidate, other = tmp_path / "ragon", tmp_path / "older"
     for path, mark in ((candidate, b"candidate"), (other, b"other")):
         path.write_bytes(interpreter.read_bytes() + mark)
         path.chmod(0o755)
-    code = (
-        "import socket, time; s = socket.create_server(('127.0.0.1', 0));"
-        " print(s.getsockname()[1], flush=True); time.sleep(600)"
-    )
-    server = subprocess.Popen(
-        [str(candidate if served_by == "candidate" else other), "-c", code],
-        env={**os.environ, "PYTHONHOME": sys.base_prefix},
-        stdout=subprocess.PIPE,
-        text=True,
-    )
+    nodes = _AdminNodes(candidate, other)
+    real_run = subprocess.run
+
+    def passing(command: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+        """Every Admin row passes: only who served them differs."""
+        if "--out" in command:
+            nodes.journeys(served_by)
+            Path(command[command.index("--out") + 1]).write_text("{}\n")
+        elif "--require" not in command:
+            return real_run(command, **options)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
     try:
-        assert server.stdout
-        port = server.stdout.readline().strip()
-        assert port, "the node did not start"
-        real_run = subprocess.run
-
-        def passing(command: list[str], **options: object) -> subprocess.CompletedProcess[str]:
-            """Every Admin row passes: only who served them differs."""
-            if "--out" in command:
-                Path(command[command.index("--out") + 1]).write_text("{}\n")
-            elif "--require" not in command:
-                return real_run(command, **options)
-            return subprocess.CompletedProcess(command, 0, "", "")
-
+        if served_by == "candidate from before the run":
+            nodes.start(candidate)
         monkeypatch.setattr(subprocess, "run", passing)
         monkeypatch.setenv("RAGON_RELEASE_GATE", "1")
         monkeypatch.setenv("RAGON_E2E_RAGON", str(candidate))
-        monkeypatch.setenv("RAGON_ASK_CONF_ARGS", f"--url http://127.0.0.1:{port} --reset x")
-        if served_by == "candidate":
+        monkeypatch.setenv("RAGON_ASK_CONF_ARGS", f"--url http://127.0.0.1:{nodes.port} --reset x")
+        refusal = ADMIN_NODES[served_by]
+        if refusal is None:
             test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path)
         else:
-            with pytest.raises(pytest.fail.Exception, match="not served by the candidate"):
+            with pytest.raises(pytest.fail.Exception, match=refusal):
                 test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path)
     finally:
-        server.kill()
-        server.wait()
+        for server in nodes.servers:
+            nodes.stop(server)
 
 
 def test_an_unarmed_web_candidate_fails_instead_of_skipping(tmp_path: Path) -> None:
