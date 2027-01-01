@@ -3470,3 +3470,4 @@
 /ide/vscode/test/test_release_gate_7.py @dreamference/docs
 /runs/4704.sh @dreamference/docs
 /runs/4708.sh @dreamference/desktop
+/runs/4189.sh @dreamference/desktop

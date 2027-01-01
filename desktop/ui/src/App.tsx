@@ -623,6 +623,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return where === "work" && place.folder && !primaryFolder(project) ? `The project ${project.name} has no folder any more.` : null;
   };
   const [activeCloudTask, applyCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
+  const updateCloudTask = useCallback((task: bridge.CloudTaskSnapshot) => {
+    applyCloudTask((shown) => (shown?.id === task.id ? task : shown));
+  }, []);
   // It is in the composer or in the list, never in both and never in neither: whatever else is put in front, it is listed again.
   const openedMessage = opened && !state.selected && !(view === "work" && activeCloudTask) && opened.turn === windowNext.turn
     ? unsent.find((message) => message.id === opened.id && message.tenure === tenure && message.view === view && missingFor(message) === null) ?? null : null;
@@ -5600,7 +5603,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           ) : activeCloudTask ? (
             <CloudTaskView
               task={activeCloudTask}
-              onUpdate={(task) => applyCloudTask((shown) => (shown?.id === task.id ? task : shown))}
+              onUpdate={updateCloudTask}
               onNewChat={() => newThread(destination.asks())}
               notice={notice}
             />

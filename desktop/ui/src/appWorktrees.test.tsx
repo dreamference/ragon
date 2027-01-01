@@ -5051,7 +5051,7 @@ describe("a cloud task being started from a new chat", { timeout: 120_000 }, () 
     expect(count(), host.textContent?.slice(0, 600)).toBe(before + 1);
   }
 
-  it.fails("a finished task stops reading once the view has refreshed (bug #4189)", async () => {
+  it("a finished task stops reading once the view has refreshed (bug #4189)", async () => {
     cloud = [{ id: "env-1", label: "Spark" }];
     mainAnswers["cloud/tasks"] = () => ({
       enabled: true,
