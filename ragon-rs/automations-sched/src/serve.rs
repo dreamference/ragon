@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ragon_automations::AutomationStore;
 use tokio::sync::Notify;
 
+use crate::api::DispatchAvailability;
 use crate::engine::{Control, MAX_SLEEP_MS, Scheduler, Settings};
 use crate::host::{HostMachine, ModelHost, runner_beside_launcher};
 
@@ -49,23 +50,23 @@ pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> H
 struct Dispatch(Option<Arc<crate::api::Api>>);
 
 impl Dispatch {
-    fn set(&self, available: bool) {
+    fn set(&self, availability: DispatchAvailability) {
         if let Some(api) = &self.0 {
-            api.set_dispatch_available(available);
+            api.set_dispatch(availability);
         }
     }
 
     /// Takes the lock of the store whose `sidecars_root` this is. Without a holder nothing takes a request up.
     fn take_lock(&self, sidecars_root: &Path) -> Option<std::fs::File> {
         let lock = crate::host::acquire_instance_lock(&sidecars_root.join(".scheduler.lock"));
-        self.set(lock.is_some() || crate::host::scheduler_runs(sidecars_root));
+        self.set(if lock.is_some() { DispatchAvailability::Local } else { DispatchAvailability::Standby });
         lock
     }
 }
 
 impl Drop for Dispatch {
     fn drop(&mut self) {
-        self.set(false);
+        self.set(DispatchAvailability::Stopped);
     }
 }
 
@@ -216,7 +217,7 @@ pub fn prepare_on(
         airgapped,
     );
     let api = Arc::new(api.on_system(system));
-    api.set_dispatch_available(false);
+    api.set_dispatch(DispatchAvailability::Stopped);
     (PreparedScheduler { codex_home, home, settings, handle, api: api.clone() }, api)
 }
 

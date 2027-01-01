@@ -504,8 +504,12 @@ impl Scheduler {
     }
 
     /// Whether the run id has a record. One that cannot be read counts: it is written before the run starts.
-    fn recorded(&self, automation_id: &str, run_id: &str) -> bool {
-        self.store.run_record_path(automation_id, run_id).is_file()
+    fn recorded(&self, automation_id: &str, run_id: &str) -> std::io::Result<bool> {
+        match self.store.run_record_path(automation_id, run_id).metadata() {
+            Ok(metadata) => Ok(metadata.is_file()),
+            Err(err) if matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(false),
+            Err(err) => Err(err),
+        }
     }
 
     /// The accepted requests whose run id has no record yet. One that has it is consumed here, as
@@ -514,7 +518,7 @@ impl Scheduler {
         let gone = |dir: PathBuf| matches!(dir.try_exists(), Ok(false));
         let (done, open): (Vec<_>, Vec<_>) = saved_requests(&self.store).into_iter().partition(|run| {
             let id = &run.automation_id;
-            self.recorded(id, &run.run_id) || (gone(self.store.automation_dir(id)) && gone(self.store.sidecar_dir(id)))
+            matches!(self.recorded(id, &run.run_id), Ok(true)) || (gone(self.store.automation_dir(id)) && gone(self.store.sidecar_dir(id)))
         });
         self.forget_requests(&done);
         open
@@ -544,8 +548,8 @@ impl Scheduler {
         }
         for run in unread {
             report.errors.push(format!("{}: the record of {} could not be read: {}", run.automation_id, run.run_id, run.error));
-            let made = made_ms(&run.run_id);
-            if made <= now_ms {
+            // A run can have been written before the clock was set back.
+            if let Some(made) = made_ms(&run.run_id) {
                 let newest = self.unread_made.entry(run.automation_id.clone()).or_insert(made);
                 *newest = made.max(*newest);
             }
@@ -563,7 +567,7 @@ impl Scheduler {
         // saving the updated queue; so can any run while the queue cannot be written.
         queue.retain(|pending| {
             pending.ending.is_some()
-                || !(pending.run_id.as_deref().is_some_and(|run_id| self.recorded(&pending.automation_id, run_id))
+                || !(pending.run_id.as_deref().is_some_and(|run_id| matches!(self.recorded(&pending.automation_id, run_id), Ok(true)))
                     || (pending.project_index.is_none() && ran.contains(&(pending.automation_id.clone(), pending.scheduled_ms))))
         });
         // An entry of a release that named a due run only when it started: an unread record may be its own.
@@ -741,8 +745,10 @@ impl Scheduler {
         for manual in requested {
             // Accepted by the API under this id while another is queued: the id still gets its record.
             let second = self.queue.iter().any(|pending| pending.manual && pending.ending.is_none() && pending.automation_id == manual.automation_id);
+            let second_without_record = second && matches!(self.recorded(&manual.automation_id, &manual.run_id), Ok(false));
             let mut pending = Pending { run_id: Some(manual.run_id), manual: true, ..new_pending(&manual.automation_id, now_ms, now_ms) };
-            if second {
+            // When the record's state is unknown, let admission hold this exact ID for a retry.
+            if second_without_record {
                 let written = match by_id.get(manual.automation_id.as_str()).copied() {
                     Some(automation) => self.record_skip(machine, automation, now_ms, now_ms, REASON_QUEUED, pending.run_id.clone(), &mut report),
                     None => {
@@ -1083,7 +1089,7 @@ impl Scheduler {
                 && !other.skip_reason.as_deref().is_some_and(not_a_skip)
         });
         // `None` is the state of an unread one; its id tells its time.
-        let unread = unread.iter().filter(|run| run.run_id != record.run_id).map(|run| (made_ms(&run.run_id), run.run_id.as_str(), None));
+        let unread = unread.iter().filter(|run| run.run_id != record.run_id).map(|run| (made_ms(&run.run_id).unwrap_or(i64::MAX), run.run_id.as_str(), None));
         let mut history: Vec<_> = history.iter().map(|run| (run.scheduled_at_ms, run.run_id.as_str(), Some(run.state))).chain(unread).collect();
         history.sort_by_key(|(time, run_id, _)| (*time, *run_id));
         let skips: Vec<_> = history.iter().rev().map(|(_, _, state)| *state).take_while(|state| matches!(state, None | Some(RunState::Skipped))).collect();
@@ -1213,14 +1219,22 @@ impl Scheduler {
     fn admit_queue(&mut self, machine: &mut dyn Machine, by_id: &HashMap<&str, &LoadedAutomation>, now_ms: i64, chat_heartbeats: bool, report: &mut TickReport) -> Result<()> {
         // Save the child IDs before admitting any project, so a restart can resume the
         // remaining projects without starting a project whose record already exists.
-        let mut expanded = false;
-        self.queue = std::mem::take(&mut self.queue).into_iter().flat_map(|pending| {
-            let count = by_id.get(pending.automation_id.as_str())
+        let project_count = |id: &str| {
+            by_id.get(id)
                 .filter(|automation| !automation.sidecar.is_night())
                 .and_then(|automation| automation.file.as_ref())
                 .filter(|file| file.kind == AutomationKind::Cron)
-                .map_or(0, |file| file.cwds.len());
-            if pending.project_index.is_some() || count < 2 {
+                .map_or(0, |file| file.cwds.len())
+        };
+        let mut expanded = false;
+        self.queue = std::mem::take(&mut self.queue).into_iter().flat_map(|pending| {
+            let count = project_count(&pending.automation_id);
+            if pending.ending.is_some()
+                || pending.project_index.is_some()
+                || count < 2
+                || pending.run_id.as_deref().is_some_and(|run_id|
+                    !matches!(self.recorded(&pending.automation_id, run_id), Ok(false)))
+            {
                 return vec![pending];
             }
             expanded = true;
@@ -1266,7 +1280,20 @@ impl Scheduler {
                 }
                 continue;
             }
-            if pending.run_id.as_deref().is_some_and(|run_id| self.recorded(&pending.automation_id, run_id)) {
+            if let Some(run_id) = &pending.run_id {
+                match self.recorded(&pending.automation_id, run_id) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(err) => {
+                        report.errors.push(format!("{}: could not check the record of {run_id}: {err}", pending.automation_id));
+                        keep.push(pending);
+                        continue;
+                    }
+                }
+            }
+            // If the metadata check just recovered, expand and save the projects on the next tick.
+            if pending.project_index.is_none() && project_count(&pending.automation_id) > 1 {
+                keep.push(pending);
                 continue;
             }
             let Some(automation) = by_id.get(pending.automation_id.as_str()).copied() else {
@@ -1440,9 +1467,9 @@ fn not_a_skip(reason: &str) -> bool {
     reason.starts_with(REASON_ALREADY_QUEUED_PREFIX) || [NOTE_GATE_WAIT, NOTE_POOL_UNANSWERED, NOTE_POOL_SMALL].contains(&reason)
 }
 
-/// The time in an id of `make_run_id`; an id of another form counts as the newest.
-fn made_ms(run_id: &str) -> i64 {
-    run_id.strip_prefix("run-").and_then(|rest| rest.split('-').next()).and_then(|stamp| stamp.parse().ok()).unwrap_or(i64::MAX)
+/// The time in an id of `make_run_id`, when the ID carries a timestamp.
+fn made_ms(run_id: &str) -> Option<i64> {
+    run_id.strip_prefix("run-")?.split('-').next()?.parse().ok()
 }
 
 /// A run that has ended and whose record could not be written.

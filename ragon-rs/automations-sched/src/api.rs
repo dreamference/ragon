@@ -8,8 +8,8 @@ use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ragon_automations::{
@@ -137,11 +137,18 @@ pub fn owner_collection(owner: &str) -> Result<String, String> {
 /// What a scheduler that was never admitted means for the reader (docs/night-shift/scheduled-tasks.md).
 pub const NOT_RUN_HERE: &str = "Nothing on this PC runs scheduled automations now. They run only in the elevated Windows sandbox, which install.ps1 sets up.";
 
+#[derive(Clone, Copy)]
+pub(crate) enum DispatchAvailability {
+    Stopped,
+    Local,
+    Standby,
+}
+
 pub struct Api {
     store: AutomationStore,
     machine: String,
     control: Arc<Control>,
-    dispatch_available: AtomicBool,
+    dispatch: Mutex<DispatchAvailability>,
     /// Whether this system may never admit a scheduler (Windows without the elevated sandbox).
     needs_sandbox: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -162,7 +169,7 @@ impl Api {
             store,
             machine: machine.into(),
             control,
-            dispatch_available: AtomicBool::new(true),
+            dispatch: Mutex::new(DispatchAvailability::Local),
             needs_sandbox: false,
             wake,
             airgapped,
@@ -191,14 +198,23 @@ impl Api {
         self
     }
 
-    pub(crate) fn set_dispatch_available(&self, available: bool) {
-        self.dispatch_available.store(available, Ordering::Relaxed);
+    pub(crate) fn set_dispatch(&self, availability: DispatchAvailability) {
+        *self.dispatch.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = availability;
+    }
+
+    fn dispatch_available(&self) -> bool {
+        let availability = *self.dispatch.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match availability {
+            DispatchAvailability::Stopped => false,
+            DispatchAvailability::Local => true,
+            DispatchAvailability::Standby => crate::host::loop_runs(&self.store),
+        }
     }
 
     /// Why nothing on this machine runs automations now, or `None` once a scheduler was admitted.
     /// Linux and macOS admit theirs a moment after the start; Windows only with its sandbox.
     fn not_run_here(&self) -> Option<&'static str> {
-        (self.needs_sandbox && !self.dispatch_available.load(Ordering::Relaxed)).then_some(NOT_RUN_HERE)
+        (self.needs_sandbox && !self.dispatch_available()).then_some(NOT_RUN_HERE)
     }
 
     /// 200 with `body`, which also says so when nothing here runs automations. A reason already in
@@ -606,7 +622,7 @@ impl Api {
     }
 
     fn run_now(&self, id: &str, now_ms: i64) -> ApiResponse {
-        if !self.dispatch_available.load(Ordering::Relaxed) {
+        if !self.dispatch_available() {
             return error(503, "automation dispatch is paused while the runner is unavailable");
         }
         let current = match self.store.load(id) {
