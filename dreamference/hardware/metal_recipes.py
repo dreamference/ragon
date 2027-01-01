@@ -50,21 +50,21 @@ _ROWS: Final[tuple[dict[str, Any], ...]] = (
         "sessions": 2,
         "max_context": 65536,
         "prefill_chunk": 1024,
-        "vision": True,
+        "vision": False,
     },
     {
         "memory_gb": 64,
         "gpu_cap_gb": 48,
         "max_context": 131072,
         "prefill_chunk": 2048,
-        "vision": True,
+        "vision": False,
     },
     {
         "memory_gb": 128,
         "gpu_cap_gb": 96,
         "max_context": 262144,
         "prefill_chunk": 2048,
-        "vision": True,
+        "vision": False,
     },
     {
         "memory_gb": 256,
@@ -72,7 +72,7 @@ _ROWS: Final[tuple[dict[str, Any], ...]] = (
         "sessions": 8,
         "max_context": 262144,
         "prefill_chunk": 2048,
-        "vision": True,
+        "vision": False,
     },
 )
 

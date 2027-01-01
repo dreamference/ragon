@@ -16,7 +16,10 @@ static IMAGE_INPUT: Mutex<Option<bool>> = Mutex::new(None);
 
 /// `has_image_understanding` from a `/model_info` answer.
 pub fn image_input_from_info(body: &serde_json::Value) -> Option<bool> {
-    body.get("has_image_understanding").and_then(serde_json::Value::as_bool)
+    body.get("has_image_understanding")
+        .and_then(serde_json::Value::as_bool)
+        // The Metal engine omits the field when the tower is off, including older builds.
+        .or_else(|| (body["backend"].as_str() == Some("metal")).then_some(false))
 }
 
 /// Asks the server at `host`; None when neither endpoint answers with the field.
