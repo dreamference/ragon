@@ -498,7 +498,6 @@ def exit_code(child: int) -> int:
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs two processes")
-@pytest.mark.xfail(strict=True, reason="bug #6761: two receivers do not wait for each other")
 def test_a_receiver_never_prunes_for_a_set_another_one_has_not_flushed(monkeypatch):
     older = held_set("forge-20151027-060000")
     root = older.parent
@@ -542,7 +541,6 @@ def test_a_receiver_never_prunes_for_a_set_another_one_has_not_flushed(monkeypat
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows cannot flush a file opened for reading")
-@pytest.mark.xfail(strict=True, reason="bug #6761: a set that was not flushed counts as stored")
 def test_a_set_whose_flush_failed_is_no_reason_to_prune(monkeypatch):
     older = held_set("forge-20151027-060000")
     flush = ForgeBackup._flush
@@ -563,7 +561,6 @@ def test_a_set_whose_flush_failed_is_no_reason_to_prune(monkeypatch):
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs a process that is killed")
 @pytest.mark.parametrize("ends", ["error", "killed"])
-@pytest.mark.xfail(strict=True, reason="bug #6761: a retry removes the stored copy first")
 def test_a_retry_that_breaks_off_keeps_the_copy_held(monkeypatch, ends):
     target = held_set(NAME)
     replace = Path.replace

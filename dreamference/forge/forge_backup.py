@@ -28,7 +28,7 @@ import time
 import uuid
 import zlib
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from pathlib import Path
 from platform import system
 from typing import IO, Any, Final
@@ -108,6 +108,8 @@ STATUS_NAME: Final[str] = "backup-status.json"
 # Beside the data folder while a restore swaps it: which folders it moves, and whose set it is.
 SWAP_JOURNAL: Final[str] = "restore-journal.json"
 SWAP_UNDO: Final[str] = "undo"
+# A received set while a second copy of the same name takes its place.
+REPLACED: Final[str] = ".replaced-"
 DENYLIST_KEY: Final[str] = "anonymity-denylist"
 BUNDLE_LIMIT_BYTES: Final[int] = 200 * 1000**2
 UNISTR_ESCAPE: Final[re.Pattern] = re.compile(
@@ -698,7 +700,13 @@ class ForgeBackup:
         Path(root).chmod(0o700)
         cls._sweep_scratch(root, RECEIVE_SCRATCH)
         cls._sweep_scratch(ForgeSettings.share_dir(), *LOCAL_SCRATCH)
-        cls.make_room(root, name)
+        try:
+            with cls._received_lock():
+                cls._settle_replaced(root)
+                cls.make_room(root, name)
+        except OSError as error:
+            print(f"refused: {error}", flush=True)
+            return 2
         staging = Path(tempfile.mkdtemp(prefix=RECEIVE_SCRATCH, dir=root))
         try:
             with tarfile.open(fileobj=stream, mode="r|") as archive:
@@ -708,18 +716,53 @@ class ForgeBackup:
                 print("refused: the stream held no backup set", flush=True)
                 return 2
             cls._flush_tree(staged)
-            target = root / name
-            if target.exists():
-                shutil.rmtree(target)
-            staged.replace(target)
-            cls._flush(root)
+            with cls._received_lock():
+                cls._settle_replaced(root)
+                cls._publish_received(staged, root / name)
+                cls.keep(root)
         except (tarfile.TarError, OSError) as error:
             print(f"refused: {error}", flush=True)
             return 2
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-        cls.keep(root)
         return 0
+
+    @classmethod
+    def _received_lock(cls) -> AbstractContextManager[None]:
+        """Let one receiver at a time publish a set and apply the retention; never while it reads."""
+        root = cls.received_dir()
+        return FileLock.holding(root.with_name(f".{root.name}.lock"))
+
+    @classmethod
+    def _publish_received(cls, staged: Path, target: Path) -> None:
+        """Put a flushed set in its place; a copy already there goes once the new one is on the disk.
+
+        Args:
+            staged: The set, on the same disk.
+            target: Its place. The caller holds `_received_lock`.
+        """
+        try:
+            if target.exists():
+                target.replace(target.with_name(f"{REPLACED}{target.name}"))
+            staged.replace(target)
+            cls._flush(target.parent)
+        finally:
+            cls._settle_replaced(target.parent)
+
+    @classmethod
+    def _settle_replaced(cls, root: Path) -> None:
+        """Put a copy set aside by `_publish_received` back, or remove it when the new one is there.
+
+        Args:
+            root: The received sets' folder. The caller holds `_received_lock`.
+        """
+        for held in root.glob(f"{REPLACED}*"):
+            target = root / held.name.removeprefix(REPLACED)
+            if not target.exists():
+                held.replace(target)
+                continue
+            cls._flush(root)
+            shutil.rmtree(held, ignore_errors=True)
 
     @classmethod
     def kept(cls, names: list[str]) -> list[str]:
@@ -763,7 +806,8 @@ class ForgeBackup:
         """Remove the sets the retention drops once a new one is here, before it is copied.
 
         Otherwise a destination without room for one set more than it keeps never takes one again.
-        The newest complete set stays until the new one is in place.
+        The newest complete set stays until the new one is in place. That set may be one whose own
+        flush broke off, so the folder is flushed before anything goes.
 
         Args:
             root: The destination's folder.
@@ -772,9 +816,11 @@ class ForgeBackup:
         names = cls.set_names(root)
         stays = {*cls.kept([*names, incoming]), incoming}
         stays.update([name for name in names if cls.is_complete(root / name)][-1:])
-        for name in names:
-            if name not in stays:
-                shutil.rmtree(root / name, ignore_errors=True)
+        leaving = [name for name in names if name not in stays]
+        if leaving:
+            cls._flush(root)
+        for name in leaving:
+            shutil.rmtree(root / name, ignore_errors=True)
 
     @classmethod
     def keep(cls, root: Path) -> None:
@@ -818,7 +864,12 @@ class ForgeBackup:
         Returns:
             Path | None: The newest set this node holds, received or its own.
         """
-        roots = [cls.received_dir(), cls.local_dir()]
+        received = cls.received_dir()
+        with suppress(OSError):
+            if any(received.glob(f"{REPLACED}*")):
+                with cls._received_lock():
+                    cls._settle_replaced(received)
+        roots = [received, cls.local_dir()]
         kind, external = cls.configured_destination()
         if kind == FOLDER_DESTINATION:
             path = Path(external)
