@@ -108,6 +108,14 @@ Speculation reaches vLLM only as `--speculative-config` JSON, built by `resolve_
 
 `ModelSpec.supports_vision` records whether a checkpoint takes images (verified against each checkpoint's `config.json`, never inferred from the alias); Ask relies on it when it sends an image as `localImage` (RAGON_ASK §1).
 
+### Picture input on a Mac node
+
+Picture input is off by default. On a Mac with at least 64 GB of memory, turn on
+`pictureInput` in **Admin → Settings → Server**, or run `ragon server pictures on`
+as the node account. Use `off` to turn it off again. The change takes effect at the
+next engine start. On a 64 GB Mac the node then holds one conversation at a time instead of two.
+If the installed engine does not support picture input yet, it starts with pictures off.
+
 ## The torch.compile cache is persistent and only partly self-invalidating
 
 Every launch sets `VLLM_CACHE_ROOT` to `/root/.cache/dreamference/vllm`, inside the existing cache mount, so a graph compiled once survives container restarts (a cold compile is 8–12 minutes). vLLM names the cache directory after a hash of the engine config, traced sources and compiler, but `SpeculativeConfig.compute_hash()` contributes only whether the method needs auxiliary hidden states, **not `num_speculative_tokens`**, so retuning `n` alone would reuse the old graph. `VLLMServerManager._reset_stale_compile_cache()` covers that gap with its own `model|method|n` signature. Removal runs inside the image because the cache is written by a root container into a user-owned directory, which makes a host-side `rmtree` fail on the first subdirectory.
