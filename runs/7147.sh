@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# est_minutes=4 needs=none platform=linux,spark scope=shared tools=node,npm,python3.11
+# Phone worker registration and truthful fallback when a delivery provider is unavailable.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 7147 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+if [[ -z ${RAGON_E2E_RAGON:-} ]]; then
+    require_kit
+    RAGON_E2E_RAGON=$(linux_launcher)
+fi
+if [[ ${RUN_PYTHON_READY:-} == 1 ]]; then
+    select_run_python
+else
+    prepare_run_python
+fi
+if [[ -z ${RAGON_E2E_PLAYWRIGHT_DIR:-} ]]; then
+    RAGON_E2E_PLAYWRIGHT_DIR=$fixture/playwright
+    export PLAYWRIGHT_BROWSERS_PATH=$fixture/browsers
+    npm install --prefix "$RAGON_E2E_PLAYWRIGHT_DIR" playwright@1.63.0
+    "$RAGON_E2E_PLAYWRIGHT_DIR/node_modules/.bin/playwright" install chromium
+else
+    export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+fi
+export RAGON_E2E_RAGON RAGON_E2E_PLAYWRIGHT_DIR RAGON_E2E_REQUIRE=1
+cd "$RUN_REPO"
+run_pytest 1 tests/test_phone_page_browser.py::test_notify_uses_the_real_phone_worker_when_push_is_unavailable
+finish_run

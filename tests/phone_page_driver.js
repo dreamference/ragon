@@ -28,7 +28,7 @@ let context;
 
 const steps = {
   // `deaf`: this tab never hears that a request was settled, as a phone that lost those messages.
-  async open({ tab, deaf }) {
+  async open({ tab, deaf, noPush }) {
     const page = await context.newPage();
     page.setDefaultTimeout(30000);
     if (deaf) {
@@ -37,6 +37,15 @@ const steps = {
         node.onMessage((text) => {
           if (!String(text).includes("serverRequest/resolved")) socket.send(text);
         });
+      });
+    }
+    if (noPush) {
+      await context.grantPermissions(["notifications"], { origin: new URL(env.BASE).origin });
+      await page.addInitScript(() => {
+        // Keep Chromium's worker and permission handling. The delivery provider is offline.
+        PushManager.prototype.subscribe = async () => {
+          throw new DOMException("fixture push provider is unavailable", "AbortError");
+        };
       });
     }
     tabs.set(tab, page);
@@ -97,6 +106,15 @@ const steps = {
   async post({ page, at, to }) {
     const [answer] = await Promise.all([page.waitForResponse((r) => r.url().endsWith(to)), page.click(at)]);
     return answer.status();
+  },
+  async worker({ page }) {
+    return page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration("/phone");
+      return registration?.active && {
+        scope: new URL(registration.scope).pathname,
+        script: new URL(registration.active.scriptURL).pathname,
+      };
+    });
   },
   async close({ tab, page }) {
     await page.close();
