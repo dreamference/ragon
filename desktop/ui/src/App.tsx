@@ -154,7 +154,7 @@ import { ACCOUNT_TOKEN_KEY, accountConfirmed, accountKey, windowOwner, accountVi
 import { AccountGate, type GateStopTurn } from "./AccountGate";
 import { NoteDialog, PrimaryDialog, UnlinkedDialog, type PrimaryCalls, type PrimaryTaken } from "./PrimaryDialog";
 import type { PrimaryKind } from "./primary";
-import { usePromptEstimate } from "./contextRing";
+import { usePromptEstimate, withPasted } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
 import { slowerModeLabel } from "./slowerMode";
@@ -183,7 +183,8 @@ import { elicitationAnswer, shownElicitation } from "./elicitation";
 import { ACROSS_REPOS_KEY, carry, defaultCheckout, projectFolder, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
-import { commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen } from "./turns";
+import { SendQueue, type Refused } from "./sendQueue";
+import { commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen, type SendOptions } from "./turns";
 
 /** When a thread that came back from a pause is read again: the router answers once its held input is delivered. */
 const REREAD_DELAYS_MS = [1000, 3000, 8000, 20000];
@@ -205,7 +206,7 @@ type View = "ask" | "work";
 
 const HOST = bridge.host();
 /** The checkout a message or a command works in, reserved until it is under way; `targetKnown` names its chat once there is one. */
-type Claim = { release: () => Promise<void>; targetKnown: (id: string) => void };
+type Claim = { release: () => Promise<void>; targetKnown: (thread: Thread) => void };
 const enclosingRoot = async (folder: string) => (await bridge.git.enclosing(folder))?.root ?? null;
 /** The editor's panel shows Work alone (IDE_EXTENSION §3.3): no rail, no Ask, no Settings, Scheduled or Customize. */
 const IN_EDITOR = HOST === "ide";
@@ -280,6 +281,17 @@ interface Composed extends Unsent {
   files: PendingFile[];
   again: boolean;
 }
+
+/** A message in its chat's send queue (sendQueue.ts). */
+interface Outgoing {
+  message: Composed;
+  /** Its chat; null until a new one is there. */
+  to: Thread | null;
+  /** Whether the composer is still for the new chat it was written for. */
+  waits: () => boolean;
+}
+/** Why a message was not sent, when that has been said already. */
+const SAID = Symbol("said");
 
 /** What a slash command printed, shown above the turns until dismissed. */
 interface Info {
@@ -1214,6 +1226,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // The bridge's events, then the server; once, for the life of the window.
   const connected = useRef(false);
   // The compact request returns no turn id. Its new turn replaces any turn that was already active.
+  /** The newest turn of each chat, and whether the server has spoken of it. One it has only answered a message with runs already. */
+  const newestTurn = useRef(new Map<string, { id: string; spoken: boolean }>());
   const compacting = useRef(new Map<string, string | null>());
   const startCompaction = async (threadId: string) => {
     if (compacting.current.has(threadId)) return;
@@ -1244,6 +1258,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (notification.method === "account/updated") void accountChangedRef.current();
       if (notification.method === "account/login/completed") setCompanyEnded((last) => ({ seq: (last?.seq ?? 0) + 1, success: notification.params.success === true, loginId: typeof notification.params.loginId === "string" ? notification.params.loginId : null }));
       if (notification.method === "serverRequest/resolved") setApprovalRequested(false);
+      if (notification.method === "turn/started" || notification.method === "turn/completed") {
+        newestTurn.current.set(notification.params.threadId, { id: notification.params.turn.id, spoken: true });
+        // What is sent next goes by the turn as it is now, not as it was last drawn.
+        stateRef.current = reduce(stateRef.current, { type: "notification", notification });
+      }
       // A turn that ends while its thread is not in front leaves the thread unread.
       if (notification.method === "turn/completed") {
         const threadId = notification.params.threadId;
@@ -1315,6 +1334,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         client.fail(`${SERVER_EXITED}${code === null ? "" : ` with code ${code}`}`);
         loader.reset();
         compacting.current.clear();
+        newestTurn.current.clear();
         dispatch({ type: "server", status: "exited" });
         // A replaced primary ends the server: the question then stands over the screen that says so.
         void readAccount(true);
@@ -1949,7 +1969,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const startingThread = useRef<Front | null>(null);
   /** The new chat's thread: its first message goes to it, whether or not it is what the user still looks at. `message` learns its mode, and what is gone. */
   const startThread = async (browserUse = false, message: Composed | null = null, followed: Promise<string | null> | null = null): Promise<Thread | null> => {
-    if (startingThread.current?.holds()) return null;
     const held = heldBecause();
     if (held) {
       notice(held);
@@ -2273,7 +2292,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const startingInCloud = view === "work" && !selected && HOST === "electron" && newChoice.mode === "cloud" && Boolean(newChoice.cloudEnvironment);
   const folderlessWork = !startingInCloud && startsWithoutFolder({ view, hasThread: selected !== null, newCwd, project: startingProject });
   const sendsAsAsk = view === "ask" || (!IN_EDITOR && folderlessWork);
-  const { count: contextCount, messageForSend } = usePromptEstimate(selected?.usage ?? null, draft, pending, effort, !sendsAsAsk);
+  const { count: contextCount } = usePromptEstimate(selected?.usage ?? null, draft, pending, effort, !sendsAsAsk);
 
   /** The thread's collaboration mode for its next turn: Plan when it (or, for a new thread, the composer) is in Plan mode. */
   const planFor = (threadId: string) => {
@@ -2313,10 +2332,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (stamp) updatePrefs({ projectContextSent: { ...prefsRef.current.projectContextSent, [threadId]: stamp } });
   };
 
-  /** Clears the draft a message was sent from. What was typed there since is another message, and stays. */
-  const sentFrom = (key: string, written: string) => setDraftFor(key, (current) => (current === written ? "" : current));
-  /** A message that was not sent goes back into the draft `key`, before what was typed there since. */
-  const giveBack = (key: string, message: string) => setDraftFor(key, (current) => (current.trim() && current.trim() !== message ? `${message}\n\n${current}` : message));
   /** A link's words take the place of the new chat's; while what it holds is out of sight, they come after it. */
   const fromLink = (where: View, prompt: string) => setDraftFor(keyOf(where, null), (current) => (keeping.sure || !current.trim() ? prompt : `${current}\n\n${prompt}`));
   /** The files of draft `key`, for the message being sent from it: they are that message's from now on (#3795). */
@@ -2324,10 +2339,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const files = attachedRef.current[key] ?? NO_FILES;
     if (files.length) setFilesFor(key, () => NO_FILES);
     return files;
-  };
-  /** The files of a message that was not sent go back to the draft `key`, before those added there since. */
-  const putBack = (files: PendingFile[], key: string) => {
-    if (files.length) setFilesFor(key, (list) => [...files, ...list]);
   };
   /** Asked before each request that carries a message, after whatever was waited for: it goes out for its own account and into a question that is still there, or not at all. */
   const stillTheirs = async (of: number, to: Thread | null = null): Promise<void> => {
@@ -2340,17 +2351,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   /** Why a message belongs to nobody any more. */
   const goneWith = (of: number) => (keeping.whose(of) === "gone" ? ACCOUNT_CHANGED : INCOGNITO_LEFT);
-  /** A message that was not sent though its chat is there: it waits in that chat's composer, in front or not. One that is nobody's any more is thrown away, and said to be. */
-  const returned = (where: View, to: Thread, { tenure: of, words, files }: Composed, error: unknown) => {
-    const own = keyOf(where, to.id, of);
-    if (keeping.whoseKey(own) === "gone") {
-      forgetPreviews(files);
-      return notice(goneWith(of));
-    }
-    giveBack(own, words);
-    putBack(files, own);
-    notice(error);
-  };
   /** A message as it is at Send, with the place it is meant for. */
   const asComposed = (where: View, words: string, files: PendingFile[] = NO_FILES, incognito = false): Composed => ({
     id: nextPendingId++, tenure: keeping.now, view: where, words, files, incognito, gone: null, again: openedMessage !== null,
@@ -2444,157 +2444,180 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const listedUnsent = unsent.filter((message) => known && message.id !== openedMessage?.id && keeping.whose(message.tenure) === "here"
     && (drafts[unsentKeyOf(message.id, message.tenure)]?.trim() || attachedTo[unsentKeyOf(message.id, message.tenure)]?.length));
 
-  const sendWork = async (message: string, mode: "default" | "steer" | "queue", claim: Claim) => {
-    if (IN_EDITOR && folderlessWork) return notice(NAME_THE_FOLDER);
+  /**
+   * The one way back for messages that were not sent, in the order they were typed: into their chat's composer, in front or not,
+   * before what was typed there since. One without a chat is listed (`notSent`); one that is nobody's any more is thrown away, and said to be.
+   */
+  const giveBack = (refused: Refused<Outgoing>[]) => {
+    const drafts = new Map<string, Composed[]>();
+    for (const { message: { message, to, waits }, error } of refused) {
+      const key = to && keyOf(message.view, to.id, message.tenure);
+      if (key && keeping.whoseKey(key) === "gone") {
+        forgetPreviews(message.files);
+        notice(goneWith(message.tenure));
+        continue;
+      }
+      if (key) drafts.set(key, [...(drafts.get(key) ?? []), message]);
+      else notSent(message, waits);
+      if (error !== SAID) notice(error);
+    }
+    for (const [key, messages] of drafts) {
+      const words = messages.map((message) => message.words).filter(Boolean).join("\n\n");
+      const files = messages.flatMap((message) => message.files);
+      if (words) setDraftFor(key, (current) => (current.trim() && current.trim() !== words ? `${words}\n\n${current}` : words));
+      if (files.length) setFilesFor(key, (list) => [...files, ...list]);
+    }
+  };
+  const giveBackRef = useRef(giveBack);
+  giveBackRef.current = giveBack;
+  const [sends] = useState(() => new SendQueue<Outgoing>((refused) => giveBackRef.current(refused)));
+
+  /** Puts a message of Work into its chat's queue. When its turn comes, its checkout is reserved for as long as `deliver` runs. */
+  const sendInTurn = (entry: Outgoing, folder: string | null, front: Front, deliver: (claim: Claim) => Promise<void>) =>
+    sends.send(entry.to?.id ?? null, entry, async (joins) => {
+      const { release, targetKnown } = await reserveUse(entry.to?.id ?? null, folder);
+      try {
+        // An open chat's message goes to that chat, whatever is in front by now; a new chat is started only where the user still is.
+        if (!entry.to && !front.holds()) throw SAID;
+        await deliver({ release, targetKnown: (thread) => {
+          targetKnown(thread);
+          entry.to = thread;
+          joins(thread.id);
+        } });
+      } finally {
+        await release();
+      }
+    });
+
+  /** Sends `typed` to `thread` as its turn stands now that the message's own turn has come, not as it stood at Enter. */
+  const sendTurn = async (thread: Thread, of: number, typed: UserInput[], mode: "default" | "steer" | "queue", options: Partial<SendOptions>, starting: boolean | null) => {
+    const { input, stamp } = starting === null ? { input: typed, stamp: null } : await withProjectContext(thread, typed, starting);
+    await stillTheirs(of, thread);
+    const newest = newestTurn.current.get(thread.id);
+    const activeTurnId = stateRef.current.threads[thread.id]?.activeTurnId ?? (newest && !newest.spoken ? newest.id : null);
+    // Nothing steers a compaction.
+    const compacts = activeTurnId !== null && compacting.current.has(thread.id) && compacting.current.get(thread.id) !== activeTurnId;
+    await sendMessage(client, {
+      threadId: thread.id,
+      activeTurnId,
+      // The turn that runs has the project's context already.
+      input: activeTurnId ? typed : input,
+      followUp: compacts ? "queue" : mode === "default" ? prefs.followUp : mode,
+      effort,
+      model: modelFor(thread),
+      collaborationMode: planFor(thread.id),
+      ...options,
+      onStarted: ({ id, status }) => {
+        if (status === "inProgress" && newestTurn.current.get(thread.id)?.id !== id) newestTurn.current.set(thread.id, { id, spoken: false });
+      },
+    });
+    if (!activeTurnId) contextSent(thread.id, stamp);
+  };
+
+  /** What the editor shows, for a message that takes it along. */
+  const askEditor = (message: string, files: PendingFile[], followed: Promise<string | null> | null): Promise<{ input: bridge.EditorContextInput | null } | { error: unknown }> | null => {
+    // The chip speaks for the folder before the editor was asked: when the chat starts elsewhere, that one is asked whatever it shows.
+    if (!IN_EDITOR || !includeEditorContext || !composeRoot || !(editorContext || followed)) return null;
+    const text = withPasted(message, files);
+    const asked = followed
+      ? followed.then((folder) => {
+        const root = folder ?? composeRoot;
+        return editorContext || root !== composeRoot ? bridge.editorContextInput(root, text) : null;
+      })
+      : bridge.editorContextInput(composeRoot, text);
+    return asked.then((input) => ({ input }), (error: unknown) => ({ error }));
+  };
+
+  /** Why Work does not take a message at all, "" when there is nothing to send, or null: asked before it is taken out of the composer. */
+  const refusedByWork = (message: string, files: PendingFile[]): string | null => {
+    if (IN_EDITOR && folderlessWork) return NAME_THE_FOLDER;
+    if (!startingInCloud || !newChoice.cloudEnvironment) return null;
+    // The task takes text only: a long paste goes into it as in a local chat, an image is refused here.
+    if (files.some((item) => item.kind === "image")) return "A cloud task takes text only. Remove the image to send it.";
+    return withPasted(message, files).trim() ? null : "";
+  };
+
+  /** Sends a message of Work whose turn has come. `asked`: what the editor showed at Enter, for an open chat. */
+  const sendWork = async (entry: Outgoing, mode: "default" | "steer" | "queue", claim: Claim, asked: ReturnType<typeof askEditor>) => {
+    const { message: composed } = entry;
+    const { words: message, files } = composed;
     if (startingInCloud && newChoice.cloudEnvironment) {
-      // The task takes text only: a long paste goes into it as in a local chat, an image is refused here.
-      if (pending.some((item) => item.kind === "image")) return notice("A cloud task takes text only. Remove the image to send it.");
-      const promptText = messageForSend(message).trim();
-      if (!promptText) return;
-      const from = draftKeyRef.current;
-      const composed = asComposed("work", message, takeFiles(from));
       const branch = (newChoice.cloudBranch ?? newBranches?.current ?? "main").trim() || "main";
       const env = newChoice.cloudEnvironment;
       const front = destination.asks();
-      const waits = sameSince(front);
+      entry.waits = sameSince(front);
       setSending(true);
-      setDraftFor(from, "");
-      setOpened(null);
       try {
         await stillTheirs(composed.tenure);
         const created = await bridge.cloud.create({
           environmentId: env.id,
           environmentLabel: env.label,
           branch,
-          prompt: promptText,
+          prompt: withPasted(message, files).trim(),
         });
         showCloudTask(front, created);
         recallLater(message, composed.tenure);
-      } catch (error) {
-        notSent(composed, waits);
-        notice(error);
       } finally {
         setSending(false);
       }
       return;
     }
-    // The draft this message came from: a new thread's is cleared, not the thread's it starts.
-    // No folder to start in (APP_UI_MATCH Q1): the first message runs as a chat with no workspace.
-    if (sendsAsAsk) {
-      putView(destination.asks(), "ask");
-      return sendAsk(message, mode);
-    }
-    const from = draftKeyRef.current;
-    // Words and files are taken before anything is waited for: a message sent from another place meanwhile must not find them (#3795).
-    const files = takeFiles(from);
-    const composed = asComposed("work", message, files);
+    const starting = !entry.to;
     // A new chat's folder is settled once: its context and its start get the same one (#6076).
-    const followed = !selected && IN_EDITOR && !composed.again ? followEditor() : null;
+    const followed = starting && IN_EDITOR && !composed.again ? followEditor() : null;
     followed?.catch(() => undefined);
-    // The chip speaks for the folder before the editor was asked: when the chat starts elsewhere, that one is asked whatever it shows.
-    let editorInput: Promise<{ input: bridge.EditorContextInput | null } | { error: unknown }> | null = null;
-    if (IN_EDITOR && includeEditorContext && composeRoot && (editorContext || followed)) {
-      const text = files.length ? messageForSend(message) : message;
-      const asked = followed
-        ? followed.then((folder) => {
-          const root = folder ?? composeRoot;
-          return editorContext || root !== composeRoot ? bridge.editorContextInput(root, text) : null;
-        })
-        : bridge.editorContextInput(composeRoot, text);
-      editorInput = asked.then((input) => ({ input }), (error: unknown) => ({ error }));
-    }
-    sentFrom(from, draft);
-    const starting = !selected;
-    if (starting) setOpened(null);
+    const editorInput = starting ? askEditor(message, files, followed) : asked;
     // `@Browser` in a new chat turns browser use on for that chat when only the user's own settings had it off (§10.3).
-    const started = selected ? null : startThread(browserSwitchable && browserMentioned(message), composed, followed);
+    const started = starting ? startThread(browserSwitchable && browserMentioned(message), composed, followed) : null;
     // Counted from after the start's own choice of its chat, so that it lapses with the user's next one only.
-    const waits = sameSince(destination.watch());
-    const target = selected?.thread ?? (await started);
-    if (!target) return notSent(composed, waits);
-    claim.targetKnown(target.id);
-    const shown = selected?.thread.id === target.id ? selected : null;
-    try {
-      await stillTheirs(composed.tenure, target);
-      // A pasted image has no path of its own: the main process writes it under $CODEX_HOME first (B13).
-      const images = await Promise.all(files.filter((item) => item.kind === "image").map(async (item) => item.path ?? (await bridge.workAttach(item.file, "image", item.name))));
-      // Long pastes go into the message itself: Work writes nothing into a project for them.
-      const sent = files.length ? messageForSend(message) : message;
-      const typed = [...composeInput(sent, rootSkills, images), ...pluginMentions(sent, plugins)];
-      let fromEditor: bridge.EditorContextInput | null = null;
-      if (editorInput) {
-        const result = await editorInput;
-        if ("error" in result) throw result.error;
-        fromEditor = result.input;
-        if (fromEditor) {
-          const first = typed[0];
-          if (first?.type === "text") first.text = fromEditor.text;
-          if (fromEditor.file) typed.push({ type: "mention", ...fromEditor.file });
-        }
+    entry.waits = sameSince(destination.watch());
+    const target = entry.to ?? (await started);
+    if (!target) throw SAID;
+    claim.targetKnown(target);
+    await stillTheirs(composed.tenure, target);
+    // A pasted image has no path of its own: the main process writes it under $CODEX_HOME first (B13).
+    const images = await Promise.all(files.filter((item) => item.kind === "image").map(async (item) => item.path ?? (await bridge.workAttach(item.file, "image", item.name))));
+    // Long pastes go into the message itself: Work writes nothing into a project for them.
+    const text = withPasted(message, files);
+    const typed = [...composeInput(text, rootSkills, images), ...pluginMentions(text, plugins)];
+    let fromEditor: bridge.EditorContextInput | null = null;
+    if (editorInput) {
+      const result = await editorInput;
+      if ("error" in result) throw result.error;
+      fromEditor = result.input;
+      if (fromEditor) {
+        const first = typed[0];
+        if (first?.type === "text") first.text = fromEditor.text;
+        if (fromEditor.file) typed.push({ type: "mention", ...fromEditor.file });
       }
-      if (typed.length === 0) return putBack(files, keyOf("work", target.id, composed.tenure));
-      const { input, stamp } = shown?.activeTurnId ? { input: typed, stamp: null } : await withProjectContext(target, typed, starting);
-      const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
-      if (starting && target.cwd && !cwd) {
-        const folder = await client.request("fs/readDirectory", { path: target.cwd }).catch(() => null);
-        if (folder) setDeskStart({ id: target.id, cwd: target.cwd, entries: folder.entries });
-      }
-      await stillTheirs(composed.tenure, target);
-      await sendMessage(client, {
-        threadId: target.id,
-        activeTurnId: shown?.activeTurnId ?? null,
-        input,
-        followUp: mode === "default" ? prefs.followUp : mode,
-        permissions: profile,
-        effort,
-        model: modelFor(target),
-        cwd,
-        collaborationMode: planFor(target.id),
-      });
-      contextSent(target.id, stamp);
-      if (fromEditor?.revision != null) void bridge.editorContextUsed(fromEditor.revision).catch(() => undefined);
-      recallLater(message, composed.tenure);
-      forgetPreviews(files);
-    } catch (error) {
-      returned("work", target, composed, error);
     }
+    if (typed.length === 0) throw SAID;
+    const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
+    if (starting && target.cwd && !cwd) {
+      const folder = await client.request("fs/readDirectory", { path: target.cwd }).catch(() => null);
+      if (folder) setDeskStart({ id: target.id, cwd: target.cwd, entries: folder.entries });
+    }
+    await sendTurn(target, composed.tenure, typed, mode, { permissions: profile, cwd }, starting);
+    if (fromEditor?.revision != null) void bridge.editorContextUsed(fromEditor.revision).catch(() => undefined);
+    recallLater(message, composed.tenure);
+    forgetPreviews(files);
   };
 
-  const sendAsk = async (message: string, mode: "default" | "steer" | "queue") => {
-    const from = draftKeyRef.current;
-    const files = takeFiles(from);
-    const incognito = selected ? selected.thread.ephemeral : incognitoOn && bridge.incognito.available();
-    const composed = asComposed("ask", message, files, incognito);
-    const front = selected ? destination.watch() : destination.asks();
-    const waits = sameSince(front);
-    setSending(true);
-    setDraftFor(from, "");
-    if (!selected) setOpened(null);
-    let thread = selected?.thread ?? null;
-    try {
-      const starting = !selected;
-      thread ??= await startAsk(incognito, front);
-      const { id } = thread;
-      await stillTheirs(composed.tenure, thread);
-      // Attachments go into the thread's own folder, which exists once the thread does.
-      const attached: Attached[] = await Promise.all(
-        files.map(async (item) => ({ kind: item.kind, name: item.name, path: (await bridge.upload(id, item.file, item.kind, item.name)).path })),
-      );
-      const active = selected?.thread.id === thread.id ? selected.activeTurnId : null;
-      const typed = [...turnInput(message, attached), ...pluginMentions(message, plugins)];
-      const { input, stamp } = active ? { input: typed, stamp: null } : await withProjectContext(thread, typed, starting);
-      await stillTheirs(composed.tenure, thread);
-      await sendMessage(client, { threadId: thread.id, activeTurnId: active, input, followUp: mode === "default" ? prefs.followUp : mode, effort, model: modelFor(thread), collaborationMode: planFor(thread.id) });
-      contextSent(thread.id, stamp);
-      recallLater(message, composed.tenure, thread);
-      forgetPreviews(files);
-    } catch (error) {
-      if (thread) return returned("ask", thread, composed, error);
-      notSent(composed, waits);
-      notice(error);
-    } finally {
-      setSending(false);
-    }
+  /** Sends a question, in the chat it was asked in or in a new one, which opens while `front` holds. */
+  const sendAsk = async (entry: Outgoing, mode: "default" | "steer" | "queue", front: Front, joins: (chat: string) => void) => {
+    const { words: message, files, tenure: of, incognito } = entry.message;
+    const starting = !entry.to;
+    const thread = entry.to ?? (await startAsk(incognito, front));
+    entry.to = thread;
+    joins(thread.id);
+    await stillTheirs(of, thread);
+    // Attachments go into the thread's own folder, which exists once the thread does.
+    const attached: Attached[] = await Promise.all(
+      files.map(async (item) => ({ kind: item.kind, name: item.name, path: (await bridge.upload(thread.id, item.file, item.kind, item.name)).path })),
+    );
+    await sendTurn(thread, of, [...turnInput(message, attached), ...pluginMentions(message, plugins)], mode, {}, starting);
+    recallLater(message, of, thread);
+    forgetPreviews(files);
   };
 
   /**
@@ -2602,22 +2625,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * Codex app runs it, its output shown in the thread. A thread is started first when none is open.
    * The policy refuses it at `/airgapped on`; the refusal is the notice.
    */
-  const runShell = async (command: string, claim: Claim) => {
-    const composed = asComposed("work", `!${command}`);
-    sentFrom(draftKeyRef.current, draft);
-    if (!selected) setOpened(null);
-    const started = selected ? null : startThread(false, composed);
-    const waits = sameSince(destination.watch());
-    const target = selected?.thread ?? (await started);
-    if (!target) return notSent(composed, waits);
-    claim.targetKnown(target.id);
-    try {
-      await stillTheirs(composed.tenure, target);
-      await client.request("thread/shellCommand", { threadId: target.id, command });
-      recallLater(composed.words, composed.tenure);
-    } catch (error) {
-      returned("work", target, composed, error);
-    }
+  const runShell = async (command: string, entry: Outgoing, claim: Claim) => {
+    const { message: composed } = entry;
+    const started = entry.to ? null : startThread(false, composed);
+    entry.waits = sameSince(destination.watch());
+    const target = entry.to ?? (await started);
+    if (!target) throw SAID;
+    claim.targetKnown(target);
+    await stillTheirs(composed.tenure, target);
+    await client.request("thread/shellCommand", { threadId: target.id, command });
+    recallLater(composed.words, composed.tenure);
   };
 
   /**
@@ -2625,34 +2642,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * asking for a short AGENTS.md at the repository's root, or changes proposed to the one there. It
    * runs as any message does, under the thread's permissions, so the file is the turn's change.
    */
-  const initRepo = async (words: string, claim: Claim) => {
-    const typed = words ? `/init ${words}` : "/init";
-    const composed = asComposed("work", typed);
-    if (!selected) setOpened(null);
-    const started = selected ? null : startThread(false, composed);
-    const waits = sameSince(destination.watch());
-    const target = selected?.thread ?? (await started);
-    if (!target) return notSent(composed, waits);
-    claim.targetKnown(target.id);
+  const initRepo = async (words: string, entry: Outgoing, claim: Claim) => {
+    const { message: composed } = entry;
+    const started = entry.to ? null : startThread(false, composed);
+    entry.waits = sameSince(destination.watch());
+    const target = entry.to ?? (await started);
+    if (!target) throw SAID;
+    claim.targetKnown(target);
     const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
     const present = await client.request("fs/readFile", { path: agentsPath(cwd ?? target.cwd) }).then(() => true, () => false);
-    try {
-      await stillTheirs(composed.tenure, target);
-      await sendMessage(client, {
-        threadId: target.id,
-        activeTurnId: selected?.thread.id === target.id ? selected.activeTurnId : null,
-        input: turnInput(initPrompt(present ? "present" : "none", words), []),
-        followUp: prefs.followUp,
-        permissions: profile,
-        effort,
-        model: modelFor(target),
-        cwd,
-        collaborationMode: planFor(target.id),
-      });
-      recallLater(typed, composed.tenure);
-    } catch (error) {
-      returned("work", target, composed, error);
-    }
+    await sendTurn(target, composed.tenure, turnInput(initPrompt(present ? "present" : "none", words), []), "default", { permissions: profile, cwd }, null);
+    recallLater(composed.words, composed.tenure);
   };
 
   /** Why nothing may be sent from what is on screen yet, or null: the new chat's place is not known (#3795, #3874). It is asked of
@@ -2677,7 +2677,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     (thread !== null && movingWork.current.has(thread))
     || (folder !== null && [...movingWork.current.values()].some((roots) =>
       roots.some((root) => sameCheckout(checkoutKey(root), checkoutKey(folder)))));
-  const reserveUse = async (thread: string | null, folder: string | null) => {
+  const reserveUse = async (thread: string | null, folder: string | null): Promise<Claim> => {
     const activity = { thread, folder };
     submittingWork.current.add(activity);
     let reservation: string | null = null;
@@ -2694,7 +2694,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         if (moveOwns(thread, activity.folder)) throw new Error(movePending);
         reservation = await bridge.worktrees.reserve("use", thread, root ? [root] : []);
       }
-      return { release, targetKnown: (id: string) => { activity.thread = id; } };
+      return { release, targetKnown: ({ id }) => { activity.thread = id; } };
     } catch (error) {
       await release();
       throw error;
@@ -2714,6 +2714,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // `/chat` and `/project` choose another place, which is what a message that is held needs.
     const held = keeping.sure && (slash?.command.name === "chat" || slash?.command.name === "project") ? null : heldBecause();
     if (held) return notice(held);
+    const from = draftKeyRef.current;
+    // Enter again before the window shows that the message has gone: there is nothing more to send.
+    if ((draftsRef.current[from] ?? "") !== draft) return;
     if (slash) return runCommand(slash.command, slash.args, true);
     const shell = view === "work" ? parseShell(message) : null;
     // Check the whole batch before starting a chat. Local Work uploads only images without a path.
@@ -2728,31 +2731,39 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         return notice(error);
       }
     }
-    if (view === "ask") {
-      if (message || pending.length) await sendAsk(message, mode);
-    } else if (shell || message || pending.length) {
-      if (!threadId && startingThread.current?.holds()) return;
-      if (threadId && [...submittingWork.current].some((activity) => activity.thread === threadId)) return;
-      const cloudTask = startingInCloud && !shell;
-      if (cloudTask) {
-        if (startingCloudTask.current) return;
-        startingCloudTask.current = true;
-      }
-      try {
-        const front = destination.watch();
-        const claim = await reserveUse(threadId, startingInCloud ? null : workFolder).catch((error) => { notice(error); return null; });
-        if (!claim) return;
-        try {
-          if (!front.holds()) return;
-          if (shell) await runShell(shell, claim);
-          else await sendWork(message, mode, claim);
-        } finally {
-          await claim.release();
-        }
-      } finally {
-        if (cloudTask) startingCloudTask.current = false;
-      }
+    const waiting = attachedRef.current[from] ?? NO_FILES;
+    if (!shell && !message && !waiting.length) return;
+    const to = selected?.thread ?? null;
+    const question = view === "ask" || (!shell && sendsAsAsk && !(startingInCloud && newChoice.cloudEnvironment));
+    const cloudTask = startingInCloud && !shell;
+    if (view === "work") {
+      if (!to && startingThread.current?.holds()) return;
+      const unfit = shell ? null : refusedByWork(message, waiting);
+      if (unfit !== null) return unfit ? notice(unfit) : undefined;
+      if (cloudTask && startingCloudTask.current) return;
     }
+    // Words and files leave the composer together, before anything is waited for: what is written there from now on is another message (#3795, #6311).
+    const composed = asComposed(question ? "ask" : "work", shell ? `!${shell}` : message, shell ? NO_FILES : takeFiles(from),
+      question && (selected ? selected.thread.ephemeral : incognitoOn && bridge.incognito.available()));
+    setDraftFor(from, "");
+    if (!to) setOpened(null);
+    if (question) {
+      // No folder to start in (APP_UI_MATCH Q1): the first message of Work runs as a chat with no workspace.
+      if (view === "work") putView(destination.asks(), "ask");
+      const front = to ? destination.watch() : destination.asks();
+      const entry: Outgoing = { message: composed, to, waits: sameSince(front) };
+      setSending(true);
+      await sends.send(threadId, entry, (joins) => sendAsk(entry, mode, front, joins));
+      return setSending(false);
+    }
+    const front = destination.watch();
+    const entry: Outgoing = { message: composed, to, waits: sameSince(front) };
+    const asked = shell || !to ? null : askEditor(message, composed.files, null);
+    if (!to) startingThread.current = front;
+    if (cloudTask) startingCloudTask.current = true;
+    await sendInTurn(entry, startingInCloud ? null : workFolder, front, (claim) => (shell ? runShell(shell, entry, claim) : sendWork(entry, mode, claim, asked)));
+    if (startingThread.current === front) startingThread.current = null;
+    if (cloudTask) startingCloudTask.current = false;
   };
 
   const stop = () => {
@@ -3830,7 +3841,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (movingWork.current.has(threadId)) return notice(movePending);
     const sendingIn = (roots: string[]) => [...submittingWork.current].some(({ thread, folder }) =>
       thread === threadId || (folder !== null && roots.some((root) => sameCheckout(checkoutKey(root), checkoutKey(folder)))));
-    if (sendingIn([]) || isWorking(stateRef.current, threadId)) return notice("Stop the turn before handing the chat off.");
+    if (sends.has(threadId) || sendingIn([]) || isWorking(stateRef.current, threadId)) return notice("Stop the turn before handing the chat off.");
     movingWork.current.set(threadId, []);
     let reservation: string | null = null;
     const read = () => ({ state: stateRef.current, links: prefsRef.current.worktreeThreads });
@@ -4239,24 +4250,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // A command picked in the completion menu does not pass Send; reserve the checkout here too.
     const tells = command.name === "init" || command.name === "review" || (args !== "" && (command.name === "goal" || command.name === "night"));
     const held = tells ? heldBecause() : null;
+    const typed = `/${command.name}${args ? ` ${args}` : ""}`;
     if (held) {
-      if (!fromComposer) setDraft(`/${command.name}${args ? ` ${args}` : ""}`);
+      if (!fromComposer) setDraft(typed);
       return notice(held);
     }
     const front = destination.watch();
     const from = draftKeyRef.current;
-    // Run with the right to choose that was taken before the reservation was waited for (selection.test.ts).
-    const perform = async (front: Front, claim: Claim | null): Promise<void> => {
+    // `entry` and `claim`: of a command that goes through its chat's queue. It throws when the command was not carried out.
+    // Run with the right to choose that was taken before its turn was waited for (selection.test.ts).
+    const perform = async (entry: Outgoing | null, claim: Claim | null): Promise<void> => {
     try {
-      if (tells && !front.holds()) return;
-      if (tells && !claim) {
-        if (!fromComposer) setDraft(`/${command.name}${args ? ` ${args}` : ""}`);
-        return;
-      }
-      if (fromComposer) {
-        setDraft("");
-        if (!selected) setOpened(null);
-      }
       switch (command.name) {
         case "new":
           return view === "ask" ? newQuestion(destination.asks()) : select(destination.asks(), null);
@@ -4278,8 +4282,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           return setPicker("open");
         case "goal":
           if (args) {
-            // A refused goal gives its words back, as the catch below does for the other commands.
-            if (!await setGoal({ objective: args, status: "active" })) setDraftFor(from, (current) => current || `/goal ${args}`);
+            if (!await setGoal({ objective: args, status: "active" })) throw SAID;
             return;
           }
           return setGoalEditing(true);
@@ -4345,7 +4348,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "side":
           return commands.sideChat();
         case "init":
-          if (claim) await initRepo(args, claim);
+          if (entry && claim) await initRepo(args, entry, claim);
           return;
         case "pin":
           return commands.pinChat();
@@ -4404,14 +4407,30 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         }
       }
     } catch (error) {
-      // /night add and /advisor were cleared from the composer when Send was pressed: the words come back unless something new was typed.
-      if (args && (command.name === "night" || command.name === "advisor")) setDraftFor(from, (current) => current || `/${command.name} ${args}`);
+      if (claim) throw error;
+      // /advisor was cleared from the composer when Send was pressed: the words come back unless something new was typed.
+      if (args && command.name === "advisor") setDraftFor(from, (current) => current || `/${command.name} ${args}`);
       notice(error);
-    } finally {
-      await claim?.release();
     }
     };
-    await perform(front, tells ? await reserveUse(threadId, workFolder).catch((error) => { notice(error); return null; }) : null);
+    const starts = command.name === "init" && !selected;
+    if (starts && startingThread.current?.holds()) {
+      if (!fromComposer) setDraft(typed);
+      return;
+    }
+    if (fromComposer) {
+      setDraft("");
+      if (!selected) setOpened(null);
+    }
+    if (!tells) return perform(null, null);
+    const entry: Outgoing = { message: asComposed(view, typed), to: selected?.thread ?? null, waits: sameSince(front) };
+    if (starts) startingThread.current = front;
+    await sendInTurn(entry, workFolder, front, async (claim) => {
+      // Only /init is a message; the others show something in front, and come back when the user has gone elsewhere.
+      if (command.name !== "init" && !front.holds()) throw SAID;
+      await perform(entry, claim);
+    });
+    if (starts && startingThread.current === front) startingThread.current = null;
   };
 
   const escapeLayerOpen =
@@ -5707,7 +5726,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               if (selected && order) reorderQueued(client, selected.thread.id, order).then(() => refreshQueue(selected.thread.id)).catch(notice);
             }}
             approvalOpen={threadRequests.length > 0} onApprovalKey={(key) => void answerByKey(key)}
-            onSend={(text, mode) => void send(text, compactTurn ? "queue" : mode)} onStop={stop} onEditPrevious={() => void editPrevious()}
+            onSend={(text, mode) => void send(text, mode)} onStop={stop} onEditPrevious={() => void editPrevious()}
             onCommand={(command) => {
               const refused = refusal.current();
               if (!refused) return void runCommand(command);

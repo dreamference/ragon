@@ -368,14 +368,14 @@ async function playSettings(settings: Setting[], every: number): Promise<void> {
 }
 
 describe("sends to one chat", { timeout: ORDERS ? 3_600_000 : 240_000 }, () => {
-  it.fails("reach the server or come back in the order typed, with their pictures: two sends, every order of events (bug #6311)", () => playSettings([
+  it("reach the server or come back in the order typed, with their pictures: two sends, every order of events (bug #6311)", () => playSettings([
     { sends: 2, running: false, followUp: "queue", pictures: true, ends: 1 },
     { sends: 2, running: true, followUp: "queue", pictures: true, ends: 1 },
     { sends: 2, running: false, followUp: "steer", pictures: false, ends: 2 },
     { sends: 2, running: true, followUp: "steer", pictures: false, ends: 2 },
   ], 7));
 
-  it.fails("reach the server or come back in the order typed, with their pictures: three sends, every order of events (bug #6311)", () => playSettings([
+  it("reach the server or come back in the order typed, with their pictures: three sends, every order of events (bug #6311)", () => playSettings([
     { sends: 3, running: false, followUp: "queue", pictures: false, ends: 1 },
     { sends: 3, running: true, followUp: "queue", pictures: false, ends: 1 },
   ], 97));

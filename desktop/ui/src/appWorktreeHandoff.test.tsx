@@ -345,7 +345,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     expect(fs.readFileSync(path.join(linked!.checkout, "note.txt"), "utf8")).toBe("draft\n");
   });
 
-  it.fails("queues a second message sent while the first is still being sent, and a repeated Enter once (bug #6311)", async () => {
+  it("queues a second message sent while the first is still being sent, and a repeated Enter once (bug #6311)", async () => {
     storedPrefs.followUp = "queue";
     // The first message is held where the main process reserves its chat, before its words leave the composer.
     let release = () => {};
@@ -430,7 +430,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       }));
     }
 
-    it.fails("goes after it, also when its picture takes longer to store (bug #6311)", async () => {
+    it("goes after it, also when its picture takes longer to store (bug #6311)", async () => {
       const upload = held("work/attach");
       await openRunning();
       await write("Look at the picture.");
@@ -447,7 +447,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(queued()).toEqual([["Look at the picture.", "/pictures/first.png"], ["Then run the whole suite."]]);
     });
 
-    it.fails("keeps its own picture (bug #6311)", async () => {
+    it("keeps its own picture (bug #6311)", async () => {
       const reservation = held("worktree/reservation");
       await openRunning();
       await write("Add a line to the changelog.");
@@ -462,7 +462,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(chips()).toEqual([]);
     });
 
-    it.fails("keeps its own long paste (bug #6311)", async () => {
+    it("keeps its own long paste (bug #6311)", async () => {
       const reservation = held("worktree/reservation");
       await openRunning();
       await write("Add a line to the changelog.");
@@ -481,7 +481,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(queued()[1][0]).toMatch(/^Look at the log\.[^]*a line of the log/);
     });
 
-    it.fails("is sent when it has the same words and another picture (bug #6311)", async () => {
+    it("is sent when it has the same words and another picture (bug #6311)", async () => {
       const reservation = held("worktree/reservation");
       await openRunning();
       await write("Look at this.");
@@ -496,7 +496,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(queued()).toEqual([["Look at this.", "/pictures/first.png"], ["Look at this.", "/pictures/second.png"]]);
     });
 
-    it.fails("leaves the refused one in the composer, words and picture (bug #6311)", async () => {
+    it("leaves the refused one in the composer, words and picture (bug #6311)", async () => {
       const reservation = held("worktree/reservation");
       await openRunning();
       await write("Look at the picture.");
@@ -512,7 +512,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(chips()).toEqual(["first.png"]);
     });
 
-    it.fails("comes back after the first when both are refused, before what was typed since (bug #6311)", async () => {
+    it("comes back after the first when both are refused, before what was typed since (bug #6311)", async () => {
       const first = held("worktree/reservation");
       const second = held("worktree/reservation", 2);
       await openRunning();
@@ -528,7 +528,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(queued()).toEqual([]);
     });
 
-    it.fails("does not lend a new chat's first message its picture (bug #6311)", async () => {
+    it("does not lend a new chat's first message its picture (bug #6311)", async () => {
       const reservation = held("worktree/reservation");
       await open();
       await click(titled(host, ".project h2", repo), "the folder");
@@ -543,7 +543,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(requests.filter((request) => request.method === "thread/start")).toHaveLength(1);
     });
 
-    it.fails("reaches its chat when another chat is opened meanwhile (bug #6311)", async () => {
+    it("reaches its chat when another chat is opened meanwhile (bug #6311)", async () => {
       otherChat = true;
       const reservation = held("worktree/reservation");
       await openRunning();
@@ -561,7 +561,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(toldBy("turn/start")).toEqual([]);
     });
 
-    it.fails("stays in the composer while a new chat's first message waits (bug #6311)", async () => {
+    it("stays in the composer while a new chat's first message waits (bug #6311)", async () => {
       const reservation = held("worktree/reservation");
       await open();
       await click(titled(host, ".project h2", repo), "the folder");
@@ -579,7 +579,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(requests.filter((request) => request.method === "thread/start")).toHaveLength(1);
     });
 
-    it.fails("comes back after the first when the server refuses both, before what was typed since (bug #6311)", async () => {
+    it("comes back after the first when the server refuses both, before what was typed since (bug #6311)", async () => {
       await openRunning();
       serverAnswers = (request) => (request.method === "thread/queue/add" ? new Promise((_resolve, reject) => { refusals.push(reject); }) : undefined);
       const refusals: ((why: Error) => void)[] = [];
@@ -598,7 +598,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(chips()).toEqual(["first.png", "second.png"]);
     });
 
-    it.fails("steers the turn that the first one started, which did not run at its own Enter (bug #6311)", async () => {
+    it("steers the turn that the first one started, which did not run at its own Enter (bug #6311)", async () => {
       storedPrefs.followUp = "steer";
       let answer = (_turn: unknown) => {};
       await open();
@@ -616,7 +616,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(toldBy("turn/start")).toHaveLength(1);
     });
 
-    it.fails("starts a turn when the one that ran at its Enter has ended, also before that is drawn (bug #6311)", async () => {
+    it("starts a turn when the one that ran at its Enter has ended, also before that is drawn (bug #6311)", async () => {
       const reservation = held("worktree/reservation");
       await openRunning();
       await write("Add a line to the changelog.");
@@ -632,7 +632,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(queued()).toEqual([]);
     });
 
-    it.fails("goes after a new chat's first message, which is not answered yet (bug #6311)", async () => {
+    it("goes after a new chat's first message, which is not answered yet (bug #6311)", async () => {
       let answer = (_turn: unknown) => {};
       await open();
       serverAnswers = (request) => (request.method === "turn/start" ? new Promise((resolve) => { answer = resolve; }) : undefined);
@@ -650,7 +650,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(requests.find((request) => request.method === "thread/queue/add")!.params.threadId).toBe("thread-new");
     });
 
-    it.fails("waits behind /init, whose turn it then finds (bug #6311)", async () => {
+    it("waits behind /init, whose turn it then finds (bug #6311)", async () => {
       const reservation = held("worktree/reservation");
       await open();
       await openChat();
@@ -667,7 +667,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(box().value).toBe("");
     });
 
-    it.fails("typed while a command waits for the checkout is not cleared with the command (bug #6311)", async () => {
+    it("typed while a command waits for the checkout is not cleared with the command (bug #6311)", async () => {
       const reservation = held("worktree/reservation");
       await open();
       await openChat();
@@ -679,7 +679,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
       expect(box().value).toBe("Then run the whole suite.");
     });
 
-    it.fails("typed while a picked command waits is kept when the command is refused (bug #6311)", async () => {
+    it("typed while a picked command waits is kept when the command is refused (bug #6311)", async () => {
       const reservation = held("worktree/reservation");
       await openRunning();
       await write("/init");
