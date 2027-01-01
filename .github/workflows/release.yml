@@ -162,6 +162,7 @@ jobs:
       RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
     with:
       rehearsal: ${{ inputs.draft }}
+      version: ${{ inputs.version }}
 
   validate:
     if: ${{ !inputs.winget_refresh && inputs.version != '0.9.12' }}
