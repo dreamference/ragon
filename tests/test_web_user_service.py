@@ -8,21 +8,28 @@ Accounts are a real accounts service, as the sign-in page needs one.
 Gated: RAGON_E2E_RAGON is the candidate binary. RAGON_E2E_REQUIRE=1 turns a missing gate into a failure.
 """
 
+import json
 import os
+import runpy
 import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
+from threading import Thread
 
 import pytest
+from test_e2e_node_pair import LOOPBACK, NODE_ID, pair_node
+from test_e2e_node_pair import tools as tools
+from test_e2e_node_pair import world as world
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
+from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
 REQUIRED = os.environ.get("RAGON_E2E_REQUIRE") == "1"
@@ -59,14 +66,9 @@ def _listening(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
-@pytest.fixture
-def user(tmp_path):
-    assert RAGON and Path(RAGON).is_file(), "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON is no file"
+@contextmanager
+def _private_systemd(tmp_path, *, extra_env=None):
     assert MANAGER.is_file(), "this machine has no systemd user manager"
-    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=lambda _l: None)
-    signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
-    accounts = AccountsService.server(AccountsOauth(store, signer, log=lambda _l: None), port=0)
-    threading.Thread(target=accounts.serve_forever, daemon=True).start()
 
     home = tmp_path / "home"
     units = home / ".config" / "systemd" / "user"
@@ -82,11 +84,11 @@ def user(tmp_path):
         for name, value in os.environ.items()
         if name != "DBUS_SESSION_BUS_ADDRESS" and not name.startswith(("XDG_", "SYSTEMD_"))
     }
+    env.update(extra_env or {})
     env.update(
         HOME=str(home),
         XDG_RUNTIME_DIR=str(runtime),
         SYSTEMD_UNIT_PATH=f"{units}:{stock}",
-        RAGON_ACCOUNTS_URL=f"http://127.0.0.1:{accounts.server_address[1]}",
     )
     log = (tmp_path / "manager.log").open("w")
     # A manager needs a control group it may write to, which a login session or a service does not
@@ -109,17 +111,7 @@ def user(tmp_path):
         )
         assert manager.poll() is None, (tmp_path / "manager.log").read_text()[-3000:]
 
-        def ragon(*args):
-            return subprocess.run(
-                [RAGON, "web", *args],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-
-        yield ragon
+        yield env
     finally:
         # SIGTERM reaches the manager's exit target: every service it runs is stopped first.
         manager.send_signal(signal.SIGTERM)
@@ -129,12 +121,49 @@ def user(tmp_path):
             manager.kill()
             manager.wait()
         log.close()
-        accounts.shutdown()
         # The manager keeps a folder nobody may open there, which would keep the rest from going.
         closed = runtime / "systemd" / "inaccessible" / "dir"
         if closed.is_dir():
             closed.chmod(0o700)
         shutil.rmtree(runtime, ignore_errors=True)
+
+
+@pytest.fixture
+def private_systemd(tmp_path):
+    with _private_systemd(tmp_path) as env:
+        yield env
+
+
+@pytest.fixture
+def user(tmp_path):
+    assert RAGON and Path(RAGON).is_file(), "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON is no file"
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=lambda _l: None)
+    signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
+    with AccountsService.server(
+        AccountsOauth(store, signer, log=lambda _l: None), port=0
+    ) as accounts:
+        thread = Thread(target=accounts.serve_forever)
+        thread.start()
+        try:
+            accounts_env = {
+                "RAGON_ACCOUNTS_URL": f"http://127.0.0.1:{accounts.server_address[1]}",
+            }
+            with _private_systemd(tmp_path, extra_env=accounts_env) as env:
+
+                def ragon(*args):
+                    return subprocess.run(
+                        [RAGON, "web", *args],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+
+                yield ragon
+        finally:
+            accounts.shutdown()
+            thread.join()
 
 
 def test_the_service_starts_serves_sign_in_stops_and_starts_again(claim, user):
@@ -165,3 +194,120 @@ def test_the_service_starts_serves_sign_in_stops_and_starts_again(claim, user):
     assert "not running" in status.stdout
 
     assert started() != first
+
+
+def _pair_loopback_primary(world):
+    pair_node(world)
+    # The disposable node has no LAN advertisement, so use a fixed loopback address.
+    record_path = world["known"].with_name(f"{NODE_ID}.json")
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record.update(address=LOOPBACK, address_fixed=True)
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.mark.skipif(
+    os.environ.get("RAGON_E2E_NIGHT") != "1", reason="requires a Night Shift-capable Linux runner"
+)
+@pytest.mark.loopback_ssh
+def test_a_night_task_runs_on_the_paired_primary_and_its_branch_comes_back(private_systemd, world):
+    _pair_loopback_primary(world)
+    client = world["client"]
+    node = world["node"]
+    repo = client / "repo"
+    repo.mkdir()
+    client_env = {
+        "HOME": str(client),
+        "PATH": f"{client / 'bin'}{os.pathsep}{os.defpath}",
+        "SSH_AUTH_SOCK": world["agent"],
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "LC_ALL": "C",
+    }
+
+    def run(args, *, env=client_env, cwd=repo, timeout=30):
+        result = subprocess.run(
+            args, env=env, cwd=cwd, timeout=timeout, capture_output=True, text=True, check=False
+        )
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        return result.stdout.strip()
+
+    run(["git", "init", "-q"])
+    run(["git", "config", "user.name", "Night Test"])
+    run(["git", "config", "user.email", "night@test"])
+    run(["git", "commit", "--allow-empty", "-qm", "base"])
+    base = run(["git", "rev-parse", "HEAD"])
+
+    queued = run(
+        [
+            RAGON,
+            "night",
+            "add",
+            "--on",
+            NODE_ID,
+            "--test",
+            "grep -qx worked-on-primary primary.txt",
+            "Write primary.txt",
+        ],
+        timeout=60,
+    )
+    (client_task,) = (client / ".ragon/night/tasks").glob("*.json")
+    sent = json.loads(client_task.read_text(encoding="utf-8"))
+    assert sent["status"] == "sent", f"{queued}\n{world['sshd_log'].read_text()[-2000:]}"
+    node_task = node / ".ragon/night/tasks" / client_task.name
+    assert json.loads(node_task.read_text(encoding="utf-8"))["status"] == "queued"
+
+    stub = Path(__file__).resolve().parents[1] / ".github/scripts/stub_model_server.py"
+    make_server = runpy.run_path(str(stub))["make_server"]
+    with make_server(0, command="echo worked-on-primary > primary.txt", metrics=True) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            model = f"http://{LOOPBACK}:{server.server_port}"
+            config = node / ".config/dreamference/config.toml"
+            installed = Path(CodexBrandedBuilder.executable_path(node))
+            installed.parent.mkdir(parents=True, exist_ok=True)
+            installed.symlink_to(RAGON)
+            config.write_text(
+                f'vllm_host = "{model}"\n'
+                'ragon_airgapped = "off"\n'
+                '[night]\nnodes = "none"\nbest_of = 1\nindex = false\nrefine = false\n',
+                encoding="utf-8",
+            )
+            run(
+                [
+                    str(world["tools"]["ragon-admin"]),
+                    "night",
+                    "run",
+                    "--minutes",
+                    "2",
+                    "--idle-minutes",
+                    "0",
+                ],
+                cwd=node,
+                env={
+                    **client_env,
+                    "HOME": str(node),
+                    "PATH": os.defpath,
+                    "XDG_RUNTIME_DIR": private_systemd["XDG_RUNTIME_DIR"],
+                    "RAGON_NIGHT_RAGON_BIN": RAGON,
+                    "DREAMFERENCE_VLLM_HOST": model,
+                },
+                timeout=150,
+            )
+        finally:
+            server.shutdown()
+            thread.join()
+
+    finished = json.loads(node_task.read_text(encoding="utf-8"))
+    assert finished["status"] == "done", (
+        finished,
+        [
+            log.read_text(encoding="utf-8", errors="replace")[-2000:]
+            for log in (node / ".ragon/night/logs").glob("*.jsonl")
+        ],
+    )
+    run([RAGON, "night", "list"], timeout=60)
+    received = json.loads(client_task.read_text(encoding="utf-8"))
+    assert received["status"] == "done", received
+    assert run(["git", "show", f"{sent['branch']}:primary.txt"]) == "worked-on-primary"
+    assert run(["git", "rev-parse", f"{sent['branch']}^"]) == base
+    assert run(["git", "rev-parse", "HEAD"]) == base
