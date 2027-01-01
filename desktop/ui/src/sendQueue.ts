@@ -1,6 +1,8 @@
 // The one queue of each chat for what is sent to it (tracker #6311). A message has left the composer when it gets here, and stays
 // here until the server has answered: the next one of its chat goes out only then. Messages that were not sent come back together
 // when the chat's queue is empty, in the order they were typed. No React here; App.tsx says how one is sent and where it comes back to.
+// In the desktop app the queue is the main process's, one for all windows (`AppSendQueue`); a page without one has its own (`SendQueue`).
+import type { QueuedFile, QueuedMessage, ReturnedMessage, SendTurn, Settled } from "../../electron/src/send-queue";
 
 /** A message that was not sent, and why. */
 export interface Refused<M> {
@@ -16,23 +18,35 @@ interface Lane<M> {
   refused: Refused<M>[];
 }
 
-export class SendQueue<M> {
-  private readonly lanes = new Map<string, Lane<M>>();
+/** What `deliver` gets: how to say which chat a new one became, and in the app the message's id and the turn that runs in its chat. */
+export interface Turn {
+  joins: (chat: string) => void;
+  id?: string;
+  running?: string | null;
+}
 
-  /** `giveBack` is the only way back for messages that were not sent. */
-  constructor(private readonly giveBack: (refused: Refused<M>[]) => void) {}
-
+export interface Sends<M> {
   /** Whether something sent to this chat is not answered yet. */
-  has(chat: string): boolean {
-    return this.lanes.has(chat);
-  }
-
+  has(chat: string): boolean;
   /**
    * Sends `message` after everything sent to `chat` before it; `chat` is null for one that starts a chat. `deliver` resolves with
    * the server's answer and throws when the message was not sent; it calls `joins` once the new chat is there, so that what is sent
    * to that chat waits too. Resolves when the message is settled.
    */
-  send(chat: string | null, message: M, deliver: (joins: (chat: string) => void) => Promise<void>): Promise<void> {
+  send(chat: string | null, message: M, deliver: (turn: Turn) => Promise<void>): Promise<void>;
+}
+
+export class SendQueue<M> implements Sends<M> {
+  private readonly lanes = new Map<string, Lane<M>>();
+
+  /** `giveBack` is the only way back for messages that were not sent. */
+  constructor(private readonly giveBack: (refused: Refused<M>[]) => void) {}
+
+  has(chat: string): boolean {
+    return this.lanes.has(chat);
+  }
+
+  send(chat: string | null, message: M, deliver: (turn: Turn) => Promise<void>): Promise<void> {
     const lane: Lane<M> = (chat !== null && this.lanes.get(chat)) || { held: 0, last: null, refused: [] };
     const joins = (joined: string) => { if (!this.lanes.has(joined)) this.lanes.set(joined, lane); };
     if (chat !== null) joins(chat);
@@ -41,7 +55,7 @@ export class SendQueue<M> {
     const settle = async () => {
       try {
         if (ahead) await ahead;
-        await deliver(joins);
+        await deliver({ joins });
       } catch (error) {
         lane.refused.push({ message, error });
       }
@@ -51,5 +65,102 @@ export class SendQueue<M> {
     };
     lane.last = settle();
     return lane.last;
+  }
+}
+
+/** The main process's side (bridge.ts `sendQueue`). */
+export interface Port {
+  put(message: QueuedMessage): Promise<SendTurn | null>;
+  files(id: string, files: QueuedFile[]): Promise<void>;
+  join(id: string, chat: string): Promise<void>;
+  settle(id: string, outcome: { error?: string | null }): Promise<Settled | null>;
+  take(): Promise<ReturnedMessage[] | null>;
+}
+
+/** What the page says about its messages. */
+export interface Kind<M> {
+  id(): string;
+  pack(message: M): Omit<QueuedMessage, "id" | "chat">;
+  /** The files with their bytes. */
+  packed(message: M): Promise<QueuedFile[]>;
+  /** One that another window wrote. */
+  unpack(returned: ReturnedMessage): M;
+  /** What to tell the user, or null when that was done. */
+  reason(error: unknown): string | null;
+  /** The reverse, for what comes back. */
+  error(reason: string | null): unknown;
+  giveBack(refused: Refused<M>[]): void;
+  /** The agent ended before it answered this one: it comes back when the agent is there again and has not got it. */
+  unsure(message: M): void;
+}
+
+/** The queue of the main process, as one window uses it. It may give this window what another one wrote, and another one what this wrote. */
+export class AppSendQueue<M> implements Sends<M> {
+  private readonly chats = new Map<string, number>();
+  /** This window's own messages that were not sent, until they come back to it. */
+  private readonly mine = new Map<string, M>();
+
+  constructor(private readonly port: Port, private readonly kind: Kind<M>) {}
+
+  has(chat: string): boolean {
+    return this.chats.has(chat);
+  }
+
+  async send(chat: string | null, message: M, deliver: (turn: Turn) => Promise<void>): Promise<void> {
+    const { port, kind } = this;
+    const id = kind.id();
+    const held = new Set<string>();
+    const holds = (name: string) => {
+      if (held.has(name)) return;
+      held.add(name);
+      this.chats.set(name, (this.chats.get(name) ?? 0) + 1);
+    };
+    if (chat !== null) holds(chat);
+    const queued: QueuedMessage = { id, chat, ...kind.pack(message) };
+    let taken = false;
+    let failed: { error: unknown } | null = null;
+    try {
+      const turn = port.put(queued);
+      // The words are there at once; the bytes of its files follow. Without them another window says which file is missing.
+      if (queued.files.length) void kind.packed(message).then((files) => port.files(id, files)).catch(() => undefined);
+      const running = (await turn)?.turn ?? null;
+      taken = true;
+      await deliver({ id, running, joins: (joined) => { holds(joined); void port.join(id, joined).catch(() => undefined); } });
+    } catch (error) {
+      failed = { error };
+    }
+    try {
+      // One that the main process did not take is only here.
+      if (!taken) return kind.giveBack([{ message, error: failed!.error }]);
+      if (failed) this.mine.set(id, message);
+      const settled = await port.settle(id, failed ? { error: kind.reason(failed.error) } : {});
+      if (!settled) throw new Error("the app's queue did not answer");
+      if (settled.unsure) kind.unsure(message);
+      this.back(settled.back);
+    } catch {
+      this.mine.delete(id);
+      // One that was sent is settled in any case.
+      if (failed) kind.giveBack([{ message, error: failed.error }]);
+    } finally {
+      for (const name of held) {
+        const left = this.chats.get(name)! - 1;
+        if (left) this.chats.set(name, left);
+        else this.chats.delete(name);
+      }
+    }
+  }
+
+  /** Takes what came back for this window since. */
+  async take(): Promise<void> {
+    this.back(await this.port.take() ?? []);
+  }
+
+  private back(returned: ReturnedMessage[]): void {
+    if (!returned.length) return;
+    this.kind.giveBack(returned.map((one) => {
+      const own = this.mine.get(one.id);
+      this.mine.delete(one.id);
+      return { message: own ?? this.kind.unpack(one), error: this.kind.error(one.error) };
+    }));
   }
 }

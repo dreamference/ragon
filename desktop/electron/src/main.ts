@@ -93,6 +93,9 @@ import { openWork } from "./work";
 import { themeChoice, windowColours, type Theme } from "./theme";
 import { releaseVersion } from "./version";
 
+/** How long the last window waits, out of sight, for what was sent from it. */
+const LAST_SENDS_MS = 10_000;
+
 export interface MainOptions {
   /** What `ragon app` asked for: Work with a folder or thread, or `null` for Ask. */
   work: WorkTarget | null;
@@ -291,15 +294,29 @@ export async function main(options: MainOptions): Promise<void> {
     // Settings › General: closing the last full window can leave the app in the tray (DESKTOP_PARITY_CLAUDE
     // §4.2), so Quick Entry and running turns go on; off by default, and never in the audit's session.
     // Quit (Ctrl+Q, the tray, the menu, a signal) still ends everything. Any other window just closes.
+    let held = false;
     win.on("close", (event) => {
-      if (opening.kind !== "full") return;
-      const others = [...appWindows.values()].some((entry) => entry.kind === "full" && entry.win !== win && alive(entry.win));
-      if (!quitting && !others && options.audit === null && prefs.read().keepInTray === true) {
+      const open = [...appWindows.values()].filter((entry) => entry.win !== win && alive(entry.win));
+      const others = open.some((entry) => entry.kind === "full");
+      if (opening.kind === "full" && !quitting && !others && options.audit === null && prefs.read().keepInTray === true) {
         event.preventDefault();
         win.hide();
         return;
       }
-      if (options.audit === null) session.closing(key, quitting || !others);
+      // The app ends with its last window. What was sent from it goes to the agent first; if it does not, the window is there again with it.
+      if (!quitting && !open.length && options.audit === null && hub.sends.busy && !held) {
+        event.preventDefault();
+        held = true;
+        win.hide();
+        void hub.sends.sent(LAST_SENDS_MS).then((sent) => {
+          if (!alive(win)) return;
+          if (sent) return win.close();
+          win.show();
+          held = hub.sends.busy;
+        });
+        return;
+      }
+      if (opening.kind === "full" && options.audit === null) session.closing(key, quitting || !others);
     });
     win.on("closed", () => {
       closeSshProject(id);
@@ -940,6 +957,17 @@ export function createMessageHandler({
     owner: BrowserWindow; operation: "move" | "use" | "cleanup"; thread: string | null; roots: string[];
     moving: boolean; release: () => void;
   }>();
+  // Every window is told when something came back for it: it takes it then.
+  hub.sends.changed = sendWindows;
+  /** Whether the server has the message `id`: in the chat's turns, or still in its queue. */
+  const hasMessage = async (threadId: string, id: string): Promise<boolean | null> => {
+    const [read, queue] = (await Promise.all([
+      server.request("thread/read", { threadId, includeTurns: true }), server.request("thread/queue/list", { threadId }),
+    ])) as [{ result?: { thread?: { turns?: { items?: { clientId?: unknown }[] }[] } } }, { result?: { data?: { clientUserMessageId?: unknown }[] } }];
+    const turns = read.result?.thread?.turns;
+    if (turns?.some((turn) => turn.items?.some((item) => item.clientId === id)) || queue.result?.data?.some((item) => item.clientUserMessageId === id)) return true;
+    return turns && queue.result?.data ? false : null;
+  };
   const rootKey = (root: string) => process.platform === "win32" ? path.normalize(root).toLowerCase() : root;
   return async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
@@ -1009,7 +1037,10 @@ export function createMessageHandler({
           // The app-server serializes config/read with both writes. Holding dispatch here also
           // prevents a write submitted after that read from running while Git removes a checkout.
           if (method === "config/value/write" || method === "config/batchWrite") await worktreeCleanup.serialize(send);
-          else await send();
+          else await send().catch((error: unknown) => {
+            hub.sends.notAsked((request as { id?: unknown }).id);
+            throw error;
+          });
         }
         // The page answered a request for the user (an approval): the pet stops waiting on it.
         const sent = message.message as { id?: unknown; method?: unknown; result?: unknown; error?: unknown };
@@ -1395,6 +1426,12 @@ export function createMessageHandler({
           ended();
         }
       }
+      case "send-queue/put":
+      case "send-queue/files":
+      case "send-queue/join":
+      case "send-queue/settle":
+      case "send-queue/take":
+        return hub.sends.handle(String(own.webContents.id), message, hasMessage);
       case "worktree/reservation": {
         const previous = message.reservation ? checkoutReservations.get(message.reservation) : undefined;
         if (message.operation === "release") {
@@ -1403,6 +1440,9 @@ export function createMessageHandler({
         }
         if (message.reservation && (previous?.owner !== own || previous.operation !== message.operation)) {
           throw new Error("The checkout reservation has ended.");
+        }
+        if (message.operation === "move" && message.thread && hub.sends.has(message.thread)) {
+          throw new Error("Stop the turn in this checkout before handing the chat off.");
         }
         const roots = message.roots.map(rootKey);
         for (const [id, entry] of checkoutReservations) {

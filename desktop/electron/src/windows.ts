@@ -13,6 +13,8 @@
 // so two windows can never both send. No Electron here: windows.test.ts runs the routing cases of
 // windows.vectors.json through it and the policy together.
 
+import { SendQueues } from "./send-queue";
+
 type Json = Record<string, unknown>;
 
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -30,6 +32,11 @@ export interface Delivery {
 
 export class RequestRouter {
   private initialized: unknown = null;
+
+  /** Whether the server has answered an `initialize`. */
+  get ready(): boolean {
+    return this.initialized !== null;
+  }
 
   /**
    * A window's outgoing message, ready for the server: a request's id tagged with the window;
@@ -133,6 +140,8 @@ export interface WindowsState {
   owners: Record<string, string>;
   /** The window that answers the server's requests for a thread no window owns (the most recent full window), or null. */
   fallback: string | null;
+  /** Messages that were not sent wait for this window to take them (send-queue.ts); absent when there are none. */
+  returned?: true;
 }
 
 interface Entry {
@@ -154,6 +163,10 @@ export class WindowHub {
   private readonly owners = new Map<string, string>();
   /** The server's requests waiting for an answer, by id (as JSON), with the thread each is about. */
   private readonly asked = new Map<string, string>();
+  /** What the windows sent and the server has not answered yet. */
+  readonly sends = new SendQueues({
+    open: (window) => this.windows.has(window), owner: (thread) => this.owner(thread), front: () => this.mostRecent(),
+  });
 
   /** A window opened. */
   open(id: string, kind: WindowKind): void {
@@ -166,6 +179,7 @@ export class WindowHub {
     this.windows.delete(id);
     this.order = this.order.filter((entry) => entry !== id);
     for (const [thread, owner] of [...this.owners]) if (owner === id) this.release(thread);
+    this.sends.closed(id);
   }
 
   /** A window came to the front. */
@@ -220,7 +234,8 @@ export class WindowHub {
 
   /** What window `id` is told. */
   state(id: string): WindowsState {
-    return { self: id, owners: Object.fromEntries(this.owners), fallback: this.mostRecent(["full", "popout"]) };
+    return { self: id, owners: Object.fromEntries(this.owners), fallback: this.mostRecent(["full", "popout"]),
+      ...(this.sends.waitsFor(id) ? { returned: true as const } : {}) };
   }
 
   private release(thread: string): void {
@@ -238,16 +253,18 @@ export class WindowHub {
   /**
    * A window's message for the server, routed (`RequestRouter.outgoing`); throws when the window
    * may not send it: a composer method or an answer about a thread whose composer is elsewhere.
+   * Only a message that this window had sent while it had the composer still goes, in its turn (send-queue.ts).
    */
   outgoing(id: string, message: unknown): { send: unknown | null; reply: unknown | null } {
     const entry = this.windows.get(id);
     if (!entry) throw new Error("only the app's windows talk to the agent");
+    const sent = isObject(message) ? this.sends.carried(id, message) : null;
     if (isObject(message)) {
       const method = typeof message.method === "string" ? message.method : null;
       if (method !== null && COMPOSER_METHODS.has(method)) {
         const thread = threadOf(message);
         const owner = thread === null ? null : this.owners.get(thread);
-        if (thread !== null && owner !== undefined && owner !== null && owner !== id) {
+        if (thread !== null && owner !== undefined && owner !== null && owner !== id && !sent) {
           throw new Error(`the composer of this thread is in another window: ${method} is sent from there`);
         }
       }
@@ -261,7 +278,9 @@ export class WindowHub {
         }
       }
     }
-    return this.router.outgoing(id, message);
+    const routed = this.router.outgoing(id, message);
+    if (sent && isObject(routed.send)) this.sends.asks(sent, routed.send.method, routed.send.id);
+    return routed;
   }
 
   /** Where a message from the server goes, and as what; remembers which thread each server request is about. */
@@ -274,12 +293,16 @@ export class WindowHub {
         this.asked.delete(JSON.stringify(message.params.requestId));
       }
     }
-    return this.router.incoming(message);
+    if (isObject(message)) this.sends.hears(message);
+    const delivery = this.router.incoming(message);
+    if (this.router.ready) this.sends.serverBack();
+    return delivery;
   }
 
   /** The server went away: routing starts again; who shows what stays. */
   reset(): void {
     this.router.reset();
     this.asked.clear();
+    this.sends.serverGone();
   }
 }

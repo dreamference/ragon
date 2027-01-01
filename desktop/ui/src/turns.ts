@@ -49,6 +49,8 @@ export interface SendOptions {
   cwd?: string | null;
   /** Plan mode (§2.3), from composer.ts `collaborationMode`. */
   collaborationMode?: CollaborationMode | null;
+  /** The message's own id, which the server keeps with it. */
+  messageId?: string;
   /** Told the turn the message started, from the server's answer: its `turn/started` may come later. */
   onStarted?: (turn: Turn) => void;
 }
@@ -63,17 +65,19 @@ export function clientMessageId(): string {
 
 export async function sendMessage(client: RpcClient, options: SendOptions): Promise<Sent> {
   const { threadId, activeTurnId, input } = options;
+  const own = options.messageId ? { clientUserMessageId: options.messageId } : {};
   if (activeTurnId) {
     if (options.followUp === "queue") {
-      await client.request("thread/queue/add", { threadId, input, clientUserMessageId: clientMessageId() });
+      await client.request("thread/queue/add", { threadId, input, clientUserMessageId: options.messageId ?? clientMessageId() });
       return "queued";
     }
-    await client.request("turn/steer", { threadId, input, expectedTurnId: activeTurnId });
+    await client.request("turn/steer", { threadId, input, expectedTurnId: activeTurnId, ...own });
     return "steered";
   }
   const answer = await client.request("turn/start", {
     threadId,
     input,
+    ...own,
     ...(options.permissions ? { permissions: options.permissions } : {}),
     ...(options.effort ? { effort: options.effort } : {}),
     ...(options.model ? { model: options.model } : {}),

@@ -110,6 +110,8 @@ export type FromView =
   | { type: "worktree/branch"; checkout: string; name: string }
   | { type: "worktree/reservation"; operation: "move" | "use"; thread: string | null; roots: string[]; reservation?: string }
   | { type: "worktree/reservation"; operation: "release"; reservation: string }
+  /** What was sent to a chat and is not answered yet (send-queue.ts). */
+  | import("./send-queue").SendQueueMessage
   | { type: "worktree/handoff"; direction: "toLocal" | "toWorktree"; worktree: string | null; local: string; root: string | null; thread: string; reservation?: string }
   | { type: "handoff/enabled" }
   | { type: "handoff/interrupted" }

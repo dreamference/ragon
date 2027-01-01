@@ -415,6 +415,21 @@
   "recall/write": {
    "ide": "none"
   },
+  "send-queue/files": {
+   "ide": "none"
+  },
+  "send-queue/join": {
+   "ide": "none"
+  },
+  "send-queue/put": {
+   "ide": "none"
+  },
+  "send-queue/settle": {
+   "ide": "none"
+  },
+  "send-queue/take": {
+   "ide": "none"
+  },
   "ssh-project/close": {
    "ide": "none"
   },
