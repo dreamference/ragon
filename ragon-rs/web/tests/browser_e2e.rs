@@ -1652,15 +1652,20 @@ async fn run_row_44_real_server_replay(surface: &'static str) {
                         .filter_map(|m| m["content"].as_str())
                         .filter(|c| !c.contains("CHECK FAILED"))
                         .collect();
-                    let asked_user = user_turns.last().copied().unwrap_or_default().to_string();
+                    // The prompt also quotes the prior question after the page data.
+                    let asked_user = user_turns.last()
+                        .and_then(|prompt| prompt.strip_prefix("QUESTION:\n"))
+                        .and_then(|prompt| prompt.split_once("\n\nPAGE DATA "))
+                        .expect("the Ask prompt starts with the current question")
+                        .0;
                     if !last_raw.contains("CHECK FAILED") {
-                        recorded_calls.lock().unwrap().push((user_turns.len(), asked_user.clone()));
+                        recorded_calls.lock().unwrap().push((user_turns.len(), asked_user.to_string()));
                     }
-                    let content = if asked_user.contains("Is the forge running?") {
+                    let content = if asked_user == "Is the forge running?" {
                         r#"{"answer":"The forge is off."}"#.to_string()
-                    } else if asked_user.contains("Do not enable it here.") {
+                    } else if asked_user == "Do not enable it here." {
                         r#"{"answer":"Nothing was enabled."}"#.to_string()
-                    } else if asked_user.contains("What does wipe do when removing a node?") {
+                    } else if asked_user == "What does wipe do when removing a node?" {
                         r#"{"answer":"Erase node data wipes local node state during removal."}"#.to_string()
                     } else {
                         format!(
@@ -2319,6 +2324,11 @@ async fn admin_s_page_asks_reviews_confirms_and_runs_on_the_real_server_and_rago
     let modules = env("RAGON_BROWSER_E2E_MODULES")
         .expect("RAGON_BROWSER_E2E_MODULES names a folder with node_modules/playwright");
     let mut node = AskNode::start().await;
+    // The browser sends seven write-bucket requests without waiting for a refill.
+    // Give this flow just enough capacity to exercise both actions at any speed.
+    let mut limits = ragon_web_server::admin::ratelimit::Limits::default();
+    limits.writes.burst = 7;
+    node.served.admin.set_rate_limits(limits);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let serving = tokio::spawn(server::serve(
         node.served.clone(),
