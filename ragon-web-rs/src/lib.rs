@@ -26,6 +26,7 @@ pub mod rank;
 pub mod read;
 pub mod search;
 pub mod share_links;
+mod trust;
 
 use std::time::Duration;
 
@@ -115,6 +116,7 @@ fn agent_within(
 ) -> ureq::AgentBuilder {
     let builder = ureq::AgentBuilder::new()
         .user_agent(USER_AGENT)
+        .tls_connector(std::sync::Arc::new(trust::ComputerTrust))
         .timeout_connect(REQUEST_TIMEOUT)
         .timeout_read(REQUEST_TIMEOUT)
         .timeout(deadline)

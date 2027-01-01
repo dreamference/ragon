@@ -50,7 +50,6 @@ fn printed(output: &Output) -> String {
 }
 
 #[test]
-#[ignore = "bug #5518"]
 fn a_page_is_read_through_a_proxy_whose_certificate_the_computer_trusts() {
     let (company, folder) = (Company::new("Company"), tempfile::tempdir().unwrap());
     let proxy = company.inspecting_proxy("text/html", b"<p>The company handbook</p>");
@@ -65,7 +64,6 @@ fn a_page_is_read_through_a_proxy_whose_certificate_the_computer_trusts() {
 }
 
 #[test]
-#[ignore = "bug #5518"]
 fn a_pdf_is_downloaded_through_a_proxy_whose_certificate_the_computer_trusts() {
     let (company, folder) = (Company::new("Company"), tempfile::tempdir().unwrap());
     let proxy = company.inspecting_proxy("application/pdf", b"%PDF-1.4 handbook");
