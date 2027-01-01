@@ -34,7 +34,7 @@ pub struct RunSpec {
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
     /// What it reads; nothing when `None`.
-    pub stdin: Option<String>,
+    pub stdin: Option<Vec<u8>>,
     pub timeout_s: u64,
     /// Run in `ragon-batch.slice` at `nice 10`.
     pub batch: bool,
@@ -198,9 +198,9 @@ impl Runner for SystemRunner {
         let mut contained =
             Contained::spawn(&mut cmd).map_err(failed)?;
         let child = contained.child();
-        if let (Some(mut to), Some(text)) = (child.stdin.take(), spec.stdin.clone()) {
+        if let (Some(mut to), Some(bytes)) = (child.stdin.take(), spec.stdin.clone()) {
             // A command that ends before it has read all of it is no error.
-            std::thread::spawn(move || to.write_all(text.as_bytes()));
+            std::thread::spawn(move || to.write_all(&bytes));
         }
         let tail = Arc::new(Mutex::new(Vec::new()));
         let keep = if program == "git" {
@@ -540,6 +540,26 @@ pub fn git_alone(dir: &Path, args: &[&str]) -> Result<String, String> {
         return Err(tail_of(&said, 3, 300).0);
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The bytes of the file `path` at `HEAD`, whatever their number; `None` when there is no such file.
+pub fn committed(worktree: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let git = |args: &[&str]| {
+        let failed = |why: String| format!("{path} at HEAD cannot be read: {why}");
+        let mut cmd = ragon_safegit::command(worktree, args).map_err(|e| failed(e.to_string()))?;
+        // A path is that path, as in [`git`].
+        cmd.env("GIT_LITERAL_PATHSPECS", "1");
+        let out = ragon_safegit::run(cmd, ragon_safegit::DEFAULT_TIMEOUT).map_err(|e| failed(e.to_string()))?;
+        if !out.status.success() {
+            return Err(failed(tail_of(&String::from_utf8_lossy(&out.stderr), 3, 300).0));
+        }
+        Ok(out.stdout)
+    };
+    let listed = git(&["ls-tree", "-z", "HEAD", "--", path])?;
+    let listed = String::from_utf8_lossy(&listed);
+    // `<mode> blob <object>`, a tab and the path.
+    let object = listed.split_once('\t').and_then(|(entry, _)| entry.split_once(" blob "));
+    object.map(|(_, object)| git(&["cat-file", "blob", object])).transpose()
 }
 
 /// Everything git tracks in `worktree`.
@@ -919,7 +939,7 @@ pub(crate) mod tests {
             return;
         }
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let mut runner = Command::new(exe)
             .args(args)

@@ -1,4 +1,5 @@
 # est_minutes=12 needs=none platform=windows scope=platform-specific tools=cargo,git,tar.exe
+# RUN_KIT: the Windows x64 kit of the same head. Its ragon.exe is the sandbox that is run.
 # covers: The delegate crate's own Windows tests, then `run_test` in the kit's real sandbox, from a folder whose name holds a space, a quote, an ampersand and a percent sign.
 # The sandbox is the unelevated one in a home of its own: no account and no policy of the machine is made.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
@@ -22,7 +23,8 @@ Invoke-IssueRun '6128' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
     $manifest = Join-Path $checkout 'ragon-rs/delegate/Cargo.toml'
     foreach ($testName in @('exec::tests::a_windows_without_sh_and_true_runs_what_the_sandbox_is_asked_for',
             'exec::tests::on_windows_the_sandbox_is_asked_for_windows_own_programs',
-            'task::tests::the_findings_at_head_come_without_a_posix_shell')) {
+            'task::tests::the_findings_at_head_come_without_a_posix_shell',
+            'task::tests::a_file_at_head_that_cannot_be_read_is_no_new_file')) {
         $log = ($testName -split '::')[-1] + '.log'
         Invoke-Logged $log cargo @('test', '--manifest-path', $manifest, '--lib', $testName, '--', '--exact')
         $testLog = Join-Path $evidence $log
@@ -42,7 +44,7 @@ Invoke-IssueRun '6128' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
         "[package]`nname = `"probe`"`nversion = `"0.1.0`"`nedition = `"2021`"`n")
     [IO.File]::WriteAllText((Join-Path $src 'lib.rs'),
         "#[test]`nfn it_passes() {}`n#[test]`nfn it_fails() { panic!() }`n")
-    $git = @('-C', $main, '-c', 'user.name=t', '-c', 'user.email=t@example.com')
+    $git = @('-C', $main, '-c', 'user.name=t', '-c', "user.email=$([guid]::NewGuid().ToString('N'))")
     Invoke-Logged 'git-init.log' git ($git + @('init', '-q'))
     Invoke-Logged 'git-add.log' git ($git + @('add', '-A'))
     Invoke-Logged 'git-commit.log' git ($git + @('commit', '-q', '-m', 'base'))
@@ -54,6 +56,12 @@ Invoke-IssueRun '6128' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
     [IO.File]::WriteAllText((Join-Path $env:CODEX_HOME 'config.toml'), "[windows]`nsandbox = `"unelevated`"`n")
     $env:DREAMFERENCE_DELEGATE_RAGON = $ragon
     try {
+        # The test makes its own checkout and sends the file at HEAD through the sandbox.
+        $testName = 'task::tests::the_findings_at_head_come_through_the_real_sandbox'
+        Invoke-Logged 'sandbox-baseline.log' cargo @('test', '--manifest-path', $manifest, '--lib', $testName, '--', '--exact', '--ignored')
+        if (!(Select-String -Path (Join-Path $evidence 'sandbox-baseline.log') -SimpleMatch -Quiet "test $testName ... ok")) {
+            throw "Expected $testName to pass"
+        }
         foreach ($case in @(@('it_passes', 0), @('it_fails', 101))) {
             $log = Join-Path $evidence "sandbox-$($case[0]).log"
             $preference = $ErrorActionPreference

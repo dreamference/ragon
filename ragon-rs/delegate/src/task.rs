@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::copy::{Change, Changes, Source, seen_by_git, show_new};
 use crate::exclude::{Rules, acceptance_file_change, dependency_change, is_manifest, lockfile};
 use crate::exec::{
-    GitFolders, RunSpec, Runner, Submodules, Tracked, delegate_ragon_bin, git, git_file,
+    GitFolders, RunSpec, Runner, Submodules, Tracked, committed, delegate_ragon_bin, git, git_file,
     in_sandbox, linked_worktree, parse_numstat, sandbox_check, sandbox_env, sandboxed, status_entries, tail_of,
     tracked, venv_tool,
 };
@@ -1459,7 +1459,7 @@ fn ruff_baseline(
     ruff: &str,
     path: &str,
 ) -> Result<Vec<(String, String)>, String> {
-    let Ok(text) = git(runner, wt, &["cat-file", "blob", &format!("HEAD:{path}")]) else {
+    let Some(bytes) = committed(wt, path)? else {
         return Ok(vec![]);
     };
     let argv = [ruff, "check", "--output-format=concise", "--stdin-filename", path, "-"].map(String::from);
@@ -1467,7 +1467,7 @@ fn ruff_baseline(
         argv: in_sandbox(&env.ragon_bin, wt, &argv),
         cwd: wt.to_path_buf(),
         env: sandbox_env(),
-        stdin: Some(text),
+        stdin: Some(bytes),
         timeout_s: 120,
         batch: false,
         disposable: true,
