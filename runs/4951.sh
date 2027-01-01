@@ -34,8 +34,8 @@ fixture=$(mktemp -d)
 tar -xf "$fixture/source.tar" -C "$fixture"
 chmod -R u+w "$fixture/desktop" "$fixture/ragon-rs"
 export ELECTRON_SKIP_BINARY_DOWNLOAD=1
-(cd "$fixture/desktop/electron" && npm ci --no-audit --no-fund)
-(cd "$fixture/desktop/ui" && npm ci --no-audit --no-fund)
+(cd "$fixture/desktop/electron" && npm ci --ignore-scripts --no-audit --no-fund)
+(cd "$fixture/desktop/ui" && npm ci --ignore-scripts --no-audit --no-fund)
 # All are run whatever the first one says, and any failing fails this.
 rc=0
 # Run the named regressions and the standalone-chat guard from the large file.

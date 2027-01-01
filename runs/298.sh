@@ -22,7 +22,7 @@ web=$(RUSTC_WRAPPER= desktop/electron/e2e/real/build-web.sh "$PWD" "$fixture/web
 cd "$fixture/source/desktop/ui"
 install_js > "$RUN_EVIDENCE/npm-ui.log" 2>&1
 cd "$fixture/source/desktop/electron"
-npm ci --no-audit --no-fund > "$RUN_EVIDENCE/npm-electron.log" 2>&1
+npm ci --ignore-scripts --no-audit --no-fund > "$RUN_EVIDENCE/npm-electron.log" 2>&1
 npm run package > "$RUN_EVIDENCE/package.log" 2>&1
 prepare_scripted_electron() {
     node node_modules/electron/install.js > "$RUN_EVIDENCE/electron-runtime.log" 2>&1

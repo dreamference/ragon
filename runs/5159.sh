@@ -6,7 +6,10 @@ start_run 5159 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source desktop/electron
 cd "$fixture/source/desktop/electron"
 unset ELECTRON_SKIP_BINARY_DOWNLOAD ELECTRON_OVERRIDE_DIST_PATH
-npm ci --no-audit --no-fund > "$RUN_EVIDENCE/npm.log" 2>&1 ||
+npm ci --ignore-scripts --no-audit --no-fund > "$RUN_EVIDENCE/npm.log" 2>&1 ||
+    { tail -n 25 "$RUN_EVIDENCE/npm.log"; exit 1; }
+
+npm run setup:electron >> "$RUN_EVIDENCE/npm.log" 2>&1 ||
     { tail -n 25 "$RUN_EVIDENCE/npm.log"; exit 1; }
 
 # Check the installed files directly. Importing Electron here would trigger its lazy installer.
@@ -17,7 +20,7 @@ const path = require("node:path");
 const electron = path.dirname(require.resolve("electron/package.json"));
 const marker = path.join(electron, "path.txt");
 if (!fs.existsSync(marker)) {
-  console.error("npm ci left Electron's runtime uninstalled");
+  console.error("the verified setup left Electron's runtime uninstalled");
   process.exit(1);
 }
 const executable = fs.readFileSync(marker, "utf8").trim();

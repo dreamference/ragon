@@ -3651,3 +3651,8 @@
 /tests/test_dependency_locks.py @dreamference/quality
 /dreamference/cli/code_index_pins/.npmrc @dreamference/agent
 /ragon-rs/desk-env/pins/.npmrc @dreamference/agent
+/desktop/electron/.npmrc @dreamference/desktop
+/desktop/electron/scripts/setup-electron.cjs @dreamference/desktop
+/desktop/ui/.npmrc @dreamference/desktop
+/ide/vscode/.npmrc @dreamference/desktop
+/ide/vscode/scripts/setup-signer.cjs @dreamference/desktop

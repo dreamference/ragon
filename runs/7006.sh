@@ -8,7 +8,7 @@ start_run 7006 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 
 copy_source desktop ide/vscode ragon-rs/web/policy.json ragon-rs/web/admin-rest.json ragon-rs/web/vectors contracts
 cd "$fixture/source/ide/vscode"
-npm ci --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1
+npm ci --ignore-scripts --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1
 pattern="writeAirgappedDefault|container request and applied diff cross the session transport|\.cmd through the system's shell"
 ./node_modules/.bin/vitest run src/airgap-cli.test.ts src/extension.test.ts src/node.test.ts src/session.test.ts \
     --maxWorkers=2 -t "$pattern" --reporter=json --outputFile="$RUN_EVIDENCE/vitest.json" \

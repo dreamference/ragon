@@ -18,7 +18,7 @@ head=$(git -C "$repo" rev-parse HEAD)
 [[ "${RUN_ISSUE:-5921}" == 5921 && "${RUN_HEAD:-$head}" == "$head" ]]
 cd "$repo/desktop/ui"
 if [[ ! -x node_modules/.bin/vitest ]]; then
-    npm ci --no-audit --no-fund
+    npm ci --ignore-scripts --no-audit --no-fund
 fi
 npm test -- src/appWorktrees.test.tsx -t "browser profile and logout"
 result=PASS

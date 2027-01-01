@@ -15,7 +15,7 @@ trap 'printf "RUN-RESULT issue=6449 result=%s platform=%s head=%s needs=none\n" 
 
 cd "$root/desktop/electron"
 if [[ ! -x node_modules/.bin/vitest ]]; then
-    ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund
+    ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund
 fi
 npm test -- src/git.test.ts -t discard_refuses_a_tracked_case_alias
 result=PASS

@@ -9,12 +9,12 @@
   "main": ".vite/build/early-bootstrap.cjs",
   "desktopName": "ragon.desktop",
   "scripts": {
-    "postinstall": "node -e \"if (!process.env.ELECTRON_SKIP_BINARY_DOWNLOAD && !process.env.ELECTRON_OVERRIDE_DIST_PATH && process.env.NODE_ENV !== 'production') require('./node_modules/electron/install.js')\"",
+    "setup:electron": "node scripts/setup-electron.cjs",
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
     "test:bundles": "vitest run -c vitest.bundles.config.ts",
     "e2e": "playwright test -c e2e/playwright.config.ts",
-    "start": "electron-forge start",
+    "start": "npm run setup:electron && electron-forge start",
     "package": "electron-forge package",
     "make": "electron-forge make"
   },
