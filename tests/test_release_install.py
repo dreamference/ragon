@@ -4742,6 +4742,69 @@ def test_a_node_install_stops_on_short_disk_before_the_model_and_no_model_only_w
     assert "more free disk" in warned.stdout
 
 
+@pytest.mark.xfail(strict=True, reason="bug #7007: an update budgets for the cached model again")
+def test_node_update_budgets_only_for_missing_default_model_downloads(tmp_path, release_server):
+    from dreamference.hardware.model_matrix_registry import (
+        DEFAULT_MODEL_ALIAS,
+        RELEASE_HOSTED_MODELS,
+        ModelMatrixRegistry,
+    )
+    from scripts import fit_embed, fit_table
+
+    registry = ModelMatrixRegistry
+    install_dir = tmp_path / "install"
+    install_dir.mkdir()
+    (install_dir / "VERSION").write_text("v9.9.8\n", encoding="utf-8")
+    hub = tmp_path / "hub-cache"
+    repo = registry.resolve_hf_repo(DEFAULT_MODEL_ALIAS)
+    revision = registry.pinned_revision(DEFAULT_MODEL_ALIAS)
+    assert revision is not None
+    snapshot = hub / ("models--" + repo.replace("/", "--")) / "snapshots" / revision
+    snapshot.mkdir(parents=True)
+    for name in ("config.json", "tokenizer.json", "model.safetensors"):
+        (snapshot / name).write_bytes(b"{}")
+    for repo, source in RELEASE_HOSTED_MODELS.items():
+        repo_dir = hub / ("models--" + repo.replace("/", "--"))
+        folder = repo_dir / "snapshots" / source["revision"]
+        folder.mkdir(parents=True)
+        (repo_dir / "blobs").mkdir()
+        for name, pin in source["files"].items():
+            blob = repo_dir / "blobs" / pin["sha256"]
+            with blob.open("wb") as stream:
+                stream.truncate(fit_table.HOSTED_ASSET_BYTES[pin["url"].rsplit("/", 1)[-1]])
+            (folder / name).symlink_to(Path("../../blobs") / blob.name)
+    fixtures = tmp_path / "disk"
+    shutil.copytree(FIT_FIXTURES / "gb10-linux", fixtures)
+    (fixtures / "df").write_text(
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+        "fixture 976490576 934547536 41943040 95% /\n",
+        encoding="utf-8",
+    )
+    fit, _ = fit_embed.build_assets(fit_embed.TABLE_PATH, "9.9.9", tmp_path / "dist")
+    assets = node_release()
+    assets["fit.sh"] = fit.read_bytes()
+    result = run_install(
+        tmp_path,
+        release_server(sign(assets)),
+        "--role",
+        "node",
+        "--no-host-setup",
+        "--no-advertise",
+        "--no-app",
+        gpu="NVIDIA GB10",
+        env_extra={
+            **DOCKER_USER,
+            "HF_HUB_CACHE": str(hub),
+            "RAGON_FIT_FIXTURES": str(fixtures),
+            "RAGON_INSTALL_DIR": str(install_dir),
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (install_dir / "VERSION").read_text(encoding="utf-8").strip() == "v9.9.9"
+    assert "model download" in admin_calls(tmp_path)
+    assert "server start" in admin_calls(tmp_path)
+
+
 @pytest.mark.parametrize("answers, request_code", [("1\n", "0"), ("2\n", "0"), ("2\n", "4")])
 def test_a_short_disk_stops_only_a_machine_that_downloads_the_model_now(
     tmp_path, release_server, answers, request_code
