@@ -149,7 +149,7 @@ export const ENGLISH: Record<string, string> = {
   BadName: "Usernames are 1-32 letters, digits, '.', '_' or '-'.",
   ContinueAction: "Continue",
   CompanyCancel: "Cancel",
-  CompanyCode: "Check that this code is shown on the page that opened in your browser: {0}",
+  CompanyCode: "Enter this code on the page that opened in your browser: {0}",
   CompanyInvalidReply: "The server's sign-in reply could not be read.",
   CouldNotStart: "Could not start the sign-in.",
   CompanyDenied: "The company sign-in was refused or cancelled.",

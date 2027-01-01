@@ -445,7 +445,7 @@ describe("company-account sign-in", () => {
     expect(draw(state({ reachable: true, accounts: true, company: true }, "de"))).toContain("Mit dem Firmenkonto anmelden");
   });
 
-  it.fails("asks the person to enter the company code in their browser (bug #6961)", () => {
+  it("asks the person to enter the company code in their browser (bug #6961)", () => {
     for (const text of [{}, TABLES.en]) {
       const account = state({ company: true, text });
       const html = renderToStaticMarkup(createElement(AccountGate, {

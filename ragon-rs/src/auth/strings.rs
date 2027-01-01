@@ -140,11 +140,11 @@ table! {
         "Mit dem Firmenkonto anmelden",
         "Se connecter avec le compte d'entreprise"],
     CompanyCode => [
-        "Check that this code is shown on the page that opened in your browser: {0}",
-        "Confira se este código aparece na página aberta no navegador: {0}",
-        "Compruebe que este código aparece en la página abierta en el navegador: {0}",
-        "Prüfen Sie, dass dieser Code auf der im Browser geöffneten Seite steht: {0}",
-        "Vérifiez que ce code s'affiche sur la page ouverte dans le navigateur : {0}"],
+        "Enter this code on the page that opened in your browser: {0}",
+        "Introduza este código na página que abriu no navegador: {0}",
+        "Introduzca este código en la página que se abrió en el navegador: {0}",
+        "Geben Sie diesen Code auf der im Browser geöffneten Seite ein: {0}",
+        "Saisissez ce code sur la page qui s’est ouverte dans votre navigateur : {0}"],
     CompanyWaiting => [
         "Waiting for you to sign in and approve in the browser.",
         "Aguardando você entrar e aprovar no navegador.",
