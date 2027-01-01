@@ -916,6 +916,93 @@ async fn pair_matrix_on_a_closed_bridge_folder_fails_only_when_the_bridge_is_set
     close(0o700);
 }
 
+/// Closes `dir` to this account, as the install does to whoever is not an elevated administrator: on
+/// Windows with the install's own entries less the Administrators', on Unix with no rights at all.
+/// Whether it is closed now: nothing is to the superuser.
+fn close_folder(dir: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let args = ragon_supervisor::sidecar_run::private_dir_args(dir, "*S-1-5-19");
+        let args = args.into_iter().filter(|arg| !arg.contains("S-1-5-32-544"));
+        assert!(std::process::Command::new("icacls").args(args).output().unwrap().status.success());
+    }
+    #[cfg(unix)]
+    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+    std::fs::read_dir(dir).is_err()
+}
+
+fn open_folder(dir: &Path) {
+    #[cfg(windows)]
+    assert!(std::process::Command::new("icacls").arg(dir).arg("/reset").output().unwrap().status.success());
+    #[cfg(unix)]
+    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+}
+
+/// The person who pairs may not look into the bridge's folder at all. What the supervisor and the bridge
+/// say of it outside that folder tells a bridge nobody set up from one that could not be prepared.
+#[test]
+async fn pair_matrix_beside_a_folder_it_may_not_read_asks_the_supervisor() {
+    let (stub, base) = (stub(&[]), tempdir("pair-matrix-unreadable"));
+    let (home, node) = (base.join("client"), base.join("node"));
+    let (bridge, state) = (node.join("bridge-matrix"), node.join("node"));
+    for dir in [&home, &bridge, &state] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    unsafe { std::env::set_var("RAGON_NODE_DIR", &node) };
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    // The bridge's own `/status`, on the port its card names.
+    let says = Arc::new(Mutex::new("not configured"));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let detail = says.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            let body = json!({ "detail": *detail.lock().unwrap() }).to_string();
+            let found = if line.starts_with("GET /status ") { "200 OK" } else { "404 Not Found" };
+            let _ = write!(stream, "HTTP/1.1 {found}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let closed_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let card = |enabled: bool, running: bool, port: u16, reason: Option<&str>| {
+        json!([{ "id": "web", "enabled": false }, { "id": "bridge-matrix", "enabled": enabled, "running": running, "port": port, "reason": reason }]).to_string()
+    };
+    let awaiting = "awaiting setup: Matrix bridge configuration is missing";
+
+    if !close_folder(&bridge) {
+        open_folder(&bridge);
+        return;
+    }
+    let not_set_up = [
+        ("held until it is set up", card(true, false, closed_port, Some(awaiting))),
+        ("up, and waiting to be set up", card(true, true, port, None)),
+        ("switched off", card(false, false, closed_port, Some("off (switched off in the settings)"))),
+    ];
+    for (name, cards) in &not_set_up {
+        std::fs::write(state.join("sidecars-state.json"), cards).unwrap();
+        let (code, out) = pair_in(&["matrix"], &stub, &home, &base, "").await;
+        assert_eq!(code, 0, "{name}: {out}");
+        assert!(out.contains("Pairing code for matrix: ABC234"), "{name}: {out}");
+        assert!(out.contains("this node's own Matrix bridge"), "{name}: {out}");
+    }
+
+    *says.lock().unwrap() = "Matrix bridge on NetBird";
+    let set_up_or_unknown = [
+        ("at work", card(true, true, port, None)),
+        ("crashed", card(true, false, closed_port, Some("restarting in 5 s (exit 1)"))),
+        ("no card of it", json!([{ "id": "web", "enabled": false }]).to_string()),
+        ("nothing that can be read", "{".to_string()),
+    ];
+    for (name, cards) in &set_up_or_unknown {
+        std::fs::write(state.join("sidecars-state.json"), cards).unwrap();
+        let (code, out) = pair_in(&["matrix"], &stub, &home, &base, "").await;
+        assert_eq!(code, 1, "{name}: {out}");
+        assert!(out.contains("supervised Matrix bridge") && !out.contains("Pairing code for matrix:"), "{name}: {out}");
+    }
+    open_folder(&bridge);
+}
+
 #[test]
 async fn pair_matrix_prints_no_code_the_supervised_bridge_cannot_redeem() {
     let (stub, base) = (stub(&[]), tempdir("pair-matrix-unwritable"));
