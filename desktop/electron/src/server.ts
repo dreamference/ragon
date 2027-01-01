@@ -70,6 +70,8 @@ const turnsBrowserOn = (config: unknown): boolean =>
 export class AppServer {
   private updateVersion: string | null = null;
   private child: ChildProcess | null = null;
+  /** The end of the last server that was stopped. */
+  private closing: Promise<void> = Promise.resolve();
   /** The name given to the server that runs now, new at every start: its record in the home carries it (ask.ts). */
   private instanceName = "";
   private generation = 0;
@@ -562,12 +564,11 @@ export class AppServer {
     return sweepIncognito(root);
   }
 
-  /** Kills the server and removes its busy marker; the next `start` starts a fresh one. Settles when it has closed. */
+  /** Kills the server and removes its busy marker; the next `start` starts a fresh one. Settles when it has closed, for a later call too. */
   stop(): Promise<void> {
     this.generation += 1;
-    const child = this.child;
-    if (!child) return Promise.resolve();
-    return child.stop();
+    if (this.child) this.closing = this.child.stop();
+    return this.closing;
   }
 
   get running(): boolean {

@@ -9,6 +9,7 @@ import readline from "node:readline";
 import { StringDecoder } from "node:string_decoder";
 
 import { HOLDER_MS, holderBuilding, lead, MAY_HAVE_RUN, NOT_HELD, startProgram, type Outcome, type Ran, type StartOptions } from "./leader";
+import { isBatch } from "./programs";
 
 /** What to start in place of the file; by default it is started itself (`startProgram`). Throws where there is none. */
 export type Launcher = (file: string, args: string[]) => { file: string; args: string[]; shell: boolean | string };
@@ -309,6 +310,7 @@ export class ChildProcess {
       cwd: this.spec.cwd,
       stdio: ["pipe", "pipe", "pipe"],
       shell: launch.shell,
+      hold: launch.shell || isBatch(launch.file) ? "tree" : "server",
       endsRest: true,
     }) as ChildProcessWithoutNullStreams;
     this.child = child;
@@ -367,7 +369,8 @@ export class ChildProcess {
 
   /**
    * Kills the child and cancels a pending restart; `exit` is reported once, at once. Settles when the child has closed:
-   * on Windows its holder, and with it what it held, such as the folders above a script, is gone only then.
+   * on Windows its holder, and with it what it held, such as the folders above a script, is gone only then. What a
+   * program itself left running does not hold that up, whatever it has open.
    */
   stop(): Promise<void> {
     this.stopped = true;

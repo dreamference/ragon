@@ -772,6 +772,17 @@ export async function main(options: MainOptions): Promise<void> {
   app.on("will-quit", () => {
     if (userFs.pendingCalls() > 0) hardExit();
   });
+  // Windows: what ends the server also ends what that was just starting (ragon-tracker#6913), and would itself end with
+  // this process before it has done so. Its time is limited (`STOP_MS`).
+  let serverEnded = process.platform !== "win32";
+  app.on("will-quit", (event) => {
+    if (serverEnded) return;
+    event.preventDefault();
+    void server.stop().finally(() => {
+      serverEnded = true;
+      app.quit();
+    });
+  });
   // A SIGTERM (logging out, `kill`, a service manager) or a Ctrl+C in the terminal that started the
   // app quits it as the menu's Quit does, the agent's server and the tasks with it; a quit that has
   // not finished within five seconds (on a Mac one stopped the server and left the window open)

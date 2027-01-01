@@ -16,8 +16,16 @@ import { findProgram, isBatch, quoteForCmd, systemProgram, systemRoot, unquoteFo
 /**
  * What ends with the holder of a Windows program: "tree", it and all it started; "alone", only it, as with
  * Node's own children; "free", nothing, and the holder ends once it runs; "watched", nothing, but its end is told.
+ * "server" is "alone", and the holder ends it when told to, not by its own end: then it also ends what the program was
+ * just starting, which nobody else would ever let run (ragon-tracker#6913). What did get going stays.
  */
-export type Hold = "tree" | "alone" | "free" | "watched";
+export type Hold = "tree" | "alone" | "server" | "free" | "watched";
+
+/**
+ * How long the end of a "server" is waited for. A holder that has not ended it by then is ended itself, and the program
+ * with it; one that has is left to what it still does, and the caller hears of the end.
+ */
+const STOP_MS = 5_000;
 
 export interface LedOptions {
   shell: boolean;
@@ -155,7 +163,7 @@ function leadGroup(file: string, args: readonly string[], options: LedOptions): 
  * No single quote and no line comment may stand in here: it is one quoted word of a PowerShell line.
  */
 const LEADER_CS = `
-using System; using System.IO; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+using System; using System.IO; using System.Text; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices;
 public static class RagonLeader {
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
   struct Startup { public int size; public string a, b, c; public int d, e, f, g, h, i, j, flags; public short k, l; public IntPtr m, input, output, error, attributes; }
@@ -185,6 +193,14 @@ public static class RagonLeader {
   [DllImport(K)] static extern int WaitForSingleObject(IntPtr handle, int time);
   [DllImport(K)] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
   [DllImport(K)] static extern IntPtr GetCurrentProcess();
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Listed {
+    public int size, used, id; public IntPtr heap; public int module, threads, parent, priority, flags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string file;
+  }
+  [DllImport(K)] static extern IntPtr CreateToolhelp32Snapshot(int what, int process);
+  [DllImport(K, CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr list, ref Listed listed);
+  [DllImport(K, CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr list, ref Listed listed);
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int kind, IntPtr[] value, int size, IntPtr written);
   [DllImport(K)] static extern void GetStartupInfoW(IntPtr info);
   /* Node hands descriptors over as the C runtime does: their number, a byte for each, then the handles. */
   static IntPtr Descriptor(int which) {
@@ -212,6 +228,38 @@ public static class RagonLeader {
     Marshal.WriteIntPtr(jobs, job);
     if (!InitializeProcThreadAttributeList(list, 1, 0, ref size)) return IntPtr.Zero;
     return UpdateProcThreadAttribute(list, 0, (IntPtr)0x2000D, jobs, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero) ? list : IntPtr.Zero;
+  }
+  /* What a program that has ended was just starting: made, but not yet let run, and nobody else can let it. So it is a
+     child of that program, made since then, with one thread that is suspended and has used no time. Anything else has
+     got going, or has somebody who lets it go on. Its handle is taken first, so that its number stays its own. A new
+     thread is not suspended at once, and waits for other things before that: such a one is looked at again. */
+  static void EndUnstarted(int parent, DateTime since) {
+    bool again = true;
+    for (int look = 0; again && look < 20; look++) {
+      if (look > 0) System.Threading.Thread.Sleep(10);
+      again = false;
+      /* One list of all programs, with who made them: to ask each of them took seconds on a busy computer. */
+      IntPtr list = CreateToolhelp32Snapshot(2, 0);
+      if (list == (IntPtr)(-1)) { again = true; continue; }
+      Listed listed = new Listed();
+      listed.size = Marshal.SizeOf(typeof(Listed));
+      for (bool more = Process32FirstW(list, ref listed); more; more = Process32NextW(list, ref listed)) {
+        if (listed.parent != parent || listed.threads != 1) continue;
+        try {
+          using (Process one = Process.GetProcessById(listed.id)) {
+            IntPtr held = one.Handle;
+            IntPtr[] basic = new IntPtr[6];
+            if (NtQueryInformationProcess(held, 0, basic, 6 * IntPtr.Size, IntPtr.Zero) != 0 || basic[5] != (IntPtr)parent) continue;
+            if (one.StartTime.ToUniversalTime() < since || one.TotalProcessorTime != TimeSpan.Zero) continue;
+            /* Looked for again until it is gone or has got going, whatever this look comes to. */
+            again = true;
+            ProcessThread only = one.Threads[0];
+            if (one.Threads.Count == 1 && only.ThreadState == System.Diagnostics.ThreadState.Wait && only.WaitReason == ThreadWaitReason.Suspended) TerminateProcess(held, 1);
+          }
+        } catch (Exception) { /* Ended meanwhile, or not ours to end. */ }
+      }
+      CloseHandle(list);
+    }
   }
   /* With its drive, or on a share; 92 and 47 are the two slashes, 58 the colon. */
   static bool Full(string file) {
@@ -304,19 +352,21 @@ public static class RagonLeader {
     Stream control = Console.OpenStandardInput();
     /* The program is in this console too: what it sends to all that are in it does not end its holder. */
     Console.CancelKeyPress += delegate(object sender, ConsoleCancelEventArgs sent) { sent.Cancel = true; };
-    /* In blocks: a call of the system for each byte took longer than the start. Nothing follows the order until its answer. */
+    /* In blocks: a call of the system for each byte took longer than the start. What follows the order at once is the word to end it. */
     StringBuilder text = new StringBuilder();
     byte[] block = new byte[65536];
+    bool asked = false;
     for (int size = 1, end = -1; end < 0 && size > 0; ) {
       size = control.Read(block, 0, block.Length);
       end = Array.IndexOf(block, (byte)10, 0, size);
+      asked = end >= 0 && size > end + 1;
       text.Append(Encoding.ASCII.GetString(block, 0, end < 0 ? size : end));
     }
     string[] said = text.ToString().Split((char)32);
     for (int n = 0; n < said.Length; n++) said[n] = Encoding.UTF8.GetString(Convert.FromBase64String(said[n]));
-    if (said.Length != 10 || !Full(said[0]) || !(said[7] == "" || Full(said[7]))) Leave("unheld");
+    if (said.Length != 10 || !Full(said[0]) || !(said[7] == "" || Full(said[7])) || asked) Leave("unheld");
     bool free = said[5] == "free" || said[5] == "watched", detached = said[6] == "detached";
-    bool batch = said[7] != "";
+    bool batch = said[7] != "", server = said[5] == "server";
     int flags = (batch ? 4 : 0) | 0x400 | (detached ? 0x208 : 0);
     Startup startup = new Startup();
     startup.size = Marshal.SizeOf(typeof(Startup));
@@ -324,7 +374,7 @@ public static class RagonLeader {
     if (free && !batch) startup.size -= IntPtr.Size;
     else {
       job = CreateJobObjectW(IntPtr.Zero, null);
-      if (job == IntPtr.Zero || !Limit(job, (byte)(free || said[5] == "alone" ? 0x30 : 0x20))) Leave("unheld");
+      if (job == IntPtr.Zero || !Limit(job, (byte)(free || said[5] == "alone" || server ? 0x30 : 0x20))) Leave("unheld");
       startup.attributes = Inside(job);
       if (startup.attributes == IntPtr.Zero) Leave("unheld");
       flags |= 0x80000;
@@ -341,6 +391,7 @@ public static class RagonLeader {
     Started started;
     /* Said before the start: without this word there was none. */
     if (!Say("starting")) Leave("unheld");
+    DateTime since = DateTime.UtcNow;
     List<IntPtr> pins = new List<IntPtr>();
     string line = said[1];
     if (batch) {
@@ -365,11 +416,18 @@ public static class RagonLeader {
     Say("started " + started.a);
     CloseHandle(input); CloseHandle(startup.output); CloseHandle(startup.error);
     if (said[5] == "free") Leave("released");
+    System.Threading.Thread word = null;
+    if (server) {
+      word = new System.Threading.Thread(delegate() { control.ReadByte(); TerminateProcess(started.process, 1); });
+      word.IsBackground = true;
+      word.Start();
+    }
     uint code;
     WaitForSingleObject(started.process, -1);
     if (!GetExitCodeProcess(started.process, out code)) Leave("lost");
     Say("exit " + code);
-    control.ReadByte();
+    if (server) { EndUnstarted(started.a, since); word.Join(); }
+    else control.ReadByte();
     Leave(free || Limit(job, 0) ? "released" : "kept");
   }
 }`;
@@ -750,6 +808,11 @@ class HeldProgram extends EventEmitter {
   signalCode: NodeJS.Signals | null = null;
   killed = false;
   private led: Led | null = null;
+  private readonly server: boolean;
+  private late: NodeJS.Timeout | undefined;
+  /** The program has ended at the caller's word; its holder may still be there. */
+  private stopped = false;
+  private shut = false;
   /** Its exit code while the rest of what it started ends. */
   private ending: number | null = null;
   private readonly endsRest: boolean;
@@ -759,6 +822,7 @@ class HeldProgram extends EventEmitter {
     let code = "ENOENT";
     const [stdin, outputs] = Array.isArray(options.stdio) ? [options.stdio[0], undefined] : options.stdio ? ["ignore", options.stdio] as const : ["pipe", undefined];
     const hold = options.hold ?? (options.shell || isBatch(file) ? "tree" : "alone");
+    this.server = hold === "server";
     this.endsRest = options.endsRest === true && hold === "tree";
     try {
       this.led = leadJob(file, args, {
@@ -774,7 +838,11 @@ class HeldProgram extends EventEmitter {
       const { child } = this.led;
       [this.stdin, this.stdout, this.stderr] = [this.led.input ?? null, this.led.stdout ?? null, this.led.stderr ?? null];
       child.once("error", () => { if (child.pid === undefined) this.refused("ERR_NOT_HELD"); });
-      child.once("exit", () => { if (this.ending !== null) this.end(this.ending, null); });
+      child.once("exit", () => {
+        clearTimeout(this.late);
+        if (this.ending !== null) this.end(this.ending, null);
+        if (this.server && this.killed) this.settled();
+      });
       child.once("close", () => { if (child.pid !== undefined) this.closed(); });
       return;
     }
@@ -805,6 +873,8 @@ class HeldProgram extends EventEmitter {
       this.ending = Number(code[1]);
       return this.led!.end();
     }
+    // Its end is told with its holder's, or once that takes too long.
+    if (this.server && this.killed) return void (this.stopped = true);
     // What it left running stays, as after a program that Node started.
     this.led!.release();
     this.end(Number(code[1]), null);
@@ -819,8 +889,19 @@ class HeldProgram extends EventEmitter {
     this.emit("exit", code, signal);
   }
 
+  /**
+   * The end of a "server" that was ended at the caller's word. What it left running may hold its outputs for as long as
+   * it likes, and may go on writing: that is read, but not waited for.
+   */
+  private settled(): void {
+    unrefAll(this.led!.child);
+    this.closed();
+  }
+
   /** The holder is gone, and so is what it held. */
   private closed(): void {
+    if (this.shut) return;
+    this.shut = true;
     if (!this.over) {
       const { failed, lost } = this.led!.outcome(null, null);
       if (!this.killed && (failed || lost?.ran === "no")) return this.refused(failed ?? "ERR_NOT_HELD");
@@ -832,8 +913,12 @@ class HeldProgram extends EventEmitter {
   /** Ends what is held (`Hold`), at once, whatever the signal, as on Windows. */
   kill(): boolean {
     if (!this.led || this.over) return false;
+    if (!this.server) this.led.end();
+    else if (!this.killed) {
+      this.led.release();
+      this.late = setTimeout(() => (this.stopped ? this.settled() : this.led!.end()), STOP_MS);
+    }
     this.killed = true;
-    this.led.end();
     return true;
   }
 
