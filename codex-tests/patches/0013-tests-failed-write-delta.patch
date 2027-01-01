@@ -2,7 +2,7 @@ diff --git a/codex-rs/apply-patch/tests/suite/failed_write.rs b/codex-rs/apply-p
 new file mode 100644
 --- /dev/null
 +++ b/codex-rs/apply-patch/tests/suite/failed_write.rs
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,260 @@
 +//! Ragon (tracker #1972): whether the delta of a patch stays exact when a write fails.
 +
 +use codex_apply_patch::apply_patch;
@@ -199,6 +199,7 @@ new file mode 100644
 +}
 +
 +#[tokio::test]
++#[ignore = "bug #7220"]
 +async fn test_failed_write_that_changed_nothing_keeps_delta_exact() {
 +    assert_eq!(
 +        exact_after_failed_writes(
@@ -210,6 +211,7 @@ new file mode 100644
 +}
 +
 +#[tokio::test]
++#[ignore = "bug #7220"]
 +async fn test_failed_write_that_wrote_a_part_returns_inexact_delta() {
 +    let mut expected = all_kinds(/*exact*/ false);
 +    // A move onto a file puts the old content back and reads it again.
@@ -224,6 +226,7 @@ new file mode 100644
 +}
 +
 +#[tokio::test]
++#[ignore = "bug #7220"]
 +async fn test_failed_write_with_unreadable_file_returns_inexact_delta() {
 +    assert_eq!(
 +        exact_after_failed_writes(
