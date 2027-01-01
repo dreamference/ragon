@@ -31,7 +31,7 @@ import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } f
 import { deskViewField, folderViewMode, otherSpellings, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader, readThread } from "./loader";
-import { inGitInternals, resolvedPath } from "./files";
+import { inGitInternals, parentOf, resolvedPath } from "./files";
 import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
 import { minimum as minimumTextContrast, ratio as textContrast } from "./admin/palette/contrast";
@@ -3339,7 +3339,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         setDraft((text) => `${text}${text && !/\s$/.test(text) ? " " : ""}${mention} `);
       } else if (action === "editor") {
         const slash = Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\"));
-        await bridge.openInEditor(file.slice(0, slash) || "/", file.slice(slash + 1), null, prefs.editor);
+        await bridge.openInEditor(parentOf(file), file.slice(slash + 1), null, prefs.editor);
       } else {
         await bridge.revealFile(file);
       }

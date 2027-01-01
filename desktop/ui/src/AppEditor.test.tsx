@@ -212,7 +212,7 @@ it("the editor composer includes the visible context until it is turned off", as
   }));
 });
 
-it.fails("the path menu opens a file at a Windows drive root in that root (bug #5892)", async () => {
+it("the path menu opens a file at a Windows drive root in that root (bug #5892)", async () => {
   expect(await openedFromPathMenu(["C:\\notes.md", "D:/notes.md"])).toEqual([["C:\\", "notes.md"], ["D:/", "notes.md"]]);
 });
 
