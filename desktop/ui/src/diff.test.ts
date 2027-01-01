@@ -310,6 +310,22 @@ describe("saving an edited hunk whose last line is blank", () => {
     cwd, input, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull },
   });
 
+  it.fails("initializes the hunk fixture when Git cannot read the OS null path (bug #6977)", () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-hunk-config-"));
+    const devNull = Object.getOwnPropertyDescriptor(os, "devNull")!;
+    try {
+      // Supply an unusable config in place of the Windows device name, including on POSIX.
+      const badConfig = path.join(repo, "invalid-gitconfig");
+      fs.writeFileSync(badConfig, "not a valid git config\n");
+      Object.defineProperty(os, "devNull", { ...devNull, value: badConfig });
+      run(repo, ["init", "-q"]);
+      expect(fs.existsSync(path.join(repo, ".git", "config"))).toBe(true);
+    } finally {
+      Object.defineProperty(os, "devNull", devNull);
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   it.each([["LF", "\n"], ["CRLF", "\r\n"]])("preserves the final blank line when saving a hunk (bug #6320, %s)", (_name, eol) => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-hunk-blank-"));
     try {
