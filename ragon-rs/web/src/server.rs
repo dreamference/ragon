@@ -1302,7 +1302,11 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
                 }
             }
             Ok(_) if identity.is_binding() => {
-                return secured(json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })));
+                let mut refusal = json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() }));
+                if let Ok(account) = HeaderValue::from_str(&identity.user_id) {
+                    refusal.headers_mut().insert(REFUSED_ACCOUNT_HEADER, account);
+                }
+                return secured(refusal);
             }
             _ => {}
         }
@@ -1454,6 +1458,10 @@ fn bridge_stopped() -> Response {
 
 /// What a valid credential of another account gets (AUTH §14.6).
 pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its threads and files are not yours to open.\n";
+
+/// On the 403 of a binding key whose account is not served: the user id of the key's own account, never of the
+/// one that is served. Its bridge asks again once that account is served.
+pub const REFUSED_ACCOUNT_HEADER: &str = "x-ragon-refused-account";
 
 /// Why a hand-over sets no session (`Server::handing_over`). `Unavailable` says nothing about the token:
 /// the browser keeps its session and asks again.
