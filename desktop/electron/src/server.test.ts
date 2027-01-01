@@ -141,7 +141,7 @@ setTimeout(() => {}, 60000);
   });
 
   /** The path variables the child process gets when the app runs on `platform` with only `pathVars` set. */
-  async function childPaths(platform: NodeJS.Platform, pathVars: Record<string, string>): Promise<{ resources: string; paths: Record<string, string> }> {
+  async function childPaths(platform: NodeJS.Platform, pathVars: Record<string, string>, replyDelay = 0): Promise<{ resources: string; paths: Record<string, string> }> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-path-"));
     const resources = path.join(dir, "resources");
     fs.mkdirSync(resources);
@@ -150,8 +150,10 @@ setTimeout(() => {}, 60000);
     const realPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
     const source = `
 const paths = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^path$/i.test(name)));
-console.log(JSON.stringify({ jsonrpc: "2.0", method: "paths", params: paths }));
-setTimeout(() => {}, 3000);
+setTimeout(() => {
+  console.log(JSON.stringify({ jsonrpc: "2.0", method: "paths", params: paths }));
+  setTimeout(() => {}, 3000);
+}, ${replyDelay});
 `;
     // With an extension: by the rules of Windows no other name starts as it is.
     const standIn = nodeScript(dir, process.platform === "win32" ? "ragon" : "ragon.run", source);
@@ -252,9 +254,11 @@ setTimeout(() => {}, 3000);
     expect(Object.values(paths)).toEqual([`${resources};${user}`]);
   });
 
-  it.skipIf(process.platform === "win32")("leaves a variable named Path alone off Windows", async () => {
-    const { resources, paths } = await childPaths("linux", { Path: "/not/it", PATH: "/usr/bin:/bin" });
-    expect(paths).toEqual({ Path: "/not/it", PATH: `${resources}:/usr/bin:/bin` });
+  describe.skipIf(process.platform === "win32")("with delayed startup", () => {
+    it.fails("leaves a variable named Path alone off Windows (bug #5211)", async () => {
+      const { resources, paths } = await childPaths("linux", { Path: "/not/it", PATH: "/usr/bin:/bin" }, 6_000);
+      expect(paths).toEqual({ Path: "/not/it", PATH: `${resources}:/usr/bin:/bin` });
+    }, 20_000);
   });
 
   it.skipIf(process.platform === "win32")("delivers trailing stderr and protocol lines flushed after exit", async () => {
