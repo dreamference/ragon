@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 // Every Settings page and the avatar menu in the chosen language (tracker #939): with something on every
 // page to read, no text of the English list is left, and without a language the words are the English ones.
+import { readFileSync } from "node:fs";
+
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -234,8 +236,7 @@ describe("Settings in the chosen language", () => {
 
   it("collects Settings translations without the launcher warning (bug #5107)", async () => {
     // The packaged window test reads Settings through the same helper.
-    const spec = import.meta.glob<string>("../../electron/e2e/real-app.e2e.ts", { query: "?raw", import: "default", eager: true });
-    expect(Object.values(spec)[0]).toContain(".evaluate(readSettingsLines)");
+    expect(readFileSync("../electron/e2e/real-app.e2e.ts", "utf8")).toContain(".evaluate(readSettingsLines)");
     const warning = "WARNING: proceeding, even though we could not create PATH aliases";
     vi.mocked(bridge.statusText).mockResolvedValue(warning);
     try {
