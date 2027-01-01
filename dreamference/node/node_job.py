@@ -30,6 +30,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -898,6 +899,43 @@ class NodeJob:
         )
 
     @classmethod
+    def _worktree_state(cls, tree: Path, admin: Path) -> list[tuple[bytes, int, bytes]] | None:
+        """Lists what differs from the commit in a job's worktree, with its content.
+
+        Git looks through the checkout's original metadata, and ignored dependency folders such
+        as node_modules count. A fresh checkout need not be clean: line-ending attributes can
+        make a file modified at once, and its status stays the same when setup writes it again.
+        So the mode and content of every listed path count too.
+
+        Returns:
+            list[tuple[bytes, int, bytes]] | None: Status and path, mode, and content digest (a
+            link's target) of each path; None when git or a path could not be read.
+        """
+        look = ["--work-tree", str(tree), "-c", "core.fsmonitor=false", "status", "--porcelain"]
+        look += ["-z", "--no-renames", "--untracked-files=all", "--ignored"]
+        status = SafeGit.run(look, git_dir=admin, text=False)
+        if status.returncode:
+            return None
+        # An entry is two status letters, a space and the path, unquoted under `-z`.
+        entries = [entry for entry in status.stdout.split(b"\0") if entry]
+        try:
+            return [(entry, *cls._path_state(tree / os.fsdecode(entry[3:]))) for entry in entries]
+        except OSError:
+            return None
+
+    @staticmethod
+    def _path_state(path: Path) -> tuple[int, bytes]:
+        if not os.path.lexists(path):
+            return 0, b""
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            return mode, os.fsencode(path.readlink())
+        if not stat.S_ISREG(mode):
+            return mode, b""
+        with path.open("rb") as handle:
+            return mode, hashlib.file_digest(handle, "sha256").digest()
+
+    @classmethod
     def _environment(
         cls, record: dict[str, Any], tree: Path, admin: Path, network: bool, sink: BinaryIO
     ) -> tuple[Path | None, str | None]:
@@ -933,12 +971,7 @@ class NodeJob:
                     writable=[str(env_dir)],
                     environment=cls.environment_variables(env_dir),
                 )
-                # Inspect the checkout through its original Git metadata, including ignored
-                # dependency folders such as node_modules. It need not be clean before setup:
-                # line-ending attributes can make a fresh checkout modified.
-                look = ["--git-dir", str(admin), "--work-tree", str(tree)]
-                look += ["-c", "core.fsmonitor=false", "status", "--porcelain", "--ignored"]
-                before = cls._git(look)
+                before = cls._worktree_state(tree, admin)
                 code = cls._run(argv, sink, tree)
                 if code != 0:
                     shutil.rmtree(env_dir, ignore_errors=True)
@@ -946,12 +979,12 @@ class NodeJob:
                         None,
                         f"the environment's setup command failed (exit {code}); its output is in the log",
                     )
-                status = cls._git(look)
-                if before.returncode or status.returncode or status.stdout != before.stdout:
+                after = cls._worktree_state(tree, admin)
+                if before is None or after != before:
                     shutil.rmtree(env_dir, ignore_errors=True)
                     return None, (
                         "could not check the worktree after environment setup"
-                        if before.returncode or status.returncode
+                        if before is None or after is None
                         else "the environment's setup command changed the worktree; build into $RAGON_ENV"
                     )
                 cls._mark_complete(env_dir / ".complete", setup)
@@ -1153,7 +1186,8 @@ class NodeJob:
         """
         location = ["--git-dir", str(admin), "--work-tree", str(tree)]
         location += ["-c", "core.hooksPath=/dev/null"]
-        status = cls._git([*location, "status", "--porcelain"])
+        # The node's own git settings may hide untracked files: a job's new files count.
+        status = cls._git([*location, "status", "--porcelain", "--untracked-files=normal"])
         if status.returncode != 0:
             raise RuntimeError(f"git status failed: {status.stderr.strip()[-200:]}")
         if not status.stdout.strip():
