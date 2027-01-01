@@ -1455,7 +1455,7 @@ async fn test_the_status_of_a_node_without_accounts_does_not_ask_for_a_sign_in()
         })))
         .mount(&server).await;
     let front = tls_gate::TlsGate::before(&server.uri());
-    let stub = Stub { gate: front.gate, ca_pem: front.ca_pem, seen: Arc::default() };
+    let stub = Stub { gate: front.gate, ca_pem: front.ca_pem, seen: Arc::default(), accounts: Arc::default() };
     let home = tempdir("status-no-accounts");
     let fingerprint = pin::fingerprint(&stub.ca_pem);
     let (bound, out) = run("login", &["--fingerprint", &fingerprint], &stub, &home, "").await;
