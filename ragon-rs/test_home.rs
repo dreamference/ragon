@@ -40,13 +40,20 @@ pub(super) fn in_child(name: &str) -> bool {
 /// that run does: a caller that gets `false` has nothing left to test.
 #[allow(dead_code)]
 pub(super) fn in_quiet_child(base: &Path) -> bool {
-    let case = env::var_os("RAGON_TEST_CASE_FILE").map(PathBuf::from).expect("a case of this file");
+    let case = env::var_os("RAGON_TEST_CASE_FILE")
+        .map(PathBuf::from)
+        .expect("a case of this file");
     // Where no folder is quieter than the temporary one, which every run has of its own, this run has to do.
     if case.parent().and_then(Path::parent) == Some(base) || base == env::temp_dir() {
         return true;
     }
     // Ends before the case that waits for it does.
-    start(&fs::read_to_string(&case).unwrap(), base, CASE_LIMIT - Duration::from_secs(60), true);
+    start(
+        &fs::read_to_string(&case).unwrap(),
+        base,
+        CASE_LIMIT - Duration::from_secs(60),
+        true,
+    );
     false
 }
 
