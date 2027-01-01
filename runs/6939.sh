@@ -25,6 +25,7 @@ for name in a_primary_is_never_read_with_the_authority_of_another_pairing \
     a_failed_pairing_leaves_an_earlier_releases_setup_its_authority \
     a_bridge_reading_during_a_pairing_sees_one_setup_whole \
     a_pairing_that_fails_at_its_last_step_keeps_the_bindings \
+    a_staged_pairing_that_cannot_publish_its_primary_restores_the_bindings \
     a_primary_without_an_authority_does_not_take_a_former_one \
     interrupted_primary_replacement_recovers_only_the_active_primarys_bindings; do
     log="$RUN_EVIDENCE/$name.log"
