@@ -1067,7 +1067,13 @@ def _quiet_start(monkeypatch, mgr, gate_starts):
     return built, events
 
 
-def test_server_start_starts_the_gate_before_the_engine(monkeypatch):
+@pytest.mark.xfail(strict=True, reason="bug #4727: the fixture sees a phantom Advisor service")
+def test_server_start_starts_the_gate_before_the_engine(monkeypatch, tmp_path):
+    from dreamference.advisor import serve_only
+
+    # Exercise the Windows service probe without changing the platform of the test process.
+    monkeypatch.setattr(serve_only, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
     mgr = VLLMServerManager()
     built, events = _quiet_start(monkeypatch, mgr, gate_starts=True)
     mgr.start_server(model="qwen3.8-27b-nvfp4-dflash2", background=False)
