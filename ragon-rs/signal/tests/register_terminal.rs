@@ -307,7 +307,9 @@ fn removal_rejects_an_overlapping_setup_or_remove() {
     let node = scratch_node("held-setup-lock");
     let state_parent = std::fs::File::open(node.0.join("root/var/lib")).unwrap();
     state_parent.lock().unwrap();
-    let done = signal(&node, &["setup", "--number", NUMBER], &answers("123456"), None);
+    // More than a pipe holds, so the answers always meet the end of the refused setup (bug #7030).
+    let typed = answers("123456") + &"\n".repeat(1 << 20);
+    let done = signal(&node, &["setup", "--number", NUMBER], &typed, None);
     assert_eq!(done.code, Some(1), "{}", done.output);
     assert!(done.calls.is_empty(), "setup ran commands while locked");
     let done = signal(&node, &["remove"], "y\n", None);
