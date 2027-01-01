@@ -13,10 +13,11 @@ the lock on `reboots.lock` beside it from its read to its write.
 import contextlib
 import json
 import os
+import shlex
 import tempfile
 import time
 from pathlib import Path
-from typing import Final
+from typing import ClassVar, Final
 
 from dreamference.config.file_lock import FileLock
 
@@ -25,12 +26,49 @@ KEEP_SECONDS: Final[int] = 7 * 24 * 3600
 KEEP_RECORDS: Final[int] = 20
 # In the file: a request that is refused takes its record back, so what it pushed out must still be there.
 KEEP_IN_FILE: Final[int] = 2 * KEEP_RECORDS
+# What `record` does, for a node that may not have Ragon yet: the path, the lock's name, the reason, and the
+# limits come as arguments.
+REMOTE_PROGRAM: Final[str] = """\
+import fcntl, json, os, sys, tempfile, time
+path = os.path.join(os.path.expanduser("~"), sys.argv[1])
+folder = os.path.dirname(path)
+wait, keep_seconds, keep = map(int, sys.argv[4:7])
+os.makedirs(folder, exist_ok=True)
+lock = open(os.path.join(folder, sys.argv[2]), "a")
+until = time.monotonic() + wait
+while True:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= until:
+            sys.exit("the record of expected reboots stayed locked")
+        time.sleep(0.05)
+now = int(time.time())
+try:
+    with open(path, encoding="utf-8") as old:
+        entries = json.load(old)["expected"]
+except (FileNotFoundError, ValueError, KeyError, TypeError):
+    entries = []
+entries = [
+    e for e in (entries if isinstance(entries, list) else [])
+    if isinstance(e, dict) and isinstance(e.get("at"), int) and e["at"] >= now - keep_seconds
+]
+entries.append({"at": now, "reason": sys.argv[3]})
+handle, temporary = tempfile.mkstemp(dir=folder, prefix=".reboots-")
+with os.fdopen(handle, "w", encoding="utf-8") as out:
+    json.dump({"expected": entries[-keep:]}, out)
+os.replace(temporary, path)
+"""
 RELATIVE_PATH: Final[str] = ".local/share/dreamference/node/reboots.json"
 LOCK_NAME: Final[str] = "reboots.lock"
 
 
 class NodeRebootRecord:
     """Writes and reads the node's record of reboots it was asked for."""
+
+    # How long the remote line waits for another writer; the provisioner gives it 30 s in all.
+    REMOTE_WAIT_SECONDS: ClassVar[int] = 10
 
     @classmethod
     def path(cls, home: Path | None = None) -> Path:
@@ -48,15 +86,23 @@ class NodeRebootRecord:
         Returns:
             list[dict]: Entries with an integer `at` and a `reason`, the last `KEEP_RECORDS`.
         """
-        return cls._entries(home, now)[-KEEP_RECORDS:]
+        try:
+            return cls._entries(home, now)[-KEEP_RECORDS:]
+        except OSError:
+            return []
 
     @classmethod
     def _entries(cls, home: Path | None, now: float | None = None) -> list[dict]:
+        """What is in the file; a missing or damaged one has none.
+
+        Raises:
+            OSError: The file is there and cannot be read, so a writer must not take it for empty.
+        """
         cutoff = (time.time() if now is None else now) - KEEP_SECONDS
         try:
             data = json.loads(cls.path(home).read_text(encoding="utf-8"))
             entries = data["expected"]
-        except (OSError, ValueError, KeyError, TypeError):
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
             return []
         if not isinstance(entries, list):
             return []
@@ -80,6 +126,7 @@ class NodeRebootRecord:
 
         Raises:
             ValueError: If the reason is not one of `REASONS`.
+            OSError: The file cannot be read or written.
         """
         if reason not in REASONS:
             raise ValueError(f"unknown reboot reason {reason!r}")
@@ -95,6 +142,9 @@ class NodeRebootRecord:
             reason: The reason it was recorded with.
             at: The time it was recorded with.
             home: The home directory to write under.
+
+        Raises:
+            OSError: The file cannot be read or written, so the record may still be there.
         """
         with cls._locked(home):
             entries = cls._entries(home)
@@ -120,7 +170,9 @@ class NodeRebootRecord:
 
     @classmethod
     def remote_line(cls, reason: str) -> str:
-        """The shell line that records a reboot on a node reached over ssh (it keeps the last record only).
+        """The shell line that records a reboot on a node reached over ssh, as `record` does here.
+
+        It fails and leaves the file as it is when another writer keeps the lock or the file cannot be read.
 
         Args:
             reason: One of `REASONS`.
@@ -133,10 +185,12 @@ class NodeRebootRecord:
         """
         if reason not in REASONS:
             raise ValueError(f"unknown reboot reason {reason!r}")
-        folder = RELATIVE_PATH.rsplit("/", 1)[0]
-        document = f'{{"expected": [{{"at": %s, "reason": "{reason}"}}]}}'
-        # Without `flock` the record is still written: a restart nobody recorded raises an alert.
-        return (
-            f'mkdir -p "$HOME"/{folder} && {{ flock -w 10 9; printf \'{document}\\n\' "$(date +%s)" '
-            f'> "$HOME"/{RELATIVE_PATH}; }} 9>> "$HOME"/{folder}/{LOCK_NAME}'
-        )
+        arguments = [
+            RELATIVE_PATH,
+            LOCK_NAME,
+            reason,
+            str(cls.REMOTE_WAIT_SECONDS),
+            str(KEEP_SECONDS),
+            str(KEEP_IN_FILE),
+        ]
+        return shlex.join(["python3", "-c", REMOTE_PROGRAM, *arguments])
