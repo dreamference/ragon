@@ -32,6 +32,9 @@ class Certificate:
         self.calls.append(("report", name, staging))
         return self._report
 
+    def look_at_caa(self, name, *, staging=False):
+        self.calls.append(("caa", name, staging))
+
     def renew_if_due(self, name, *, staging=False):
         self.calls.append(("renew", name, staging))
         return self.outcome

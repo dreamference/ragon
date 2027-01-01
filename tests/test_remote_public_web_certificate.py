@@ -577,6 +577,52 @@ def test_records_that_cannot_be_read_refuse_a_renewal_but_are_not_called_missing
     assert rig.certificate.renew_if_due(NAME) == "failed"
 
 
+@pytest.mark.xfail(strict=True, reason="bug #7188: an unanswered CAA check raises no notice")
+def test_an_unanswered_caa_check_raises_the_notice_once_a_day(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    right = rig.certificate.read_caa
+
+    def unreadable(name):
+        raise PublicRouteError("no name server answered")
+
+    rig.certificate.read_caa = unreadable
+    assert rig.certificate.renew_if_due(NAME) == "kept"
+    notice = rig.certificate.report(NAME).caa_notice
+    assert notice and "could not be checked" in notice and "missing" not in notice
+    rig.certificate.notice_sent(NAME, caa=True)
+    rig.certificate.renew_if_due(NAME)
+    assert rig.certificate.report(NAME).caa_notice is None
+    # Records found to be wrong are other news: said at once, not a day later.
+    rig.certificate.read_caa, rig.caa = right, [[]]
+    rig.certificate.renew_if_due(NAME)
+    assert "missing or different" in rig.certificate.report(NAME).caa_notice
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: the time of the last good CAA check is not kept")
+def test_only_a_good_caa_check_moves_the_kept_time(rig: Rig) -> None:
+    def kept() -> object:
+        return PublicWebStore(rig.store.root).state(NAME, staging=False)["caa_ok"]
+
+    rig.certificate.obtain(NAME)
+    issued = int(rig.now)
+    assert kept() == issued
+    rig.now += DAY_S
+    rig.caa = [[]]
+    rig.certificate.renew_if_due(NAME)
+    assert kept() == issued
+
+    def unreadable(name):
+        raise PublicRouteError("no name server answered")
+
+    right, rig.certificate.read_caa = rig.certificate.read_caa, unreadable
+    rig.certificate.renew_if_due(NAME)
+    assert kept() == issued
+    rig.certificate.read_caa, rig.caa = right, [wanted(f"{BASE}/acct/1")]
+    rig.now += DAY_S
+    rig.certificate.renew_if_due(NAME)
+    assert kept() == int(rig.now)
+
+
 def test_airgapped_asks_no_name_server(rig: Rig) -> None:
     rig.certificate.obtain(NAME)
     asked: list[str] = []
@@ -607,3 +653,22 @@ def test_the_timers_run_sends_the_caa_notice_once_a_day(rig: Rig) -> None:
     admin = PublicWebAdmin(rig.certificate, Settings(), Notice())
     assert (admin.renew(), admin.renew()) == (0, 0)
     assert len(sent) == 1 and "CAA" in sent[0]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: status does not look at the CAA records")
+def test_status_looks_at_the_caa_records_itself(rig: Rig, capsys) -> None:
+    from types import SimpleNamespace
+
+    from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+
+    sent: list[str] = []
+    settings = SimpleNamespace(read=lambda: (NAME, False), recorded_on=lambda: False)
+    notice = SimpleNamespace(send=lambda text: sent.append(text) is None)
+    admin = PublicWebAdmin(rig.certificate, settings, notice)
+    rig.certificate.obtain(NAME)
+    assert admin.status() == 0
+    assert "CAA" not in capsys.readouterr().out and sent == []
+    rig.caa = [[]]
+    assert (admin.status(), admin.status()) == (0, 0)
+    assert capsys.readouterr().out.count("does not have the two CAA records yet") == 2
+    assert len(sent) == 1 and "missing or different" in sent[0]
