@@ -5,6 +5,7 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 5908 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 export_codex || exit 1
 cd "$fixture/src/codex-rs"
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export HOME="$fixture" CARGO_INCREMENTAL=0
 name=apps_refine_and_sidecars_show_command_help
 log="$RUN_EVIDENCE/$name.log"
