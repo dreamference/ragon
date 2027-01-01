@@ -475,9 +475,23 @@ def broken_off(machine, repositories, monkeypatch):  # noqa: F811
                 os._exit(CUT)
             return write_secret(name, value)
 
+        update_state, set_enabled = ForgeSettings.update_state, ForgeSettings.set_enabled
+
+        def update(cls, **changes):
+            if at == "before the role" and changes.get("role") == "record":
+                os._exit(CUT)
+            return update_state(**changes)
+
+        def enable(cls, enabled):
+            if at == "before enabling" and enabled:
+                os._exit(CUT)
+            return set_enabled(enabled)
+
         with monkeypatch.context() as patch:
             patch.setattr(Path, "replace", rename)
             patch.setattr(ForgeSettings, "write_secret", classmethod(write))
+            patch.setattr(ForgeSettings, "update_state", classmethod(update))
+            patch.setattr(ForgeSettings, "set_enabled", classmethod(enable))
             # A process of its own: an exception would still run the clean-up of a Ctrl-C.
             child = os.fork()
             if not child:
@@ -517,6 +531,34 @@ def test_interrupted_swap_finishes_move(broken_off, at, prepared):
     assert beside(broken_off.data, "restoring") == []
     ForgeSettings.write_secret("owner-password", "changed-since")
     assert broken_off.start() == [{**RESTORED, "password": "changed-since"}], "it is done once"
+
+
+@pytest.mark.parametrize(
+    ("at", "fail_recovery"),
+    [("before the role", False), ("before enabling", False), ("before enabling", True)],
+)
+def test_interrupted_restore_finishes_role_and_config(broken_off, monkeypatch, at, fail_recovery):
+    monkeypatch.delenv("DREAMFERENCE_FORGE", raising=False)
+    ForgeSettings.state_path().unlink()
+    ForgeSettings.set_enabled(False)
+    broken_off.cut(at)
+    assert (broken_off.data / "git" / "repositories" / "owner" / "demo.git").is_dir()
+    assert ForgeSettings.role() == (None if at == "before the role" else "record")
+    assert not ForgeSettings.enabled() and ForgeBackup.swap_pending()
+
+    if fail_recovery:
+
+        def refused(cls, enabled):
+            raise OSError(errno.EIO, "cannot persist the forge switch")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ForgeSettings, "set_enabled", classmethod(refused))
+            assert broken_off.start() == []
+        assert ForgeBackup.swap_pending(), "startup retired a journal with settings still pending"
+
+    assert broken_off.start() == [RESTORED]
+    assert ForgeSettings.role() == "record" and ForgeSettings.enabled()
+    assert not ForgeBackup.swap_pending()
 
 
 @pytest.mark.parametrize("prepared", [False, True])
