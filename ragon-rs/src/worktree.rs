@@ -566,7 +566,21 @@ fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
             changed += usize::from(ours);
             continue;
         }
-        match held_by(&session).or_else(|| left_staged(&session)).or_else(|| left_with_commits(&session)) {
+        // Held until the worktree is gone: what is checked from here on is what goes.
+        let mut index = None;
+        let held_by = held_by(&session).or_else(|| match IndexLock::take(&session, true) {
+            Ok(taken) => {
+                index = taken;
+                None
+            }
+            Err(err) => Some(HeldBy { reason: format!("{err}."), steps: Vec::new() }),
+        });
+        // Again, with the index as it stays: it may have got a change that the files have too.
+        if index.is_some() && has_changes(&session) {
+            changed += usize::from(ours);
+            continue;
+        }
+        match held_by.or_else(|| left_staged(&session)).or_else(|| left_with_commits(&session)) {
             // Also of another repository: without its record the session is not named again.
             None => match remove_locked(&session) {
                 Ok(stays) => held.extend(stays.map(|stays| format!("Removed worktree session {}. {stays}", session.id))),
@@ -675,6 +689,80 @@ fn check_staged_versions(session: &Session, tree: &str) -> Result<(), String> {
         if lost.len() > 3 { " and more files" } else { "" },
         session.checkout.display()
     ))
+}
+
+/// Git's own lock on a checkout's index, `index.lock`: until it is dropped no other git process can
+/// stage anything there. Its text names the process, so that one left by a killed Ragon can be told.
+struct IndexLock {
+    index: PathBuf,
+    token: String,
+}
+
+const INDEX_LOCK: &str = "ragon-index-";
+
+impl IndexLock {
+    /// None without the session's folder. `recover`: no other Ragon process does the same now, so a
+    /// lock that a dead one left is removed. Any other lock is somebody's, and the answer says so.
+    fn take(session: &Session, recover: bool) -> Result<Option<IndexLock>, String> {
+        use std::io::Write;
+        if !session.checkout.is_dir() {
+            return Ok(None);
+        }
+        let index = git_text(&session.checkout, &["rev-parse", "--git-path", "index"])
+            .map(|index| session.checkout.join(index))
+            .ok_or_else(|| format!("could not read the changes in {}", session.checkout.display()))?;
+        let lock = IndexLock { index, token: format!("{INDEX_LOCK}{}-{:08x}", std::process::id(), rand::random::<u32>()) };
+        let path = lock.path();
+        if recover && lock.left_by_a_dead_process() {
+            let _ = std::fs::remove_file(&path);
+        }
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|err| match err.kind() {
+            std::io::ErrorKind::AlreadyExists => format!(
+                "another git process is changing what is staged in {}. Try again when it is done. If none is running, delete {}",
+                session.checkout.display(),
+                path.display()
+            ),
+            _ => format!("{} could not be made ({err})", path.display()),
+        })?;
+        if let Err(err) = file.write_all(lock.token.as_bytes()) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("{} could not be written ({err})", path.display()));
+        }
+        Ok(Some(lock))
+    }
+
+    fn path(&self) -> PathBuf {
+        self.index.with_file_name("index.lock")
+    }
+
+    fn left_by_a_dead_process(&self) -> bool {
+        let text = std::fs::read_to_string(self.path()).unwrap_or_default();
+        let pid = text.strip_prefix(INDEX_LOCK).and_then(|rest| rest.split('-').next()?.parse().ok());
+        pid.is_some_and(|pid| !process_alive(pid))
+    }
+
+    /// Lets `change` work on a copy of the index, which becomes the index when it answers true: git
+    /// would want the lock for itself.
+    fn replace(&self, change: impl FnOnce(&Path) -> bool) -> bool {
+        let new = self.index.with_file_name(&self.token);
+        let copied = match std::fs::copy(&self.index, &new) {
+            Ok(_) => true,
+            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        };
+        let replaced = copied && change(&new) && std::fs::rename(&new, &self.index).is_ok();
+        let _ = std::fs::remove_file(&new);
+        replaced
+    }
+}
+
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        // With the worktree gone, the same path can be another one's already.
+        if std::fs::read_to_string(self.path()).is_ok_and(|text| text == self.token) {
+            let _ = std::fs::remove_file(self.path());
+        }
+    }
 }
 
 /// Why the next start keeps a session that shows no change: commits that were not applied and would go
@@ -1348,13 +1436,20 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
     if !in_session && session.in_use_elsewhere() {
         return (vec![format!("Session {} is still running (pid {}): discard it from that session, with /worktree discard.", session.id, session.pid)], 1);
     }
+    // One discard or clean-up at a time.
+    let cleanup = session.home.parent().and_then(|root| lock_cleanup(root).ok());
     let in_place = in_session && session.checkout.is_dir();
     // Before anything is written.
     if !in_place && let Some(held_by) = held_by(session) {
         return (std::iter::once(format!("Not discarded: {}", held_by.reason)).chain(held_by.steps).collect(), 1);
     }
+    // Held until the index is gone or back at the base: what is checked here is what goes.
+    let index = match IndexLock::take(session, cleanup.is_some()) {
+        Ok(index) => index,
+        Err(err) => return (vec![format!("Not discarded: {err}.")], 1),
+    };
     let mut lines = Vec::new();
-    if session.checkout.is_dir() {
+    if index.is_some() {
         match snapshot(session) {
             Ok(Some(reference)) => lines.push(format!("Its last state is kept as {reference} (git log -p {reference} to see it)." )),
             Ok(None) => {}
@@ -1374,9 +1469,15 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
         tests::reached("destroy");
         // Not `reset --hard`: that would move whatever branch is checked out. The session's own
         // branch, whose commits are kept above, is the one that goes back to the base.
-        let reset = git(&session.checkout, &["checkout", "-q", "-f", "-B", &session.branch, &session.base], None)
-            .is_some_and(|output| output.status.success());
-        let cleaned = git(&session.checkout, &["clean", "-fdq"], None).is_some_and(|output| output.status.success());
+        let mut cleaned = false;
+        let reset = index.as_ref().is_some_and(|index| {
+            index.replace(|own| {
+                let done = |args: &[&str]| git(&session.checkout, args, Some(own)).is_some_and(|output| output.status.success());
+                let reset = done(&["checkout", "-q", "-f", "-B", &session.branch, &session.base]);
+                cleaned = done(&["clean", "-fdq"]);
+                reset
+            })
+        });
         if !(reset && cleaned) {
             return (vec![format!("Could not reset {} to {}.", session.checkout.display(), short(&session.base))], 1);
         }
@@ -3218,7 +3319,6 @@ mod tests {
     const POINTS: [&str; 2] = ["first read", "destroy"];
 
     #[test]
-    #[ignore = "bug #5949"]
     fn discard_loses_nothing_that_another_process_stages_meanwhile() {
         for point in POINTS {
             for first in [None, Some("staged\n")] {
@@ -3233,7 +3333,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5949"]
     fn discard_from_inside_loses_nothing_that_another_process_stages_meanwhile() {
         for point in POINTS {
             for first in [None, Some("staged\n")] {
@@ -3253,7 +3352,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5949"]
     fn the_next_start_loses_nothing_that_another_process_stages_meanwhile() {
         for point in POINTS {
             let fixture = Fixture::new("late-start");
@@ -3265,6 +3363,43 @@ mod tests {
             assert_late_not_lost(&session, &answer, point);
             assert!(!session.home.exists(), "{point}");
         }
+    }
+
+    /// Another process's lock stays and is named; one that a killed Ragon left does not hold the session.
+    #[test]
+    fn a_held_index_keeps_the_session_and_a_dead_ragons_lock_does_not() {
+        for in_session in [false, true] {
+            let fixture = Fixture::new("held-index");
+            let (home, repo) = (fixture.home(), fixture.repo());
+            let session = session_with_staged(&fixture, "staged\n", Some("staged\n"));
+            let lock = PathBuf::from(run_git(&session.checkout, &["rev-parse", "--absolute-git-dir"])).join("index.lock");
+            let discard = || command(&home, if in_session { &session.checkout } else { &repo }, &format!("discard {}", session.id), in_session);
+            for text in ["", &format!("{INDEX_LOCK}{}-1", std::process::id())] {
+                std::fs::write(&lock, text).unwrap();
+                let (lines, code) = discard();
+                assert_eq!(code, 1, "{lines:?}");
+                assert!(lines.join("\n").contains("index.lock"), "{lines:?}");
+                assert_eq!(std::fs::read_to_string(&lock).unwrap(), text);
+                assert_eq!(run_git(&session.checkout, &["show", ":auth.py"]), "staged");
+                assert_eq!(run_git(&repo, &["for-each-ref", SNAPSHOTS]), "");
+            }
+            std::fs::write(&lock, format!("{INDEX_LOCK}{}-1", u32::MAX - 1)).unwrap();
+            let (lines, code) = discard();
+            assert_eq!(code, 0, "{lines:?}");
+            assert!(!lock.exists());
+        }
+        // The clean-up at a start, of a session without a change.
+        let fixture = Fixture::new("held-index-start");
+        let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        let lock = PathBuf::from(run_git(&session.checkout, &["rev-parse", "--absolute-git-dir"])).join("index.lock");
+        std::fs::write(&lock, "").unwrap();
+        let (_, held) = clean_up(&fixture.home(), &fixture.repo());
+        assert!(held.join("\n").contains("index.lock") && session.checkout.is_dir(), "{held:?}");
+        std::fs::remove_file(&lock).unwrap();
+        clean_up(&fixture.home(), &fixture.repo());
+        assert!(!session.home.exists());
     }
 
     /// A staged version that the work tree or a commit has too is kept by the discard itself.
