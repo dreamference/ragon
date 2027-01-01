@@ -123,6 +123,7 @@ impl MatrixSidecar {
             outbound,
             accounts,
             groups,
+            self.data_dir.parent().map(std::path::Path::to_path_buf),
         )
         .await?;
         Ok(Health {
@@ -217,7 +218,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #6948"]
     async fn managed_matrix_redeems_with_the_node_service_key() {
         use axum::{Json, http::HeaderMap, routing::{post, put}};
         use serde_json::{Value, json};

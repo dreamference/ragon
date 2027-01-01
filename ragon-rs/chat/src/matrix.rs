@@ -513,6 +513,8 @@ pub struct Syncer {
     pub dir: PathBuf,
     pub hub: mpsc::UnboundedSender<Inbound>,
     posted: Posted,
+    /// The node root supplied only by the supervisor.
+    node_root: Option<PathBuf>,
     /// Whether the node has accounts: then a sender also needs a binding (`ragon pair matrix`).
     accounts: bool,
     /// `[features] messenger_groups` and `[chat] matrix_groups`, both true: the bot stays in rooms
@@ -827,7 +829,15 @@ impl Syncer {
                             let code = text.strip_prefix("/pair").map_or(text, str::trim);
                             let reply = if crate::bindings::looks_like_code(code) {
                                 let home = crate::bindings::home_of(&self.dir);
-                                match crate::bindings::pair(&self.dir, &home, "matrix", code, sender, &chat_key(room)).await {
+                                let chat = chat_key(room);
+                                let pairing = if let Some(root) = &self.node_root {
+                                    crate::bindings::pair_supervised(
+                                        &self.dir, std::slice::from_ref(root), &home, "matrix", code, sender, &chat,
+                                    ).await
+                                } else {
+                                    crate::bindings::pair(&self.dir, &home, "matrix", code, sender, &chat).await
+                                };
+                                match pairing {
                                     Ok((_, line)) => Some(format!("{line}. Send a message to start.")),
                                     Err(crate::bindings::Refused::Invalid) => Some(crate::bindings::instruction_in(&self.dir, "matrix")),
                                     Err(crate::bindings::Refused::Unreachable) => Some(crate::bindings::CODE_NOT_CHECKED.to_string()),
@@ -1075,7 +1085,7 @@ pub async fn start(
 ) -> Result<(), MatrixError> {
     let ca = (!config.ca_file.is_empty()).then(|| Path::new(&config.ca_file));
     let api = MatrixApi::trusted(&config.homeserver, &config.access_token, ca)?;
-    start_client(api, config, dir, hub, outbound, accounts, groups).await.map(|_| ())
+    start_client(api, config, dir, hub, outbound, accounts, groups, None).await.map(|_| ())
 }
 
 pub(crate) async fn start_client(
@@ -1086,6 +1096,7 @@ pub(crate) async fn start_client(
     outbound: mpsc::UnboundedReceiver<Outbound>,
     accounts: bool,
     groups: bool,
+    node_root: Option<PathBuf>,
 ) -> Result<tokio::task::JoinHandle<()>, MatrixError> {
     let since_ms = *STARTED_MS.get_or_init(crate::hub::now_ms);
     let identity = api.request(reqwest::Method::GET, "/_matrix/client/v3/account/whoami", None, Duration::from_secs(30)).await?;
@@ -1095,14 +1106,14 @@ pub(crate) async fn start_client(
     let posted: Posted = Arc::default();
     let renderer = Renderer { api: api.clone(), user_id: config.user_id.clone(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default(), unshown: crate::hub::Unshown::to(&hub) };
     tokio::spawn(renderer.run(outbound));
-    Ok(tokio::spawn(Syncer { api, dir, hub, posted, accounts, groups, since_ms }.run()))
+    Ok(tokio::spawn(Syncer { api, dir, hub, posted, node_root, accounts, groups, since_ms }.run()))
 }
 
 /// For tests: a syncer and a renderer sharing their approval map.
 pub fn pair_for_tests(api: MatrixApi, dir: PathBuf, user_id: &str, hub: mpsc::UnboundedSender<Inbound>) -> (Syncer, Renderer) {
     let posted: Posted = Arc::default();
     let renderer = Renderer { api: api.clone(), user_id: user_id.to_string(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default(), unshown: crate::hub::Unshown::to(&hub) };
-    (Syncer { api, dir, hub, posted, accounts: true, groups: false, since_ms: crate::hub::now_ms() }, renderer)
+    (Syncer { api, dir, hub, posted, node_root: None, accounts: true, groups: false, since_ms: crate::hub::now_ms() }, renderer)
 }
 
 #[cfg(test)]
