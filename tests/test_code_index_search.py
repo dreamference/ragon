@@ -337,17 +337,8 @@ def test_search_returns_none_on_nonzero_exit_malformed_json_or_subprocess_errors
         assert CodeIndexSearch.search("alpha", cwd=str(tmp_path)) is None
 
 
-def test_workspace_search_code_returns_a_real_index_hit(tmp_path: pathlib.Path) -> None:
-    """Search a real index over MCP with a source-built router (opt-in).
-
-    RAGON_TEST_CODEBASE_MEMORY names a copy of the pinned codebase-memory-mcp binary;
-    CARGO_HOME and RUSTUP_HOME name a toolchain with cached dependencies (offline build).
-    """
-    indexer = os.environ.get("RAGON_TEST_CODEBASE_MEMORY")
-    if not indexer:
-        pytest.skip("set RAGON_TEST_CODEBASE_MEMORY to run the real code index test")
-
-    # Build outside the fixture repository so Cargo files cannot appear in the index.
+def _build_code_router(tmp_path: pathlib.Path) -> pathlib.Path:
+    """Build the standalone router outside the indexed fixture."""
     crate = pathlib.Path(__file__).resolve().parents[1] / "ragon-code-rs"
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", tmp_path / "target")).resolve()
     subprocess.run(
@@ -365,11 +356,32 @@ def test_workspace_search_code_returns_a_real_index_hit(tmp_path: pathlib.Path) 
         check=True,
         timeout=600,
     )
+    return target / "debug/ragon-code"
+
+
+def test_workspace_search_code_returns_a_real_index_hit(tmp_path: pathlib.Path) -> None:
+    """Search a real index over MCP with the pinned writer and real router.
+
+    The release gate provides both executables. Local opt-in runs can still
+    build the router from the crate with their offline Cargo cache.
+    """
+    required = os.environ.get("RAGON_RELEASE_GATE") == "1"
+    indexer = os.environ.get("RAGON_TEST_CODEBASE_MEMORY")
+    binary = os.environ.get("RAGON_TEST_CODE_BINARY")
+    if not indexer:
+        if required:
+            pytest.fail("the release gate requires the pinned codebase-memory-mcp")
+        pytest.skip("set RAGON_TEST_CODEBASE_MEMORY to run the real code index test")
+    if required and not binary:
+        pytest.fail("the release gate requires the packaged ragon-code")
+    router = pathlib.Path(binary) if binary else _build_code_router(tmp_path)
+    for executable in (pathlib.Path(indexer), router):
+        assert executable.is_file() and os.access(executable, os.X_OK), executable
 
     home = tmp_path / "home"
     install_bin = home / ".local/share/dreamference/ragon/bin"
-    install_bin.mkdir(parents=True)
-    shutil.copy2(target / "debug/ragon-code", install_bin / "ragon-code")
+    install_bin.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(router, install_bin / "ragon-code")
     indexer_copy = shutil.copy2(indexer, tmp_path / "codebase-memory-mcp")
     repo = tmp_path / "workspace"
     repo.mkdir()
