@@ -52,6 +52,11 @@ def openssl(*args, cwd):
 
 def make_certificates(folder: Path):
     """A test CA and a server certificate for `localhost` / 127.0.0.1 signed by it."""
+    (folder / "ca.cnf").write_text(
+        "[req]\ndistinguished_name = name\nx509_extensions = ca\n[name]\n[ca]\n"
+        "basicConstraints = critical,CA:TRUE\nkeyUsage = critical,keyCertSign,cRLSign\n",
+        encoding="utf-8",
+    )
     openssl(
         "req",
         "-x509",
@@ -66,10 +71,8 @@ def make_certificates(folder: Path):
         "2",
         "-subj",
         "/CN=conform test CA",
-        "-addext",
-        "basicConstraints=critical,CA:TRUE",
-        "-addext",
-        "keyUsage=critical,keyCertSign,cRLSign",
+        "-config",
+        "ca.cnf",
         cwd=folder,
     )
     openssl(

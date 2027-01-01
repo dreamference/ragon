@@ -93,7 +93,6 @@ LIBRESSL_ADDEXT_CASES: Final[list[str]] = [
 ]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4692: LibreSSL req rejects -addext")
 def test_https_image_and_stand_in_primary_tests_handle_libressl_without_addext(
     tmp_path: Path,
 ) -> None:

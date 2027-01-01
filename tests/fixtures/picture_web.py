@@ -75,7 +75,13 @@ class PictureWeb:
         """Serves over TLS with a certificate for `name`; its authority's file."""
         key, certificate = folder / "web.key", folder / "web.pem"
         made = "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2"
-        named = ["-subj", f"/CN={name}", "-addext", f"subjectAltName=DNS:{name}"]
+        config = folder / "web.cnf"
+        config.write_text(
+            "[req]\ndistinguished_name = name\nx509_extensions = leaf\n[name]\n[leaf]\n"
+            f"subjectAltName = DNS:{name}\n",
+            encoding="utf-8",
+        )
+        named = ["-subj", f"/CN={name}", "-config", config]
         subprocess.run(
             [*made.split(), "-keyout", key, "-out", certificate, *named],
             check=True,
