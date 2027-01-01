@@ -10,16 +10,25 @@
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+type Output = mpsc::Receiver<Vec<u8>>;
+
 /// How long a line whose encoding is not clear yet waits for its end.
 const QUIET: Duration = Duration::from_millis(100);
 /// A longer line is decoded in parts.
 const LONGEST: usize = 64 * 1024;
 
-/// The same output with every chunk in UTF-8.
-pub(super) fn decoded(mut raw: mpsc::Receiver<Vec<u8>>) -> mpsc::Receiver<Vec<u8>> {
-    let (text_tx, text_rx) = mpsc::channel(128);
+/// The output of a command with every chunk in UTF-8. `together`: all of it comes from the first receiver.
+pub(super) fn decoded(stdout: Output, stderr: Output, together: bool) -> (Output, Output) {
+    let (stdout_tx, stdout_rx) = mpsc::channel(128);
+    let (stderr_tx, stderr_rx) = mpsc::channel(128);
+    decode(stderr, if together { stdout_tx.clone() } else { stderr_tx });
+    decode(stdout, stdout_tx);
+    (stdout_rx, stderr_rx)
+}
+
+fn decode(mut raw: Output, text_tx: mpsc::Sender<Vec<u8>>) {
     tokio::spawn(async move {
-        let mut decoder = Decoder::default();
+        let mut decoder = Decoder::new(system_pages());
         loop {
             let received = if decoder.held.is_empty() {
                 Ok(raw.recv().await)
@@ -51,11 +60,11 @@ pub(super) fn decoded(mut raw: mpsc::Receiver<Vec<u8>>) -> mpsc::Receiver<Vec<u8
             }
         }
     });
-    text_rx
 }
 
-#[derive(Default)]
 struct Decoder {
+    /// The console (OEM) and the Windows (ANSI) code page.
+    pages: (u32, u32),
     /// The start of a line that is not clearly UTF-8.
     held: Vec<u8>,
     /// The last line that had to be told apart was ANSI: a line that could be both is taken for the same.
@@ -65,6 +74,10 @@ struct Decoder {
 }
 
 impl Decoder {
+    fn new(pages: (u32, u32)) -> Self {
+        Decoder { pages, held: Vec::new(), ansi: false, wide: false }
+    }
+
     fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
         self.held.extend_from_slice(chunk);
         let held = std::mem::take(&mut self.held);
@@ -123,9 +136,7 @@ impl Decoder {
         } else if std::str::from_utf8(line).is_ok() {
             text.extend_from_slice(line);
         } else {
-            // SAFETY: neither call takes an argument or fails.
-            let (oem, ansi) = unsafe { (GetOEMCP(), GetACP()) };
-            match (in_page(line, oem), in_page(line, ansi)) {
+            match (in_page(line, self.pages.0), in_page(line, self.pages.1)) {
                 (Some(oem), Some(ansi)) => {
                     match doubt(&ansi).cmp(&doubt(&oem)) {
                         std::cmp::Ordering::Less => self.ansi = true,
@@ -140,6 +151,16 @@ impl Decoder {
             }
         }
     }
+}
+
+/// The code pages a line that is not Unicode may be in.
+fn system_pages() -> (u32, u32) {
+    // SAFETY: neither call takes an argument or fails.
+    unsafe { (legacy(GetOEMCP(), OEM_OF_REGION), legacy(GetACP(), ANSI_OF_REGION)) }
+}
+
+fn legacy(page: u32, _of_region: u32) -> u32 {
+    page
 }
 
 /// A control character that text does not have.
@@ -206,6 +227,9 @@ fn doubt(text: &str) -> u32 {
 }
 
 const MB_ERR_INVALID_CHARS: u32 = 8;
+const UTF8: u32 = 65001;
+const OEM_OF_REGION: u32 = 0x0B;
+const ANSI_OF_REGION: u32 = 0x1004;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -216,47 +240,124 @@ unsafe extern "system" {
 
 #[cfg(test)]
 mod tests {
+    use super::ANSI_OF_REGION;
     use super::Decoder;
+    use super::OEM_OF_REGION;
+    use super::UTF8;
+    use super::decoded;
     use super::doubt;
+    use super::legacy;
+    use super::system_pages;
     use pretty_assertions::assert_eq;
+    use std::time::Duration;
+    use tokio::sync::mpsc;
 
     /// The chunks' text, each as it comes out, and what the end adds.
     fn read(chunks: &[&[u8]]) -> Vec<String> {
-        let mut decoder = Decoder::default();
+        read_in(system_pages(), chunks)
+    }
+
+    fn read_in(pages: (u32, u32), chunks: &[&[u8]]) -> Vec<String> {
+        let mut decoder = Decoder::new(pages);
         let mut parts: Vec<Vec<u8>> = chunks.iter().map(|chunk| decoder.push(chunk)).collect();
         parts.push(decoder.rest(/*ended*/ true));
         parts.into_iter().map(|part| String::from_utf8(part).expect("UTF-8")).collect()
     }
 
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
     #[test]
     fn utf8_is_passed_on_at_once_and_never_changed() {
-        assert_eq!(read(&["50 % ⠋".as_bytes(), b"\r\n"]), ["50 % ⠋", "\r\n", ""]);
-        assert_eq!(read(&[b"K\xC3", b"\xB6ln"]), ["K", "öln", ""]);
+        // Only the start of the first line may still turn out to be UTF-16.
+        assert_eq!(read(&[b"1\r\n", "50 % ⠋".as_bytes(), b"\r\n"]), ["1\r\n", "50 % ⠋", "\r\n", ""]);
+        assert_eq!(read(&[b"1\n", b"K\xC3", b"\xB6ln"]), ["1\n", "K", "öln", ""]);
         assert_eq!(read(&["│ ä\n".as_bytes()]), ["│ ä\n", ""]);
-        // `git ls-files -z`
+        // `git ls-files -z`, also where every name is one character, and `git log -z --format=%B`.
+        for names in [b"A\0B\0".as_slice(), b"A\0", b"A\0B\0C", b"ab\n\0cd\n\0"] {
+            assert_eq!(read(&[names]).concat().as_bytes(), names);
+        }
         assert_eq!(read(&[b"a.txt\0b.txt\0"]), ["", "a.txt\0b.txt\0"]);
         assert_eq!(read(&[b"a.txt\0src/b.txt\0", b"c\0"]).concat(), "a.txt\0src/b.txt\0c\0");
     }
 
     #[test]
     fn utf16_is_read_across_any_split() {
-        let wide: Vec<u8> = "Zoë\r\nЖук\r\n中文\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
-        for at in 2..wide.len() {
-            assert_eq!(read(&[&wide[..at], &wide[at..]]).concat(), "Zoë\r\nЖук\r\n中文\r\n", "split at {at}");
+        for text in ["Zoë\r\nЖук\r\n中文\r\n", "中文\r\nZoë\r\n", "abc\r\nd\r\n"] {
+            let wide = utf16(text);
+            for at in 1..wide.len() {
+                assert_eq!(read(&[&wide[..at], &wide[at..]]).concat(), text, "split at {at}");
+            }
         }
+        let wide = utf16("Zoë\r\nЖук\r\n中文\r\n");
         let mixed = [b"plain\n".as_slice(), &wide, b"plain again\n"].concat();
         assert_eq!(read(&[&mixed]).concat(), "plain\nZoë\r\nЖук\r\n中文\r\nplain again\n");
     }
 
     #[test]
     fn a_quiet_command_is_not_kept_waiting() {
-        let mut decoder = Decoder::default();
-        assert_eq!(decoder.push(b"N\0a\0m\0e\0?\0"), b"");
+        // Without a line of UTF-16 before it this could as well be names with a NUL after each.
+        let mut decoder = Decoder::new(system_pages());
+        assert_eq!(decoder.push(&utf16("Hi\r\nName?")), b"Hi\r\n");
         assert_eq!(decoder.rest(/*ended*/ false), b"Name?");
-        let mut decoder = Decoder::default();
-        assert_eq!(decoder.push(b"K\xC3"), b"K");
+        assert_eq!(decoder.push(b"Y"), b"");
         assert_eq!(decoder.rest(/*ended*/ false), b"");
+        assert_eq!(decoder.push(b"\0e\0s\0\r\0\n\0"), b"Yes\r\n");
+        let mut decoder = Decoder::new(system_pages());
+        assert_eq!(decoder.push(b"K\xC3"), b"");
+        assert_eq!(decoder.rest(/*ended*/ false), b"K");
         assert_eq!(decoder.push(b"\xB6ln"), "öln".as_bytes());
+    }
+
+    /// The console page 850, which most of Western Europe has, and the Windows page 1252.
+    #[test]
+    fn the_two_pages_it_is_given_are_told_apart() {
+        for line in [b"Gr\x81\xE1e K\x94ln".as_slice(), b"Gr\xFC\xDFe K\xF6ln"] {
+            assert_eq!(read_in((850, 1252), &[line]).concat(), "Grüße Köln");
+        }
+        // 437, the American console page, has a cent sign where 850 has this letter.
+        assert_eq!(read_in((850, 1252), &[b"Sm\x9Brrebr\x9Bd\r\n"]).concat(), "Smørrebrød\r\n");
+    }
+
+    /// Needs a Western region, as the test that runs `cmd.exe` does.
+    #[test]
+    fn a_system_set_to_utf8_reads_the_pages_of_its_region() {
+        let pages = (legacy(UTF8, OEM_OF_REGION), legacy(UTF8, ANSI_OF_REGION));
+        for line in [b"Gr\x81\xE1e K\x94ln".as_slice(), b"Gr\xFC\xDFe K\xF6ln"] {
+            assert_eq!(String::from_utf8_lossy(&read_bytes(pages, line)), "Grüße Köln");
+        }
+        assert_eq!(legacy(437, OEM_OF_REGION), 437);
+    }
+
+    fn read_bytes(pages: (u32, u32), line: &[u8]) -> Vec<u8> {
+        let mut decoder = Decoder::new(pages);
+        [decoder.push(line), decoder.rest(/*ended*/ true)].concat()
+    }
+
+    /// A line that waits for its end is not overtaken by what the other stream writes after it.
+    #[tokio::test]
+    async fn the_two_streams_stay_in_order() {
+        let (stdout_tx, stdout_rx) = mpsc::channel::<Vec<u8>>(8);
+        let (stderr_tx, stderr_rx) = mpsc::channel::<Vec<u8>>(8);
+        let (mut all, mut nothing) = decoded(stdout_rx, stderr_rx, /*together*/ true);
+        // Time for the decoder to read a part, far less than it waits for the end of a line.
+        let pause = || tokio::time::sleep(Duration::from_millis(20));
+        for _ in 0..3 {
+            stdout_tx.send(b"K\xF6ln".to_vec()).await.expect("stdout");
+            pause().await;
+            stderr_tx.send(b"failed\r\n".to_vec()).await.expect("stderr");
+            pause().await;
+            stdout_tx.send(b" done\r\n".to_vec()).await.expect("stdout");
+            pause().await;
+        }
+        drop((stdout_tx, stderr_tx));
+        let mut seen = Vec::new();
+        while let Some(part) = all.recv().await {
+            seen.extend(part);
+        }
+        assert_eq!(String::from_utf8_lossy(&seen), "Kölnfailed\r\n done\r\n".repeat(3));
+        assert_eq!(nothing.recv().await, None);
     }
 
     /// The same bytes read in the Windows page and in the console's.

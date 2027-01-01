@@ -158,3 +158,79 @@ new file mode 100644
 +    assert_eq!(seen, expected);
 +    Ok(())
 +}
+diff --git a/codex-rs/exec-server/tests/windows_pipe_text.rs b/codex-rs/exec-server/tests/windows_pipe_text.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/exec-server/tests/windows_pipe_text.rs
+@@ -0,0 +1,71 @@
++#![cfg(windows)]
++//! A command that the exec server runs gives its piped output as text, as a local one does (tracker #6424).
++
++use std::collections::HashMap;
++use std::time::Duration;
++
++use anyhow::Context;
++use anyhow::Result;
++use codex_exec_server::Environment;
++use codex_exec_server::ExecOutputStream;
++use codex_exec_server::ExecParams;
++use codex_exec_server::ProcessId;
++use codex_utils_path_uri::PathUri;
++use pretty_assertions::assert_eq;
++use tempfile::TempDir;
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn cmd_pipe_output_is_text_through_the_exec_server() -> Result<()> {
++    let folder = TempDir::new()?;
++    let mut batch = b"@echo off\r\nchcp 1252>nul\r\n".to_vec();
++    batch.extend_from_slice(b"echo Gr\xFC\xDFe K\xF6ln\r\n1>&2 echo K\xF6ln\r\n");
++    std::fs::write(folder.path().join("page1252.cmd"), batch)?;
++    let backend = Environment::create_for_tests(/*exec_server_url*/ None)?.get_exec_backend();
++
++    // With an open stdin the program may speak a protocol, so its bytes stay as they are.
++    for (pipe_stdin, stdout, stderr) in [
++        (false, "Grüße Köln\r\n".as_bytes(), "Köln\r\n".as_bytes()),
++        (true, b"Gr\xFC\xDFe K\xF6ln\r\n".as_slice(), b"K\xF6ln\r\n".as_slice()),
++    ] {
++        let started = backend
++            .start(ExecParams {
++                metadata: None,
++                process_id: ProcessId::from(format!("text-{pipe_stdin}")),
++                argv: ["cmd.exe", "/d", "/c", "call", "page1252.cmd"].map(String::from).to_vec(),
++                cwd: PathUri::from_host_native_path(folder.path())?,
++                shell_snapshot: None,
++                env_policy: None,
++                env: HashMap::from_iter(std::env::vars()),
++                tty: false,
++                pipe_stdin,
++                arg0: None,
++                sandbox: None,
++                enforce_managed_network: false,
++                managed_network: None,
++                network_proxy: None,
++            })
++            .await?;
++        let mut seen = (Vec::new(), Vec::new());
++        let mut after = None;
++        let exit_code = loop {
++            let read = started.process.read(after, /*max_bytes*/ None, /*wait_ms*/ Some(1_000));
++            let read = tokio::time::timeout(Duration::from_secs(20), read)
++                .await
++                .context("the command ends")??;
++            for chunk in read.chunks {
++                after = Some(chunk.seq);
++                let part = chunk.chunk.into_inner();
++                match chunk.stream {
++                    ExecOutputStream::Stderr => seen.1.extend(part),
++                    _ => seen.0.extend(part),
++                }
++            }
++            if read.closed {
++                break read.exit_code;
++            }
++        };
++        assert_eq!(seen, (stdout.to_vec(), stderr.to_vec()), "stdin open: {pipe_stdin}");
++        assert_eq!(exit_code, Some(0));
++    }
++    Ok(())
++}

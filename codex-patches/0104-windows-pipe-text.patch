@@ -12,16 +12,18 @@ diff --git a/codex-rs/core/src/unified_exec/mod.rs b/codex-rs/core/src/unified_e
 diff --git a/codex-rs/core/src/unified_exec/process_manager.rs b/codex-rs/core/src/unified_exec/process_manager.rs
 --- a/codex-rs/core/src/unified_exec/process_manager.rs
 +++ b/codex-rs/core/src/unified_exec/process_manager.rs
-@@ -1431,4 +1431,14 @@ impl UnifiedExecProcessManager {
+@@ -1431,4 +1431,16 @@ impl UnifiedExecProcessManager {
          let spawned =
              spawn_result.map_err(|err| UnifiedExecError::create_process(err.to_string()))?;
 +        #[cfg(windows)]
 +        let spawned = if tty {
 +            spawned
 +        } else {
++            let (stdout_rx, stderr_rx) =
++                super::pipe_text::decoded(spawned.stdout_rx, spawned.stderr_rx, /*together*/ true);
 +            codex_utils_pty::SpawnedPty {
-+                stdout_rx: super::pipe_text::decoded(spawned.stdout_rx),
-+                stderr_rx: super::pipe_text::decoded(spawned.stderr_rx),
++                stdout_rx,
++                stderr_rx,
 +                ..spawned
 +            }
 +        };

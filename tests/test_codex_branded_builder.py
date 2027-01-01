@@ -758,7 +758,7 @@ def test_the_patches_stay_small():
     # #6152: keep the unreadable local-image warning restricted to the user-input boundary.
     assert sizes.pop("0101-attached-image-warning.patch") <= 1_388
     # #6424: a Windows command's piped output is read as UTF-8 by ragon-rs/pipe_text.rs.
-    assert sizes.pop("0104-windows-pipe-text.patch") <= 1_194
+    assert sizes.pop("0104-windows-pipe-text.patch") <= 1_245
     # Raised from 133,294, by what was needed, for growth in 0001 (1,047 bytes, #5854), 0002
     # (1,651 bytes, #5716) and 0029 (221 bytes, #5894); 135,347 after.
     # Raised from 135,348, by what was needed, for 0034's Mac search fallback (832 bytes, #5597);
