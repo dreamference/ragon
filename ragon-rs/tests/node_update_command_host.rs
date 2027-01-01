@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ragon_launcher::node_update::{CommandHost, NodeHost, NodeInstall, Outcome, RECORD, refuse_busy_node, swap};
+use ragon_launcher::node_update::{CommandHost, NodeHost, NodeInstall};
 
 #[path = "support/own_main.rs"]
 mod own_main;
@@ -26,8 +26,6 @@ mod own_main;
 const LOG: &str = "RAGON_FAKE_LOG";
 const JOBS: &str = "RAGON_FAKE_JOBS";
 const REFUSE: &str = "RAGON_FAKE_REFUSE";
-const RECOVERED: &str = "an_interrupted_update_is_recovered_when_the_failed_launcher_cannot_remove_its_sidecar_rules";
-const ROLLED_BACK: &str = "an_update_is_rolled_back_when_the_failed_launcher_cannot_remove_its_sidecar_rules";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,8 +38,10 @@ fn main() {
         ("stop runs `server stop` for the service and a refusal is an error", stop),
         ("start_healthy starts the service and is healthy only when the engine and the canary answer", start_healthy),
         ("sidecar_prepare and sidecar_restore run the supervisor's commands", sidecars),
-        (RECOVERED, recovered_without_the_failed_launcher),
-        (ROLLED_BACK, rolled_back_without_the_failed_launcher),
+        #[cfg(not(windows))]
+        (settling::RECOVERED, settling::recovered_without_the_failed_launcher),
+        #[cfg(not(windows))]
+        (settling::ROLLED_BACK, settling::rolled_back_without_the_failed_launcher),
     ];
     own_main::run(tests);
 }
@@ -351,75 +351,87 @@ fn sidecars() {
     clean();
 }
 
-/// A new version with a sidecar, whose launcher is no program.
-fn broken_tree(tree: &Path) {
-    std::fs::create_dir_all(tree.join("bin/sidecars")).unwrap();
-    std::fs::create_dir_all(tree.join("engine")).unwrap();
-    std::fs::write(tree.join("bin/ragon.exe"), "new").unwrap();
-    std::fs::write(tree.join("engine/ragon-serve.exe"), "new").unwrap();
-    std::fs::write(tree.join("bin/sidecars/policy.json"), "{}").unwrap();
-    std::fs::write(tree.join("bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
-}
+/// Whole updates. Not on Windows: there `CommandHost` also ends the web page and the Advisor's service of
+/// the machine, and the folder that moves holds a link to this running program.
+#[cfg(not(windows))]
+mod settling {
+    use ragon_launcher::node_update::{Outcome, RECORD, refuse_busy_node, swap};
 
-/// A node from before the sidecars, its record written and its log and job list set.
-fn node_without_sidecars(name: &str, port: u16) -> NodeInstall {
-    clean();
-    let install = node(name, port, false);
-    std::fs::write(install.root.join(RECORD), "tag=v0.9.10\r\nservice=ragon-node\r\n").unwrap();
-    unsafe { std::env::set_var(LOG, log_of(&install)) };
-    unsafe { std::env::set_var(JOBS, "[]") };
-    install
-}
+    use super::*;
 
-/// The rules are removed by this program, the updater, before the old version starts; nothing of the update is left.
-fn assert_settled(install: &NodeInstall) {
-    let calls = calls(install);
-    let removal = format!(
-        "server sidecar firewall --name ragon-node --state-dir {} --sidecars-dir {}",
-        install.state_dir.display(),
-        install.root.join("sidecars-none").display()
-    );
-    let removed = calls.iter().rposition(|call| *call == removal).unwrap_or_else(|| panic!("no rule was removed: {calls:?}"));
-    let started = calls.iter().position(|call| call.starts_with("server start ")).unwrap_or_else(|| panic!("not started: {calls:?}"));
-    assert!(removed < started, "{calls:?}");
-    assert!(install.state_dir.join("fake-running").is_file(), "the old version runs");
-    assert!(!install.current().join("bin/sidecars").exists(), "the old version is back");
-    for gone in ["previous", "failed", "sidecars-none", ".node-swap"] {
-        assert!(!install.root.join(gone).exists(), "{gone} is left");
-    }
-}
+    pub const RECOVERED: &str = "an_interrupted_update_is_recovered_when_the_failed_launcher_cannot_remove_its_sidecar_rules";
+    pub const ROLLED_BACK: &str = "an_update_is_rolled_back_when_the_failed_launcher_cannot_remove_its_sidecar_rules";
 
-/// Tracker #6610: an update was cut off with its new tree in `current`.
-fn recovered_without_the_failed_launcher() {
-    let engine = engine();
-    let install = node_without_sidecars("recover-sidecars", engine.port);
-    std::fs::rename(install.current(), install.previous()).unwrap();
-    broken_tree(&install.current());
-    std::fs::write(install.root.join(".node-swap"), format!("{:032x}\nfalse\n", 1)).unwrap();
-
-    // Nobody can remove the rules: the old version is not started, and all that a retry needs stays.
-    unsafe { std::env::set_var(REFUSE, "sidecar firewall") };
-    let error = format!("{:#}", refuse_busy_node(&install).unwrap_err());
-    assert!(error.contains("could not run") && error.contains("the service refused"), "both causes: {error}");
-    assert!(!calls(&install).iter().any(|call| call.starts_with("server start ")), "{:?}", calls(&install));
-    for kept in ["failed/bin/ragon.exe", "sidecars-none/policy.json", ".node-swap"] {
-        assert!(install.root.join(kept).is_file(), "{kept} is gone");
+    /// A new version with a sidecar, whose launcher is no program.
+    fn broken_tree(tree: &Path) {
+        std::fs::create_dir_all(tree.join("bin/sidecars")).unwrap();
+        std::fs::create_dir_all(tree.join("engine")).unwrap();
+        std::fs::write(tree.join("bin/ragon.exe"), "new").unwrap();
+        std::fs::write(tree.join("engine/ragon-serve.exe"), "new").unwrap();
+        std::fs::write(tree.join("bin/sidecars/policy.json"), "{}").unwrap();
+        std::fs::write(tree.join("bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
     }
 
-    // The next update finishes it from there.
-    unsafe { std::env::remove_var(REFUSE) };
-    refuse_busy_node(&install).unwrap();
-    assert_settled(&install);
-    clean();
-}
+    /// A node from before the sidecars, its record written and its log and job list set.
+    fn node_without_sidecars(name: &str, port: u16) -> NodeInstall {
+        clean();
+        let install = node(name, port, false);
+        std::fs::write(install.root.join(RECORD), "tag=v0.9.10\r\nservice=ragon-node\r\n").unwrap();
+        unsafe { std::env::set_var(LOG, log_of(&install)) };
+        unsafe { std::env::set_var(JOBS, "[]") };
+        install
+    }
 
-/// Tracker #6610: the same launcher in an update that goes back at once.
-fn rolled_back_without_the_failed_launcher() {
-    let engine = engine();
-    let install = node_without_sidecars("rollback-sidecars", engine.port);
-    broken_tree(&install.staging());
-    let outcome = swap(&install, &CommandHost { install: &install, wait_s: 1 }, "v0.9.11").unwrap();
-    assert!(matches!(outcome, Outcome::RolledBack { restarted: true, .. }), "{outcome:?}");
-    assert_settled(&install);
-    clean();
+    /// The rules are removed by this program, the updater, before the old version starts; nothing of the update is left.
+    fn assert_settled(install: &NodeInstall) {
+        let calls = calls(install);
+        let removal = format!(
+            "server sidecar firewall --name ragon-node --state-dir {} --sidecars-dir {}",
+            install.state_dir.display(),
+            install.root.join("sidecars-none").display()
+        );
+        let removed = calls.iter().rposition(|call| *call == removal).unwrap_or_else(|| panic!("no rule was removed: {calls:?}"));
+        let started = calls.iter().position(|call| call.starts_with("server start ")).unwrap_or_else(|| panic!("not started: {calls:?}"));
+        assert!(removed < started, "{calls:?}");
+        assert!(install.state_dir.join("fake-running").is_file(), "the old version runs");
+        assert!(!install.current().join("bin/sidecars").exists(), "the old version is back");
+        for gone in ["previous", "failed", "sidecars-none", ".node-swap"] {
+            assert!(!install.root.join(gone).exists(), "{gone} is left");
+        }
+    }
+
+    /// Tracker #6610: an update was cut off with its new tree in `current`.
+    pub fn recovered_without_the_failed_launcher() {
+        let engine = engine();
+        let install = node_without_sidecars("recover-sidecars", engine.port);
+        std::fs::rename(install.current(), install.previous()).unwrap();
+        broken_tree(&install.current());
+        std::fs::write(install.root.join(".node-swap"), format!("{:032x}\nfalse\n", 1)).unwrap();
+
+        // Nobody can remove the rules: the old version is not started, and all that a retry needs stays.
+        unsafe { std::env::set_var(REFUSE, "sidecar firewall") };
+        let error = format!("{:#}", refuse_busy_node(&install).unwrap_err());
+        assert!(error.contains("could not run") && error.contains("the service refused"), "both causes: {error}");
+        assert!(!calls(&install).iter().any(|call| call.starts_with("server start ")), "{:?}", calls(&install));
+        for kept in ["failed/bin/ragon.exe", "sidecars-none/policy.json", ".node-swap"] {
+            assert!(install.root.join(kept).is_file(), "{kept} is gone");
+        }
+
+        // The next update finishes it from there.
+        unsafe { std::env::remove_var(REFUSE) };
+        refuse_busy_node(&install).unwrap();
+        assert_settled(&install);
+        clean();
+    }
+
+    /// Tracker #6610: the same launcher in an update that goes back at once.
+    pub fn rolled_back_without_the_failed_launcher() {
+        let engine = engine();
+        let install = node_without_sidecars("rollback-sidecars", engine.port);
+        broken_tree(&install.staging());
+        let outcome = swap(&install, &CommandHost { install: &install, wait_s: 1 }, "v0.9.11").unwrap();
+        assert!(matches!(outcome, Outcome::RolledBack { restarted: true, .. }), "{outcome:?}");
+        assert_settled(&install);
+        clean();
+    }
 }
