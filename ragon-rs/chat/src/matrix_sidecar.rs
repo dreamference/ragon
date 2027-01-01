@@ -273,8 +273,8 @@ mod tests {
             .route("/_matrix/client/v3/rooms/{room}/state", get(|| async { Json(json!([
                 {"type": "m.room.member", "state_key": BOT, "content": {"membership": "join"}},
                 {"type": "m.room.member", "state_key": HUMAN, "content": {"membership": "join"}},
-                {"type": "m.room.join_rules", "content": {"join_rule": "invite"}},
-                {"type": "m.room.history_visibility", "content": {"history_visibility": "joined"}}
+                {"type": "m.room.join_rules", "state_key": "", "content": {"join_rule": "invite"}},
+                {"type": "m.room.history_visibility", "state_key": "", "content": {"history_visibility": "joined"}}
             ])) }))
             .route("/_matrix/client/v3/rooms/{room}/send/{kind}/{txn}", put(move |Json(body): Json<Value>| {
                 let _ = notice.send(body);
