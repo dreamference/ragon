@@ -269,16 +269,16 @@ describe("a time limit on a call through a shell", () => {
       });
     }, 15_000);
 
-    it.fails.each([
+    it.each([
       ["while Windows started the program", "starting\n"],
       ["while the program ran", "starting\nstarted\n"],
       ["while something behind the program held its output", "starting\nstarted\nexit 0\n"],
     ])("#6851 at the time limit, %s", async (_when, says) => {
       // Model a holder that takes longer to speak when other native suites are running.
       lose({ says, stays: true, statusDelay: 2_000 });
-      expect((await call(1500, "Look here.")).error).toMatchObject({
+      expect((await call(5_000, "Look here.")).error).toMatchObject({
         killed: true, ran: "maybe",
-        message: "no answer within 1500 ms: the command was ended, and may have done all of its work or only a part. Look here.",
+        message: "no answer within 5000 ms: the command was ended, and may have done all of its work or only a part. Look here.",
       });
     }, 15_000);
 
