@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 JETBRAINS = ROOT / ".github" / "workflows" / "jetbrains-plugin.yml"
 BUILD_TOOLS = re.compile(
-    r"gradlew|gradle |npm (ci|install|run)|pip install|cargo (build|test)|mvn "
+    r"gradlew|gradle |npm (ci|install|run)|pip install|install_test_deps\.py|cargo (build|test)|mvn "
 )
 
 
