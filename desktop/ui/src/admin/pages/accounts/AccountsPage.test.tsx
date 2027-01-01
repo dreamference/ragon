@@ -26,8 +26,8 @@ interface Person { username: string; role: "user" | "admin"; limits: Limits }
 interface State {
   people: Person[]; removed: Array<{ name: string; selector: string }>;
   invites: Array<{ id: string; role: "user" | "admin" }>; groups: Array<{ name: string; members: string[] } & Limits>;
-  /** The node does not answer reads; it refuses changes. */
-  unread?: boolean; refuses?: boolean;
+  /** The node does not answer reads; it refuses changes; it answers a person's limits only after this. */
+  unread?: boolean; refuses?: boolean; held?: Promise<void>;
 }
 const person = (username: string, role: "user" | "admin" = "user"): Person => ({ username, role, limits: { sessions: null, tokensPerDay: null } });
 
@@ -90,7 +90,11 @@ afterEach(() => { act(() => root.unmount()); host.remove(); });
 
 async function open(state: State) {
   const node_ = server(state);
-  const transport: AdminTransport = await connectAdmin(node_.send, true);
+  const send: typeof node_.send = async message => {
+    if ((message as Record<string, unknown>).action === "node.user.limits") await state.held;
+    return node_.send(message);
+  };
+  const transport: AdminTransport = await connectAdmin(send, true);
   await act(async () => root.render(<AccountsPage node={node} session={session} transport={transport} openJob={() => undefined} />));
   await act(async () => undefined);
   return node_;
@@ -279,6 +283,64 @@ describe("Admin Accounts page buttons", () => {
     expect(limitInputs()).toEqual(["", ""]);
     await select("bob");
     expect(limitInputs()).toEqual(["5", "6000"]);
+  });
+
+  // What is typed and then put back, what another administrator sets meanwhile, and the other limit's own edit.
+  it.each([
+    ["sessions", { sessions: 3, tokensPerDay: 5000 }, "4", { sessions: 5 }, ["5", "5000"], "6000", { tokensPerDay: 6000 }],
+    ["tokens", { sessions: 3, tokensPerDay: 5000 }, "6000", { tokensPerDay: 7000 }, ["3", "7000"], "4", { sessions: 4 }],
+    ["sessions", { sessions: null, tokensPerDay: null }, "4", { sessions: 5 }, ["5", ""], "6000", { tokensPerDay: 6000 }],
+    ["tokens", { sessions: null, tokensPerDay: null }, "6000", { tokensPerDay: 7000 }, ["", "7000"], "4", { sessions: 4 }],
+  ] as const)("forgets a %s limit put back to the saved one of %j (bug #6916)", async (which, saved, typed, theirs, shown, other, sent) => {
+    const state = { ...bobWithLimits(), invites: [{ id: "inv1", role: "user" as const }] };
+    Object.assign(bobLimits(state), saved);
+    const n = await open(state);
+    await select("bob");
+    const before = limitInput(which).value;
+    await typeInto(limitInput(which), typed);
+    await typeInto(limitInput(which), before);
+    Object.assign(bobLimits(state), theirs);
+    await pressAndSettle(n, control("accounts.revoke-invite.inv1"));
+    expect(limitInputs()).toEqual(shown);
+    await typeInto(limitInput(which === "sessions" ? "tokens" : "sessions"), other);
+    await pressAndSettle(n, control("accounts.person-save-limits"));
+    expect(n.received[1]).toEqual({ action: "node.user.limits", inputs: { name: "bob", ...sent } });
+    expect(bobLimits(state)).toEqual({ ...saved, ...theirs, ...sent });
+  });
+
+  it("keeps a limit typed back while its save is running, and sends it with the next save (bug #6916)", async () => {
+    let answer = () => {};
+    const state: State = { ...bobWithLimits(), held: new Promise(resolve => { answer = resolve; }) };
+    const n = await open(state);
+    await select("bob");
+    await typeInto(limitInput("sessions"), "4");
+    await press(control("accounts.person-save-limits"));
+    await typeInto(limitInput("sessions"), "3");
+    expect(n.received).toEqual([]);
+    const before = n.events.length;
+    answer();
+    await settled(n, before, "node.user.list");
+    expect(bobLimits(state)).toEqual({ sessions: 4, tokensPerDay: 5000 });
+    expect(limitInputs()).toEqual(["3", "5000"]);
+    await pressAndSettle(n, control("accounts.person-save-limits"));
+    expect(n.received[1]).toEqual({ action: "node.user.limits", inputs: { name: "bob", sessions: 3 } });
+  });
+
+  it("forgets a limit typed back while its save was running and then refused (bug #6916)", async () => {
+    let answer = () => {};
+    const state: State = { ...bobWithLimits(), invites: [{ id: "inv1", role: "user" }], refuses: true, held: new Promise(resolve => { answer = resolve; }) };
+    const n = await open(state);
+    await select("bob");
+    await typeInto(limitInput("sessions"), "4");
+    await press(control("accounts.person-save-limits"));
+    await typeInto(limitInput("sessions"), "3");
+    answer();
+    for (let turn = 0; turn < 400 && !alerts(); turn++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    expect(alerts()).not.toBe("");
+    state.refuses = false;
+    bobLimits(state).sessions = 5;
+    await pressAndSettle(n, control("accounts.revoke-invite.inv1"));
+    expect(limitInputs()).toEqual(["5", "5000"]);
   });
 
   it("keeps the typed limits when the save is refused, and sends them again (bug #6916)", async () => {
