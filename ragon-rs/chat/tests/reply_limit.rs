@@ -109,6 +109,12 @@ struct Backlog {
     invited: bool,
     /// Whether the first sync of one room breaks off, and that of another is refused.
     rough: bool,
+    /// The direct room needs a shorter timeline and smaller history pages.
+    room_cap: bool,
+    /// Two pages together exceed the recovery budget on the first attempt.
+    large_history: bool,
+    /// The second batch also needs room-by-room recovery.
+    successive: bool,
     /// How the homeserver hands out a room's older events.
     pages: Pages,
     /// Every request: its path and its query.
@@ -124,11 +130,16 @@ fn backlog(room: &str) -> Vec<Value> {
     match room {
         "!dm:x" => (1..=4).map(|id| said(id, OWNER)).collect(),
         "!secret:x" => vec![said(21, OWNER), said(22, OWNER)],
-        // Eve came in with a change that only the member state names.
+        // Another member came in with a change that only the member state names.
         "!crowd:x" => vec![said(31, BOT), said(32, BOT)],
         "!gone:x" => vec![said(41, OWNER), said(42, OWNER)],
         _ => Vec::new(),
     }
+}
+
+fn over_cap() -> Value {
+    // The stand-in sends this string as a complete JSON body with trailing whitespace.
+    json!(format!("{{}}{}", " ".repeat(64 * MIB)))
 }
 
 impl Backlog {
@@ -138,8 +149,9 @@ impl Backlog {
 
     fn sync(&self, query: &HashMap<String, String>) -> Value {
         match query.get("since").map(String::as_str) {
-            Some("2") => return json!({ "next_batch": "3", "rooms": { "join": { "!dm:x": { "timeline": { "events": [said(5, OWNER)] } } } } }),
-            Some("3") => return json!({ "next_batch": "3" }),
+            Some("2") if !self.successive => return json!({ "next_batch": "3", "rooms": { "join": { "!dm:x": { "timeline": { "events": [said(5, OWNER)] } } } } }),
+            Some("3") if self.successive => return json!({ "next_batch": "4", "rooms": { "join": { "!dm:x": { "timeline": { "events": [said(6, OWNER), said(1, OWNER)] } } } } }),
+            Some("3" | "4") => return json!({ "next_batch": query["since"] }),
             _ => {}
         }
         let filter: Value = serde_json::from_str(&query["filter"]).unwrap();
@@ -167,27 +179,50 @@ impl Backlog {
 
     /// The sync of a vast backlog when it is asked for without any events, or for one room.
     fn vast_sync(&self, filter: &Value, query: &HashMap<String, String>) -> Option<Value> {
+        let second = self.successive && query.get("since").is_some_and(|since| since == "2");
+        let next = if second { "3" } else { "2" };
         let Some(rooms) = filter["room"]["rooms"].as_array() else {
             let bare = ["timeline", "state"].iter().all(|part| filter["room"][part]["types"] == json!([]));
             let name = "a".repeat(if self.invited { 65 * MIB } else { 1 });
             let invite = json!([{ "type": "m.room.member", "state_key": BOT, "sender": OWNER, "content": { "membership": "invite", "displayname": name } }]);
             // A room without new events may be left out here, or named without them.
-            return bare.then(|| json!({ "next_batch": "2", "rooms": { "join": { "!dm:x": {} }, "invite": { "!new:x": { "invite_state": { "events": invite } } } } }));
+            return bare.then(|| json!({ "next_batch": next, "rooms": { "join": { "!dm:x": {} }, "invite": { "!new:x": { "invite_state": { "events": invite } } } } }));
         };
         let Some(room) = rooms.first().and_then(Value::as_str) else { return Some(json!({ "next_batch": "2" })) };
         assert_eq!(query.get("full_state").map(String::as_str), Some("true"), "a quiet room is answered at once");
+        let limit = filter["room"]["timeline"]["limit"].as_u64().unwrap() as usize;
         let mut events = backlog(room);
-        if room == "!dm:x" {
+        if self.room_cap && room == "!dm:x" {
+            if limit > 1 {
+                return Some(over_cap());
+            }
+            return Some(json!({ "next_batch": "2b", "rooms": { "join": { room: {
+                "timeline": { "events": [said(4, OWNER)], "limited": true, "prev_batch": "before-3" }
+            } } } }));
+        }
+        if second {
+            events = if room == "!dm:x" { vec![said(5, OWNER), said(6, OWNER)] } else { Vec::new() };
+        } else if room == "!dm:x" {
             // It came after the sync `2`, which the next sync starts from: that one brings it again.
             events.push(said(5, OWNER));
         }
         let state = if room == "!secret:x" { json!([{ "type": "m.room.encryption", "state_key": "", "sender": OWNER }]) } else { json!([]) };
-        Some(json!({ "next_batch": "2b", "rooms": { "join": { room: { "state": { "events": state }, "timeline": { "events": events, "limited": room == "!crowd:x" } } } } }))
+        Some(json!({ "next_batch": format!("{next}b"), "rooms": { "join": { room: { "state": { "events": state }, "timeline": { "events": events, "limited": room == "!crowd:x" } } } } }))
     }
 
     /// One page of `room`'s older events, as [`Pages`] says. A string is a body sent as it is.
     fn page(&self, room: &str, query: &HashMap<String, String>) -> Value {
         let from = &query["from"];
+        let limit: usize = query["limit"].parse().unwrap();
+        if self.room_cap && room == "!dm:x" && limit > 1 {
+            return over_cap();
+        }
+        if self.large_history && room == "!dm:x" && self.asked("!dm:x/messages").len() <= 2 {
+            let before: usize = from.rsplit('-').next().unwrap().parse().unwrap();
+            let mut event = said(before, OWNER);
+            event["unsigned"] = json!({ "padding": "a".repeat(33 * MIB) });
+            return json!({ "chunk": [event], "end": format!("more-{}", before - 1) });
+        }
         if self.pages == Pages::Endless {
             let asked = self.asked("/messages").len();
             return json!({ "start": from, "chunk": [], "end": format!("empty-{asked}") });
@@ -200,10 +235,10 @@ impl Backlog {
             return json!({ "start": from, "chunk": [], "end": format!("more-{before}") });
         }
         let before: usize = from.rsplit('-').next().unwrap().parse().unwrap();
-        let limit = if short { 1 } else { query["limit"].parse().unwrap() };
+        let limit = if short { 1 } else { limit };
         let chunk: Vec<Value> = backlog(room)[..before].iter().rev().take(limit).cloned().collect();
         let mut page = json!({ "start": from, "chunk": chunk });
-        if short && before > 0 {
+        if (short || self.room_cap) && before > 0 {
             let back = self.pages == Pages::Circle && before == 2;
             page["end"] = json!(if back { "before-3".to_string() } else { format!("more-{}", before - 1) });
         }
@@ -229,7 +264,7 @@ impl Backlog {
                 return (StatusCode::FORBIDDEN, json!({ "errcode": "M_FORBIDDEN", "error": "not yours" }));
             }
             // The first question meets a server error that passes.
-            if self.pages != Pages::Cut && self.asked("/messages").len() == 1 {
+            if !self.room_cap && !self.large_history && self.pages != Pages::Cut && self.asked("/messages").len() == 1 {
                 return (StatusCode::SERVICE_UNAVAILABLE, json!({ "errcode": "M_UNKNOWN" }));
             }
             assert_eq!((query["dir"].as_str(), query["to"].as_str()), ("b", "1"), "only what came after the last sync");
@@ -239,7 +274,7 @@ impl Backlog {
             return (StatusCode::OK, json!({ "joined_rooms": ["!dm:x", "!secret:x", "!crowd:x", "!gone:x", "!quiet:x"] }));
         }
         if path.ends_with("/state") {
-            let people = [BOT, OWNER, "@eve:x"];
+            let people = [BOT, OWNER, "@other:x"];
             let people = &people[..if room == "!crowd:x" { 3 } else { 2 }];
             let mut state: Vec<Value> = people.iter().map(|user| json!({ "type": "m.room.member", "state_key": user, "content": { "membership": "join" } })).collect();
             state.push(json!({ "type": "m.room.join_rules", "state_key": "", "content": { "join_rule": "invite" } }));
@@ -253,6 +288,7 @@ impl Backlog {
     /// messages it read, and the rooms it left.
     async fn run(&self, since: Option<&str>) -> (Vec<String>, BTreeSet<String>) {
         let stand = self.clone();
+        let last = if self.successive { "4" } else { "3" };
         let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
             let url = reqwest::Url::parse(&format!("http://x{uri}")).unwrap();
             let path = url.path().replace("%21", "!").replace("%3A", ":");
@@ -281,7 +317,7 @@ impl Backlog {
         let (syncer, _renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "token"), dir.clone(), BOT, hub);
         let task = tokio::spawn(syncer.with_accounts(false).run());
         let moved = tokio::time::timeout(Duration::from_secs(20), async {
-            while MatrixState::load(&dir).next_batch.as_deref() != Some("3") {
+            while MatrixState::load(&dir).next_batch.as_deref() != Some(last) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -405,4 +441,32 @@ async fn a_matrix_batch_taken_one_room_at_a_time_survives_a_break() {
     let all = ["!dm:x message 1", "!dm:x message 2", "!dm:x message 3", "!dm:x message 4", "!dm:x message 5", "!gone:x message 41", "!gone:x message 42"];
     assert_eq!(read, all.map(|line| format!("matrix:{line}")));
     assert_eq!(left, not_private());
+}
+
+
+#[tokio::test]
+async fn a_matrix_room_over_the_cap_is_recovered_in_smaller_pages() {
+    let stand = Backlog { vast: true, room_cap: true, ..Backlog::default() };
+    let (read, left) = stand.run(Some("1")).await;
+    assert_eq!(direct(&read), ["1", "2", "3", "4", "5"]);
+    assert_eq!(left, not_private());
+}
+
+#[tokio::test]
+async fn a_matrix_history_over_the_recovery_budget_retries_the_same_cursor() {
+    let stand = Backlog { long: true, large_history: true, pages: Pages::Short, ..Backlog::default() };
+    let (read, _) = stand.run(Some("1")).await;
+    assert_eq!(direct(&read), ["1", "2", "3", "4", "5"]);
+    let requests = stand.asked("/sync");
+    let cursors: Vec<_> = requests.iter().map(|query| query["since"].as_str()).collect();
+    assert!(cursors.starts_with(&["1", "1", "1", "1", "1", "1", "2"]), "{cursors:?}");
+}
+
+#[tokio::test]
+async fn successive_matrix_room_recoveries_expire_old_overlap_ids() {
+    let stand = Backlog { vast: true, successive: true, ..Backlog::default() };
+    let (read, _) = stand.run(Some("1")).await;
+    // The second batch repeats 5, and the third repeats 6. The third also returns 1
+    // as a fixture sentinel to expose whether the first batch's overlap still applies.
+    assert_eq!(direct(&read), ["1", "2", "3", "4", "5", "6", "1"]);
 }
