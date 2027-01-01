@@ -601,13 +601,11 @@ pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server
 /// The same in front of the whole public page, its sign-in included. That page ends with the restart;
 /// until then the internet learns no address of the cluster.
 pub(crate) async fn before_public(State(server): State<Arc<crate::server::Server>>, request: Request<Body>, next: Next) -> Response {
-    if server.primary.alone_without_accounts() {
-        return plain(StatusCode::FORBIDDEN, NO_ACCOUNTS);
-    }
     match server.primary.role() {
         Role::Secondary(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "Ragon's web UI is not served here."),
         Role::Unpaired => server.primary.waits(),
         Role::Single | Role::Primary if server.primary.closed().is_some() => plain(StatusCode::FORBIDDEN, "Ragon's web UI is not served here."),
+        Role::Single | Role::Primary if server.primary.alone_without_accounts() => plain(StatusCode::FORBIDDEN, NO_ACCOUNTS),
         Role::Single | Role::Primary => next.run(request).await,
     }
 }

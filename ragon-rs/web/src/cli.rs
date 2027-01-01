@@ -2941,7 +2941,7 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         })
         .unwrap();
         server.primary.keep_no_accounts();
-        let request = axum::http::Request::get("/signin").body(axum::body::Body::empty()).unwrap();
+        let request = axum::http::Request::get("/signin").header("host", "127.0.0.1:1").body(axum::body::Body::empty()).unwrap();
         let router = crate::server::router(server).layer(axum::Extension(crate::public::FromPublic));
         let answer = router.oneshot(request).await.unwrap();
         assert_eq!(answer.status(), 403);
