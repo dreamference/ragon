@@ -364,7 +364,10 @@ export interface GroupEdits { ticks: Readonly<Record<string, boolean>>; sessions
 /** The members and limits the group form shows: the saved group's, with the edits on top. */
 export function groupDraft(saved: GroupEntry | undefined, edits: GroupEdits, users: readonly string[]) {
   return {
-    members: users.filter(name => edits.ticks[name] ?? saved?.members.includes(name) ?? false),
+    // Own entries only: "constructor" is a valid account name, and every object inherits one.
+    members: users.filter(name => (Object.prototype.hasOwnProperty.call(edits.ticks, name)
+      ? edits.ticks[name]
+      : saved?.members.includes(name) ?? false)),
     sessions: edits.sessions ?? String(saved?.sessions ?? ""),
     tokens: edits.tokens ?? String(saved?.tokensPerDay ?? ""),
   };
