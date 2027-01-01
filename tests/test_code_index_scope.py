@@ -27,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,6 +42,8 @@ from dreamference.cli.code_index_setup import CodeIndexSetup
 from dreamference.hardware.hardware_manager import HardwareManager
 from dreamference.night_shift import night_shift_index
 from dreamference.night_shift.night_shift_index import NightShiftIndex
+from dreamference.night_shift.night_shift_runner import NightShiftRunner
+from dreamference.night_shift.night_shift_settings import NightShiftSettings
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
 BINARY = os.environ.get("RAGON_TEST_CODE_BINARY", "")
@@ -313,7 +316,16 @@ def test_the_morning_report_counts_the_runs_that_left_an_index(index_host, tmp_p
     }
     _commit(repo, files)
 
-    outcome = NightShiftIndex.refresh(router, repo, timeout_s=300)
+    started = datetime.now(timezone.utc)
+    notes = []
+    NightShiftRunner.refresh_indexes(
+        [{"repo": str(repo)}],
+        NightShiftSettings({"index": True, "index_timeout": "5m"}),
+        started + timedelta(minutes=10),
+        notes,
+    )
+    report = NightShiftRunner._write_report(tmp_path, started, [], notes)
+    assert report is not None
 
     # What happened, seen without the router's own account of it: the exit of each scope ...
     runs = dict(line.rsplit(" ", 1) for line in index_host.ended.read_text().splitlines())
@@ -335,7 +347,10 @@ def test_the_morning_report_counts_the_runs_that_left_an_index(index_host, tmp_p
         assert any(line.startswith(row) for line in found.stdout.splitlines()), found.stdout
     assert len(left) == len(answers), runs
 
-    assert outcome.startswith(f"{len(left)} ok, 1 failed (scip-typescript-broken failed: exit 1;")
+    expected = (
+        f"- Code index of {repo}: {len(left)} ok, 1 failed (scip-typescript-broken failed: exit 1;"
+    )
+    assert any(line.startswith(expected) for line in report.read_text().splitlines())
 
 
 # What an indexer or its setup would look for, and a clean machine may lack.
@@ -535,13 +550,19 @@ def test_an_update_keeps_the_index_helper_the_launcher_finds(
         for name in ("codebase-memory-mcp", ".codebase-memory-mcp.sha256", "scip", ".scip.sha256"):
             shutil.copy2(TOOLS / name, installed / name)
         monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", f"http://127.0.0.1:{idle_model}")
+        symbol, line = "total", 4
+        if versions:
+            # Keep the old index in place and ask for a definition only the refreshed index can have.
+            source = (repo / "main.py").read_text()
+            _commit(repo, {"main.py": source + "\n\ndef updated_total():\n    return area(3)\n"})
+            symbol, line = "updated_total", 8
         _said([helper, "index", "--wait"], repo)
 
-        prompt, answer = _navigate(ragon, repo, monkeypatch, "total")
+        prompt, answer = _navigate(ragon, repo, monkeypatch, symbol)
 
         assert "# Code navigation" in prompt, kit
         assert "index for this repository is being built" not in prompt, kit
-        assert "main.py:4" in answer, answer
+        assert f"main.py:{line}" in answer, answer
         versions.append(_said([ragon, "--version"], repo))
     # Two releases, or the second install proved nothing.
     assert versions[0] != versions[1]
