@@ -137,7 +137,7 @@ def test_rust_modified_result(tmp_path, target, source, name, expected):
     ("filters", "selected"),
     [
         (["pick"], ("pick", "pick_extra")),
-        (["pick", "--", "--exact", "--nocapture"], ("pick",)),
+        (["pick", "--", "--exact", "--nocapture", "--test-threads=1"], ("pick",)),
         (["--", "--exact", "--ignored", "dormant"], ("dormant",)),
         (["--", "--skip", "extra", "--skip=unrequested"], ("pick",)),
         (["--", "--include-ignored", "--exact", "dormant"], ("dormant",)),
@@ -154,7 +154,9 @@ def test_cargo_filter_matches_native_selection(tmp_path, filters, selected):
         "\n".join(
             ("#[ignore]\n" if name == "dormant" else "")
             + f'#[test] fn {name}() {{ println!("fixture output"); '
-            + f'std::fs::write("{name}", "").unwrap(); }}'
+            + "use std::{fs::OpenOptions, io::Write}; "
+            + f'OpenOptions::new().create(true).append(true).open("{name}")'
+            + '.unwrap().write_all(b"x").unwrap(); }'
             for name in tests
         )
     )
@@ -169,6 +171,7 @@ def test_cargo_filter_matches_native_selection(tmp_path, filters, selected):
     assert direct.returncode == 0
     assert {name for name in tests if (tmp_path / name).is_file()} == set(selected)
     for name in selected:
+        assert (tmp_path / name).read_text() == "x"
         (tmp_path / name).unlink()
 
     names = [f"tests/target.rs::{name}" for name in selected]
@@ -178,6 +181,7 @@ def test_cargo_filter_matches_native_selection(tmp_path, filters, selected):
     status, times, retries = run_case(tmp_path, SCRIPT, ["rust", *args], names, "unlisted")
     assert status == (0 if selected else 1)
     assert {name for name in tests if (tmp_path / name).is_file()} == set(selected)
+    assert all((tmp_path / name).read_text() == "x" for name in selected)
     assert {name for name, row in times.items() if row["result"] == "green"} == {
         f"tests/target.rs::{name}" for name in selected
     }
@@ -219,7 +223,7 @@ def test_node_retry_that_runs_a_different_case_stays_red(tmp_path):
         """const test = require('node:test');
 const fs = require('node:fs');
 test('case', () => {
-    fs.writeFileSync(__filename, "\\nconst test = require('node:test');\\n"
+    fs.writeFileSync(__filename, "\\n\\nconst test = require('node:test');\\n"
         + "test('case', () => require('node:fs').writeFileSync('different', 'x'));");
     require('node:assert/strict').fail('private-fixture-value');
 });
@@ -269,3 +273,40 @@ def test_cargo_refuses_unsupported_libtest_option(tmp_path):
     assert status == 1
     assert not retries
     assert not (tmp_path / "case").exists()
+
+
+@pytest.mark.usefixtures("cargo_ready")
+@pytest.mark.parametrize("selection", (["--doc", "pick"], ["--", "--skip", "peer"]))
+def test_cargo_filters_doctests_before_isolating_them(tmp_path, selection):
+    _rust(tmp_path, [])
+    (tmp_path / "src" / "lib.rs").write_text(
+        """/// ```
+/// std::fs::write("pick", "x").unwrap();
+/// ```
+pub fn pick() {}
+
+/// ```
+/// std::fs::write("peer", "x").unwrap();
+/// ```
+pub fn peer() {}
+"""
+    )
+    args = ["--offline", *selection]
+    direct = subprocess.run(
+        ["cargo", "test", "--jobs", "1", *args],
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+        timeout=90,
+    )
+    assert direct.returncode == 0
+    assert (tmp_path / "pick").is_file()
+    assert not (tmp_path / "peer").exists()
+    (tmp_path / "pick").unlink()
+    name = "src/lib.rs:1::pick"
+    status, times, retries = run_case(tmp_path, SCRIPT, ["rust", *args], [name], "unlisted")
+    assert status == 0
+    assert times[name]["result"] == "green"
+    assert (tmp_path / "pick").read_text() == "x"
+    assert not (tmp_path / "peer").exists()
+    assert not retries
