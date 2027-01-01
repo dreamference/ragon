@@ -8,10 +8,27 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { readProgram } from "../../shared/leader";
 import { findRagon } from "../../shared/live-ragon";
 
 const INITIAL_HOME = os.homedir();
+
+/** Run a disposable client fixture apart from a Mac's installed node service. */
+export function isolatedClientLauncher(ragon: string, scratch: string): string {
+  if (process.platform !== "darwin") return ragon;
+  const apart = fileURLToPath(new URL("../../../runs/apart.bash", import.meta.url));
+  const quote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
+  const wrapped = path.join(scratch, "ragon");
+  fs.writeFileSync(wrapped, [
+    "#!/bin/bash",
+    "set -e",
+    "source " + quote(apart) + " >&2",
+    'exec "${apart[@]}" ' + quote(path.resolve(ragon)) + ' "$@"',
+    "",
+  ].join("\n"), { mode: 0o700 });
+  return wrapped;
+}
 
 /** Whether this run must have the real launcher (opt-in; the Linux desktop job of release-build.yml sets it for the air-gap test only). */
 export const requireReal = (): boolean => process.env.RAGON_REQUIRE_REAL === "1";

@@ -17,6 +17,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { findRagon } from "../../ui/src/admin/liveRagon";
 import { needsNodeChoice } from "../../ui/src/nodechoice";
 import { listNodes } from "./nodes";
+import { isolatedClientLauncher } from "./real-ragon";
 
 // A live test takes an installed ragon only when it was built from this checkout (tracker #2333).
 const RAGON = findRagon();
@@ -126,9 +127,8 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
     if (home) fs.rmSync(home, { recursive: true, force: true });
   });
 
-  // bug #4715: an installed node service makes the scratch home report node on macOS.
-  it.fails("lists with the real `ragon node list --json` and offers a listed node by its name", async () => {
-    const list = await listNodes(RAGON as string);
+  it("lists with the real `ragon node list --json` and offers a listed node by its name", async () => {
+    const list = await listNodes(isolatedClientLauncher(RAGON as string, home));
     expect(list.thisMachine).toBe("client");
     for (const node of list.nodes) {
       expect(typeof node.name).toBe("string");
