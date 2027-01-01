@@ -1197,7 +1197,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         client.request("permissionProfile/list", {}),
         bridge.airgapped(null),
         launch,
-        HOST === "web"
+        bridge.host() === "web"
           ? Promise.resolve(firstAccount.current.waiting).then(() => readWebPrefs(webPrefsScope.current))
           : loadPrefs(),
       ]);
@@ -1225,7 +1225,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       void loadProjects();
       setProfiles(permissions.data);
       setAirgap(level);
-      if (HOST !== "web") setPrefs(stored);
+      if (bridge.host() !== "web") setPrefs(stored);
       // The worktree settings the codex-worktree crate reads too ([desktop] in config.toml).
       configured.then((config) => {
         setUserConfig(config);
