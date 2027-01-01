@@ -1280,6 +1280,9 @@ pub struct Hub {
     current_repo_cache: HashMap<String, (Instant, Option<RepoName>)>,
     /// Threads started or resumed since their link's connection was made, each with that link.
     subscribed: HashMap<String, LinkId>,
+    /// The turn that ended last on each thread: one read back after a reconnection still sends its
+    /// own events, when the next question may be running (tracker #6933).
+    ended: HashMap<String, String>,
     /// Threads that ask only what MCP servers ask, for the browser's sake (`phone_browser.rs`).
     asks_only_mcp: HashSet<String>,
     airgap: Box<dyn Fn() -> bool + Send>,
@@ -1561,6 +1564,7 @@ impl Hub {
             node_pair_request: None,
             current_repo_cache: HashMap::new(),
             subscribed: HashMap::new(),
+            ended: HashMap::new(),
             asks_only_mcp: HashSet::new(),
             airgap,
             airgapped,
@@ -3261,6 +3265,13 @@ impl Hub {
             return;
         }
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
+        let of = params.get("turnId").or_else(|| params.pointer("/turn/id")).and_then(Value::as_str);
+        if of.is_some()
+            && of == self.ended.get(&thread).map(String::as_str)
+            && self.turns.get(&thread).is_some_and(|turn| turn.id.as_deref() != of)
+        {
+            return;
+        }
         match method.as_str() {
             "turn/started" => {
                 if let (Some(turn), Some(id)) = (self.turns.get_mut(&thread), params.pointer("/turn/id").and_then(Value::as_str)) {
@@ -3345,6 +3356,9 @@ impl Hub {
     async fn finish(&mut self, thread: &str, turn_value: &Value) {
         let withheld = self.ends_withheld(thread).await;
         let Some(mut turn) = self.turns.remove(thread) else { return };
+        if let Some(id) = turn_value.get("id").and_then(Value::as_str) {
+            self.ended.insert(thread.to_string(), id.to_string());
+        }
         self.unmark_browser(thread);
         // Stopped by the chat or by a bound: the commands it started end too (the server's interrupt
         // leaves them running). Its items are all here by now.

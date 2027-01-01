@@ -918,7 +918,6 @@ async fn after_a_reconnection_a_turn_that_ended_meanwhile_is_still_delivered() {
 /// The end of an answer that was read back after a reconnection still comes as an event. By then the
 /// next question may run on the thread.
 #[tokio::test]
-#[ignore = "bug #6933"]
 async fn a_late_end_of_an_answer_already_read_back_does_not_end_the_next_question() {
     let item = |text: &str| json!({ "type": "agentMessage", "id": text, "text": text, "phase": "final_answer" });
     let ended = |id: &str, text: &str| json!({ "id": id, "status": "completed", "items": [item(text)] });
