@@ -235,7 +235,7 @@ def test_row78_migrating_a_seeded_prior_store_keeps_credentials_and_registers_bo
 
 
 def bind_chats(gate, count, created=None):
-    """COUNT chats of ann, all bound at the same moment when CREATED is given."""
+    """COUNT chats of the user, all bound at the same moment when CREATED is given."""
     bindings = AccountsBindings(gate.store)
     ann = gate.store.user_by_name("ann")
     for n in range(count):
@@ -246,7 +246,7 @@ def bind_chats(gate, count, created=None):
 
 
 def binding_pages(gate, token, limit):
-    """Every page of ann's bindings, following `next` as the bridge does."""
+    """Every page of the user's bindings, following `next` as the bridge does."""
     pages, after = [], ""
     while True:
         status, page = gate.call("GET", f"/ragon/v1/bindings?limit={limit}{after}", token=token)
