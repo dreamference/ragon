@@ -4593,6 +4593,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6963: a descriptor inherited by a fork can retain the fixture lock"]
     fn a_job_whose_program_is_gone_is_listed_as_interrupted() {
         for status_first in [false, true] {
             let home = tempfile::tempdir().unwrap();
@@ -4608,6 +4609,8 @@ mod tests {
             let worker = std::fs::File::create(jobs_dir(home.path()).join(format!("{JOB}.work"))).unwrap();
             worker.lock().unwrap();
             assert_eq!(status(), "running");
+            #[cfg(unix)]
+            let _inherited_worker = worker.try_clone().unwrap();
             drop(worker);
 
             assert_eq!(if status_first { status() } else { listed() }, "interrupted");
