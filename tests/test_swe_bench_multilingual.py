@@ -84,7 +84,7 @@ class Docker:
     def __init__(self):
         self.calls = []
         self.present = set()
-        self.builder = False
+        self.builder_options: str | None = None
         self.check_output = "ok\n"
         self.build_fails = set()
 
@@ -95,10 +95,18 @@ class Docker:
         return subprocess.CompletedProcess(args, code, out, "")
 
     def _buildx_inspect(self, args):
-        return (0 if self.builder else 1), ""
+        if self.builder_options is None:
+            return 1, ""
+        return 0, (
+            "Name: ragon-swe-bench\nDriver: docker-container\n"
+            f"Nodes:\nName: ragon-swe-bench0\nDriver Options: {self.builder_options}\n"
+        )
 
     def _buildx_create(self, args):
-        self.builder = True
+        options = args[args.index("--driver-opt") + 1].split(",")
+        self.builder_options = " ".join(
+            f'{key}="{value}"' for key, value in (opt.split("=", 1) for opt in options)
+        )
         return 0, ""
 
     def _buildx_build(self, args):
@@ -357,10 +365,8 @@ def test_build_makes_the_capped_builder_builds_each_image_and_records_it(machine
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6855: an existing builder keeps old caps")
 def test_a_builder_with_stale_caps_is_recreated_once_with_its_cache(monkeypatch, machine):
     docker, _ = machine
-    docker.builder = True
     options = 'memory="24g" memory-swap="24g" cpuset-cpus="0-11"'
 
     def inspect(args):

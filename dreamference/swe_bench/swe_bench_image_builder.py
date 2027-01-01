@@ -20,6 +20,7 @@ cores: a Rust test build beside a resident model server must not be able to take
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -28,9 +29,13 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.file_lock import FileLock
 from dreamference.swe_bench import swe_bench_settings
 from dreamference.swe_bench.swe_bench_docker import TIMED_OUT, SweBenchDocker
 from dreamference.swe_bench.swe_bench_images import SweBenchImages
+
+# Buildx inspect names the builder itself and its one node.
+BUILDER_AND_NODE_NAMES: Final[int] = 2
 
 # Each Multilingual repository's language (the dataset has no such column). C and C++ are kept
 # apart: the owner works in both.
@@ -291,11 +296,29 @@ class SweBenchImageBuilder:
             bool: True when the builder is there.
         """
         name = swe_bench_settings.BUILDER_NAME
-        if SweBenchDocker.run(["buildx", "inspect", name], timeout=60).returncode == 0:
-            return True
-        options = f"memory={settings.build_memory},memory-swap={settings.build_memory}"
-        if settings.build_cpus:
-            options += f",cpuset-cpus={settings.build_cpus}"
+        caps = {
+            "memory": settings.build_memory,
+            "memory-swap": settings.build_memory,
+            "cpuset-cpus": settings.build_cpus,
+        }
+        inspected = SweBenchDocker.run(["buildx", "inspect", name], timeout=60)
+        if inspected.returncode == 0:
+            try:
+                current = cls.builder_caps(inspected.stdout, caps)
+            except ValueError:
+                print(f"❌ Could not verify the caps on builder {name}.")  # noqa: T201
+                return False
+            if current == caps:
+                return True
+            removed = SweBenchDocker.run(
+                ["buildx", "rm", "--force", "--keep-state", name], timeout=120
+            )
+            if removed.returncode != 0:
+                print(  # noqa: T201 — CLI output
+                    f"❌ Could not update builder {name}: {removed.stderr.strip()[-300:]}"
+                )
+                return False
+        options = ",".join(f"{key}={value}" for key, value in caps.items() if value)
         created = SweBenchDocker.run(
             [
                 "buildx",
@@ -315,6 +338,19 @@ class SweBenchImageBuilder:
             )
             return False
         return True
+
+    @staticmethod
+    def builder_caps(inspected: str, caps: dict[str, str]) -> dict[str, str]:
+        """Read the resource options from the single-node builder we manage."""
+        if (
+            not re.search(r"(?m)^Driver:[ \t]+docker-container[ \t]*$", inspected)
+            or len(re.findall(r"(?m)^\s*Name:", inspected)) != BUILDER_AND_NODE_NAMES
+        ):
+            raise ValueError("expected a single-node docker-container builder")
+        match = re.search(r"(?m)^\s*Driver Options:[ \t]*(.*)$", inspected)
+        pairs = (option.partition("=") for option in shlex.split(match[1] if match else ""))
+        options = {key: value for key, separator, value in pairs if separator}
+        return {key: options.get(key, "") for key in caps}
 
     @classmethod
     def build_dir(cls) -> Path:
@@ -386,6 +422,20 @@ class SweBenchImageBuilder:
         Returns:
             Dict[str, Optional[str]]: Instance id to why its image could not be built, None when it is there.
         """
+        # Keep the builder configuration stable until all of this invocation's builds finish.
+        work = cls.build_dir()
+        work.mkdir(parents=True, exist_ok=True)
+        with FileLock.holding(work / "builder.lock"):
+            return cls._build(dataset, instance_ids, settings, force)
+
+    @classmethod
+    def _build(
+        cls,
+        dataset: str,
+        instance_ids: list[str],
+        settings: "swe_bench_settings.SweBenchSettings",
+        force: bool,
+    ) -> dict[str, str | None]:
         outcome: dict[str, str | None] = {}
         from dreamference.swe_bench.swe_bench_harness import SweBenchHarness
 
