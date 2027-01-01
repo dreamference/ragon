@@ -8,7 +8,6 @@ mod company;
 
 // The only test in this binary: it sets the environment of the whole process.
 #[test]
-#[ignore = "bug #5518"]
 fn a_download_goes_through_a_proxy_whose_certificate_the_computer_trusts() {
     let (company, other) = (Company::new("Company"), Company::new("Another company"));
     let folder = tempfile::tempdir().unwrap();
