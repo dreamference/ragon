@@ -569,22 +569,23 @@ describe("desktop automations bridge", () => {
 
   it("refuses a Mac schedule after its Web listener stops despite a recent tick (bug #6620, bug #6926)", async () => {
     const { home, codexHome, cleanup } = tempHome();
-    // Stands for a machine with a `ragon web` of its own: its default port answers.
-    const machineWeb = net.createServer((socket) => socket.end());
-    await new Promise<void>((resolve) => machineWeb.listen(0, "127.0.0.1", resolve));
-    const machinePort = (machineWeb.address() as net.AddressInfo).port;
-    const connectSocket = net.Socket.prototype.connect;
-    const machine = vi.spyOn(net.Socket.prototype, "connect").mockImplementation(function (this: net.Socket, ...args: unknown[]) {
-      // `net.createConnection` hands over its normalized arguments as one array.
-      const [options] = args[0] as [net.TcpNetConnectOpts];
-      if (options.port === 3100) options.port = machinePort;
-      return Reflect.apply(connectSocket, this, args) as net.Socket;
-    });
-    // Without server.json the app asks the default port: this home has nothing there.
-    const createConnection = net.createConnection;
-    let stoppedPort = 0;
-    const probe = vi.spyOn(net, "createConnection").mockImplementation(((options: net.TcpNetConnectOpts) =>
-      createConnection(options.port === 3100 ? { ...options, port: stoppedPort } : options)) as typeof net.createConnection);
+    const defaultPort = 3100;
+    let stoppedPort: number | undefined;
+    let defaultPortBusy = true;
+    const probe = vi.spyOn(net, "createConnection").mockImplementation(((options: net.TcpNetConnectOpts) => {
+      if (options.port !== defaultPort && options.port !== stoppedPort) {
+        throw new Error(`Unexpected probe on port ${options.port}`);
+      }
+      const socket = new net.Socket();
+      process.nextTick(() => {
+        if (options.port === defaultPort && defaultPortBusy) {
+          socket.emit("connect");
+        } else {
+          socket.destroy(Object.assign(new Error("Connection refused"), { code: "ECONNREFUSED" }));
+        }
+      });
+      return socket;
+    }) as typeof net.createConnection);
     try {
       const daily = { id: "after-stop", kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
       const save = () => automationsRequest(codexHome, home, "POST", "/api/automations", daily, undefined, "darwin");
@@ -603,12 +604,12 @@ describe("desktop automations bridge", () => {
 
       await expect(save()).rejects.toThrow(message);
       fs.unlinkSync(path.join(webDir, "server.json"));
+      await expect(save()).rejects.toThrow("The app could not verify ragon web.");
+      defaultPortBusy = false;
       await expect(save()).rejects.toThrow(message);
       expect(fs.existsSync(path.join(codexHome, "automations", daily.id, "automation.toml"))).toBe(false);
     } finally {
       probe.mockRestore();
-      machine.mockRestore();
-      await new Promise<void>((resolve) => machineWeb.close(() => resolve()));
       cleanup();
     }
   });
