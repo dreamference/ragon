@@ -348,6 +348,55 @@ def test_the_chat_driver_keeps_the_network_error_code_but_not_the_link(tmp_path:
     assert "SECRET-CODE" not in run.stdout + run.stderr
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the release check's machine is Linux")
+@pytest.mark.parametrize("served_by", ["candidate", "another build"])
+def test_the_admin_receipt_counts_only_when_the_candidate_served_the_node(
+    served_by: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Passing Admin rows of a node that runs another build are no proof of this candidate (#6895)."""
+    interpreter = Path(sys.executable).resolve()
+    candidate, other = tmp_path / "ragon", tmp_path / "older"
+    for path, mark in ((candidate, b"candidate"), (other, b"other")):
+        path.write_bytes(interpreter.read_bytes() + mark)
+        path.chmod(0o755)
+    code = (
+        "import socket, time; s = socket.create_server(('127.0.0.1', 0));"
+        " print(s.getsockname()[1], flush=True); time.sleep(600)"
+    )
+    server = subprocess.Popen(
+        [str(candidate if served_by == "candidate" else other), "-c", code],
+        env={**os.environ, "PYTHONHOME": sys.base_prefix},
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert server.stdout
+        port = server.stdout.readline().strip()
+        assert port, "the node did not start"
+        real_run = subprocess.run
+
+        def passing(command: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+            """Every Admin row passes: only who served them differs."""
+            if "--out" in command:
+                Path(command[command.index("--out") + 1]).write_text("{}\n")
+            elif "--require" not in command:
+                return real_run(command, **options)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        monkeypatch.setattr(subprocess, "run", passing)
+        monkeypatch.setenv("RAGON_RELEASE_GATE", "1")
+        monkeypatch.setenv("RAGON_E2E_RAGON", str(candidate))
+        monkeypatch.setenv("RAGON_ASK_CONF_ARGS", f"--url http://127.0.0.1:{port} --reset x")
+        if served_by == "candidate":
+            test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path)
+        else:
+            with pytest.raises(pytest.fail.Exception, match="not served by the candidate"):
+                test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path)
+    finally:
+        server.kill()
+        server.wait()
+
+
 def test_an_unarmed_web_candidate_fails_instead_of_skipping(tmp_path: Path) -> None:
     """An omitted real-node fixture must make a candidate run fail."""
     receipt = tmp_path / "receipt.xml"
