@@ -1351,6 +1351,15 @@ jobs:
           export RAGON_MESSENGER_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_MESSENGER_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_secondary.py tests/test_messenger_changes.py
+      # Tracker #6861: paired Asian bridges reach the built app-server.
+      - name: Asian messenger round trips against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_MESSENGER_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_MESSENGER_BIN"
+          command -v bwrap
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_asia_round_trip.py 2>&1 | tee "$RUNNER_TEMP/asia-messengers.log"
+          grep -q '^3 passed in ' "$RUNNER_TEMP/asia-messengers.log" || { echo "::error::not all three Asian messenger cases passed"; exit 1; }
       # Tracker #793: a due heartbeat, with no client open, through the built `ragon web`, runner and
       # app-server into its own chat. A missing binary fails under the release gate.
       - name: Heartbeat in its chat against the built ragon
