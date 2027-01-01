@@ -2713,7 +2713,6 @@ fn put_back(path: &std::path::Path, aside: &std::path::Path) {
 }
 
 #[test]
-#[ignore = "bug #2682"]
 fn a_stored_queue_that_cannot_be_read_or_decoded_is_kept_and_its_requests_run_once() {
     for case in ["not readable", "cut off", "not text", "empty"] {
         let mut rig = rig(HOURLY);
@@ -2761,7 +2760,6 @@ fn a_stored_queue_that_cannot_be_read_or_decoded_is_kept_and_its_requests_run_on
 }
 
 #[test]
-#[ignore = "bug #2682"]
 fn an_entry_of_an_older_queue_file_whose_run_has_a_record_does_not_run_again() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + 10 * MIN);
@@ -2791,7 +2789,6 @@ fn an_entry_of_an_older_queue_file_whose_run_has_a_record_does_not_run_again() {
 }
 
 #[test]
-#[ignore = "bug #2682"]
 fn a_due_run_in_a_queue_that_could_not_be_written_is_not_lost_by_a_restart() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + 10 * MIN);
@@ -2809,7 +2806,6 @@ fn a_due_run_in_a_queue_that_could_not_be_written_is_not_lost_by_a_restart() {
 
 // The queue file as 0.9.12 wrote it before the fields of these repairs.
 #[test]
-#[ignore = "bug #2682"]
 fn an_older_queue_file_is_understood() {
     let mut rig = rig(HOURLY);
     std::fs::create_dir_all(rig.store.sidecars_root()).unwrap();

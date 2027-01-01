@@ -437,11 +437,13 @@ pub struct Scheduler {
     seen: HashSet<(String, i64)>,
     /// Times skipped for a benchmark and not yet caught up, per automation.
     deferred: BTreeMap<String, BTreeSet<i64>>,
+    /// The last write of the queue failed: what is on disk is older than the queue.
+    queue_unsaved: bool,
 }
 
 impl Scheduler {
     pub fn new(store: AutomationStore, settings: Settings) -> Self {
-        Self { store, settings, booted: false, last_tick_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new() }
+        Self { store, settings, booted: false, last_tick_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new(), queue_unsaved: false }
     }
 
     pub fn store(&self) -> &AutomationStore {
@@ -456,17 +458,38 @@ impl Scheduler {
         self.store.sidecars_root().join("queue.json")
     }
 
-    fn save_queue(&self) {
+    fn save_queue(&mut self) -> Result<()> {
+        let written = self.write_queue();
+        self.queue_unsaved = written.is_err();
+        written.map_err(|err| self.about_the_queue("written", &err))
+    }
+
+    fn write_queue(&self) -> Result<()> {
         let path = self.queue_path();
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)?;
         }
-        if let Ok(text) = serde_json::to_string(&self.queue) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
-        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string(&self.queue).map_err(|err| AutomationError::Json(err.to_string()))?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    /// The stored queue. One that is there and cannot be read or decoded may hold accepted requests: it is an
+    /// error, not an empty queue, and it is never written over.
+    fn stored_queue(&self) -> Result<Vec<Pending>> {
+        let text = match std::fs::read_to_string(self.queue_path()) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(self.about_the_queue("read", &err.into())),
+        };
+        serde_json::from_str(&text).map_err(|err| {
+            AutomationError::Json(format!("{} is damaged ({err}); no automation runs until it is repaired, or moved away to start with an empty queue", self.queue_path().display()))
+        })
+    }
+
+    fn about_the_queue(&self, what: &str, err: &AutomationError) -> AutomationError {
+        AutomationError::Io(format!("{} could not be {what}: {err}", self.queue_path().display()))
     }
 
     fn forget_requests(&self, runs: &[ManualRun]) {
@@ -495,8 +518,15 @@ impl Scheduler {
         }
         let mut summaries: Vec<(String, i64)> = Vec::new();
         let mut unwritten: Vec<Pending> = Vec::new();
+        // First of all: without the queue nothing is known about the requests in it.
+        let mut queue = self.stored_queue()?;
+        // Due times that a run was started for; a skip or a note of a wait is none.
+        let mut ran: HashSet<(String, i64)> = HashSet::new();
         for mut record in self.store.list_runs(None, None)? {
             let id = record.automation_id.clone();
+            if !matches!(record.state, RunState::Skipped | RunState::Missed) {
+                ran.insert((id.clone(), record.scheduled_at_ms));
+            }
             if record.state == RunState::Missed && record.error.as_deref().is_some_and(|text| text.contains(MISSED_SUMMARY)) {
                 summaries.push((id.clone(), record.scheduled_at_ms));
             }
@@ -532,21 +562,17 @@ impl Scheduler {
                 times.retain(|time| *time > last);
             }
         }
-        if let Ok(text) = std::fs::read_to_string(self.queue_path())
-            && let Ok(mut queue) = serde_json::from_str::<Vec<Pending>>(&text)
-        {
-            // A manual run can leave a stale queue entry if the process exits after
-            // saving its record but before saving the updated queue.
-            queue.retain(|pending| {
-                !pending.manual || pending.run_id.as_deref().is_none_or(|run_id| {
-                    self.store.load_run(&pending.automation_id, run_id).is_err()
-                })
-            });
-            for pending in queue.iter().filter(|pending| !pending.manual) {
-                self.seen.insert((pending.automation_id.clone(), pending.scheduled_ms));
-            }
-            self.queue = queue;
+        // A manual run can leave a stale queue entry if the process exits after saving its record but before
+        // saving the updated queue; so can any run while the queue cannot be written.
+        queue.retain(|pending| {
+            pending.ending.is_some()
+                || !(pending.run_id.as_deref().is_some_and(|run_id| self.store.load_run(&pending.automation_id, run_id).is_ok())
+                    || (pending.project_index.is_none() && ran.contains(&(pending.automation_id.clone(), pending.scheduled_ms))))
+        });
+        for pending in queue.iter().filter(|pending| !pending.manual) {
+            self.seen.insert((pending.automation_id.clone(), pending.scheduled_ms));
         }
+        self.queue = queue;
         // An end that the last process could not write is in the queue and says more than "interrupted".
         unwritten.retain(|new| !self.queue.iter().any(|old| old.ending.is_some() && old.run_id == new.run_id));
         self.queue.extend(unwritten);
@@ -638,10 +664,11 @@ impl Scheduler {
             }
             self.armed.clear();
             self.deferred.clear();
-            self.save_queue();
+            let saved = self.save_queue();
             let tick = prev_tick.max(now_ms);
             self.last_tick_ms = Some(tick);
             self.store.save_scheduler_state(&SchedulerState { last_tick_ms: Some(tick), next_due_ms: BTreeMap::new() })?;
+            saved?;
             report.next_wake_ms = now_ms + MAX_SLEEP_MS;
             return Ok(report);
         }
@@ -754,12 +781,14 @@ impl Scheduler {
         });
         self.queue.extend(fresh);
         let admitted = self.admit_queue(machine, &by_id, now_ms, chat_heartbeats, &mut report);
-        self.save_queue();
+        let saved = self.save_queue();
         admitted?;
         // The tick time stays where it was, so that a restart still sees the unwritten times.
         if let Some(err) = unwritten {
             return Err(err);
         }
+        // While the queue is not on disk, the tick time there stays too: a restart then finds the due times again.
+        saved?;
         // Consumes the requests this tick gave a record.
         self.unrecorded_requests();
 
@@ -1145,8 +1174,8 @@ impl Scheduler {
                 project
             }).collect()
         }).collect();
-        if expanded {
-            self.save_queue();
+        if expanded || (self.queue_unsaved && self.queue.iter().any(|pending| pending.project_index.is_some())) {
+            self.save_queue()?;
         }
         let queue = std::mem::take(&mut self.queue);
         let mut in_line: BTreeSet<String> = queue.iter().filter(|pending| pending.in_line).filter_map(|pending| pending.run_id.clone()).collect();
