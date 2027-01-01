@@ -79,7 +79,11 @@ cargo test --manifest-path Cargo.toml -j "${CARGO_BUILD_JOBS:-4}" --lib -- --exa
     worktree::tests::the_changed_files_refusal_names_a_way_to_apply_again \
     worktree::tests::an_interrupted_apply_into_a_removed_checkout_does_not_block_others \
     worktree::tests::an_interrupted_apply_survives_git_pruning \
-    worktree::tests::a_removal_waits_for_the_apply_in_progress |
+    worktree::tests::a_removal_waits_for_the_apply_in_progress \
+    worktree::tests::in_session_discard_waits_for_apply \
+    worktree::tests::discard_refuses_when_the_apply_lock_cannot_open \
+    worktree::tests::discard_refuses_a_session_whose_record_disappeared \
+    worktree::tests::discard_keeps_the_lock_and_checkout_when_the_record_cannot_be_removed |
     tee "$RUN_EVIDENCE/tests.log"
-grep -q '6 passed; 0 failed' "$RUN_EVIDENCE/tests.log"
+grep -q '10 passed; 0 failed' "$RUN_EVIDENCE/tests.log"
 finish_run

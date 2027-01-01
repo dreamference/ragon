@@ -2337,6 +2337,10 @@ mod tests {
             }));
             assert!(finished.recv_timeout(std::time::Duration::from_secs(3)).is_err(), "removed while Apply ran");
             assert!(session.home.join(APPLY_LOCK).is_file() && session.home.join(RECORD).is_file());
+            assert!(
+                git_text(&repo, &["rev-parse", "--verify", &format!("{SNAPSHOTS}/{}", session.id)]).is_none(),
+                "discard created its snapshot while Apply ran"
+            );
         });
 
         assert_eq!(code, 0, "{lines:?}");
@@ -2344,6 +2348,78 @@ mod tests {
         let (lines, code) = remover.unwrap().join().unwrap();
         assert_eq!(code, 0, "{lines:?}");
         assert!(!session.home.exists(), "{lines:?}");
+    }
+
+    #[test]
+    fn in_session_discard_waits_for_apply() {
+        let fixture = Fixture::new("apply-discard-in-place");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, cwd, _) = create(&home, &repo).unwrap();
+        let changed = "def login():\n    return True\n";
+        std::fs::write(session.checkout.join("auth.py"), changed).unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        let mut discarder = None;
+        let (lines, code) = apply_session_with(session.clone(), &repo, || {
+            discarder = Some(std::thread::spawn(move || {
+                let outcome = command(&home, &cwd, "discard", true);
+                let _ = done.send(());
+                outcome
+            }));
+            assert!(finished.recv_timeout(std::time::Duration::from_secs(3)).is_err(), "reset while Apply ran");
+            assert_eq!(std::fs::read_to_string(session.checkout.join("auth.py")).unwrap(), changed);
+        });
+        assert_eq!(code, 0, "{lines:?}");
+        let (lines, code) = discarder.unwrap().join().unwrap();
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(std::fs::read_to_string(repo.join("auth.py")).unwrap(), changed);
+        assert_eq!(std::fs::read_to_string(session.checkout.join("auth.py")).unwrap(), "def login():\n    return False\n");
+    }
+
+    #[test]
+    fn discard_refuses_when_the_apply_lock_cannot_open() {
+        let fixture = Fixture::new("discard-lock-error");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, cwd, _) = create(&home, &repo).unwrap();
+        let edited = session.checkout.join("auth.py");
+        std::fs::write(&edited, "changed\n").unwrap();
+        std::fs::create_dir(session.home.join(APPLY_LOCK)).unwrap();
+        for in_session in [true, false] {
+            let (lines, code) = command(&home, &cwd, "discard", in_session);
+            assert_eq!(code, 1, "{lines:?}");
+            assert!(lines.join(" ").contains("lock"), "{lines:?}");
+            assert_eq!(std::fs::read_to_string(&edited).unwrap(), "changed\n");
+            assert!(session.home.join(RECORD).is_file());
+        }
+    }
+
+    #[test]
+    fn discard_refuses_a_session_whose_record_disappeared() {
+        let fixture = Fixture::new("discard-stale-session");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, _, _) = create(&home, &repo).unwrap();
+        std::fs::remove_file(session.home.join(RECORD)).unwrap();
+        let (lines, code) = discard(&session, false);
+        assert_eq!(code, 1, "{lines:?}");
+        assert!(lines.join(" ").contains("session record"), "{lines:?}");
+        assert!(session.checkout.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discard_keeps_the_lock_and_checkout_when_the_record_cannot_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new("discard-record-permissions");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, cwd, _) = create(&home, &repo).unwrap();
+        let lock = session.home.join(APPLY_LOCK);
+        std::fs::File::create(&lock).unwrap();
+        let original = std::fs::metadata(&session.home).unwrap().permissions();
+        std::fs::set_permissions(&session.home, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let (lines, code) = command(&home, &cwd, "discard", false);
+        std::fs::set_permissions(&session.home, original).unwrap();
+        assert_eq!(code, 1, "{lines:?}");
+        assert!(lines.join(" ").contains("session record"), "{lines:?}");
+        assert!(lock.is_file() && session.home.join(RECORD).is_file() && session.checkout.is_dir());
     }
 
     #[test]
