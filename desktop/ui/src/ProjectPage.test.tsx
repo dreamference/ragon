@@ -150,7 +150,7 @@ describe("ProjectPage", () => {
     expect(vi.mocked(bridge.docs.status).mock.calls.length).toBe(asked);
   });
 
-  it.fails("asks for a restart when the first project collection is indexed but the app-server has no search tool (bug #7172)", async () => {
+  it("asks for a restart when the first project collection is indexed but the app-server has no search tool (bug #7172)", async () => {
     vi.mocked(bridge.knowledge.list).mockResolvedValue([file("first.md", 20)]);
     vi.mocked(bridge.docs.status).mockResolvedValue({
       collections: [{ name: "project-p1", ...counts(1, 0) }],

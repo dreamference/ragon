@@ -34,10 +34,12 @@ export function ProjectPage(props: {
   onEdit: () => void;
   onLeave: () => void;
   notice: (error: unknown) => void;
+  docsSearchAvailable: () => Promise<boolean>;
   /** Counts the changes made to knowledge files elsewhere (Edit project, over this page): each reads them again. */
   knowledgeChanges?: number;
 }) {
   const [files, setFiles] = useState<KnowledgeFile[] | null>(null);
+  const [canSearch, setCanSearch] = useState<boolean | null>(null);
   const [collection, setCollection] = useState<bridge.DocsCollection | null>(null);
   const id = props.project.id;
   const changes = props.knowledgeChanges ?? 0;
@@ -63,6 +65,21 @@ export function ProjectPage(props: {
   }).catch(props.notice);
   const instructions = instructionsOf(props.project).trim();
   const reach = knowledgeReach(files?.length ?? 0, collection);
+  const indexed = reach === "searchable";
+  const { docsSearchAvailable } = props;
+  useEffect(() => {
+    setCanSearch(null);
+    if (!indexed) return;
+    let current = true;
+    void docsSearchAvailable().then(
+      (available) => { if (current) setCanSearch(available); },
+      () => { if (current) setCanSearch(false); },
+    );
+    return () => { current = false; };
+  }, [indexed, id, docsSearchAvailable]);
+  const reachText = indexed
+    ? canSearch === null ? "" : canSearch ? REACH.searchable : "Restart Ragon to search these files. Until then the agent reads them whole."
+    : REACH[reach];
   // An index run takes as long as it takes: while one is on its way its state is read again, until it has ended or the page closes.
   useEffect(() => {
     if (reach !== "indexing") return;
@@ -88,7 +105,7 @@ export function ProjectPage(props: {
             {files.map((file) => <li key={file.name}><Icon name="file" size={14} /><span>{file.name}</span><span className="dialog-note">{file.size < 1024 ? `${file.size} B` : humanBytes(file.size)}</span></li>)}
           </ul>
         )}
-        {reach !== "none" ? <p className="dialog-note knowledge-reach">{REACH[reach]}</p> : null}
+        {reachText && <p className="dialog-note knowledge-reach">{reachText}</p>}
         {bridge.knowledge.available() ? (
           <button className="project-add-files" onClick={() => void addFiles()}><Icon name="plus" size={14} />Add files…</button>
         ) : null}

@@ -178,6 +178,7 @@ import { ProjectDialog, giveFolder } from "./ProjectDialog";
 import { SshProjectDialog } from "./SshProjectDialog";
 import { sshProject } from "./bridge";
 import { ProjectPage } from "./ProjectPage";
+import type { ListMcpServerStatusResponse } from "./protocol/v2/ListMcpServerStatusResponse";
 import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, looksLikeFilesTask, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
 import { elicitationAnswer, shownElicitation } from "./elicitation";
@@ -2421,6 +2422,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return next;
   });
 
+  const docsSearchAvailable = useCallback(async (threadId?: string): Promise<boolean> => {
+    try {
+      let cursor: string | null = null;
+      do {
+        const status = await client.request("mcpServerStatus/list", {
+          threadId, cursor, detail: "toolsAndAuthOnly",
+        }) as ListMcpServerStatusResponse;
+        const docs = status.data.find((entry) => entry.name === "ragon_docs");
+        if (docs) return Boolean(docs.tools.docs_search) && (!docs.runtimeStatus || docs.runtimeStatus === "connected");
+        cursor = status.nextCursor;
+      } while (cursor);
+    } catch {
+      return false;
+    }
+    return false;
+  }, [client]);
+
   /**
    * A project thread's turn carries the project's name, instructions and knowledge files (projects.ts)
    * on its first message and again after the project changed; `stamp` is recorded once the turn is sent.
@@ -2432,9 +2450,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const files: KnowledgeFile[] = bridge.knowledge.available() ? await bridge.knowledge.list(project.id).catch(() => []) : [];
     // Searched through ragon-docs when its collection is indexed (DESKTOP_PARITY_CLAUDE §4.7), read whole otherwise.
     const collection = knowledgeCollection(project.id);
-    const searchable = files.length
-      ? await bridge.docs.status().then((status) => (status.collections.some((entry) => entry.name === collection && entry.counts.indexed > 0) ? collection : null)).catch(() => null)
-      : null;
+    const indexed = files.length > 0 && await bridge.docs.status()
+      .then((status) => status.collections.some((entry) => entry.name === collection && entry.counts.indexed > 0))
+      .catch(() => false);
+    const searchable = indexed && await docsSearchAvailable(thread.id) ? collection : null;
     const context = projectContext(project, files, searchable);
     const stamp = contextStamp(context);
     if (!context || prefsRef.current.projectContextSent[thread.id] === stamp) return { input, stamp: null };
@@ -5764,7 +5783,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               versions={versionsAt(prefs.messageVersions, selected.thread.id, index)} onVersion={(threadId) => void openThread(threadId, destination.asks())} />
           )) : view === "ask" ? (
             startingProject ? (
-              <ProjectPage key={startingProject.id} project={startingProject} title={askTitle} notice={notice} knowledgeChanges={knowledgeChanges}
+              <ProjectPage key={startingProject.id} project={startingProject} title={askTitle} notice={notice} knowledgeChanges={knowledgeChanges} docsSearchAvailable={docsSearchAvailable}
                 questions={askThreads(Object.values(state.threads).map((entry) => entry.thread), askRoot).filter((thread) => thread.projectId === startingProject.id)}
                 onOpen={(id) => void openThread(id, destination.asks())} onEdit={() => setProjectDialog({ project: startingProject })} onLeave={() => destination.leaveProject(destination.asks())} />
             ) : <div className="empty ask-empty">
