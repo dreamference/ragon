@@ -3615,7 +3615,6 @@
 /runs/5289.sh                                   @dreamference/quality
 /runs/5695.sh                                   @dreamference/nodes
 /runs/6916.sh @dreamference/web
-/runs/5493.sh                                        @dreamference/agent
 /runs/6675.sh                                        @dreamference/web
 /runs/5396.sh @dreamference/agent
 /runs/5864.sh                                    @dreamference/release
@@ -3823,8 +3822,6 @@
 /runs/6839.sh @dreamference/desktop
 /codex-tests/proof.bash @dreamference/agent
 /runs/5585.sh @dreamference/agent
-/runs/4511.sh @dreamference/desktop
-/runs/4511.ps1 @dreamference/desktop
 /runs/6863.sh                                    @dreamference/messengers
 /runs/6865.sh                                    @dreamference/messengers
 /runs/6866.sh                                    @dreamference/messengers
@@ -3865,4 +3862,3 @@
 /scripts/install_test_deps.py                   @dreamference/quality
 /runs/5566.sh                                   @dreamference/quality
 /scripts/verify_test_native_addons.cjs           @dreamference/quality
-/runs/5892.sh @dreamference/desktop
