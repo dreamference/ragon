@@ -241,6 +241,47 @@ def test_online_install_verifies_sha256_strips_setuid_and_preserves_macos_symlin
     assert "--no-sandbox" not in out.out + out.err
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #6958: macOS 12 gets the pinned browser that needs macOS 13",
+)
+@pytest.mark.parametrize(("macos", "major"), [("12.3", "150"), ("11.7.10", "138")])
+def test_macos_too_old_for_the_newest_browser_gets_the_newest_one_it_can_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, macos: str, major: str
+) -> None:
+    top_dir = "chrome-mac-arm64"
+    relative = f"{top_dir}/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+    archive_file = tmp_path / "chrome.zip"
+    _build_cft_zip(archive_file, top_dir=top_dir, relative_executable=relative)
+    downloads: list[str] = []
+
+    def fake_download(cls, url: str, destination: Path) -> None:
+        downloads.append(url)
+        destination.write_bytes(archive_file.read_bytes())
+
+    def pinned_digest(cls, path: Path) -> str:
+        return cls.pin_for(system="darwin", machine="arm64")["sha256"]
+
+    monkeypatch.setattr(CleanBrowserInstaller, "_download_to_file", classmethod(fake_download))
+    # The real pinned archives are not here: the synthetic one stands for the one asked for.
+    monkeypatch.setattr(CleanBrowserInstaller, "sha256_file", classmethod(pinned_digest))
+    codex_home = tmp_path / ".ragon"
+
+    def install_on(version: str) -> str:
+        monkeypatch.setattr(installer_mod.platform, "mac_ver", lambda: (version, ("", "", ""), ""))
+        assert CleanBrowserInstaller.install(codex_home=codex_home, system="darwin", machine="arm64")
+        assert CleanBrowserInstaller.is_installed(codex_home, "darwin", "arm64")
+        return downloads[-1].split("/")[-3]
+
+    newest = install_on("13.0")
+    assert newest == installer_mod.CHROME_FOR_TESTING_VERSION
+    # The build left by an older Ragon cannot start here: it is replaced, not called installed.
+    assert install_on(macos).split(".")[0] == major
+    assert len(downloads) == 2
+    link = CleanBrowserInstaller.link_path(codex_home)
+    assert link.resolve() == (CleanBrowserInstaller.bin_dir(codex_home) / relative).resolve()
+
+
 def test_sha256_mismatch_is_refused_without_extracting_or_clobbering(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
