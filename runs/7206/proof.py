@@ -96,6 +96,7 @@ class Fixture:
         self.container_count = 0
         self.containers = []
         self.network = None
+        self.prime_network = None
         self.clock_image = None
         self.control = None
         self.ip = None
@@ -114,17 +115,29 @@ class Fixture:
                 failed.append("container")
         if self.network and docker("network", "rm", self.network, check=False).returncode:
             failed.append("network")
+        if (
+            self.prime_network
+            and docker("network", "rm", self.prime_network, check=False).returncode
+        ):
+            failed.append("geolocation network")
         if self.clock_image and docker("image", "rm", self.clock_image, check=False).returncode:
             failed.append("clock image")
         require(not failed, f"cleanup failed for {', '.join(failed)}")
 
-    def add(self, *args):
+    def add(self, *args, network=None):
         """Record the full container ID before starting it."""
         self.container_count += 1
         name = f"{self.name}-{self.container_count}"
         container = (
             docker(
-                "create", "--name", name, "--network", self.network, "--log-driver", "local", *args
+                "create",
+                "--name",
+                name,
+                "--network",
+                network or self.network,
+                "--log-driver",
+                "local",
+                *args,
             )
             .stdout.decode()
             .strip()
@@ -364,6 +377,33 @@ class Fixture:
             "--stun-ports",
             str(STUN_PORT),
         )
+
+    def prime_geolocation(self, ready):
+        """Mirror the product's unpublished, temporary GeoLite download stage."""
+        network = docker("network", "create", f"{self.name}-geo").stdout.decode().strip()
+        require(FULL_ID.fullmatch(network), "Docker did not return a full geolocation network ID")
+        self.prime_network = network
+        self.control = self.add(
+            "--user",
+            UID,
+            "--memory",
+            "768m",
+            "-v",
+            f"{self.server}:/nb",
+            SERVER_IMAGE,
+            "--config",
+            "/nb/config.yaml",
+            network=network,
+        )
+
+        def downloaded():
+            self.require_running(self.control, "geolocation preparation")
+            return ready()
+
+        eventually("the product's GeoLite data files", downloaded, seconds=180)
+        self.stop_control()
+        docker("network", "rm", self.prime_network)
+        self.prime_network = None
 
     def start_control(self, *, first=False, clock=False):
         """Start the pinned server and wait for its instance endpoint."""
@@ -784,10 +824,11 @@ def run(fixture):  # noqa: PLR0915
                 "Python", method, path, data=body, token=f"Token {token}" if token else None
             )
 
-    RemoteSettings.folder = classmethod(lambda cls: fixture.path / "node-state")
+    RemoteSettings.folder = classmethod(lambda cls: fixture.path)
     fixture.prepare()
     print("prepared pinned server, relay and client plus both HTTP transports", flush=True)
     fixture.configure()
+    fixture.prime_geolocation(Setup.geolocation_ready)
     fixture.start_control(first=True)
     bootstrap_pat = Setup.bootstrap(HOST, "proof")
     require(bootstrap_pat, "product bootstrap failed")
