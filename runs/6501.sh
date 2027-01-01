@@ -11,7 +11,7 @@ steps='Sandbox files of two accounts|Launcher tests|Update from the published re
 update='.github/workflows/windows.yml#ragon#Update from the published release to this build'
 # The named commit is the one before the repair, because landing may give the repair another number. So
 # every repair is looked up in the commit the run built: one that was taken back leaves no receipt.
-check_ci release-dry-run.yml d7cc934442bf0a57ea402026b6f7e4257e6fa5bf \
+check_release_build_ci d7cc934442bf0a57ea402026b6f7e4257e6fa5bf \
     "build / windows / ragon - aarch64-pc-windows-msvc|$steps" \
     "build / windows / ragon - x86_64-pc-windows-msvc|$steps" \
     --also-workflow "windows.yml|ragon - aarch64-pc-windows-msvc|$steps" \

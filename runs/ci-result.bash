@@ -9,7 +9,8 @@
 # step) says nothing, and the next older one is read. A run that is still going, or whose workflow lost
 # a gate, is waited for: an older pass must not close an issue ahead of it.
 # Exit 75 without a receipt means the hosted evidence is unavailable or incomplete.
-# These jobs come from release-build.yml in both top-level workflows. The candidate runs on the release
+# For jobs of release-build.yml that both top-level workflows run. A job the candidate's own inputs skip
+# (#689, #1018) is read with check_ci, or a candidate would hold it up for nothing. The candidate runs on the release
 # branch; its commit must still be on the line. A candidate that did not end green is never a PASS, but a
 # required step that failed in it is a FAIL, and one still running is waited for, like any other run.
 check_release_build_ci() {
@@ -111,7 +112,11 @@ def check_run():
         query = {"branch": listed_branch, "per_page": 30}
         if exact_head:
             query["head_sha"] = exact_head
-        runs = get(f"/workflows/{filename}/runs?{urlencode(query)}", evidence_name)
+        try:
+            runs = get(f"/workflows/{filename}/runs?{urlencode(query)}", evidence_name)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            # Not an empty list: a newer run in it may be red or still going.
+            pending(f"the run list of {filename} could not be read ({type(error).__name__})")
         candidates.extend(
             (run, specs, filename == candidate) for run in runs["workflow_runs"]
             if run["head_branch"] == listed_branch
