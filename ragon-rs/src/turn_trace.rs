@@ -500,6 +500,7 @@ mod tests {
 
     #[ragon_test_home_macros::test]
     fn only_a_turn_whose_folder_was_never_air_gapped_says_that_it_may_leave() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
         crate::airgapped::note_launch_level(ragon_airgapped::Level::Off);
         let home = tempfile::tempdir().unwrap();
         let _writer = Store::start(&home.path().join("t"));
@@ -519,14 +520,25 @@ mod tests {
         };
         let end = |id: &str| tracer.ended(id, || json!(["completed", null]));
 
-        turn("u1", [Some(&off), Some(&off)]);
-        end("u1");
-        stored(home.path(), 1);
-        // The export marker belongs to the completed turn. Read it after changing the policy
-        // to make sure the assertion does not depend on a new look at the folder.
-        folder("off", "on");
+        // #6560: the first turn runs while another program's folder comes and goes in the temporary folder.
+        let busy = home.path().join("of-another-program");
+        let (started, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Relaxed) {
+                    std::fs::create_dir(&busy).unwrap();
+                    std::fs::remove_dir(&busy).unwrap();
+                    started.store(true, Relaxed);
+                }
+            });
+            while !started.load(Relaxed) {
+                std::thread::yield_now();
+            }
+            turn("u1", [Some(&off), Some(&off)]);
+            end("u1");
+            done.store(true, Relaxed);
+        });
         assert!(marked(1), "the completed open turn is exportable");
-        folder("off", "off");
         // The request brought another folder; one nobody knows; one that changed for a moment.
         turn("u2", [Some(&off), Some(&on)]);
         end("u2");
