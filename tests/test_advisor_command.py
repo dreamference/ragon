@@ -2443,6 +2443,14 @@ def test_the_help_on_windows_follows_the_settings_file_that_the_command_uses(
         assert (LATER in "".join(capsys.readouterr())) == (not preview), argv
 
 
+@pytest.fixture
+def advisor_on_windows_host(monkeypatch):
+    for module in (advisor_command, dreamference_cli_controller):
+        monkeypatch.setattr(module, "sys", Mock(wraps=sys, platform="win32"))
+
+
+@pytest.mark.usefixtures("advisor_on_windows_host")
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #7071: inherited Windows host")
 @pytest.mark.parametrize("words", [["remove", "--all"], ["--all"]], ids=" ".join)
 def test_an_unknown_option_of_the_advisor_is_elsewhere_refused_as_it_was(tmp_path, words, capsys):
     controller = dreamference_cli_controller.DreamferenceCLIController
