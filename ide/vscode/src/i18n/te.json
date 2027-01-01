@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (డిస్క్‌లో ↔ మీ సేవ్ చేయని ఎడిట్‌లు)",
   "requirementsUnread": "Ragon {file}ని చదవలేకపోయింది, కాబట్టి అది పరిమితం చేయగలవి ఆఫ్‌లో ఉన్నాయి: {why}",
   "addFileToThreadTitle": "థ్రెడ్‌కు ఫైల్‌ను జోడించండి",
-  "addSelectionTitle": "ఎంచుకున్న భాగాన్ని జోడించండి"
+  "addSelectionTitle": "ఎంచుకున్న భాగాన్ని జోడించండి",
+  "attachNeedsImage": "ఒక చిత్రం మరియు ఒక హోమ్ ఫోల్డర్ అవసరం.",
+  "attachTooLarge": "పరిమితి {limit} MB.",
+  "attachEmpty": "జోడింపు ఖాళీగా ఉంది.",
+  "advisorNeedsFolder": "సలహాదారుకు Ragon మరియు ఈ వర్క్‌స్పేస్‌లోని ఒక ఫోల్డర్ అవసరం.",
+  "advisorNeedsQuestion": "సలహాదారును ఏదైనా అడగండి: /advisor <ప్రశ్న>.",
+  "requestField": "అభ్యర్థనలో {field} విలువ చెల్లదు.",
+  "linkNotWeb": "ఈ చిరునామాను బ్రౌజర్‌లో తెరవలేరు.",
+  "linkThread": "లింక్ చెల్లుబాటు అయ్యే థ్రెడ్‌కు చెందాలి.",
+  "linkLevelUnread": "airgapped స్థాయిని చదవలేకపోయాం.",
+  "linkAirgapped": "airgapped స్థాయి లింక్‌లను తెరవడాన్ని పరిమితం చేస్తుంది.",
+  "linkNotOpened": "ఎడిటర్ ఈ చిరునామాను తెరవలేకపోయింది.",
+  "chooseFile": "వర్క్‌స్పేస్ లోపల ఉన్న ఫైల్‌ను ఎంచుకోండి.",
+  "chooseFolder": "వర్క్‌స్పేస్ లోపల ఉన్న ఫోల్డర్‌ను ఎంచుకోండి."
 }

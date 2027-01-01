@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (di disk ↔ suntingan Anda yang belum disimpan)",
   "requirementsUnread": "Ragon tidak dapat membaca {file}, jadi hal yang dapat dibatasinya dimatikan: {why}",
   "addFileToThreadTitle": "Tambahkan file ke utas",
-  "addSelectionTitle": "Tambahkan pilihan"
+  "addSelectionTitle": "Tambahkan pilihan",
+  "attachNeedsImage": "Gambar dan folder beranda diperlukan.",
+  "attachTooLarge": "Batasnya {limit} MB.",
+  "attachEmpty": "Lampiran kosong.",
+  "advisorNeedsFolder": "Penasihat memerlukan Ragon dan folder di ruang kerja ini.",
+  "advisorNeedsQuestion": "Tanyakan sesuatu kepada penasihat: /advisor <pertanyaan>.",
+  "requestField": "Permintaan memiliki nilai yang tidak valid untuk {field}.",
+  "linkNotWeb": "Alamat ini tidak dapat dibuka di browser.",
+  "linkThread": "Tautan harus milik utas yang valid.",
+  "linkLevelUnread": "Tingkat airgapped tidak dapat dibaca.",
+  "linkAirgapped": "Tingkat airgapped membatasi pembukaan tautan.",
+  "linkNotOpened": "Editor tidak dapat membuka alamat ini.",
+  "chooseFile": "Pilih berkas di dalam ruang kerja.",
+  "chooseFolder": "Pilih folder di dalam ruang kerja."
 }

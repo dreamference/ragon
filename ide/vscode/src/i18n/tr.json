@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (diskteki ↔ kaydedilmemiş düzenlemeleriniz)",
   "requirementsUnread": "Ragon {file} dosyasını okuyamadı; bu yüzden dosyanın kısıtlayabildiği şeyler kapalı: {why}",
   "addFileToThreadTitle": "Sohbete dosya ekle",
-  "addSelectionTitle": "Seçimi ekle"
+  "addSelectionTitle": "Seçimi ekle",
+  "attachNeedsImage": "Bir görsel ve bir ana klasör gerekli.",
+  "attachTooLarge": "Sınır {limit} MB.",
+  "attachEmpty": "Ek boş.",
+  "advisorNeedsFolder": "Danışmanın Ragon’a ve bu çalışma alanında bir klasöre ihtiyacı var.",
+  "advisorNeedsQuestion": "Danışmana bir şey sorun: /advisor <soru>.",
+  "requestField": "İstekte {field} için geçersiz bir değer var.",
+  "linkNotWeb": "Bu adres tarayıcıda açılamaz.",
+  "linkThread": "Bağlantı geçerli bir konuşmaya ait olmalıdır.",
+  "linkLevelUnread": "airgapped düzeyi okunamadı.",
+  "linkAirgapped": "airgapped düzeyi bağlantı açmayı kısıtlıyor.",
+  "linkNotOpened": "Düzenleyici bu adresi açamadı.",
+  "chooseFile": "Çalışma alanının içinden bir dosya seçin.",
+  "chooseFolder": "Çalışma alanının içinden bir klasör seçin."
 }

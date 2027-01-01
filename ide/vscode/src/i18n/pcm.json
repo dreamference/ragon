@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (for disk ↔ di edits wey you never save)",
   "requirementsUnread": "Ragon no fit read {file}, so wetin e fit restrict don off: {why}",
   "addFileToThreadTitle": "Add file join di chat",
-  "addSelectionTitle": "Add di part wey you select"
+  "addSelectionTitle": "Add di part wey you select",
+  "attachNeedsImage": "E need one picture and one home folder.",
+  "attachTooLarge": "Di limit na {limit} MB.",
+  "attachEmpty": "Di attachment dey empty.",
+  "advisorNeedsFolder": "Di advisor need Ragon and one folder for dis workspace.",
+  "advisorNeedsQuestion": "Ask di advisor something: /advisor <question>.",
+  "requestField": "Di request get wrong value for {field}.",
+  "linkNotWeb": "Dis address no fit open for browser.",
+  "linkThread": "Di link must belong to correct thread.",
+  "linkLevelUnread": "We no fit read di airgapped level.",
+  "linkAirgapped": "Di airgapped level no gree make link open.",
+  "linkNotOpened": "Di editor no fit open dis address.",
+  "chooseFile": "Choose one file wey dey inside di workspace.",
+  "chooseFolder": "Choose one folder wey dey inside di workspace."
 }

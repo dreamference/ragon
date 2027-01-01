@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file}（磁盘 ↔ 您未保存的编辑）",
   "requirementsUnread": "Ragon 无法读取 {file}，因此它可以限制的功能已关闭：{why}",
   "addFileToThreadTitle": "将文件添加到对话",
-  "addSelectionTitle": "添加选区"
+  "addSelectionTitle": "添加选区",
+  "attachNeedsImage": "需要一张图片和一个主文件夹。",
+  "attachTooLarge": "上限为 {limit} MB。",
+  "attachEmpty": "附件为空。",
+  "advisorNeedsFolder": "顾问需要 Ragon 和此工作区中的一个文件夹。",
+  "advisorNeedsQuestion": "向顾问提问：/advisor <问题>。",
+  "requestField": "请求中 {field} 的值无效。",
+  "linkNotWeb": "无法在浏览器中打开此地址。",
+  "linkThread": "链接必须属于有效的对话。",
+  "linkLevelUnread": "无法读取 airgapped 级别。",
+  "linkAirgapped": "airgapped 级别限制打开链接。",
+  "linkNotOpened": "编辑器无法打开此地址。",
+  "chooseFile": "请选择工作区内的文件。",
+  "chooseFolder": "请选择工作区内的文件夹。"
 }

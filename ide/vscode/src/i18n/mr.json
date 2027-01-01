@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (डिस्कवर ↔ न जतन केलेले बदल)",
   "requirementsUnread": "Ragon ला {file} वाचता आली नाही, त्यामुळे ती ज्यावर बंधन घालू शकते ते बंद आहे: {why}",
   "addFileToThreadTitle": "थ्रेडमध्ये फाइल जोडा",
-  "addSelectionTitle": "निवडलेला भाग जोडा"
+  "addSelectionTitle": "निवडलेला भाग जोडा",
+  "attachNeedsImage": "एक चित्र आणि एक होम फोल्डर आवश्यक आहेत.",
+  "attachTooLarge": "मर्यादा {limit} MB आहे.",
+  "attachEmpty": "संलग्नक रिकामे आहे.",
+  "advisorNeedsFolder": "सल्लागाराला Ragon आणि या वर्कस्पेसमधील एक फोल्डर आवश्यक आहे.",
+  "advisorNeedsQuestion": "सल्लागाराला काहीतरी विचारा: /advisor <प्रश्न>.",
+  "requestField": "विनंतीमध्ये {field} चे मूल्य अमान्य आहे.",
+  "linkNotWeb": "हा पत्ता ब्राउझरमध्ये उघडता येत नाही.",
+  "linkThread": "लिंक वैध थ्रेडची असणे आवश्यक आहे.",
+  "linkLevelUnread": "airgapped पातळी वाचता आली नाही.",
+  "linkAirgapped": "airgapped पातळी लिंक उघडण्यास मर्यादा घालते.",
+  "linkNotOpened": "एडिटरला हा पत्ता उघडता आला नाही.",
+  "chooseFile": "वर्कस्पेसमधील एक फाइल निवडा.",
+  "chooseFolder": "वर्कस्पेसमधील एक फोल्डर निवडा."
 }
