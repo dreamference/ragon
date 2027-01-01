@@ -3705,3 +3705,4 @@
 /tests/test_company_site.py @dreamference/nodes
 /tests/company_site_probe.py @dreamference/nodes
 /scripts/company_site.py @dreamference/nodes
+/scripts/company_site_proxy.py @dreamference/nodes

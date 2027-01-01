@@ -89,7 +89,6 @@ def test_multicast_does_not_pass_between_two_computers_of_one_subnet() -> None:
     } in seen["drops"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5515: the site has no proxy and no way out")
 def test_only_the_inspecting_proxy_goes_out_and_only_to_allowed_names() -> None:
     seen = probe("proxy")
     at = seen["address"]

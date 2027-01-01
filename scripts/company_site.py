@@ -12,10 +12,16 @@ The site is one router with a subnet on each of its interfaces:
     staff     staff-1, staff-2    people's computers
     services  primary             the Ragon primary
     nodes     node                a node of that primary
+    border    proxy               the only way out: an HTTP proxy that inspects TLS
+    internet  outside             a web server that stands for the internet
 
 The router passes only the flows in FLOWS and drops the rest. Multicast does not pass at all, not
 even between two computers of one subnet, so nothing is found by mDNS. Each drop is one JSON line in
 /run/site/drops.jsonl: the rule, both addresses, the protocol and the port. There is no IPv6.
+
+The proxy is at PROXY (see `company_site_proxy.py`). It reaches the names in WEB_SITES that are
+allowed and refuses the others; a program must trust /run/site/company-ca.pem to use it. Its log is
+/run/site/proxy.jsonl. There is no name server: a program gives the proxy the name.
 
 COMMAND itself has no network. It starts a program in a part with `ip netns exec PART PROGRAM`. It
 runs as user 0 of its own user namespace, which is the calling user outside: files it writes stay,
@@ -35,24 +41,42 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from dreamference.config.ports import DEFAULT_MODEL_PORT, DOOR_PORT, NODE_LINK_PORT_OFFSET
+from scripts.company_site_proxy import PROXY_PORT, WEB_PORT, write_authority
 
 CANNOT_BUILD = 75
 NODE_LINK_PORT = DEFAULT_MODEL_PORT + NODE_LINK_PORT_OFFSET
 STATE = Path("/run/site")
 DROPS = STATE / "drops.jsonl"
+PROXY_LOG = STATE / "proxy.jsonl"
+COMPANY_CA = STATE / "company-ca.pem"
+OUTSIDE_CA = STATE / "outside-ca.pem"
+PROXY_PROGRAM = Path(__file__).with_name("company_site_proxy.py")
 ROUTER = "router"
-SUBNETS = {"staff": "10.77.1", "services": "10.77.2", "nodes": "10.77.3"}
+SUBNETS = {
+    "staff": "10.77.1",
+    "services": "10.77.2",
+    "nodes": "10.77.3",
+    "border": "10.77.4",
+    "internet": "203.0.113",
+}
 # Each part: its subnet and its address.
 PARTS = {
     "staff-1": ("staff", "10.77.1.11"),
     "staff-2": ("staff", "10.77.1.12"),
     "primary": ("services", "10.77.2.10"),
     "node": ("nodes", "10.77.3.10"),
+    "proxy": ("border", "10.77.4.10"),
+    "outside": ("internet", "203.0.113.10"),
 }
+PROXY = (PARTS["proxy"][1], PROXY_PORT)
 # What may cross the router: from a subnet or a part, to a part, on a TCP port.
 FLOWS = (
     ("staff", "primary", DOOR_PORT),
     ("primary", "node", NODE_LINK_PORT),
+    ("staff", "proxy", PROXY_PORT),
+    ("services", "proxy", PROXY_PORT),
+    ("nodes", "proxy", PROXY_PORT),
+    ("proxy", "outside", WEB_PORT),
 )
 LOG_GROUP = 5
 SANDBOX = (
@@ -184,13 +208,13 @@ def log_drops() -> None:
                 log.write(json.dumps({"rule": rule, **dropped(found[payload])}) + "\n")
 
 
-def start(part: str, role: str) -> None:
-    """Start one of this file's own programs in a part, and wait until it is ready."""
-    command = [*inside(part), sys.executable, __file__, role]
+def start(part: str, program: str | Path, *args: str) -> None:
+    """Start one of the site's own programs in a part, and wait until it is ready."""
+    command = [*inside(part), sys.executable, str(program), *args]
     process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
     assert process.stdout is not None
     if process.stdout.readline() != "ready\n":
-        raise SystemExit(f"company_site: the {role} did not start")
+        raise SystemExit(f"company_site: {' '.join(args)} did not start")
 
 
 def build_and_run(command: list[str]) -> int:
@@ -199,9 +223,13 @@ def build_and_run(command: list[str]) -> int:
         raise SystemExit("company_site: refused: this is not an empty network namespace")
     STATE.mkdir(mode=0o700)
     build_router()
-    start(ROUTER, "log-drops")
+    start(ROUTER, __file__, "log-drops")
     for name in PARTS:
         add_part(name)
+    write_authority(STATE, "company", "Company inspection CA")
+    write_authority(STATE, "outside", "Outside web CA")
+    start("outside", PROXY_PROGRAM, "outside", str(STATE))
+    start("proxy", PROXY_PROGRAM, "proxy", str(STATE), PARTS["outside"][1])
     return subprocess.run(command, check=False).returncode
 
 
