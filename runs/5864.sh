@@ -1,23 +1,11 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none
+# Run script for tracker #5864: the AMD Linux release check holds no temporary directory during preflight.
+# est_minutes=2 needs=none platform=linux kit=none tools=flock
 set -euo pipefail
-
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-platform=$(uname -s | tr '[:upper:]' '[:lower:]')
-head=$(git rev-parse HEAD)
-result=FAIL
-finish() {
-    printf 'RUN-RESULT issue=5864 result=%s platform=%s head=%s needs=none\n' \
-        "$result" "$platform" "$head"
-    [[ "$result" == PASS ]] || exit 1
-}
-trap finish EXIT
-
-[[ "$platform" == linux ]]
-python=${PYTHON:-python3}
-if [[ -z "${PYTHON:-}" && -x .venv/bin/python ]]; then
-    python=.venv/bin/python
-fi
-"$python" -m pytest -q -o addopts= --runxfail \
-    'tests/test_amd_linux_release_check.py::test_a_signal_at_any_stage_leaves_nothing_behind[preflight-HUP-group]'
-result=PASS
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 5864 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+copy_source . || exit 1
+cd "$fixture/source"
+prepare_run_python || exit 1
+run_pytest 1 'tests/test_amd_linux_release_check.py::test_a_signal_at_any_stage_leaves_nothing_behind[preflight-HUP-group]'
+finish_run
