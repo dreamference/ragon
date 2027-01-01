@@ -4806,6 +4806,24 @@ fn the_browser_tool_reports_install_guidance_when_no_browser_exists() {
     assert!(node.to_string().contains("run `ragon-admin browser install`"));
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #6958"]
+fn a_mac_starts_the_linked_browser_by_the_path_the_link_leads_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let real = root.join("Browser.app/Contents/MacOS/Browser");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "").unwrap();
+    let link = root.join("chromium");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    // macOS 12 looks for the browser's frameworks beside the path it was started by.
+    let mac = find_clean_browser(vec![link.clone()], crate::status::Os::Macos, false).unwrap();
+    assert_eq!(mac, real);
+    let linux = find_clean_browser(vec![link.clone()], crate::status::Os::Linux, false).unwrap();
+    assert_eq!(linux, link);
+}
+
 /// Extract main readable text from the accessibility tree as Markdown, capped at `max_tokens`
 /// UTF-8 bytes with [`CONTINUED_MARKER`] appended when truncated (§4.2).
 fn extract_markdown_from_ax(
