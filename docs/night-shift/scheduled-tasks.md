@@ -60,8 +60,8 @@ what it would write and run. It is off until `config.toml` has `automations_wave
 
 ## On a Mac
 
-The Mac web scheduler setup below requires signing in to the desktop app with an account that
-this machine's Ragon web server serves.
+The Mac web scheduler setup below requires signing in to the desktop app with an
+account that this machine's Ragon web server serves.
 A [standalone Mac node](../nodes/mac.md#mac-node-limitations) keeps no accounts, so you
 cannot save an automation from the desktop app through this setup on that node.
 A Mac node in a cluster also refuses the desktop app's sign-in. In that case,
