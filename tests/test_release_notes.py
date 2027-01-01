@@ -447,8 +447,8 @@ def test_failed_ragon_row_surfaces_diagnostics(notes, tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("jq") is None, reason="candidate identity needs jq")
-def test_candidate_identity_rejects_missing_translations(tmp_path):
-    version = "0.9.12"
+@pytest.mark.parametrize("version", ["0.9.12", "0.9.13"])
+def test_candidate_identity_rejects_missing_translations(tmp_path, version):
     bundle = _bundle(tmp_path)
     bundle = bundle.rename(bundle.with_name(version))
     english = (bundle / "en.md").read_text(encoding="utf-8")
@@ -495,7 +495,11 @@ def test_candidate_identity_rejects_missing_translations(tmp_path):
 
     identity = _workflow("release-candidate.yml")["jobs"]["identity"]
     step = "Require final engine pins and release notes"
-    env = {"GITHUB_SHA": "2" * 40, "GITHUB_OUTPUT": str(tmp_path / "outputs")}
+    env = {
+        "GITHUB_SHA": "2" * 40,
+        "GITHUB_OUTPUT": str(tmp_path / "outputs"),
+        "RELEASE_VERSION": version,
+    }
     ready = _run_release_step(identity, step, tmp_path, **env)
     assert ready.returncode == 0, ready.stderr
 

@@ -766,7 +766,9 @@ def test_the_same_candidate_workflow_identifies_a_version(tmp_path, version):
     done = bash(["-e", "-c", text], tmp_path, version)
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "outputs").read_text() == f"display={version}+g{'b' * 12}\n"
-    assert (tmp_path / "notes-of").read_text() == f"scripts/release_notes.py --check-translations {version}\n"
+    assert (
+        tmp_path / "notes-of"
+    ).read_text() == f"scripts/release_notes.py --check-translations {version}\n"
 
 
 def test_the_workflows_take_the_version_from_their_input():
