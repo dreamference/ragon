@@ -88,6 +88,11 @@ fn configure_ragon_home() {
 
 /// The part of [`use_ragon_home`] that settles `CODEX_HOME`.
 fn set_codex_home() {
+    let mut stderr = io::stderr();
+    set_codex_home_with_notice_output(stderr.is_terminal(), &mut stderr);
+}
+
+fn set_codex_home_with_notice_output(terminal: bool, notices: &mut dyn io::Write) {
     let raw_codex_home = std::env::var_os("CODEX_HOME");
     let explicit = raw_codex_home.as_ref().is_some_and(|value| !value.is_empty());
     CODEX_HOME_WAS_EXPLICIT.store(explicit, Ordering::SeqCst);
@@ -147,7 +152,7 @@ fn set_codex_home() {
     }
     migrated_rollouts::repair(&upstream, &ragon_home, &ragon_home);
     if let Some(old) = ragon_airgapped::old_home_dir() {
-        tell_of_old_home(&old, &ragon_home, std::io::stderr().is_terminal(), &mut std::io::stderr());
+        tell_of_old_home(&old, &ragon_home, terminal, notices);
     }
     // SAFETY: called first thing in Codex's `main()`, before the async runtime or any other thread
     // exists, so nothing can be reading the environment concurrently.
@@ -431,6 +436,126 @@ mod tests {
         }
         for name in ["sessions", "history.jsonl", "config.toml", "state_5.sqlite", "state_5.sqlite-wal", "thread_history_1.sqlite-shm", "memories_1.sqlite"] {
             assert!(should_carry_over(name), "{name} should be carried over");
+        }
+    }
+
+    fn import_fixture(source: &Path) -> PathBuf {
+        let session = PathBuf::from("sessions").join("rollout.jsonl");
+        let rollout = source.join(&session);
+        std::fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+        std::fs::write(
+            &rollout,
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread-1\"}}\n",
+        )
+        .unwrap();
+        let db = rusqlite::Connection::open(source.join("state_5.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE threads(id TEXT, rollout_path TEXT, title TEXT)")
+            .unwrap();
+        db.execute(
+            "INSERT INTO threads VALUES ('thread-1', ?1, 'Imported session')",
+            [rollout.to_str().unwrap()],
+        )
+        .unwrap();
+        session
+    }
+
+    fn assert_imported_session(home: &Path, session: &Path) {
+        let db = rusqlite::Connection::open(home.join("state_5.sqlite")).unwrap();
+        let row: String = db
+            .query_row("SELECT rollout_path FROM threads", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(Path::new(&row), home.join(session));
+        assert!(Path::new(&row).is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6556"]
+    fn first_import_rebases_sessions_from_a_linked_home() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join(".codex");
+        let target = root.path().join("old-home");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &old).unwrap();
+        let session = import_fixture(&old);
+        let home = root.path().join(".ragon");
+        publish_first_home(root.path(), &old, &home).unwrap();
+        assert_imported_session(&home, &session);
+        assert!(target.join(session).is_file());
+    }
+
+    #[test]
+    #[ignore = "bug #6556"]
+    fn first_import_keeps_healthy_databases_and_files() {
+        for malformed in ["no threads table", "not a database"] {
+            let root = tempfile::tempdir().unwrap();
+            let old = root.path().join(".codex");
+            let home = root.path().join(".ragon");
+            let session = import_fixture(&old);
+            let broken = old.join("state_1.sqlite");
+            if malformed == "no threads table" {
+                let db = rusqlite::Connection::open(&broken).unwrap();
+                db.execute_batch("CREATE TABLE other(value TEXT)").unwrap();
+            } else {
+                std::fs::write(&broken, b"not a database").unwrap();
+            }
+            let original = std::fs::read(&broken).unwrap();
+            publish_first_home(root.path(), &old, &home).expect("publish the healthy sessions");
+            assert_imported_session(&home, &session);
+            assert_eq!(std::fs::read(&broken).unwrap(), original);
+            assert!(!home.join("state_1.sqlite").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6556"]
+    fn first_import_leaves_linked_databases_in_the_old_home() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join(".codex");
+        let home = root.path().join(".ragon");
+        let session = import_fixture(&old);
+        let linked = old.join("state_1.sqlite");
+        std::os::unix::fs::symlink("state_5.sqlite", &linked).unwrap();
+        publish_first_home(root.path(), &old, &home).expect("publish the healthy sessions");
+        assert_imported_session(&home, &session);
+        assert!(linked.is_symlink());
+        assert!(!home.join("state_1.sqlite").exists());
+    }
+
+    #[test]
+    #[ignore = "bug #6556"]
+    fn first_import_failure_is_repeated_once_with_a_terminal() {
+        const TERMINAL: &str = "RAGON_TEST_IMPORT_TERMINAL";
+        if let Ok(terminal) = std::env::var(TERMINAL) {
+            let mut notices = Vec::new();
+            set_codex_home_with_notice_output(terminal == "yes", &mut notices);
+            print!("{}", String::from_utf8(notices).unwrap());
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join(".ragon");
+        std::fs::create_dir(&home).unwrap();
+        let message = "Import failed: Earlier sessions are whole and untouched.";
+        std::fs::write(home.join(".codex-import-failed"), message).unwrap();
+        for (terminal, expected) in [("no", false), ("yes", true), ("yes", false)] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "home::tests::first_import_failure_is_repeated_once_with_a_terminal",
+                    "--include-ignored",
+                    "--nocapture",
+                ])
+                .env(TERMINAL, terminal)
+                .env("HOME", root.path())
+                .env("USERPROFILE", root.path())
+                .env_remove("CODEX_HOME")
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(stdout.contains(message), expected, "{stdout}");
         }
     }
 

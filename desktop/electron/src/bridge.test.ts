@@ -265,6 +265,23 @@ describe("codexHome", () => {
 });
 
 describe("oldHomeNotice", () => {
+  it.fails("shows the previous import failure once [bug #6556]", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-import-notice-"));
+    try {
+      const home = path.join(dir, ".ragon");
+      fs.mkdirSync(home);
+      const detail = "Import failed: Earlier sessions are whole and untouched.";
+      fs.writeFileSync(path.join(home, ".codex-import-failed"), detail);
+      const env = { HOME: dir };
+      const notice = oldHomeNotice(env, "linux");
+      expect(notice?.detail).toBe(detail);
+      notice?.told();
+      expect(oldHomeNotice(env, "linux")).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true });
+    }
+  });
+
   it("names the files left in the folder that HOME names, once, and only on Windows", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-old-home-"));
     const [shell, profile] = [path.join(dir, "shell-home"), path.join(dir, "profile")];
