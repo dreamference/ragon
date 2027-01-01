@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tracker #6868: the release workflow refuses a missing, red, old or partial messenger result, the latest result
-# counts, and the bridges' e2e job needs every test of every target. The steps' own scripts over made-up receipts of the real runner; no account or network.
+# counts, and the bridges' e2e job needs every test of every target. The steps' own scripts run over
+# made-up receipts of the real runner; no account or network.
 # est_minutes=12 needs=none platform=linux,spark scope=shared kit=none tools=python3,cargo
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
