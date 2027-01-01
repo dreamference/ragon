@@ -145,7 +145,8 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
         started.push({ id, cwd });
         return { thread: { ...thread(id, cwd), ephemeral: params.ephemeral === true } };
       }
-      case "turn/start": return { turn: { id: "turn-1", items: [], status: "inProgress", error: null } };
+      // Over at once: nothing here says later that it ended, and while a turn runs the next message is not a new turn.
+      case "turn/start": return { turn: { id: "turn-1", items: [], status: "completed", error: null } };
       case "config/read": return { config: { desktop: { "git-worktree-root": worktreeRoot, "worktree-keep-count": keep, "worktree-auto-cleanup-enabled": true, "ragon-worktree-mode": defaultMode } } };
       case "permissionProfile/list": case "model/list": case "collaborationMode/list": return { data: [] };
       case "configRequirements/read": return { requirements: null };

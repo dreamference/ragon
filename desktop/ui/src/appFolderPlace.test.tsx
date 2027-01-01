@@ -97,7 +97,8 @@ async function open({ chats, target = null, desktop = {}, main = () => undefined
         started.push(cwd);
         return { thread: thread(`new-${started.length}`, cwd) };
       }
-      case "turn/start": return { turn: { id: "turn-1", items: [], status: "inProgress", error: null } };
+      // Over at once: nothing here says later that it ended, and while a turn runs the next message is not a new turn.
+      case "turn/start": return { turn: { id: "turn-1", items: [], status: "completed", error: null } };
       case "config/read": return { config: { desktop } };
       case "permissionProfile/list": case "model/list": case "collaborationMode/list": return { data: [] };
       case "configRequirements/read": return { requirements: null };

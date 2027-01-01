@@ -10,6 +10,7 @@ import type { ServerNotification } from "./protocol/ServerNotification";
 import type { ThreadQueueListResponse } from "./protocol/v2/ThreadQueueListResponse";
 import type { QueuedSubmission } from "./protocol/v2/QueuedSubmission";
 import type { Thread } from "./protocol/v2/Thread";
+import type { Turn } from "./protocol/v2/Turn";
 import type { UserInput } from "./protocol/v2/UserInput";
 import { lastUserTurn } from "./composer";
 import { wellFormed } from "./diff";
@@ -48,6 +49,8 @@ export interface SendOptions {
   cwd?: string | null;
   /** Plan mode (§2.3), from composer.ts `collaborationMode`. */
   collaborationMode?: CollaborationMode | null;
+  /** Told the turn the message started, from the server's answer: its `turn/started` may come later. */
+  onStarted?: (turn: Turn) => void;
 }
 
 export type Sent = "started" | "steered" | "queued";
@@ -68,7 +71,7 @@ export async function sendMessage(client: RpcClient, options: SendOptions): Prom
     await client.request("turn/steer", { threadId, input, expectedTurnId: activeTurnId });
     return "steered";
   }
-  await client.request("turn/start", {
+  const answer = await client.request("turn/start", {
     threadId,
     input,
     ...(options.permissions ? { permissions: options.permissions } : {}),
@@ -77,6 +80,7 @@ export async function sendMessage(client: RpcClient, options: SendOptions): Prom
     ...(options.cwd ? { cwd: options.cwd } : {}),
     ...(options.collaborationMode ? { collaborationMode: options.collaborationMode } : {}),
   });
+  if (answer?.turn) options.onStarted?.(answer.turn);
   return "started";
 }
 

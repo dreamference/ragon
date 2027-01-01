@@ -70,16 +70,17 @@ export function debounce<T extends unknown[]>(fn: (...args: T) => void, ms: numb
   return { call: (...args) => { cancel(); timer = setTimeout(() => { timer = null; fn(...args); }, ms); }, cancel };
 }
 
+/** A message of Work with the long pastes among its files written into it. */
+export function withPasted(message: string, files: readonly { text?: string }[]): string {
+  const block = withPastes("", files.flatMap(item => item.text === undefined ? [] : [item.text]));
+  if (!block) return message;
+  return message.trim() ? `${message.trim()}\n\n${block}` : block;
+}
+
 /** Work sends the fenced paste text inline. Ask uploads the same attachment as a file. */
 export function usePromptEstimate(usage: ThreadTokenUsage | null, draft: string,
   pending: readonly { kind: string; text?: string }[], effort: string | null, inlinePastes: boolean) {
-  const block = useMemo(() => inlinePastes
-    ? withPastes("", pending.flatMap(item => item.text === undefined ? [] : [item.text]))
-    : "", [inlinePastes, pending]);
-  const messageForSend = useMemo(() => (message: string) => {
-    if (!block) return message;
-    return message.trim() ? `${message.trim()}\n\n${block}` : block;
-  }, [block]);
+  const messageForSend = useMemo(() => (message: string) => (inlinePastes ? withPasted(message, pending) : message), [inlinePastes, pending]);
   const [settled, setSettled] = useState(draft);
   useEffect(() => {
     const update = debounce(setSettled, TYPING_PAUSE_MS);
