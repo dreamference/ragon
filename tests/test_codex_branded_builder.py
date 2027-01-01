@@ -686,11 +686,13 @@ def _commit_patch_record(repo, patches, constant, approvals):
     for number in range(1, patches + 1):
         (repo / "codex-patches" / f"{number:04}-probe.patch").write_text("x\n", encoding="utf-8")
     (repo / "tests").mkdir(exist_ok=True)
-    (repo / "tests" / "test_codex_branded_builder.py").write_text(
-        f"MAX_CODEX_PATCH_COUNT: Final[int] = {constant}\n"
-        f"PATCH_COUNT_APPROVALS: Final[tuple[tuple[int, str, str], ...]] = {approvals!r}\n",
-        encoding="utf-8",
+    record = (
+        ""
+        if constant is None
+        else f"MAX_CODEX_PATCH_COUNT: Final[int] = {constant}\n"
+        f"PATCH_COUNT_APPROVALS: Final[tuple[tuple[int, str, str], ...]] = {approvals!r}\n"
     )
+    (repo / "tests" / "test_codex_branded_builder.py").write_text(record, encoding="utf-8")
     _probe_git(repo, "add", "-A")
     _probe_git(repo, "commit", "-q", "-m", "probe")
 
@@ -705,7 +707,10 @@ def _probe_git(repo, *args):
 
 
 def _patch_record_repo(tmp_path, monkeypatch, steps):
-    """Commit each (patches, constant, approvals) and make the last one the running record; no remote, no base."""
+    """Commit each (patches, constant, approvals) and make the last one the running record; no remote, no base.
+
+    A constant of None is a commit from before the record existed.
+    """
     repo = tmp_path / "line"
     repo.mkdir()
     _probe_git(repo, "init", "-q", "-b", "line")
@@ -718,6 +723,7 @@ def _patch_record_repo(tmp_path, monkeypatch, steps):
 
 
 APPROVED_THREE: Final[tuple[tuple[int, str, str], ...]] = ((3, "#1", "2026-12-29"),)
+APPROVED_FOUR: Final[tuple[tuple[int, str, str], ...]] = ((4, "#1", "2026-12-29"),)
 
 
 @pytest.mark.parametrize(
@@ -730,6 +736,10 @@ APPROVED_THREE: Final[tuple[tuple[int, str, str], ...]] = ((3, "#1", "2026-12-29
             [(1, 1, ()), (3, 3, APPROVED_THREE), (2, 2, APPROVED_THREE)],
             id="a fall after an approved raise",
         ),
+        pytest.param(
+            [(2, 2, ()), (3, 3, ()), (3, 3, APPROVED_THREE)], id="approved after the raise"
+        ),
+        pytest.param([(2, None, ()), (2, 2, ())], id="the record is new"),
     ],
 )
 def test_the_patch_count_needs_no_base_ref(tmp_path, monkeypatch, steps):
@@ -748,6 +758,18 @@ def test_the_patch_count_needs_no_base_ref(tmp_path, monkeypatch, steps):
             [(2, 2, ()), (3, 3, APPROVED_THREE), (2, 2, APPROVED_THREE), (3, 3, APPROVED_THREE)],
             id="an approval used twice",
         ),
+        pytest.param(
+            [(2, 2, ()), (2, 2, APPROVED_THREE), (3, 3, APPROVED_THREE)],
+            id="an approval the baseline already had",
+        ),
+        pytest.param(
+            [(2, 2, APPROVED_THREE), (2, 2, ()), (3, 3, APPROVED_THREE)],
+            id="an old approval taken out and put back",
+        ),
+        pytest.param(
+            [(2, 2, ()), (4, 4, ()), (3, 3, APPROVED_FOUR)], id="an approval for another count"
+        ),
+        pytest.param([(2, None, ()), (3, 3, ())], id="a raise hidden in the first record"),
     ],
 )
 def test_a_raise_is_refused_without_a_base_ref(tmp_path, monkeypatch, steps):
@@ -767,10 +789,18 @@ def test_a_raise_that_a_merge_brings_is_refused_without_a_base_ref(tmp_path, mon
         _check_patch_directory(repo / "codex-patches")
 
 
-def test_a_shallow_checkout_needs_no_base_ref(tmp_path, monkeypatch):
-    repo = _patch_record_repo(tmp_path, monkeypatch, [(3, 3, ()), (2, 2, ())])
+@pytest.mark.parametrize(
+    "steps",
+    [
+        pytest.param([(2, 2, ()), (3, 3, ())], id="a raise it cannot see"),
+        pytest.param([(3, 3, ()), (2, 2, ())], id="a fall"),
+    ],
+)
+def test_a_shallow_checkout_without_a_base_ref_fails(tmp_path, monkeypatch, steps):
+    repo = _patch_record_repo(tmp_path, monkeypatch, steps)
     _probe_git(tmp_path, "clone", "-q", "--depth", "1", repo.as_uri(), "shallow")
-    _check_patch_directory(tmp_path / "shallow" / "codex-patches")
+    with pytest.raises(AssertionError, match=r"baseline unavailable.*shallow"):
+        _check_patch_directory(tmp_path / "shallow" / "codex-patches")
 
 
 def test_a_base_ref_that_cannot_be_read_still_fails(tmp_path, monkeypatch):
