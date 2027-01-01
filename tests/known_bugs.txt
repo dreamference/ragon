@@ -30,4 +30,3 @@
 5892 ide/vscode/src/extension.test.ts::editor/open opens a project file in this window (bug #5892)
 5892 ide/vscode/src/extension.test.ts::open/editor shows a project folder in this window's Explorer (bug #5892)
 6951 tests/test_first_sign_in_by_address.py::test_a_one_time_code_signs_in_at_a_primary_reached_by_another_address
-6933 ragon-rs/chat/tests/hub.rs::a_late_end_of_an_answer_already_read_back_does_not_end_the_next_question
