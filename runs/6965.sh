@@ -1,22 +1,14 @@
 #!/usr/bin/env bash
 # est_minutes=1 needs=none platform=linux scope=platform-specific
-set -eu
-
-platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
-if [[ $platform == darwin ]]; then platform=mac; fi
-head=${RUN_HEAD:-unknown}
-receipt() {
-    local status=$? result=FAIL
-    if [[ $status == 0 ]]; then result=PASS; else status=1; fi
-    printf 'RUN-RESULT issue=6965 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
-    exit "$status"
-}
-trap receipt EXIT
-
-cd "${RUN_REPO:-$(dirname "$0")/..}"
-head=${RUN_HEAD:-$(git rev-parse HEAD)}
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 6965 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+require_linux
+cd "$RUN_REPO"
+RUN_PYTHON=${RUN_PYTHON:-.venv/bin/python}
 RAGON_TEST_PWSH=${RAGON_TEST_PWSH:-$(command -v pwsh)}
 export RAGON_TEST_PWSH
 [[ -x $RAGON_TEST_PWSH ]]
-"${RUN_PYTHON:-.venv/bin/python}" -m pytest -q \
-    tests/test_install_node_ps1.py::test_the_installer_fit_proof_works_without_a_userprofile
+command -v ssh-keygen >/dev/null
+run_pytest 1 tests/test_install_node_ps1.py::test_the_installer_fit_proof_works_without_a_userprofile
+finish_run
