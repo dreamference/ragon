@@ -4,7 +4,6 @@ import hashlib
 import io
 import os
 import subprocess
-import sys
 import tarfile
 import venv
 from pathlib import Path
