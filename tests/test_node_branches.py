@@ -179,9 +179,12 @@ def test_a_due_job_whose_repository_is_gone_or_misnamed_is_removed_without_git(m
 
 def test_a_due_job_with_a_tree_left_has_its_worktree_removed_first(monkeypatch):
     calls = []
-    monkeypatch.setattr(
-        NodeJob, "_git", classmethod(lambda cls, arguments: calls.append(arguments))
-    )
+
+    def git(cls, arguments):
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 0)
+
+    monkeypatch.setattr(NodeJob, "_git", classmethod(git))
     NodeJob.write(job_record(status="cancelled"))
     NodeJob.repo_path("project").mkdir(parents=True)
     (NodeJob.job_dir("20151002-1400-aaa") / "tree").mkdir()
