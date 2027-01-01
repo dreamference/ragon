@@ -483,6 +483,40 @@ def test_setup_logging_writes_a_start_line_under_the_temporary_home(
     assert "jane" not in text and str(tmp_path) not in text
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6194: logs prune is missing")
+def test_logs_prune_removes_oldest_closed_archives_across_components(tmp_path, monkeypatch):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.config.log_file_sink import DIAGNOSTICS_MAX_BYTES
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    logs = tmp_path / "dreamference" / "logs"
+    logs.mkdir(parents=True)
+    oldest = logs / "gate.2.log.gz"
+    newer = logs / "engine.4.log.gz"
+    for path in (oldest, newer):
+        with path.open("wb") as stream:
+            stream.truncate(DIAGNOSTICS_MAX_BYTES // 2)
+    os.utime(oldest, (1_700_000_000, 1_700_000_000))
+    os.utime(newer, (1_700_000_001, 1_700_000_001))
+    protected = ("engine.log", "engine.1.log", "engine.rotation.pending", "incident.json")
+    for name in protected:
+        (logs / name).write_bytes(b"keep")
+    (logs / "otlp").mkdir()
+    (logs / "otlp" / "closed.jsonl").write_bytes(b"keep traces")
+
+    with pytest.raises(SystemExit) as result:
+        DreamferenceCLIController.run_cli(["logs", "prune"])
+    assert result.value.code == 0
+    assert not oldest.exists()
+    assert newer.exists()
+    assert all((logs / name).read_bytes() == b"keep" for name in protected)
+    assert (logs / "otlp" / "closed.jsonl").read_bytes() == b"keep traces"
+    assert (
+        sum(path.stat().st_size for path in logs.rglob("*") if path.is_file())
+        <= DIAGNOSTICS_MAX_BYTES
+    )
+
+
 def test_no_product_code_builds_its_own_log_handler():
     banned = ("logging.basicConfig", "logging.StreamHandler(", "FileHandler(")
     offenders = []
