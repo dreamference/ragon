@@ -131,13 +131,22 @@ pub fn install_script(arch: &str, packages: &str, folder: &str) -> Option<String
         INSTALL
             .replace("@FOLDER@", &shell_quote(folder))
             .replace("@RELAY_SHA@", sha)
-            .replace("@INSTALL_HAPROXY@", install_haproxy),
+            .replace("@INSTALL_HAPROXY@", install_haproxy)
+            .replace("@ADOPT@", &adopt_former())
+            .replace("@MOVE@", MOVE_FORMER),
     )
 }
 
 /// The root script behind [`update_relay`]: the relay's certificate, key and unit only.
 pub fn update_relay_script(folder: &str) -> String {
-    UPDATE_RELAY.replace("@FOLDER@", &shell_quote(folder))
+    UPDATE_RELAY
+        .replace("@FOLDER@", &shell_quote(folder))
+        .replace("@ADOPT@", &adopt_former())
+        .replace("@MOVE@", MOVE_FORMER)
+}
+
+fn adopt_former() -> String {
+    format!("{FIND_FORMER}\n{ADOPT_FORMER}")
 }
 
 /// The root script that undoes [`install_script`] by its manifest.
@@ -364,12 +373,19 @@ pub fn remove(ssh: &Path, destination: &str, runner: &mut dyn Ssh) -> Result<(),
 pub fn unit_states(ssh: &Path, destination: &str, runner: &mut dyn Ssh) -> Option<Vec<(&'static str, String)>> {
     ssh_destination_problem(destination).is_none().then_some(())?;
     let output = runner.run(
-        &ssh_argv(ssh, destination, &format!("systemctl is-active haproxy {RELAY_UNIT}")),
+        &ssh_argv(ssh, destination, &UNIT_STATES.replace("@FIND@", FIND_FORMER)),
         None,
         Duration::from_secs(60),
     );
     let words: Vec<&str> = output.stdout.split_whitespace().collect();
-    (words.len() == BOX_UNITS.len()).then(|| BOX_UNITS.iter().zip(words).map(|(u, w)| (*u, w.to_string())).collect())
+    let (haproxy, relay) = match words[..] {
+        [haproxy, relay] => (haproxy, relay.to_string()),
+        [haproxy, _, former, state] => {
+            (haproxy, format!("{state} (old service {former}; `ragon node remote setup` moves it)"))
+        }
+        _ => return None,
+    };
+    Some(BOX_UNITS.into_iter().zip([haproxy.to_string(), relay]).collect())
 }
 
 /// The real [`Ssh`]: the program with the node's environment, standard input written then closed.
@@ -573,6 +589,7 @@ const INSTALL: &str = r#"set -eu
 stage=$(mktemp -d)
 tar -xzf @FOLDER@/stage.tgz -C "$stage" && rm -rf @FOLDER@
 echo '@RELAY_SHA@  '"$stage"/netbird-relay | sha256sum -c --quiet -
+@ADOPT@
 install -d -m 0755 /opt/ragon-relay
 manifest=/opt/ragon-relay/MANIFEST
 ours=$(grep -x 'haproxy=installed' "$manifest" 2>/dev/null || true); : > "$manifest"
@@ -600,6 +617,7 @@ global_after=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null | 
 if [ "$global_before" != "$global_after" ]; then rm -f /etc/ssh/sshd_config.d/ragon-tunnel.conf; echo 'the sshd drop-in changed settings beyond the tunnel account; undone' >&2; exit 1; fi
 systemctl reload ssh 2>/dev/null || systemctl reload sshd
 systemctl daemon-reload
+@MOVE@
 systemctl enable --now ragon-relay.service
 systemctl restart ragon-relay.service
 systemctl enable haproxy
@@ -622,13 +640,69 @@ rm -rf "$stage"
 echo ragon-box-ready
 "#;
 
+/// The relay service of a box set up before the product's rename, found by what it runs: the
+/// pinned relay on the relay's port from a folder of /opt with this setup's MANIFEST beside it, so
+/// a relay the box's owner installed is never taken for it. Leaves `former` (the unit) and
+/// `former_folder`, or an empty `former`. The Python has the same texts
+/// (`dreamference/remote/remote_former_relay.py`).
+const FIND_FORMER: &str = r#"former=
+for unit in /etc/systemd/system/*.service; do
+  folder=$(sed -n 's|^ExecStart=\(/opt/[a-z-]*\)/netbird-relay --listen-address :33080 .*|\1|p' "$unit" | head -n 1)
+  if [ -n "$folder" ] && [ "$folder" != /opt/ragon-relay ] && [ -f "$folder"/MANIFEST ]; then
+    former=${unit##*/} former_folder=$folder
+  fi
+done"#;
+
+/// Before anything is installed: the relay, its secret and the record of what the first setup
+/// installed come along, each only where the relay's folder has none yet.
+const ADOPT_FORMER: &str = r#"if [ -n "$former" ]; then
+  install -d -m 0755 /opt/ragon-relay
+  id -u ragon-relay >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin ragon-relay
+  for file in netbird-relay relay.env MANIFEST; do
+    if [ ! -f /opt/ragon-relay/"$file" ]; then
+      cp -p "$former_folder/$file" /opt/ragon-relay/"$file".part
+      mv /opt/ragon-relay/"$file".part /opt/ragon-relay/"$file"
+    fi
+  done
+fi"#;
+
+/// With the new files in place. Both services want one port, so the former one stops first; it
+/// runs again when the new one does not start, and its files go only once the new one runs.
+const MOVE_FORMER: &str = r#"if [ -n "$former" ]; then
+  systemctl enable ragon-relay.service
+  systemctl stop "$former"
+  systemctl restart ragon-relay.service || true
+  sleep 3
+  if ! systemctl is-active --quiet ragon-relay.service; then
+    systemctl disable --now ragon-relay.service
+    systemctl start "$former"
+    echo "ragon-relay.service did not start; $former runs again" >&2
+    exit 1
+  fi
+  systemctl disable "$former"
+  rm -f "/etc/systemd/system/${former:?}"
+  for file in netbird-relay relay.crt relay.key relay.env MANIFEST; do rm -f "${former_folder:?}/$file"; done
+  rmdir "$former_folder" 2>/dev/null || true
+  if [ "${former_folder##*/}" = "${former%.service}" ]; then userdel "${former%.service}" 2>/dev/null || true; fi
+  systemctl daemon-reload
+fi"#;
+
+/// The two states, and with a relay that does not run the former service and its state.
+const UNIT_STATES: &str = r#"systemctl is-active haproxy ragon-relay.service
+if ! systemctl is-active --quiet ragon-relay.service; then
+@FIND@
+if [ -n "$former" ]; then echo "$former $(systemctl is-active "$former")"; fi
+fi"#;
+
 const UPDATE_RELAY: &str = r#"set -eu
 stage=$(mktemp -d)
 tar -xzf @FOLDER@/stage.tgz -C "$stage" && rm -rf @FOLDER@
+@ADOPT@
 install -m 0644 -o ragon-relay "$stage"/relay.crt /opt/ragon-relay/relay.crt
 install -m 0600 -o ragon-relay "$stage"/relay.key /opt/ragon-relay/relay.key
 install -m 0644 "$stage"/ragon-relay.service /etc/systemd/system/ragon-relay.service
 systemctl daemon-reload
+@MOVE@
 systemctl restart ragon-relay.service
 sleep 3
 systemctl is-active --quiet ragon-relay.service

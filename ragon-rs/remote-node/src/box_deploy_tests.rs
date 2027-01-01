@@ -444,7 +444,6 @@ fn remove_keeps_the_manifest_when_the_config_or_sshd_is_not_restored() {
 
 /// A box set up before the product's rename (tracker #7184): the relay runs under the old service.
 #[test]
-#[ignore = "bug #7184: the old relay service is not seen"]
 fn the_old_relay_service_is_named_with_what_it_does() {
     let ssh = Path::new("ssh");
     let answer = ok("active\ninactive\nformername-relay.service active\n");

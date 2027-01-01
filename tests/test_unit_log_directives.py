@@ -232,6 +232,8 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
         for p in (
             "remote/remote_tunnel",
             "remote/remote_box",
+            # Looks for the unit of a setup before the rename; writes none.
+            "remote/remote_former_relay",
             "remote/remote_control_plane",
             "remote/remote_public_certificate",
             "remote/remote_public_web_timer",

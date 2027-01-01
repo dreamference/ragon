@@ -165,7 +165,6 @@ def _assert_moved(box: Box) -> None:
     assert RemoteBox.unit_states(BOX) == {"haproxy": "active", "relay": "active"}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: the old relay service is not seen or moved")
 @pytest.mark.parametrize(("active", "word"), [(True, "active"), (False, "inactive")])
 def test_the_status_names_the_old_service_and_what_it_does(
     box: Box, active: bool, word: str
@@ -176,7 +175,6 @@ def test_the_status_names_the_old_service_and_what_it_does(
     assert states["relay"].startswith(f"{word} ") and OLD_UNIT in states["relay"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: the old relay service is not seen or moved")
 def test_the_relay_update_moves_the_old_service(box: Box) -> None:
     box.add_relay(OLD)
     assert RemoteBox.update_relay(BOX, "NEW CRT", "NEW KEY")
@@ -187,7 +185,6 @@ def test_the_relay_update_moves_the_old_service(box: Box) -> None:
     assert box.relay_file("MANIFEST") == "haproxy=installed\nfirewall=ufw\n", "`remove` reads it"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: the old relay service is not seen or moved")
 def test_a_move_that_fails_leaves_the_old_relay_running(box: Box) -> None:
     box.add_relay(OLD)
     (box.root / f"broken-{NEW}").touch()
@@ -200,7 +197,6 @@ def test_a_move_that_fails_leaves_the_old_relay_running(box: Box) -> None:
     _assert_moved(box)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: the old relay service is not seen or moved")
 def test_a_setup_on_the_old_box_moves_it_too(box: Box, tmp_path: Path) -> None:
     box.add_relay(OLD)
     certificate, key = tmp_path / "relay.crt", tmp_path / "relay.key"
@@ -231,7 +227,6 @@ def test_a_relay_of_the_boxs_owner_is_left_alone(box: Box) -> None:
     assert (box.root / "opt" / OLD / "relay.key").is_file()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: the old relay service is not seen or moved")
 def test_the_rust_side_sends_the_box_the_same_words(box: Box) -> None:
     """The Rust node's own tests compare what it sends with these files."""
     RemoteBox.unit_states(BOX)

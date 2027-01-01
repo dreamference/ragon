@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
+from dreamference.remote.remote_former_relay import RemoteFormerRelay
 from dreamference.remote.remote_settings import (
     BOX_HOOKS_TUNNEL_PORT,
     BOX_PUBLIC_PORT,
@@ -438,6 +439,7 @@ class RemoteBox:
                 "stage=$(mktemp -d)",
                 f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
                 f"echo '{RELAY_BINARY_SHA256[arch]}  '\"$stage\"/netbird-relay | sha256sum -c --quiet -",
+                RemoteFormerRelay.ADOPT,
                 f"install -d -m 0755 {BOX_RELAY_DIR}",
                 # A rerun (a redeploy, or `setup` after `--box-only`) finds haproxy installed by the
                 # first run; it must stay recorded as ours, or `remove` would leave the package behind.
@@ -475,6 +477,7 @@ class RemoteBox:
                 "echo 'the sshd drop-in changed settings beyond the tunnel account; undone' >&2; exit 1; fi",
                 "systemctl reload ssh 2>/dev/null || systemctl reload sshd",
                 cls.start_step(),
+                RemoteFormerRelay.MOVE,
                 f"systemctl enable --now {RELAY_UNIT}",
                 f"systemctl restart {RELAY_UNIT}",
                 "systemctl enable haproxy",
@@ -707,18 +710,20 @@ class RemoteBox:
             folder: Where the archive was staged (`upload_command`).
 
         Returns:
-            str: Installs the staged certificate, key and unit, restarts the relay unit alone and
-            checks that it is active.
+            str: Installs the staged certificate, key and unit, moves a relay that still runs under
+            its former service, restarts the relay unit alone and checks that it is active.
         """
         return "\n".join(
             [
                 "set -eu",
                 "stage=$(mktemp -d)",
                 f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
+                RemoteFormerRelay.ADOPT,
                 f'install -m 0644 -o {RELAY_USER} "$stage"/relay.crt {BOX_RELAY_DIR}/relay.crt',
                 f'install -m 0600 -o {RELAY_USER} "$stage"/relay.key {BOX_RELAY_DIR}/relay.key',
                 f'install -m 0644 "$stage"/{RELAY_UNIT} /etc/systemd/system/{RELAY_UNIT}',
                 "systemctl daemon-reload",
+                RemoteFormerRelay.MOVE,
                 f"systemctl restart {RELAY_UNIT}",
                 "sleep 3",
                 f"systemctl is-active --quiet {RELAY_UNIT}",
@@ -760,13 +765,9 @@ class RemoteBox:
         Returns:
             Optional[Dict[str, str]]: haproxy's and the relay's states, or None when SSH failed.
         """
-        result = cls._run(
-            cls.ssh(ssh_to or dns_name, f"systemctl is-active haproxy {RELAY_UNIT}"), timeout=60
-        )
-        lines = result.stdout.split()
-        if len(lines) != len(BOX_UNITS):
-            return None
-        return dict(zip(BOX_UNITS, lines, strict=True))
+        result = cls._run(cls.ssh(ssh_to or dns_name, RemoteFormerRelay.STATES), timeout=60)
+        states = RemoteFormerRelay.states(result.stdout)
+        return dict(zip(BOX_UNITS, states, strict=True)) if states else None
 
     # -- the public port, from the node -----------------------------------------------------------
 
