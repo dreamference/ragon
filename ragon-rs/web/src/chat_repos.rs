@@ -6017,6 +6017,7 @@ async fn initialize_own(upstream: &mut crate::app_server::Upstream, name: &str) 
 /// until the turn ends. The watch goes only when the app-server says that the turn does not run or that
 /// its thread is not loaded, or when nothing listens sweep after sweep (`UNREACHED_SWEEPS`); a follower
 /// that fails to connect, loses its connection, or gets an error or no answer leaves it for the next sweep.
+/// While the resume or the turn list fails, each sweep holds the turn to its bounds once.
 async fn follow_orphaned_turn(server: Arc<Server>, follower: crate::relay::Shared, thread: String, turn: String) {
     follow_turn(&server, &follower, &thread, &turn).await;
     // As a closing tab: to a page that follows the thread by now, or back to the sweep.
@@ -6048,23 +6049,22 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     let resumed = ask_keeping(&mut upstream, &mut next_id, "thread/resume", resume, &mut missed).await?;
     // Asked after the resume, so a turn that ends from here on is reported by a notification.
     let list = json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" });
-    let turns = ask_keeping(&mut upstream, &mut next_id, "thread/turns/list", list, &mut missed).await?;
+    let turns = ask_keeping(&mut upstream, &mut next_id, "thread/turns/list", list, &mut missed).await;
+    let listed = turns.as_ref().and_then(|turns| turns.pointer("/result/data")).and_then(Value::as_array);
     let is_turn = |found: &&Value| found.get("id").and_then(Value::as_str) == Some(turn);
     let live = resumed.pointer("/result/initialTurnsPage/data/0").filter(is_turn);
-    let running = match turns.pointer("/result/data").and_then(Value::as_array) {
+    let running = match listed {
         // The turn may run and not be stored yet: then only the resume has it.
         Some(listed) => listed
             .first()
             .filter(is_turn)
             .or(live)
             .is_some_and(|found| found.get("status").and_then(Value::as_str) == Some("inProgress")),
-        // A refusal says nothing of the turn. A thread that is not loaded runs none.
+        // A refusal or no answer says nothing of the turn. A thread that is not loaded runs none.
         None => {
             let loaded = ask_keeping(&mut upstream, &mut next_id, "thread/loaded/list", json!({}), &mut missed).await?;
-            if loaded.pointer("/result/data")?.as_array()?.iter().any(|id| id.as_str() == Some(thread)) {
-                return None;
-            }
-            false
+            let loaded = loaded.pointer("/result/data").and_then(Value::as_array);
+            loaded.is_none_or(|ids| ids.iter().any(|id| id.as_str() == Some(thread)))
         }
     };
     if !running {
@@ -6077,17 +6077,18 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     }
 
     let (send, mut queued) = tokio::sync::mpsc::unbounded_channel();
-    if resumed.get("result").is_none() {
-        // Without the resume no notification comes: hold the turn to its bounds now, and the next sweep asks again.
+    for value in &missed {
+        apply_notification(server, follower, value, &send);
+    }
+    if resumed.get("result").is_none() || listed.is_none() {
+        // Without the resume no notification comes, and without the list nothing shows that the turn still runs:
+        // hold it to its bounds now, and the next sweep asks again.
         crate::relay::check_repo_watches(server, follower, &send);
         while let Ok(message) = queued.try_recv() {
             upstream.send(message).await.ok()?;
         }
         let _ = upstream.close(None).await;
         return None;
-    }
-    for value in &missed {
-        apply_notification(server, follower, value, &send);
     }
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     while server.chat_repos.owns_a_watch(follower.tab_id) {
