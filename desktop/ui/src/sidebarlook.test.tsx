@@ -242,6 +242,57 @@ describe("the sidebar's lists", () => {
     expect(recents()).toEqual(both);
   });
 
+  it.fails("bug #2089: first_steps_covers_node_step_collapse_actions_menu_and_progress_marker", async () => {
+    const stored: Record<string, unknown> = {};
+    const open = async (chats: unknown[]) => {
+      desktop(Promise.resolve({ data: chats, nextCursor: null }), stored);
+      await show(<App />);
+      await vi.waitFor(() => expect(host.querySelector(".bell-button")).not.toBeNull());
+      await vi.waitFor(() => expect(host.querySelector(".skeleton-rows")).toBeNull());
+    };
+    const reopen = async (chats: unknown[]) => {
+      act(() => root.unmount());
+      root = createRoot(host);
+      await open(chats);
+    };
+    const card = () => host.querySelector<HTMLElement>(".first-steps");
+    const steps = () => [...card()!.querySelectorAll<HTMLButtonElement>(".first-step")].map((step) => [step.textContent, step.disabled]);
+    const choose = async (name: string) => {
+      await act(async () => card()!.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!.click());
+      const items = [...card()!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+      expect(items.map((item) => item.textContent)).toContain(name);
+      await act(async () => items.find((item) => item.textContent === name)!.click());
+    };
+
+    // The node answered and one Work task ran: two of the four are ticked without a click.
+    await open([thread("w1", "Tidy the parser", "/scratch/fetcher")]);
+    expect(steps()).toEqual([["Connect to a node", true], ["Open a project folder", false], ["Ask a question", false], ["Run a Work task", true]]);
+    expect(card()!.querySelector("header span")!.textContent).toBe("2 of 4");
+    expect(card()!.querySelector<HTMLElement>(".meter > span")!.style.width).toBe("50%");
+
+    // Collapsed it keeps its title and its progress, also after a restart.
+    await choose("Collapse");
+    expect(steps()).toEqual([]);
+    expect(stored.firstStepsCollapsed).toBe(true);
+    await reopen([thread("w1", "Tidy the parser", "/scratch/fetcher")]);
+    expect(steps()).toEqual([]);
+    expect(card()!.querySelector("header strong")!.textContent).toBe("First steps");
+    expect(card()!.querySelector("header span")!.textContent).toBe("2 of 4");
+    await act(async () => card()!.querySelector<HTMLButtonElement>('button[aria-label="Expand"]')!.click());
+    expect(steps()).toHaveLength(4);
+    expect(stored.firstStepsCollapsed).toBe(false);
+
+    // Five chats do not hide it while a step is open; dismissing does, for good.
+    const five = ["w1", "w2", "w3", "w4", "w5"].map((id) => thread(id, id, "/scratch/fetcher"));
+    await reopen(five);
+    expect(steps()).toHaveLength(4);
+    await choose("Dismiss checklist");
+    expect(card()).toBeNull();
+    expect(stored.firstStepsHidden).toBe(true);
+    await reopen(five);
+    expect(card()).toBeNull();
+  });
+
   it("has no First steps once each was done", async () => {
     await show(<FirstSteps steps={[{ id: "a", label: "Ask something", done: true, run: noop }]} onClose={noop} />);
     expect(host.innerHTML).toBe("");
