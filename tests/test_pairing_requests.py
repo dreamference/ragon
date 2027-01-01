@@ -1290,6 +1290,31 @@ def test_a_service_key_that_could_not_be_written_is_installed_by_the_next_run(
     assert pair.service.store.verify_key(key) is not None
 
 
+def test_a_service_key_from_a_lost_completion_reply_is_recovered(
+    completion_pair, monkeypatch
+):
+    pair = completion_pair
+    _migrated(pair, monkeypatch)
+    _approve(pair)
+
+    class ReplyLost(Exception):
+        pass
+
+    def drop_answer():
+        raise ReplyLost
+
+    with _node_home(monkeypatch, pair.secondary_home):
+        with pytest.raises(ReplyLost):
+            _complete_on_the_secondary(pair, monkeypatch, answered=drop_answer)
+        assert ServiceKey.read() is None
+        assert _complete_on_the_secondary(pair, monkeypatch, resume=True)
+        recovered = ServiceKey.read()
+    assert recovered is not None
+    assert pair.service.store.verify_key(recovered)["username"] == AccountsStore.service_name(
+        pair.secondary_id
+    )
+
+
 def test_a_service_key_that_could_not_be_staged_is_still_installed(completion_pair, monkeypatch):
     pair, save = completion_pair, PairingCompletion._save_attempt
     _migrated(pair, monkeypatch)

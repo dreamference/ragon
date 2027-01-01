@@ -336,6 +336,31 @@ def test_a_service_key_that_could_not_be_written_comes_with_the_next_run(pair):
     assert not pair.record().exists()
 
 
+def test_a_service_key_from_a_lost_completion_reply_is_recovered(pair, monkeypatch):
+    pair.service.store.ensure_service_account(NODE)
+    command = pair.requested()
+    complete = pair.service.pairing.complete
+    lost = []
+
+    def lose_first_answer(fields):
+        status, answer = complete(fields)
+        if not lost and status == HTTPStatus.OK:
+            assert "service_key" in answer
+            lost.append(True)
+            return HTTPStatus.SERVICE_UNAVAILABLE, {}
+        return status, answer
+
+    monkeypatch.setattr(pair.service.pairing, "complete", lose_first_answer)
+    pair.approve()
+    code, text = _end(command)
+    assert code == 1 and lost and pair.record().exists(), text
+    assert not (pair.home / ".config/dreamference/service-key").exists()
+    code, text = _end(pair.command(), "")
+    assert code == 0 and MEMBER in text, text
+    _service_key(pair)
+    assert not pair.record().exists()
+
+
 def test_an_expired_request_changes_nothing(pair):
     command = pair.requested()
     pair.clock[0] += PENDING_TTL_S + 1
