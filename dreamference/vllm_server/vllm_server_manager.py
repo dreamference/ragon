@@ -3634,17 +3634,19 @@ class VLLMServerManager:
         """Ends the units that serve every gate of the node, once no gate needs them.
 
         A gate that is being replaced is not among those docker lists, so the count waits for it.
-        One that takes longer keeps the units.
+        One that takes longer keeps the units. A launch does not wait: it holds the lock of an
+        advisor setup, and the end of another gate waits only a moment for that one.
 
         Args:
-            port: The public port whose own gate does not count; None counts every gate.
+            port: The public port of a launch, whose own gate does not count; None outside of one,
+                which counts every gate.
             accounts: Whether the accounts service ends too, not only the web service.
         """
         from dreamference.vllm_server.model_gate import ModelGate
 
         with contextlib.ExitStack() as held:
             try:
-                held.enter_context(ModelGate.changing(UNITS_WAIT_S))
+                held.enter_context(ModelGate.changing(UNITS_WAIT_S if port is None else 0.0))
             except OSError as error:
                 _say(f"⚠️  The services that the model gates share stay as they are: {error}")
                 return

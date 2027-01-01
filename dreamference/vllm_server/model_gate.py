@@ -46,7 +46,7 @@ from dreamference.vllm_server.model_gate_service import (
     STATE_CLOSED,
     ModelGateService,
 )
-from dreamference.vllm_server.model_gate_settings import GateSettings
+from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL, GateSettings
 from dreamference.vllm_server.model_gate_tls import STAGED_DIR as TLS_STAGED_DIR
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from dreamference.vllm_server.model_gate_turns import (
@@ -558,7 +558,7 @@ class ModelGate:
             BlockingIOError: It was still held after `wait_s`.
             OSError: The lock file cannot be made.
         """
-        path = GATE_DIR.with_name(CHANGE_LOCK)
+        path = (Path.home() / GATE_DIR_REL).with_name(CHANGE_LOCK)
         path.parent.mkdir(parents=True, exist_ok=True)
         with FileLock.holding(path, wait_s=wait_s):
             yield
