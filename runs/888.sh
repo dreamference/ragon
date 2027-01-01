@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # est_minutes=10 needs=none platform=linux scope=shared kit=none
-# A turn soon after remote sessions are switched off and on again reaches the phone's push service (a stand-in).
+# A turn soon after remote sessions are switched off and on again reaches the phone's push service (a stand-in),
+# also when the gate answers late or slowly, or the connection to the linked computer ended.
 set -u
 export PATH="$PATH:$HOME/.cargo/bin"
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -8,11 +9,25 @@ head=${RUN_HEAD:-$(git -C "$root" rev-parse HEAD)}
 result=FAIL
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-name=a_turn_soon_after_switching_on_again_is_pushed
+names=(
+    a_turn_soon_after_switching_on_again_is_pushed
+    a_late_no_from_the_gate_after_an_unseen_switch_off_loses_no_turn
+    a_late_no_from_the_gate_after_a_seen_switch_off_loses_no_turn
+    switching_off_is_seen_while_an_answer_is_awaited
+    a_listener_that_ends_is_replaced_soon
+    a_host_that_cannot_be_reached_is_not_tried_over_and_over
+    the_quick_looks_do_not_check_every_browser_again
+)
+all_passed() {
+    local name
+    for name in "${names[@]}"; do
+        grep -q "^test $name ... ok" "$work/log" || { echo "not passed: $name"; return 1; }
+    done
+}
 # The web crate builds by itself only outside the workspace of the Codex export.
 if cp -R "$root/ragon-rs" "$work/" && rm "$work/ragon-rs/Cargo.toml" &&
-    cargo test --manifest-path "$work/ragon-rs/web/Cargo.toml" --test phone_push "$name" > "$work/log" 2>&1 &&
-    grep -q "^test $name ... ok" "$work/log"; then
+    cargo test --manifest-path "$work/ragon-rs/web/Cargo.toml" --test phone_push -- --exact "${names[@]}" > "$work/log" 2>&1 &&
+    all_passed; then
     result=PASS
 elif [[ -e $work/log ]]; then
     tail -n 30 "$work/log"
