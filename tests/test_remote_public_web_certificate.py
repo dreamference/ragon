@@ -487,3 +487,30 @@ def test_a_malformed_http_reply_is_an_authority_failure_not_a_crash(monkeypatch)
     monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
     with pytest.raises(AcmeError, match="could not be reached"):
         UrllibTransport().request("GET", "https://ca.test/directory", None, {})
+
+
+# -- the CAA records (#7188) ------------------------------------------------------------------
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: a renewal does not ask for the CAA records")
+def test_a_renewal_is_refused_while_the_caa_records_are_missing(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    kept = rig.store.serving(NAME, staging=False)
+    rig.now += 70 * DAY_S
+    orders = len(rig.authority.csrs)
+    rig.certificate.read_caa = lambda name: [[]]
+    assert rig.certificate.renew_if_due(NAME) == "failed"
+    assert len(rig.authority.csrs) == orders
+    assert rig.store.serving(NAME, staging=False) == kept
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: no run looks at the CAA records")
+def test_every_run_looks_at_the_caa_records_and_status_warns_at_once(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    rig.certificate.read_caa = lambda name: [[]]
+    assert rig.certificate.renew_if_due(NAME) == "kept"
+    report = rig.certificate.report(NAME)
+    assert report is not None
+    said = "\n".join(report.lines)
+    assert f"accounturi={BASE}/acct/1" in said and 'issuewild ";"' in said
+    assert "stays on" in said

@@ -5,6 +5,7 @@ import os
 import socket
 import ssl
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from dreamference.remote.remote_public_record import RemotePublicRecord
 from dreamference.remote.remote_public_route import RemotePublicRoute
 from dreamference.remote.remote_public_route_record import PublicRouteRecord
 from dreamference.remote.remote_public_web_accounts import PublicWebAccounts
+from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
 from dreamference.remote.remote_public_web_enable import PublicWebEnable
 from dreamference.remote.remote_public_web_first_notice import (
     CERTIFICATE_RISK,
@@ -38,6 +40,7 @@ from dreamference.remote.remote_public_web_launchd import (
 from dreamference.remote.remote_public_web_service import PublicWebService
 from dreamference.remote.remote_public_web_store import PublicWebStore
 from dreamference.remote.remote_public_web_tunnel import PublicWebTunnel
+from tests.public_web_acme_standin import BASE, StandInAuthority
 from tests.test_remote_public_web_switch import BOX, NAME, Node
 
 SPEC = Path(__file__).resolve().parent.parent / "specs" / "DREAMFERENCE_RAGON_PUBLIC_WEB.md"
@@ -296,6 +299,33 @@ def test_an_acceptance_of_another_text_or_through_a_link_asks_again(tmp_path: Pa
 
 
 # -- opening ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: enable does not ask for the CAA records")
+@pytest.mark.parametrize("was_on", [False, True])
+def test_enable_refuses_a_name_without_the_nodes_caa_record(page: Page, capsys, was_on) -> None:
+    records = [
+        f'{NAME}. CAA 0 issue "letsencrypt.org; validationmethods=http-01; accounturi={BASE}/acct/1"',
+        f'{NAME}. CAA 0 issuewild ";"',
+    ]
+    authority = StandInAuthority(lambda name, token: None, time.time)
+    if was_on:
+        assert page.enable() == 0
+        page.log.clear()
+    page.certificate = PublicWebCertificate(
+        page.store, authority, airgapped=lambda: "off", directory=f"{BASE}/directory"
+    )
+    page.certificate.read_caa = lambda name: [[]]
+    capsys.readouterr()
+    assert page.enable() == 1
+    said = capsys.readouterr().out
+    assert all(record in said for record in records)
+    assert not page.log
+    assert not [url for _, url in authority.log if url.endswith("/newOrder")]
+    if was_on:  # a page that is on is never closed by this refusal
+        assert "The page that is on stays on." in said and page.settings.read() == (NAME, True)
+    else:
+        assert page.untouched()
 
 
 def test_enable_opens_the_route_first_and_then_gets_the_certificate(page: Page, capsys) -> None:
