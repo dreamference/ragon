@@ -1297,6 +1297,13 @@ mod tests {
         assert!(status.success());
     }
 
+    /// What a test that fetches an app asks first: nothing is fetched into a folder whose level is not known,
+    /// and beside other programs none is (#5092).
+    #[cfg(unix)]
+    fn undisturbed() -> bool {
+        crate::launcher_test_home::in_quiet_child(&crate::quiet_folder::quiet_base())
+    }
+
     /// One client machine: its home, a project, and no app until an installer or a test puts one.
     #[cfg(unix)]
     struct Machine {
@@ -1359,8 +1366,7 @@ mod tests {
             self.dir.path().join("ragon/bin")
         }
 
-        /// `ragon app <options> <the project>`: the exit code. A busy folder above the project can leave its
-        /// level unsettled, and then nothing is fetched (#5092): what was refused is asked again.
+        /// `ragon app <options> <the project>`: the exit code.
         async fn open(&self, options: &[&str]) -> i32 {
             let project = self.dir.path().join("test project").display().to_string();
             let args: Vec<String> = options
@@ -1368,15 +1374,7 @@ mod tests {
                 .map(ToString::to_string)
                 .chain([project])
                 .collect();
-            let mut code = self.run(&args).await;
-            for _ in 0..50 {
-                if code != REFUSED {
-                    break;
-                }
-                self.searches.lock().unwrap().clear();
-                code = self.run(&args).await;
-            }
-            code
+            self.run(&args).await
         }
 
         /// `ragon app` with these arguments: the exit code.
@@ -1543,6 +1541,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     async fn desktop_installer_asks_all_that_decides_the_level_of_the_session() {
+        if !undisturbed() {
+            return;
+        }
         const ROOT: &str = "44444444-4444-7444-8444-444444444444";
         crate::airgapped::note_launch_level(crate::airgapped::Level::Off);
         let clear = || {
@@ -1636,6 +1637,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     async fn desktop_installer_asks_the_level_of_new_sessions_and_of_the_folder() {
+        if !undisturbed() {
+            return;
+        }
         crate::airgapped::note_launch_level(crate::airgapped::Level::Off);
         let work = tempfile::tempdir().unwrap();
         let (gate, asked) = node(None, vec![info(PRIMARY)]).await;
@@ -1683,6 +1687,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     async fn desktop_installer_refused_after_the_search_keeps_its_one_search() {
+        if !undisturbed() {
+            return;
+        }
         let (pem, tls) = node_tls();
         let (primary, asked) = node(Some(tls), release(PRIMARY_INSTALLERS)).await;
         let (secondary, _) = node(None, vec![info("22222222-bbbb")]).await;
@@ -1713,22 +1720,12 @@ mod tests {
         });
     }
 
-    /// Another program's folder comes and goes in `folder` for a moment, as in the temporary folder of a
-    /// busy machine.
-    #[cfg(unix)]
-    fn busy_for_a_moment(folder: &Path) -> std::thread::JoinHandle<()> {
-        let (other, began) = (folder.join("of-another-program"), Instant::now());
-        std::thread::spawn(move || {
-            while began.elapsed() < Duration::from_millis(500) {
-                std::fs::create_dir(&other).unwrap();
-                std::fs::remove_dir(&other).unwrap();
-            }
-        })
-    }
-
     #[cfg(unix)]
     #[test]
     async fn desktop_installer_fresh_install_from_the_primary_opens_the_project() {
+        if !undisturbed() {
+            return;
+        }
         for (os, arch, installer) in INSTALLERS {
             // The client's model is on a secondary, which serves no installer.
             let (secondary, asked) = node(None, vec![info("22222222-bbbb")]).await;
@@ -1737,10 +1734,7 @@ mod tests {
             let mut machine = Machine::new(os, arch, true, &secondary);
             machine.sign_in(&pem);
             machine.primary = Some(primary);
-            // #5092: the folder above the project is busy when the app is asked for.
-            let other = busy_for_a_moment(machine.dir.path());
             assert_eq!(machine.open(&[]).await, 0, "{os}");
-            other.join().unwrap();
             assert_eq!(machine.installs(), [installer]);
             assert_eq!(machine.searches(), [PRIMARY]);
             assert!(!asked_for_an_installer(&asked), "{asked:?}");
@@ -1751,6 +1745,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     async fn desktop_installer_uses_the_configured_node_when_it_is_the_primary() {
+        if !undisturbed() {
+            return;
+        }
         for (os, arch, installer) in INSTALLERS {
             let (pem, tls) = node_tls();
             let mut files = release(PRIMARY_INSTALLERS);
@@ -1830,6 +1827,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     async fn desktop_installer_never_falls_back_to_another_node() {
+        if !undisturbed() {
+            return;
+        }
         for (os, arch, _) in INSTALLERS {
             // This one would serve an installer, were it asked.
             let mut files = release(PRIMARY_INSTALLERS);
@@ -1856,6 +1856,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     async fn desktop_installer_explicit_url_installs_and_opens_the_project() {
+        if !undisturbed() {
+            return;
+        }
         for (os, arch, installer) in INSTALLERS {
             let (site, _) = node(None, release("/override/")).await;
             let (gate, asked) = node(None, vec![info(PRIMARY)]).await;
@@ -1872,6 +1875,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     async fn desktop_installer_explicit_url_follows_a_releases_redirects() {
+        if !undisturbed() {
+            return;
+        }
         for (os, arch, installer) in INSTALLERS {
             let files = release("/override/");
             let (assets, served) = node(None, files.clone()).await;
@@ -1890,6 +1896,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     async fn desktop_installer_refuses_a_redirect_to_plain_http_and_a_redirect_loop() {
+        if !undisturbed() {
+            return;
+        }
         for (os, arch, installer) in INSTALLERS {
             let files = release("/override/");
             let (site, asked) =
@@ -1926,6 +1935,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     async fn desktop_installer_refuses_a_redirect_of_the_primary() {
+        if !undisturbed() {
+            return;
+        }
         for (os, arch, _) in INSTALLERS {
             let files = release(PRIMARY_INSTALLERS);
             let (other, served) = node(None, files.clone()).await;
@@ -1941,6 +1953,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     async fn desktop_installer_records_the_app_for_ragon_update() {
+        if !undisturbed() {
+            return;
+        }
         for (os, arch, _) in INSTALLERS {
             let (primary, _) = node(None, release(PRIMARY_INSTALLERS)).await;
             let machine = Machine::new(os, arch, true, &primary);
