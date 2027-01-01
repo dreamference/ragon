@@ -1,6 +1,4 @@
-//! Is the model busy? (spec §9.2) The supervisor asks the served model's `/metrics` for the
-//! engine's request gauges, and treats a model container that exists but does not answer
-//! `/health` as loading. Behind a trait, so tests serve fake gauges and never run docker.
+//! Read a serving node's public load status or check whether its local container is loading.
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -39,49 +37,46 @@ impl HttpProbe {
     }
 }
 
-/// The request gauges of both engines.
-const GAUGES: &[&str] = &[
-    "sglang:num_running_reqs",
-    "sglang:num_queue_reqs",
-    "vllm:num_requests_running",
-    "vllm:num_requests_waiting",
-];
-
 impl Probe for HttpProbe {
     fn state(&self) -> ModelState {
-        match http_get(&self.base_url, "/metrics") {
-            Some((200, body)) => {
-                if busy(&body) {
-                    ModelState::Busy
-                } else {
-                    ModelState::Idle
-                }
-            }
-            Some(_) => ModelState::Loading,
-            None => {
-                if self.docker && model_container_present() {
-                    ModelState::Loading
-                } else {
-                    ModelState::Absent
-                }
-            }
-        }
+        self.state_after_quiet(Duration::ZERO)
     }
 }
 
-/// Whether any engine gauge in a Prometheus text body is above zero.
-pub fn busy(body: &str) -> bool {
-    body.lines().filter(|l| !l.starts_with('#')).any(|line| {
-        GAUGES.iter().any(|gauge| {
-            line.starts_with(gauge)
-                && line
-                    .rsplit(' ')
-                    .next()
-                    .and_then(|v| v.parse::<f64>().ok())
-                    .map(|v| v > 0.0)
-                    .unwrap_or(false)
-        })
-    })
+impl HttpProbe {
+    /// Require the node's own idle age when the caller has a quiet window.
+    pub fn state_after_quiet(&self, quiet: Duration) -> ModelState {
+        match http_get(&self.base_url, "/v1/models") {
+            Some((200, body)) => {
+                let idle = serde_json::from_str::<serde_json::Value>(&body).ok().is_some_and(|models| {
+                    let status = &models["ragon_node_status"];
+                    status["running_requests"].as_u64() == Some(0)
+                        && status["queued_requests"].as_u64() == Some(0)
+                        && status["idle_seconds"].as_u64().is_some_and(|age| Duration::from_secs(age) >= quiet)
+                });
+                if idle { ModelState::Idle } else { ModelState::Busy }
+            }
+            Some(_) => ModelState::Loading,
+            None if self.docker && !self.local() => ModelState::Busy,
+            None if self.docker && model_container_present() => ModelState::Loading,
+            None => ModelState::Absent,
+        }
+    }
+
+    fn local(&self) -> bool {
+        use std::net::IpAddr;
+
+        let Some(authority) = self.base_url.strip_prefix("http://").and_then(|url| url.split('/').next()) else {
+            return false;
+        };
+        let host = if let Some(ipv6) = authority.strip_prefix('[') {
+            ipv6.split(']').next().unwrap_or("")
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        host.eq_ignore_ascii_case("localhost")
+            || host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
+    }
 }
 
 /// A container named like the model server (`dreamference-vllm-<port>`, both engines) exists.
@@ -217,16 +212,6 @@ mod tests {
     }
 
     #[test]
-    fn gauges_of_both_engines() {
-        assert!(busy(
-            "# HELP x\nsglang:num_running_reqs{model_name=\"q\"} 1.0\n"
-        ));
-        assert!(busy("vllm:num_requests_waiting{model_name=\"q\"} 3\n"));
-        assert!(!busy("sglang:num_running_reqs{model_name=\"q\"} 0.0\nsglang:num_queue_reqs{model_name=\"q\"} 0.0\n"));
-        assert!(!busy("vllm:num_requests_running{model_name=\"q\"} 0.0\n"));
-    }
-
-    #[test]
     fn model_status_holds_unknown_load_and_accepts_zero_queue() {
         let cases = [
             (r#"{"ragon_node_status":{"running_requests":0,"queued_requests":0,"idle_seconds":60}}"#, ModelState::Idle),
@@ -246,9 +231,9 @@ mod tests {
             base_url: url,
             docker: false,
         };
-        let idle = probe(serve("sglang:num_running_reqs{m=\"q\"} 0.0\n", 200));
+        let idle = probe(serve(r#"{"ragon_node_status":{"running_requests":0,"queued_requests":0,"idle_seconds":0}}"#, 200));
         assert_eq!(idle.state(), ModelState::Idle);
-        let busy = probe(serve("vllm:num_requests_running{m=\"q\"} 2.0\n", 200));
+        let busy = probe(serve(r#"{"ragon_node_status":{"running_requests":2,"queued_requests":0,"idle_seconds":0}}"#, 200));
         assert_eq!(busy.state(), ModelState::Busy);
         let loading = probe(serve("", 503));
         assert_eq!(loading.state(), ModelState::Loading);

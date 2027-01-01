@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 
 use crate::config::Settings;
-use crate::index::probe::{HttpProbe, ModelState, Probe};
+use crate::index::probe::{HttpProbe, ModelState};
 use crate::index::{self, host::flock, plan};
 use crate::paths::Repo;
 use crate::requests::{self, Request};
@@ -85,9 +85,8 @@ pub fn run(repo: Repo, settings: Settings, parent: Option<i32>) -> Result<()> {
             },
             None => index::running(&repo),
         };
-        // Probed during a run too, so the idle clock never spans a stretch nobody watched.
         let quiet =
-            ticks.is_multiple_of(PROBE_EVERY) && trigger.observe(probe.state(), Instant::now());
+            ticks.is_multiple_of(PROBE_EVERY) && trigger.observe(probe.state_after_quiet(IDLE_FOR));
         if !busy {
             child = None;
             if let Some(request) = pending {
@@ -148,26 +147,23 @@ fn claim(repo: &Repo, has_index: bool) -> Result<Option<File>> {
 #[derive(Debug, Default)]
 struct IdleTrigger {
     absent_probes: u32,
-    idle_since: Option<Instant>,
     claimed: Option<String>,
 }
 
 impl IdleTrigger {
     /// Records one probe; whether the model has been quiet long enough for a run.
-    fn observe(&mut self, state: ModelState, now: Instant) -> bool {
+    fn observe(&mut self, state: ModelState) -> bool {
         match state {
             ModelState::Absent => {
                 self.absent_probes = self.absent_probes.saturating_add(1);
-                self.idle_since = None;
                 self.absent_probes >= ABSENT_PROBES
             }
             ModelState::Idle => {
                 self.absent_probes = 0;
-                now.duration_since(*self.idle_since.get_or_insert(now)) >= IDLE_FOR
+                true
             }
             ModelState::Busy | ModelState::Loading => {
                 self.absent_probes = 0;
-                self.idle_since = None;
                 false
             }
         }
@@ -305,49 +301,24 @@ mod tests {
     #[test]
     fn a_stopped_server_counts_after_two_probes() {
         let mut trigger = IdleTrigger::default();
-        let now = Instant::now();
-        assert!(!trigger.observe(ModelState::Absent, now));
-        assert!(trigger.observe(ModelState::Absent, now + Duration::from_secs(30)));
+        assert!(!trigger.observe(ModelState::Absent));
+        assert!(trigger.observe(ModelState::Absent));
     }
 
     #[test]
     fn a_server_starting_between_two_absent_probes_resets_the_count() {
         let mut trigger = IdleTrigger::default();
-        let now = Instant::now();
-        assert!(!trigger.observe(ModelState::Absent, now));
-        assert!(!trigger.observe(ModelState::Loading, now));
-        assert!(!trigger.observe(ModelState::Absent, now));
+        assert!(!trigger.observe(ModelState::Absent));
+        assert!(!trigger.observe(ModelState::Loading));
+        assert!(!trigger.observe(ModelState::Absent));
     }
 
     #[test]
-    fn an_idle_model_counts_only_after_the_idle_period() {
+    fn the_trigger_accepts_a_server_that_met_the_quiet_window() {
         let mut trigger = IdleTrigger::default();
-        let now = Instant::now();
-        assert!(!trigger.observe(ModelState::Idle, now));
-        assert!(!trigger.observe(ModelState::Idle, now + IDLE_FOR - Duration::from_secs(1)));
-        assert!(trigger.observe(ModelState::Idle, now + IDLE_FOR));
-    }
-
-    #[test]
-    fn a_request_restarts_the_idle_clock() {
-        let mut trigger = IdleTrigger::default();
-        let now = Instant::now();
-        trigger.observe(ModelState::Idle, now);
-        assert!(!trigger.observe(ModelState::Busy, now + IDLE_FOR / 2));
-        assert!(!trigger.observe(ModelState::Idle, now + IDLE_FOR));
-        assert!(trigger.observe(
-            ModelState::Idle,
-            now + IDLE_FOR / 2 + IDLE_FOR + IDLE_FOR / 2
-        ));
-    }
-
-    #[test]
-    fn a_loading_model_never_counts() {
-        let mut trigger = IdleTrigger::default();
-        let now = Instant::now();
-        for i in 0..5 {
-            assert!(!trigger.observe(ModelState::Loading, now + HOUR * i));
-        }
+        assert!(!trigger.observe(ModelState::Busy));
+        assert!(trigger.observe(ModelState::Idle));
+        assert!(!trigger.observe(ModelState::Loading));
     }
 
     #[test]
