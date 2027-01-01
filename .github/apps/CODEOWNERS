@@ -4014,9 +4014,6 @@
 /scripts/dependency_counts.py @dreamference/quality
 /runs/5564.sh @dreamference/release
 /runs/7258.ps1 @dreamference/quality
-/runs/6786.sh @dreamference/release
-/scripts/stable_release_channel.sh @dreamference/release
-/tests/test_site_hold.py @dreamference/release
 /runs/7221.sh @dreamference/agent
 /scripts/qa/completed_ask_turn.mjs @dreamference/quality
 /runs/6895.sh @dreamference/release
