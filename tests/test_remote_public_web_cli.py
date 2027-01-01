@@ -83,7 +83,6 @@ def test_log_shows_the_newest_lines_of_the_access_log_in_order(capsys) -> None:
 CUT_ROWS = [b'{"time":', '{"time": 1, "account": "é'.encode()[:-1]]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5400: a cut last line fails the whole log")
 @NEEDS_PAGE
 @pytest.mark.parametrize("cut", CUT_ROWS)
 def test_log_shows_the_rows_before_a_cut_last_line(capsys, cut: bytes) -> None:
@@ -94,7 +93,6 @@ def test_log_shows_the_rows_before_a_cut_last_line(capsys, cut: bytes) -> None:
     assert shown(capsys) == ["day-before", "before"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5400: a cut last line fails the whole log")
 @pytest.mark.parametrize("cut", CUT_ROWS)
 def test_the_windows_reader_leaves_out_a_cut_last_line(monkeypatch, cut: bytes) -> None:
     path = access_log(0, "before")

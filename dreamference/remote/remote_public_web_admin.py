@@ -39,6 +39,8 @@ LOG_NAME: Final = re.compile(
     r"access-(0|[1-9][0-9]{0,11})(?:\.failed|(?:\.counts-(?:[01][0-9]|2[0-3]))?\.(?:older|recent))?\.jsonl"
 )
 POSIX: Final = "posix"
+# A row that a crash cut can end inside a character; it is left out, so it may be read as it is.
+CUT_TEXT: Final = "replace"
 
 
 class PublicWebAdmin:
@@ -73,7 +75,8 @@ class PublicWebAdmin:
         import fcntl
 
         flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
-        with os.fdopen(os.open(name, flags, dir_fd=root), encoding="utf-8") as lines:
+        log = os.open(name, flags, dir_fd=root)
+        with os.fdopen(log, encoding="utf-8", errors=CUT_TEXT) as lines:
             metadata = os.fstat(lines.fileno())
             if (
                 not stat.S_ISREG(metadata.st_mode)
@@ -88,7 +91,7 @@ class PublicWebAdmin:
                     line = lines.readline()
                 finally:
                     fcntl.flock(lines, fcntl.LOCK_UN)
-                if not line:
+                if not line.endswith("\n"):
                     return
                 event = json.loads(line)
                 if (
@@ -124,7 +127,7 @@ class PublicWebAdmin:
 
         def read(name: str) -> Iterator[dict[str, Any]]:
             path = folder / name
-            with path.open(encoding="utf-8") as lines:
+            with path.open(encoding="utf-8", errors=CUT_TEXT) as lines:
                 info = os.fstat(lines.fileno())
                 if (
                     not stat.S_ISREG(info.st_mode)
@@ -140,6 +143,8 @@ class PublicWebAdmin:
     @staticmethod
     def _dated_events(lines: Iterator[str], since: int) -> Iterator[dict[str, Any]]:
         for line in lines:
+            if not line.endswith("\n"):
+                return
             event = json.loads(line)
             if (
                 isinstance(event, dict)

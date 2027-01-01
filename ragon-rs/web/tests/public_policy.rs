@@ -1100,7 +1100,6 @@ impl ragon_web_server::public::TurnSlots for FreeTurns {
 /// The access log of the public page names what a change through the Admin REST API was: its id in the
 /// registry, never the caller's path (bug #5400).
 #[tokio::test]
-#[ignore = "bug #5400"]
 async fn the_access_log_names_every_change_of_the_admin_rest_api() {
     let env = env("log-names", &[NAME]).await;
     let folder = env._dir.0.join("web-public-log");

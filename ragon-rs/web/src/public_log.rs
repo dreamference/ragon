@@ -231,8 +231,12 @@ impl Counts {
                         return Err(io::Error::other("access log has additional links"));
                     }
                 }
-                for line in io::BufReader::new(file).lines() {
-                    let row: Event = serde_json::from_str(&line?)?;
+                let mut rows = io::BufReader::new(file);
+                let mut line = Vec::new();
+                // A row without its end was cut by a crash: it never was a whole record.
+                while rows.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
+                    let row: Event = serde_json::from_slice(&line)?;
+                    line.clear();
                     if row.time >= now.saturating_sub(86400) {
                         snapshot.add(row.time, row.failures(), row.lockout);
                     }
@@ -274,7 +278,8 @@ enum Retention {
 
 impl Event {
     fn retention(&self) -> Retention {
-        if self.lockout || self.action.is_some() {
+        // `burst` is set once, by the failure that reaches the address limit, not by each later refusal.
+        if self.lockout || self.burst || self.action.is_some() {
             return Retention::Protected;
         }
         if self.route == "/auth/login" {
@@ -330,6 +335,35 @@ fn segment_suffixes() -> impl Iterator<Item = String> {
                 ["older", "recent"].map(|part| format!(".counts-{hour:02}.{part}"))
             }),
         )
+}
+
+/// Where the next row of `file` (locked by the caller) starts, which is where the file stands then.
+/// What a crash left of a row behind the last whole one is removed, so that the next row does not
+/// continue it. A tail longer than any row is no cut row and stays.
+fn end_of_rows(mut file: &fs::File) -> io::Result<u64> {
+    let end = file.seek(SeekFrom::End(0))?;
+    let mut last = [0];
+    if end == 0 {
+        return Ok(end);
+    }
+    file.seek(SeekFrom::Start(end - 1))?;
+    file.read_exact(&mut last)?;
+    if last == *b"\n" {
+        return Ok(end);
+    }
+    let from = end.saturating_sub(MAX_ROW_BYTES);
+    let mut tail = Vec::new();
+    file.seek(SeekFrom::Start(from))?;
+    file.take(MAX_ROW_BYTES).read_to_end(&mut tail)?;
+    let start = match tail.iter().rposition(|&byte| byte == b'\n') {
+        Some(newline) => from + newline as u64 + 1,
+        None if from == 0 => 0,
+        None => end,
+    };
+    if start < end {
+        file.set_len(start)?;
+    }
+    file.seek(SeekFrom::Start(start))
 }
 
 struct AccessFile {
@@ -524,14 +558,14 @@ impl AccessFile {
     fn append_critical_segment(&self, bytes: &[u8]) -> io::Result<()> {
         let current = format!("access-{}.recent.jsonl", self.day);
         let mut file = self.directory.file(&current)?;
-        if file.metadata()?.len().saturating_add(bytes.len() as u64) > SEGMENT_BYTES {
+        file.lock()?;
+        if end_of_rows(&file)?.saturating_add(bytes.len() as u64) > SEGMENT_BYTES {
             drop(file);
             self.directory
                 .rotate(&current, &format!("access-{}.older.jsonl", self.day))?;
             file = self.directory.file(&current)?;
+            file.lock()?;
         }
-        file.lock()?;
-        file.seek(SeekFrom::End(0))?;
         file.write_all(bytes)
     }
 
@@ -579,7 +613,10 @@ impl AccessFile {
                 Retention::Routine => Ok(()),
             };
         }
-        if class != Retention::Protected && !event.burst {
+        let start = end_of_rows(file)?;
+        // Each thing that was done keeps its own row; only refusals repeat without end.
+        let merges = class != Retention::Protected || (event.status >= 400 && !event.lockout);
+        if merges && !event.burst {
             if let Some((offset, count)) = self.repeated.get_mut(&row) {
                 file.seek(SeekFrom::Start(*offset))?;
                 let next = count.saturating_add(1);
@@ -627,11 +664,13 @@ impl AccessFile {
         // from the file so concurrent listeners and restarts update the same bucket.
         let mut current = self.directory.file(&recent)?;
         current.lock()?;
+        end_of_rows(&current)?;
         if increment_summary(&mut current, &prefix)? {
             return Ok(());
         }
         let mut previous = self.directory.file(&older)?;
         previous.lock()?;
+        end_of_rows(&previous)?;
         if increment_summary(&mut previous, &prefix)? {
             return Ok(());
         }
@@ -652,6 +691,7 @@ impl AccessFile {
 // the file. Only the matching row needs to be deserialized.
 fn increment_summary(file: &mut fs::File, prefix: &[u8]) -> io::Result<bool> {
     let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(0))?;
     file.take(COUNT_SEGMENT_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > COUNT_SEGMENT_BYTES {
         return Err(io::Error::other("oversized access count segment"));
@@ -835,7 +875,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5400"]
     fn restoring_counts_keeps_complete_rows_before_a_cut_last_line() {
         use std::io::Write as _;
 
@@ -883,7 +922,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5400"]
     fn a_row_after_a_cut_one_starts_on_its_own_line() {
         let home = private_home();
         let time = 42 * 86400;
@@ -919,7 +957,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5400"]
     fn repeated_refusals_of_a_session_share_one_row() {
         let home = private_home();
         let mut log = AccessFile::open(home.path(), 42).unwrap();
@@ -950,7 +987,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5400"]
     fn the_address_limit_keeps_its_row_after_the_failed_details_are_full() {
         let home = private_home();
         let mut log = AccessFile::open(home.path(), 42).unwrap();

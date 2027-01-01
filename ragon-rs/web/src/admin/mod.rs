@@ -1464,6 +1464,13 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     if resource.is_some_and(|op| op.id == "getDescription") {
         return ([(header::CONTENT_TYPE, "application/json")], openapi::description()).into_response();
     }
+    // The public page's log names every change by its id in the registry; the catalogue's run names its
+    // action again, by the same name.
+    if !matches!(head.method, Method::GET | Method::HEAD)
+        && let Some(op) = command.map(|(op, _)| op).or(resource)
+    {
+        crate::public_log::admin_action(&op.id);
+    }
     if let Some((op, params)) = &fixed
         && surfaces::is_pre_admit(&op.id)
     {
