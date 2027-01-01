@@ -90,7 +90,11 @@ class Github:
             (programs / name).chmod(0o755)
 
     def answers(
-        self, conclusion: str, steps: list[dict], lines: list[str], annotations: tuple[str, ...] = ()
+        self,
+        conclusion: str,
+        steps: list[dict],
+        lines: list[str],
+        annotations: tuple[str, ...] = (),
     ) -> None:
         job = {"databaseId": 7, "name": "acceptance", "conclusion": conclusion, "steps": steps}
         run = {"status": "completed", "conclusion": conclusion, "jobs": [job]}
@@ -148,7 +152,6 @@ def test_a_failed_check_is_reported_with_its_line(github: Github) -> None:
     assert "not started" not in done.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7185: a job GitHub never started reads as a failure")
 @pytest.mark.parametrize(
     ("annotations", "reason"), [((UNPAID,), UNPAID), ((), "GitHub gave no reason")]
 )
@@ -166,7 +169,6 @@ def test_a_job_github_never_started_is_named_with_githubs_reason(
     assert "--log" not in github.said("gh.txt")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7185: the daily check never goes through the relay")
 def test_the_daily_service_forces_the_relay_on_one_day_of_the_week(github: Github) -> None:
     options = daily_options(github)
     assert "--notify" in options
@@ -179,7 +181,6 @@ def test_the_daily_service_forces_the_relay_on_one_day_of_the_week(github: Githu
     assert forced == [False] * 6 + [True]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7187: a forced relay that was not used is green")
 @pytest.mark.parametrize("lines", [[DIRECT], []])
 def test_a_forced_relay_that_carried_nothing_is_red(github: Github, lines: list[str]) -> None:
     github.answers("success", STEPS, [*lines, "ACCEPT RESULT pass"])
@@ -195,7 +196,6 @@ def test_a_forced_relay_that_carried_the_traffic_is_green(github: Github) -> Non
     assert github.said("notified.txt") == ""
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7187: a step that ends without a FAIL line is unnamed")
 def test_a_step_that_ends_without_a_fail_line_is_named(github: Github) -> None:
     github.answers("failure", [*STEPS, FAILED_STEP], ["ACCEPT PASS overlay name resolves"])
     assert github.check("--notify").returncode == 1

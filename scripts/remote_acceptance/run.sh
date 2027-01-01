@@ -3,7 +3,8 @@
 # a GitHub-hosted runner in the private repository dreamference/remote-acceptance joins the overlay
 # as an ephemeral peer and checks the node by its overlay name from outside the LAN.
 #
-#   run.sh [--workflow linux|android] [--relay] [--notify]   one run: mint, dispatch, revoke, verify
+#   run.sh [--workflow linux|android] [--relay|--weekly-relay] [--notify]
+#                                                  one run: mint, dispatch, revoke, verify
 #   run.sh units                                   prints the daily user timer and its service
 #
 # One run: revoke any runner peer left by an earlier run; mint one bundle (`ragon-admin remote code
@@ -11,7 +12,11 @@
 # repository secret ACCEPTANCE_BUNDLE and delete the file; dispatch; delete the secret as soon as
 # the job has read it; wait for the run; revoke the runner's peer and check that it is gone. Prints
 # the run's ACCEPT lines (pass/fail and numbers; the workflow masks names, addresses and keys).
-# With --notify, a failure, and only a failure, goes to the owner (owner-notify).
+# --relay forces the traffic through the box's relay, and the run is red when it went another way;
+# --weekly-relay does so on Sundays (UTC) only, so that the daily check proves both ways.
+# With --notify, a failure, and only a failure, goes to the owner (owner-notify). A job that GitHub
+# never started (a limit, a payment) says nothing about remote access: it is reported as "not
+# started" with GitHub's reason, and the exit code is 3.
 set -uo pipefail
 
 REPO="dreamference/remote-acceptance"
@@ -33,7 +38,7 @@ Type=oneshot
 Slice=ragon-batch.slice
 Nice=10
 TimeoutStartSec=60min
-ExecStart=$here/run.sh --notify
+ExecStart=$here/run.sh --notify --weekly-relay
 
 # ~/.config/systemd/user/ragon-remote-acceptance.timer
 [Unit]
@@ -52,17 +57,20 @@ fi
 workflow="linux"
 notify=0
 relay=false
+weekly=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --workflow) workflow="${2:-}"; shift 2 ;;
     --notify) notify=1; shift ;;
     --relay) relay=true; shift ;;
-    *) echo "usage: run.sh [--workflow linux|android] [--relay] [--notify] | run.sh units" >&2; exit 2 ;;
+    --weekly-relay) weekly=1; shift ;;
+    *) echo "usage: run.sh [--workflow linux|android] [--relay|--weekly-relay] [--notify] | run.sh units" >&2; exit 2 ;;
   esac
 done
 case "$workflow" in linux|android) ;; *) echo "unknown workflow: $workflow" >&2; exit 2 ;; esac
 
 export PATH="$HOME/.local/bin:$PATH"
+if [ "$weekly" = 1 ] && [ "$(date -u +%u)" = 7 ]; then relay=true; fi
 work=$(mktemp -d)
 chmod 700 "$work"
 secret_set=0
@@ -73,11 +81,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-fail() {
-  echo "❌ $*"
-  if [ "$notify" = 1 ]; then owner-notify "Remote access off-LAN acceptance ($workflow) failed: $*" >/dev/null 2>&1 || true; fi
-  exit 1
+# stop CODE TEXT: print it, tell the owner when asked to, and leave.
+stop() {
+  echo "❌ $2"
+  if [ "$notify" = 1 ]; then owner-notify "Remote access off-LAN acceptance ($workflow) $2" >/dev/null 2>&1 || true; fi
+  exit "$1"
 }
+fail() { stop 1 "failed: $*"; }
 
 # The overlay labels of every runner peer enrolled now (never the node's or a client's).
 runner_labels() {
@@ -138,8 +148,13 @@ if [ "$status" != "completed" ]; then
   sleep 60
 fi
 conclusion=$(gh run view "$run_id" -R "$REPO" --json conclusion --jq .conclusion 2>/dev/null)
+# A job that never got a runner has no step and no log; its reason is an annotation of the job.
+steps=$(gh run view "$run_id" -R "$REPO" --json jobs --jq '[.jobs[]?.steps[]?] | length' 2>/dev/null)
+started=1
+if [ "$conclusion" != "success" ] && [ "$steps" = 0 ]; then started=0; fi
+: > "$work/lines.txt"
 # The log is archived a little after the run completes: retry until its lines are there.
-for _ in $(seq 1 12); do
+for _ in $(seq 1 $((started * 12))); do
   gh run view "$run_id" -R "$REPO" --log 2>/dev/null | grep -oE 'Z ACCEPT (PASS|FAIL|WARN|INFO|RESULT) .*' | cut -c3- > "$work/lines.txt" || true
   [ -s "$work/lines.txt" ] && break
   sleep 10
@@ -153,8 +168,21 @@ echo "✅ No runner peer is enrolled."
 others=$(ragon-admin remote peers 2>/dev/null | awk '{ print $1 }' | sort | comm -13 "$work/before.txt" -)
 [ -z "$others" ] || fail "peers enrolled during the run that are not runner peers (not revoked): $others"
 
+if [ "$started" = 0 ]; then
+  job=$(gh run view "$run_id" -R "$REPO" --json jobs --jq '.jobs[0].databaseId // empty' 2>/dev/null)
+  reason=$([ -n "$job" ] && gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' 2>/dev/null | head -n3 | paste -sd ' ' -)
+  stop 3 "not started: ${reason:-GitHub gave no reason} (run $run_id)"
+fi
 if [ "$conclusion" != "success" ]; then
   failed=$(grep -E '^ACCEPT FAIL' "$work/lines.txt" | head -n3 | sed 's/^ACCEPT FAIL //' | paste -sd ';' -)
+  if [ -z "$failed" ]; then
+    step=$(gh run view "$run_id" -R "$REPO" --json jobs \
+      --jq '[.jobs[]?.steps[]? | select(.conclusion | IN("failure", "timed_out", "cancelled")) | .name] | first // empty' 2>/dev/null)
+    [ -n "$step" ] && failed="the step '$step' failed without a FAIL line"
+  fi
   fail "run $run_id ${conclusion:-unknown}: ${failed:-see the log of the run}"
+fi
+if [ "$workflow" = linux ] && [ "$relay" = true ] && ! grep -q 'relayed yes' "$work/lines.txt"; then
+  fail "run $run_id: the relay was forced, and the traffic did not go through it"
 fi
 echo "✅ Off-LAN acceptance ($workflow) passed, run $run_id."
