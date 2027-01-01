@@ -801,6 +801,8 @@ async fn a_bridge_set_up_at_this_primary_stops_once_the_home_belongs_to_another(
                 assert_eq!(body.contains("set_up_elsewhere"), !expected, "{why}: {path} {name}: {body}");
             }
             assert_eq!(ask("/api/airgapped", name.clone(), value).await.0, StatusCode::OK, "{why}: whether it may speak");
+            let (status, role) = ask("/api/node/role", name.clone(), value).await;
+            assert!(status == StatusCode::OK && role.contains(r#""role""#), "{why}: whether it may connect to say so, {name}: {status} {role}");
         }
         assert_ne!(ask("/ws", header::AUTHORIZATION, "Bearer at1").await.0, StatusCode::FORBIDDEN, "{why}: the person");
     };
@@ -1031,6 +1033,7 @@ async fn a_bridge_of_an_account_that_is_not_served_is_told_so_whoever_is_served(
             assert!(body.contains("wrong_account"), "{why}: {path} {token}: {body}");
         }
         assert_eq!(ask(&server, "GET", "/api/airgapped", token).await.0, StatusCode::OK, "{why}: whether it may speak");
+        assert_eq!(ask(&server, "GET", "/api/node/role", token).await.0, StatusCode::OK, "{why}: whether it may connect to say so");
         assert_eq!(ask(&server, "GET", "/ws", "sk-ragon-nobody").await.0, StatusCode::UNAUTHORIZED, "{why}: an unknown key");
     };
     let refused = async |server: &Arc<Server>, why: &str, token: &str| {
