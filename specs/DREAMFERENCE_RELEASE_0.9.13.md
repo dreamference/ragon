@@ -13,3 +13,7 @@ Draft for the 0.9.13 release.
 - An environment's setup command for node jobs may no longer leave files in the worktree, build leftovers such as `build/` or `__pycache__` included. Such a setup is refused with an explanation. Build into the folder that `$RAGON_ENV` names instead.
 
 ---
+
+### Known limits
+
+- If Ragon or the computer stops in the middle of saving over an existing file, for example an exported chat, that file can be missing under its name for a short moment; on Windows that moment is longer.
