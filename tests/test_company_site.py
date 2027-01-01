@@ -46,7 +46,6 @@ def drop(rule: str, source: str, target: str, port: int) -> dict[str, Any]:
     return {"rule": rule, "from": source, "to": target, "protocol": "tcp", "port": port}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5515: no command builds a company network")
 def test_subnets_are_routed_and_the_firewall_logs_what_it_drops() -> None:
     seen = probe("subnets")
     at = seen["address"]
@@ -76,6 +75,5 @@ def test_subnets_are_routed_and_the_firewall_logs_what_it_drops() -> None:
     assert sorted(tcp, key=str) == sorted(expected, key=str)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5515: no command builds a company network")
 def test_the_exit_code_of_the_command_is_passed_on() -> None:
     assert in_site("sh", "-c", "exit 7").returncode == 7

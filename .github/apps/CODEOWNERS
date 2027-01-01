@@ -3704,3 +3704,4 @@
 /runs/4844.sh @dreamference/quality
 /tests/test_company_site.py @dreamference/nodes
 /tests/company_site_probe.py @dreamference/nodes
+/scripts/company_site.py @dreamference/nodes
