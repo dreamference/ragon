@@ -6,5 +6,6 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 0 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 2 tests/test_accounts_thread_move.py::test_account_root_writes_use_fresh_temporary_files
+run_pytest 4 tests/test_accounts_thread_move.py::test_account_root_writes_use_fresh_temporary_files \
+    tests/test_accounts_thread_move.py::test_prepare_root_refuses_a_redirected_account_directory_before_chmod
 finish_run
