@@ -68,13 +68,21 @@ pub fn request_or_run(repo: &Repo, settings: &Settings, exact: bool, wait: bool)
             println!("{ANOTHER_SUPERVISOR}");
             return Ok(());
         };
+        let mut failure = None;
         for (unit, outcome) in supervisor::execute(
             &plan,
             &host,
             &probe::HttpProbe::new(&plan.vllm_host),
             supervisor::POLL,
         ) {
-            println!("{unit}: {}", outcome.status());
+            let status = outcome.status();
+            println!("{unit}: {status}");
+            if matches!(outcome, supervisor::Outcome::Failed(_)) {
+                failure.get_or_insert_with(|| format!("{unit}: {status}"));
+            }
+        }
+        if let Some(failure) = failure {
+            anyhow::bail!("{failure}");
         }
         return Ok(());
     }

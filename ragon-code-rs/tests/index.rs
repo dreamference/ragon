@@ -1980,7 +1980,6 @@ impl Cli {
 
 #[test]
 #[cfg(target_os = "linux")]
-#[ignore = "bug #6815: a failed publisher leaves index --wait with exit status zero"]
 fn index_wait_exits_unsuccessfully_when_the_graph_publisher_fails() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -2322,7 +2321,7 @@ fn index_runs_the_executing_indexers_only_with_exact() {
     executing_stand_ins(&cli, &fake);
     cli.trust();
     git_repo(&cli.repo);
-    let index = |args: &[&str]| {
+    let index = |args: &[&str], expected_code| {
         let out = cli
             .command_with(
                 args,
@@ -2336,19 +2335,19 @@ fn index_runs_the_executing_indexers_only_with_exact() {
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(
-            out.status.success(),
+            out.status.code() == Some(expected_code),
             "{text}{}",
             String::from_utf8_lossy(&out.stderr)
         );
         text
     };
-    let plain = index(&["index", "--wait"]);
+    let plain = index(&["index", "--wait"], 0);
     assert!(
         !cli.log().contains("stand-in"),
         "`index` without --exact ran an executing indexer:\n{plain}{}",
         cli.log()
     );
-    let exact = index(&["index", "--exact", "--wait"]);
+    let exact = index(&["index", "--exact", "--wait"], 1);
     let log = cli.log();
     for call in [
         "stand-in rust-analyzer got: scip ",
