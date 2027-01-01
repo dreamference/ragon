@@ -40,10 +40,10 @@ tests=(
     a_refused_remote_login_change_leaves_the_finished_install_a_success
     undo_is_refused_where_it_could_cut_the_session_it_runs_in
     undo_without_administrator_permission_changes_nothing
-    the_offer_reads_the_switch_with_a_python_that_has_no_tomllib
-    the_offer_reads_the_switch_with_tomllib
+    the_offer_follows_the_switch_as_ragon_reads_it
+    a_yes_to_remote_login_changes_nothing_once_pairing_is_off
     a_mac_without_remote_login_goes_on_with_the_join_once_it_is_on
 )
-run_pytest 32 "${tests[@]/#/tests/test_install_mac_node.py::test_}"
+run_pytest 38 "${tests[@]/#/tests/test_install_mac_node.py::test_}"
 grep -Fq 'undo_is_refused_where_it_could_cut_the_session_it_runs_in[SUDO_USER]' "$RUN_EVIDENCE/pytest.xml"
 finish_run
