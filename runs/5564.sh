@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=12 needs=none platform=linux scope=shared kit=none tools=git,node,npm,python3.11,pytest
+# est_minutes=30 needs=none platform=linux scope=shared kit=none tools=git,node,npm,python3.11,pytest
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 5564 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
@@ -24,7 +24,6 @@ git archive "$RUN_HEAD" | tar -xf - -C "$fixture"
 cd "$fixture/desktop/ui"
 checked ui-install npm ci --ignore-scripts --no-audit --no-fund
 checked ui-build npm run build
-checked ui-test npm test
 
 cd "$fixture/desktop/electron"
 checked electron-install npm ci --ignore-scripts --no-audit --no-fund
@@ -33,7 +32,7 @@ checked electron-runtime npm run setup:electron
 test -x "node_modules/electron/dist/$(cat node_modules/electron/path.txt)"
 checked electron-typecheck npm run typecheck
 checked electron-build npm run package
-checked electron-test npm test
+checked electron-test npm test -- --maxWorkers=4
 
 cd "$fixture/ide/vscode"
 checked vscode-install npm ci --ignore-scripts --no-audit --no-fund
@@ -41,4 +40,7 @@ checked vscode-typecheck npm run typecheck
 # The package script builds and runs the full suite against the generated VSIX.
 checked vscode-build-and-test npm run package
 checked vscode-signer node_modules/@vscode/vsce-sign/bin/vsce-sign --help
+
+cd "$fixture/desktop/ui"
+checked ui-test npm test -- --maxWorkers=4
 finish_run
