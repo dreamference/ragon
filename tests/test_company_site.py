@@ -132,7 +132,6 @@ def test_both_authorities_write_certificates_that_strict_verification_asks_for(
     assert names.critical and not list(server.subject)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5515: an incomplete packet ends the log")
 def test_an_incomplete_packet_is_logged_and_the_log_goes_on() -> None:
     seen = probe("incomplete")
     at = seen["address"]
@@ -146,7 +145,6 @@ def attribute(kind: int, value: bytes) -> bytes:
     return struct.pack("HH", 4 + len(value), kind) + value + bytes(-len(value) % 4)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5515: a record that lacks something ends the log")
 @pytest.mark.parametrize(
     ("record", "rule"),
     [
@@ -162,7 +160,6 @@ def test_a_record_that_lacks_something_is_still_a_drop(record: bytes, rule: str 
     assert company_site.drop_line(bytes(4) + record) == {"rule": rule, **nothing}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5515: the command goes on without the program")
 @pytest.mark.parametrize(
     ("part", "program"), [("router", "log-drops"), ("outside", "outside"), ("proxy", "proxy")]
 )

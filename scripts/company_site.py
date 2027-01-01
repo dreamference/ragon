@@ -17,11 +17,15 @@ The site is one router with a subnet on each of its interfaces:
 
 The router passes only the flows in FLOWS and drops the rest. Multicast does not pass at all, not
 even between two computers of one subnet, so nothing is found by mDNS. Each drop is one JSON line in
-/run/site/drops.jsonl: the rule, both addresses, the protocol and the port. There is no IPv6.
+/run/site/drops.jsonl: the rule, both addresses, the protocol and the port; what an incomplete packet
+does not say is null. There is no IPv6.
 
 The proxy is at PROXY (see `company_site_proxy.py`). It reaches the names in WEB_SITES that are
 allowed and refuses the others; a program must trust /run/site/company-ca.pem to use it. Its log is
 /run/site/proxy.jsonl. There is no name server: a program gives the proxy the name.
+
+If the program that logs the drops, the proxy or the web server outside ends while COMMAND runs, the
+site is taken down at once, COMMAND with it, and the exit code is 1.
 
 COMMAND itself has no network. It starts a program in a part with `ip netns exec PART PROGRAM`. It
 runs as user 0 of its own user namespace, which is the calling user outside: files it writes stay,
@@ -30,6 +34,7 @@ except in /run, which is the site's own.
 
 import contextlib
 import json
+import os
 import shutil
 import socket
 import struct
@@ -161,6 +166,8 @@ table bridge site {{
 def attributes(data: bytes) -> Iterator[tuple[int, bytes]]:
     while len(data) >= 4:
         length, kind = struct.unpack_from("HH", data)
+        if length < 4:
+            return
         yield kind & 0x7FFF, data[4:length]
         data = data[(length + 3) & ~3 :]
 
@@ -169,26 +176,40 @@ def messages(data: bytes) -> Iterator[bytes]:
     """The logged packets in what one read of the kernel's log returns."""
     while len(data) >= 16:
         length, kind = struct.unpack_from("IH", data)
+        if length < 16:
+            return
         if kind == 0x400:  # a packet; the other kind marks the end of a batch
             yield data[16:length]
         data = data[(length + 3) & ~3 :]
 
 
 def dropped(packet: bytes) -> dict[str, str | int | None]:
-    """The addresses, protocol and target port of an IPv4 packet."""
+    """The addresses, protocol and target port of an IPv4 packet; None for what it is too short to say."""
+    if len(packet) < 20:
+        return dict.fromkeys(("from", "to", "protocol", "port"))
     number = packet[9]
     ports = packet[(packet[0] & 15) * 4 :]
     return {
         "from": socket.inet_ntoa(packet[12:16]),
         "to": socket.inet_ntoa(packet[16:20]),
         "protocol": {1: "icmp", 2: "igmp", 6: "tcp", 17: "udp"}.get(number, str(number)),
-        "port": struct.unpack_from("!H", ports, 2)[0] if number in (6, 17) else None,
+        "port": struct.unpack_from("!H", ports, 2)[0]
+        if number in (6, 17) and len(ports) >= 4
+        else None,
     }
+
+
+def drop_line(message: bytes) -> dict[str, str | int | None]:
+    """What the log says of one record of the kernel's. An incomplete record is a drop all the same."""
+    prefix, payload = 10, 9
+    found = dict(attributes(message[4:]))
+    rule = found[prefix].rstrip(b"\0").decode() if prefix in found else None
+    return {"rule": rule, **dropped(found.get(payload, b""))}
 
 
 def log_drops() -> None:
     """Write one line for each packet the router's rules log. Runs in the router's namespace."""
-    config, prefix, payload = 0x401, 10, 9
+    config = 0x401
     link = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12)  # NETLINK_NETFILTER
     link.bind((0, 0))
     bind = struct.pack("HHB3x", 5, 1, 1)
@@ -203,18 +224,17 @@ def log_drops() -> None:
         print("ready", flush=True)
         while True:
             for message in messages(link.recv(1 << 20)):
-                found = dict(attributes(message[4:]))
-                rule = found[prefix].rstrip(b"\0").decode()
-                log.write(json.dumps({"rule": rule, **dropped(found[payload])}) + "\n")
+                log.write(json.dumps(drop_line(message)) + "\n")
 
 
-def start(part: str, program: str | Path, *args: str) -> None:
+def start(part: str, program: str | Path, *args: str) -> subprocess.Popen[str]:
     """Start one of the site's own programs in a part, and wait until it is ready."""
     command = [*inside(part), sys.executable, str(program), *args]
     process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
     assert process.stdout is not None
     if process.stdout.readline() != "ready\n":
         raise SystemExit(f"company_site: {' '.join(args)} did not start")
+    return process
 
 
 def build_and_run(command: list[str]) -> int:
@@ -223,14 +243,21 @@ def build_and_run(command: list[str]) -> int:
         raise SystemExit("company_site: refused: this is not an empty network namespace")
     STATE.mkdir(mode=0o700)
     build_router()
-    start(ROUTER, __file__, "log-drops")
+    programs = {"log-drops": start(ROUTER, __file__, "log-drops")}
     for name in PARTS:
         add_part(name)
     write_authority(STATE, "company", "Company inspection CA")
     write_authority(STATE, "outside", "Outside web CA")
-    start("outside", PROXY_PROGRAM, "outside", str(STATE))
-    start("proxy", PROXY_PROGRAM, "proxy", str(STATE), PARTS["outside"][1])
-    return subprocess.run(command, check=False).returncode
+    programs["outside"] = start("outside", PROXY_PROGRAM, "outside", str(STATE))
+    outside = PARTS["outside"][1]
+    programs["proxy"] = start("proxy", PROXY_PROGRAM, "proxy", str(STATE), outside)
+    # Every process object is kept until here: one that is let go may collect its exit before os.wait.
+    running = subprocess.Popen(command)
+    ended, status = os.wait()
+    if ended == running.pid:
+        return os.waitstatus_to_exitcode(status)
+    lost = [name for name, process in programs.items() if process.pid == ended]
+    raise SystemExit(f"company_site: {', '.join(lost)} ended while the command ran")
 
 
 def run(command: list[str]) -> int:
