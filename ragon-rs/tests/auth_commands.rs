@@ -1853,7 +1853,7 @@ async fn pair_signal_reports_how_to_end_a_binding_after_write_failure() {
     let redeemed = asked(&stub, "POST /ragon/v1/bindings/redeem");
     std::fs::remove_dir_all(&base).unwrap();
     assert_eq!(redeemed, 1, "the binding must have been redeemed before the write failed");
-    assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+    assert!(child.status.success(), "{}{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
 }
 
 #[test]
