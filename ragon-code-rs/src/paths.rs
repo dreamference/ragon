@@ -166,12 +166,21 @@ fn main_worktree(root: &Path) -> Option<PathBuf> {
 /// Args: `dir`, the directory to run in; `args`, git's arguments.
 /// Returns: stdout as text, or an error carrying stderr when git fails.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    git_with_index(dir, args, None)
+}
+
+fn git_with_index(dir: &Path, args: &[&str], index_file: Option<&Path>) -> Result<String> {
     // The checkout's config is the agent's to write and indexing runs outside the sandbox:
     // `ragon_safegit` pins every key that makes git run a program.
     let mut all = vec!["--no-optional-locks"];
     all.extend_from_slice(args);
     let output = ragon_safegit::command(dir, &all)
-        .and_then(|command| ragon_safegit::run(command, std::time::Duration::from_secs(600)))
+        .and_then(|mut command| {
+            if let Some(index_file) = index_file {
+                command.env("GIT_INDEX_FILE", index_file);
+            }
+            ragon_safegit::run(command, std::time::Duration::from_secs(600))
+        })
         .with_context(|| format!("running git {}", args.join(" ")))?;
     if !output.status.success() {
         bail!(
@@ -183,13 +192,40 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Tracked and unignored files, using the committed tree if the working index is unreadable.
+pub(crate) fn git_worktree_files(dir: &Path) -> Result<Vec<String>> {
+    let list = ["ls-files", "-co", "--exclude-standard", "-z"];
+    git_z(dir, &list).or_else(|_| {
+        // Keep Git's ignore rules and the gitlinks in HEAD. With an empty index Git
+        // could walk an uninitialized submodule as an ordinary untracked directory.
+        let scratch = tempfile::tempdir()?;
+        let index = std::path::absolute(scratch.path())?.join("index");
+        git_with_index(
+            dir,
+            &[
+                "-c",
+                "core.splitIndex=false",
+                "read-tree",
+                "--no-recurse-submodules",
+                "HEAD",
+            ],
+            Some(&index),
+        )?;
+        Ok(split_git_paths(&git_with_index(dir, &list, Some(&index))?))
+    })
+}
+
 /// Like [`git`], splitting NUL-terminated output (for `-z`).
 pub fn git_z(dir: &Path, args: &[&str]) -> Result<Vec<String>> {
-    Ok(git(dir, args)?
+    Ok(split_git_paths(&git(dir, args)?))
+}
+
+fn split_git_paths(output: &str) -> Vec<String> {
+    output
         .split('\0')
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .collect())
+        .collect()
 }
 
 /// Whether process `pid` is running. Only a Unix can be asked here; indexing, the one thing that

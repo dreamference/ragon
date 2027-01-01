@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use crate::manifest::{FileStamp, mtime_ns, sha256_file};
-use crate::paths::{Repo, git, git_z};
+use crate::paths::{Repo, git, git_worktree_files, git_z};
 
 /// How a changed set was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,14 +72,11 @@ impl<'a> GitView<'a> {
 
     /// Every file of an included submodule, with the submodule's path as its prefix.
     fn submodule_files(&self, submodule: &str) -> Vec<String> {
-        git_z(
-            &self.repo.root.join(submodule),
-            &["ls-files", "-co", "--exclude-standard", "-z"],
-        )
-        .unwrap_or_default()
-        .into_iter()
-        .map(|file| format!("{submodule}/{file}"))
-        .collect()
+        git_worktree_files(&self.repo.root.join(submodule))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|file| format!("{submodule}/{file}"))
+            .collect()
     }
 
     /// The files of an included submodule that differ between the commit its parent recorded at
@@ -236,12 +233,9 @@ impl<'a> GitView<'a> {
     pub fn all_files(&mut self) -> &BTreeSet<String> {
         if self.all.is_none() {
             let mut files: BTreeSet<String> = if self.repo.is_git {
-                git_z(
-                    &self.repo.root,
-                    &["ls-files", "-co", "--exclude-standard", "-z"],
-                )
-                .map(|v| v.into_iter().collect())
-                .unwrap_or_default()
+                git_worktree_files(&self.repo.root)
+                    .map(|v| v.into_iter().collect())
+                    .unwrap_or_default()
             } else {
                 BTreeSet::new()
             };
@@ -576,7 +570,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6757: a broken Git index hides untracked files"]
     fn failed_git_status_falls_back_to_stat_and_detects_working_tree_edit() {
         let dir = tempfile::tempdir().unwrap();
         let succeeds = |args: &[&str]| {
