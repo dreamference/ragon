@@ -211,7 +211,7 @@ it("a message whose window was closed before it went is in the other window's co
   await open("2");
   await until(() => box().value);
   expect([box().value, chips(), arrived]).toEqual(["first\n\nsecond", ["first.png"], []]);
-  expect(host.textContent).toContain("window was closed");
+  expect(host.textContent).toContain("before this message was sent");
   // And it can be sent from there.
   await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
   await until(() => arrived.length);
@@ -225,8 +225,13 @@ it("a refused message goes to the window that has the composer by now (#6311)", 
   await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "refused" } }));
   await pause();
   expect(box()?.value ?? "").toBe("");
-  const back = await sendFrom("2", { type: "send-queue/take" }) as { words: string; error: string }[];
-  expect(back.map(({ words, error }) => [words, error])).toEqual([["first", "refused"]]);
+  close();
+  await open("2");
+  // Its page had shown nothing until now, so the first window had the composer again.
+  await act(async () => { hub.show("2", CHAT, true); tellWindows(); });
+  await until(() => box()?.value);
+  expect(box().value).toBe("first");
+  expect(host.textContent).toContain("refused");
 });
 
 it("another account's message is not shown, and a new chat's is listed (#6311)", async () => {

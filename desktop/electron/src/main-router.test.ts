@@ -1909,7 +1909,7 @@ it("refuses a move of a chat whose message another window still sends (#6311)", 
   await expect(move()).resolves.toEqual(expect.any(String));
 });
 
-it.each(["the chat", "the queue", "neither", "no answer"])("asks the next server for a message the last one did not answer: %s (#6311)", async (where) => {
+it.each(["the chat", "the queue", "neither", "a longer queue", "no answer"])("asks the next server for a message the last one did not answer: %s (#6311)", async (where) => {
   const f = fixture();
   const { handle, own, hub } = f;
   f.deliver.mockImplementation((message) => { if (message.channel === "work://message") hub.incoming(message.payload); });
@@ -1932,9 +1932,9 @@ it.each(["the chat", "the queue", "neither", "no answer"])("asks the next server
   const turns = [{ items: [{ type: "userMessage", clientId: where === "the chat" ? queued.id : null }] }];
   const reply = (method: string, result: object) => child.stdout.write(JSON.stringify({ id: asked(method).id, ...(where === "no answer" ? { error: { message: "no" } } : { result }) }) + "\n");
   reply("thread/read", { thread: { turns } });
-  reply("thread/queue/list", { data: where === "the queue" ? [{ id: "q", clientUserMessageId: queued.id }] : [] });
+  reply("thread/queue/list", { data: where === "the queue" ? [{ id: "q", clientUserMessageId: queued.id }] : [], ...(where === "a longer queue" ? { nextCursor: "1" } : {}) });
   const errors = (await taken).map(({ error }) => error);
-  expect(errors).toEqual(where === "neither" ? [expect.stringContaining("before it had")] : where === "no answer" ? [expect.stringContaining("cannot be told")] : []);
+  expect(errors).toEqual(where === "neither" ? [expect.stringContaining("before it had")] : where === "no answer" || where === "a longer queue" ? [expect.stringContaining("cannot be told")] : []);
 });
 
 it("tells a window opened during a handoff of the earlier cut-off one once that handoff ended", async () => {

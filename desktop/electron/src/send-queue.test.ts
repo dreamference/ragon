@@ -179,6 +179,26 @@ it("looks it up too when its window was closed before or after the server ended,
   expect(await take("3")).toEqual([["A", expect.stringContaining("before it had")]]);
 });
 
+it("settles by the server's answer alone what the page before had on its way (#6311)", async () => {
+  await put("1", "A");
+  const asked = ask("1", "A");
+  const next = put("2", "B").catch(() => "refused");
+  hub.pageGone("1");
+  // The new page of the same window.
+  const again = put("1", "C");
+  await rest();
+  expect(turns).toEqual(["A"]);
+  started(asked);
+  await expect(again).resolves.toEqual({ turn: "turn-1" });
+  expect((await settle("1", "C")).back).toEqual([]);
+  await expect(next).resolves.toBe("refused");
+  await put("1", "D");
+  const lost = ask("1", "D");
+  hub.pageGone("1");
+  hub.incoming({ id: lost, error: { message: "refused" } });
+  expect(await take("1")).toEqual([["D", "refused"]]);
+});
+
 it("gives a request that did not go out its turn back (#6311)", async () => {
   await put("1", "A");
   hub.sends.notAsked(ask("1", "A"));

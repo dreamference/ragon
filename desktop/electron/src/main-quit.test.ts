@@ -145,7 +145,7 @@ function windowFixture(id: number) {
   let destroyed = false;
   let visible = true;
   return Object.assign(events, {
-    webContents: { id, isDestroyed: () => destroyed, send() {} },
+    webContents: Object.assign(new EventEmitter(), { id, isDestroyed: () => destroyed, send() {} }),
     isDestroyed: () => destroyed,
     isVisible: () => visible,
     getNormalBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }),
@@ -230,6 +230,24 @@ it.each([true, false])("the last window closes when what was sent from it has go
   expect([full.isDestroyed(), full.isVisible()]).toEqual(goes ? [true, false] : [false, true]);
   full.close();
   expect(full.isDestroyed()).toBe(true);
+});
+
+it.each(["did-navigate", "render-process-gone"])("a page that is loaded again or gone holds up no chat, and its message comes back: %s (#6311)", async (event) => {
+  const full = windowFixture(1);
+  desktop.openWork.mockReturnValue(full);
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+  await main({ work: null, audit: null });
+  const say = (message: object) => desktop.handled.get(CHANNEL_FROM_VIEW)!({ sender: { id: 1 } }, message);
+  const put = (id: string) => say({ type: "send-queue/put", message: { id, chat: "thread-1", account: null, incognito: false, message: true, words: id, files: [], about: null } });
+  await put("before");
+  full.webContents.emit(event, {}, { reason: "crashed" });
+  let turn = false;
+  void Promise.resolve(put("after")).then(() => { turn = true; });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(turn).toBe(true);
+  // It had been given back already, when the chat's queue was empty.
+  expect(await say({ type: "window/state" })).toMatchObject({ returned: true });
+  expect(await say({ type: "send-queue/take" })).toMatchObject([{ id: "before", error: expect.stringContaining("before this message was sent") }]);
 });
 
 it("the last window does not wait for ever for an answer (#6311)", async () => {
