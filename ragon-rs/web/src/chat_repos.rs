@@ -3391,7 +3391,8 @@ async fn release_checkout(server: &Server, record: &CheckoutRecord, forge_repo: 
 /// Asks the app-server whether every thread of the checkout, linked to it or only working in its
 /// folder, is closed and was last used by `idle_before`. `None` when one is not or it does not say.
 async fn checkout_threads_rest(server: &Server, record: &CheckoutRecord, idle_before: u64) -> Option<()> {
-    let (mut upstream, mut next_id) = own_connection(server, "ragon-web-reset").await?;
+    let mut upstream = server.app_server.connect_once().await.ok()?;
+    let mut next_id = initialize_own(&mut upstream, "ragon-web-reset").await?;
     let rests = |thread: &Value| {
         thread.pointer("/status/type").and_then(Value::as_str) == Some("notLoaded")
             && thread.get("updatedAt").and_then(Value::as_u64).is_some_and(|at| at <= idle_before)
