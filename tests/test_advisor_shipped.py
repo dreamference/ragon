@@ -254,12 +254,18 @@ def test_this_box_runs_the_native_node_when_its_paired_keys_reach_that_program()
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
     windows = NodePairing.authorized_line(
-        PEER_KEY, ASKED, windows_executable=r"C:\Program Files\Ragon\ragon-admin.exe"
+        PEER_KEY, ASKED, windows_executable=r"C:\Ragon\ragon-admin.exe"
     )
+    # A key let in by an earlier version keeps the program's path in escaped quotes.
+    quoted = windows.replace(
+        r"C:\Ragon\ragon-admin.exe", r"\"C:\Program Files\Ragon\ragon-admin.exe\""
+    )
+    assert quoted != windows
     linux = NodePairing.authorized_line(PEER_KEY, f"/home/u/.local/bin/ragon-admin {ASKED}")
     assert not NativeNode.here("linux") and not NativeNode.here("win32")  # no key let in
     for lines, native in (
         (windows, False),
+        (quoted, False),
         (linux, False),
         (NATIVE_LINE, True),
         (f"{linux}\n{NATIVE_LINE}", True),
