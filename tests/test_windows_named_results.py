@@ -51,10 +51,61 @@ SECRETS = (
 )
 
 
-def step(name: str) -> str:
+def step(name: str, job: str = "ragon") -> str:
     text = (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
-    steps = yaml.safe_load(text)["jobs"]["ragon"]["steps"]
+    steps = yaml.safe_load(text)["jobs"][job]["steps"]
     return next(s for s in steps if s.get("name") == name)["run"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow step in a POSIX Bash")
+@pytest.mark.xfail(
+    strict=True, reason="bug #7018: standalone tests inherit the login data directories"
+)
+def test_standalone_crates_get_temporary_data_directories(tmp_path):
+    runner = tmp_path / "runner temp"
+    runner.mkdir()
+    home = tmp_path / "profile"
+    home.mkdir()
+    env = os.environ | {
+        "RUNNER_TEMP": str(runner),
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
+    }
+    env.pop("CODEX_HOME", None)
+    # Execute the workflow's Bash as written. Observe the environment at the cargo boundary.
+    probe = (
+        'cargo() { printf "%s|%s|%s\n" "${PWD##*/}" '
+        '"${CODEX_HOME:-$HOME/.ragon}" "$LOCALAPPDATA"; }\n'
+    )
+    done = subprocess.run(
+        [
+            "bash",
+            "--noprofile",
+            "--norc",
+            "-eo",
+            "pipefail",
+            "-c",
+            probe + step("Test the launcher's standalone crates", job="tools"),
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    calls = [line.split("|") for line in done.stdout.splitlines()]
+    assert [crate for crate, _, _ in calls] == [
+        "airgapped",
+        "node-locator",
+        "skills",
+        "model-transfer",
+    ]
+    for _, codex_home, local_app_data in calls:
+        for directory in (Path(codex_home), Path(local_app_data)):
+            assert directory.is_relative_to(runner), f"{directory} is outside RUNNER_TEMP"
+            assert not directory.exists(), f"{directory} survived the step"
 
 
 def named(run: str) -> list[str]:
