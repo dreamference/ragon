@@ -49,7 +49,11 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             entry["consult_load"] = True
             # Recheck the admission after reading the stage state. Both listening ports share
             # the generator and its busy lock, and each admission has its own tuple.
-            if active and active[0] == self.headers.get(CONSULT_HEADER) and active is generator.consult:
+            if (
+                active
+                and active[0] == self.headers.get(CONSULT_HEADER)
+                and active is generator.consult
+            ):
                 entry.update(consult=active[0], load=load)
         if peer := getattr(self.server, "peer", ""):  # at the port of the cluster's primary
             answer["peer"] = peer

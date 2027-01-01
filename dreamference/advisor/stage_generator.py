@@ -92,7 +92,9 @@ class StageGenerator:
     ) -> "subprocess.CompletedProcess[bytes]":
         """`subprocess.run` with the output captured, that also sees the load end."""
         with (
-            subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process,
+            subprocess.Popen(
+                argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            ) as process,
             self._following(process),
         ):
             out, _err = process.communicate(timeout=timeout)
