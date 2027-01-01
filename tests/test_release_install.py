@@ -1793,6 +1793,7 @@ def test_a_first_machine_shows_nothing_of_a_cluster_but_the_quiet_line(
     assert out.count(WORDS["question"]) == 1
     assert out.rstrip().endswith(WORDS["grow_note"])
     _, _, rest = out.partition(WORDS["choose"])
+    rest = rest.replace(FIRST_ADVICE, "")  # FRONTDOOR 2.1.1: the one line it is told of its role
     # The hint about the certificate for an unmodified Codex is older than the cluster, and stays.
     rest = "\n".join(line for line in rest.splitlines() if "trust-ca" not in line).lower()
     for word in ("cluster", "primary", "frontdoor", "pairing"):
@@ -1870,7 +1871,7 @@ MOUSE = {"hid0": {"type": "Battery", "scope": "Device", "status": "Discharging"}
 def test_a_first_machine_is_advised_to_be_on_a_cable_and_to_stay_on(
     tmp_path, release_server, routes, supplies, seen, terminal
 ):
-    """FRONTDOOR 2.1.1: before the question, or as a line of an unattended setup; it changes nothing."""
+    """FRONTDOOR 2.1.1: once it is to be the first, before anything is changed; it changes nothing."""
     result = run_install(
         tmp_path,
         release_server(node_release()),
@@ -1886,8 +1887,10 @@ def test_a_first_machine_is_advised_to_be_on_a_cable_and_to_stay_on(
     assert [text for text in (ON_WIFI, ON_BATTERY, ON_BOTH) if text in out] == [seen] * bool(seen)
     assert out.count(WORDS["question"]) == (terminal is not None)
     if terminal is not None:
-        assert out.index(FIRST_ADVICE) < out.index(WORDS["question"])
-        assert seen is None or out.index(seen) < out.index(WORDS["question"])
+        # Not before the answer, which may be "Add to my cluster".
+        assert out.index(WORDS["choose"]) < out.index(FIRST_ADVICE)
+    # The first thing the installer does once the role is known is to look for updates.
+    assert out.index(seen or FIRST_ADVICE) < out.index("Checking for system updates")
 
 
 @ONLY_LINUX
@@ -1938,11 +1941,16 @@ def test_add_to_my_cluster_requests_pairing_and_serves_nothing(
         tmp_path,
         server,
         gpu="NVIDIA GB10",
-        env_extra={**DOCKER_USER, "FAKE_REQUEST": request_code},
+        env_extra={
+            **network_and_power(tmp_path, WIFI, UNPLUGGED),
+            "FAKE_REQUEST": request_code,
+        },
         terminal_input="2\n",
     )
     out = result.stdout
     assert result.returncode == 0, out + result.stderr
+    # FRONTDOOR 2.1.1: a machine that joins is not told what a first one should be.
+    assert "The first node is the primary" not in out and "This machine is on" not in out
     # No door, no model and no server: the primary sends its model once the machine is paired.
     assert admin_calls(tmp_path) == [
         "host setup --yes",
@@ -2032,6 +2040,9 @@ esac"""
         "model download",
         "server start",
     ], result.stdout
+    # FRONTDOOR 2.1.1: it is the first machine after all, so it is told now.
+    assert result.stdout.count(FIRST_ADVICE) == 1
+    assert result.stdout.index(WORDS["none_found"]) < result.stdout.index(FIRST_ADVICE)
     assert result.stdout.rstrip().endswith(WORDS["grow_note"])
 
 
