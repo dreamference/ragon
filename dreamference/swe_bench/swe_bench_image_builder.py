@@ -640,6 +640,13 @@ class SweBenchImageBuilder:
                 "8g",
                 "-e",
                 f"PATH={image_path}",
+                # A run answers git's ownership check with these and changes no owner.
+                "-e",
+                "GIT_CONFIG_COUNT=1",
+                "-e",
+                "GIT_CONFIG_KEY_0=safe.directory",
+                "-e",
+                "GIT_CONFIG_VALUE_0=/testbed",
                 "-w",
                 "/testbed",
                 image,
@@ -659,12 +666,6 @@ class SweBenchImageBuilder:
                 if hasattr(os, "getuid") and hasattr(os, "getgid")
                 else "1000:1000"
             )
-            owned = SweBenchDocker.run(
-                ["exec", "-u", "0", name, "chown", user, "/testbed", "/testbed/.git"],
-                timeout=120,
-            )
-            if owned.returncode != 0:
-                return f"the checkout ownership could not be set: {owned.stderr.strip()[-200:]}"
             refused = cls.apply_patches(row, name, user)
             if refused is not None:
                 return refused
