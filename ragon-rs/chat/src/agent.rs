@@ -518,6 +518,7 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
                 let refusal = json!({ "key": target.key, "state": target.state.clone().into_os_string(), "account": account });
                 let wait = if forbidden { FORBIDDEN_RETRY } else { backoff };
                 if forbidden {
+                    eprintln!("ragon chat: ragon web refused a paired chat's link ({err}); retrying in {}s", wait.as_secs());
                     let _ = events.send(json!({ "method": FORBIDDEN_EVENT, "params": refusal }));
                 } else {
                     eprintln!("ragon chat: could not reach ragon web ({err}); retrying in {}s", backoff.as_secs());

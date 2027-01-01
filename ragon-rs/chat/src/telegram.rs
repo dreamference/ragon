@@ -1471,7 +1471,10 @@ impl Renderer {
                 let about_the_gap = text.starts_with(AIRGAP_LINE);
                 for part in render::split(&text, MESSAGE_LIMIT) {
                     let params = in_topic(json!({ "chat_id": chat_id, "text": part }), topic);
-                    let _ = if about_the_gap { self.api.call("sendMessage", params).await } else { self.conversation("sendMessage", params).await? };
+                    let sent = if about_the_gap { self.api.call("sendMessage", params).await } else { self.conversation("sendMessage", params).await? };
+                    if let Err(err) = sent {
+                        eprintln!("ragon chat: Telegram refused a notice: {err}");
+                    }
                 }
             }
             Outbound::RepoNotice { notice, .. } => {

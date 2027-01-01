@@ -18,9 +18,6 @@ from dreamference.accounts.accounts_bindings import AccountsBindings
 pytestmark = pytest.mark.installed_binary
 
 PHONE = 7007007007
-NOT_LOGGED = pytest.mark.xfail(
-    strict=True, reason="bug #6864: the bridge's log has no reason for a question without an answer"
-)
 SECRET = "hunter2hunter2hunter2"
 REASON = "the app-server is draining"
 
@@ -63,9 +60,7 @@ def check_log(node, line, question):
     [
         ("thread/start", "Ragon is not reachable right now", "no thread was opened"),
         ("thread/resume", "Ragon is not reachable right now", "no thread was opened"),
-        pytest.param(
-            "turn/start", "Could not start the answer", "the answer did not start", marks=NOT_LOGGED
-        ),
+        ("turn/start", "Could not start the answer", "the answer did not start"),
     ],
 )
 def test_a_request_the_app_server_refuses(claim, tmp_path, method, notice, logged):
@@ -85,7 +80,6 @@ def test_a_request_the_app_server_refuses(claim, tmp_path, method, notice, logge
         check_log(node, f"ragon chat: telegram: {logged}: {REASON}", question)
 
 
-@NOT_LOGGED
 @pytest.mark.parametrize("model", [FailingModel, VanishingModel])
 def test_an_answer_that_fails(claim, tmp_path, model):
     with messenger_node.running(claim, tmp_path) as node, TelegramApi() as telegram:
@@ -98,7 +92,6 @@ def test_an_answer_that_fails(claim, tmp_path, model):
         check_log(node, "ragon chat: telegram: the answer failed: ", question)
 
 
-@NOT_LOGGED
 def test_a_failure_telegram_does_not_deliver(claim, tmp_path):
     with messenger_node.running(claim, tmp_path) as node, FaultyTelegram() as telegram:
         node.start_telegram(telegram, claim())
@@ -112,7 +105,6 @@ def test_a_failure_telegram_does_not_deliver(claim, tmp_path):
         check_log(node, f"Telegram refused a notice: {telegram.REFUSES_NOTICES}", question)
 
 
-@NOT_LOGGED
 def test_a_chat_of_an_account_that_does_not_run_here(claim, tmp_path):
     with messenger_node.running(claim, tmp_path) as node, TelegramApi() as telegram:
         node.code("telegram")  # the first `ragon pair` tells the bridge where the accounts are

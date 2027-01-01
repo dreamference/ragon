@@ -1111,13 +1111,14 @@ impl Daemon {
                         Translated::Event(event) => {
                             self.time_event(&event);
                             let refused = match &event {
-                                AgentEvent::ThreadFailed { error } => Some(ragon_log::log_reason(error)),
+                                AgentEvent::ThreadFailed { error } => Some(format!("no thread was opened: {}", ragon_log::log_reason(error))),
+                                AgentEvent::TurnCompleted { outcome: crate::bridge::TurnOutcome::Failed(error), .. } => Some(format!("the answer failed: {}", ragon_log::log_reason(error))),
                                 _ => None,
                             };
                             let actions = self.bridge.on_agent(event, now_ms());
                             // An older `ragon web` without the phone prompt is asked again, which is no error.
                             if let Some(reason) = refused.filter(|_| !actions.contains(&Action::StartAskThread)) {
-                                self.note_error(format!("no thread was opened: {reason}"));
+                                self.note_error(reason);
                             }
                             self.carry_out(actions).await;
                         }
@@ -3270,7 +3271,6 @@ done
     /// Bug #6864: an answer that fails, or never starts, left its reason in the chat alone. An answer
     /// the owner stopped is no failure.
     #[tokio::test]
-    #[ignore = "bug #6864"]
     async fn a_failed_answer_leaves_its_reason_in_the_log() {
         let dir = std::env::temp_dir().join(format!("signal-failed-answer-{:032x}", rand::random::<u128>()));
         let mut daemon = fake_daemon(&dir, 1);

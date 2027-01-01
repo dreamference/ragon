@@ -2484,8 +2484,13 @@ impl Hub {
     /// No thread was opened for a question from `to`, which is told why. The bridge's log has the reason
     /// too, with the messenger and nothing of the chat or the question.
     fn not_opened(&self, to: &str, said: &str, err: &str) {
-        eprintln!("ragon chat: {}: no thread was opened: {}", adapter_of(to), ragon_log::log_reason(err));
+        self.log_failure(to, "no thread was opened", err);
         self.notice(to, format!("{said}: {err}"));
+    }
+
+    /// Why a question from `to` got no answer, with its messenger and nothing of the chat or the question.
+    fn log_failure(&self, to: &str, what: &str, err: &str) {
+        eprintln!("ragon chat: {}: {what}: {}", adapter_of(to), ragon_log::log_reason(err));
     }
 
     /// The group's one thread, on the node's own link (a group has no binding), named for the group.
@@ -3229,6 +3234,7 @@ impl Hub {
                 self.turns.remove(thread);
                 self.unmark_browser(thread);
                 self.send(Outbound::TurnEnded { chat: to.to_string() });
+                self.log_failure(to, "the answer did not start", &err);
                 if err.contains(crate::agent::FORBIDDEN_ERROR) {
                     self.other_account(to);
                 } else {
@@ -3442,6 +3448,7 @@ impl Hub {
                     .error
                     .or_else(|| turn_value.pointer("/error/message").and_then(Value::as_str).map(str::to_string))
                     .unwrap_or_else(|| "no reason given".to_string());
+                self.log_failure(&to, "the answer failed", &error);
                 self.notice(&to, format!("The answer failed: {error}"));
             }
             _ => {}
