@@ -508,8 +508,9 @@ class SecondaryPairing:
     def _over(cls, call: Wire, record: SecondaryPairingRecord) -> int | None:
         """The primary keeps the request no longer: this node joined earlier, or it expired."""
         if NodeSettings.pinned_primary() == record.primary_id and not (
-            # It followed this primary before it asked, and goes on to.
-            record.followed_before and not NodeServe.lets_in(record.primary_id)
+            # It followed this primary before it asked, and goes on to: only the key is an answer.
+            record.followed_before
+            and not (ServiceKey.read() and NodeServe.lets_in(record.primary_id))
         ):
             try:
                 left = NodeAdminRuntime.unfollow_without_key(

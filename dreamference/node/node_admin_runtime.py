@@ -196,12 +196,15 @@ class NodeAdminRuntime:
             cls.follow_authorized_primary(primary, NodeSettings.pairing())
 
     @classmethod
-    def follow_authorized_primary(cls, primary: str, pairing: str) -> bool:
+    def follow_authorized_primary(
+        cls, primary: str, pairing: str, followed: Callable[[], None] = lambda: None
+    ) -> bool:
         """Follows the approved, locally pinned primary without replacing another role.
 
         Args:
             primary: The primary's id.
             pairing: The approved request's id, which the primary has in its record too.
+            followed: Runs once this node follows it, before another choice can be made.
         """
         with cls.pin_lock() as path:
             if not (NodeSettings.primary_unchosen() or NodeSettings.pinned_primary() == primary):
@@ -211,6 +214,7 @@ class NodeAdminRuntime:
             if NodeSettings.pinned_primary() != primary:
                 NodeSettings.set_pinned_primary(primary)
             NodeSettings.set_pairing(pairing)
+            followed()
         return True
 
     @classmethod

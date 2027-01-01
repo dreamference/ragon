@@ -102,9 +102,7 @@ class PairingCompletion:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.with_suffix(".lock").open("a+b") as lock:
             FileLock.lock(lock)
-            if not (
-                NodeSettings.primary_unchosen() or NodeSettings.pinned_primary() == self.primary_id
-            ):
+            if not self._may_follow():
                 return False
             if attempt is None:
                 attempt = self._read_attempt(path)
@@ -115,6 +113,7 @@ class PairingCompletion:
                 ):
                     return False
                 attempt.pop(PROBE_TAG, None)
+                attempt.pop(SERVICE_KEY, None)
             else:
                 attempt.update(node_id=node_id, primary_id=self.primary_id)
             proof = PairingProof.sign(attempt)
@@ -122,6 +121,10 @@ class PairingCompletion:
                 return False
             self._clear_attempt(path, attempt)
             return True
+
+    def _may_follow(self) -> bool:
+        """Whether this node follows this primary, or none yet."""
+        return NodeSettings.primary_unchosen() or NodeSettings.pinned_primary() == self.primary_id
 
     @staticmethod
     def _read_attempt(path: Path) -> dict[str, str] | None:
@@ -157,6 +160,7 @@ class PairingCompletion:
         if saved is None:
             return
         probe_tag = saved.pop(PROBE_TAG, "")
+        saved.pop(SERVICE_KEY, None)
         if saved != attempt:
             return
         if revoke_probe and probe_tag.startswith(PAIRING_PROBE_PREFIX):
@@ -182,7 +186,8 @@ class PairingCompletion:
             return False
         if answer.get("status") == PAIRING_APPROVED:
             probe_tag = PAIRING_PROBE_PREFIX + NodeServe.key_tag(key)
-            self._save_attempt(path, {**attempt, PROBE_TAG: probe_tag})
+            kept = self._staged_service_key(path, attempt)
+            self._save_attempt(path, {**attempt, PROBE_TAG: probe_tag, **kept})
             if not NodeServe.authorize(key, issue_wipe=False, probe_only=True):
                 return False
             status, answer = self.post(
@@ -196,21 +201,27 @@ class PairingCompletion:
             )
             if status in TERMINAL_REFUSALS:
                 self._clear_attempt(path, attempt, revoke_probe=True)
-        completed = (
+        return (
             status == HTTPStatus.OK
             and answer.get("status") == PAIRING_COMPLETED
             and answer.get("id") == request_id
+            and self._confirm(answer, key, attempt, path)
         )
-        if completed:  # Before the steps that may fail here: a retry brings no second key.
-            self._keep_service_key(answer)
-        paired = (
-            completed
-            and self._promoted(key, attempt, path)
-            and NodeAdminRuntime.follow_authorized_primary(self.primary_id, request_id)
+
+    def _confirm(
+        self, answer: Mapping[str, object], key: str, attempt: dict[str, str], path: Path
+    ) -> bool:
+        """Finishes here what the primary has completed; only then is its service key used."""
+        # Before the steps that may fail here: a retry brings no second key.
+        self._stage_service_key(answer, attempt, path)
+        paired = self._promoted(key, attempt, path) and NodeAdminRuntime.follow_authorized_primary(
+            self.primary_id, attempt["id"], lambda: self._install_service_key(path, attempt)
         )
         if paired:
             self._install_certificate(answer)
-            self._tell_without_service_key(node_id)
+            self._tell_without_service_key(attempt["node_id"])
+        elif not self._may_follow():
+            self._clear_attempt(path, attempt, revoke_probe=True)
         return paired
 
     def _promoted(self, key: str, attempt: dict[str, str], path: Path) -> bool:
@@ -238,11 +249,38 @@ class PairingCompletion:
         """Asks for the node's service key when this machine holds none."""
         return {} if ServiceKey.read() else {SERVICE_KEY: SERVICE_KEY_WANTED}
 
-    @staticmethod
-    def _keep_service_key(answer: Mapping[str, object]) -> None:
-        """Keeps the service key of this authenticated answer, which brings it only once."""
+    def _stage_service_key(
+        self, answer: Mapping[str, object], attempt: dict[str, str], path: Path
+    ) -> None:
+        """Keeps the key of this authenticated answer with its attempt, which names the primary.
+
+        Nothing uses it there. A change of primary deletes the attempt under the same lock.
+        """
         key = answer.get(SERVICE_KEY)
-        if isinstance(key, str) and key and not ServiceKey.read():
+        if not isinstance(key, str) or not key:
+            return
+        try:
+            with NodeAdminRuntime.pin_lock():
+                if self._may_follow():
+                    self._save_attempt(
+                        path, {**(self._read_attempt(path) or attempt), SERVICE_KEY: key}
+                    )
+        except OSError as error:
+            LOG.warning(f"The service key could not be stored: {error}")
+
+    @classmethod
+    def _staged_service_key(cls, path: Path, attempt: dict[str, str]) -> dict[str, str]:
+        """The service key that this same attempt brought before, if any."""
+        saved = cls._read_attempt(path) or {}
+        key = saved.pop(SERVICE_KEY, "")
+        saved.pop(PROBE_TAG, None)
+        return {SERVICE_KEY: key} if key and saved == attempt else {}
+
+    @classmethod
+    def _install_service_key(cls, path: Path, attempt: dict[str, str]) -> None:
+        """Puts the staged key in use; the caller holds the pin lock and follows its primary."""
+        key = cls._staged_service_key(path, attempt).get(SERVICE_KEY)
+        if key and not ServiceKey.read():
             try:
                 ServiceKey.write(key)
             except OSError as error:

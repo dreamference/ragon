@@ -1035,12 +1035,13 @@ class AccountsStore:
         """
         row = self._row(name)
         with self.db:
-            key = self._insert_key(row, key_name, time.time())
-            self.db.execute(
-                "INSERT INTO non_binding_keys (key_hash) VALUES (?)",
-                (self._hash(key),),
-            )
+            key = self._insert_plain_key(row, key_name)
         self.audit("key", row["username"], client, "ok")
+        return key
+
+    def _insert_plain_key(self, user: sqlite3.Row, name: str) -> str:
+        key = self._insert_key(user, name, time.time())
+        self.db.execute("INSERT INTO non_binding_keys (key_hash) VALUES (?)", (self._hash(key),))
         return key
 
     def _insert_key(self, user: sqlite3.Row, name: str, now: float) -> str:
@@ -1159,23 +1160,35 @@ class AccountsStore:
         except AccountsError:
             return self.create_user(name, secrets.token_urlsafe(24), service=True)
 
-    def first_node_key(self, node_id: str) -> str | None:
-        """Mints the service key of an approved node whose account never had one (AUTH §13).
+    def first_node_key(self, node_id: str, client: str = "node-pairing") -> str | None:
+        """Mints the service key of a node whose account never had one (AUTH §13).
 
-        Only for a pairing that an admin approved. A key that was revoked counts as well: what the
-        admin took away does not come back with a later pairing.
+        Only for a pairing that an admin approved, or an account that the caller has just made. A
+        key that was revoked counts as well: what the admin took away does not come back with a
+        later pairing.
+
+        Args:
+            node_id: The node's id.
+            client: The client kind for the audit line.
 
         Returns:
             The key, or None when the account has or had one.
 
         Raises:
-            AccountsError: When another caller has just minted it.
+            AccountsError: When the account was removed meanwhile.
         """
-        account = self.ensure_service_account(node_id)
-        had = self.db.execute(
-            "SELECT 1 FROM keys WHERE user_id = ? AND key_name = ?", (account["user_id"], KEY_NAME)
-        ).fetchone()
-        return None if had else self.mint_key(account["username"], KEY_NAME, "node-pairing")
+        name = self.ensure_service_account(node_id)["username"]
+        with self.db:
+            # Another program writes keys too: none may come and go between the look and the key.
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self._row(name)
+            if self.db.execute(
+                "SELECT 1 FROM keys WHERE user_id = ? AND key_name = ?", (row["user_id"], KEY_NAME)
+            ).fetchone():
+                return None
+            key = self._insert_plain_key(row, KEY_NAME)
+        self.audit("key", name, client, "ok")
+        return key
 
     @classmethod
     def service_name(cls, node_id: str) -> str:

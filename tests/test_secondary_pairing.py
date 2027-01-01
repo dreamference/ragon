@@ -572,17 +572,7 @@ def test_an_expired_request_for_a_service_key_leaves_the_node_with_its_primary(
     assert NodeSettings.pinned_primary() == PRIMARY_ID
 
 
-@pytest.mark.parametrize(
-    "keyed",
-    [
-        pytest.param(
-            False,
-            marks=pytest.mark.xfail(strict=True, reason="bug #6457: SSH access counts as the key"),
-        ),
-        True,
-    ],
-    ids=["no-key", "key"],
-)
+@pytest.mark.parametrize("keyed", [False, True], ids=["no-key", "key"])
 def test_an_expired_request_for_a_service_key_is_no_success_without_the_key(
     keyed, secondary, monkeypatch, capsys
 ):

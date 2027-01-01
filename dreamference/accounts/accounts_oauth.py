@@ -1599,8 +1599,8 @@ class AccountsOauth:
         existed = any(u["username"] == name for u in self.store.list_users())
         account = self.store.ensure_service_account(node_id)
         answer: dict[str, Any] = {"username": account["username"], "created": not existed}
-        if not existed:
-            answer["key"] = self.store.mint_key(account["username"], "node")
+        if not existed and (key := self.store.first_node_key(node_id, "admin")):
+            answer["key"] = key
         return (200 if existed else 201), {}, answer
 
     def register_forgejo(self, headers: dict[str, str], body: bytes) -> Answer:

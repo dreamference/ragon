@@ -1199,19 +1199,7 @@ def _kept_keys():
     return [file.name for file in folder.iterdir() if b"sk-ragon-" in file.read_bytes()]
 
 
-@pytest.mark.parametrize(
-    "moment",
-    [
-        pytest.param(
-            "answer",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="bug #6457: the key is kept before the pairing is confirmed",
-            ),
-        ),
-        "confirmation",
-    ],
-)
+@pytest.mark.parametrize("moment", ["answer", "confirmation"])
 @pytest.mark.parametrize("migrated", [True, False], ids=["follows", "alone"])
 def test_a_primary_chosen_during_the_completion_never_gets_the_former_ones_service_key(
     migrated, moment, completion_pair, monkeypatch
@@ -1238,7 +1226,6 @@ def test_a_primary_chosen_during_the_completion_never_gets_the_former_ones_servi
         assert ServiceKey.read() is None and _kept_keys() == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6457: the key is kept before the pairing is confirmed")
 def test_a_completion_whose_ssh_key_is_gone_for_good_leaves_no_service_key(
     completion_pair, monkeypatch
 ):
@@ -1254,7 +1241,6 @@ def test_a_completion_whose_ssh_key_is_gone_for_good_leaves_no_service_key(
 
 
 @pytest.mark.parametrize("resume", [False, True], ids=["again", "resumed"])
-@pytest.mark.xfail(strict=True, reason="bug #6457: the key is kept before the pairing is confirmed")
 def test_a_service_key_is_used_only_once_the_pairing_is_confirmed(
     resume, completion_pair, monkeypatch
 ):
@@ -1290,7 +1276,6 @@ def _mint_and_revoke_elsewhere(store, name):
     return True
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6457: the look and the new key are two steps")
 def test_a_first_service_key_is_looked_up_and_made_in_one_step(completion_pair, monkeypatch):
     store, node = completion_pair.service.store, completion_pair.secondary_id
     name = store.ensure_service_account(node)["username"]
@@ -1308,7 +1293,6 @@ def test_a_first_service_key_is_looked_up_and_made_in_one_step(completion_pair, 
     assert store.first_node_key(node) is None
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6457: the look and the new key are two steps")
 def test_a_node_that_registers_gets_no_key_beside_an_earlier_one(completion_pair, monkeypatch):
     store = completion_pair.service.store
     node = "88888888-8888-4888-8888-888888888888"
