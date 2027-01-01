@@ -54,12 +54,14 @@ def make_certificates(folder: Path):
     """A test CA and a server certificate for `localhost` / 127.0.0.1 signed by it."""
     (folder / "ca.cnf").write_text(
         "[req]\ndistinguished_name = name\nx509_extensions = ca\n[name]\n[ca]\n"
-        "basicConstraints = critical,CA:TRUE\nkeyUsage = critical,keyCertSign,cRLSign\n",
+        "basicConstraints = critical,CA:TRUE\nkeyUsage = critical,keyCertSign,cRLSign\n"
+        "subjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid:always\n",
         encoding="utf-8",
     )
     openssl(
         "req",
         "-x509",
+        "-sha256",
         "-newkey",
         "rsa:2048",
         "-nodes",
@@ -90,10 +92,12 @@ def make_certificates(folder: Path):
     )
     (folder / "ext").write_text(
         "subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n"
+        "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n"
     )
     openssl(
         "x509",
         "-req",
+        "-sha256",
         "-in",
         "server.csr",
         "-CA",

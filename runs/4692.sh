@@ -19,5 +19,6 @@ if [[ -z ${PYTHON:-} && -x .venv/bin/python ]]; then
     interpreter=.venv/bin/python
 fi
 "$interpreter" -m pytest -q \
-    tests/test_absent_tools.py::test_https_image_and_stand_in_primary_tests_handle_libressl_without_addext || exit 1
+    tests/test_absent_tools.py::test_https_image_and_stand_in_primary_tests_handle_libressl_without_addext \
+    tests/test_remote_conform_t1.py::test_the_server_certificate_passes_the_strict_check || exit 1
 result=PASS

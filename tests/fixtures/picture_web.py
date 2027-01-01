@@ -74,7 +74,10 @@ class PictureWeb:
     def certify(self, folder, name):
         """Serves over TLS with a certificate for `name`; its authority's file."""
         key, certificate = folder / "web.key", folder / "web.pem"
-        made = "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2"
+        # LibreSSL 2.8.3 refuses the curve as a `-pkeyopt`, so the key has a step of its own.
+        curve = "openssl ecparam -name prime256v1 -param_enc named_curve -genkey -noout"
+        subprocess.run([*curve.split(), "-out", key], check=True, capture_output=True)
+        made = "openssl req -x509 -new -sha256 -days 2"
         config = folder / "web.cnf"
         config.write_text(
             "[req]\ndistinguished_name = name\nx509_extensions = leaf\n[name]\n[leaf]\n"
@@ -83,7 +86,7 @@ class PictureWeb:
         )
         named = ["-subj", f"/CN={name}", "-config", config]
         subprocess.run(
-            [*made.split(), "-keyout", key, "-out", certificate, *named],
+            [*made.split(), "-key", key, "-out", certificate, *named],
             check=True,
             capture_output=True,
         )
