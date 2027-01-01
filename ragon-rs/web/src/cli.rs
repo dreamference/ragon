@@ -3577,6 +3577,7 @@ exit 0
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "bug #6975: the fixture uses a port another listener can take"]
     async fn serve_keeps_management_available_and_retains_due_runs_until_runner_is_executable() {
         check_deferred_runner_repair("deferred-runner-repair", None).await;
     }
@@ -3730,10 +3731,9 @@ for line in sys.stdin:
             max_retry: Duration::from_millis(50),
         };
 
-        let port = {
-            let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            probe.local_addr().unwrap().port()
-        };
+        // Keep the port held to reproduce another listener taking it between probe and bind.
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = occupied.local_addr().unwrap().port();
         let environment = Environment {
             codex_home: codex_home.clone(),
             home: home.clone(),
