@@ -1193,7 +1193,6 @@ def test_archived_signal_threads_move_or_are_listed_as_uncertain(tmp_path):
     assert (home / theirs).is_file() and not (root / theirs).exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6773: compressed rollouts are silently omitted")
 def test_admin_reports_an_uninspected_compressed_rollout(tmp_path, capsys):
     home = _home(tmp_path)
     rollout = home / _archive(home, UNNAMED_SIGNAL)

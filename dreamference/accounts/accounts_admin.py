@@ -492,6 +492,7 @@ class AccountsAdmin:
             "already": plan["already"] + ([] if args.dry_run else plan["finish"]),
             "finish": plan["finish"],
             "uncertain": plan["uncertain"],
+            "uninspected_rollouts": plan["uninspected_rollouts"],
             "owner_threads": [len(before["home"]["threads"]), len(after["home"]["threads"])],
             "root_threads": [len(before["root"]["threads"]), len(after["root"]["threads"])],
             "backup": str(backup) if plan["move"] and not args.dry_run else "",

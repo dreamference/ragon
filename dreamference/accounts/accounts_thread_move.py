@@ -219,7 +219,8 @@ class AccountsThreadMove:
 
         Returns:
             dict[str, Any]: `move` (ids), `already` (ids), `finish` (ids whose stopped removal
-            `finish` completes), `uncertain` (id, reason, created).
+            `finish` completes), `uncertain` (id, reason, created), and `uninspected_rollouts`
+            (relative paths of compressed rollouts whose origin could not be checked).
         """
         facts: dict[str, Any] = {
             "signal": cls._signal_threads(home),
@@ -244,7 +245,17 @@ class AccountsThreadMove:
         for thread in sorted(set(facts["signal"]) - set(take) - set(keep)):
             reason = "started by a Signal bridge but named by neither bridge"
             uncertain.append(cls._uncertain(facts, thread, reason))
-        return {"move": move, "already": already, "finish": finish, "uncertain": uncertain}
+        return {
+            "move": move,
+            "already": already,
+            "finish": finish,
+            "uncertain": uncertain,
+            "uninspected_rollouts": [
+                path.relative_to(home).as_posix()
+                for path in cls._session_paths(home, "rollout-*.jsonl.zst")
+                if path.is_file()
+            ],
+        }
 
     @classmethod
     @contextlib.contextmanager
