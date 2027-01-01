@@ -22,7 +22,6 @@ fn node_cli_child() {
 }
 
 #[test]
-#[ignore = "bug #5256: node help lists request where it is no command"]
 fn node_help_lists_request_only_when_enabled() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join(".config/dreamference/config.toml");
@@ -38,6 +37,22 @@ fn node_help_lists_request_only_when_enabled() {
         // Elsewhere than on Windows and macOS `request` is no command of `ragon node`.
         let listed = enabled && cfg!(any(windows, target_os = "macos"));
         assert_eq!(stdout.contains("ragon node request"), listed, "{stdout}");
+    }
+}
+
+#[test]
+fn node_usage_lists_request_only_where_it_is_a_command() {
+    use ragon_launcher::node::{usage_on, Request};
+
+    let request = ["request".to_string()];
+    for (no_python, switched_on, listed) in
+        [(true, true, true), (true, false, false), (false, true, false), (false, false, false)]
+    {
+        let usage = usage_on(no_python, switched_on);
+        assert_eq!(usage.contains("ragon node request"), listed, "{no_python} {switched_on}: {usage}");
+        // The help never names a command that the same machine answers with the help.
+        let known = Request::from_args_on(&request, no_python, false) != Request::Usage;
+        assert!(known || !listed, "{no_python} {switched_on}");
     }
 }
 

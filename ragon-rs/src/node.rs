@@ -625,11 +625,19 @@ const USAGE: &str = "Usage: ragon node [list [--json]]\n       \
                      ragon node pair <user@host> [port]   (on a client without ragon-admin: pair with a node over SSH)\n       \
                      ragon node unpair <node> [--local-only]   (end such a pairing; --local-only does not ask the node)";
 
-fn print_usage() {
-    println!("{USAGE}");
-    if crate::auth::user_feature("node_pairing_v2") {
-        println!("       ragon node request   (ask a primary to pair with this node)");
+/// The help of `ragon node`, with the machine given as in [`Request::from_args_on`]: `request` is a
+/// command only with `no_python` (Windows, macOS) and pairing by request switched on.
+pub fn usage_on(no_python: bool, pairing_by_request: bool) -> String {
+    let mut usage = USAGE.to_string();
+    if no_python && pairing_by_request {
+        usage.push_str("\n       ragon node request   (ask a primary to pair with this node)");
     }
+    usage
+}
+
+fn print_usage() {
+    let no_python = cfg!(any(windows, target_os = "macos"));
+    println!("{}", usage_on(no_python, crate::auth::user_feature("node_pairing_v2")));
 }
 
 /// What a node advertises: where it is, and the records that are not kept in `node.json`.
