@@ -43,11 +43,12 @@ try {
     await page.goto(link);
     await page.goto("/");
   }
+  // A fresh home opens the Welcome page some time after the composer, over the Send button. It ignores Escape.
+  const welcome = page.locator('[role="dialog"][aria-label="Welcome to Ragon"]');
+  await page.addLocatorHandler(welcome, () => welcome.getByRole("button", { name: "Not now" }).click());
   const composer = page.locator(".composer textarea");
   await composer.waitFor({ state: "visible", timeout: 120_000 });
   say({ step: "composer visible" });
-  const welcome = page.locator('[role="dialog"][aria-label="Welcome to Ragon"]');
-  if (await welcome.isVisible().catch(() => false)) await page.keyboard.press("Escape");
   const question = `Reply with exactly the single word ${word} and nothing else.`;
   const exactAnswer = timeout => exactAskAnswer(page, question, word, timeout);
   await composer.fill(question);
