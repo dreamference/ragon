@@ -3837,7 +3837,6 @@ impl Drop for Killed {
 }
 
 /// Whether `ragon-docs search` answers `query` with the passage `text` of the file `rel`.
-#[cfg(target_os = "linux")]
 fn search_finds(home: &Path, query: &str, rel: &str, text: &str) -> bool {
     let out = cli_command(home, &["search", query, "--json", "--k", "10"])
         .output()
