@@ -44,6 +44,17 @@ def _spec(
     return path
 
 
+
+@pytest.mark.xfail(strict=True, reason="bug #5069: release notes omit the runner removal")
+def test_0913_notes_explain_runner_removal_and_manual_client_setup(notes):
+    rendered = notes.render(Path(ROOT, "specs", "DREAMFERENCE_RELEASE_0.9.13.md"))
+    assert any(
+        "bundled external agent runners were removed" in line
+        and "entering the model server address" in line
+        for line in rendered.splitlines()
+    )
+
+
 def test_only_the_text_between_the_first_two_rules_is_taken(notes, tmp_path):
     path = _spec(tmp_path, "The description.\n")
     assert notes.render(path) == "The description.\n"
