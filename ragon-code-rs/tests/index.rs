@@ -3002,9 +3002,6 @@ fn lifecycle_rust_project(cli: &Cli) {
 
 #[test]
 #[cfg(target_os = "linux")]
-#[should_panic(
-    expected = "#7225: ordinary session did not rebuild the incompatible store at the same commit"
-)]
 fn index_lifecycle_same_commit_rebuilds_an_old_exact_store_layout() {
     let _env = env();
     let tools = plan::Tools::find();

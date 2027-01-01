@@ -221,7 +221,8 @@ fn exact_due(repo: &Repo, settings: &Settings, behind: u64) -> bool {
     if !trusted && decisions.iter().all(|s| !s.indexed) {
         return false;
     }
-    let manifest = crate::manifest::Manifest::load(&repo.scip_dir());
+    let scip_dir = repo.scip_dir();
+    let manifest = crate::manifest::Manifest::load(&scip_dir);
     let targets: Vec<plan::Target> = plan::detect(repo)
         .into_iter()
         .chain(plan::detect_in_submodules(repo, &decisions).0)
@@ -233,26 +234,30 @@ fn exact_due(repo: &Repo, settings: &Settings, behind: u64) -> bool {
                 && plan::untrusted_reason(repo, trusted, &decisions, t).is_none()
         })
         .any(|target| {
-            match manifest
+            let Some(entry) = manifest
                 .runs
                 .get(&index::store::key(target.indexer, &target.root))
-                .and_then(|e| e.commit.clone())
-            {
-                None => true,
-                Some(commit) => crate::paths::git(
-                    &repo.root,
-                    &[
-                        "rev-list",
-                        "--count",
-                        "--end-of-options",
-                        &format!("{commit}..HEAD"),
-                    ],
-                )
-                .ok()
-                .and_then(|n| n.trim().parse::<u64>().ok())
-                .map(|n| n > behind)
-                .unwrap_or(true),
-            }
+            else {
+                return true;
+            };
+            let Some(commit) = &entry.commit else {
+                return true;
+            };
+            let stale = crate::paths::git(
+                &repo.root,
+                &[
+                    "rev-list",
+                    "--count",
+                    "--end-of-options",
+                    &format!("{commit}..HEAD"),
+                ],
+            )
+            .ok()
+            .and_then(|n| n.trim().parse::<u64>().ok())
+            .is_none_or(|n| n > behind);
+            stale
+                || !crate::scip_store::manifest_store_path(&scip_dir, &entry.store)
+                    .is_some_and(|path| crate::scip_store::schema_readable(&path))
         })
 }
 

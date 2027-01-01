@@ -92,42 +92,66 @@ fn rebuild_hint() -> String {
     }
 }
 
+/// A store named by a manifest must be a regular file directly in the SCIP directory.
+pub(crate) fn manifest_store_path(scip_dir: &Path, name: &str) -> Option<PathBuf> {
+    let mut components = Path::new(name).components();
+    if !matches!(components.next(), Some(std::path::Component::Normal(_)))
+        || components.next().is_some()
+    {
+        return None;
+    }
+    let path = scip_dir.join(name);
+    std::fs::symlink_metadata(&path)
+        .is_ok_and(|metadata| metadata.is_file())
+        .then_some(path)
+}
+
+/// Checks the store layout for session admission without loading its documents.
+pub(crate) fn schema_readable(path: &Path) -> bool {
+    open_schema(path).is_ok()
+}
+
+fn open_schema(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening {}", path.display()))?;
+    conn.busy_timeout(Duration::from_secs(2))?;
+    let fingerprint = schema_fingerprint(&conn)?;
+    if fingerprint != SCHEMA_FINGERPRINT {
+        bail!(
+            "{} was written by a scip CLI this ragon-code does not know (schema {}); {}",
+            path.display(),
+            &fingerprint[..12],
+            rebuild_hint()
+        );
+    }
+    // The fingerprint leaves ragon-code's own tables out, and a store shipped in a clone could
+    // make one a view (a recursive one never ends) or a virtual table: they must be exactly
+    // what `postprocess` writes.
+    let own = own_schema(&conn)?;
+    if own.is_empty() {
+        bail!(
+            "{} has not been post-processed; {}",
+            path.display(),
+            rebuild_hint()
+        );
+    }
+    if own != expected_own_schema()? {
+        bail!(
+            "{} holds ragon-code tables this ragon-code did not write; {}",
+            path.display(),
+            rebuild_hint()
+        );
+    }
+    Ok(conn)
+}
+
 impl ScipStore {
     /// Opens a store read-only and checks its fingerprint.
     pub fn open(path: &Path, entry: RunEntry) -> Result<ScipStore> {
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .with_context(|| format!("opening {}", path.display()))?;
-        conn.busy_timeout(Duration::from_secs(2))?;
-        let fingerprint = schema_fingerprint(&conn)?;
-        if fingerprint != SCHEMA_FINGERPRINT {
-            bail!(
-                "{} was written by a scip CLI this ragon-code does not know (schema {}); {}",
-                path.display(),
-                &fingerprint[..12],
-                rebuild_hint()
-            );
-        }
-        // The fingerprint leaves ragon-code's own tables out, and a store shipped in a clone could
-        // make one a view (a recursive one never ends) or a virtual table: they must be exactly
-        // what `postprocess` writes.
-        let own = own_schema(&conn)?;
-        if own.is_empty() {
-            bail!(
-                "{} has not been post-processed; {}",
-                path.display(),
-                rebuild_hint()
-            );
-        }
-        if own != expected_own_schema()? {
-            bail!(
-                "{} holds ragon-code tables this ragon-code did not write; {}",
-                path.display(),
-                rebuild_hint()
-            );
-        }
+        let conn = open_schema(path)?;
         let docs = {
             let mut stmt = conn.prepare("SELECT relative_path FROM documents")?;
             let docs = stmt
