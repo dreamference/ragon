@@ -103,6 +103,7 @@ def test_a_refusal_without_a_thread_is_closed(monkeypatch: pytest.MonkeyPatch) -
         srv.process_request(conn, CLIENT_ADDR)
     shutdown.assert_called_once_with(conn)
 
+
 def test_process_request_releases_lock_on_base_exception(monkeypatch: pytest.MonkeyPatch) -> None:
     srv = _server(monkeypatch)
     monkeypatch.setattr(
