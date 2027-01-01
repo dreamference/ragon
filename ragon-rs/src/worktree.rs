@@ -523,7 +523,7 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
         pending_apply: None,
     };
     if let Err(err) = session.write() {
-        remove(&session);
+        let _ = lock_apply(&session.home).and_then(|_lock| remove_locked(&session));
         return Err(format!("the session record could not be written ({err})"));
     }
     let dirty = git_text(&source, &["status", "--porcelain"]).is_some_and(|status| !status.is_empty());
@@ -546,6 +546,19 @@ fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
         if session.has_live_user(true) {
             continue;
         }
+        let _lock = match lock_apply(&session.home) {
+            Ok(lock) => lock,
+            Err(error) => {
+                if here.as_deref() == Some(session.source.as_path()) {
+                    held.push(format!("Worktree session {} is kept: {error}", session.id));
+                }
+                continue;
+            }
+        };
+        let Some(session) = Session::read(&session.home) else { continue };
+        if session.in_use_elsewhere() || session.pid == std::process::id() {
+            continue;
+        }
         let ours = here.as_deref() == Some(session.source.as_path());
         if session.checkout.is_dir() && has_changes(&session) {
             changed += usize::from(ours);
@@ -553,7 +566,10 @@ fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
         }
         match held_by(&session).or_else(|| left_staged(&session)).or_else(|| left_with_commits(&session)) {
             // Also of another repository: without its record the session is not named again.
-            None => held.extend(remove(&session).map(|stays| format!("Removed worktree session {}. {stays}", session.id))),
+            None => match remove_locked(&session) {
+                Ok(stays) => held.extend(stays.map(|stays| format!("Removed worktree session {}. {stays}", session.id))),
+                Err(error) => held.push(format!("Worktree session {} is kept: {error}", session.id)),
+            },
             Some(held_by) if ours => {
                 held.push(format!("Worktree session {} is kept: {}", session.id, held_by.reason));
                 held.extend(held_by.steps);
@@ -746,15 +762,24 @@ fn keep_commit(session: &Session, commit: &str) -> Result<String, String> {
         .ok_or_else(|| format!("its commit {} could not be kept as {reference}", short(commit)))
 }
 
-/// Removes what a session made: its worktree, its branch and its record, and its folder once that is
+fn lock_apply(home: &Path) -> Result<std::fs::File, String> {
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(home.join(APPLY_LOCK))
+        .map_err(|error| format!("Could not open the Apply lock: {error}."))?;
+    lock.lock().map_err(|error| format!("Could not lock Apply: {error}."))?;
+    Ok(lock)
+}
+
+/// With the Apply lock held, removes the record, worktree, branch and folder once that is
 /// empty. Anything else in there stays, a checkout the user renamed for one; answers a line that names
 /// the folder then. Not with `git worktree prune`, which is for the whole repository: it drops the git
 /// data of every worktree whose folder is gone.
-fn remove(session: &Session) -> Option<String> {
-    // Not while an Apply of this session runs. Without its folder there is no Apply to wait for.
-    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(session.home.join(APPLY_LOCK)).ok();
-    if let Some(lock) = &lock {
-        let _ = lock.lock();
+fn remove_locked(session: &Session) -> Result<Option<String>, String> {
+    // A waiter must see that the session is gone, even if it already opened the lock file.
+    match std::fs::remove_file(session.home.join(RECORD)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Could not remove the session record: {error}.")),
     }
     unpin_receipts(session);
     let checkout = session.checkout.to_string_lossy();
@@ -768,13 +793,12 @@ fn remove(session: &Session) -> Option<String> {
     let _ = remove_entry();
     let _ = git(&repository, &["branch", "-D", &session.branch], None);
     let names = || std::fs::read_dir(&session.home).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
-    for name in names().filter(|name| name == RECORD || user_pid(name).is_some() || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
+    for name in names().filter(|name| user_pid(name).is_some() || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
         let _ = std::fs::remove_file(session.home.join(name));
     }
     // Last, with the record gone: an Apply that waits for it then finds no session.
     let _ = std::fs::remove_file(session.home.join(APPLY_LOCK));
-    drop(lock);
-    match std::fs::remove_dir(&session.home) {
+    Ok(match std::fs::remove_dir(&session.home) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
             let mut left: Vec<String> = names().collect();
             left.sort();
@@ -782,7 +806,7 @@ fn remove(session: &Session) -> Option<String> {
             Some(format!("The folder {} stays: {what}. Move what you need out of it, then delete it.", session.home.display()))
         }
         _ => None,
-    }
+    })
 }
 
 /// `-c tui.status_line=[…]` ahead of the user's own arguments, for a TUI session whose user has
@@ -1075,10 +1099,7 @@ fn apply_session_with(session: Session, into: &Path, after_apply: impl FnOnce())
 }
 
 fn apply_session_locked(session: Session, into: &Path, after_apply: impl FnOnce()) -> Result<Vec<String>, Vec<String>> {
-    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
-        .open(session.home.join(APPLY_LOCK))
-        .map_err(|error| vec![format!("Could not open the Apply lock: {error}.")])?;
-    lock.lock().map_err(|error| vec![format!("Could not lock Apply: {error}.")])?;
+    let _lock = lock_apply(&session.home).map_err(|error| vec![error])?;
     let mut session = Session::read(&session.home).ok_or_else(|| vec!["Could not read the session record.".into()])?;
     let into = git_text(into, &["rev-parse", "--show-toplevel"]).map_or_else(|| into.to_path_buf(), PathBuf::from);
     if let Some(receipt) = session.pending_apply.take() {
@@ -1284,6 +1305,14 @@ fn apply_between_with(
 /// stay); otherwise the worktree, its branch and its folder are removed, unless another git
 /// repository is in it. Either way refused while only the index has a staged version.
 fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
+    let _lock = match lock_apply(&session.home) {
+        Ok(lock) => lock,
+        Err(error) => return (vec![format!("Not discarded: {error}")], 1),
+    };
+    let Some(session) = Session::read(&session.home) else {
+        return (vec!["Not discarded: could not read the session record.".into()], 1);
+    };
+    let session = &session;
     if !in_session && session.in_use_elsewhere() {
         return (vec![format!("Session {} is still running (pid {}): discard it from that session, with /worktree discard.", session.id, session.pid)], 1);
     }
@@ -1327,7 +1356,13 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
             }
         }
     } else {
-        let stays = remove(session);
+        let stays = match remove_locked(session) {
+            Ok(stays) => stays,
+            Err(error) => {
+                lines.insert(0, format!("Not discarded: {error}"));
+                return (lines, 1);
+            }
+        };
         lines.insert(0, format!("Discarded session {}: its worktree and branch {} are removed.", session.id, session.branch));
         lines.extend(stays);
     }
