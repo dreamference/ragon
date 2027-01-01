@@ -1344,9 +1344,11 @@ class NodeServe:
             from cryptography.hazmat.primitives.serialization import Encoding
 
             from dreamference.vllm_server.model_gate import GATE_DIR
-            from dreamference.vllm_server.model_gate_tls import SERVER_CERT, STAGED_DIR
+            from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
-            path = GATE_DIR / STAGED_DIR / SERVER_CERT
+            path = ModelGateTls.staged_leaf_path(GATE_DIR)
+            if path is None:
+                return None
             flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
             with os.fdopen(os.open(path, flags), "rb") as source:
                 if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):

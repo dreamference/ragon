@@ -187,6 +187,19 @@ class ModelGateTls:
             except (OSError, ValueError):
                 return
 
+    @classmethod
+    def staged_leaf_path(cls, gate_dir: Path) -> Path | None:
+        """Find the public leaf in the committed staged generation or legacy directory."""
+        folder = gate_dir / STAGED_DIR
+        snapshot = next(cls.snapshots(folder), None)
+        if snapshot is None:
+            return None
+        # Only the writer's compatibility link denotes a published leaf. Open
+        # the leaf in the pinned snapshot so the caller can refuse symlinks.
+        if snapshot != folder and (folder / SERVER_CERT).readlink() != Path(CURRENT) / SERVER_CERT:
+            return None
+        return snapshot / SERVER_CERT
+
     @staticmethod
     def _flush_directory(folder: Path) -> None:
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
@@ -603,6 +616,17 @@ class ModelGateTls:
         return ":".join(digest[i : i + 2] for i in range(0, len(digest), 2))
 
     @classmethod
+    def _tls_candidates(cls, folder: Path) -> Iterator[Path]:
+        epoch = int(datetime.datetime.now(datetime.UTC).timestamp())
+        outside_window = []
+        for snapshot in cls.snapshots(folder):
+            if cls._valid_at(snapshot, epoch):
+                yield snapshot
+            else:
+                outside_window.append(snapshot)
+        yield from outside_window
+
+    @classmethod
     def server_context(cls, folder: str | Path) -> ssl.SSLContext | None:
         """The gate's TLS context, from `server.pem` and `server.key` in `folder`.
 
@@ -622,19 +646,9 @@ class ModelGateTls:
             context.load_cert_chain(str(snapshot / SERVER_CERT), str(snapshot / SERVER_KEY))
             return context
 
-        def candidates() -> Iterator[Path]:
-            epoch = int(datetime.datetime.now(datetime.UTC).timestamp())
-            outside_window = []
-            for snapshot in cls.snapshots(root):
-                if cls._valid_at(snapshot, epoch):
-                    yield snapshot
-                else:
-                    outside_window.append(snapshot)
-            yield from outside_window
-
         current = None
         generation = None
-        for snapshot in candidates():
+        for snapshot in cls._tls_candidates(root):
             with contextlib.suppress(OSError):
                 cert = (snapshot / SERVER_CERT).stat()
                 current = load(snapshot)
@@ -647,7 +661,7 @@ class ModelGateTls:
             connection: ssl.SSLObject | ssl.SSLSocket, _name: str | None, _context: ssl.SSLContext
         ) -> None:
             nonlocal current, generation
-            for snapshot in candidates():
+            for snapshot in cls._tls_candidates(root):
                 with contextlib.suppress(OSError):
                     cert = (snapshot / SERVER_CERT).stat()
                     if generation is None or (
