@@ -11,6 +11,7 @@ import messenger_node
 import pytest
 from messenger_node import HOLD, TelegramApi, until
 from messenger_signal_phone import SignalPhone, start_signal
+from test_messenger_bound_round_trip import NOT_PAIRED, OTHER_PHONE
 from test_messenger_secondary import status_of
 
 pytestmark = pytest.mark.installed_binary
@@ -36,6 +37,10 @@ def test_bound_mode_and_airgap_fail_closed(claim, tmp_path):
         port = claim()
         node.start_telegram(telegram, port)
         telegram.wait_for_poll()
+        stranger = node.question()
+        telegram.say(stranger, user=OTHER_PHONE)
+        telegram.wait_for(NOT_PAIRED, user=OTHER_PHONE)
+        assert not node.model_read(stranger)
         node.server.gate_open.set()
         node.wait_for_log("the web gate answered after the bind")
         kept = node.question(HOLD)
