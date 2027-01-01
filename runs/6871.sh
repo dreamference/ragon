@@ -20,5 +20,5 @@ cargo test -j "${CARGO_BUILD_JOBS:-4}" --manifest-path "$fixture/source/ragon-rs
 expect_cargo_pass "$log" "$name" || exit 1
 prepare_run_python || exit 1
 cd "$RUN_REPO"
-run_pytest 3 tests/test_messenger_secondary.py -k "not left_on" || exit 1
+run_pytest 4 tests/test_messenger_secondary.py || exit 1
 finish_run
