@@ -45,7 +45,6 @@ fn run_args(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "bug #5439"]
 fn the_supervisor_tells_systemd_that_it_is_ready_and_alive() {
     let _environment = ENVIRONMENT.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, path, socket) = systemd("alive");
@@ -79,7 +78,6 @@ impl ragon_supervisor::cli::NodeHooks for Hangs {
 
 /// The sign of life is the main loop's own: systemd must not hear it from a supervisor that hangs.
 #[test]
-#[ignore = "bug #5439"]
 fn a_main_loop_that_hangs_gives_no_sign_of_life() {
     let _environment = ENVIRONMENT.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, path, socket) = systemd("hangs");

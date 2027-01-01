@@ -701,6 +701,29 @@ fn loopback_args(mut args: Vec<String>, port: u16) -> Vec<String> {
     args
 }
 
+/// One message to systemd, where it asks for them (`Type=notify`, `WatchdogSec=`): only then is
+/// `NOTIFY_SOCKET` set. Never waits: a full socket loses this message, and the next pass sends again.
+#[cfg(target_os = "linux")]
+fn tell_systemd(message: &str) -> std::io::Result<()> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram};
+
+    let Some(name) = std::env::var_os("NOTIFY_SOCKET") else { return Ok(()) };
+    let address = match name.as_bytes().strip_prefix(b"@") {
+        Some(name) => SocketAddr::from_abstract_name(name)?,
+        None => SocketAddr::from_pathname(&name)?,
+    };
+    let socket = UnixDatagram::unbound()?;
+    socket.set_nonblocking(true)?;
+    socket.send_to_addr(message.as_bytes(), &address).map(drop)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tell_systemd(_message: &str) -> std::io::Result<()> {
+    Ok(())
+}
+
 fn supervise_engine(
     opts: &Options,
     stop: &AtomicBool,
@@ -797,7 +820,12 @@ fn supervise_engine(
         .ok();
     let mut engine_was_healthy = false;
     let mut canary: Option<std::sync::mpsc::Receiver<Result<Duration, String>>> = None;
+    if let Err(e) = tell_systemd("READY=1") {
+        say(&format!("systemd was not told that the supervisor is ready: {e}"));
+    }
     'supervision: loop {
+        // From this loop and no other thread: when it hangs, systemd ends the supervisor.
+        let _ = tell_systemd("WATCHDOG=1");
         if stop.load(Ordering::SeqCst) || stop_file.exists() {
             fleet.stop_all();
             crate::sidecar_run::write_status(&opts.state_dir, &fleet, Instant::now(), &mut fleet_lines);
