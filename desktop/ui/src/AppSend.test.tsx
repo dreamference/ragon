@@ -492,12 +492,12 @@ describe("App", () => {
  */
 const SHEETS = { id: "sheets@team", name: "sheets", installed: true, enabled: true, keywords: [] };
 
-async function openChat({ prefs = {}, turns = [] as unknown[], plugins = [SHEETS] } = {}) {
+async function openChat({ prefs = {}, turns = [] as unknown[], plugins = [SHEETS], models = [] as unknown[] } = {}) {
   const queue: { id: string; input: unknown; clientUserMessageId: string }[] = [];
   const stored: Record<string, unknown> = { welcomed: true, ...prefs };
   let queued = 0;
   window.location.hash = "#work";
-  const requests = fakeBridge();
+  const requests = fakeBridge({ answers: { "model/list": { data: models } } });
   const bridge = window.electronBridge!;
   const answer = bridge.sendMessageFromView;
   const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
@@ -579,6 +579,18 @@ async function addMenuItem(label: string): Promise<void> {
 }
 
 describe("The composer in the window", () => {
+  it("declines picture attachments when the node reports text-only input", async () => {
+    const chat = await openChat({ models: [{ ...MODEL, inputModalities: ["text"] }] });
+    await vi.waitFor(() => expect(chat.requests.some((request) => request.method === "model/list")).toBe(true));
+    await choose(["photo.png"]);
+    expect(host.querySelector(".attachment-name")).toBeNull();
+    expect(host.querySelector(".toast.notice")?.textContent).toContain("The served model reads text only.");
+    await chat.write("hello");
+    await chat.press("Enter");
+    await vi.waitFor(() => expect(chat.sent("turn/start")).toHaveLength(1));
+    expect(JSON.stringify(chat.sent("turn/start"))).not.toContain("localImage");
+  });
+
   it("unsupported_image_drop_offers_working_alternatives (#6500)", async () => {
     const chat = await openChat();
     window.ragonWindowType = "web";
