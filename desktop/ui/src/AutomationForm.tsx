@@ -81,17 +81,17 @@ export function AutomationForm(props: AutomationFormProps) {
   const zoneKnown = props.timezone !== null;
   // Validate the rule even when the owner cannot supply a zone for its preview.
   const tz = props.timezone ?? (zoneKnown ? localTimezone() : "UTC");
-  const baseNow = props.nowMs ?? Date.now();
-  const createdMs = file?.created_at ?? baseNow;
 
+  // The time is read with the rule, not on every render: the next runs of an old heartbeat take a while.
   const schedulePreview = useMemo(() => {
     try {
+      const now = props.nowMs ?? Date.now();
       const floor = file?.kind === "heartbeat" ? 5 : null;
       const result = previewRrule({
         rrule: effectiveRrule,
         timezone: tz,
-        createdAtMs: createdMs,
-        afterMs: baseNow,
+        createdAtMs: file?.created_at ?? now,
+        afterMs: now,
         limit: 5,
         floorMinutes: floor,
       });
@@ -99,7 +99,7 @@ export function AutomationForm(props: AutomationFormProps) {
     } catch (err) {
       return { ok: false as const, error: (err as Error).message };
     }
-  }, [effectiveRrule, tz, createdMs, baseNow, file?.kind]);
+  }, [effectiveRrule, tz, file?.created_at, props.nowMs, file?.kind]);
 
   const toggleProject = (folder: string) => {
     setCwds((prev) => (prev.includes(folder) ? prev.filter((item) => item !== folder) : prev.length < 10 ? [...prev, folder] : prev));

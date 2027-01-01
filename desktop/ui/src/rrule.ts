@@ -392,6 +392,26 @@ export function localToUtcMs(target: LocalDateTime, timeZone: string): number {
   return nominal - offBefore + target.second * 1000;
 }
 
+/**
+ * `localToUtcMs` for many slots in order, each given with its wall-clock time as epoch ms. On a civil day
+ * with one offset, from six hours before it to six hours after it, the offset is asked for once.
+ */
+function slotResolver(timeZone: string): (loc: LocalDateTime, civilMs: number) => number {
+  const dayMs = 86_400_000;
+  const offsetAt = (utcMs: number): number => localTupleMs(utcToLocal(utcMs, timeZone)) - utcMs;
+  let knownDay: number | null = null;
+  let offset: number | null = null;
+  return (loc, civilMs) => {
+    const day = Math.floor(civilMs / dayMs);
+    if (day !== knownDay) {
+      knownDay = day;
+      const first = offsetAt(day * dayMs - 6 * 3600_000);
+      offset = first === offsetAt((day + 1) * dayMs + 6 * 3600_000) ? first : null;
+    }
+    return offset === null ? localToUtcMs(loc, timeZone) : civilMs - offset;
+  };
+}
+
 export function formatUtcIso(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
@@ -596,6 +616,7 @@ export function previewRrule(options: {
       const matchesTime = (loc: LocalDateTime) =>
         (!parsed.byHour || parsed.byHour.includes(loc.hour)) &&
         (!parsed.byMinute || parsed.byMinute.includes(loc.minute));
+      const toUtcMs = slotResolver(effectiveTz);
       let startStep = 0;
       let skipped = 0;
       if (parsed.count === null && options.afterMs > anchorMs) {
@@ -632,7 +653,7 @@ export function previewRrule(options: {
           i = Math.ceil((nextDay - base) / stepMs);
           continue;
         }
-        if (matchesTime(loc) && acceptPeriodCandidates([localToUtcMs(loc, effectiveTz)])) break;
+        if (matchesTime(loc) && acceptPeriodCandidates([toUtcMs(loc, base + i * stepMs)])) break;
         i++;
       }
     } else {
