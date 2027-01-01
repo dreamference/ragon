@@ -2219,7 +2219,7 @@ it.each(["the chat", "the queue", "neither", "a longer queue", "no answer"])("as
   expect(errors).toEqual(where === "neither" ? [expect.stringContaining("before it had")] : where === "no answer" || where === "a longer queue" ? [expect.stringContaining("cannot be told")] : []);
 });
 
-it.fails("finds a message that goes from the server's queue to the chat between the two looks (#7013)", async () => {
+it("finds a message that goes from the server's queue to the chat between the two looks (#7013)", async () => {
   let looks = 0;
   const errors = await takeAfterRestart((method) => {
     const started = looks++ > 0;
@@ -2228,7 +2228,7 @@ it.fails("finds a message that goes from the server's queue to the chat between 
   expect(errors).toEqual([]);
 });
 
-it.fails("does not say that a message never arrived while a turn runs that may have it (#7013)", async () => {
+it("does not say that a message never arrived while a turn runs that may have it (#7013)", async () => {
   // The server takes it out of its queue when the turn starts, a moment before the turn has it.
   const errors = await takeAfterRestart((method) => method === "thread/read" ? turnsWith(null, "active") : queueWith());
   expect(errors).toEqual([expect.stringContaining("cannot be told")]);

@@ -194,7 +194,7 @@ async function takeDuringLookUp(more: Partial<QueuedMessage> = {}) {
   return { taking, answer };
 }
 
-it.fails.each([["its page is loaded again", "1", () => hub.pageGone("1")], ["another window takes the composer", "2", takeOver]] as const)(
+it.each([["its page is loaded again", "1", () => hub.pageGone("1")], ["another window takes the composer", "2", takeOver]] as const)(
   "gives a message once, to the page with the composer, when during the look-up %s (#7013)", async (_, now, change) => {
     const { taking, answer } = await takeDuringLookUp();
     change();

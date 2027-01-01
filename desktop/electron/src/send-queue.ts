@@ -91,6 +91,8 @@ export class SendQueues {
   /** The turn each chat's last message started, until it ends; and the last one that ended, as its answer may come after that. */
   private readonly turns = new Map<string, string>();
   private readonly ended = new Map<string, string>();
+  /** How many pages of a window are gone: with its id, which page it is. */
+  private readonly pages = new Map<string, number>();
   private serverUp = true;
   private count = 0;
   /** Whether everything since the queue was empty last was sent. */
@@ -167,36 +169,37 @@ export class SendQueues {
     const unsure = error !== undefined && (entry.state === "unsure" || entry.state === "asked");
     if (error === undefined || entry.state === "accepted") this.end(entry);
     else this.end(entry, error, unsure);
-    const back = this.ready(window, false).map(({ message, error: why }) => ({ ...message, error: why }));
+    const mine = this.ready(window, false);
+    this.returned = this.returned.filter((one) => !mine.includes(one));
+    const back = mine.map(({ message, error: why }) => ({ ...message, error: why }));
     this.tell();
     return { back, unsure };
   }
 
   /** Gives a window what came back for it; what the server may have is looked up first. */
   private async take(window: string, lookUp: LookUp): Promise<ReturnedMessage[]> {
-    const taken = this.ready(window, this.serverUp);
-    const found = await Promise.all(taken.map(async ({ message, unsure }) =>
+    const page = this.pages.get(window);
+    const asked = this.ready(window, this.serverUp);
+    const found = await Promise.all(asked.map(async ({ message, unsure }) =>
       (unsure && message.chat !== null && message.message ? lookUp(message.chat, message.id).catch(() => null) : unsure ? null : false)));
-    const left = taken.flatMap((back, index) => (found[index] === true ? []
-      : [{ ...back, unsure: false, error: !back.unsure ? back.error : found[index] === null ? MAYBE_SENT : NOT_RECEIVED }]));
-    if (!this.windows.open(window)) {
-      this.returned.unshift(...left);
-      this.tell();
-      return [];
-    }
-    return left.map(({ message, error }) => ({ ...message, error }));
+    // They stayed in `returned`: the page may be gone by now, or the composer in another window, which takes them then.
+    const here = this.windows.open(window) && this.pages.get(window) === page;
+    return asked.flatMap((back, index) => {
+      const had = found[index] === true;
+      if (!this.returned.includes(back) || !(had || (here && this.goesTo(back) === window))) return [];
+      this.returned.splice(this.returned.indexOf(back), 1);
+      return had ? [] : [{ ...back.message, error: !back.unsure ? back.error : found[index] === null ? MAYBE_SENT : NOT_RECEIVED }];
+    });
   }
 
   /** Whether something came back that this window is the one to take. */
   waitsFor(window: string): boolean {
-    return this.returned.some((back) => this.goesTo(back) === window && (!back.unsure || this.serverUp));
+    return this.ready(window, this.serverUp).length > 0;
   }
 
-  /** Takes out of `returned` what goes to `window`. */
+  /** What of `returned` goes to `window`. */
   private ready(window: string, unsure: boolean): Back[] {
-    const taken = this.returned.filter((back) => this.goesTo(back) === window && (unsure || !back.unsure));
-    this.returned = this.returned.filter((back) => !taken.includes(back));
-    return taken;
+    return this.returned.filter((back) => this.goesTo(back) === window && (unsure || !back.unsure));
   }
 
   /** The window that gets a message back: the one with its chat's composer, else its own, else for a new chat the one in front. */
@@ -306,6 +309,7 @@ export class SendQueues {
    * what is on its way waits for the server's answer.
    */
   closed(window: string): void {
+    this.pages.set(window, (this.pages.get(window) ?? 0) + 1);
     // The last ones first: none of them gets a turn that its window cannot use.
     for (const entry of [...this.entries.values()].reverse()) {
       if (entry.window !== window) continue;
