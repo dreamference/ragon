@@ -1,12 +1,30 @@
 """The node's own certificate authority and the gate's TLS (specs/DREAMFERENCE_AUTH.md §6).
 
-Each node gets a self-signed CA, created once and never rewritten (rotation is a later item), and
-a server certificate for its names signed by it, under `~/.local/share/dreamference/tls/`, keys
-mode 0600. The gate on the model port and `ragon web` serve that certificate.
+Disk protocol for the Python gate and Rust web writer (spec §5, steps 6 and 7):
 
-The host creates the files (`ensure`, with the `cryptography` package, imported only there); the
-gate's container imports this file too, for the TLS context and the first-byte sniff, so at
-import it uses the standard library only.
+* Hold an exclusive OS file lock on `generation.lock` across the due check and publication.
+  Open it read/append, create mode 0600. On Unix use flock, as Rust File::lock does. Never
+  replace or remove the lock inode. The host TLS directory and the gate's staged TLS
+  directory have separate locks; staging reads an immutable snapshot of the host.
+* A generation lives at `generations/<uuid hex>`, mode 0700. It contains `ca.pem`,
+  `ca.key` (host only), `server.pem` and `server.key`, mode 0600. `validity` holds
+  the inclusive intersection of the certificate dates as two Unix seconds on one line.
+  Optional `previous` holds the previous committed generation's basename and a newline.
+* Write each file via `.<name>.new`, flush it and rename it into the generation. Check
+  the keys and chain, then flush the generation directory and its parent. Rename a
+  relative symlink from `.current.new` to `current`, then flush the TLS directory.
+  On a flush error restore the previous link prepared at `.current.rollback` (or
+  remove the first publication). A reader resolves `current` once
+  and opens all files inside that snapshot. Ignore directories unreachable through
+  `current` and `previous`; a process may have stopped before publishing them. Try
+  the previous checked snapshot if the current one cannot load or is future-dated.
+* Without `current`, validate the last release's flat files in place. Adopt a working
+  flat set without issuing anything. Keep flat filenames for existing callers using
+  relative links through `current`, repairing the links under the lock after a stop.
+* `last-look` is an atomically replaced line of two integers: UTC seconds and 0/1
+  (whether one backward look has already been held against that timestamp).
+
+The gate's container imports this module without third-party packages.
 """
 
 import asyncio
@@ -14,13 +32,20 @@ import contextlib
 import datetime
 import hashlib
 import ipaddress
+import logging
 import os
 import select
-import shutil
 import socket
 import ssl
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
+
+if TYPE_CHECKING:
+    from cryptography import x509
+
+_LOG = logging.getLogger(__name__)
 
 CA_CERT: Final[str] = "ca.pem"
 CA_KEY: Final[str] = "ca.key"
@@ -32,7 +57,14 @@ STAGED_FILES: Final[tuple[str, ...]] = (SERVER_KEY, CA_CERT, SERVER_CERT)
 STAGED_DIR: Final[str] = "tls"
 PRIVATE_MODE: Final[int] = 0o600
 PRIVATE_DIR_MODE: Final[int] = 0o700
-CA_DAYS: Final[int] = 3650
+HOST_FILES: Final[tuple[str, ...]] = (CA_KEY, *STAGED_FILES)
+GENERATIONS: Final[str] = "generations"
+CURRENT: Final[str] = "current"
+GENERATION_NAME_LENGTH: Final[int] = 32
+GENERATION_NAME_CHARS: Final[str] = "0123456789abcdef"
+# Earliest build of this generation protocol.
+BUILD_NOT_BEFORE: Final[int] = 1798761600  # 2027-01-01 UTC
+CA_YEARS: Final[int] = 30
 SERVER_DAYS: Final[int] = 825
 # A server certificate this close to its end is issued again (by the same CA).
 RENEW_DAYS: Final[int] = 30
@@ -104,7 +136,8 @@ class ModelGateTls:
         if not node_id:
             return None
         try:
-            leaf = x509.load_pem_x509_certificate((cls.directory() / SERVER_CERT).read_bytes())
+            folder = next(cls.snapshots(cls.directory()), cls.directory())
+            leaf = x509.load_pem_x509_certificate((folder / SERVER_CERT).read_bytes())
             covered = leaf.extensions.get_extension_for_class(
                 x509.SubjectAlternativeName
             ).value.get_values_for_type(x509.DNSName)
@@ -114,32 +147,223 @@ class ModelGateTls:
         ours = [name for name in covered if name.startswith(starts) and not name.endswith(".local")]
         return ours[0] if ours else None
 
+    @staticmethod
+    @contextlib.contextmanager
+    def generation_lock(folder: Path) -> Iterator[None]:
+        """Use the same interprocess lock as the web writer."""
+        import fcntl
+
+        if not folder.is_dir():
+            folder.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+        fd = os.open(folder / "generation.lock", os.O_RDWR | os.O_APPEND | os.O_CREAT, PRIVATE_MODE)
+        with os.fdopen(fd, "ab") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if folder.stat().st_mode & 0o077:
+                folder.chmod(PRIVATE_DIR_MODE)
+            yield
+
+    @staticmethod
+    def snapshots(folder: Path) -> Iterator[Path]:
+        """Walk committed snapshots newest first, or yield the flat legacy directory."""
+        try:
+            target = (folder / CURRENT).readlink()
+        except FileNotFoundError:
+            yield folder
+            return
+        if target.parent != Path(GENERATIONS):
+            return
+        seen = set()
+        name = target.name
+        while len(name) == GENERATION_NAME_LENGTH and all(
+            char in GENERATION_NAME_CHARS for char in name
+        ):
+            if name in seen:
+                return
+            seen.add(name)
+            snapshot = folder / GENERATIONS / name
+            yield snapshot
+            try:
+                name = (snapshot / "previous").read_text(encoding="ascii").strip()
+            except (OSError, ValueError):
+                return
+
+    @staticmethod
+    def _flush_directory(folder: Path) -> None:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _write_durable(path: Path, data: bytes) -> None:
+        temporary = path.with_name(f".{path.name}.new")
+        with contextlib.suppress(FileNotFoundError):
+            temporary.unlink()
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_MODE)
+        with os.fdopen(fd, "wb", buffering=0) as handle:
+            remaining = memoryview(data)
+            while remaining:
+                written = os.write(handle.fileno(), remaining)
+                if written == 0:
+                    raise OSError("short write while preparing node TLS")
+                remaining = remaining[written:]
+            os.fsync(handle.fileno())
+        temporary.replace(path)
+
     @classmethod
-    def ensure(cls, directory: Path | None = None, names: list[str] | None = None) -> Path:
-        """Creates the CA once and a server certificate for `names` when it has none that fits.
+    def _new_generation(cls, folder: Path) -> Path:
+        generations = folder / GENERATIONS
+        if not generations.is_dir():
+            generations.mkdir(mode=PRIVATE_DIR_MODE)
+        snapshot = generations / uuid.uuid4().hex
+        snapshot.mkdir(mode=PRIVATE_DIR_MODE)
+        return snapshot
 
-        The CA is never replaced: a client that pinned it must find it again after an update.
+    @classmethod
+    def _link(cls, path: Path, target: Path) -> None:
+        if path.is_symlink() and path.readlink() == target:
+            return
+        temporary = path.with_name(f".{path.name}.new")
+        with contextlib.suppress(FileNotFoundError):
+            temporary.unlink()
+        temporary.symlink_to(target)
+        temporary.replace(path)
 
-        Args:
-            directory: Where the files go; `directory()` unless named.
-            names: The server certificate's DNS names; `names()` unless named.
+    @classmethod
+    def _aliases(cls, folder: Path, files: tuple[str, ...]) -> None:
+        for name in files:
+            cls._link(folder / name, Path(CURRENT) / name)
 
-        Returns:
-            Path: The directory.
+    @classmethod
+    def _publish(cls, folder: Path, snapshot: Path, files: tuple[str, ...]) -> None:
+        ca, leaf = cls._checked_pair(snapshot)
+        start = max(ca.not_valid_before_utc, leaf.not_valid_before_utc)
+        end = min(ca.not_valid_after_utc, leaf.not_valid_after_utc)
+        validity = f"{int(start.timestamp())} {int(end.timestamp())}\n"
+        cls._write_durable(snapshot / "validity", validity.encode("ascii"))
+        current = folder / CURRENT
+        previous = next(cls.snapshots(folder), folder)
+        rollback = folder / ".current.rollback"
+        if previous != folder:
+            cls._write_durable(snapshot / "previous", f"{previous.name}\n".encode("ascii"))
+            cls._aliases(folder, files)
+            cls._link(rollback, previous.relative_to(folder))
+        cls._flush_directory(snapshot)
+        cls._flush_directory(snapshot.parent)
+        cls._link(current, snapshot.relative_to(folder))
+        try:
+            cls._flush_directory(folder)
+        except OSError:
+            if previous != folder:
+                rollback.replace(current)
+            else:
+                current.unlink()
+            raise
+        if previous == folder:
+            cls._aliases(folder, files)
 
-        Raises:
-            ImportError: Without the `cryptography` package.
-            OSError: When a file cannot be written.
-        """
+    @staticmethod
+    def _checked_pair(folder: Path) -> "tuple[x509.Certificate, x509.Certificate]":
+        from cryptography import x509
+        from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+        from cryptography.hazmat.primitives import serialization
+
+        try:
+            ca = x509.load_pem_x509_certificate((folder / CA_CERT).read_bytes())
+            leaf = x509.load_pem_x509_certificate((folder / SERVER_CERT).read_bytes())
+            ca.verify_directly_issued_by(ca)
+            leaf.verify_directly_issued_by(ca)
+            keys = [(SERVER_KEY, leaf)]
+            if (folder / CA_KEY).exists():
+                keys.append((CA_KEY, ca))
+            for filename, cert in keys:
+                key: Any = serialization.load_pem_private_key(
+                    (folder / filename).read_bytes(), None
+                )
+                if key.public_key() != cert.public_key():
+                    raise ValueError(f"{filename} does not match its certificate")
+            if not ca.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+                raise ValueError("the node authority is not a CA")
+            return ca, leaf
+        except (InvalidSignature, UnsupportedAlgorithm, x509.ExtensionNotFound) as exc:
+            raise ValueError("invalid node TLS chain") from exc
+
+    @staticmethod
+    def _valid_at(snapshot: Path, epoch: int) -> bool:
+        try:
+            start, end = map(int, (snapshot / "validity").read_text(encoding="ascii").split())
+        except (OSError, ValueError):
+            return False
+        return start <= epoch <= end
+
+    @classmethod
+    def _clock_holds(cls, folder: Path, epoch: int) -> bool:
+        if epoch < BUILD_NOT_BEFORE:
+            _LOG.warning("Node TLS renewal held: the clock is before the build date")
+            return True
+        record = folder / "last-look"
+        try:
+            last, held = map(int, record.read_text(encoding="ascii").split())
+        except FileNotFoundError:
+            last, held = epoch, 0
+        if epoch < last and not held:
+            cls._write_durable(record, f"{last} 1\n".encode())
+            cls._flush_directory(folder)
+            _LOG.warning("Node TLS renewal held: the clock is earlier than the last look")
+            return True
+        if epoch != last or held or not record.exists():
+            cls._write_durable(record, f"{epoch} 0\n".encode())
+            cls._flush_directory(folder)
+        return False
+
+    @classmethod
+    def _copy_generation(cls, source: Path, target: Path, files: tuple[str, ...]) -> None:
+        for name in files:
+            cls._write_durable(target / name, (source / name).read_bytes())
+
+    @classmethod
+    def ensure(
+        cls,
+        directory: Path | None = None,
+        names: list[str] | None = None,
+        *,
+        now: datetime.datetime | None = None,
+    ) -> Path:
+        """Check or renew the node identity. Return a snapshot when holding a clock jump."""
         folder = directory or cls.directory()
         wanted = names or cls.names()
-        folder.mkdir(parents=True, exist_ok=True)
-        Path(folder).chmod(PRIVATE_DIR_MODE)
-        if not (folder / CA_CERT).exists() or not (folder / CA_KEY).exists():
-            cls.create_ca(folder)
-        if cls.needs_server_certificate(folder, wanted):
-            cls.create_server_certificate(folder, wanted)
-        return folder
+        with cls.generation_lock(folder):
+            now = now or datetime.datetime.now(datetime.UTC)
+            epoch = int(now.timestamp())
+            source = next(cls.snapshots(folder), folder)
+            if cls._clock_holds(folder, epoch):
+                return next(
+                    (snap for snap in cls.snapshots(folder) if cls._valid_at(snap, epoch)), source
+                )
+
+            renew_ca = cls._authority_due(source, now)
+            if source == folder:
+                # Take a durable copy of any working legacy pair before changing it.
+                with contextlib.suppress(FileNotFoundError, ValueError):
+                    cls._checked_pair(folder)
+                    legacy = cls._new_generation(folder)
+                    cls._copy_generation(folder, legacy, HOST_FILES)
+                    cls._publish(folder, legacy, HOST_FILES)
+                    source = legacy
+            else:
+                cls._aliases(folder, HOST_FILES)
+            if not renew_ca and not cls.needs_server_certificate(source, wanted, now=now):
+                return folder
+
+            snapshot = cls._new_generation(folder)
+            if renew_ca:
+                cls.create_ca(snapshot, previous=source, now=now)
+            else:
+                cls._copy_generation(source, snapshot, (CA_CERT, CA_KEY))
+            cls.create_server_certificate(snapshot, wanted, now=now)
+            cls._publish(folder, snapshot, HOST_FILES)
+            return folder
 
     @classmethod
     def write_private(cls, path: Path, data: bytes) -> None:
@@ -158,98 +382,133 @@ class ModelGateTls:
         staging.replace(path)
 
     @classmethod
-    def create_ca(cls, folder: Path) -> None:
-        """Creates the CA's key and its self-signed certificate (ten years, EC P-256).
+    def _authority_due(cls, folder: Path, now: datetime.datetime) -> bool:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
 
-        Args:
-            folder: The TLS directory.
-        """
+        if not (folder / CA_CERT).exists():
+            return True
+        ca = x509.load_pem_x509_certificate((folder / CA_CERT).read_bytes())
+        key: Any = serialization.load_pem_private_key((folder / CA_KEY).read_bytes(), None)
+        if key.public_key() != ca.public_key():
+            raise ValueError("the node authority key does not match its certificate")
+        return ca.not_valid_before_utc > now or ca.not_valid_after_utc - now <= datetime.timedelta(
+            days=SERVER_DAYS + RENEW_DAYS
+        )
+
+    @classmethod
+    def create_ca(
+        cls,
+        folder: Path,
+        *,
+        previous: Path | None = None,
+        now: datetime.datetime | None = None,
+    ) -> None:
+        """Issue the node authority, retaining its key, subject and constraints on renewal."""
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.x509.oid import NameOID
 
-        key = ec.generate_private_key(ec.SECP256R1())
-        host = socket.gethostname().split(".", 1)[0]
-        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"{CA_NAME} {host}"[:64])])
-        now = datetime.datetime.now(datetime.UTC)
+        old = previous or folder
+        old_cert = old / CA_CERT
+        old_key = old / CA_KEY
+        key: Any
+        if old_key.exists():
+            key_data = old_key.read_bytes()
+            key = serialization.load_pem_private_key(key_data, None)
+        else:
+            if old_cert.exists():
+                raise ValueError("the node authority key is missing")
+            key = ec.generate_private_key(ec.SECP256R1())
+            key_data = key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
         public = key.public_key()
-        certificate = (
+        if old_cert.exists():
+            prior = x509.load_pem_x509_certificate(old_cert.read_bytes())
+            if prior.public_key() != public:
+                raise ValueError("the node authority key does not match its certificate")
+            name = prior.subject
+            extensions = list(prior.extensions)
+        else:
+            host = socket.gethostname().split(".", 1)[0]
+            name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"{CA_NAME} {host}"[:64])])
+            extensions = [
+                x509.Extension(
+                    x509.ExtensionOID.BASIC_CONSTRAINTS, True, x509.BasicConstraints(True, 0)
+                ),
+                x509.Extension(
+                    x509.ExtensionOID.KEY_USAGE,
+                    True,
+                    x509.KeyUsage(False, False, False, False, False, True, True, False, False),
+                ),
+                x509.Extension(
+                    x509.ExtensionOID.SUBJECT_KEY_IDENTIFIER,
+                    False,
+                    x509.SubjectKeyIdentifier.from_public_key(public),
+                ),
+            ]
+        now = now or datetime.datetime.now(datetime.UTC)
+        year = now.year + CA_YEARS
+        day = 28 if (now.month, now.day) == (2, 29) else now.day
+        builder = (
             x509.CertificateBuilder()
             .subject_name(name)
             .issuer_name(name)
             .public_key(public)
             .serial_number(x509.random_serial_number())
-            .not_valid_before(now - datetime.timedelta(minutes=5))
-            .not_valid_after(now + datetime.timedelta(days=CA_DAYS))
-            .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-            .add_extension(
-                x509.KeyUsage(
-                    digital_signature=False,
-                    content_commitment=False,
-                    key_encipherment=False,
-                    data_encipherment=False,
-                    key_agreement=False,
-                    key_cert_sign=True,
-                    crl_sign=True,
-                    encipher_only=False,
-                    decipher_only=False,
-                ),
-                critical=True,
-            )
-            .add_extension(x509.SubjectKeyIdentifier.from_public_key(public), critical=False)
-            .sign(key, hashes.SHA256())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now.replace(year=year, day=day))
         )
-        cls.write_private(
-            folder / CA_KEY,
-            key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.PKCS8,
-                serialization.NoEncryption(),
-            ),
-        )
-        (folder / CA_CERT).write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
-        # A new CA makes any earlier server certificate one nobody can verify.
-        with contextlib.suppress(FileNotFoundError):
-            (folder / SERVER_CERT).unlink()
+        for extension in extensions:
+            builder = builder.add_extension(extension.value, extension.critical)
+        certificate = builder.sign(key, hashes.SHA256())
+        cls._write_durable(folder / CA_KEY, key_data)
+        cls._write_durable(folder / CA_CERT, certificate.public_bytes(serialization.Encoding.PEM))
 
     @classmethod
-    def needs_server_certificate(cls, folder: Path, names: list[str]) -> bool:
-        """True when the server certificate is missing, misses a name or is about to end.
-
-        Args:
-            folder: The TLS directory.
-            names: The DNS names it must cover.
-
-        Returns:
-            bool: Whether to issue it again.
-        """
-        if not (folder / SERVER_CERT).exists() or not (folder / SERVER_KEY).exists():
-            return True
+    def needs_server_certificate(
+        cls,
+        folder: Path,
+        names: list[str],
+        *,
+        now: datetime.datetime | None = None,
+    ) -> bool:
+        """Check the complete pair, the names and both ends of the validity range."""
         from cryptography import x509
 
         try:
-            certificate = x509.load_pem_x509_certificate((folder / SERVER_CERT).read_bytes())
-            ca = x509.load_pem_x509_certificate((folder / CA_CERT).read_bytes())
+            ca, certificate = cls._checked_pair(folder)
             covered = certificate.extensions.get_extension_for_class(
                 x509.SubjectAlternativeName
             ).value.get_values_for_type(x509.DNSName)
-        except (ValueError, x509.ExtensionNotFound):
+        except (FileNotFoundError, ValueError, x509.ExtensionNotFound):
             return True
-        left = certificate.not_valid_after_utc - datetime.datetime.now(datetime.UTC)
+        now = now or datetime.datetime.now(datetime.UTC)
         return (
-            certificate.issuer != ca.subject
-            or set(names) != set(covered)
-            or left < datetime.timedelta(days=RENEW_DAYS)
+            set(names) != set(covered)
+            or certificate.not_valid_after_utc > ca.not_valid_after_utc
+            or certificate.not_valid_before_utc > now
+            or certificate.not_valid_after_utc - now <= datetime.timedelta(days=RENEW_DAYS)
         )
 
     @classmethod
-    def create_server_certificate(cls, folder: Path, names: list[str]) -> None:
+    def create_server_certificate(
+        cls,
+        folder: Path,
+        names: list[str],
+        *,
+        now: datetime.datetime | None = None,
+    ) -> None:
         """Issues the server certificate for `names`, `127.0.0.1` and `::1` (825 days).
 
         Args:
             folder: The TLS directory, holding the CA.
             names: Its DNS names.
+            now: Time of issuance, in UTC.
         """
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
@@ -259,7 +518,7 @@ class ModelGateTls:
         ca_key: Any = serialization.load_pem_private_key((folder / CA_KEY).read_bytes(), None)
         ca = x509.load_pem_x509_certificate((folder / CA_CERT).read_bytes())
         key = ec.generate_private_key(ec.SECP256R1())
-        now = datetime.datetime.now(datetime.UTC)
+        now = now or datetime.datetime.now(datetime.UTC)
         alternatives: list[x509.GeneralName] = [x509.DNSName(name) for name in names]
         alternatives += [
             x509.IPAddress(ipaddress.ip_address(address)) for address in LOOPBACK_ADDRESSES
@@ -270,8 +529,10 @@ class ModelGateTls:
             .issuer_name(ca.subject)
             .public_key(key.public_key())
             .serial_number(x509.random_serial_number())
-            .not_valid_before(now - datetime.timedelta(minutes=5))
-            .not_valid_after(now + datetime.timedelta(days=SERVER_DAYS))
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(
+                min(now + datetime.timedelta(days=SERVER_DAYS), ca.not_valid_after_utc)
+            )
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
             .add_extension(x509.SubjectAlternativeName(alternatives), critical=False)
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
@@ -281,7 +542,7 @@ class ModelGateTls:
             )
             .sign(ca_key, hashes.SHA256())
         )
-        cls.write_private(
+        cls._write_durable(
             folder / SERVER_KEY,
             key.private_bytes(
                 serialization.Encoding.PEM,
@@ -289,32 +550,42 @@ class ModelGateTls:
                 serialization.NoEncryption(),
             ),
         )
-        (folder / SERVER_CERT).write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+        cls._write_durable(
+            folder / SERVER_CERT, certificate.public_bytes(serialization.Encoding.PEM)
+        )
 
     @classmethod
     def stage(cls, folder: Path, gate_dir: Path) -> bool:
-        """Copies the server certificate, its key and the CA certificate beside the gate's state.
-
-        The CA's key never leaves `folder`. Without a complete set, the staged copy is removed,
-        so the gate serves plain HTTP only.
-
-        Args:
-            folder: The TLS directory.
-            gate_dir: The gate's state directory, which its container mounts.
-
-        Returns:
-            bool: Whether the gate has what it needs to serve TLS.
-        """
+        """Publish the server snapshot without copying the CA key into the container."""
         target = gate_dir / STAGED_DIR
-        if not all((folder / name).is_file() for name in STAGED_FILES):
-            shutil.rmtree(target, ignore_errors=True)
-            return False
-        target.mkdir(parents=True, exist_ok=True)
-        Path(target).chmod(PRIVATE_DIR_MODE)
-        for name in STAGED_FILES:
-            data = (folder / name).read_bytes()
-            # Publish the certificate last; its new inode tells the listener to reload the pair.
-            cls.write_private(target / name, data)
+        source = next(cls.snapshots(folder), folder)
+        try:
+            cls._checked_pair(source)
+        except (FileNotFoundError, ValueError) as exc:
+            _LOG.warning("Could not stage node TLS from disk: %s", exc)
+            return cls.server_context(target) is not None
+        with cls.generation_lock(target):
+            prior = next(cls.snapshots(target), target)
+            if all(
+                (prior / name).is_file()
+                and (prior / name).read_bytes() == (source / name).read_bytes()
+                for name in STAGED_FILES
+            ):
+                if prior != target:
+                    cls._aliases(target, STAGED_FILES)
+                return True
+            if prior == target and cls.server_context(target) is not None:
+                try:
+                    cls._checked_pair(target)
+                except (FileNotFoundError, ValueError):
+                    pass
+                else:
+                    saved = cls._new_generation(target)
+                    cls._copy_generation(target, saved, STAGED_FILES)
+                    cls._publish(target, saved, STAGED_FILES)
+            snapshot = cls._new_generation(target)
+            cls._copy_generation(source, snapshot, STAGED_FILES)
+            cls._publish(target, snapshot, STAGED_FILES)
         return True
 
     @classmethod
@@ -341,36 +612,53 @@ class ModelGateTls:
         Returns:
             ssl.SSLContext | None: The context, or None when the files are missing or unusable.
         """
-        certificate, key = Path(folder) / SERVER_CERT, Path(folder) / SERVER_KEY
+        root = Path(folder)
 
-        def load() -> ssl.SSLContext:
+        def load(snapshot: Path) -> ssl.SSLContext:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.set_alpn_protocols(list(ALPN))
-            context.load_cert_chain(str(certificate), str(key))
+            context.load_verify_locations(cafile=str(snapshot / CA_CERT))
+            context.load_cert_chain(str(snapshot / SERVER_CERT), str(snapshot / SERVER_KEY))
             return context
 
-        try:
-            generation = certificate.stat()
-            current = load()
-        except OSError:
+        def candidates() -> Iterator[Path]:
+            epoch = int(datetime.datetime.now(datetime.UTC).timestamp())
+            outside_window = []
+            for snapshot in cls.snapshots(root):
+                if cls._valid_at(snapshot, epoch):
+                    yield snapshot
+                else:
+                    outside_window.append(snapshot)
+            yield from outside_window
+
+        current = None
+        generation = None
+        for snapshot in candidates():
+            with contextlib.suppress(OSError):
+                cert = (snapshot / SERVER_CERT).stat()
+                current = load(snapshot)
+                generation = cert
+                break
+        if current is None or generation is None:
             return None
 
         def select_certificate(
             connection: ssl.SSLObject | ssl.SSLSocket, _name: str | None, _context: ssl.SSLContext
         ) -> None:
             nonlocal current, generation
-            # Keep established trust and availability during an incomplete publication.
-            # Only a successfully loaded pair advances the generation; the next hello retries.
-            with contextlib.suppress(OSError):
-                staged = certificate.stat()
-                if (
-                    not os.path.samestat(generation, staged)
-                    or generation.st_mtime_ns != staged.st_mtime_ns
-                ):
-                    current = load()
-                    generation = staged
-            connection.context = current
+            for snapshot in candidates():
+                with contextlib.suppress(OSError):
+                    cert = (snapshot / SERVER_CERT).stat()
+                    if generation is None or (
+                        not os.path.samestat(generation, cert)
+                        or generation.st_mtime_ns != cert.st_mtime_ns
+                    ):
+                        current = load(snapshot)
+                        generation = cert
+                    break
+            if current is not None:
+                connection.context = current
 
         current.sni_callback = select_certificate
         return current

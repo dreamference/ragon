@@ -1035,24 +1035,20 @@ class ModelGate:
 
     @classmethod
     def stage_tls(cls) -> bool:
-        """Creates the node's CA and server certificate if needed and stages them for the gate.
-
-        Only the server certificate, its key and the CA certificate are copied beside the gate's
-        state (its container mounts that folder); the CA's key stays where it is. A node where the
-        certificate cannot be made serves plain HTTP, as before, and says why.
-
-        Returns:
-            bool: Whether the gate will serve HTTPS.
-        """
+        """Stage the node identity, retaining a loadable TLS context if renewal fails."""
         try:
-            folder = ModelGateTls.ensure()
+            staged = ModelGateTls.stage(ModelGateTls.ensure(), GATE_DIR)
         except (ImportError, OSError, ValueError) as exc:
-            print(  # noqa: T201 - console output of server start
-                f"⚠️  The node's TLS certificate could not be made ({exc}); the gate serves plain HTTP."
+            staged = ModelGateTls.server_context(GATE_DIR / TLS_STAGED_DIR) is not None
+            if not staged:
+                with contextlib.suppress(ImportError, OSError, ValueError):
+                    staged = ModelGateTls.stage(ModelGateTls.directory(), GATE_DIR)
+            outcome = (
+                "keeping the staged HTTPS certificate" if staged else "the gate serves plain HTTP"
             )
-            shutil.rmtree(GATE_DIR / TLS_STAGED_DIR, ignore_errors=True)
-            return False
-        staged = ModelGateTls.stage(folder, GATE_DIR)
+            print(  # noqa: T201 - console output of server start
+                f"⚠️  The node's TLS certificate could not be renewed ({exc}); {outcome}."
+            )
         if staged:
             cls.restart_plain_web()
         return staged
