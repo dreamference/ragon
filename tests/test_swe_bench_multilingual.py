@@ -468,7 +468,6 @@ def test_the_agent_check_applies_the_test_patch_and_the_fix_before_the_tests(mac
     assert all(execs[i][execs[i].index("-u") + 1] != "0" for i in applies)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6825: agent check repository ownership")
 def test_the_agent_check_prepares_git_ownership_before_running_as_the_agent(machine, monkeypatch):
     docker, _ = machine
     monkeypatch.setattr(swe_bench_image_builder.os, "getuid", lambda: 1234, raising=False)
