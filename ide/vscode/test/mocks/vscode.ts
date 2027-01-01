@@ -120,8 +120,9 @@ export class Uri {
   static joinPath(base: Uri, ...parts: string[]): Uri {
     return new Uri([base.path, ...parts].join("/"));
   }
+  /** As in VS Code, `C:` and `c:` name the same drive. */
   toString(): string {
-    return this.scheme === "file" ? this.path : `${this.scheme}:${this.path}?${this.query}`;
+    return this.scheme === "file" ? this.path.replace(/^[A-Z](?=:\\)/, (drive) => drive.toLowerCase()) : `${this.scheme}:${this.path}?${this.query}`;
   }
 }
 

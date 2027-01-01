@@ -5,9 +5,6 @@ import { describe, expect, test } from "vitest";
 import { MAX_OPEN_TABS, MAX_OPEN_TABS_BYTES, MAX_SELECTION_CHARS, MAX_SELECTION_RANGES, applyContext, canonicalPath, collectContext, pathInside, renderContext, type EditorApi, type IdeContext } from "./context";
 import { canLinkFiles } from "../test/support/can-link-files";
 
-// bug #4511: the links below need a right that an ordinary Windows token has not
-const failsWithoutLinks = canLinkFiles() ? test : test.fails;
-
 type Json = unknown;
 
 /** A `{"repeat": [x, n]}` object stands for x n times; strings repeat, other values copy. */
@@ -225,7 +222,7 @@ describe("the collector with a requested root (red-team D8)", () => {
     expect(pathInside("/w/a/x", "")).toBe(false);
   });
 
-  failsWithoutLinks("canonicalPath, pathInside and collectContext reconcile symlinked and case-variant roots while blocking symlink escapes", () => {
+  test("canonicalPath, pathInside and collectContext reconcile symlinked and case-variant roots while blocking symlink escapes", () => {
     const scratch = mkdtempSync(join(tmpdir(), "ragon-ctx-"));
     try {
       const realWs = join(scratch, "MyProject");
@@ -235,15 +232,17 @@ describe("the collector with a requested root (red-team D8)", () => {
       mkdirSync(outside, { recursive: true });
       writeFileSync(join(realWs, "src", "a.ts"), "ok");
       writeFileSync(join(outside, "secret.ts"), "no");
-      symlinkSync(realWs, linkWs, "dir");
-      symlinkSync(join(outside, "secret.ts"), join(realWs, "escape.ts"));
+      symlinkSync(realWs, linkWs, "junction");
+      symlinkSync(outside, join(realWs, "escape"), "junction");
+      if (canLinkFiles()) symlinkSync(join(outside, "secret.ts"), join(realWs, "escape.ts"));
 
       const canonicalWs = (realpathSync.native ?? realpathSync)(realWs);
       expect(canonicalPath(linkWs)).toBe(canonicalWs);
       expect(pathInside(join(linkWs, "src", "a.ts"), canonicalWs)).toBe(true);
       expect(pathInside(join(canonicalWs, "src", "a.ts"), linkWs)).toBe(true);
       expect(pathInside(join(linkWs, "src", "unsaved.ts"), canonicalWs)).toBe(true);
-      expect(pathInside(join(realWs, "escape.ts"), canonicalWs)).toBe(false);
+      expect(pathInside(join(realWs, "escape", "secret.ts"), canonicalWs)).toBe(false);
+      if (canLinkFiles()) expect(pathInside(join(realWs, "escape.ts"), canonicalWs)).toBe(false);
 
       const folderUri = { fsPath: linkWs, toString: () => `file://${linkWs}` };
       const docUri = { fsPath: join(linkWs, "src", "a.ts"), toString: () => `file://${linkWs}/src/a.ts` };

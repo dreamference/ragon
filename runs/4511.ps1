@@ -1,0 +1,30 @@
+# est_minutes=8 needs=none platform=windows scope=platform-specific kit=none tools=npm.cmd
+# Run script for #4511: the editor tests that were red on native Windows pass there.
+# Use an ordinary token: an account that may make symbolic links does not show the part of the fault that needs one.
+. (Join-Path $env:RUN_REPO 'runs/common.ps1')
+
+Invoke-IssueRun '4511' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
+    $checkout = Copy-RunSource @('ide', 'desktop', 'ragon-rs', 'contracts', 'dreamference')
+    Set-Location (Join-Path $checkout 'ide/vscode')
+    try {
+        Install-Js 'npm.log'
+        $report = Join-Path $evidence 'files.json'
+        Invoke-Logged 'files.log' npx.cmd @('vitest', 'run', 'src/ipc.test.ts', 'src/ide-link.test.ts',
+            'src/context.test.ts', 'src/extension.test.ts', '--maxWorkers=2', '--reporter=default',
+            '--reporter=json', "--outputFile.json=$report")
+        $tests = @((Get-Content -LiteralPath $report -Raw -Encoding utf8 | ConvertFrom-Json).testResults |
+            ForEach-Object { $_.assertionResults })
+        # One test for each cause, by name: a skipped or a renamed one does not pass.
+        foreach ($name in 'serves a request over a real socket', 'does not take over a live socket, and the first keeps serving',
+            'reconciles symlinked and case-variant workspace roots and bounds Unix socket paths under SUN_LEN',
+            'serves context when the editor opens an unresolved symlink root and the TUI asks by realpath',
+            'canonicalPath, pathInside and collectContext reconcile symlinked and case-variant roots while blocking symlink escapes',
+            'undo restores unopened and background files and reports distinct skips',
+            'undo of a move with an edit needs Auto Save off before it touches the file; a plain move does not',
+            'speaks JSONL over a real ChildProcess end-to-end and stops it on dispose') {
+            if (@($tests | Where-Object { $_.title -ceq $name -and $_.status -ceq 'passed' }).Count -ne 1) {
+                throw "Not passed: $name"
+            }
+        }
+    } finally { Set-Location $work }
+}

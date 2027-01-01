@@ -29,9 +29,6 @@ import { canLinkFiles } from "../test/support/can-link-files";
 import { fillText, STRINGS, stringsFor } from "./strings";
 import { contentSecurityPolicy } from "./webview";
 
-// bug #4511
-const failsOnWindows = process.platform === "win32" ? test.fails : test;
-const failsWithoutLinks = canLinkFiles() ? test : test.fails;
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const preloadSource = readFileSync(new URL("../media/preload.js", import.meta.url), "utf8");
 const subscriptions: { dispose(): void }[] = [];
@@ -1620,9 +1617,10 @@ describe("native IDE diffs and undo", () => {
       expect(registered.warnings).toEqual([fillText(STRINGS.dirtyLanded, { files: mapped.document.uri.fsPath })]);
     }, enabled, "win32"));
 
-    failsWithoutLinks("a move target, a linked name, a notebook tab and an unknown change are guarded too", () => surface(async (fixture) => {
+    test("a move target, a linked name, a notebook tab and an unknown change are guarded too", () => surface(async (fixture) => {
       const real = local(fixture, "real.txt");
-      fs.symlinkSync(real, path.join(fixture.root, "link.txt"));
+      const links = canLinkFiles();
+      if (links) fs.symlinkSync(real, path.join(fixture.root, "link.txt"));
       const target = local(fixture, "target.txt");
       const notebook = local(fixture, "book.ipynb");
       fixture.start();
@@ -1632,11 +1630,11 @@ describe("native IDE diffs and undo", () => {
           editor.type("unsaved");
           return () => editor.save();
         }],
-        [[update("link.txt")], real, () => {
+        ...(links ? [[[update("link.txt")], real, () => {
           const editor = fixture.open("real.txt", "before\n");
           editor.type("unsaved");
           return () => editor.save();
-        }],
+        }] as [object[], string, () => () => void]] : []),
         [[update("book.ipynb")], notebook, () => {
           registered.tabs = [{ isDirty: true, input: { uri: Uri.file(notebook) } }];
           return () => { registered.tabs = []; };
@@ -2715,7 +2713,7 @@ describe("native IDE diffs and undo", () => {
     }
   });
 
-  failsOnWindows("undo restores unopened and background files and reports distinct skips", async () => {
+  test("undo restores unopened and background files and reports distinct skips", async () => {
     const fixture = withSurface(enabled);
     try {
       const local = (file: string) => path.join(fixture.root, file);
@@ -2723,7 +2721,9 @@ describe("native IDE diffs and undo", () => {
       for (const file of [outside, ...["ok", "closed", "background", "dirty", "changed", "added", "moved"].map((name) => local(name + ".txt"))]) {
         fs.writeFileSync(file, "after\n");
       }
-      fs.symlinkSync(outside, local("link.txt"));
+      // Without the right to link a file, a linked folder stands at the name: the undo refuses any link there.
+      if (canLinkFiles()) fs.symlinkSync(outside, local("link.txt"));
+      else fs.symlinkSync(fixture.temp, local("link.txt"), "junction");
       const ok = fixture.open("ok.txt", "after\n");
       const background = new TextEditor(Uri.file(local("background.txt")), "after\n");
       registered.backgroundEditors.push(background);
@@ -2893,7 +2893,7 @@ describe("native IDE diffs and undo", () => {
     }
   });
 
-  failsOnWindows("undo of a move with an edit needs Auto Save off before it touches the file; a plain move does not", async () => {
+  test("undo of a move with an edit needs Auto Save off before it touches the file; a plain move does not", async () => {
     const fixture = withSurface(enabled);
     try {
       const local = (file: string) => path.join(fixture.root, file);
@@ -2911,7 +2911,8 @@ describe("native IDE diffs and undo", () => {
       registered.configuration.set("files.autoSave", "afterDelay");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(fs.readdirSync(fixture.root).filter((file) => file !== ".git").sort()).toEqual(["edited-new.txt", "plain.txt"]);
-      expect(fs.statSync(local("plain.txt")).mode & 0o777).toBe(0o755);
+      // Windows keeps no executable bit.
+      if (process.platform !== "win32") expect(fs.statSync(local("plain.txt")).mode & 0o777).toBe(0o755);
       expect(registered.warnings.at(-1)).toContain(`edited.txt (${STRINGS.nativeUndoAutoSave})`);
     } finally {
       fixture.dispose();
@@ -3063,7 +3064,7 @@ describe("native IDE diffs and undo", () => {
     }
   });
 
-  failsWithoutLinks("workspace_alias_retargeted_fails_closed", async () => {
+  test("workspace_alias_retargeted_fails_closed", async () => {
     const fixture = withSurface(enabled, undefined, undefined, undefined, true);
     try {
       const file = path.join(fixture.root, "file.txt");
@@ -3079,7 +3080,7 @@ describe("native IDE diffs and undo", () => {
       fs.writeFileSync(path.join(other, "workspace", "file.txt"), "after\n");
       const alias = path.dirname(fixture.root);
       fs.unlinkSync(alias);
-      fs.symlinkSync(other, alias);
+      fs.symlinkSync(other, alias, "junction");
       await registered.commands.get(UNDO_TURN_COMMAND)!();
       expect(editor.document.getText()).toBe("after\n");
       expect(fs.readFileSync(path.join(fixture.temp, "workspace", "file.txt"), "utf8")).toBe("after\n");
@@ -3183,8 +3184,7 @@ describe("native IDE diffs and undo", () => {
       expect(other.document.getText()).toBe("after\n");
     }));
 
-    // bug #4511: the stand-in editor tells `C:` from `c:`, which VS Code does not
-    test.fails("an undo finds a file that is open in the background by the other case of its drive letter (#4511)", () => onWindows(async (fixture, disk) => {
+    test("an undo finds a file that is open in the background by the other case of its drive letter (#4511)", () => onWindows(async (fixture, disk) => {
       const background = new TextEditor(Uri.file("C:\\ws\\src\\a.txt"), "after\n");
       registered.backgroundEditors.push(background);
       fs.writeFileSync(path.join(disk, "src", "a.txt"), "after\n");
