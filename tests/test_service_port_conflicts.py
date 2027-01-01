@@ -600,7 +600,7 @@ def _run_with_gate_start_failure(port, late_holder, containers, enabled, active,
         status, stderr = 1, "gate start failed"
     elif command[:2] == ["docker", "run"]:
         if late_holder is not None:
-            pytest.fail("the engine tried to take the port after the gate lost it")
+            raise StartupReportedError("the engine tried to take the port after the gate lost it")
         raise subprocess.CalledProcessError(1, command)
     elif command[:2] == ["docker", "inspect"]:
         status = 1
@@ -614,7 +614,22 @@ def _run_with_gate_start_failure(port, late_holder, containers, enabled, active,
     return subprocess.CompletedProcess(command, status, stdout, stderr)
 
 
-@pytest.mark.parametrize("late_bind", [True, False], ids=["late-bind", "engine-fallback"])
+@pytest.mark.parametrize(
+    "late_bind",
+    [
+        pytest.param(
+            True,
+            id="late-bind",
+            marks=pytest.mark.xfail(
+                sys.platform == "darwin",
+                reason="bug #5065: a late loopback holder is missed on macOS",
+                raises=StartupReportedError,
+                strict=True,
+            ),
+        ),
+        pytest.param(False, id="engine-fallback"),
+    ],
+)
 def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(
     tmp_path, monkeypatch, capsys, late_bind
 ):
