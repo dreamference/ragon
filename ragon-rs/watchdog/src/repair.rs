@@ -76,15 +76,18 @@ pub enum Control {
     StartCheck,
     /// The guard that ends a model load before the computer freezes.
     LoadGuard,
+    /// A timer of the hardware that resets a computer whose watchdog no longer runs.
+    HardwareReset,
 }
 
-pub const CONTROLS: [Control; 6] = [
+pub const CONTROLS: [Control; 7] = [
     Control::ServiceManager,
     Control::LockedMemory,
     Control::MemoryPriority,
     Control::MemoryPressure,
     Control::StartCheck,
     Control::LoadGuard,
+    Control::HardwareReset,
 ];
 
 /// Everything a model start needs: during a load the memory runs out first.
@@ -174,6 +177,7 @@ fn control_text(control: Control) -> &'static str {
         Control::MemoryPressure => "memory pressure reading",
         Control::StartCheck => "safety check of the model start",
         Control::LoadGuard => "memory guard during a model load",
+        Control::HardwareReset => "hardware reset timer",
     }
 }
 

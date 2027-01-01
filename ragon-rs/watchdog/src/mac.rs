@@ -165,6 +165,8 @@ impl Machine for Mac {
             | Control::MemoryPriority
             | Control::StartCheck
             | Control::LoadGuard => false,
+            // Nothing here arms such a timer yet.
+            Control::HardwareReset => false,
         }
     }
 

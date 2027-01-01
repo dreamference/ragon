@@ -443,8 +443,11 @@ fn the_model_is_started_once_and_only_behind_every_guard() {
         assert!(calls.is_empty(), "{skip:?}: {calls:?}");
         assert_eq!(skipped, [(Step::StartModel, skip)]);
     };
+    // A model never waits for the reset timer: it only acts once the watchdog itself has stopped.
+    let no_timer = |computer: &mut Computer| computer.missing.push(Control::HardwareReset);
+    assert_eq!(start(&no_timer).0, ["start model"]);
     for control in CONTROLS {
-        if control != Control::ServiceManager {
+        if !matches!(control, Control::ServiceManager | Control::HardwareReset) {
             refused(
                 &|computer| computer.missing.push(control),
                 Skip::Missing(control),

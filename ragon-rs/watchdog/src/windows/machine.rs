@@ -200,6 +200,8 @@ impl Machine for Windows {
             // Windows has no such priority. The manual start checks and guards in one go, and there is
             // no way to ask for the check alone.
             Control::MemoryPriority | Control::StartCheck | Control::LoadGuard => false,
+            // Nothing here arms such a timer yet.
+            Control::HardwareReset => false,
         }
     }
 

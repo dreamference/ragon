@@ -250,6 +250,8 @@ impl Machine for Linux {
             Control::MemoryPressure => self.pressure().is_some(),
             // The manual start checks and guards in one go. There is no way to ask for the check alone.
             Control::StartCheck | Control::LoadGuard => false,
+            // Nothing here arms such a timer yet.
+            Control::HardwareReset => false,
         }
     }
 

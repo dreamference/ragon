@@ -33,6 +33,7 @@ fn windows_answers_every_question_of_this_file() {
     let mut machine = Windows::new(home.path().into()).unwrap();
     assert!(machine.has(Control::LockedMemory));
     assert!(machine.has(Control::MemoryPressure));
+    assert!(!machine.has(Control::HardwareReset));
     assert_ne!(machine.boot(), 0);
     // An ordinary account and an administrator read nothing and restart nothing.
     machine.is_system = false;

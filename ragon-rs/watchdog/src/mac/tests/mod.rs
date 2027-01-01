@@ -32,6 +32,7 @@ fn what_macos_cannot_do_is_unavailable() {
         Control::MemoryPriority,
         Control::StartCheck,
         Control::LoadGuard,
+        Control::HardwareReset,
         // The home is the system account's.
         Control::ServiceManager,
     ] {

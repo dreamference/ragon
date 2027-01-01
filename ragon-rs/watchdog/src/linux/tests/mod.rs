@@ -469,7 +469,6 @@ fn the_computer_is_restarted_by_one_fixed_command_and_only_while_it_may_be() {
 
 /// No timer of the hardware resets the computer, and the page says so (W4).
 #[test]
-#[ignore = "bug #5182"]
 fn the_page_says_that_there_is_no_hardware_reset_timer() {
     use crate::Probes;
     use crate::repair::Repairs;
