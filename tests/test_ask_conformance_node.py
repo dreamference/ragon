@@ -162,12 +162,18 @@ def test_a_node_that_is_not_a_seeded_one_is_stopped_and_refused(tmp_path, monkey
 
 
 def _assert_unseeded_node_refused(argv, tmp_path):
-    with pytest.raises(RuntimeError, match="not a seeded test node"):
-        NODE["main"](argv)
+    try:
+        with pytest.raises(RuntimeError, match="not a seeded test node"):
+            NODE["main"](argv)
+    except http.client.RemoteDisconnected as error:
+        # The stand-in's log is fixture output. Keep the original error and its traceback.
+        with contextlib.suppress(OSError), (tmp_path / "node.log").open("rb") as log:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - 4096))
+            error.add_note(log.read().decode("utf-8", errors="replace"))
+        raise
     assert not NODE["pid_file"](tmp_path / "home").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6541: a fixture login disconnect loses the child log")
 def test_a_login_disconnect_includes_the_fixture_server_log(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("DREAMFERENCE_VLLM_HOST", raising=False)
