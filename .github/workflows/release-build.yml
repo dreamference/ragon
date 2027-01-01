@@ -1460,6 +1460,18 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-launcher --test sandbox_workspace_write -- --nocapture
+      # `exec-server --remote` of the built `ragon`: it registers and serves a file only with
+      # `remote_sessions` on (tracker #6902). Both tests are ignored without a built program.
+      - name: Direct exec-server of the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_DIRECT_EXECUTOR_PROOF="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_DIRECT_EXECUTOR_PROOF"
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-launcher --test direct_executor -- --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/direct-executor.log"
+          grep -q '^test result: ok\. 2 passed;' "$RUNNER_TEMP/direct-executor.log" || { echo "::error::the direct exec-server tests did not run"; exit 1; }
       - name: Test scheduled automation worktree runs against the built ragon
         run: |
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
@@ -1731,6 +1743,15 @@ jobs:
         run: |
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           python -m pytest tests/test_sandbox_binary.py -q -rs
+      # An edit made in a `/worktree` session reaches the checkout only with `/worktree apply`
+      # (tracker #6902). The adapters' step above installed the terminal's two packages.
+      - name: Test /worktree apply of the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_STAND_IN_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_STAND_IN_BIN"
+          python -m pytest "tests/test_ragon_session_with_stand_in.py::test_a_worktree_sessions_edit_reaches_the_checkout_only_with_apply" -q -rs | tee worktree-apply.log
+          grep -q '^1 passed' worktree-apply.log || { echo "::error::the /worktree test did not run"; exit 1; }
 
       # The shipped web pages in a real Chromium against the real router and accounts service
       # (ragon-rs/web/tests/browser_real.rs). Gated by RAGON_BROWSER_TESTS, which is set here and
