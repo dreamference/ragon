@@ -7,10 +7,23 @@ import json
 import socket
 import urllib.error
 import urllib.request
-from threading import Thread
+from contextlib import suppress
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread, Timer
+from types import SimpleNamespace
 
 import pytest
-from messenger_node import MessengerNode, TelegramApi, until
+from messenger_node import (
+    USER,
+    AppServerTap,
+    Check,
+    MessengerNode,
+    NodeEndpoint,
+    TelegramApi,
+    until,
+)
+from test_messenger_round_trip import endpoint
 
 PHONE, OTHER = 7, 8
 TOPIC, OTHER_TOPIC = 71, 72
@@ -162,3 +175,125 @@ def test_a_session_that_gave_its_poll_up_is_not_counted():
         given_up.close()
         call(api, "getUpdates")
         assert api.most_polls == 1
+
+
+THREAD, OTHER_THREAD = "thread-1", "thread-2"
+
+
+@pytest.fixture
+def exchange(tmp_path):
+    """An `AppServerTap` and a way to pass it one message of one connection."""
+    tap = AppServerTap(tmp_path / "front", tmp_path / "upstream")
+    waiting = {}
+    return tap, lambda message, *, asks: tap.note(message, waiting, asks)
+
+
+def request(number, method="turn/steer", thread=THREAD, **params):
+    return {"id": number, "method": method, "params": {"threadId": thread, **params}}
+
+
+def test_a_later_request_that_nobody_answers_fails_the_check(exchange):
+    tap, note = exchange
+    note(request(1), asks=True)
+    note({"id": 1, "result": {}}, asks=False)
+    tap.check(0)
+    note(request(2), asks=True)
+    with pytest.raises(REFUSED, match="no answer came"):
+        tap.check(0)
+
+
+@pytest.mark.parametrize(
+    "reply", [{}, {"result": None}, {"error": None}, {"error": {"message": "no"}}]
+)
+def test_a_reply_without_a_result_is_a_failure(exchange, reply):
+    tap, note = exchange
+    note(request(1), asks=True)
+    note({"id": 1, **reply}, asks=False)
+    with pytest.raises(REFUSED):
+        tap.check(0)
+    ((_, _, error),) = tap.calls
+    assert error
+
+
+def test_a_request_about_another_thread_is_told_apart(exchange):
+    tap, note = exchange
+    question = MessengerNode.question()
+    note(request(1, "turn/start", input=[{"text": question}]), asks=True)
+    note({"id": 1, "result": {"turn": {"id": "turn-1"}}}, asks=False)
+    note(request(2, "turn/interrupt", OTHER_THREAD), asks=True)
+    note({"id": 2, "result": {}}, asks=False)
+    assert tap.turn(question) == (THREAD, "turn-1")
+    assert not tap.on(THREAD, "turn/interrupt")
+    ended = {"threadId": OTHER_THREAD, "turn": {"id": "turn-1", "status": "completed"}}
+    note({"method": "turn/completed", "params": ended}, asks=False)
+    with pytest.raises(REFUSED):
+        tap.wait_for_end(THREAD, "turn-1", seconds=0)
+
+
+def test_the_tap_waits_for_the_app_server_and_closes_its_loop():
+    with TemporaryDirectory(prefix="tap-") as folder:
+        upstream = Path(folder) / "upstream"
+        listener = socket.socket(socket.AF_UNIX)
+
+        def listen():
+            listener.bind(str(upstream))
+            listener.listen()
+
+        late = Timer(0.3, listen)
+        late.start()
+        with listener, AppServerTap(Path(folder) / "ragon" / "front", upstream) as tap:
+            late.join()
+            with socket.socket(socket.AF_UNIX) as client:
+                client.connect(str(tap.front))
+        assert tap.loop.is_closed()
+
+
+KEY = "sk-ragon-fixture"
+CONFIRMED = Check("GET", "/ragon/v1/users/me", KEY, False, 200, USER, True)
+
+
+@pytest.mark.parametrize(
+    ("other", "counts"),
+    [
+        ({}, True),
+        ({"key": "another"}, False),
+        ({"through_gate": True}, False),
+        ({"username": "bob"}, False),
+        ({"binding": False}, False),
+        ({"status": 401}, False),
+    ],
+)
+def test_only_the_web_servers_check_of_the_binding_itself_counts(tmp_path, other, counts):
+    node = MessengerNode(None, "ragon", tmp_path, None)
+    node.checks = [CONFIRMED._replace(**other)]
+    assert node.web_checked(KEY) is counts
+
+
+def test_a_question_from_another_home_is_not_taken(tmp_path):
+    question = MessengerNode.question()
+    said = {"input": [{"role": "user", "content": [{"text": question}]}]}
+    node = MessengerNode(None, "ragon", tmp_path, SimpleNamespace(requests=[said]))
+    node.home_mark = "The notes of this home."
+    with pytest.raises(REFUSED):
+        node.model_read(question)
+    node.server.requests = [{**said, "instructions": node.home_mark}]
+    assert node.model_read(question)
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "DELETE"])
+def test_a_gate_that_is_shut_passes_nothing_on(claim, method):
+    with endpoint(claim, slow=False, handler=NodeEndpoint) as (server, _):
+        server.gate_open = Event()
+        data = b"{}" if method == "POST" else None
+        url = f"http://localhost:{server.server_port}/ragon/v1/bindings/redeem"
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(urllib.request.Request(url, data, method=method), timeout=10)
+        assert refused.value.code == 503
+
+
+def test_a_matrix_message_to_another_room_fails_the_test(claim):
+    with pytest.raises(REFUSED), endpoint(claim, slow=False, handler=NodeEndpoint) as (server, _):
+        path = "/_matrix/client/v3/rooms/!other:example.test/send/m.room.message/1"
+        url = f"http://localhost:{server.server_port}{path}"
+        with suppress(urllib.error.HTTPError):
+            urllib.request.urlopen(urllib.request.Request(url, b"{}", method="PUT"), timeout=10)

@@ -26,6 +26,7 @@ import os
 import re
 import secrets
 import select
+import shutil
 import socket
 import ssl
 import subprocess
@@ -50,6 +51,7 @@ from dreamference.vllm_server.model_gate_tls import ModelGateTls
 USER = "alice"
 PASSWORD = "first-password-long-enough"
 NODE_NAME = "box"
+SIDECARS = Path(__file__).parent.parent / "ragon-rs" / "supervisor" / "sidecars"
 ANSWER_START = "The model read "
 QUESTION_ID = re.compile(r"question [0-9a-f]{12}")
 # A question with this word is answered only after `node.server.release` is set.
@@ -60,11 +62,16 @@ REFUSALS = ("could not", "couldn't", "not reachable", "did not start", "can't re
 
 def built_ragon() -> str:
     """The release executable; a skip without one, a failure under the release gate."""
-    binary = os.environ.get("RAGON_MESSENGER_BIN")
+    return built("RAGON_MESSENGER_BIN", "ragon")
+
+
+def built(variable, name) -> str:
+    """The built program that `variable` names; a skip without one, a failure under the release gate."""
+    binary = os.environ.get(variable)
     if not binary:
         if os.environ.get("RAGON_RELEASE_GATE") == "1":
-            pytest.fail("RAGON_RELEASE_GATE=1 but RAGON_MESSENGER_BIN names no built ragon")
-        pytest.skip("set RAGON_MESSENGER_BIN to the release executable")
+            pytest.fail(f"RAGON_RELEASE_GATE=1 but {variable} names no built {name}")
+        pytest.skip(f"set {variable} to the built {name}")
     return str(Path(binary).resolve(strict=True))
 
 
@@ -117,9 +124,9 @@ class NodeEndpoint(round_trip.MessengerEndpoint):
         if self.shut():
             return
         if self.path == "/ragon/v1/info":
-            box = {"node_id": "node-1", "name": "box", "primary_id": "node-1"}
-            issuer = AccountsService.issuer("box")
-            self.reply(200, {**box, "primary_name": "box", "issuer": issuer, "accounts": True})
+            box = {"node_id": "node-1", "name": NODE_NAME, "primary_id": "node-1"}
+            issuer = AccountsService.issuer(NODE_NAME)
+            self.reply(200, {**box, "primary_name": NODE_NAME, "issuer": issuer, "accounts": True})
         elif self.path == "/ragon/v1/ca.pem":
             self.send_response(200)
             self.send_header("Content-Length", str(len(self.server.authority)))
@@ -378,6 +385,19 @@ class TelegramApi(ThreadingHTTPServer):
             before = self.asked
             assert self.changed.wait_for(lambda: self.asked > before, seconds), "no poll came"
 
+    def wait_for_steady_poll(self, seconds=30):
+        """Until one poll that is open now has been so for longer than two sessions' could overlap."""
+        with self.changed:
+            before = self.asked
+
+        def steady():
+            now = time.monotonic()
+            with self.changed:
+                ages = [now - began for began in self.pollers.values()]
+            return self.asked > before and any(age > self.STEADY_SECONDS for age in ages)
+
+        until(steady, seconds, "no poll stays open")
+
 
 # The methods that leave a message for good, and those that name the topic they write in.
 FINISHED = ("sendMessage", "sendRichMessage")
@@ -460,36 +480,133 @@ class TelegramHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
 
+class Call:
+    """One request to the app-server: `answer` is the whole reply, None until it came."""
+
+    def __init__(self, method, params):
+        self.method, self.params = method, params
+        self.answer = None
+
+    @property
+    def result(self):
+        return (self.answer or {}).get("result")
+
+    @property
+    def error(self):
+        """Why the request did not succeed; a reply without a result is none."""
+        if self.answer is None:
+            return {"message": "no answer came"}
+        if "error" in self.answer:
+            return self.answer["error"] or {"message": "an empty error"}
+        if not isinstance(self.result, dict):
+            return {"message": "an answer without a result"}
+        return None
+
+
 class AppServerTap:
     """Stands on the app-server's socket and keeps each request the web server passes on.
 
-    `calls` holds (method, parameters, the app-server's error or None), once the answer is there.
+    `log` has every request as a `Call` from when it was sent, `events` what the app-server told of
+    itself, (method, parameters). `calls` holds (method, parameters, why it failed or None), once the
+    answer is there.
     """
 
     def __init__(self, front, upstream):
         self.front, self.upstream = front, upstream
-        self.calls = []
+        self.calls, self.log, self.events = [], [], []
 
     def __enter__(self):
+        until(self.upstream_answers, 30, "the app-server does not listen")
         self.loop = asyncio.new_event_loop()
         self.front.parent.mkdir(mode=0o700, exist_ok=True)
-        self.loop.run_until_complete(asyncio.start_unix_server(self.connection, self.front))
+        self.door = self.loop.run_until_complete(
+            asyncio.start_unix_server(self.connection, self.front)
+        )
         self.thread = Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()
         return self
 
     def __exit__(self, *_):
+        asyncio.run_coroutine_threadsafe(self.hang_up(), self.loop).result(10)
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join()
+        self.loop.close()
+
+    def upstream_answers(self):
+        with socket.socket(socket.AF_UNIX) as probe:
+            return probe.connect_ex(str(self.upstream)) == 0
+
+    async def hang_up(self):
+        """Takes no more connections and ends the open ones."""
+        self.door.close()
+        tasks = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def on(self, thread, method=None):
+        """The requests about `thread`, those of one `method` or all, in order."""
+        return [
+            call
+            for call in list(self.log)
+            if call.params.get("threadId") == thread and method in (None, call.method)
+        ]
+
+    def turn(self, question):
+        """(thread, turn) that the app-server started for `question`."""
+        asked = QUESTION_ID.search(question)[0]
+        (started,) = [
+            call
+            for call in list(self.log)
+            if call.method == "turn/start" and asked in json.dumps(call.params["input"])
+        ]
+        assert not started.error, started.error
+        return started.params["threadId"], started.result["turn"]["id"]
+
+    def start_of(self, thread):
+        """The request that `thread` came from."""
+        (start,) = [
+            call
+            for call in list(self.log)
+            if call.method == "thread/start"
+            and ((call.result or {}).get("thread") or {}).get("id") == thread
+        ]
+        return start
+
+    def wait_for_end(self, thread, turn, seconds=30):
+        """How the app-server says that `turn` ended: its status."""
+
+        def ends():
+            return [
+                told["turn"]["status"]
+                for method, told in list(self.events)
+                if method == "turn/completed"
+                and (told["threadId"], told["turn"]["id"]) == (thread, turn)
+            ]
+
+        until(ends, seconds, f"turn {turn} did not end")
+        return ends()[0]
+
+    def check(self, seconds=10):
+        """Until every request was answered; fails when one was not, or was refused."""
+        with suppress(pytest.fail.Exception):
+            until(lambda: all(call.answer for call in list(self.log)), seconds, "")
+        failed = [(call.method, call.error) for call in list(self.log) if call.error]
+        assert not failed, f"the app-server did not take: {failed!r}"
 
     async def connection(self, reader, writer):
         up_reader, up_writer = await asyncio.open_unix_connection(self.upstream)
         waiting = {}
         ways = [(reader, up_writer, waiting, True), (up_reader, writer, waiting, False)]
         tasks = [asyncio.create_task(self.relay(*way)) for way in ways]
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        up_writer.close()
-        writer.close()
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            up_writer.close()
+            writer.close()
 
     async def relay(self, reader, writer, waiting, to_server):
         with suppress(asyncio.IncompleteReadError, ConnectionError):
@@ -521,10 +638,17 @@ class AppServerTap:
         return head + more + key + body, head[0], clear
 
     def note(self, message, waiting, to_server):
-        if to_server and "method" in message and "id" in message:
-            waiting[message["id"]] = (message["method"], message.get("params") or {})
-        elif not to_server and "method" not in message and message.get("id") in waiting:
-            self.calls.append((*waiting.pop(message["id"]), message.get("error")))
+        if "method" in message:
+            params = message.get("params") or {}
+            if to_server and "id" in message:
+                waiting[message["id"]] = Call(message["method"], params)
+                self.log.append(waiting[message["id"]])
+            elif not to_server and "id" not in message:
+                self.events.append((message["method"], params))
+        elif not to_server and message.get("id") in waiting:
+            call = waiting.pop(message["id"])
+            call.answer = message
+            self.calls.append((call.method, call.params, call.error))
 
 
 class MessengerNode:
@@ -536,6 +660,8 @@ class MessengerNode:
         self.chat = self.codex_home / "chat"
         self.env = {}
         self.service_key = ""
+        self.checks = []  # what the accounts service was asked: `Check`
+        self.home_mark = ""  # words that stand in every request of this home's app-server
 
     @staticmethod
     def question(text="What is the capital of France?"):
@@ -583,6 +709,14 @@ class MessengerNode:
         options = ["--port", str(port), "--state-dir", str(state), "--api-root", api.root]
         return self.start_bridge("telegram", "serve", *options)
 
+    @contextmanager
+    def supervising_telegram(self, api, port, engine_port):
+        """The node's supervisor with the Telegram bridge, its only sidecar, up and healthy."""
+        bridge = SupervisedTelegram(self, api, port)
+        self.env["RAGON_NODE_DIR"] = str(bridge.root)  # `ragon pair` prepares this bridge too
+        with bridge.supervisor(engine_port):
+            yield bridge
+
     def allow_desk_work(self, folder):
         """Turns `/desk` on, with `folder` for it; a bridge reads this when it starts."""
         folder.mkdir()
@@ -604,6 +738,22 @@ class MessengerNode:
         """Types a new pairing code in the chat, which the bridge redeems at the accounts service."""
         messenger.say(self.code(kind))
         messenger.wait_for(f"Paired to {USER}")
+
+    def binding_key(self, chat, folder=None):
+        """The key that the bridge of `folder` got for `chat`, such as "telegram:7"."""
+        bindings = json.loads(((folder or self.chat) / "bindings.json").read_text())["bindings"]
+        assert bindings[chat]["username"] == USER
+        return next(iter(each["key"] for each in bindings.values() if each["chat"] == chat))
+
+    def web_checked(self, key):
+        """Whether `ragon web` had `key` confirmed as the binding of the signed-in user."""
+        return any(
+            check.key == key
+            and not check.through_gate
+            and check.path == "/ragon/v1/users/me"
+            and (check.status, check.username, check.binding) == (200, USER, True)
+            for check in list(self.checks)
+        )
 
     def account(self, method, path):
         """Calls the accounts service as the signed-in user, as the Account page does."""
@@ -636,17 +786,146 @@ class MessengerNode:
             db.execute("UPDATE pairing_codes SET expires = 1")
 
     def model_read(self, question):
-        """Whether the model got `question` as the user's words."""
-        return any(round_trip.model_saw_phone(each, question) for each in self.server.requests)
+        """Whether the model got `question` as the user's words, from this home's app-server."""
+        requests = [
+            each for each in self.server.requests if round_trip.model_saw_phone(each, question)
+        ]
+        at_home = [each for each in requests if self.home_mark in json.dumps(each)]
+        assert at_home or not requests, f"{question!r} came from another home"
+        return bool(at_home)
+
+
+class SupervisedTelegram:
+    """`ragon chat telegram serve` under the node's supervisor, from the descriptor that it ships.
+
+    Needs RAGON_SUPERVISOR_BIN, the built `ragon-supervisor`, with `ragon-standin-engine` beside it for
+    the model server. The launcher has the same supervisor as `ragon server` on Windows and macOS.
+    The bridge has a folder of its own, the node's service key in a file, and finds `ragon web` by the
+    node's folder. Only the Bot API's address is added to the descriptor.
+    """
+
+    ID = "bridge-telegram"
+
+    def __init__(self, node, api, port):
+        self.node, self.port = node, port
+        self.program = built("RAGON_SUPERVISOR_BIN", "ragon-supervisor")
+        self.root = node.home / "node"
+        self.folder, self.state = self.root / self.ID, self.root / "node"
+        self.sidecars = self.root / "sidecars"
+        secret = self.root / "secrets"
+        for folder in (self.folder, self.state, self.sidecars, secret):
+            folder.mkdir(mode=0o700, parents=True)
+        (secret / "telegram-bot-token").write_text(api.TOKEN + "\n")
+        (secret / "service-key").write_text(node.service_key + "\n")
+        for each in secret.iterdir():
+            each.chmod(0o600)
+        (self.folder / "telegram.json").write_text(json.dumps({"consented": 1, "users": []}))
+        (self.root / "web").symlink_to(node.home)
+        shutil.copy(SIDECARS / "policy.json", self.sidecars)
+        descriptor = json.loads((SIDECARS / f"{self.ID}.json").read_text())
+        descriptor["program"] = node.binary
+        descriptor["args"] += ["--api-root", api.root]
+        (self.sidecars / f"{self.ID}.json").write_text(json.dumps(descriptor))
+        settings = {self.ID: {"ports": {"http": port}}}
+        (self.root / "sidecars.json").write_text(json.dumps(settings))
+
+    @contextmanager
+    def supervisor(self, engine_port):
+        engine = Path(self.program).with_name("ragon-standin-engine")
+        args = ["server", "run", "--state-dir", str(self.state), "--port", str(engine_port)]
+        args += [
+            "--sidecars-dir",
+            str(self.sidecars),
+            "--",
+            str(engine),
+            "--port",
+            str(engine_port),
+        ]
+        with round_trip.foreground(self.program, args, self.node.home, self.node.env):
+            try:
+                self.wait_until_up()
+                yield
+            finally:
+                self.command("stop", "--state-dir", str(self.state))
+
+    def command(self, *words):
+        """One `server` command to the running supervisor."""
+        command = [self.program, "server", *words]
+        done = subprocess.run(
+            command, env=self.node.env, capture_output=True, text=True, timeout=60
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+
+    def line(self):
+        """What the supervisor says of the bridge."""
+        told = self.state / "sidecars.txt"
+        lines = told.read_text().splitlines() if told.exists() else []
+        return next((line for line in lines if f"({self.ID})" in line), "")
+
+    def start(self):
+        """Starts the bridge again after `stop`."""
+        self.command("sidecar", "start", self.ID, "--state-dir", str(self.state))
+        self.wait_until_up()
+
+    def wait_until_up(self):
+        """Until the supervisor finds the bridge healthy; its first start must get there."""
+        until(lambda: self.is_up() or "restart" in self.line(), 40, "the bridge is not up")
+        assert self.is_up(), f"the bridge is not up: {self.line()!r}"
+
+    def is_up(self):
+        return f"({self.ID}): running" in self.line()
+
+    def stop(self):
+        self.command("sidecar", "stop", self.ID, "--state-dir", str(self.state))
+        until(lambda: "): stopped" in self.line(), 30, "the bridge does not stop")
+
+    def log(self):
+        return "".join(each.read_text() for each in self.root.rglob(f"{self.ID}.log"))
+
+
+class Check(NamedTuple):
+    """One request to the accounts service with a credential, and whose it is."""
+
+    method: str
+    path: str
+    key: str
+    through_gate: bool
+    status: int
+    username: str | None
+    binding: bool
+
+
+class WatchedAccounts(AccountsOauth):
+    """The real accounts, which also keep who asked what."""
+
+    checks: list
+
+    def handle(self, method, path, headers, body):
+        answer = super().handle(method, path, headers, body)
+        status, _, said = answer
+        key = headers.get("authorization", "").removeprefix("Bearer ")
+        said = said if isinstance(said, dict) else {}
+        whose = said.get("username"), said.get("binding_verified") is True
+        self.checks.append(Check(method, path, key, THROUGH_GATE in headers, status, *whose))
+        return answer
 
 
 @contextmanager
-def accounts_service(tmp_path):
-    """The real accounts service with one user: its port, the node's own key and the store."""
-    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=lambda _l: None)
-    signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
+def accounts_service(tmp_path, checks=None):
+    """The real accounts service with one user: its port, the node's own key and the store.
+
+    Each request is added to `checks`.
+    """
+    store = AccountsStore(
+        tmp_path / "accounts.db", primary_name=NODE_NAME, audit_sink=lambda _l: None
+    )
+    signer = AccountsJwt(
+        tmp_path / "key.pem", AccountsService.issuer(NODE_NAME), "node-1", NODE_NAME
+    )
     store.create_user(USER, PASSWORD)
-    service = AccountsService.server(AccountsOauth(store, signer, log=lambda _l: None), port=0)
+    accounts = WatchedAccounts(store, signer, log=lambda _l: None)
+    accounts.checks = [] if checks is None else checks
+    service = AccountsService.server(accounts, port=0)
     thread = Thread(target=service.serve_forever)
     thread.start()
     try:
@@ -676,7 +955,8 @@ def running(claim, tmp_path, *, tap=False) -> Iterator[MessengerNode]:
     config.write_text("[chat]\n")
     with ExitStack() as stack:
         runtime = stack.enter_context(TemporaryDirectory(prefix="ragon-msg-"))
-        accounts, service_key, store = stack.enter_context(accounts_service(tmp_path))
+        checks = []
+        accounts, service_key, store = stack.enter_context(accounts_service(tmp_path, checks))
         server, port = stack.enter_context(
             round_trip.endpoint(claim, slow=False, handler=NodeEndpoint)
         )
@@ -687,7 +967,9 @@ def running(claim, tmp_path, *, tap=False) -> Iterator[MessengerNode]:
         server.gate_open, server.held, server.release = Event(), Event(), Event()
         server.gate_open.set()
         node = MessengerNode(stack, binary, home, server)
-        node.service_key = service_key
+        node.service_key, node.checks = service_key, checks
+        node.home_mark = f"These are the notes of home {secrets.token_hex(6)}."
+        (node.codex_home / "AGENTS.md").write_text(node.home_mark + "\n")
         node.env = {
             "PATH": os.defpath,
             "HOME": str(home),
