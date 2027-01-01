@@ -1174,7 +1174,7 @@ fn xls_workbook(first_rows: u32, second_rows: u32) -> Vec<u8> {
     file[76..80].fill(0);
     file[512..1024].fill(0xff);
     let fat = [0xFFFF_FFFD, end, 3, 4, 5, 6, 7, 8, 9, end];
-    for (entry, number) in file[512..].chunks_exact_mut(4).zip(fat) {
+    for (entry, number) in file[512..].as_chunks_mut::<4>().0.iter_mut().zip(fat) {
         entry.copy_from_slice(&number.to_le_bytes());
     }
     for (offset, name, kind, start, size, child) in [

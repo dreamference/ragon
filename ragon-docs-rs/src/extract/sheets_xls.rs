@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use super::{MAX_CELLS, TOO_LARGE, UNREADABLE};
 
-const CFB: &[u8] = &[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+const CFB: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 const END: usize = 0xffff_fffe;
 /// Sector numbers from here up are markers, not sectors.
 const RESERVED: usize = 0xffff_fffa;
@@ -253,7 +253,7 @@ fn workbook_stream(bytes: &[u8]) -> Result<Option<Stream>> {
     let mut root = None;
     let mut books = [None; 4];
     for id in chain(&fat, u32_at(header, 48).unwrap()) {
-        for entry in sector(id?)?.chunks_exact(128) {
+        for entry in sector(id?)?.as_chunks::<128>().0 {
             let start = u32_at(entry, 116).unwrap();
             let len = if block == 512 {
                 u32_at(entry, 120).unwrap()
@@ -261,8 +261,10 @@ fn workbook_stream(bytes: &[u8]) -> Result<Option<Stream>> {
                 usize::try_from(u64::from_le_bytes(entry[120..128].try_into().unwrap()))?
             };
             let name: Vec<_> = entry[..64]
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
                 .take_while(|code| *code != 0)
                 .collect();
             let name = String::from_utf16_lossy(&name);
@@ -318,8 +320,10 @@ fn chain(fat: &[usize], id: usize) -> impl Iterator<Item = Result<usize>> + '_ {
 
 fn words(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
     bytes
-        .chunks_exact(4)
-        .map(|value| u32::from_le_bytes(value.try_into().unwrap()) as usize)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|value| u32::from_le_bytes(*value) as usize)
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> Option<usize> {

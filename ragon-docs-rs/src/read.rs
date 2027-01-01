@@ -185,28 +185,51 @@ fn read_from(
     let word = crate::discover::Kind::parse(&kind)
         .map(|k| k.line_word())
         .unwrap_or("lines");
+    let path = collection.root.join(&rel).to_string_lossy().into_owned();
+    let mut out = ReadOut {
+        doc_id: doc_id.to_string(),
+        path,
+        title,
+        kind: kind.clone(),
+        pages,
+        loc: String::new(),
+        text: String::new(),
+        next: None,
+    };
     // A part named by its locator becomes the range of its units' lines.
     let locator = match locator {
-        // A sheet's rows: shifted by where the sheet's first unit starts.
+        // A sparse sheet may skip blank units, so translate rows within each stored unit.
         Some(Locator::Part(part))
             if crate::chunk::prefixed(&part).is_some_and(|(_, word, ..)| word != "lines") =>
         {
             let (prefix, _, a, b) = crate::chunk::prefixed(&part).unwrap();
             let prefix = prefix.to_lowercase();
-            let in_part = |r: &&(Option<u32>, Option<u32>, String, String, Option<u32>)| {
-                crate::chunk::prefixed(&r.3).is_some_and(|(p, ..)| p.to_lowercase() == prefix)
-            };
-            let unit = rows.iter().find(in_part);
-            // The sheet's last line: rows past it are the next sheet's.
-            let last = rows.iter().filter(in_part).filter_map(|r| r.4).max();
-            match unit.and_then(|r| Some((r.1?, crate::chunk::prefixed(&r.3)?.2))) {
-                Some((line, start)) => Some(Locator::Lines(
-                    a.saturating_add(line).saturating_sub(start).max(1),
-                    b.saturating_add(line)
-                        .saturating_sub(start)
-                        .max(1)
-                        .min(last.unwrap_or(u32::MAX)),
-                )),
+            let mut found = false;
+            let mut bounds = None;
+            for (_, line, _, loc, _) in &rows {
+                let (Some(line), Some((name, _, start, end))) = (line, crate::chunk::prefixed(loc))
+                else {
+                    continue;
+                };
+                if name.to_lowercase() != prefix {
+                    continue;
+                }
+                found = true;
+                let (first, last) = (a.max(start), b.min(end));
+                if first <= last {
+                    let first = line.saturating_add(first - start);
+                    let last = line.saturating_add(last - start);
+                    // Units are in file order, with no stored lines for skipped blank units.
+                    bounds.get_or_insert((first, last)).1 = last;
+                }
+            }
+            match bounds {
+                Some((first, last)) => Some(Locator::Lines(first, last)),
+                None if found => {
+                    out.loc = part;
+                    out.text = format!("{doc_id} has no {word} in that range");
+                    return Ok(out);
+                }
                 None => bail!("{doc_id} has no part `{part}`"),
             }
         }
@@ -244,17 +267,6 @@ fn read_from(
     };
     let units: Vec<(Option<u32>, Option<u32>, String)> =
         rows.into_iter().map(|(p, l, t, _, _)| (p, l, t)).collect();
-    let path = collection.root.join(&rel).to_string_lossy().into_owned();
-    let out = ReadOut {
-        doc_id: doc_id.to_string(),
-        path,
-        title,
-        kind: kind.clone(),
-        pages,
-        loc: String::new(),
-        text: String::new(),
-        next: None,
-    };
     render(out, &units, pages, locator, word, budget)
 }
 
