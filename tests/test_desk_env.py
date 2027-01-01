@@ -208,6 +208,20 @@ def test_installer_refuses_other_operations(desk, args):
     assert (result.returncode, result.stderr.decode().strip()) == (1, REFUSAL)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=subprocess.TimeoutExpired,
+    reason="bug #5213: the Desk fixture can exhaust its watchdog during startup",
+)
+def test_desk_fixture_allows_slow_startup(desk, charge_child_startup):
+    command = str(desk.root / "bin" / "pip")
+    charge_child_startup(10, lambda args: args[0] == command)
+
+    result = desk.run("pip", "install", "example-package")
+
+    assert result.returncode == 0, result.stderr
+
+
 def test_installer_does_not_read_working_directory_user_site_or_pythonpath(desk):
     outside = desk.root.parent
     _distribution(outside, "Untrusted", "1")
