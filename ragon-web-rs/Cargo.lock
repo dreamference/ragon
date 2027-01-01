@@ -1033,6 +1033,7 @@ dependencies = [
  "ragon-log",
  "ragon-safegit",
  "ragon-telemetry-store",
+ "serde_json",
  "sha1",
  "sha2",
  "tar",
