@@ -264,10 +264,11 @@ class AccountsGroups:
                 when nothing was cleared.
         """
         try:
-            self._path.stat()  # not exists(): from Python 3.14 on it hides a refused lookup
+            try:
+                self._path.stat()  # not exists(): from Python 3.14 on it hides a refused lookup
+            except FileNotFoundError:
+                return ""
             self.forget_user(username)
-        except FileNotFoundError:
-            return ""
         except (OSError, AccountsError):
             return TEXT["kept"].format(name=username)
         return ""
@@ -333,7 +334,15 @@ class AccountsGroups:
             for name, limits in data["users"].items():
                 self._check_name(name)
                 self._limits(*(limits[k] for k in LIMIT_KEYS))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, AccountsError) as exc:
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            AccountsError,
+            RecursionError,
+        ) as exc:
             raise AccountsError(TEXT["bad_store"]) from exc
         return data
 
