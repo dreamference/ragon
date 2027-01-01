@@ -23,12 +23,13 @@ toml = "0.9"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Use the platform trust store and Schannel on Windows.
+# The computer's trusted authorities count everywhere: Schannel on Windows uses them, and
+# elsewhere they are added to the built-in ones.
 [target.'cfg(windows)'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 
 [target.'cfg(not(windows))'.dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots"] }
 
 [dev-dependencies]
 # A company's certificate authority and a proxy that shows its certificates.
