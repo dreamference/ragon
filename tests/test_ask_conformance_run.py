@@ -1361,7 +1361,10 @@ def test_candidate_gate_checks_the_socket_that_served_the_journey(tmp_path, monk
         stat = Path(f"/proc/{candidate.pid}/stat").read_text()
         began = stat.rsplit(")", 1)[1].split()[19]
         monkeypatch.setattr(RUN["Driver"], "attempt", attempt)
+        fixture_get = run.get
         run.use(run.seeded | {"browser_server": f"{candidate.pid}:{began}"})
+        # Keep setup reads off the one-shot candidate socket reserved for the journey.
+        monkeypatch.setattr(run, "get", fixture_get)
         monkeypatch.setattr(run, "state", dict)
         command = {"id": "41", "variant": "plain"}
         if swapped:
