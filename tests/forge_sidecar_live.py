@@ -26,11 +26,11 @@ from pathlib import Path
 
 import psutil
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 import sidecar_conformance as sc
 from port_claims import claim_port
 
-ROOT = Path(__file__).resolve().parent.parent
 SUITE = "tests/test_sidecar_conformance.py"
 READY_SECONDS = 150
 

@@ -110,7 +110,6 @@ def _run(
     return result, pidfile
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6701: driver imports stale package")
 def test_the_driver_imports_its_own_checkout(tmp_path):
     stale = tmp_path / "dreamference"
     stale.mkdir()
