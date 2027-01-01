@@ -337,7 +337,11 @@ class LogFileSink:
             name = self._source_name(plain).encode()
             file.seek(0)
             head = file.read(GZIP_NAME_AT + len(name) + 1)
-            return bool(name) and head[3] == GZIP_NAME_ONLY and head[GZIP_NAME_AT:] == name + b"\0"
+            return (
+                bool(name)
+                and head[3:4] == bytes([GZIP_NAME_ONLY])
+                and head[GZIP_NAME_AT:] == name + b"\0"
+            )
 
     def _shift(self) -> bool:
         """Move the files up by one; True while another handle delays that."""

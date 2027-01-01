@@ -24,7 +24,7 @@ Invoke-IssueRun '6601' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
     Assert-CargoPass 'refusal.log' $case
     Push-Location -LiteralPath $checkout
     try {
-        Invoke-RunPytest 'pytest' 12 @('tests/test_logging_writer.py', '-k',
+        Invoke-RunPytest 'pytest' 14 @('tests/test_logging_writer.py', '-k',
             'tried_once_a_second or compressed_for_nothing or error_and_not_a_delay or stays_behind or a_pending_')
     } finally {
         Pop-Location
