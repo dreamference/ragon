@@ -1425,6 +1425,8 @@ class AdminUpdatePowerActions:
                 + cls._take_back_reboot(reason, asked_at),
                 code="ticket",
             )
+        except OSError:
+            ok, detail = False, "The root helper could not start the power command."
         summary = detail or (f"Node {reason} initiated." if ok else f"Node {reason} refused.")
         if not ok:
             summary += cls._take_back_reboot(reason, asked_at)
