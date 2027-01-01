@@ -340,6 +340,42 @@ async fn a_bridge_left_on_a_secondary_node_does_not_connect_to_signal() {
     daemon.abort();
 }
 
+/// BRIDGES_ON_PRIMARY §2.2: the program itself, as its unit starts it, goes by a home it can read that
+/// names a primary, whatever `ragon web` tells.
+#[tokio::test]
+#[ignore = "bug #6968"]
+async fn the_program_on_a_node_whose_home_names_a_primary_does_not_connect_to_signal() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-secondary-home-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let (state, runtime, log) = (dir.0.join("state"), dir.0.join("run"), dir.0.join("signal-cli.log"));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(dir.0.join(".config/dreamference")).unwrap();
+    std::fs::write(dir.0.join(".config/dreamference/node-advertise.json"), r#"{"primary":"7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}"#).unwrap();
+    let (seen_tx, _seen) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen_tx, "off").await;
+    linked_config(port, &log, &[]).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    let mut bridge = tokio::process::Command::new(env!("CARGO_BIN_EXE_ragon-signal"))
+        .arg("serve").arg("--state").arg(&state).arg("--runtime").arg(&runtime)
+        .env("HOME", &dir.0)
+        .env("USERPROFILE", &dir.0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let status: Value = loop {
+        if let Some(status) = std::fs::read_to_string(runtime.join("status.json")).ok().and_then(|text| serde_json::from_str(&text).ok()) {
+            break status;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the program writes no status");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(status["running"], false, "the secondary connected to Signal: {status}");
+    assert_eq!(status["lastError"], "Phone bridges run only on the primary node, node-7c1e0c7a; run `ragon signal setup` there.");
+    assert!(!log.exists(), "signal-cli was started");
+    assert!(bridge.try_wait().unwrap().is_none(), "it waits, so its unit does not start it again and again");
+}
+
 /// §11: a thread at `/airgapped on` gets nothing from the phone. The new thread's level is asked
 /// before the first turn; at `on` the turn is never started and the owner is told so.
 #[tokio::test]

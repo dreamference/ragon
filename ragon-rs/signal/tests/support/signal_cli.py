@@ -11,6 +11,8 @@ log, messages, edits = sys.argv[1:4]
 can_edit = json.loads(edits)
 LIST_IDENTITIES = "listIdentities"
 lock = threading.Lock()
+if log:
+    Path(log).touch()  # That it was started at all is in the log too.
 
 
 def send(value):
