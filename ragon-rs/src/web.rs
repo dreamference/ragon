@@ -232,6 +232,7 @@ async fn run_in(args: &[String], codex_home: PathBuf, home: PathBuf) -> i32 {
     // On a secondary the page is the primary's, found by its node id at each request (primary_only.rs).
     let page_codex_home = codex_home.clone();
     primary_only::set_finder(std::sync::Arc::new(move |id| find_primary_page(id, &page_codex_home)));
+    primary_only::set_namer(std::sync::Arc::new(crate::chat::browse_primary_name));
     let environment = ragon_web_server::Environment { codex_home, home, ragon, child_env: child_env() };
     ragon_web_server::run_cli_with_runner_gate(args, environment, gate).await
 }

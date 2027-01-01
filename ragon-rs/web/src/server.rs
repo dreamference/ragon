@@ -2440,7 +2440,7 @@ async fn airgapped(State(server): State<Arc<Server>>, Query(query): Query<HashMa
 
 /// This node's role. A secondary answers before the guard (`primary_only::before_routes`).
 async fn node_role(State(server): State<Arc<Server>>) -> Response {
-    server.primary.told_role()
+    server.primary.told_role().await
 }
 
 /// How the phone bridges behave, from the `[chat]` table of the user's configuration

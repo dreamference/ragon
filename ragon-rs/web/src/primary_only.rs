@@ -59,6 +59,9 @@ use crate::node_sidecars;
 /// How long one browse's answer is reused for the requests that follow it (memory only).
 pub const FRESH: Duration = Duration::from_secs(5);
 
+/// How long the answer with the role waits for the primary's name; a browse takes up to 2 s.
+const NAME_WITHIN: Duration = Duration::from_secs(3);
+
 /// This node's place in the installation, read as `NodeSettings.role()` reads it
 /// (dreamference/node/node_settings.py): a pinned primary wins over `auth=primary`, and a missing,
 /// unreadable or malformed file is a single node, so a broken file never turns a lone install's
@@ -366,6 +369,8 @@ pub struct Primary {
     /// Another way than this machine's to find the installed node.
     installed: OnceLock<fn() -> Installed>,
     last: tokio::sync::Mutex<Option<Browse>>,
+    /// The last look for the primary's name, as `last` for its page.
+    named: tokio::sync::Mutex<Option<(String, Instant, Option<String>)>>,
     said: AtomicBool,
 }
 
@@ -441,11 +446,18 @@ impl Primary {
 
     /// What [`NODE_ROLE`] answers. A node that waits for its primary counts as single, as in
     /// `NodeSettings.role()`.
-    pub(crate) fn told_role(&self) -> Response {
+    pub(crate) async fn told_role(&self) -> Response {
         let body = match self.role() {
             Role::Single | Role::Unpaired => json!({ "role": "single" }),
             Role::Primary => json!({ "role": "primary" }),
-            Role::Secondary(id) => json!({ "role": "secondary", "primary_id": short_id(&id) }),
+            Role::Secondary(id) => {
+                let mut body = json!({ "role": "secondary", "primary_id": short_id(&id) });
+                // The bridge gives up after 5 s, and the role is worth more to it than the name.
+                if let Ok(Some(name)) = tokio::time::timeout(NAME_WITHIN, self.name(&id)).await {
+                    body["primary_name"] = json!(name);
+                }
+                body
+            }
         };
         let mut response = plain(StatusCode::OK, &body.to_string());
         response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -456,6 +468,23 @@ impl Primary {
     fn waits(&self) -> Response {
         let line = self.home.get().map_or_else(|| WAITS.to_string(), |home| unpaired_line(home));
         plain(StatusCode::SERVICE_UNAVAILABLE, &line)
+    }
+
+    /// The name the primary `id` advertises: one look at a time, its answer reused for [`FRESH`].
+    async fn name(&self, id: &str) -> Option<String> {
+        let mut named = self.named.lock().await;
+        if let Some((asked, at, name)) = named.as_ref()
+            && asked == id
+            && at.elapsed() < FRESH
+        {
+            return name.clone();
+        }
+        let namer = NAMER.get()?.clone();
+        let asked = id.to_string();
+        let found = tokio::task::spawn_blocking(move || namer(&asked)).await.ok().flatten();
+        let name = found.as_deref().and_then(ragon_node_locator::clean_display_node_name);
+        *named = Some((id.to_string(), Instant::now(), name.clone()));
+        name
     }
 
     /// The page of the primary `id`: one browse at a time, its answer reused for [`FRESH`].
@@ -569,7 +598,7 @@ pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server
     // The accounts are on the primary, so a bridge of this machine is told without its credential what
     // every refusal and redirect below says to anybody.
     if path == NODE_ROLE && here && request.method() == Method::GET {
-        return primary.told_role();
+        return primary.told_role().await;
     }
     let closed = primary.closed().is_some();
     if kept(path) && (!closed || here) {
