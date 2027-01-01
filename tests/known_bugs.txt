@@ -30,4 +30,3 @@
 5892 ide/vscode/src/extension.test.ts::editor/open opens a project file in this window (bug #5892)
 5892 ide/vscode/src/extension.test.ts::open/editor shows a project folder in this window's Explorer (bug #5892)
 6951 tests/test_first_sign_in_by_address.py::test_a_one_time_code_signs_in_at_a_primary_reached_by_another_address
-6960 tests/test_admin_update_power_errors.py::test_update_run_answers_with_every_warning
