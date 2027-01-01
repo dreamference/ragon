@@ -1586,16 +1586,7 @@ def _half_removed(base, threads, *, wal):
     return home, root, manifest, before
 
 
-@pytest.mark.parametrize(
-    "wal",
-    [
-        pytest.param(
-            False,
-            marks=pytest.mark.xfail(strict=True, reason="bug #6295: it removes in more commits"),
-        ),
-        True,
-    ],
-)
+@pytest.mark.parametrize("wal", [False, True])
 @pytest.mark.parametrize("turned", [False, True])
 def test_a_second_run_cut_off_at_any_write_can_be_undone(tmp_path, wal, turned):
     threads = [THEIR_SIGNAL, THEIR_OLDER]
@@ -1654,7 +1645,6 @@ def _link_out(top, name, outside):
 @pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
 @pytest.mark.parametrize("name", ["state_5.sqlite", "history.jsonl"])
 @pytest.mark.parametrize("side", ["home", "root"])
-@pytest.mark.xfail(strict=True, reason="bug #6295: an edit through a linked file is lost")
 def test_a_restore_keeps_a_linked_file_and_what_was_written_through_it(tmp_path, side, name):
     home, root = _home(tmp_path), tmp_path / "root"
     AccountsThreadMove.prepare_root(home, root, "7")
@@ -1683,7 +1673,6 @@ def test_a_restore_keeps_a_linked_file_and_what_was_written_through_it(tmp_path,
 @pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
 @pytest.mark.parametrize("name", ["state_5.sqlite", "history.jsonl"])
 @pytest.mark.parametrize("side", ["home", "root"])
-@pytest.mark.xfail(strict=True, reason="bug #6295: a linked file cannot be put back")
 def test_a_move_with_a_linked_file_is_refused_before_anything_is_written(tmp_path, side, name):
     home, root = _home(tmp_path), tmp_path / "root"
     AccountsThreadMove.prepare_root(home, root, "7")

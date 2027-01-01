@@ -65,6 +65,13 @@ ROOT_CONTENT: Final[str] = "rootContent"
 # What a refused restore says of a home or root, after its path.
 USED: Final[str] = "was used since the move; nothing was restored"
 DATABASE_FACTS: Final[tuple[str, ...]] = ("user_version", "application_id")
+STORED_FACTS: Final[tuple[str, ...]] = (
+    *DATABASE_FACTS,
+    "auto_vacuum",
+    "encoding",
+    "page_size",
+    "default_cache_size",
+)
 ALREADY: Final[str] = "already"
 # A stopped removal whose leftovers are all in the root: the next run finishes it.
 FINISH: Final[str] = "finish"
@@ -634,9 +641,11 @@ class AccountsThreadMove:
                 try:
                     gone = [t for t in moved if not cls._names_thread(home, name, t)]
                     cls._remove_from(copy, gone)
+                    # A second run removes thread by thread: the same content in other pages.
+                    same = name in DATABASES and cls._stored(copy) == cls._stored(home / name)
+                    expected[name] = live[name] if same else cls._digest(copy)
                 except (sqlite3.Error, UnicodeError) as error:
                     raise AccountsError(f"cannot verify {home / name}: {error}") from error
-                expected[name] = cls._digest(copy)
         for name in DATABASES:
             for suffix in ("-wal", "-journal"):
                 expected[name + suffix] = ""
@@ -690,11 +699,33 @@ class AccountsThreadMove:
             db.text_factory = lambda value: ("text", value)
             tables: dict[str, str] = {}
             for table in (name for is_table, name, *_ in schema if is_table):
-                total = 0  # a sum, so the order the rows come in does not count
-                for row in db.execute(f'SELECT * FROM "{table}"'):
-                    total += int.from_bytes(hashlib.sha256(repr(row).encode()).digest(), "big")
-                tables[table] = f"{total:x}"
+                rows = db.execute(f'SELECT * FROM "{table}"')
+                tables[table] = f"{cls._rows_sum(rows):x}"
         return hashlib.sha256(json.dumps([schema, facts, tables]).encode()).hexdigest()
+
+    @classmethod
+    def _stored(cls, path: Path) -> list[Any]:
+        """All that a standalone database holds, hidden row ids and settings included."""
+        with contextlib.closing(cls._open(path, read_only=True, standalone=True)) as db:
+            query = "SELECT type='table', name, tbl_name, sql, type FROM sqlite_master"
+            schema = db.execute(query).fetchall()
+            held = [db.execute(f"PRAGMA {name}").fetchone() for name in STORED_FACTS]
+            db.text_factory = lambda value: ("text", value)  # a blob of its bytes differs
+            tables: dict[str, int] = {}
+            for table in (name for is_table, name, *_ in schema if is_table):
+                try:
+                    rows = db.execute(f'SELECT _rowid_, * FROM "{table}"')
+                except sqlite3.OperationalError:  # a table without row ids
+                    rows = db.execute(f'SELECT * FROM "{table}"')
+                tables[table] = cls._rows_sum(rows)
+        return [sorted(map(repr, schema)), held, tables]
+
+    @classmethod
+    def _rows_sum(cls, rows: Iterator[tuple[Any, ...]]) -> int:
+        """One number for a table's rows: a sum, so the order they come in does not count."""
+        return sum(
+            int.from_bytes(hashlib.sha256(repr(row).encode()).digest(), "big") for row in rows
+        )
 
     @classmethod
     def _file_digests(cls, home: Path, *, archived: bool = True) -> dict[str, str]:
@@ -1238,7 +1269,8 @@ class AccountsThreadMove:
 
     @classmethod
     def _refuse_open(cls, *homes: Path) -> None:
-        """Refuses while any process holds one of the homes' databases open (an app-server)."""
+        """Refuses a linked store, or while a process (an app-server) holds a database open."""
+        cls._refuse_links(*homes)
         wanted = {str((home / name).resolve()) for home in homes for name in DATABASES}
         existing = sorted(path for path in wanted if Path(path).exists())
         if PROC_FDS.is_dir():
@@ -1255,6 +1287,18 @@ class AccountsThreadMove:
             raise AccountsError(
                 f"process {holders[0]} has a Ragon database of these homes open: stop it first"
             )
+
+    @classmethod
+    def _refuse_links(cls, *homes: Path) -> None:
+        """Refuses a link in place of a database or an index file.
+
+        Its digest is only its target, so an edit through it is not seen, and putting a file back
+        would replace the link.
+        """
+        sidecars = [name + suffix for name in DATABASES for suffix in ("-wal", "-journal")]
+        for home, name in itertools.product(homes, (*DATABASES, *sidecars, *dict(INDEX_FILES))):
+            if (home / name).is_symlink():
+                raise AccountsError(f"{home / name} is a link: put the file itself there first")
 
     @classmethod
     def _is_windows(cls) -> bool:
