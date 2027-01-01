@@ -1128,6 +1128,34 @@ mod tests {
         assert_eq!(left, ["bindings.json", "primary-ca.pem", "primary.json"]);
     }
 
+    #[test]
+    fn interrupted_primary_replacement_recovers_only_the_active_primarys_bindings() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("chat");
+        let primary = dir.join("primary.json");
+        for changed in [false, true] {
+            write_primary(&dir, "https://a.test", "a", authority("a")).unwrap();
+            let former = std::fs::read(&primary).unwrap();
+            let mut bindings = Bindings::default();
+            bindings.bind("matrix", "room", bound("a"));
+            bindings.save(&dir).unwrap();
+            // The on-disk state left when the writer exits after archiving the bindings.
+            std::fs::write(dir.join("bindings.json.former-primary"), former).unwrap();
+            std::fs::rename(path(&dir), dir.join("bindings.json.former")).unwrap();
+            let gate = if changed { "https://b.test" } else { "https://a.test" };
+            let name = if changed { "b" } else { "a" };
+            if changed {
+                std::fs::write(&primary, r#"{"gate":"https://b.test","node":"b","node_id":"b","ca_pem":"b"}"#).unwrap();
+            }
+            // On restart and on retry, only the primary that owns the keys may see them.
+            assert_eq!(Bindings::load(&dir).get("matrix", "room").cloned(), (!changed).then(|| bound("a")));
+            write_primary(&dir, gate, name, authority(name)).unwrap();
+            assert_eq!(Bindings::load(&dir).get("matrix", "room").cloned(), (!changed).then(|| bound("a")));
+            assert!(!dir.join("bindings.json.former").exists());
+            assert!(!dir.join("bindings.json.former-primary").exists());
+        }
+    }
+
     /// A primary without an authority of its own is not read with the one a former pairing left.
     #[test]
     fn a_primary_without_an_authority_does_not_take_a_former_one() {
