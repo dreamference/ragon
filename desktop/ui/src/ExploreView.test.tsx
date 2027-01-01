@@ -2,6 +2,7 @@
 // The Explore page in the whole window with /airgapped on (#2087): its home, an item's sheet and what is installed,
 // a chat started from it that is written and not sent, and the page with a server list that cannot be read.
 import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -80,6 +81,7 @@ afterEach(() => {
   delete window.ragonWindowType;
   window.location.hash = "";
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const page = () => host.querySelector<HTMLElement>('section.page[aria-label="Explore"]');
@@ -174,4 +176,33 @@ it("renders_three_local_explore_screens_and_prefills_chat_with_zero_network", as
 
   expect(requests.filter(({ method }) => method === "thread/start" || method === "turn/start")).toEqual([]);
   expect(outside).not.toHaveBeenCalled();
+}, 30_000);
+
+it("opens all three Explore screens from the drawer of a narrow window, where the rail is not shown", async () => {
+  // 800 x 860 at 125 % text is 640 wide: no rail, and the chats are in a drawer.
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("max-width"), media: query, addEventListener: () => {}, removeEventListener: () => {} }) as unknown as MediaQueryList);
+  const styles = readFileSync("src/styles/p20-menus-foot-home.css", "utf8");
+  expect(styles).toMatch(/@media \(max-width: 760px\) \{[^@]*\.rail \{ display: none; \}[^@]*\.nav-row\.explore-entry \{ display: flex; \}/);
+  expect(styles).toMatch(/^\.nav-row\.explore-entry \{ display: none; \}/m);
+  for (const side of ["#ask", "#work"]) {
+    window.location.hash = side;
+    root = createRoot(host);
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(host.querySelector(`.work.view-${side.slice(1)} .composer textarea`)).not.toBeNull());
+    const drawer = host.querySelector<HTMLButtonElement>(".menu-toggle")!;
+    await act(async () => drawer.click());
+    expect(host.querySelector(".menu-toggle")!.getAttribute("aria-expanded")).toBe("true");
+    await press(host.querySelector(".sidebar-body:not([hidden])"), "Explore");
+    await vi.waitFor(() => expect(page()).not.toBeNull());
+    // The drawer does not stay over the page.
+    expect(host.querySelector('.menu-toggle[aria-expanded="true"]')).toBeNull();
+    await vi.waitFor(() => expect(button(page(), "Release Notes")).toBeDefined());
+    await press(page(), "Release Notes");
+    await vi.waitFor(() => expect(sheet()?.textContent).toContain(INSTRUCTIONS));
+    await press(sheet(), "Close");
+    await press(page()!.querySelector('[aria-label="Views"]'), "Installed");
+    expect(button(page(), "Release Notes")).toBeDefined();
+    expect(button(page(), "Compare two options")).toBeUndefined();
+    if (side === "#ask") act(() => root.unmount());
+  }
 }, 30_000);
