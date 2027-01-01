@@ -7002,6 +7002,14 @@ def test_a_negative_image_chunk_or_a_malformed_shard_is_refused(bench, capsys):
     assert SweBenchRunStore("r1").manifest() is None
 
 
+@pytest.mark.xfail(strict=True, reason="bug #4675: grading fixture consumes the Windows path budget")
+def test_grading_fixture_leaves_room_for_windows_report_paths(bench):
+    work = Path(os.environ["CODEX_HOME"]).parent
+    # Numbered by pytest under the worker's existing scratch root. Keep the fixture prefix
+    # short enough for the harness's nested evaluation logs on a legacy Windows worker.
+    assert len(work.name.rstrip("0123456789")) <= len("bench")
+
+
 def test_eval_with_remove_images_grades_in_chunks(bench, monkeypatch):
     from dreamference.night_shift.night_shift_host import NightShiftHost
 
