@@ -111,7 +111,7 @@ FINAL_JOB_STATES: Final[tuple[str, ...]] = ("done", "failed", "cancelled", "inte
 ALL_JOB_STATES: Final[frozenset[str]] = frozenset({*OPEN_JOB_STATES, *FINAL_JOB_STATES})
 BUSY_REFUSALS: Final[frozenset[str]] = frozenset({"busy", "busy_now", "busy_unreadable"})
 HARDLINK_FALLBACK_ERRNOS: Final[frozenset[int]] = frozenset(
-    {errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV, errno.EPERM, errno.EINVAL}
+    {errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS, errno.EXDEV, errno.EPERM, errno.EINVAL}
 )
 MIN_MOUNTINFO_LEFT: Final[int] = 5
 MIN_MOUNTINFO_RIGHT: Final[int] = 2
@@ -1009,7 +1009,16 @@ class AdminBackups:
             from dreamference.advisor.rename_new import rename_new
 
             # Never a copy made under the final name: a power cut would leave it half written.
-            rename_new(str(staged), str(path))
+            try:
+                rename_new(str(staged), str(path))
+            except OSError as rename_error:
+                if rename_error.errno not in HARDLINK_FALLBACK_ERRNOS:
+                    raise
+                # The last way, for a folder that can do neither: a look, then a plain rename. The
+                # random part of a backup's name keeps another writer from taking it in between.
+                if os.path.lexists(path):
+                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path) from None
+                staged.rename(path)
             return
         staged.unlink(missing_ok=True)
 

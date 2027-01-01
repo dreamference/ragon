@@ -95,7 +95,6 @@ def test_a_backup_on_a_share_without_hard_links_has_its_name_only_after_the_sync
     assert list(tmp_path.iterdir()) == [target]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6101: a folder without one-step names gets no backup")
 @pytest.mark.skipif(os.name == "nt", reason="Windows publishes by rename, without a link")
 @pytest.mark.parametrize("refusal", [errno.EPERM, errno.ENOTSUP])
 def test_a_share_that_cannot_publish_in_one_step_still_gets_a_whole_backup(
@@ -112,13 +111,7 @@ def test_a_share_that_cannot_publish_in_one_step_still_gets_a_whole_backup(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows publishes by rename, without a link")
-@pytest.mark.parametrize(
-    "one_step",
-    [
-        True,
-        pytest.param(False, marks=pytest.mark.xfail(strict=True, reason="bug #6101")),
-    ],
-)
+@pytest.mark.parametrize("one_step", [True, False])
 def test_a_backup_on_a_share_without_hard_links_keeps_an_earlier_one(
     one_step, tmp_path, monkeypatch
 ):

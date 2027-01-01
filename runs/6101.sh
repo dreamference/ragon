@@ -8,5 +8,5 @@ prepare_run_python || exit 1
 # The runner's checkout is read only.
 copy_source . || exit 1
 cd "$fixture/source"
-run_pytest 13 tests/test_atomic_state_fsync.py
+run_pytest 15 tests/test_atomic_state_fsync.py
 finish_run
