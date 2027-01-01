@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use codex_protocol::ThreadId;
 use codex_rollout::WriterLockCoordinator;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params};
 
 const DONE: &str = ".migrated-rollout-paths-v1";
 
@@ -56,6 +56,15 @@ pub(super) fn repair_databases(old: &Path, home: &Path, published: &Path) -> Res
         eprintln!("ragon: session paths unchanged: the recorded import source is unknown.");
         return Ok(());
     }
+    let first_import = home != published;
+    // Keep the receipt and stored path prefix as written. Resolve only the source root for
+    // comparison, leaving all checks on directories and files below it in place.
+    let resolved_source = if first_import && old.is_symlink() {
+        fs::canonicalize(old).ok()
+    } else {
+        None
+    };
+    let source = resolved_source.as_deref().unwrap_or(old);
     let mut writer_busy = false;
     let writers = Arc::new(WriterLockCoordinator::new(home));
     for name in lines.filter(|s| s.starts_with("state_") && s.ends_with(".sqlite")) {
@@ -64,116 +73,203 @@ pub(super) fn repair_databases(old: &Path, home: &Path, published: &Path) -> Res
             "invalid database name"
         );
         let path = home.join(name);
+        let files = database_files(home, name);
+        if first_import && has_nonregular_file(&files)? {
+            set_aside_database(home, &files, name, "database or journal is not a regular file")?;
+            continue;
+        }
         if !check_if_present(&path)? {
             continue;
         }
-        for suffix in ["-wal", "-shm", "-journal"] {
-            check_if_present(&home.join(format!("{name}{suffix}")))?;
+        for sidecar in &files[1..] {
+            check_if_present(sidecar)?;
         }
-        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        db.busy_timeout(Duration::from_millis(250))?;
-        let named: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='name')",
-            [],
-            |r| r.get(0),
-        )?;
-        let query = if named {
-            "SELECT id, rollout_path, coalesce(nullif(name,''),title) FROM threads"
-        } else {
-            "SELECT id, rollout_path, title FROM threads"
-        };
-        let skipped: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='rollout_migration_skipped_rollouts')",
-            [], |r| r.get(0),
-        )?;
-        let entries = db
-            .prepare(query)?
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, stored, title) in entries {
-            let Ok(relative) = Path::new(&stored).strip_prefix(old) else {
-                continue;
-            };
-            if !matches!(relative.components().next(), Some(Component::Normal(root))
-                if root == "sessions" || root == "archived_sessions")
-            {
-                continue;
+        match repair_database(&path, old, source, home, published, &writers) {
+            Ok(DatabaseRepair::Complete) => {}
+            Ok(DatabaseRepair::WriterBusy) => writer_busy = true,
+            Ok(DatabaseRepair::MissingThreads) if first_import => {
+                set_aside_database(home, &files, name, "database has no threads table")?;
             }
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let current: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND rollout_path=?2)",
-                params![id, stored],
-                |r| r.get(0),
-            )?;
-            if !current {
-                continue;
+            Ok(DatabaseRepair::MissingThreads) => anyhow::bail!("database has no threads table"),
+            Err(err) if first_import && is_damaged_database(&err) => {
+                set_aside_database(home, &files, name, &err.to_string())?;
             }
-            let copied = published.join(relative);
-            let result = if home == published {
-                reconcile(old, home, relative, &id, &writers).map(Some)
-            } else {
-                verify_first_copy(old, home, relative, &id).map(|()| None)
-            };
-            match result {
-                Ok(_ownership) => {
-                    tx.execute(
-                        "UPDATE threads SET rollout_path=?1 WHERE id=?2 AND rollout_path=?3",
-                        params![
-                            copied.to_str().context("non-Unicode rollout path")?,
-                            id,
-                            stored
-                        ],
-                    )?;
-                    if skipped {
-                        // Relative entries already resolve against the active home.
-                        tx.execute(
-                            "DELETE FROM rollout_migration_skipped_rollouts WHERE rollout_path=?1",
-                            [&stored],
-                        )?;
-                    }
-                    tx.commit()?;
-                }
-                Err(reason) => {
-                    if reason
-                        .downcast_ref::<io::Error>()
-                        .is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock)
-                    {
-                        writer_busy = true;
-                        continue;
-                    }
-                    if let Some(io) = reason.downcast_ref::<io::Error>()
-                        && matches!(
-                            io.kind(),
-                            io::ErrorKind::StorageFull
-                                | io::ErrorKind::FileTooLarge
-                                | io::ErrorKind::Interrupted
-                        )
-                    {
-                        return Err(reason);
-                    }
-                    let advice = if old.exists() {
-                        "; keep that folder"
-                    } else {
-                        ""
-                    };
-                    eprintln!(
-                        "ragon: session {title:?} ({id}) still uses {}{advice}. {reason}",
-                        old.display()
-                    );
-                }
-            }
+            Err(err) => return Err(err),
         }
     }
     if writer_busy {
         return Ok(());
     }
     mark_done(home)
+}
+
+fn database_files(home: &Path, name: &str) -> [PathBuf; 4] {
+    ["", "-wal", "-shm", "-journal"].map(|suffix| home.join(format!("{name}{suffix}")))
+}
+
+fn has_nonregular_file(files: &[PathBuf]) -> Result<bool> {
+    for file in files {
+        match fs::symlink_metadata(file) {
+            Ok(meta) if !meta.is_file() => return Ok(true),
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(false)
+}
+
+/// Work only on the private staging copy. Keep the whole family together and out of the
+/// active database paths so startup can open healthy databases or create a fresh one.
+fn set_aside_database(home: &Path, files: &[PathBuf], name: &str, reason: &str) -> Result<()> {
+    let saved = home.join("unreadable-imported-databases");
+    super::create_private_dir(&saved)?;
+    for file in files {
+        let destination = saved.join(file.file_name().context("missing database filename")?);
+        match fs::rename(file, destination) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    eprintln!("ragon: kept imported database {name} in unreadable-imported-databases. {reason}");
+    Ok(())
+}
+
+fn is_damaged_database(err: &anyhow::Error) -> bool {
+    matches!(
+        err.downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
+}
+
+enum DatabaseRepair {
+    Complete,
+    WriterBusy,
+    MissingThreads,
+}
+
+fn repair_database(
+    path: &Path,
+    old: &Path,
+    source: &Path,
+    home: &Path,
+    published: &Path,
+    writers: &Arc<WriterLockCoordinator>,
+) -> Result<DatabaseRepair> {
+    let mut writer_busy = false;
+    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::from_millis(250))?;
+    let (has_threads, named): (bool, bool) = db.query_row(
+        "SELECT count(*) > 0, coalesce(max(name='name'), 0) FROM pragma_table_info('threads')",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if !has_threads {
+        return Ok(DatabaseRepair::MissingThreads);
+    }
+    let query = if named {
+        "SELECT id, rollout_path, coalesce(nullif(name,''),title) FROM threads"
+    } else {
+        "SELECT id, rollout_path, title FROM threads"
+    };
+    let skipped: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='rollout_migration_skipped_rollouts')",
+        [], |r| r.get(0),
+    )?;
+    let entries = db
+        .prepare(query)?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, stored, title) in entries {
+        let stored_path = Path::new(&stored);
+        let Ok(relative) = stored_path
+            .strip_prefix(old)
+            .or_else(|_| stored_path.strip_prefix(source))
+        else {
+            continue;
+        };
+        if !matches!(relative.components().next(), Some(Component::Normal(root))
+            if root == "sessions" || root == "archived_sessions")
+        {
+            continue;
+        }
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND rollout_path=?2)",
+            params![id, stored],
+            |r| r.get(0),
+        )?;
+        if !current {
+            continue;
+        }
+        let copied = published.join(relative);
+        let result = if home == published {
+            reconcile(old, home, relative, &id, writers).map(Some)
+        } else {
+            verify_first_copy(source, home, relative, &id).map(|()| None)
+        };
+        match result {
+            Ok(_ownership) => {
+                tx.execute(
+                    "UPDATE threads SET rollout_path=?1 WHERE id=?2 AND rollout_path=?3",
+                    params![
+                        copied.to_str().context("non-Unicode rollout path")?,
+                        id,
+                        stored
+                    ],
+                )?;
+                if skipped {
+                    // Relative entries already resolve against the active home.
+                    tx.execute(
+                        "DELETE FROM rollout_migration_skipped_rollouts WHERE rollout_path=?1",
+                        [&stored],
+                    )?;
+                }
+                tx.commit()?;
+            }
+            Err(reason) => {
+                if reason
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+                {
+                    writer_busy = true;
+                    continue;
+                }
+                if let Some(io) = reason.downcast_ref::<io::Error>()
+                    && matches!(
+                        io.kind(),
+                        io::ErrorKind::StorageFull
+                            | io::ErrorKind::FileTooLarge
+                            | io::ErrorKind::Interrupted
+                    )
+                {
+                    return Err(reason);
+                }
+                let advice = if old.exists() {
+                    "; keep that folder"
+                } else {
+                    ""
+                };
+                eprintln!(
+                    "ragon: session {title:?} ({id}) still uses {}{advice}. {reason}",
+                    old.display()
+                );
+            }
+        }
+    }
+    if writer_busy {
+        Ok(DatabaseRepair::WriterBusy)
+    } else {
+        Ok(DatabaseRepair::Complete)
+    }
 }
 
 fn mark_done(home: &Path) -> Result<()> {

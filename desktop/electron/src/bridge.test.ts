@@ -265,7 +265,7 @@ describe("codexHome", () => {
 });
 
 describe("oldHomeNotice", () => {
-  it.fails("shows the previous import failure once [bug #6556]", () => {
+  it("shows the previous import failure once", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-import-notice-"));
     try {
       const home = path.join(dir, ".ragon");
@@ -275,7 +275,9 @@ describe("oldHomeNotice", () => {
       const env = { HOME: dir };
       const notice = oldHomeNotice(env, "linux");
       expect(notice?.detail).toBe(detail);
-      notice?.told();
+      const launched = oldHomeNotice({ ...env, CODEX_HOME: home }, "linux");
+      expect(launched?.detail).toBe(detail);
+      launched?.told();
       expect(oldHomeNotice(env, "linux")).toBeNull();
     } finally {
       fs.rmSync(dir, { recursive: true });

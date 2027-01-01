@@ -97,11 +97,35 @@ export function oldHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.P
 /** In `ragon`'s home folder: the old home folder the user was told of, by the launcher or here (`OLD_HOME_MARKER`). */
 const OLD_HOME_MARKER = ".old-home-told";
 
-/** What to say once of the files left in `oldHome`, or null: there are none, it was said, or `CODEX_HOME` was chosen. */
+/** What to say once about earlier files or a failed import into the default home. */
 export function oldHomeNotice(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): { message: string; detail: string; told: () => void } | null {
   const old = oldHome(env, platform);
   const home = codexHome(env, platform);
-  if (!old || !home || env.CODEX_HOME) return null;
+  if (!home) return null;
+  const profile = userHome(env, platform);
+  const failed = path.join(home, ".codex-import-failed");
+  const importTold = path.join(home, ".codex-import-told");
+  if (profile && path.resolve(home) === path.resolve(profile, ".ragon") && !fs.existsSync(importTold)) {
+    try {
+      if (fs.lstatSync(failed).isFile()) {
+        const detail = fs.readFileSync(failed, "utf8");
+        return {
+          message: "Earlier sessions could not be imported",
+          detail,
+          told: () => {
+            try {
+              fs.writeFileSync(importTold, "", { flag: "wx" });
+            } catch {
+              // If the marker could not be written, show the notice next time.
+            }
+          },
+        };
+      }
+    } catch {
+      // There is no readable import notice.
+    }
+  }
+  if (!old || env.CODEX_HOME) return null;
   const marker = path.join(home, OLD_HOME_MARKER);
   try {
     if (fs.readFileSync(marker, "utf8").trim() === old) return null;

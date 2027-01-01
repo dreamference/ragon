@@ -27,6 +27,8 @@ pub const RAGON_HOME_DIR: &str = ".ragon";
 
 /// Written into `~/.ragon` after the first-run copy, listing what was carried over.
 pub const MIGRATION_MARKER: &str = ".migrated-from-codex";
+const IMPORT_FAILED_MARKER: &str = ".codex-import-failed";
+const IMPORT_TOLD_MARKER: &str = ".codex-import-told";
 
 #[path = "migrated_rollouts.rs"]
 mod migrated_rollouts;
@@ -132,12 +134,14 @@ fn set_codex_home_with_notice_output(terminal: bool, notices: &mut dyn io::Write
                     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
                     match builder.create(&ragon_home) {
                         Ok(()) => {
-                            eprintln!("ragon: {notice}");
+                            if !terminal {
+                                eprintln!("ragon: {notice}");
+                            }
                             if let Err(failure) = std::fs::OpenOptions::new().write(true)
-                                .create_new(true).open(ragon_home.join(".codex-import-failed"))
+                                .create_new(true).open(ragon_home.join(IMPORT_FAILED_MARKER))
                                 .and_then(|mut file| io::Write::write_all(&mut file, notice.as_bytes()))
                             {
-                                eprintln!("ragon: could not record the failed import: {failure}");
+                                eprintln!("ragon: {notice} Could not record the failed import: {failure}");
                             }
                         }
                         Err(failure) if failure.kind() == io::ErrorKind::AlreadyExists => {}
@@ -151,6 +155,9 @@ fn set_codex_home_with_notice_output(terminal: bool, notices: &mut dyn io::Write
         }
     }
     migrated_rollouts::repair(&upstream, &ragon_home, &ragon_home);
+    if terminal {
+        tell_of_failed_import(&ragon_home, notices);
+    }
     if let Some(old) = ragon_airgapped::old_home_dir() {
         tell_of_old_home(&old, &ragon_home, terminal, notices);
     }
@@ -158,6 +165,19 @@ fn set_codex_home_with_notice_output(terminal: bool, notices: &mut dyn io::Write
     // exists, so nothing can be reading the environment concurrently.
     unsafe {
         std::env::set_var("CODEX_HOME", &ragon_home);
+    }
+}
+
+fn tell_of_failed_import(home: &Path, notices: &mut dyn io::Write) {
+    let marker = home.join(IMPORT_FAILED_MARKER);
+    let told = home.join(IMPORT_TOLD_MARKER);
+    if told.exists() || !std::fs::symlink_metadata(&marker).is_ok_and(|meta| meta.is_file()) {
+        return;
+    }
+    if let Ok(notice) = std::fs::read_to_string(marker)
+        && writeln!(notices, "ragon: {}", notice.replace(char::is_control, " ")).is_ok()
+    {
+        let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(told);
     }
 }
 
@@ -470,7 +490,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6556"]
     fn first_import_rebases_sessions_from_a_linked_home() {
         let root = tempfile::tempdir().unwrap();
         let old = root.path().join(".codex");
@@ -485,7 +504,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6556"]
     fn first_import_keeps_healthy_databases_and_files() {
         for malformed in ["no threads table", "not a database"] {
             let root = tempfile::tempdir().unwrap();
@@ -509,7 +527,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6556"]
     fn first_import_leaves_linked_databases_in_the_old_home() {
         let root = tempfile::tempdir().unwrap();
         let old = root.path().join(".codex");
@@ -524,7 +541,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6556"]
     fn first_import_failure_is_repeated_once_with_a_terminal() {
         const TERMINAL: &str = "RAGON_TEST_IMPORT_TERMINAL";
         if let Ok(terminal) = std::env::var(TERMINAL) {
