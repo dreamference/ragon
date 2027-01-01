@@ -1,7 +1,7 @@
 diff --git a/codex-rs/exec/tests/suite/hooks.rs b/codex-rs/exec/tests/suite/hooks.rs
 --- a/codex-rs/exec/tests/suite/hooks.rs
 +++ b/codex-rs/exec/tests/suite/hooks.rs
-@@ -41,3 +41,94 @@
+@@ -41,3 +41,93 @@
      assert!(marker_path.exists(), "session start hook did not run");
      Ok(())
  }
@@ -51,7 +51,6 @@ diff --git a/codex-rs/exec/tests/suite/hooks.rs b/codex-rs/exec/tests/suite/hook
 +}
 +
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+#[ignore = "bug #5242: human exec output drops the Stop hook warning"]
 +async fn exec_prints_stop_hook_warning() -> anyhow::Result<()> {
 +    let test = test_codex_exec();
 +    let warning = "The advisor did not answer, so this session goes on without advice.";
