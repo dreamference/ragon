@@ -343,6 +343,7 @@ mod tests {
             node_id: None,
             terminal: true,
             browse: Vec::new,
+            switched_on: true,
             only_looks: false,
             found: Cell::new(false),
             files: own_files(home.path()),
@@ -351,6 +352,34 @@ mod tests {
             stop: Arc::new(AtomicBool::new(false)),
         };
         assert!(matches!(machine.files(), Ok(NodeFiles::Own(found, None)) if found == home.path()));
+    }
+
+    /// Tracker #385: asked again after the last question, so each look reads the person's file anew. The
+    /// job account of a Windows node has no such file, and the installer has read it there.
+    #[test]
+    fn the_switch_is_read_at_every_look_unless_the_installer_read_it() {
+        let home = tempfile::tempdir().unwrap();
+        let machine = |switched_on: bool| Machine {
+            home: home.path().into(),
+            account: "someone".into(),
+            node_id: None,
+            terminal: true,
+            browse: Vec::new,
+            switched_on,
+            only_looks: false,
+            found: Cell::new(false),
+            files: own_files(home.path()),
+            look_up: never_here,
+            joined: Cell::new(false),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let config = ragon_airgapped::user_config_file().unwrap();
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let (person, installer) = (machine(false), machine(true));
+        for on in [true, false, true] {
+            std::fs::write(&config, format!("[features]\nnode_pairing_v2 = {on}\n")).unwrap();
+            assert_eq!((person.enabled(), installer.enabled()), (on, true));
+        }
     }
 
     #[test]
