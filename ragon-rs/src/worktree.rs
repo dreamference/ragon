@@ -2730,6 +2730,11 @@ mod tests {
             session.branch,
         );
         assert!(session.home.join(RECORD).is_file(), "locked session lost its record");
+        assert!(session.checkout.is_dir(), "the folder of the locked worktree was deleted");
+        assert!(
+            lines.iter().any(|line| line.contains(&session.branch)),
+            "discard did not name the branch that stays: {lines:?}",
+        );
     }
 
     /// A finished session of a repository that names the submodule `sub` and ignores `build/`.
