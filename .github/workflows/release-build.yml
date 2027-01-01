@@ -1320,6 +1320,16 @@ jobs:
           test -x "$RAGON_MESSENGER_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_approvals.py tests/test_messenger_stop.py tests/test_messenger_topics_and_groups.py 2>&1 | tee "$RUNNER_TEMP/messenger-people.log"
           grep -q '^25 passed in ' "$RUNNER_TEMP/messenger-people.log" || { echo "::error::not all 25 messenger cases passed"; exit 1; }
+      # Tracker #6859: Signal on a node with accounts, from `ragon signal setup` (linked and with a number
+      # of its own) to the model's answer, two bridges of two users, and the sidecar command on Linux. Setup
+      # runs in bwrap, whose profile an earlier step gave it.
+      - name: Signal from its setup to the answer against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_MESSENGER_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_MESSENGER_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_signal_round_trip.py 2>&1 | tee "$RUNNER_TEMP/signal-round-trip.log"
+          grep -q '^4 passed in ' "$RUNNER_TEMP/signal-round-trip.log" || { echo "::error::not all four Signal cases passed"; exit 1; }
       # Tracker #793: a due heartbeat, with no client open, through the built `ragon web`, runner and
       # app-server into its own chat. A missing binary fails under the release gate.
       - name: Heartbeat in its chat against the built ragon
