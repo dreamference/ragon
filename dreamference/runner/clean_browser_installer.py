@@ -107,11 +107,13 @@ PINS: Final[dict[tuple[str, str], dict[str, str]]] = {
     },
 }
 
-# The pin above needs macOS 13. By the macOS major before that: the newest build it can run, and the
-# SHA-256 of its `mac-arm64` archive. These get no security fixes any more.
+# The pin above needs macOS 13. By the macOS major before that: the last build Chrome released to
+# Macs (extended stable channel) that it can run, and the SHA-256 of its `mac-arm64` archive. The
+# publisher's list of versions ends earlier; its bucket also holds later builds (150.0.7871.251,
+# 138.0.7204.260) that were never released to Macs. These get no security fixes any more.
 OLDER_MACOS_BUILDS: Final[dict[str, tuple[str, str]]] = {
-    "12": ("150.0.7871.124", "36c8b5fe04c08a418a172206bb392600ec1550941bde6af2d4353df21db87a47"),
-    "11": ("138.0.7204.183", "2e83ec74a87928bdcd3425ba90901bceb2be6c5ffa6d9ebcac77f1dd3d1dd768"),
+    "12": ("150.0.7871.250", "140b3d03e46ada122261e7c5777f8accb1701eada9d7f74e6d2ba4c754501b3c"),
+    "11": ("138.0.7204.251", "d9d49d242d8dfee85891f7304d0c07c157a210462de0c33bb7267f4cc227fd87"),
 }
 
 LINUX_SYSTEM_CANDIDATES: Final[tuple[str, ...]] = (
