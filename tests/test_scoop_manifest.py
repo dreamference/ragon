@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +51,27 @@ def _supports_gnu_base64() -> bool:
             timeout=5,
         )
     return probe.returncode == 0 and probe.stdout == base64.b64encode(content)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a POSIX base64 stand-in")
+@pytest.mark.xfail(
+    strict=True,
+    raises=subprocess.TimeoutExpired,
+    reason="bug #5209: a slow BSD base64 probe times out before it can refuse the arguments",
+)
+def test_base64_probe_can_report_bsd_refusal_after_slow_startup(
+    tmp_path, monkeypatch, charge_child_startup
+):
+    binary = tmp_path / "base64"
+    marker = tmp_path / "base64-called"
+    binary.write_text('#!/bin/sh\n: > "$SCOOP_PROBE_MARKER"\nexit 64\n', encoding="utf-8")
+    binary.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    monkeypatch.setenv("SCOOP_PROBE_MARKER", str(marker))
+    charge_child_startup(5, lambda args: args[0] == str(binary))
+
+    assert not _supports_gnu_base64()
+    assert marker.is_file()
 
 
 @unittest.skipIf(sys.platform == "win32", "runs Ubuntu release.yml bash steps")
