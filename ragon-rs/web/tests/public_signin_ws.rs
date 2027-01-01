@@ -628,7 +628,12 @@ async fn open_thread(env: &mut Env, tab: &mut Tab, opener_id: u64) {
     tab.call(opener).await.expect("answered while signed in");
     let frame = tokio::time::timeout(Duration::from_secs(10), env.received.recv()).await.unwrap().unwrap();
     assert_eq!(frame["id"], opener_id, "{frame}");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    if opener_id == HEARTBEAT_OPENER {
+        env.gates.heartbeat.add_permits(1);
+        tab.hears("turn/started", &format!("th-{TURN_OPENER}")).await;
+    } else {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -651,7 +656,6 @@ async fn a_turn_the_tab_started_is_interrupted_when_the_session_ends() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "only the session's own turn is stopped")]
 async fn a_scheduled_turn_goes_on_when_a_session_that_followed_it_ends() {
     use ragon_automations_sched::ragon_automations::{
         AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, RunRecord,
@@ -689,7 +693,6 @@ async fn a_scheduled_turn_goes_on_when_a_session_that_followed_it_ends() {
     open_thread(&mut env, &mut tab, HEARTBEAT_OPENER).await;
     env.primary.set(|p| p.barred = true);
     assert!(tab.closed_within(3).await, "the denied session's socket stayed open");
-    env.gates.heartbeat.add_permits(1);
     let mut interrupted = Vec::new();
     while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_secs(3), env.received.recv()).await {
         assert_eq!(frame["method"], "turn/interrupt", "{frame}");
