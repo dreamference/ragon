@@ -3068,6 +3068,96 @@ fn a_citation_whose_file_became_a_folder_is_not_opened() {
     assert!(err.to_string().contains("is not a file"), "{err}");
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #7055: indexing can recreate a removed collection database"]
+fn a_collection_removed_during_a_run_is_not_indexed_again() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc;
+
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let mut docs = DocsToml::default();
+    for name in ["active", "queued", "kept"] {
+        let root = home.join(name);
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("note.txt"), "A local indexing fixture.").unwrap();
+        docs.add(&root, Some(name), &home).unwrap();
+    }
+    docs.save().unwrap();
+
+    // Pause only the first extraction, after the active database has been opened.
+    let worker = home.join("gated-worker");
+    let started = home.join("worker-started");
+    let release = home.join("worker-release");
+    std::fs::write(
+        &worker,
+        format!(
+            r#"#!/usr/bin/env python3
+import os, sys, time
+real, started, release = {real:?}, {started:?}, {release:?}
+if sys.argv[1] == "extract-worker" and not os.path.exists(started):
+    open(started, "w").close()
+    deadline = time.monotonic() + 30
+    while not os.path.exists(release) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    if not os.path.exists(release):
+        sys.exit(1)
+os.execv(real, [real] + sys.argv[1:])
+"#,
+            real = exe(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let outcomes = std::thread::scope(|scope| {
+        let indexer = scope.spawn(|| {
+            let env = env(&host, &home, worker);
+            index::run(&env, &docs, None, false).unwrap()
+        });
+        wait_for("the first extraction", 10, || started.is_file());
+        assert!(ragon_docs::config::db_path("active").is_file());
+        cli(&home, &["remove", "queued"]);
+
+        let (finished, removal) = mpsc::channel();
+        let home = &home;
+        scope.spawn(move || {
+            cli(home, &["remove", "active"]);
+            finished.send(()).unwrap();
+        });
+        // A removal may wait for the active writer. If it returns early, record that
+        // the database was actually deleted before allowing indexing to resume.
+        let removed_before_resume = removal.recv_timeout(Duration::from_secs(2)).is_ok();
+        let active_db = ragon_docs::config::db_path("active");
+        let active_was_deleted = !active_db.exists();
+        std::fs::write(&release, "").unwrap();
+        if removed_before_resume {
+            assert!(
+                active_was_deleted,
+                "successful removal did not delete the active database"
+            );
+        }
+        indexer.join().unwrap()
+    });
+
+    assert!(
+        outcomes.contains(&("kept".into(), Outcome::Ok)),
+        "{outcomes:?}"
+    );
+    let recreated: Vec<_> = ["active", "queued"]
+        .into_iter()
+        .filter(|name| ragon_docs::config::db_path(name).exists())
+        .collect();
+    assert!(
+        recreated.is_empty(),
+        "recreated removed databases: {recreated:?}"
+    );
+}
+
 // The budget comes from /proc/meminfo; ragon-docs ships on Linux only.
 #[cfg(target_os = "linux")]
 #[test]
