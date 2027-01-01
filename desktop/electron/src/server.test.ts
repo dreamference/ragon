@@ -451,10 +451,10 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
 // alone leaves the program behind it running (ragon-tracker#2533).
 describe("stopping a child", () => {
   async function removeStoppingChildFixture(dir: string): Promise<void> {
-    fs.rmSync(dir, { recursive: true, force: true });
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10 });
   }
 
-  it.fails("cleans up the stopping-child fixture after a transient sharing violation (#7050)", async () => {
+  it("cleans up the stopping-child fixture after a transient sharing violation (#7050)", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-tree-"));
     const removeSync = fs.rmSync;
     const remove = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
