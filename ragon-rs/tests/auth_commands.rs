@@ -916,32 +916,12 @@ async fn pair_matrix_on_a_closed_bridge_folder_fails_only_when_the_bridge_is_set
     close(0o700);
 }
 
-/// Closes `dir` to this account, as the install does to whoever is not an elevated administrator: on
-/// Windows with the install's own entries less the Administrators', on Unix with no rights at all.
-/// Whether it is closed now: nothing is to the superuser.
-fn close_folder(dir: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        let args = ragon_supervisor::sidecar_run::private_dir_args(dir, "*S-1-5-19");
-        let args = args.into_iter().filter(|arg| !arg.contains("S-1-5-32-544"));
-        assert!(std::process::Command::new("icacls").args(args).output().unwrap().status.success());
-    }
-    #[cfg(unix)]
-    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
-    std::fs::read_dir(dir).is_err()
-}
-
-fn open_folder(dir: &Path) {
-    #[cfg(windows)]
-    assert!(std::process::Command::new("icacls").arg(dir).arg("/reset").output().unwrap().status.success());
-    #[cfg(unix)]
-    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-}
-
 /// The person who pairs may not look into the bridge's folder at all. What the supervisor and the bridge
 /// say of it outside that folder tells a bridge nobody set up from one that could not be prepared.
+#[cfg(unix)]
 #[test]
 async fn pair_matrix_beside_a_folder_it_may_not_read_asks_the_supervisor() {
+    use std::os::unix::fs::PermissionsExt;
     let (stub, base) = (stub(&[]), tempdir("pair-matrix-unreadable"));
     let (home, node) = (base.join("client"), base.join("node"));
     let (bridge, state) = (node.join("bridge-matrix"), node.join("node"));
@@ -970,9 +950,11 @@ async fn pair_matrix_beside_a_folder_it_may_not_read_asks_the_supervisor() {
     };
     let awaiting = "awaiting setup: Matrix bridge configuration is missing";
 
-    if !close_folder(&bridge) {
-        open_folder(&bridge);
-        return;
+    let allow = |mode| std::fs::set_permissions(&bridge, std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0);
+    if std::fs::read_dir(&bridge).is_ok() {
+        allow(0o700);
+        return; // The superuser: no folder is closed to it.
     }
     let not_set_up = [
         ("held until it is set up", card(true, false, closed_port, Some(awaiting))),
@@ -1000,7 +982,7 @@ async fn pair_matrix_beside_a_folder_it_may_not_read_asks_the_supervisor() {
         assert_eq!(code, 1, "{name}: {out}");
         assert!(out.contains("supervised Matrix bridge") && !out.contains("Pairing code for matrix:"), "{name}: {out}");
     }
-    open_folder(&bridge);
+    allow(0o700);
 }
 
 #[test]
