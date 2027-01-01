@@ -1436,8 +1436,9 @@ mod tests {
         let shared = SharedRef::default();
         let timing = Timing::default();
         let replier = Replier::new(frames, &timing);
-        let mut handler = Handler::new(dir.clone(), to_hub, shared.clone(), replier.clone(), false);
+        let mut handler = Handler::new(dir.clone(), to_hub, shared.clone(), replier.clone(), true);
         let mut renderer = Renderer::new(dir.clone(), shared.clone(), replier, &timing);
+        renderer.accounts = true;
         let mut config = crate::hub::HubConfig::new(dir.clone());
         config.messenger_groups = true;
         let mut hub = crate::hub::Hub::new(config, crate::agent::AgentHandle::channel().0, Box::new(|| false))
