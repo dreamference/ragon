@@ -8,7 +8,7 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6868 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 34 tests/test_release_build_telegram_gate.py
+run_pytest 36 tests/test_release_build_telegram_gate.py
 run_pytest 1 tests/test_workflow_concurrency.py::test_no_push_replaces_a_waiting_messengers_run
 
 # The bridge crates as a workspace of their own, from the job's own step in messengers-e2e.yml.
