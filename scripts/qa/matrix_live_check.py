@@ -27,9 +27,13 @@ import secrets
 import shlex
 import sys
 import time
+from pathlib import Path
 from typing import Any, Final
 
 from run_phone_qa import create_test_account, mask, remove_test_account, ssh_run
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "messenger_live"))
+from mlive.checks import NOTICE_STARTS
 
 # Pinned tuwunel image digest matching dreamference/chat/matrix_homeserver.py.
 TUWUNEL_IMAGE: Final[str] = (
@@ -111,6 +115,14 @@ def register_user(base_url, localpart, password, reg_token):
     if status != 200:
         raise RuntimeError(f"register {localpart} failed {status}: {ans}")
     return ans
+
+def answer_in(body, expect, notices):
+    # The body when it holds the answer, None for a status line or a draft; raises on an error.
+    said = " ".join(body.split()).removeprefix("* ").lstrip("\N{BIRD} ")
+    for start in notices:
+        if said.startswith(start):
+            raise RuntimeError(f"the bridge sent its own sentence in place of an answer: {start!r}")
+    return body.strip() if expect in body.lower() else None
 
 def run_e2e():
     cfg = json.loads(sys.stdin.read())
@@ -337,8 +349,8 @@ def run_e2e():
                 for ev in events:
                     if ev.get("sender") == bot_id and ev.get("type") == "m.room.message":
                         body_txt = str(ev.get("content", {}).get("body") or "")
-                        if expect in body_txt.lower():
-                            bot_reply = body_txt.strip()
+                        bot_reply = answer_in(body_txt, expect, cfg["notices"]) or ""
+                        if bot_reply:
                             break
                 if bot_reply:
                     break
@@ -427,6 +439,7 @@ def main(argv: list[str] | None = None) -> int:
             "username": username,
             "prompt": PROMPT_TEXT,
             "expect": EXPECT_WORD,
+            "notices": NOTICE_STARTS,
         }
         proc = ssh_run(
             args.node,
