@@ -707,6 +707,15 @@ describe("Settings asks only for what the host has", () => {
     expect(main().querySelector("details code")?.textContent).toBe("ragon signal setup");
   });
 
+  it.fails.each([
+    ["web", undefined],
+    ["IDE", "ide"],
+  ] as const)("%s does not show the desktop test notification button (bug #6433)", async (_name, windowType) => {
+    await sent("notifications", windowType);
+    const buttons = [...main().querySelectorAll("button")].map((button) => button.textContent);
+    expect(buttons).not.toContain("Send a test notification");
+  });
+
   it("the desktop app sends both", async () => {
     expect((await sent("personalization", "electron")).personal).toBe(1);
     expect((await sent("notifications", "electron")).status).toBe(1);
