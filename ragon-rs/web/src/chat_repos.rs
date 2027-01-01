@@ -5998,7 +5998,7 @@ async fn initialize_own(upstream: &mut crate::app_server::Upstream, name: &str) 
 
 /// Holds the bounds of `turn` after its last tab closed, over a connection of the server's own,
 /// until the turn ends. A watch ends when the app-server says the turn is no longer running, its
-/// thread is not loaded, or the web process observes that its app-server child exited. When it cannot
+/// thread is idle or not loaded, or the web process observes that its app-server child exited. When it cannot
 /// establish what happened, the follower leaves the watch to the next sweep.
 /// While the resume or the turn list fails, each sweep holds the turn to its bounds once.
 async fn follow_orphaned_turn(server: Arc<Server>, follower: crate::relay::Shared, thread: String, turn: String) {
@@ -6049,7 +6049,14 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
             let result = loaded.as_ref().and_then(|loaded| loaded.get("result"));
             let partial = result.and_then(|result| result.get("nextCursor")).is_some_and(|cursor| !cursor.is_null());
             let ids = result.and_then(|result| result.get("data")).and_then(Value::as_array);
-            partial || ids.is_none_or(|ids| ids.iter().any(|id| id.as_str() == Some(thread)))
+            let may_be_loaded = partial || ids.is_none_or(|ids| ids.iter().any(|id| id.as_str() == Some(thread)));
+            // A loaded thread runs no turn either while it is idle. `systemError` is no such proof: a refused steer
+            // sets it while the turn runs on.
+            may_be_loaded && {
+                let read = ask_keeping(&mut upstream, &mut next_id, "thread/read", json!({ "threadId": thread }), &mut missed).await;
+                let status = read.as_ref().and_then(|read| read.pointer("/result/thread/status/type")).and_then(Value::as_str);
+                !matches!(status, Some("idle" | "notLoaded"))
+            }
         }
     };
     if !running {
