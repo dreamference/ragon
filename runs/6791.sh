@@ -18,6 +18,8 @@ if grep -nE '\.(fails|skip|todo)\b.*#6791' src/mcpb.test.ts src/main-router.test
     printf '%s\n' 'A #6791 test is marked as failing or left out' >&2
     exit 1
 fi
+# An earlier run's results must not be read as this one's.
+rm -f "$RUN_EVIDENCE/mcpb.json" "$RUN_EVIDENCE/mcpb-ui.json"
 # Both parts run, so that the log names every failure; the check below reads the two results.
 npx vitest run src/mcpb.test.ts src/main-router.test.ts -t '#6791' --reporter=default --reporter=json \
     --outputFile="$RUN_EVIDENCE/mcpb.json" 2>&1 | tee "$RUN_EVIDENCE/mcpb.log" || true
