@@ -455,9 +455,11 @@ ago is erased when the service first starts after the update. Copy what you stil
 `log` names the id of each erased account and the places that you must check yourself.
 
 `move-threads --restore <manifest>` undoes a move. Keep both app servers stopped while it runs. It is
-refused once either home was used since the move, because it would write over the later work. An
-interrupted restore goes on only if both homes are as it left them. When it is refused, keep the backup
-and both homes, and take back by hand what you need.
+refused if a file in either home differs from what the move recorded. Older manifests with only
+counts or row digests cannot prove that later work is safe. SQLite recovers an interrupted
+transaction before the files are checked. If an undo stops, run it again with the same manifest.
+On refusal, the command names the file or manifest it could not verify and the backup folder.
+Keep both homes and the backup, and recover the files you need by hand.
 
 In [Admin mode](../apps/admin.md), the **Accounts** page makes an invite or a password reset link. The
 person opens the link, chooses a password (and, for an invite, a name) and signs in with it. A link works
