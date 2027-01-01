@@ -1392,18 +1392,16 @@ pub fn execute(
             let out = tri!(runner.run(&spec));
             let mut ok = out.exit == Some(0) && !out.timed_out;
             let mut tail = tail_of(&out.output, 15, 1500).0;
-            if !ok && sub == "check" && !out.timed_out {
+            if !ok && sub == "check" && !out.timed_out && !parse_findings(&out.output).is_empty() {
                 // Only findings the edit introduced fail the gate: compare with the files at HEAD.
-                let mut base = Vec::new();
-                for p in &py {
-                    base.extend(tri!(ruff_baseline(runner, env, dir, &ruff, p)));
-                }
-                let new = introduced_findings(&out.output, &base);
-                if new.is_empty() && !parse_findings(&out.output).is_empty() {
-                    ok = true;
-                    tail = "only findings already in the files before the edit".to_string();
-                } else if !new.is_empty() {
-                    tail = tail_of(&new.join("\n"), 15, 1500).0;
+                let base: Result<Vec<_>, String> = py.iter().map(|p| ruff_baseline(runner, env, dir, &ruff, p)).collect();
+                match base.map(|base| introduced_findings(&out.output, &base.concat())) {
+                    Ok(new) if new.is_empty() => {
+                        ok = true;
+                        tail = "only findings already in the files before the edit".to_string();
+                    }
+                    Ok(new) => tail = tail_of(&new.join("\n"), 15, 1500).0,
+                    Err(e) => tail = e,
                 }
             }
             let tail = elsewhere(&tail, &dir.display().to_string(), &wt_str);
@@ -1450,7 +1448,8 @@ fn introduced_findings(after: &str, base: &[(String, String)]) -> Vec<String> {
     new
 }
 
-/// `ruff check` findings of `path` as committed at HEAD (none when it is new), run in the sandbox
+/// `ruff check` findings of `path` as committed at HEAD (none when it is new; an error when ruff did
+/// not check it), run in the sandbox
 /// with the file on stdin under its own name so the worktree's config applies.
 fn ruff_baseline(
     runner: &dyn Runner,
@@ -1473,7 +1472,18 @@ fn ruff_baseline(
         disposable: true,
     };
     let out = runner.run(&spec)?;
-    Ok(parse_findings(&out.output).into_iter().collect())
+    let found = parse_findings(&out.output);
+    // ruff ends with 0 when it finds nothing and with 1 when it says what it found.
+    let checked = match out.exit {
+        Some(0) => true,
+        Some(1) => !found.is_empty(),
+        _ => false,
+    };
+    if out.timed_out || !checked {
+        let how = if out.timed_out { "was out of time" } else { "failed" };
+        return Err(format!("ruff check of {path} at HEAD {how}: {}", tail_of(&out.output, 15, 1500).0));
+    }
+    Ok(found)
 }
 
 fn log_and_return(ledger: &Ledger, repo: &str, env: &TaskEnv, r: TaskResult) -> TaskResult {
