@@ -64,10 +64,12 @@ class Secondary:
         return self.node.stack.enter_context(service)
 
     def files(self):
-        return sorted(str(path.relative_to(self.home)) for path in self.home.rglob("*"))
+        """What is in the home: each path, with its bytes if it is a file."""
+        found = sorted(self.home.rglob("*"))
+        return {path: path.read_bytes() if path.is_file() else None for path in found}
 
     def refuses(self, command):
-        """`ragon <command>` says where bridges run, exits 2 and writes nothing."""
+        """`ragon <command>` says where bridges run, exits 2 and changes no file."""
         before = self.files()
         done = self.run(command)
         assert (done.returncode, done.stderr) == (2, REFUSAL.format(command))
