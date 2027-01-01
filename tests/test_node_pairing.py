@@ -3690,7 +3690,6 @@ def test_node_add_against_real_sshd_container_pairs_and_refuses_a_shell(
     assert "permission denied" in revoked.stderr.lower(), revoked.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5100: the unrelated fixture key is malformed")
 @pytest.mark.sshd_container
 @pytest.mark.loopback_ssh
 def test_node_remove_command_against_real_sshd_container_keeps_other_keys_and_pins(
@@ -3715,9 +3714,15 @@ def test_node_remove_command_against_real_sshd_container_keeps_other_keys_and_pi
     real_sshd_container["set_password"](None)
     [record] = NodePairing.paired()
 
-    own_key = "ssh-ed25519 AAAAown the-users-own-key"
-    own_public_key = tmp_path / "user-key.pub"
-    own_public_key.write_text(own_key + "\n")
+    own_identity = tmp_path / "user-key"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "unrelated", "-f", str(own_identity)],
+        check=True,
+        capture_output=True,
+        timeout=SSH_TIMEOUT_S,
+    )
+    own_public_key = own_identity.with_suffix(".pub")
+    own_key = own_public_key.read_text().strip()
     checked = subprocess.run(
         ["ssh-keygen", "-l", "-f", str(own_public_key)],
         capture_output=True,
