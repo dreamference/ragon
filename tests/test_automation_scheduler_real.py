@@ -131,7 +131,7 @@ def kill_running(folder: Path) -> bool:
 def kill_started(folder: Path) -> None:
     """Kills the processes that run a binary of this test's own folder and waits for them to exit."""
     deadline = time.monotonic() + 5
-    while kill_running(folder) and time.monotonic() < deadline:
+    while time.monotonic() < deadline and kill_running(folder):
         time.sleep(0.05)
 
 

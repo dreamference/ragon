@@ -153,10 +153,16 @@ def test_install_ps1_checks_the_installer_then_runs_it_silently_with_no_mark_of_
     )
     assert placed < text.index("} finally {\n    $Held | ") < cleaned and run < cleaned
     assert "[switch]$NoApp" in text and "if (-not $NoApp)" in text
-    # windows.yml installs the shipped app through this script, so its own install runs the line above.
-    assert '-File "$kit\\keys\\install.ps1" -Source "$kit\\assets"' in WINDOWS_YML.read_text(
-        encoding="utf-8"
-    )
+    desktop = yaml.safe_load(WINDOWS_YML.read_text(encoding="utf-8"))["jobs"]["desktop"]
+    smoke = next(step for step in desktop["steps"] if step.get("name") == "Install, start and quit, uninstall")
+    calls = [
+        line.strip()
+        for line in smoke["run"].splitlines()
+        if line.lstrip().startswith("& powershell ")
+        and '-File "$kit\\keys\\install.ps1" -Source "$kit\\assets"' in line
+    ]
+    assert len(calls) == 1, calls
+    assert "-noapp" not in calls[0].lower().split()
 
 
 def test_ragon_update_updates_the_app_install_ps1_recorded():
