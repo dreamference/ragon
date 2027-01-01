@@ -2167,7 +2167,7 @@ jobs:
           # An arm64 DMG is either built by desktop-mac or staged by the release caller.
           name: desktop-mac-arm64
           path: release-app
-      - name: Run real Stop and Revert from the release DMG
+      - name: Run real Stop, Revert and approvals from the release DMG
         working-directory: desktop/electron
         shell: bash
         run: |
@@ -2180,9 +2180,9 @@ jobs:
           app="$mount/Ragon.app/Contents"
           test -x "$app/Resources/ragon"
           "$app/Resources/ragon" --version
-          RAGON_GATE_APP="$app/MacOS/Ragon" npm run e2e -- --reporter=list real-work-stop-revert.e2e.ts 2>&1 | tee stop-revert.log
-          grep -Eq '^ +2 passed([[:space:]]|$)' stop-revert.log
-          if grep -Eq '^ +[0-9]+ (skipped|failed|did not run)' stop-revert.log; then exit 1; fi
+          RAGON_GATE_APP="$app/MacOS/Ragon" npm run e2e -- --reporter=list 'real-(work-stop-revert|gate-approval)\.e2e\.ts$' 2>&1 | tee stop-revert.log
+          grep -Eq '^ +5 passed([[:space:]]|$)' stop-revert.log
+          if grep -Eq '^ +[0-9]+ (skipped|failed|flaky|did not run)' stop-revert.log; then exit 1; fi
 
   desktop-stop-revert-windows:
     name: Packaged Stop and Revert (Windows)
@@ -2217,15 +2217,57 @@ jobs:
           & $ragon --version
           if ($LASTEXITCODE -ne 0) { throw "The bundled ragon exited with $LASTEXITCODE" }
           "RAGON_GATE_APP=$(Join-Path $root 'Ragon.exe')" >> $env:GITHUB_ENV
-      - name: Run real Stop and Revert from the installed app
+      - name: Run real Stop, Revert and approvals from the installed app
         working-directory: desktop/electron
         shell: bash
         run: |
           set -euo pipefail
           npm ci --ignore-scripts
-          npm run e2e -- --reporter=list real-work-stop-revert.e2e.ts 2>&1 | tee stop-revert.log
-          grep -Eq '^ +2 passed([[:space:]]|$)' stop-revert.log
-          if grep -Eq '^ +[0-9]+ (skipped|failed|did not run)' stop-revert.log; then exit 1; fi
+          npm run e2e -- --reporter=list 'real-(work-stop-revert|gate-approval)\.e2e\.ts$' 2>&1 | tee stop-revert.log
+          grep -Eq '^ +5 passed([[:space:]]|$)' stop-revert.log
+          if grep -Eq '^ +[0-9]+ (skipped|failed|flaky|did not run)' stop-revert.log; then exit 1; fi
+
+
+  desktop-candidate-model:
+    name: Packaged Ask with the candidate model
+    needs: [desktop]
+    if: ${{ inputs.build_desktop && inputs.build_ragon }}
+    # A provisioned Linux runner supplies a resident engine on loopback. Missing configuration
+    # fails immediately on a hosted runner instead of leaving the job queued on an unknown label.
+    runs-on: ${{ vars.RAGON_CANDIDATE_MODEL_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - name: Require a provisioned runner
+        env:
+          CANDIDATE_RUNNER: ${{ vars.RAGON_CANDIDATE_MODEL_RUNNER }}
+        run: test -n "$CANDIDATE_RUNNER"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: desktop-bundles-${{ endsWith(inputs.desktop_runner, '-arm') && 'arm64' || 'amd64' }}
+          path: release-app
+      - name: Ask with and without accounts on the candidate build
+        shell: bash
+        env:
+          RAGON_E2E_ENGINE_PORT: ${{ vars.RAGON_CANDIDATE_MODEL_PORT }}
+        run: |
+          set -euo pipefail
+          kit=$(mktemp -d "$RUNNER_TEMP/desktop-candidate.XXXXXXXX")
+          trap 'rm -rf -- "$kit"' EXIT
+          mapfile -d '' -t debs < <(find release-app -type f -name '*.deb' -print0)
+          [[ ${#debs[@]} == 1 ]]
+          dpkg-deb -x "${debs[0]}" "$kit"
+          mv "$kit/usr/lib/ragon" "$kit/desktop"
+          test -x "$kit/desktop/resources/ragon"
+          printf '{"head":"%s","platform":"linux"}\n' "$GITHUB_SHA" > "$kit/manifest.json"
+          RUN_REPO="$GITHUB_WORKSPACE" RUN_HEAD="$GITHUB_SHA" RUN_ISSUE=6896 RUN_PLATFORM=linux \
+            RUN_KIT="$kit" RUN_EVIDENCE="$RUNNER_TEMP/desktop-candidate-evidence" bash runs/6896.sh \
+            | awk '/^RUN-RESULT / { print; fflush() }' | tee -a "$GITHUB_STEP_SUMMARY"
 
 
   desktop-remote-awake:
@@ -2234,18 +2276,20 @@ jobs:
   # A reusable workflow may succeed with skipped children. Check the planned jobs, including
   # every matrix leg, against this attempt before either caller can accept the build.
   required-jobs:
-    needs: [test, release-note-row, python-dist, python-node-wheel, desktop, messengers-e2e, ragon, ragon-crates, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac, desktop-stop-revert-mac, desktop-stop-revert-windows, desktop-remote-awake]
+    needs: [test, release-note-row, python-dist, python-node-wheel, desktop, messengers-e2e, ragon, ragon-crates, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac, desktop-stop-revert-mac, desktop-stop-revert-windows, desktop-candidate-model, desktop-remote-awake]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require the packaged Stop and Revert checks
+      - name: Require packaged Stop, Revert, approval and candidate model checks
         shell: bash
         env:
           MAC_ENABLED: ${{ inputs.build_mac_preview && inputs.build_clients }}
           MAC_RESULT: ${{ needs.desktop-stop-revert-mac.result }}
           WINDOWS_ENABLED: ${{ inputs.build_windows }}
           WINDOWS_RESULT: ${{ needs.desktop-stop-revert-windows.result }}
+          CANDIDATE_ENABLED: ${{ inputs.build_desktop && inputs.build_ragon }}
+          CANDIDATE_RESULT: ${{ needs.desktop-candidate-model.result }}
         run: |
           if [[ "$MAC_ENABLED" == true && "$MAC_RESULT" != success ]]; then
             echo "::error::Packaged Stop and Revert on macOS: $MAC_RESULT"
@@ -2253,6 +2297,10 @@ jobs:
           fi
           if [[ "$WINDOWS_ENABLED" == true && "$WINDOWS_RESULT" != success ]]; then
             echo "::error::Packaged Stop and Revert on Windows: $WINDOWS_RESULT"
+            exit 1
+          fi
+          if [[ "$CANDIDATE_ENABLED" == true && "$CANDIDATE_RESULT" != success ]]; then
+            echo "::error::Packaged Ask with the candidate model: $CANDIDATE_RESULT"
             exit 1
           fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

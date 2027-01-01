@@ -127,7 +127,6 @@ test("both versions of an edited message reopen with their own history after a r
 });
 
 test("a fork from the first of two turns and its parent continue separately after restart", async () => {
-  test.fail(true, "tracker #6896: the packaged fork proof starts with a broken cutoff");
   test.setTimeout(300_000);
   const stub = await startStub((body) => `heard: ${asked(body).trim().split("\n").at(-1)}`);
   const home = newHome();
