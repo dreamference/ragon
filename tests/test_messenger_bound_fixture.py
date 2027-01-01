@@ -11,12 +11,27 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 CASES = """
+import sqlite3
+
 import pytest
 from test_messenger_bound_round_trip import AccountsService, AccountsStore, accounts
 
 made = []
 server = AccountsService.server
 AccountsService.server = lambda *args, **kwargs: made.append(server(*args, **kwargs)) or made[-1]
+
+
+@pytest.fixture(autouse=True)
+def in_memory_accounts_database(monkeypatch):
+    # These cases check listener cleanup. They do not reopen the accounts database.
+    connect = sqlite3.connect
+
+    def open_database(database, *args, **kwargs):
+        if getattr(database, "name", None) == "accounts.db":
+            database = ":memory:"
+        return connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", open_database)
 
 
 @pytest.fixture
