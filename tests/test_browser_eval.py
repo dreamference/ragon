@@ -226,8 +226,19 @@ def _live_smoke(tmp_path: Path, mode: str) -> tuple[subprocess.CompletedProcess[
     ragon.chmod(0o755)
     out = tmp_path / "report.json"
     done = subprocess.run(
-        [sys.executable, str(SCRIPT_PATH), "--nightly-smoke", "--host", "http://127.0.0.1:9"]
-        + ["--ragon-bin", str(ragon), "--timeout", "30", "--out", str(out)],
+        [
+            sys.executable,
+            str(SCRIPT_PATH),
+            "--nightly-smoke",
+            "--host",
+            "http://127.0.0.1:9",
+            "--ragon-bin",
+            str(ragon),
+            "--timeout",
+            "30",
+            "--out",
+            str(out),
+        ],
         capture_output=True,
         text=True,
         timeout=120,
@@ -269,7 +280,7 @@ def test_the_nightly_browser_smoke_alerts_on_a_failure_and_waits_for_a_held_mode
     """403 is the node's answer while a benchmark holds the model server."""
 
     class Models(BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
+        def do_GET(self):
             self.send_response(models_status)
             self.end_headers()
 
@@ -288,8 +299,16 @@ def test_the_nightly_browser_smoke_alerts_on_a_failure_and_waits_for_a_held_mode
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         done = subprocess.run(
-            [str(REPO_ROOT / "scripts" / "qa" / "browser_smoke_nightly.sh"), "--notify"]
-            + ["--ragon", str(ragon), "--chromium", "/bin/true", "--out", str(tmp_path / "out")],
+            [
+                str(REPO_ROOT / "scripts" / "qa" / "browser_smoke_nightly.sh"),
+                "--notify",
+                "--ragon",
+                str(ragon),
+                "--chromium",
+                "/bin/true",
+                "--out",
+                str(tmp_path / "out"),
+            ],
             env=os.environ
             | {
                 "HOME": str(home),
