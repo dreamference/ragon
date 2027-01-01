@@ -668,3 +668,81 @@ def test_a_rollback_that_cannot_write_and_is_cut_off_is_finished(
     assert broken_off.start() == [FORMER], "the data and the settings of before are back"
     assert beside(broken_off.data, "before") == beside(broken_off.data, "undone") == []
     assert list(broken_off.data.parent.glob("restore-journal*")) == []
+
+
+@pytest.fixture
+def fails_late(broken_off, monkeypatch):
+    """Let the restore fail at its last write, with the secrets and the role changed by then."""
+    secrets = ForgeBackup.received_dir() / NAME / "secrets.json"
+    secrets.write_text(
+        json.dumps({"owner-password": "p" * 24, "admin-token": "of-the-set"}), encoding="utf-8"
+    )
+    former = ForgeSettings.state()
+
+    def fails(cls, enabled):
+        assert ForgeSettings.read_secret("admin-token") and ForgeSettings.state() != former
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def as_before():
+        assert ForgeSettings.state() == former
+        assert ForgeSettings.read_secret("admin-token") is None
+        for kind in ("before", "undone", "restoring"):
+            assert beside(broken_off.data, kind) == []
+        assert list(broken_off.data.parent.glob("restore-journal*")) == []
+        assert list(ForgeSettings.secrets_dir().glob(".before-restore*")) == []
+
+    monkeypatch.setattr(ForgeSettings, "set_enabled", classmethod(fails))
+    return as_before
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6760: a rollback loses settings")
+@pytest.mark.parametrize("put_back", [0, 1])
+def test_a_rollback_cut_off_among_the_settings_is_finished(
+    broken_off, fails_late, monkeypatch, put_back
+):
+    replace = Path.replace
+    done = []
+
+    def rename(path, target):
+        if path.parent.name.startswith(".before-restore"):
+            if len(done) == put_back:
+                os._exit(CUT)
+            done.append(path)
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", rename)
+        child = os.fork()
+        if not child:
+            try:
+                ForgeMove.restore_here(ForgeBackup.received_dir() / NAME, None)
+            finally:
+                os._exit(1)
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == CUT
+
+    assert broken_off.start() == [FORMER], "the data and the settings of before are back"
+    fails_late()
+    ForgeSettings.write_secret("owner-password", "changed-since")
+    assert broken_off.start() == [{**FORMER, "password": "changed-since"}], "it is done once"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6760: a rollback loses settings")
+@pytest.mark.parametrize("setting", ["owner-password", "state.json"])
+def test_a_setting_that_cannot_be_put_back_keeps_the_forge_stopped(
+    broken_off, fails_late, monkeypatch, capsys, setting
+):
+    replace = Path.replace
+
+    def refused(path, target):
+        if path.parent.name.startswith(".before-restore") and Path(target).name == setting:
+            raise OSError(errno.EIO, "Input/output error")
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", refused)
+        result = ForgeMove.restore_here(ForgeBackup.received_dir() / NAME, None)
+        assert broken_off.start() == [], "the former data must not run with the set's settings"
+    assert not result["ok"] and "as it was" not in result["error"]
+    assert "Input/output error" in capsys.readouterr().err
+    assert broken_off.start() == [FORMER], "the next start puts the rest back"
+    fails_late()

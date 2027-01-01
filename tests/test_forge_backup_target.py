@@ -30,6 +30,32 @@ from dreamference.node.node_primary_only import NodePrimaryOnly
 NAME = "forge-20151027-063000"
 
 
+def whole_set(name: str, note: bytes = b"") -> dict[str, bytes]:
+    """The files of the smallest set that restores, of a forge without repositories."""
+    dump = io.BytesIO()
+    with tarfile.open(fileobj=dump, mode="w:gz") as archive:
+        for member, data in (
+            ("forgejo-db.sql", b"CREATE TABLE `user` (`id` INTEGER PRIMARY KEY, `name` TEXT);\n"),
+            ("custom/conf/app.ini", b"[security]\nSECRET_KEY = kept\n"),
+        ):
+            info = tarfile.TarInfo(member)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return {
+        "manifest.json": json.dumps({"set": name, "refs": {}}).encode(),
+        "secrets.json": b"{}",
+        "dump.tar.gz": dump.getvalue(),
+        "note": note,
+    }
+
+
+def write_set(folder: Path, files: dict[str, bytes]) -> Path:
+    folder.mkdir(parents=True)
+    for member, data in files.items():
+        (folder / member).write_bytes(data)
+    return folder
+
+
 @pytest.fixture
 def fleet(tmp_path, monkeypatch):
     """The first node with paired stand-ins; `state` says which are down or advisor machines."""
@@ -39,9 +65,7 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "first"))
     NodeIdentity.ensure()
     ForgeSettings.update_state(role="record")
-    folder = tmp_path / "sets" / NAME
-    folder.mkdir(parents=True)
-    (folder / "manifest.json").write_text(json.dumps({"set": NAME, "refs": {}}), encoding="utf-8")
+    folder = write_set(tmp_path / "sets" / NAME, whole_set(NAME))
     monkeypatch.setattr(ForgeBackup, "take", classmethod(lambda cls: folder))
     monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: list(state.nodes)))
     monkeypatch.setattr(
@@ -404,10 +428,9 @@ def test_a_low_disk_never_takes_the_newest_backup_apart(monkeypatch, started_nam
 @pytest.mark.skipif(os.name == "nt", reason="Windows cannot flush a file opened for reading")
 @pytest.mark.parametrize("destination", ["folder", "node"])
 def test_a_published_set_is_flushed_before_retention(tmp_path, monkeypatch, destination):
-    source = tmp_path / NAME
-    (source / "bundles").mkdir(parents=True)
+    source = write_set(tmp_path / NAME, whole_set(NAME))
+    (source / "bundles").mkdir()
     (source / "bundles" / "repo.bundle").write_bytes(b"bundle")
-    (source / "manifest.json").write_text("{}", encoding="utf-8")
     root = tmp_path / "external" if destination == "folder" else ForgeBackup.received_dir()
     older = root / "forge-20151027-060000"
     older.mkdir(parents=True)
@@ -457,16 +480,16 @@ def test_a_published_set_is_flushed_before_retention(tmp_path, monkeypatch, dest
     assert not older.exists()
     assert (target / "bundles" / "repo.bundle").read_bytes() == b"bundle"
     assert order == [
-        ("publish", {".", "manifest.json", "bundles", "bundles/repo.bundle"}),
+        ("publish", {".", *whole_set(NAME), "bundles", "bundles/repo.bundle"}),
         "published directory flushed",
         "retention",
     ]
 
 
-def packed(name: str) -> io.BytesIO:
+def packed(name: str, files: dict[str, bytes] | None = None) -> io.BytesIO:
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w") as archive:
-        for member, data in (("manifest.json", b"{}"), ("note", b"second")):
+        for member, data in (files or whole_set(name, b"second")).items():
             info = tarfile.TarInfo(f"{name}/{member}")
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
@@ -475,11 +498,7 @@ def packed(name: str) -> io.BytesIO:
 
 
 def held_set(name: str) -> Path:
-    folder = ForgeBackup.received_dir() / name
-    folder.mkdir(parents=True)
-    (folder / "manifest.json").write_text("{}", encoding="utf-8")
-    (folder / "note").write_text("first", encoding="utf-8")
-    return folder
+    return write_set(ForgeBackup.received_dir() / name, whole_set(name, b"first"))
 
 
 def in_a_child(work) -> int:
@@ -581,3 +600,114 @@ def test_a_retry_that_breaks_off_keeps_the_copy_held(monkeypatch, ends):
     assert ForgeBackup.receive(NAME, packed(NAME)) == 0
     assert (target / "note").read_text(encoding="utf-8") == "second"
     assert [item.name for item in target.parent.iterdir() if "replaced" in item.name] == []
+
+
+def without(*members: str) -> dict[str, bytes]:
+    return {name: data for name, data in whole_set(NAME, b"second").items() if name not in members}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6761: a good set goes too early")
+@pytest.mark.parametrize("held", [NAME, "forge-20151027-060000"])
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"manifest.json": b"{}", "note": b"second"},
+        without("dump.tar.gz"),
+        without("secrets.json"),
+        {**without(), "dump.tar.gz": whole_set(NAME)["dump.tar.gz"][:-60]},
+        {**without(), "forgejo.db": b""},
+    ],
+    ids=["manifest only", "no dump", "no secrets", "cut dump", "empty database"],
+)
+def test_a_received_set_that_cannot_restore_takes_no_good_one_away(held, files, capsys):
+    good = held_set(held)
+    code = ForgeBackup.receive(NAME, packed(NAME, files))
+    assert ForgeBackup.latest() == good, "the set that restores is gone"
+    assert ForgeBackup.check(good) == 0 and (good / "note").read_bytes() == b"first"
+    assert code == 2 and "refused" in capsys.readouterr().out
+    assert [item.name for item in good.parent.iterdir()] == [held]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6761: a good set goes too early")
+def test_a_folder_given_to_another_node_during_a_copy_is_left_alone(tmp_path, monkeypatch):
+    folder = tmp_path / "share"
+    older = write_set(folder / "forge-20151027-060000", whole_set(NAME))
+    ForgeBackup.configure(folder=folder)
+    source = write_set(tmp_path / NAME, whole_set(NAME))
+    copytree = shutil.copytree
+
+    def reassigned(*args, **kwargs):
+        copied = copytree(*args, **kwargs)
+        (folder / ".ragon-forge-backup-id").write_text("another node\n", encoding="utf-8")
+        return copied
+
+    monkeypatch.setattr(shutil, "copytree", reassigned)
+    with pytest.raises(ValueError, match="unavailable"):
+        ForgeBackup.copy_to_folder(source, folder)
+    assert older.is_dir() and not (folder / NAME).exists()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6761: a good set goes too early")
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs two processes")
+def test_a_writer_never_prunes_for_a_set_the_folders_next_node_has_not_flushed(
+    tmp_path, monkeypatch
+):
+    folder = tmp_path / "share"
+    folder.mkdir()
+    ForgeBackup.configure(folder=folder)
+    first_name = "forge-20151027-060000"
+    sources = {
+        name: write_set(tmp_path / "out" / name, whole_set(name)) for name in (first_name, NAME)
+    }
+    flushed, tell_flushed = os.pipe()
+    prune, tell_prune = os.pipe()
+    progress, tell_progress = os.pipe()
+    finish, tell_finish = os.pipe()
+    flush, keep, lock = ForgeBackup._flush, ForgeBackup.keep, FileLock.lock
+
+    def first():
+        def pause(cls, root):
+            os.write(tell_flushed, b"1")
+            os.read(prune, 1)
+            keep(root)
+
+        monkeypatch.setattr(ForgeBackup, "keep", classmethod(pause))
+        ForgeBackup.copy_to_folder(sources[first_name], folder)
+        return 0
+
+    def second():
+        def pause(path):
+            if path == folder and (folder / NAME).is_dir():
+                os.write(tell_progress, b"published")
+                os.read(finish, 1)
+            flush(path)
+
+        def waits(cls, handle, wait=True):
+            if wait:
+                os.write(tell_progress, b".")
+            lock(handle, wait)
+
+        monkeypatch.setenv("HOME", str(tmp_path / "next"))
+        monkeypatch.setattr(ForgeBackup, "_flush", staticmethod(pause))
+        monkeypatch.setattr(FileLock, "lock", classmethod(waits))
+        ForgeBackup.configure(folder=folder)
+        ForgeBackup.copy_to_folder(sources[NAME], folder)
+        return 0
+
+    one = in_a_child(first)
+    assert os.read(flushed, 1) == b"1"
+    two = in_a_child(second)
+    os.close(tell_progress)
+    # It published its set, or asked for the lock the first one holds.
+    seen = os.read(progress, 99)
+    os.write(tell_prune, b"1")
+    assert exit_code(one) == 0
+    while b"published" not in seen:
+        more = os.read(progress, 99)
+        assert more, "the second writer ended without a set"
+        seen += more
+    durable = (folder / first_name / "manifest.json").is_file()
+    os.write(tell_finish, b"1")
+    assert exit_code(two) == 0
+    assert durable, "the flushed set went before the newer one was on the disk"
+    assert ForgeBackup.set_names(folder) == [NAME]
