@@ -96,6 +96,26 @@ fn lib_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
+#[test]
+#[ignore = "bug #4574/#4080: the PDF extraction test passes without PDFium at the release gate"]
+fn the_release_gate_rejects_missing_pdfium() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "pdf_extracts_text_and_flags_only_the_image_page_for_ocr",
+        ])
+        .env("RAGON_RELEASE_GATE", "1")
+        .env_remove("RAGON_DOCS_LIB_DIR")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success() && stdout.contains("RAGON_DOCS_LIB_DIR is required"),
+        "expected the test to fail for missing PDFium, got {}:\n{stdout}",
+        output.status,
+    );
+}
+
 /// A one-page PDF whose text layer is `lines`, in Helvetica.
 fn pdf(lines: &[&str]) -> Vec<u8> {
     pdf_pages(&[lines], None)
