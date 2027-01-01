@@ -269,6 +269,14 @@ impl AppServer {
         Ok(upstream)
     }
 
+    /// A failed connection proves nothing about an independently started server. For one
+    /// started here, the child handle can confirm an exit without waiting on a concurrent start.
+    pub(crate) fn child_has_exited(&self) -> bool {
+        self.child.try_lock().ok().is_some_and(|mut child| {
+            child.as_mut().is_some_and(|running| matches!(running.child.try_wait(), Ok(Some(_))))
+        })
+    }
+
     /// Connects, starting the server first when nothing answers. Returns the connection and
     /// whether this call started the server. Ends at once when [`Self::stop_child`] is called.
     pub async fn connect(&self) -> Result<(Upstream, bool), String> {

@@ -1207,7 +1207,6 @@ impl ChatRepos {
                     repo: record.repo.clone(),
                     owner_tab: tab,
                     unfollowed: false,
-                    unreached: 0,
                     watch,
                 },
             );
@@ -1414,19 +1413,6 @@ impl ChatRepos {
                 (follower, entry.thread_id.clone(), entry.turn_id.clone())
             })
             .collect()
-    }
-
-    /// Notes whether a follower of `turn` found anything listening; ends the watch, and returns `true`, once
-    /// `UNREACHED_SWEEPS` in a row found nothing: the app-server is gone, and its turns with it.
-    fn note_reached(&self, turn: &str, listening: bool) -> bool {
-        let mut watches = self.watches.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(entry) = watches.get_mut(turn) else { return false };
-        entry.unreached = if listening { 0 } else { entry.unreached + 1 };
-        let gone = entry.unreached >= UNREACHED_SWEEPS;
-        if gone {
-            watches.remove(turn);
-        }
-        gone
     }
 
     fn owns_a_watch(&self, tab: u64) -> bool {
@@ -5909,7 +5895,6 @@ const NO_TAB: u64 = u64::MAX;
 
 /// How many sweeps in a row must find nothing listening before a turn counts as ended with its app-server:
 /// one refused connection can be a full queue (Windows) or an endpoint file being written.
-const UNREACHED_SWEEPS: u32 = 3;
 
 /// How often the server checks that every Full Access grant still stands (`sweep_full_access`).
 pub const FULL_ACCESS_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
@@ -6015,9 +6000,9 @@ async fn initialize_own(upstream: &mut crate::app_server::Upstream, name: &str) 
 }
 
 /// Holds the bounds of `turn` after its last tab closed, over a connection of the server's own,
-/// until the turn ends. The watch goes only when the app-server says that the turn does not run or that
-/// its thread is not loaded, or when nothing listens sweep after sweep (`UNREACHED_SWEEPS`); a follower
-/// that fails to connect, loses its connection, or gets an error or no answer leaves it for the next sweep.
+/// until the turn ends. A watch ends when the app-server says the turn is no longer running, its
+/// thread is not loaded, or the web process observes that its app-server child exited. When it cannot
+/// establish what happened, the follower leaves the watch to the next sweep.
 /// While the resume or the turn list fails, each sweep holds the turn to its bounds once.
 async fn follow_orphaned_turn(server: Arc<Server>, follower: crate::relay::Shared, thread: String, turn: String) {
     follow_turn(&server, &follower, &thread, &turn).await;
@@ -6034,12 +6019,13 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     // None is started for this.
     let mut upstream = match server.app_server.connect_once().await {
         Ok(upstream) => upstream,
-        Err(err) => {
-            let absent = matches!(err.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound);
-            return server.chat_repos.note_reached(turn, !absent).then_some(());
+        Err(_) => {
+            if server.app_server.child_has_exited() {
+                server.chat_repos.remove_turn_watch(Some(turn), thread);
+            }
+            return None;
         }
     };
-    server.chat_repos.note_reached(turn, true);
     let mut next_id = initialize_own(&mut upstream, "ragon-web-bounds").await?;
     // What the app-server says while it is being asked is applied after the list, never dropped.
     let mut missed = Vec::new();
@@ -12242,7 +12228,6 @@ mod tests {
 
     /// Repeated connection refusals do not establish that the independently started server exited.
     #[tokio::test]
-    #[ignore = "bug #6675"]
     async fn repeated_connection_refusals_do_not_end_an_orphaned_watch() {
         let mut o = Orphan::start("orphan-disconnected", "", json!([]), vec![], vec![]).await;
         o.page(101, "turn/started", turn_started());
