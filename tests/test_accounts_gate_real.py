@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -23,6 +24,7 @@ from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.service_key import ServiceKey
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 PASSWORD = "gate-real-pass-1"
 CLIENT = "codex-cli"
 
@@ -226,3 +228,72 @@ def test_row78_migrating_a_seeded_prior_store_keeps_credentials_and_registers_bo
     assert key and key.startswith("sk-ragon-")
     status, info = gate.who(key)
     assert status == 200 and info["preferred_username"] == f"ragon-node-{own[:8]}"
+
+
+# ----- /ragon/v1/bindings in pages (tracker #7029) ------------------------------------------------
+
+
+def bind_chats(gate, count, created=None):
+    """COUNT chats of ann, all bound at the same moment when CREATED is given."""
+    oauth = AccountsOauth(gate.store, None)
+    ann = gate.store.user_by_name("ann")
+    for n in range(count):
+        oauth.bindings.bind(ann, "matrix", f"@chat-{n}:example.org")
+    if created is not None:
+        with gate.store.db:
+            gate.store.db.execute("UPDATE bindings SET created = ?", (created,))
+
+
+def binding_pages(gate, token, limit):
+    """Every page of ann's bindings, following `next` as the bridge does."""
+    pages, after = [], ""
+    while True:
+        status, page = gate.call("GET", f"/ragon/v1/bindings?limit={limit}{after}", token=token)
+        assert status == 200, page
+        pages.append(page["bindings"])
+        if "next" not in page:
+            return pages
+        assert len(pages) < 20, "the pages have no end"
+        after = "&after=" + urllib.parse.quote(page["next"], safe="")
+
+
+@pytest.mark.parametrize("created", [None, 1798800000.25])
+def test_bindings_come_in_pages_that_together_are_the_whole_list(gate, created):
+    bind_chats(gate, 7, created)
+    token = gate.sign_in()["access_token"]
+    status, whole = gate.call("GET", "/ragon/v1/bindings", token=token)
+    assert status == 200 and set(whole) == {"bindings"} and len(whole["bindings"]) == 7
+    pages = binding_pages(gate, token, 3)
+    assert [len(page) for page in pages] == [3, 3, 1]
+    assert [item for page in pages for item in page] == whole["bindings"]
+    assert [len(page) for page in binding_pages(gate, token, 7)] == [7]
+
+
+def test_bindings_pages_lose_nothing_when_the_last_one_shown_is_removed(gate):
+    bind_chats(gate, 5)
+    token = gate.sign_in()["access_token"]
+    whole = gate.call("GET", "/ragon/v1/bindings", token=token)[1]["bindings"]
+    first = gate.call("GET", "/ragon/v1/bindings?limit=2", token=token)[1]
+    assert gate.call("DELETE", "/ragon/v1/bindings/" + whole[1]["id"], token=token)[0] == 200
+    after = urllib.parse.quote(first["next"], safe="")
+    rest = gate.call("GET", f"/ragon/v1/bindings?limit=9&after={after}", token=token)[1]
+    assert first["bindings"] + rest["bindings"] == whole and "next" not in rest
+
+
+@pytest.mark.parametrize(
+    "query", ["limit=0", "limit=1001", "limit=x", "limit=%C2%B2", "limit=2&after=x", "after=1.0_1"]
+)
+def test_bindings_pages_refuse_a_wrong_query(gate, query):
+    token = gate.sign_in()["access_token"]
+    status, answer = gate.call("GET", f"/ragon/v1/bindings?{query}", token=token)
+    assert status == 400 and answer["error"]["code"] == "invalid_request"
+
+
+def test_a_full_page_of_the_longest_bindings_fits_what_the_bridge_reads(gate):
+    oauth = AccountsOauth(gate.store, None)
+    oauth.bindings.bind(gate.store.user_by_name("ann"), "telegram", "\U0001f600" * 256)
+    token = gate.sign_in()["access_token"]
+    page = gate.call("GET", "/ragon/v1/bindings?limit=1000", token=token)[1]
+    assert len(json.dumps(page["bindings"][0])) * 1000 < 16 * 1024 * 1024
+    bridge = (REPO_ROOT / "ragon-rs/chat/src/bindings.rs").read_text(encoding="utf-8")
+    assert "const SESSIONS_PAGE: usize = 1000;" in bridge
