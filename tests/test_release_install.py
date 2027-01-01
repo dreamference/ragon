@@ -2595,6 +2595,21 @@ def test_the_real_wheel_is_built_without_writing_into_the_checkout(tmp_path):
     assert after == before, "the wheel build wrote into the checkout"
 
 
+@pytest.mark.xfail(
+    strict=True, raises=subprocess.CalledProcessError, reason="bug #5289: wheel build requires pip"
+)
+def test_the_real_wheel_can_be_built_without_pip(tmp_path, monkeypatch):
+    # Hide pip from the real build subprocess even when the suite's venv ships it.
+    imports = tmp_path / "imports"
+    imports.mkdir()
+    (imports / "pip.py").write_text('raise ModuleNotFoundError("No module named pip")\n')
+    monkeypatch.setenv("PYTHONPATH", str(imports), prepend=os.pathsep)
+
+    wheel = _real_wheel(tmp_path / "wheel")
+    assert wheel.name.startswith("dreamference-")
+    assert zipfile.is_zipfile(wheel)
+
+
 def test_the_dev_extra_does_not_require_macos_13_wheels_on_macos_12(tmp_path):
     from packaging.requirements import Requirement
 
