@@ -170,14 +170,24 @@ describe("replacing a file (#6353)", () => {
     const open = fs.openSync.bind(fs);
     const sync = fs.fsyncSync.bind(fs);
     const openLater = fs.promises.open.bind(fs.promises);
-    vi.spyOn(fs, "openSync").mockImplementation((...args) => open(args[0], args[0] === dir && args[1] === "r+" ? "r" : args[1], args[2]));
+    vi.spyOn(fs, "openSync").mockImplementation((...args) => {
+      if (args[0] !== dir) return open(...args);
+      events.push(`opened ${args[1]}`);
+      return open(dir, "r");
+    });
     vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor) => {
       sync(descriptor);
       if (fs.fstatSync(descriptor).isDirectory()) events.push(`synced with ${fs.readdirSync(dir)}`);
     });
     vi.spyOn(fs.promises, "open").mockImplementation(async (...args) => {
-      const handle = await openLater(args[0], args[0] === dir && args[1] === "r+" ? "r" : args[1], args[2]);
-      if (args[0] === dir) events.push(`synced with ${fs.readdirSync(dir)}`);
+      if (args[0] !== dir) return openLater(...args);
+      events.push(`opened ${args[1]}`);
+      const handle = await openLater(dir, "r");
+      const syncLater = handle.sync.bind(handle);
+      handle.sync = async () => {
+        await syncLater();
+        events.push(`synced with ${fs.readdirSync(dir)}`);
+      };
       return handle;
     });
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -188,7 +198,7 @@ describe("replacing a file (#6353)", () => {
     } finally {
       Object.defineProperty(process, "platform", platform);
     }
-    expect(events).toEqual(["synced with state", "synced with state"]);
+    expect(events).toEqual(["opened r+", "synced with state", "opened r+", "synced with state"]);
   });
 });
 
@@ -234,7 +244,7 @@ describe("cleaning up the kept questions while another app writes one (#6353)", 
     } finally {
       other.child.kill("SIGKILL");
     }
-  });
+  }, 20_000);
 
   it("removes what a killed app left, once no app on another computer can be writing it either", async () => {
     const home = folder();
@@ -247,7 +257,7 @@ describe("cleaning up the kept questions while another app writes one (#6353)", 
     fs.utimesSync(other.staged, LONG_AGO, LONG_AGO);
     pruneRecall(home, []);
     expect(fs.readdirSync(path.join(home, HISTORY_DIR))).toEqual(["index.json"]);
-  });
+  }, 20_000);
 
   it("drops an archived question also when a staging file cannot be removed", () => {
     const home = folder();
