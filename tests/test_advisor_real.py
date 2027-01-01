@@ -485,13 +485,26 @@ def test_the_dispatcher_prints_the_pairing_public_key(
 # ---- the production environment -------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "platform",
+    [
+        "linux",
+        pytest.param(
+            "win32",
+            marks=pytest.mark.xfail(
+                strict=True, raises=AssertionError, reason="bug #4623: the test assumes the Linux pin"
+            ),
+        ),
+    ],
+)
 def test_the_default_environment_carries_the_build_pin_and_rejects_other_manifests(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, platform: str
 ) -> None:
     from dreamference.advisor.stage_layout import PAIR
     from dreamference.cli import advisor_command
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(advisor_command, "sys", SimpleNamespace(platform=platform))
     env = advisor_command.AdvisorCommand.default_env()
     assert env.manifest_sha256 == PAIR.manifest and len(PAIR.manifest) == 64
     env.source = HuggingFaceSource("r/m", fake_get)  # fixture transport
