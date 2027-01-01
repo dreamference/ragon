@@ -199,8 +199,8 @@ def test_the_packages_are_installed_before_every_make():
     ):
         assert DesktopRunner.build() == 0
     assert commands == [
-        ([NPM, "ci", "--no-audit", "--no-fund"], UI_DIR),
-        ([NPM, "ci", "--no-audit", "--no-fund"], Path(ELECTRON_DIR)),
+        ([NPM, "ci", "--ignore-scripts", "--no-audit", "--no-fund"], UI_DIR),
+        ([NPM, "ci", "--ignore-scripts", "--no-audit", "--no-fund"], Path(ELECTRON_DIR)),
         ([NPM, "run", "make"], Path(ELECTRON_DIR)),
     ]
 

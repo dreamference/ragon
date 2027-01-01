@@ -31,7 +31,7 @@ def test_source_commit_is_the_checked_out_hash_only_with_a_codex_tree(tmp_path):
 @pytest.mark.parametrize(
     "failing, words",
     [
-        (["ci", "--no-audit", "--no-fund"], "npm ci failed"),
+        (["ci", "--ignore-scripts", "--no-audit", "--no-fund"], "npm ci failed"),
         (["run", "build"], "did not build"),
         (None, "wrote no index.html"),
     ],
