@@ -1075,7 +1075,9 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
                 Consult::Stuck { prior, .. } => prior.as_deref(),
                 _ => None,
             };
-            related(&mut answer, &Shown { packet: &sent, items, prior, ledger: &ledger_text, file_lines: &current_diff.file_lines, cwd: &cwd });
+            // The short packet holds neither the ledger nor the diff.
+            let (ledger, file_lines) = if env.short_context { ("", "") } else { (ledger_text.as_str(), current_diff.file_lines.as_str()) };
+            related(&mut answer, &Shown { packet: &sent, items, prior, ledger, file_lines, cwd: &cwd });
             let advice = answer.render();
             store.record_call(&session, kind, round, "answered", millis);
             match &consult_kind {

@@ -12,8 +12,9 @@ pub(crate) struct Shown<'a> {
     pub items: &'a [Item],
     /// The earlier advice that the question quotes.
     pub prior: Option<&'a str>,
+    /// The packet's ledger; empty when it has none.
     pub ledger: &'a str,
-    /// The line of each file of the diff, also of those cut out of the packet.
+    /// The line of each file of the packet's diff, also of those cut out of it; empty when it has none.
     pub file_lines: &'a str,
     pub cwd: &'a Path,
 }

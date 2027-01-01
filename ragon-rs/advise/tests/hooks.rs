@@ -713,6 +713,14 @@ fn a_finding_on_a_part_of_a_shown_path_is_dropped() {
 }
 
 #[test]
+fn a_short_packet_makes_only_what_it_holds_related() {
+    let ledger = "Files changed (git status):\n-  M src/parser.py";
+    assert!(finding_on("src/parser.py", "src/cli.py", ledger, false).is_some(), "the full packet has the ledger");
+    assert_eq!(finding_on("src/parser.py", "src/cli.py", ledger, true), None);
+    assert!(finding_on("src/cli.py", "src/cli.py", ledger, true).is_some(), "a step of the short packet");
+}
+
+#[test]
 fn the_verdict_gate_reviews_only_a_turn_that_changed_files_and_tested_or_completed() {
     let stub = Stub::start(Mode::Normal, vec![]);
     let b = session_box(&stub);
