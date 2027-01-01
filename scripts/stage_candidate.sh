@@ -57,4 +57,12 @@ if grep -Fxq "$tag" <<<"$existing"; then
   exit 1
 fi
 python3 scripts/release_notes.py --version "$RELEASE_VERSION" > notes.md
+if [[ "${CANDIDATE_TRIAL:-false}" == "true" ]]; then
+  python3 scripts/promotion_checksums.py verify payload SHA256SUMS
+  {
+    printf 'Candidate head %s, SHA256SUMS %s\n\n' "$GITHUB_SHA" "$(sha256sum SHA256SUMS | cut -d' ' -f1)"
+    cat notes.md
+  } >> "$GITHUB_STEP_SUMMARY"
+  exit 0
+fi
 gh release create "$tag" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "Ragon $RELEASE_VERSION+g${GITHUB_SHA:0:12}" --notes-file notes.md payload/* SHA256SUMS
