@@ -44,7 +44,17 @@ def test_without_a_binary_all_cases_skip_and_fail_under_the_gate(switches, end):
         ("23 passed in 99.90s", 1, False),
     ],
 )
-def test_the_step_needs_all_cases_passed(tmp_path, monkeypatch, summary, status, passes):
-    for name, value in {"STEP": STEP, "ROUND_TRIP": FILES[0], "BOUND": " ".join(FILES[1:])}.items():
-        monkeypatch.setattr(gate, name, value)
-    assert (gate._run_step(tmp_path, summary, status) == 0) is passes
+def test_the_step_needs_all_cases_passed(tmp_path, summary, status, passes):
+    python = tmp_path / "python"
+    python.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = -c ] && { echo /bin/sh; exit 0; }\n'
+        '[ "$RAGON_RELEASE_GATE" = 1 ] && [ -x "$RAGON_MESSENGER_BIN" ] || exit 9\n'
+        f'case "$*" in *"{" ".join(FILES)}"*) echo "{summary}"; exit {status};; esac\nexit 9\n'
+    )
+    python.chmod(0o755)
+    env = {"RUNNER_TEMP": str(tmp_path), "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    script = gate._steps()[gate._index(STEP)]["run"]
+    # GitHub runs a step without `shell:` as `bash -e`.
+    run = subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, env=env, timeout=60)
+    assert (run.returncode == 0) is passes
