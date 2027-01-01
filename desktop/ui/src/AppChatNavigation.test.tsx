@@ -13,6 +13,7 @@ vi.hoisted(() => {
 });
 import { App } from "./App";
 import { LANGUAGE_KEY } from "./i18n";
+import { macKeys, setMacKeys } from "./keymap";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -188,6 +189,53 @@ describe("go to chat 1-9 (#3625)", () => {
       await vi.waitFor(() => expect(server.opened()).toEqual(SIDEBAR.slice(0, place + 1)));
       expect(shown()).toBe(id);
     }
+  }, 20_000);
+});
+
+/** Option and a digit on a Mac's ABC layout, in `target`: the event names the symbol it types and the digit's key. */
+async function pressOption(digit: number, target: Element): Promise<KeyboardEvent> {
+  const event = new window.KeyboardEvent("keydown", {
+    key: "¡™£¢∞§¶•ª"[digit - 1], code: `Digit${digit}`, altKey: true, bubbles: true, cancelable: true,
+  });
+  await act(async () => { target.dispatchEvent(event); });
+  return event;
+}
+
+describe("go to chat 1-9 with a Mac's ABC layout (#5774)", () => {
+  let before = false;
+  beforeEach(() => { before = macKeys(); setMacKeys(true); });
+  afterEach(() => setMacKeys(before));
+
+  it.fails("#5774 leaves the symbol Option+digit types to the field it is typed in", async () => {
+    const server = await start();
+    const composer = host.querySelector<HTMLTextAreaElement>(".composer-card textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(composer, "It costs ");
+      composer.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // A search or rename field, and the text area a terminal reads its keys from.
+    const field = host.appendChild(document.createElement("input"));
+    const terminal = host.appendChild(document.createElement("textarea"));
+    for (const target of [composer, field, terminal]) {
+      target.focus();
+      for (let digit = 1; digit <= 9; digit++) {
+        expect((await pressOption(digit, target)).defaultPrevented, `${target.tagName} Option+${digit}`).toBe(false);
+      }
+    }
+    expect(server.opened()).toEqual([]);
+    expect(shown()).toBeNull();
+    expect(composer.value).toBe("It costs ");
+  }, 20_000);
+
+  it("#5774 goes to the chat with Option+digit outside a field and from the empty composer", async () => {
+    const server = await start();
+    expect((await pressOption(3, document.body)).defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(server.opened()).toEqual(SIDEBAR.slice(2, 3)));
+    expect(shown()).toBe(SIDEBAR[2]);
+    const composer = host.querySelector<HTMLTextAreaElement>(".composer-card textarea")!;
+    expect(composer.value).toBe("");
+    expect((await pressOption(4, composer)).defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(shown()).toBe(SIDEBAR[3]));
   }, 20_000);
 });
 
