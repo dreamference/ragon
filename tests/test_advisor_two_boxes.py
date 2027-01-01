@@ -108,7 +108,8 @@ def _wait_free(port: int) -> None:
 def _state(box: AdvisorBox) -> str:
     """What `/v1/models` tells the launcher."""
     url = f"http://127.0.0.1:{box.ports['front']}/v1/models"
-    with urllib.request.urlopen(url, timeout=10) as reply:
+    timeout = max(10.0, float(str(box.traits.get("peer_probe_s", 2.0))) + 2.0)
+    with urllib.request.urlopen(url, timeout=timeout) as reply:
         return json.load(reply)["data"][0]["state"]
 
 
