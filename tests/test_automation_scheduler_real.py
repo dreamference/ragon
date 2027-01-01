@@ -12,7 +12,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from contextlib import contextmanager, suppress
@@ -21,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.built_ragon import scratch_folder
 from tests.test_automation_run_one_real_app_server import StandIn, event
 from tests.test_heartbeat_real_app_server import RAGON, RUNNER
 
@@ -57,14 +57,32 @@ class Model(StandIn):
             self.end_headers()
             self.wfile.write(data)
             return
-        self.server.asked.set()
-        self.server.go_on.wait(120)
-        item = {
-            "type": "message",
-            "id": "msg-1",
-            "role": "assistant",
-            "content": [{"type": "output_text", "text": "pong", "annotations": []}],
-        }
+        has_output = any(
+            isinstance(entry, dict) and str(entry.get("type", "")).endswith("call_output")
+            for entry in (body.get("input") or [])
+        )
+        names = {t.get("name") for t in (body.get("tools") or []) if isinstance(t, dict)}
+        if self.server.command and not has_output and names & {"exec_command", "shell_command"}:
+            if "exec_command" in names:
+                tool_name, args = "exec_command", {"cmd": self.server.command}
+            else:
+                tool_name, args = "shell_command", {"command": self.server.command}
+            item = {
+                "type": "function_call",
+                "id": "fc-1",
+                "call_id": "call-1",
+                "name": tool_name,
+                "arguments": json.dumps(args),
+            }
+        else:
+            self.server.asked.set()
+            self.server.go_on.wait(120)
+            item = {
+                "type": "message",
+                "id": "msg-1",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "pong", "annotations": []}],
+            }
         usage = {
             "input_tokens": 10,
             "output_tokens": 5,
@@ -83,9 +101,9 @@ class Model(StandIn):
 
 
 @contextmanager
-def model_server(*, refuse: bool = False, held: bool = False):
+def model_server(*, refuse: bool = False, held: bool = False, command: str | None = None):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
-    server.requests, server.refuse = [], refuse
+    server.requests, server.refuse, server.command = [], refuse, command
     server.asked, server.go_on = threading.Event(), threading.Event()
     if not held:
         server.go_on.set()
@@ -100,11 +118,18 @@ def model_server(*, refuse: bool = False, held: bool = False):
 
 
 def kill_started(folder: Path) -> None:
-    """Kills the processes that run a binary of this test's own folder: all of them are its own."""
-    for entry in Path("/proc").glob("[0-9]*"):
-        with suppress(OSError):
-            if (entry / "exe").readlink().parent == folder:
-                os.kill(int(entry.name), signal.SIGKILL)
+    """Kills the processes that run a binary of this test's own folder and waits for them to exit."""
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        alive = False
+        for entry in Path("/proc").glob("[0-9]*"):
+            with suppress(OSError):
+                if (entry / "exe").readlink().parent == folder:
+                    alive = True
+                    os.kill(int(entry.name), signal.SIGKILL)
+        if not alive:
+            return
+        time.sleep(0.05)
 
 
 class Node:
@@ -112,15 +137,16 @@ class Node:
 
     def __init__(self, binary: Path, model: ThreadingHTTPServer) -> None:
         self.ragon, base = binary, binary.parent
-        self.home, self.work = base / "home" / ".ragon", base / "work"
-        for folder in (self.home, self.work, base / "run"):
+        account_home = base / "home"
+        self.home, self.work = base / "codex-home", base / "work"
+        for folder in (account_home, self.home, self.work, base / "run"):
             folder.mkdir(parents=True, mode=0o700)
         (self.home / "config.toml").write_text(
             "[features]\nautomations_wave2 = true\n", encoding="utf-8"
         )
         self.env = {
             "PATH": os.defpath,
-            "HOME": str(self.home.parent),
+            "HOME": str(account_home),
             "CODEX_HOME": str(self.home),
             # The runner scopes the app-server with `systemd-run --user`, which needs the user bus.
             "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", str(base / "run")),
@@ -193,11 +219,8 @@ def ragon(request) -> Path:
         if os.environ.get("RAGON_RELEASE_GATE") == "1":
             pytest.fail(message)
         pytest.skip(message)
-    import pwd  # POSIX only, so not at the top: the file is collected on Windows too.
-
-    # Not under /tmp: the app-server refuses to create its helper binaries there.
-    cache = (Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache").resolve()
-    base = Path(tempfile.mkdtemp(prefix="scheduler-", dir=cache))
+    # Not under /tmp or the real home (#3861): the app-server refuses /tmp for helper binaries.
+    base = scratch_folder("scheduler-")
     request.addfinalizer(lambda: shutil.rmtree(base, ignore_errors=True))
     for name in names:
         shutil.copy2(RAGON.with_name(name), base / name)
@@ -243,10 +266,14 @@ def test_a_run_cut_off_by_a_restart_is_failed_as_interrupted_and_not_run_again(r
         node.start()
         try:
             assert model.asked.wait(150), node.output()
-            _, before = node.wait_for(lambda record: record.get("state") == "running", 30)
+            run_id, before = node.wait_for(lambda r: r.get("state") == "running", 30)
             node.kill()
             node.start()
-            _, record = node.wait_for(ended, 60)
+            _, record = node.wait_for(lambda r: r.get("run_id") == run_id and ended(r), 60)
+            model.go_on.set()
+            _, later = node.wait_for(
+                lambda r: r["scheduled_at_ms"] > before["scheduled_at_ms"] and ended(r), 90
+            )
             same_time = [
                 r
                 for r in node.records().values()
@@ -258,3 +285,4 @@ def test_a_run_cut_off_by_a_restart_is_failed_as_interrupted_and_not_run_again(r
     assert (record["state"], record["error"]) == ("failed", "interrupted"), (record.get("error"), node.output())
     assert record["scheduled_at_ms"] == before["scheduled_at_ms"]
     assert len(same_time) == 1, same_time
+    assert (later["state"], later.get("final_message")) == ("done", "pong"), later

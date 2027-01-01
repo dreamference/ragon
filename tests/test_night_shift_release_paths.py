@@ -96,12 +96,14 @@ def test_a_night_with_the_shipped_settings_leaves_a_branch_and_a_report(night, m
 
     finished = json.loads(task_file.read_text(encoding="utf-8"))
     assert finished["status"] == "done", (finished, logs(folder))
+    assert (finished["result"]["best_of"]["n"], finished["result"]["best_of"]["ran"]) == (3, 3), finished
     branch = queued["branch"]
     assert git(repo, "show", f"{branch}:answer.txt").stdout == "42\n"
     assert git(repo, "rev-parse", f"{branch}^").stdout.strip() == base
     (report,) = (folder / "reports").glob("*.md")
     text = report.read_text(encoding="utf-8")
     assert f"### {queued['id']} — done" in text, text
+    assert "- Best of 3: 3 of 3 attempts ran;" in text, text
     assert f"Branch: `{branch}`" in text, text
     assert git(repo, "rev-parse", "HEAD").stdout.strip() == base
     assert git(repo, "status", "--porcelain").stdout == ""
@@ -130,9 +132,9 @@ def test_a_task_the_model_refuses_is_reported_failed_and_its_log_says_why(night,
 
 def test_a_running_task_that_is_dropped_ends_cancelled_with_nothing_committed(night, monkeypatch):
     binary, repo, base, folder = night
-    with model_server(held=True) as model:
+    with model_server(held=True, command="echo 42 > answer.txt") as model:
         monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", f"http://127.0.0.1:{model.server_address[1]}")
-        task_file, queued = queue(binary, repo, folder, "true")
+        task_file, queued = queue(binary, repo, folder, "test -s answer.txt")
         dropped: list[subprocess.CompletedProcess] = []
 
         def drop() -> None:
@@ -154,6 +156,6 @@ def test_a_running_task_that_is_dropped_ends_cancelled_with_nothing_committed(ni
     finished = json.loads(task_file.read_text(encoding="utf-8"))
     assert finished["status"] == "cancelled", (finished, logs(folder))
     branch = queued["branch"]
-    if git(repo, "rev-parse", "--verify", "-q", branch).returncode == 0:
-        assert git(repo, "rev-parse", branch).stdout.strip() == base
+    assert git(repo, "rev-parse", "--verify", "-q", branch).returncode != 0
+    assert not list((folder / "worktrees").glob(f"{queued['id']}*"))
     assert git(repo, "rev-parse", "HEAD").stdout.strip() == base
