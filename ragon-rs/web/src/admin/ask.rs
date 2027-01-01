@@ -3783,6 +3783,27 @@ mod tests {
     }
 
     #[test]
+    fn a_question_that_names_a_page_gets_that_page_s_controls_however_full_the_page_data_is() {
+        let mut missing = Vec::new();
+        for (asked, want) in [
+            ("Where do I change the model?", "- control main-model.set.modelName on page models"),
+            ("How do I change the model?", "- control main-model.set.modelName on page models"),
+            ("I want to switch to another model.", "- control main-model.set.modelName on page models"),
+            ("Which page sets the model?", "- control main-model.set.modelName on page models"),
+        ] {
+            for used in (0..=EXCERPT_MAX / 2).step_by(256) {
+                let mut context = "x".repeat(used);
+                reference().page_excerpt_into(&mut context, asked, &[], "dashboard", None, EXCERPT_MAX);
+                assert!(context.len() <= EXCERPT_MAX);
+                if !context.contains(want) {
+                    missing.push(format!("{asked} with {used} bytes used"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "the Ask reference leaves out the Models page's field {} times, first: {}", missing.len(), missing[0]);
+    }
+
+    #[test]
     fn with_eight_nodes_every_node_s_state_and_problems_and_the_retention_reach_the_model() {
         let reference = reference();
         let mut q = question("dashboard", "Which node is red?");
@@ -4694,6 +4715,31 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_wordings_of_the_audit_retention_cite_it() {
+        let q = question("audit", "How long is the admin audit kept?");
+        let uncited: Vec<&str> = [
+            "The admin audit is kept for 90 days, after which lines are removed.",
+            "Audit lines are kept for 90 days.",
+            "Audit entries are retained for 90 days, then removed.",
+            "The node keeps 90 days of audit lines.",
+            "The audit has a 90-day retention.",
+            "After **90 days**, audit lines are deleted.",
+            "The admin audit is  kept for\n90 days.",
+            "The Audit page lists every action. Its audit lines stay for 90 days; older ones are removed.",
+            "Backups are kept for 30 days and the audit for 90 days.",
+            "It is kept for 90 days.",
+            "The audit is kept for 90 days and cannot be changed.",
+        ]
+        .into_iter()
+        .filter(|answer| {
+            let reply = checked(reference(), &catalogue(), &q, &json!({ "answer": answer }).to_string());
+            !reply.body["citations"].as_array().unwrap().iter().any(|citation| citation["id"] == "fact.audit.retention")
+        })
+        .collect();
+        assert!(uncited.is_empty(), "evidence not cited: fact.audit.retention: {uncited:#?}");
+    }
+
+    #[test]
     fn a_different_duration_or_subject_does_not_cite_audit_retention() {
         let q = question("audit", "How long is the admin audit kept?");
         for answer in [
@@ -4702,6 +4748,12 @@ mod tests {
             "A backup is retained for 90 days.",
             "Is the admin audit kept for 90 days?",
             "The admin audit is kept for 90 days?",
+            "The admin audit isn't kept for 90 days.",
+            "The audit is kept for 30 days and backups for 90 days.",
+            "Backups are kept for 90 days, the audit for 30.",
+            "The audit lists every action. A backup is retained for 90 days.",
+            "The audit is kept for 90 hours.",
+            "The audit is kept for 190 days.",
         ] {
             let raw = json!({ "answer": answer }).to_string();
             let reply = checked(reference(), &catalogue(), &q, &raw);
