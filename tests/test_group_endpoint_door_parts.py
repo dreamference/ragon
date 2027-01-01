@@ -133,7 +133,9 @@ def test_the_door_ignores_a_non_string_gate_version(tmp_path):
     (tmp_path / NODES_FILE).write_text(json.dumps({"version": 1, "nodes": rows}))
     (tmp_path / SERVED_FILE).write_text(json.dumps({"version": "1", "build": "p"}))
     (tmp_path / "gate-version.json").write_text(json.dumps({"version": 2}))
-    assert read_door_nodes(tmp_path) == {NODE: DoorNode(ROW["host"], ROW["port"], True, "", ("1", "b"))}
+    assert read_door_nodes(tmp_path) == {
+        NODE: DoorNode(ROW["host"], ROW["port"], True, "", ("1", "b"))
+    }
 
 
 @pytest.mark.parametrize(
