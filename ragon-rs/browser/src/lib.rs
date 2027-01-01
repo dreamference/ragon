@@ -28,6 +28,8 @@ pub mod ext_tools;
 pub mod guard;
 #[cfg(target_os = "macos")]
 mod managed_mac;
+#[cfg(any(target_os = "macos", test))]
+mod managed_mac_domain;
 pub mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod mutations;

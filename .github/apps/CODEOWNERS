@@ -3515,3 +3515,5 @@
 /runs/2574-chromium.bash @dreamference/release
 /tests/test_browser_soak_download.py @dreamference/release
 /runs/5398.sh @dreamference/release
+/ragon-rs/browser/src/managed_mac_domain.rs @dreamference/agent
+/runs/6982.sh @dreamference/agent

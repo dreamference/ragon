@@ -1,6 +1,7 @@
 //! The administrator's `UserDataDir` policy on macOS. Chromium applies it over `--user-data-dir`
 //! while it starts, so it would open another profile than the one the launcher prepared and locked.
 
+use crate::managed_mac_domain::bundle_policy_domain;
 use std::ffi::{CStr, c_char, c_void};
 use std::fs::File;
 use std::io::{self, Read};
@@ -75,8 +76,7 @@ impl Drop for Owned {
     }
 }
 
-/// Where Chromium looks for its policies: its bundle's identifier, and one name for every channel
-/// of Google Chrome. `None` for a program outside a bundle.
+/// Where Chromium looks for its policies. `None` for a program outside a bundle.
 fn policy_domain(executable: &Path) -> Option<String> {
     // The installed browser is a link from outside its bundle.
     let resolved = executable.canonicalize().unwrap_or_default();
@@ -104,11 +104,7 @@ fn policy_domain(executable: &Path) -> Option<String> {
         }
         CStr::from_ptr(name.as_ptr()).to_str().ok()?.to_string()
     };
-    Some(if identifier.starts_with("com.google.Chrome") {
-        "com.google.Chrome".into()
-    } else {
-        identifier
-    })
+    Some(bundle_policy_domain(&identifier).to_owned())
 }
 
 #[cfg(test)]
