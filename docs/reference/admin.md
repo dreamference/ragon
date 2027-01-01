@@ -184,11 +184,11 @@ Tail the model server Docker container logs.
 
 ### `ragon-admin logs`
 
-Tail the model server Docker container logs.
+Tail server logs, inspect MCP logs or prune closed log archives.
 
 | Option | Description |
 |---|---|
-| `target` | server: model server container logs. mcp: the agent's MCP server lifecycle, read from ~/.ragon/logs_2.sqlite, or $CODEX_HOME (the TUI logs there, not to a file) One of: `server`, `mcp`. |
+| `target` | server: model server container logs. mcp: the agent's MCP server lifecycle, read from ~/.ragon/logs_2.sqlite, or $CODEX_HOME. prune: enforce the diagnostics budget. One of: `server`, `mcp`, `prune`. |
 | `--port` | Port of the server to tail logs for. |
 
 ### `ragon-admin diag`
