@@ -110,6 +110,24 @@ def _run(
     return result, pidfile
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6701: driver imports stale package")
+def test_the_driver_imports_its_own_checkout(tmp_path):
+    stale = tmp_path / "dreamference"
+    stale.mkdir()
+    (stale / "__init__.py").write_text('raise ImportError("stale package")\n', encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "tests/forge_sidecar_live.py"), "--help"],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--stage" in result.stdout
+
+
 @posix_only
 def test_a_good_forge_passes_every_case_and_is_stopped(tmp_path):
     result, pidfile = _run(tmp_path, "")
