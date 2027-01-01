@@ -523,7 +523,7 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
         pending_apply: None,
     };
     if let Err(err) = session.write() {
-        let _ = lock_apply(&session.home).and_then(|_lock| remove_locked(&session));
+        remove_unregistered(&session);
         return Err(format!("the session record could not be written ({err})"));
     }
     let dirty = git_text(&source, &["status", "--porcelain"]).is_some_and(|status| !status.is_empty());
@@ -770,10 +770,7 @@ fn lock_apply(home: &Path) -> Result<std::fs::File, String> {
     Ok(lock)
 }
 
-/// With the Apply lock held, removes the record, worktree, branch and folder once that is
-/// empty. Anything else in there stays, a checkout the user renamed for one; answers a line that names
-/// the folder then. Not with `git worktree prune`, which is for the whole repository: it drops the git
-/// data of every worktree whose folder is gone.
+/// Withdraws the session record and removes its checkout while holding the Apply lock.
 fn remove_locked(session: &Session) -> Result<Option<String>, String> {
     // A waiter must see that the session is gone, even if it already opened the lock file.
     match std::fs::remove_file(session.home.join(RECORD)) {
@@ -781,6 +778,13 @@ fn remove_locked(session: &Session) -> Result<Option<String>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("Could not remove the session record: {error}.")),
     }
+    Ok(remove_unregistered(session))
+}
+
+/// Removes a checkout whose session record was never published or has already been withdrawn.
+/// Leaves other contents of the session folder in place. Git worktree prune would affect
+/// every missing worktree in the repository, so remove only this checkout.
+fn remove_unregistered(session: &Session) -> Option<String> {
     unpin_receipts(session);
     let checkout = session.checkout.to_string_lossy();
     // Asked while the checkout is there: it is what tells where a moved repository is.
@@ -798,7 +802,7 @@ fn remove_locked(session: &Session) -> Result<Option<String>, String> {
     }
     // Last, with the record gone: an Apply that waits for it then finds no session.
     let _ = std::fs::remove_file(session.home.join(APPLY_LOCK));
-    Ok(match std::fs::remove_dir(&session.home) {
+    match std::fs::remove_dir(&session.home) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
             let mut left: Vec<String> = names().collect();
             left.sort();
@@ -806,7 +810,7 @@ fn remove_locked(session: &Session) -> Result<Option<String>, String> {
             Some(format!("The folder {} stays: {what}. Move what you need out of it, then delete it.", session.home.display()))
         }
         _ => None,
-    })
+    }
 }
 
 /// `-c tui.status_line=[…]` ahead of the user's own arguments, for a TUI session whose user has
@@ -2654,11 +2658,13 @@ mod tests {
     fn discard_from_inside_the_session_goes_on_while_its_record_names_another_process() {
         let fixture = Fixture::new("discard-inside");
         let (home, repo) = (fixture.home(), fixture.repo());
-        let (mut session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        let (session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(session.checkout.join("auth.py"), "changed\n").unwrap_or_default();
-        // pid 1 always runs: from any other folder the session counts as running.
-        session.pid = 1;
-        session.pid_start = process_start(1);
+        // Discard must use the recorded owner even when given a stale session.
+        let mut recorded = session.clone();
+        recorded.pid = 1;
+        recorded.pid_start = process_start(1);
+        recorded.write().unwrap();
         assert_eq!(discard(&session, false).1, 1);
         let (lines, code) = discard(&session, true);
         assert_eq!(code, 0, "{lines:?}");
