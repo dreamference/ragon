@@ -348,6 +348,9 @@ async fn still_runs(server: &Server, slots: &dyn crate::public::TurnSlots, place
     asked.await.ok().flatten().unwrap_or(true)
 }
 
+/// How long a tab that closes waits for the app-server to take what was accepted from its page.
+const UPSTREAM_FLUSH: Duration = Duration::from_secs(5);
+
 /// How long a request waits for a heartbeat run to say which turn is its own.
 const OWNER_WAIT: Duration = Duration::from_secs(5);
 
@@ -801,7 +804,8 @@ impl Tab {
         let (upstream_tx, mut upstream_rx) = mpsc::unbounded_channel::<UpstreamMessage>();
         let upstream_writer = tokio::spawn(async move {
             while let Some(msg) = upstream_rx.recv().await {
-                if sink.send(msg).await.is_err() {
+                let last = matches!(msg, UpstreamMessage::Close(_));
+                if sink.send(msg).await.is_err() || last {
                     break;
                 }
             }
@@ -883,7 +887,8 @@ impl Tab {
         let (upstream_tx, mut upstream_rx) = mpsc::unbounded_channel::<UpstreamMessage>();
         self.upstream_writer = Some(tokio::spawn(async move {
             while let Some(message) = upstream_rx.recv().await {
-                if sink.send(message).await.is_err() {
+                let last = matches!(message, UpstreamMessage::Close(_));
+                if sink.send(message).await.is_err() || last {
                     break;
                 }
             }
@@ -1184,9 +1189,7 @@ impl Tab {
         if let Some(task) = self.timer_task.take() {
             task.abort();
         }
-        if let Some(task) = self.upstream_writer.take() {
-            task.abort();
-        }
+        let writer = self.upstream_writer.take();
         if let Some(reader) = self.reader.take() {
             reader.abort();
             let _ = reader.await;
@@ -1206,6 +1209,12 @@ impl Tab {
             if announce {
                 let _ = self.out.send(event("work://exit", Value::Null));
             }
+        }
+        // The page was told that its answers were taken: they go out before the connection ends (#6940).
+        if let Some(mut writer) = writer
+            && tokio::time::timeout(UPSTREAM_FLUSH, &mut writer).await.is_err()
+        {
+            writer.abort();
         }
     }
 }
@@ -2045,6 +2054,63 @@ mod tests {
         tab.upstream_tx = Some(upstream_tx);
         tab.reader = Some(tokio::spawn(std::future::pending()));
         upstream_rx
+    }
+
+    /// An app-server whose connection takes nothing more, and a tab that waits there to answer request 7.
+    #[cfg(unix)]
+    async fn stalled_tab(tag: &str) -> (Tab, tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>) {
+        let dir = PathBuf::from(format!("/tmp/ragon-relay-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("codex")).unwrap();
+        let mut config = crate::server::Config::for_test(&dir, dir.join("codex"), 9);
+        config.socket = dir.join("s.sock");
+        let listener = tokio::net::UnixListener::bind(&config.socket).unwrap();
+        let (mut tab, mut page) = open_tab(&Server::new(config).unwrap());
+        tab.bridge = true;
+        tab.shared = Arc::new(Shared::for_bridge_tab(9));
+        let accept = async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await.unwrap() };
+        let (started, mut app_server) = tokio::join!(tab.start(), accept);
+        started.unwrap();
+        let asked = json!({"id": 7, "method": "item/commandExecution/requestApproval", "params": {
+            "threadId": "t", "turnId": "u", "itemId": "i", "command": "make", "cwd": "/w"}});
+        app_server.send(UpstreamMessage::text(asked.to_string())).await.unwrap();
+        let shown = tokio::time::timeout(Duration::from_secs(5), page.recv()).await.unwrap().unwrap();
+        assert!(shown.to_string().contains("requestApproval"), "{shown}");
+        // More than the socket holds, so the writer stands in the middle of it.
+        tab.upstream_tx.as_ref().unwrap().send(UpstreamMessage::text("x".repeat(4 << 20))).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        (tab, app_server)
+    }
+
+    /// The page hears that its answer was taken when the writer has it, not the app-server: a page that
+    /// then goes, as the link of an earlier pairing does, must not take the answer with it (#6940).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_that_was_taken_reaches_the_app_server_though_the_page_goes_at_once() {
+        let (mut tab, mut app_server) = stalled_tab("flush").await;
+        let decline = json!({"id": 7, "result": {"decision": "decline"}});
+        tab.handle(json!({"type": "work/send", "message": decline})).await.unwrap();
+        let app_server_reads = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let mut got = Vec::new();
+            while let Some(Ok(frame)) = app_server.next().await {
+                match frame {
+                    UpstreamMessage::Text(text) if text.len() < 1000 => got.push(serde_json::from_str::<Value>(&text).unwrap()),
+                    UpstreamMessage::Close(_) => break,
+                    _ => {}
+                }
+            }
+            got
+        };
+        let ((), got) = tokio::join!(tab.close(false), app_server_reads);
+        assert_eq!(got, [decline], "the request stays open and is asked again");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tab_closes_though_its_app_server_reads_nothing() {
+        let (mut tab, _app_server) = stalled_tab("stall").await;
+        tokio::time::timeout(UPSTREAM_FLUSH + Duration::from_secs(5), tab.close(false)).await.expect("it waits for ever");
     }
 
     fn open_tab(server: &Arc<Server>) -> (Tab, mpsc::UnboundedReceiver<Value>) {
