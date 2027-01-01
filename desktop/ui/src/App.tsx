@@ -458,6 +458,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [known]);
   const accountIsRef = useRef<(key: string | null) => void>(() => {});
   const webPrefsScope = useRef<WebPrefsScope>(null);
+  const webPrefsToken = useRef<string | null>(null);
   const webPrefsMigration = useRef<AbortController | null>(null);
   const selectWebPrefs = useRef<(scope: WebPrefsScope, migrate?: boolean) => Promise<void> | void>(() => {});
   useEffect(() => () => webPrefsMigration.current?.abort(), []);
@@ -465,6 +466,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const publicUser = publicPage ? document.documentElement.dataset.publicAccount : null;
   const readAccount = useCallback(async (refresh = false) => {
     const seq = ++accountRead.current;
+    // Keep preferences across a missed read only for the credential that confirmed them.
+    const storedToken = () => localStorage.getItem(ACCOUNT_TOKEN_KEY);
+    const unansweredScope = () => publicPage ? publicUser ?? null
+      : webPrefsToken.current === storedToken() ? webPrefsScope.current : null;
     try {
       if (bridge.account.available()) {
         const next = await bridge.account.state();
@@ -481,21 +486,28 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         const owner = await webWindowOwner(next);
         if (seq !== accountRead.current) return;
         // `undefined` is the browser's own store, `null` is "not known yet": nothing is read or written.
-        const checkBrowserOnly = !publicPage && next === null;
         let scope: WebPrefsScope = null;
         if (publicPage) scope = publicUser ?? null;
-        else if (next === null) {
-          // Keep the browser's own settings while rechecking an account-free page.
-          if (webPrefsScope.current === undefined) scope = undefined;
-        } else if (next !== "refused") scope = next.signedIn ? next.user : next.accounts === false && next.local ? undefined : null;
+        else if (next === null) scope = unansweredScope();
+        else if (next !== "refused") {
+          scope = next.signedIn ? next.user : next.accounts === false && next.local ? undefined : null;
+          if (scope !== null) webPrefsToken.current = storedToken();
+        }
+        const checkBrowserOnly = !publicPage && next === null && typeof scope !== "string";
         const migration = selectWebPrefs.current(scope, true);
         confirmedNow.current = owner === null ? null : { owner };
         accountIsRef.current(next === "refused" ? "" : owner);
         setWebAccount(next);
         if (checkBrowserOnly) {
+          const checkedToken = storedToken();
           const browserOnly = await webBrowserOnly();
           if (seq !== accountRead.current) return;
-          selectWebPrefs.current(browserOnly ? undefined : null);
+          if (checkedToken !== storedToken() || browserOnly === null) {
+            selectWebPrefs.current(unansweredScope());
+          } else {
+            if (browserOnly) webPrefsToken.current = checkedToken;
+            selectWebPrefs.current(browserOnly ? undefined : null);
+          }
         }
         await migration;
         if (seq !== accountRead.current) return;
@@ -511,7 +523,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (!isGate(accountView(accountNow.current))) accountNow.current = null;
       setAccount(accountNow.current);
       setWebAccount(null);
-      if (HOST === "web") selectWebPrefs.current(publicUser ?? null);
+      if (HOST === "web") selectWebPrefs.current(unansweredScope());
       // Read again soon, not only at the next ordinary reading (#4289).
       const wait = ACCOUNT_RETRIES[accountRetry.current.failed++];
       window.clearTimeout(accountRetry.current.timer);

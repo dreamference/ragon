@@ -138,7 +138,7 @@ export async function webSession(): Promise<Session | "refused" | null> {
   }
   if (!reply.ok) return null;
   const profile = await reply.json();
-  if (typeof profile.username !== "string" || profile.service || profile.forwarder) return null;
+  if (storedAccountToken() !== token || typeof profile.username !== "string" || profile.service || profile.forwarder) return null;
   return { accounts: true, local: false, signedIn: true, reachable: true, apiKey: false,
     role: profile.role, user: profile.username };
 }
@@ -148,13 +148,13 @@ export async function webSession(): Promise<Session | "refused" | null> {
  * (also reached over the network, where `webSession` answers null). Its Workspace preferences are the browser's own.
  * It says nothing about what the browser may do.
  */
-export async function webBrowserOnly(): Promise<boolean> {
+export async function webBrowserOnly(): Promise<boolean | null> {
   const { token, refused } = await accountAccess();
   if (refused) return false;
   if (token) return token.startsWith("sk-ragon-");
   if (storedAccountToken()) return false;
   const setup = await nodeSetup();
-  return setup.ok && (await setup.json()).accounts === false;
+  return setup.ok ? (await setup.json()).accounts === false : null;
 }
 
 /**
