@@ -571,13 +571,12 @@ def test_records_that_cannot_be_read_refuse_a_renewal_but_are_not_called_missing
     rig.certificate.read_caa = unreadable
     assert rig.certificate.renew_if_due(NAME) == "kept"
     report = rig.certificate.report(NAME)
-    assert report.caa_notice is None
+    assert "missing" not in report.caa_notice
     assert "could not be checked (no name server answered)" in "".join(report.lines)
     rig.now += 70 * DAY_S
     assert rig.certificate.renew_if_due(NAME) == "failed"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: an unanswered CAA check raises no notice")
 def test_an_unanswered_caa_check_raises_the_notice_once_a_day(rig: Rig) -> None:
     rig.certificate.obtain(NAME)
     right = rig.certificate.read_caa
@@ -598,7 +597,6 @@ def test_an_unanswered_caa_check_raises_the_notice_once_a_day(rig: Rig) -> None:
     assert "missing or different" in rig.certificate.report(NAME).caa_notice
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: the time of the last good CAA check is not kept")
 def test_only_a_good_caa_check_moves_the_kept_time(rig: Rig) -> None:
     def kept() -> object:
         return PublicWebStore(rig.store.root).state(NAME, staging=False)["caa_ok"]
@@ -655,7 +653,6 @@ def test_the_timers_run_sends_the_caa_notice_once_a_day(rig: Rig) -> None:
     assert len(sent) == 1 and "CAA" in sent[0]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: status does not look at the CAA records")
 def test_status_looks_at_the_caa_records_itself(rig: Rig, capsys) -> None:
     from types import SimpleNamespace
 

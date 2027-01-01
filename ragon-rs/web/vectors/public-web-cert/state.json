@@ -1,6 +1,7 @@
 {
   "caa_fault": null,
   "caa_notice": null,
+  "caa_ok": 1000000,
   "caa_unread": null,
   "issued_at": 1000000,
   "last_error": null,

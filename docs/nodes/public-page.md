@@ -108,10 +108,12 @@ them: the files stay in `~/.local/state/dreamference/web-public` until you delet
 `renew` renews the certificate once a third of its lifetime or less is left. The timer runs it
 every six hours. If a renewal fails, the old certificate stays in use and the next run tries again.
 
-Each run also checks the two CAA records. While they are missing or different, the page stays on but
+Each run, and each `status`, also checks the two CAA records. While they are missing or different, the page stays on but
 its certificate is not renewed: `status` warns and shows the records to add, and the admins get a
 notice in the node monitor at once and then once a day. This also applies to a page that was turned
 on before Ragon asked for these records. Add them, then run `ragon-admin web public renew`.
+If a name server does not answer, the admins get a notice too, and the certificate is not renewed until
+the records can be checked.
 
 What you are told while renewal keeps failing for another reason:
 

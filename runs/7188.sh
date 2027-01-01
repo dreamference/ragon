@@ -16,6 +16,9 @@ python3 -m pytest -q \
     tests/test_remote_public_web_enable.py::test_enable_refuses_a_name_without_the_nodes_caa_record \
     "$certificate::test_a_renewal_is_refused_while_the_caa_records_are_missing" \
     "$certificate::test_every_run_looks_at_the_caa_records_and_status_warns_at_once" \
-    "$certificate::test_the_timers_run_sends_the_caa_notice_once_a_day" | tee "$RUN_EVIDENCE/pytest.log"
-grep -Eq '^6 passed in ' "$RUN_EVIDENCE/pytest.log"
+    "$certificate::test_the_timers_run_sends_the_caa_notice_once_a_day" \
+    "$certificate::test_an_unanswered_caa_check_raises_the_notice_once_a_day" \
+    "$certificate::test_only_a_good_caa_check_moves_the_kept_time" \
+    "$certificate::test_status_looks_at_the_caa_records_itself" | tee "$RUN_EVIDENCE/pytest.log"
+grep -Eq '^9 passed in ' "$RUN_EVIDENCE/pytest.log"
 finish_run

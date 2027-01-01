@@ -289,7 +289,10 @@ class PublicWebAdmin:
             self._show_counts()
             return EXIT_OK
         name, staging = current
+        self.certificate.look_at_caa(name, staging=staging)
         report = self.certificate.report(name, staging=staging)
+        if report and report.caa_notice:
+            self._store_notice(name, staging, report.caa_notice, caa=True)
         lines = report.lines if report else [f"no certificate is kept for {name}"]
         print("\n".join(lines))
         print(f"public page: on, name {name}, authority {'staging' if staging else 'production'}")

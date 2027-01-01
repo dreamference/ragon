@@ -18,6 +18,7 @@ The admin command, the banner and the notice channel are later rows (PW9, PW6); 
 them `report`, whose lines, banner text and notice are tested here.
 """
 
+import contextlib
 import time
 from collections.abc import Callable
 from typing import Any, Final
@@ -133,18 +134,31 @@ class PublicWebCertificate:
         finally:
             self._record_caa(name, fault, unread, staging=staging)
 
+    def look_at_caa(self, name: str, *, staging: bool = False) -> None:
+        """`check_caa` for `status`: what it finds is in the record, so nothing is raised."""
+        if self._window(name, staging=staging) is None:
+            return
+        with contextlib.suppress(AcmeError, PublicRouteError, OSError, ValueError):
+            self.check_caa(name, staging=staging)
+
     def _record_caa(
         self, name: str, fault: list[str] | None, unread: str | None, *, staging: bool
     ) -> None:
-        """Keeps what the last look found; records that cannot be read leave an earlier fault."""
+        """Keeps what the last look found; records that cannot be read leave an earlier fault.
+
+        `caa_ok` is the time of the last good look: a wrong or an unanswered one does not move it.
+        """
         try:
             if self.store.serving(name, staging=staging) is None:
                 return
             record: dict[str, Any] = dict(self.store.state(name, staging=staging) or {})
             record["caa_unread"] = unread
             if unread is None:
+                known = fault is not None and self._caa_fault(record) is not None
                 record["caa_fault"] = fault
-                record["caa_notice"] = record.get("caa_notice") if fault else None
+                record["caa_notice"] = record.get("caa_notice") if known else None
+                if fault is None:
+                    record["caa_ok"] = int(self.clock())
             self.store.save_state(name, record, staging=staging)
         except (PublicRouteError, OSError):
             return  # as in `_record_failure`: the caller still says what it found
@@ -164,6 +178,7 @@ class PublicWebCertificate:
                 "renewal_failed": False,
                 "last_error": None,
                 "last_notice": None,
+                "caa_ok": now,
             },
             staging=staging,
         )
@@ -275,11 +290,19 @@ class PublicWebCertificate:
 
     @classmethod
     def _caa_notice(cls, name: str, record: dict[str, Any], now: int) -> str | None:
-        """The notice about the CAA records: at once, then once a day while they are wrong."""
+        """The notice about the CAA records: at once, then daily while wrong or not checked."""
         last = record.get("caa_notice")
         sent = isinstance(last, int) and not isinstance(last, bool) and 0 <= now - last < DAY_S
-        if sent or cls._caa_fault(record) is None:
+        if sent:
             return None
+        if cls._caa_fault(record) is None:
+            if not isinstance(record.get("caa_unread"), str):
+                return None
+            return (
+                f"The CAA records of {name} could not be checked. The public page stays on, but its "
+                "certificate is not renewed until they can be. `ragon-admin web public status` "
+                "shows why."
+            )
         return (
             f"The CAA records of {name} are missing or different. The public page stays on, but its "
             "certificate is not renewed. `ragon-admin web public status` shows the two records to add."
