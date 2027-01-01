@@ -2320,3 +2320,139 @@ fn the_command_line_manages_an_automation_from_before_the_first_identity() {
     let paused = h.run(&["pause", "local-job"]);
     assert_eq!(paused.exit_code, 0, "{}", paused.stderr);
 }
+
+/// A harness with one automation, `local-job`.
+fn with_local_job() -> Harness {
+    let h = Harness::new();
+    let added = h.run(&[
+        "add", "--id", "local-job", "--name", "Local job", "--rrule", "FREQ=YEARLY", "--cwd", ".", "--prompt", "fixture only",
+    ]);
+    assert_eq!(added.exit_code, 0, "{}", added.stderr);
+    h
+}
+
+/// A scheduler of the harness's store in this process, after its first tick. It goes on only while the
+/// runtime is driven.
+fn live_scheduler(h: &Harness, machine: ragon_automations_sched::host::HostMachine) -> tokio::runtime::Runtime {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let settings = ragon_automations_sched::Settings::new(h.env.machine.clone(), "UTC");
+        ragon_automations_sched::serve::spawn(h.env.codex_home.clone(), settings, machine);
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while !h.store().scheduler_state_path().exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the scheduler did not tick");
+    });
+    runtime
+}
+
+fn plain_machine(h: &Harness) -> ragon_automations_sched::host::HostMachine {
+    ragon_automations_sched::host::HostMachine::new(&h.env.home, &h.env.codex_home)
+}
+
+/// `run local-job` is refused and leaves no request behind.
+fn refused_run(h: &Harness) -> String {
+    let refused = h.run(&["run", "local-job"]);
+    assert_eq!(refused.exit_code, 1, "{}", refused.stdout);
+    let requests = h.env.codex_home.join("ragon-automations/.requests");
+    assert_eq!(std::fs::read_dir(requests).map_or(0, Iterator::count), 0, "a request stays behind");
+    refused.stderr
+}
+
+#[test]
+fn run_takes_only_a_running_loop_for_a_scheduler() {
+    let h = with_local_job();
+    let lock = h.env.codex_home.join("ragon-automations/.scheduler.lock");
+    // Another `run` that looks at this moment, or a web server that is only being prepared.
+    let held = ragon_automations_sched::host::acquire_instance_lock(&lock).expect("no scheduler runs");
+    refused_run(&h);
+    drop(held);
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    refused_run(&h);
+}
+
+#[test]
+fn run_leaves_no_request_while_automations_are_turned_off() {
+    let off = "[features]\nin_app_local_automation = false\n";
+    for in_system_file in [false, true] {
+        let h = with_local_job();
+        let system = h.env.system_requirements_path.clone().unwrap();
+        let path = if in_system_file { system.clone() } else { h.env.codex_home.join("requirements.toml") };
+        std::fs::write(&path, off).unwrap();
+        let _scheduler = live_scheduler(&h, plain_machine(&h).with_requirements_paths(vec![system]));
+        let said = refused_run(&h);
+        assert!(said.contains("turned off") && said.contains("requirements.toml"), "{said}");
+    }
+}
+
+/// A web server whose queue of connections is full is there, although no connection to it succeeds.
+#[cfg(target_os = "linux")]
+#[test]
+fn run_leaves_no_request_when_the_web_server_does_not_answer() {
+    use std::os::fd::AsRawFd;
+    use std::time::Duration;
+
+    let mut h = with_local_job();
+    let _scheduler = live_scheduler(&h, plain_machine(&h));
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    // SAFETY: `listen` on a listening descriptor that this test owns only changes its queue's length.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let mut waiting = Vec::new();
+    while let Ok(stream) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
+        waiting.push(stream);
+        assert!(waiting.len() < 16, "the queue does not fill");
+    }
+    h.env.local_web_port = addr.port();
+    refused_run(&h);
+}
+
+/// From the command line to the runner, with a web server that ran here once and is gone.
+#[cfg(unix)]
+#[test]
+fn a_run_left_for_the_scheduler_starts_the_runner_once() {
+    use std::time::Duration;
+
+    let h = with_local_job();
+    std::fs::create_dir_all(h.env.codex_home.join("web")).unwrap();
+    let model = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}", model.local_addr().unwrap());
+    thread::spawn(move || {
+        for mut socket in model.incoming().flatten() {
+            let mut first = String::new();
+            let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(&socket), &mut first);
+            let body = if first.starts_with("GET /health ") { "ok" } else { "ragon:sessions{model_name=\"fixture\"} 4.000000\n" };
+            let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let started = h._tmp.path().join("started");
+    // The scheduler appends the run id to the runner's arguments: `$1` here.
+    let script = format!("echo \"$1\" >> '{}'", started.display());
+    let machine = plain_machine(&h)
+        .with_model_host(Some(ragon_automations_sched::host::ModelHost { url, saved: false }))
+        .with_runner(vec!["/bin/sh".into(), "-c".into(), script.into(), "runner".into()])
+        .with_search_path("");
+    let scheduler = live_scheduler(&h, machine);
+
+    let asked = h.run(&["run", "local-job", "--json"]);
+    assert_eq!(asked.exit_code, 0, "{}", asked.stderr);
+    let receipt: Value = serde_json::from_str(&asked.stdout).unwrap();
+    let run_id = receipt["run_id"].as_str().unwrap();
+    // Two rounds of the loop after the start: a second start would be seen.
+    let rounds = Duration::from_millis(ragon_automations_sched::engine::MAX_SLEEP_MS.unsigned_abs()) * 2;
+    scheduler.block_on(async {
+        tokio::time::timeout(Duration::from_secs(40), async {
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the runner did not start");
+        tokio::time::sleep(rounds).await;
+    });
+    assert_eq!(std::fs::read_to_string(&started).unwrap().lines().collect::<Vec<_>>(), [run_id]);
+}

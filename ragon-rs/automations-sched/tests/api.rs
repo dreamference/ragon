@@ -2896,3 +2896,71 @@ fn a_name_set_for_one_start_is_not_the_first_identity() {
     machine.start("box-a");
     assert_eq!(machine.owner("mine"), "box-a");
 }
+
+/// A live scheduler of the machine's store that takes nothing: its loop ticks once and is then not driven.
+fn idle_scheduler(machine: &BeforeIdentity) -> tokio::runtime::Runtime {
+    use ragon_automations_sched::engine::Settings;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let codex_home = machine.store.codex_home();
+        let host = ragon_automations_sched::host::HostMachine::new(machine.dir.path(), codex_home);
+        ragon_automations_sched::serve::spawn(codex_home.to_path_buf(), Settings::new("local", "UTC"), host);
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while !machine.store.scheduler_state_path().exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the scheduler did not tick");
+    });
+    runtime
+}
+
+/// Asks for a run of `asked` through the API, with a `Control` of its own as another process has.
+fn run_now_elsewhere(machine: &BeforeIdentity) -> u16 {
+    ask(&machine.api("local"), "POST", "/api/automations/asked/run", Value::Null).status
+}
+
+#[test]
+fn a_waiting_run_request_is_seen_by_every_entry_point() {
+    use ragon_automations_sched::engine::leave_run_request;
+
+    let machine = BeforeIdentity::new(&["asked"]);
+    let _scheduler = idle_scheduler(&machine);
+    let codex_home = machine.store.codex_home();
+    assert!(leave_run_request(codex_home, "asked", NOW).expect("the loop runs").is_ok());
+    assert_eq!(run_now_elsewhere(&machine), 409);
+    std::fs::remove_dir_all(machine.store.sidecars_root().join(".requests")).unwrap();
+    assert_eq!(run_now_elsewhere(&machine), 202);
+    assert!(leave_run_request(codex_home, "asked", NOW).expect("the loop runs").is_err());
+}
+
+#[test]
+fn run_requests_at_the_same_moment_are_admitted_once() {
+    use ragon_automations_sched::engine::leave_run_request;
+
+    let machine = BeforeIdentity::new(&["asked"]);
+    let _scheduler = idle_scheduler(&machine);
+    let codex_home = machine.store.codex_home();
+    let requests = machine.store.sidecars_root().join(".requests");
+    for round in 0..50 {
+        let (together, accepted) = (std::sync::Barrier::new(8), AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            for caller in 0..8 {
+                let (together, accepted, machine) = (&together, &accepted, &machine);
+                scope.spawn(move || {
+                    together.wait();
+                    let taken = if caller % 2 == 0 {
+                        leave_run_request(codex_home, "asked", NOW).expect("the loop runs").is_ok()
+                    } else {
+                        run_now_elsewhere(machine) == 202
+                    };
+                    accepted.fetch_add(usize::from(taken), Ordering::SeqCst);
+                });
+            }
+        });
+        assert_eq!(accepted.into_inner(), 1, "round {round}");
+        assert_eq!(std::fs::read_dir(&requests).unwrap().count(), 1, "round {round}");
+        std::fs::remove_dir_all(&requests).unwrap();
+    }
+}
