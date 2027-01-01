@@ -250,8 +250,10 @@ export OPENAI_API_KEY=sk-ragon-…
 from openai import OpenAI
 
 client = OpenAI()   # reads the two variables above
-model = client.models.list().data[0].id   # the model your node serves
-print(client.responses.create(model=model, input="Reply with: ready").output_text)
+models = client.models.list().data   # what your node serves
+if not models:
+    raise SystemExit("The node lists no model yet.")
+print(client.responses.create(model=models[0].id, input="Reply with: ready").output_text)
 ```
 
 For an upstream Codex, the mint also prints a `config.toml` block that names the node as a
