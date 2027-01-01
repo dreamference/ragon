@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import json
 from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
@@ -622,7 +623,12 @@ class ModelGateAdapters:
     # -- the engine ----------------------------------------------------------------------------
 
     async def engine_call(
-        self, method: str, path: str, payload: dict[str, object] | None
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, object] | None,
+        *,
+        before_send: Callable[[], None] | None = None,
     ) -> tuple[int, bytes]:
         """One request of the gate's own to the engine, with the engine's key.
 
@@ -630,6 +636,7 @@ class ModelGateAdapters:
             method: `GET` or `POST`.
             path: The path.
             payload: A JSON body, or None.
+            before_send: Checks whether the request can still be sent after connecting.
 
         Returns:
             tuple[int, bytes]: The status (0 when the engine did not answer) and the body.
@@ -651,6 +658,8 @@ class ModelGateAdapters:
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(*self.upstream), ENGINE_TIMEOUT_S
             )
+            if before_send is not None:
+                before_send()
             writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + data)
             await writer.drain()
             answer = await asyncio.wait_for(reader.read(), ENGINE_TIMEOUT_S)

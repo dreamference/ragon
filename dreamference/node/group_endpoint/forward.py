@@ -84,6 +84,7 @@ class Forwarder:
         stall_s: float = STALL_S,
         hold_s: float = HOLD_S,
         clock: Callable[[], float] = time.monotonic,
+        held: Callable[[], str] | None = None,
     ) -> None:
         """Create a forwarder; it opens nothing yet.
 
@@ -93,12 +94,14 @@ class Forwarder:
             stall_s: The time without a mark or a token after which a node counts as stalled.
             hold_s: How long an answer without a token is held back.
             clock: Seconds source for the stall time on a hung node.
+            held: Why the local engine is held, or an empty string.
         """
         self._folder = folder
         self._connect_s = connect_s
         self._stall_s = stall_s
         self._hold_s = hold_s
         self._clock = clock
+        self._held = held
         self._tls: tuple[Generation, ssl.SSLContext] | None = None
 
     async def run(
@@ -192,6 +195,8 @@ class Forwarder:
         ]
         try:
             await link.open(self._connect_s)
+            if request.path == TOKENIZE_PATH and node.local and self._held and self._held():
+                raise NodeFailedError(NO_COUNT)
             await link.send(request)
             link.limit = self._mark_limit(request, node)
             status, headers = await link.head()

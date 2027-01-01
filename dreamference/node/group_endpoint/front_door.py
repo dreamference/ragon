@@ -94,7 +94,7 @@ class FrontDoor:
             certificates=functools.partial(ClusterTls.status, certificates),
         )
         self._own = OwnModel(self._placement, self._primary, ask, self._pool_step, held)
-        self._forwarder = Forwarder(certificates)
+        self._forwarder = Forwarder(certificates, held=held)
         # Set once each node and the own model were asked, so that "no node" can be told.
         self._known = asyncio.Event()
         self._listed: dict[str, DoorNode] = {}

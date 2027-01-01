@@ -468,7 +468,12 @@ class ModelGateClaudeRoute:
         if refusal is not None:
             raise Claude.engine_error(*refusal)
         self.check_own(call)
-        status, body = await self.gate.adapters.engine_call(POST, TOKENIZE_PATH, json.loads(data))
+        status, body = await self.gate.adapters.engine_call(
+            POST,
+            TOKENIZE_PATH,
+            json.loads(data),
+            before_send=functools.partial(self.check_own, call),
+        )
         if not routed:
             if status != HTTP_OK and ragon_serve:
                 raise Claude.engine_error(status, body)

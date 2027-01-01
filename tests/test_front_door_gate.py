@@ -1968,7 +1968,6 @@ def test_a_count_retries_an_invalid_response_from_the_sessions_node(messages, re
     assert answered_by(front, session) == home
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5895: the local send misses a hold during connect")
 @pytest.mark.parametrize("placed", [False, True], ids=["fallback", "front-door"])
 def test_a_hold_starting_during_the_own_tokenizer_connection_blocks_the_send(
     chatting, monkeypatch, placed
