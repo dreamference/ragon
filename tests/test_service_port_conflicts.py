@@ -13,6 +13,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
@@ -818,6 +820,173 @@ def test_explicit_gate_teardown_preserves_shared_units(monkeypatch, operation, d
         raise SharedUnitsStoppedError(
             f"{docker_state}: stopped {[service.__name__ for service in stopped]}"
         )
+
+
+class GateNode:
+    """A node with two gates: docker's containers, whether each runs, and the units they share."""
+
+    OWN = 18001
+    SIBLING = 8000
+
+    def __init__(self, monkeypatch):
+        from dreamference.accounts.accounts_service import AccountsService
+        from dreamference.node.gate_web_service import GateWebService
+        from dreamference.vllm_server.model_gate import ModelGate
+        from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+        self.own, self.sibling = map(ModelGate.container_name, (self.OWN, self.SIBLING))
+        ports = (self.OWN, self.SIBLING)
+        self.running = dict.fromkeys(
+            [self.own, self.sibling, *(f"dreamference-vllm-{port}" for port in ports)], True
+        )
+        self.stopped = []
+        # What happens inside one docker command, before docker does it.
+        self.meanwhile = {}
+        self.refused = set()
+        monkeypatch.setattr(subprocess, "run", self.docker)
+        monkeypatch.setattr(VLLMServerManager, "_disarm", lambda self, name: None)
+        for service in (AccountsService, GateWebService):
+            monkeypatch.setattr(
+                service, "stop", classmethod(lambda cls: self.stopped.append(cls.__name__) or True)
+            )
+
+    def docker(self, command, **_):
+        """Keep the containers as docker does; every other program fails."""
+        verb = command[1] if command[0] == "docker" else ""
+        status, stdout = 0, ""
+        if verb == "ps":
+            stdout = "\n".join(name for name, runs in self.running.items() if runs)
+        name = command[command.index("--name") + 1] if verb == "run" else command[-1]
+        if act := self.meanwhile.pop((verb, name), None):
+            act()
+        if (verb, name) in self.refused:
+            status = 1
+        elif verb == "inspect" and name in self.running:
+            stdout = "image []"
+        elif verb == "run":
+            self.running[name] = True
+        elif verb == "rename" and command[2] in self.running:
+            self.running[name] = self.running.pop(command[2])
+        elif verb in {"stop", "start"} and name in self.running:
+            self.running[name] = verb == "start"
+        elif verb == "rm":
+            self.running.pop(name, None)
+        elif verb != "ps":
+            status = 1
+        return subprocess.CompletedProcess(command, status, stdout, "")
+
+    @classmethod
+    def end_own(cls, operation):
+        """End the gate of `OWN` the way `operation` names."""
+        from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+        manager = VLLMServerManager()
+        if operation == "stop":
+            assert manager.stop_server(cls.OWN) is True
+        elif operation == "remove":
+            manager.remove_server(cls.OWN)
+        elif operation == "failed-launch":
+            manager._abandon_launch(cls.OWN)
+        else:
+            launch = {"port": cls.OWN, "api_key": None}
+            assert manager._take_public_port(["run"], launch, None, gate=False) == ["run"]
+
+    @staticmethod
+    def elsewhere(act):
+        """Run `act` to its end as another command would: a thread shares no lock with this one."""
+        with ThreadPoolExecutor(1) as other:
+            other.submit(act).result(timeout=DEADLINE)
+
+
+@pytest.mark.parametrize("operation", ["stop", "remove", "failed-launch", "ungated-launch"])
+@pytest.mark.parametrize("replacement", ["door-sets-aside", "door-rolls-back", "update-restarts"])
+def test_ending_a_gate_keeps_the_units_of_one_being_replaced(monkeypatch, operation, replacement):
+    """The sibling gate is set aside or removed while the other one ends; it needs the units after."""
+    from dreamference.node.avahi_bus import AvahiBus
+    from dreamference.node.cluster_door import ClusterDoor
+    from dreamference.node.cluster_door_setup import ClusterDoorSetup
+    from dreamference.node.node_advertiser import NodeAdvertiser
+    from dreamference.vllm_server import vllm_server_manager
+    from dreamference.vllm_server.model_gate import ModelGate
+
+    node = GateNode(monkeypatch)
+    monkeypatch.setattr(vllm_server_manager, "UNITS_WAIT_S", 0.0, raising=False)
+    monkeypatch.setattr(ModelGate, "probe", classmethod(lambda cls, host, timeout=2.0: {}))
+    seen = []
+
+    def end_own():
+        seen.append(node.running.get(node.sibling))
+        node.elsewhere(lambda: node.end_own(operation))
+
+    # The door restarts the kept gate once the new one failed; the two others are inside its start.
+    moment = "start" if replacement == "door-rolls-back" else "run"
+    node.meanwhile[moment, node.sibling] = end_own
+    if replacement != "update-restarts":
+        node.refused.add(("run", node.sibling))
+        monkeypatch.setattr(ClusterDoor, "open_here", classmethod(lambda cls: True))
+        monkeypatch.setattr(ClusterDoorSetup, "problem", classmethod(lambda cls: None))
+        monkeypatch.setattr(ClusterDoorSetup, "name_problem", classmethod(lambda cls: None))
+        monkeypatch.setattr(NodeAdvertiser, "model_port", staticmethod(lambda: node.SIBLING))
+        monkeypatch.setattr(AvahiBus, "own_addresses", staticmethod(list))
+        assert ClusterDoorSetup.close_model_port() == 1
+    else:
+        assert ModelGate.replace(node.SIBLING, "image")[0]
+
+    assert len(seen) == 1 and not seen[0], "the sibling was not away while the other gate ended"
+    assert node.running[node.sibling] and not node.running.get(node.own)
+    if node.stopped:
+        raise SharedUnitsStoppedError(f"{replacement}, {operation}: stopped {node.stopped}")
+
+    # Nothing is kept for good: the sibling is the last gate now.
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    assert VLLMServerManager().stop_server(node.SIBLING) is True
+    assert node.stopped == ["AccountsService", "GateWebService"]
+
+
+@pytest.mark.parametrize("operation", ["stop", "remove"])
+def test_a_slow_gate_listing_does_not_keep_another_gate_from_ending(monkeypatch, capsys, operation):
+    """Two gates end at once while docker is slow to list: both go, and the units with the last."""
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    node = GateNode(monkeypatch)
+    sibling_settled = threading.Event()
+
+    def end_sibling():
+        try:
+            return VLLMServerManager().stop_server(node.SIBLING)
+        finally:
+            sibling_settled.set()
+
+    with ThreadPoolExecutor(1) as other:
+        ends = []
+
+        def list_slowly():
+            node.meanwhile["stop", node.sibling] = sibling_settled.set
+            ends.append(other.submit(end_sibling))
+            assert sibling_settled.wait(DEADLINE)
+
+        node.meanwhile["ps", "{{.Names}}"] = list_slowly
+        node.end_own(operation)
+        assert ends[0].result(timeout=DEADLINE) is True
+
+    assert not node.running[node.sibling], capsys.readouterr().out
+    assert not node.running.get(node.own)
+    assert node.stopped == ["AccountsService", "GateWebService"]
+
+
+@pytest.mark.parametrize(("operation", "verb"), [("stop", "stop"), ("remove", "rm")])
+def test_a_gate_that_docker_did_not_end_keeps_the_shared_units(monkeypatch, operation, verb):
+    """The requested gate is the only one and still runs, so its services do too."""
+    node = GateNode(monkeypatch)
+    del node.running[node.sibling]
+    node.refused.add((verb, node.own))
+
+    node.end_own(operation)
+
+    assert node.running[node.own]
+    if node.stopped:
+        raise SharedUnitsStoppedError(f"{operation} refused: stopped {node.stopped}")
 
 
 @pytest.mark.skipif(sys.platform != "linux" or not socket.has_ipv6, reason="Linux IPv6 listeners")
