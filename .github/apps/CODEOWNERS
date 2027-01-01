@@ -3838,3 +3838,5 @@
 /runs/7155.sh @dreamference/quality
 /runs/7157.sh @dreamference/release
 /runs/7156.sh @dreamference/quality
+/runs/5892.sh @dreamference/desktop
+/runs/7079.sh @dreamference/docs

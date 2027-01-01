@@ -51,6 +51,8 @@ Run the profile script again if you move the folder.
 
 The release supplies preview apps for Apple silicon and Intel Macs. If macOS asks for access to the local network or to a folder you opened in Work, allow it for the app to reach that node or folder. You can change these permissions in **System Settings › Privacy & Security**.
 
+Remote control and Desk work are unavailable on Intel Macs.
+
 To use Git features such as review, commits and worktrees, install Apple's Command Line Tools if Git is missing:
 
 ```bash

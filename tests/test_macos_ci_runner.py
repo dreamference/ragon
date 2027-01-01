@@ -183,7 +183,6 @@ def test_only_the_apple_silicon_client_is_routed_to_the_mac() -> None:
     assert preview == "${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7079: Intel desktop limits are missing from the install guide")
 def test_intel_mac_desktop_install_guide_names_feature_limits() -> None:
     guide = (ROOT / "docs" / "apps" / "desktop" / "install.md").read_text(encoding="utf-8")
     mac_section = guide.split("## On a Mac (preview)", 1)[1].split("\n## ", 1)[0]
