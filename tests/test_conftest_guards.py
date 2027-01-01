@@ -899,7 +899,6 @@ def test_the_profile_guard_passes_over_only_the_mozilla_folders(tmp_path, monkey
     assert bool(session.exitstatus) is fails
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6854: the name keeps the real home's folder")
 def test_a_path_taken_from_the_product_by_name_lies_in_the_tests_home():
     """A test that wrote to a folder it had imported by name replaced a serving gate's identity."""
     # Paths only: where this fails, the folder is the machine's own.

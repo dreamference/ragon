@@ -25,6 +25,7 @@ import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from weakref import WeakKeyDictionary
 
 import pytest
@@ -3292,8 +3293,30 @@ def _no_leaked_watchdog(monkeypatch):
         pytest.fail(f"the test left {len(leaked)} PSI watchdog thread(s) running; stop them")
 
 
+@pytest.fixture(scope="session")
+def _product_paths_in_tests():
+    """The names under the real home that the test files took with `from dreamference... import`."""
+    # Only the product's own objects: REAL_HOME and what a test made from it stay as they are.
+    product = {
+        id(value)
+        for name, module in list(sys.modules.items())
+        if module is not None and name.partition(".")[0] == "dreamference"
+        for value in list(vars(module).values())
+        if isinstance(value, (str, Path)) and _under_real_home(value)
+    }
+    tests = Path(CHECKOUT, "tests")
+    return [
+        (module, attribute, value)
+        for module in list(sys.modules.values())
+        if isinstance(module, ModuleType)
+        and Path(vars(module).get("__file__") or "/").resolve().is_relative_to(tests)
+        for attribute, value in list(vars(module).items())
+        if id(value) in product
+    ]
+
+
 @pytest.fixture(autouse=True)
-def _isolate_home(tmp_path_factory, monkeypatch):
+def _isolate_home(tmp_path_factory, monkeypatch, _product_paths_in_tests):
     # The product writes under `~`: Codex's home and more. Tests used to run against the real home
     # folder, and every run rewrote a user's agent config there with a test model the machine does
     # not serve. Each test gets its own home.
@@ -3343,15 +3366,16 @@ def _isolate_home(tmp_path_factory, monkeypatch):
         ):
             continue
         for attribute, value in list(vars(module).items()):
-            if attribute.startswith("__"):
-                continue
-            if isinstance(value, (str, Path)) and _under_real_home(value):
-                relocated = home / os.path.relpath(str(value), REAL_HOME)
-                monkeypatch.setattr(
-                    module,
-                    attribute,
-                    type(value)(relocated) if isinstance(value, Path) else str(relocated),
-                )
+            if (
+                not attribute.startswith("__")
+                and isinstance(value, (str, Path))
+                and _under_real_home(value)
+            ):
+                monkeypatch.setattr(module, attribute, _in_home(home, value))
+    # A test file's own copies too: one wrote a made-up identity over that of the gate serving on
+    # the machine (#6854).
+    for module, attribute, value in _product_paths_in_tests:
+        monkeypatch.setattr(module, attribute, _in_home(home, value))
 
 
 @pytest.fixture(autouse=True)
@@ -3369,6 +3393,11 @@ def _private_runtime_folder(request, monkeypatch):
     with tempfile.TemporaryDirectory(prefix="rg-", ignore_cleanup_errors=True) as folder:
         monkeypatch.setenv("XDG_RUNTIME_DIR", folder)
         yield
+
+
+def _in_home(home: Path, value: str | Path) -> str | Path:
+    """The same place under `home` as `value` has under the real home."""
+    return type(value)(home / os.path.relpath(str(value), REAL_HOME))
 
 
 def _under_real_home(value) -> bool:
