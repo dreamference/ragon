@@ -77,7 +77,13 @@ class BenchmarkSnapshots:
         if not (run and arm and build):
             raise ValueError("Benchmark snapshots need a run, arm and build")
         self.directory = directory
-        self.identity = {"schema": SCHEMA, "run": run, "arm": arm, "build": build}
+        self.identity = {
+            "schema": SCHEMA,
+            "run": run,
+            "arm": arm,
+            "build": build,
+            "engine_family": family,
+        }
         self.targets = {"service": service, "engine": engine}
         self.family = family
         self.speculative = speculative
@@ -211,7 +217,9 @@ class BenchmarkSnapshots:
             raise ValueError("Unknown benchmark phase")
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         manifest_path = self.directory / "manifest.json"
-        manifest = self._manifest() if manifest_path.exists() else {**self.identity, "samples": {}}
+        manifest: dict[str, Any] = (
+            self._manifest() if manifest_path.exists() else {**self.identity, "samples": {}}
+        )
         values = {}
         for source in SOURCES:
             name = f"{phase}-{source}.json"
@@ -328,7 +336,8 @@ def main() -> int:
             pair.capture(args.phase)
     except (ValueError, RecursionError, OSError) as error:
         # Capture and validation errors use controlled artifact names and never include a response.
-        print(f"Benchmark snapshot check failed ({type(error).__name__})", file=sys.stderr)  # noqa: T201
+        detail = str(error) if type(error) is ValueError else type(error).__name__
+        print(f"Benchmark snapshot check failed: {detail}", file=sys.stderr)  # noqa: T201
         return 1
     return 0
 
