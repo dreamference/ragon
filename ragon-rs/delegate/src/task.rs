@@ -20,7 +20,7 @@ use crate::copy::{Change, Changes, Source, seen_by_git, show_new};
 use crate::exclude::{Rules, acceptance_file_change, dependency_change, is_manifest, lockfile};
 use crate::exec::{
     GitFolders, RunSpec, Runner, Submodules, Tracked, delegate_ragon_bin, git, git_file,
-    linked_worktree, parse_numstat, sandbox_check, sandbox_env, sandboxed, status_entries, tail_of,
+    in_sandbox, linked_worktree, parse_numstat, sandbox_check, sandbox_env, sandboxed, status_entries, tail_of,
     tracked, venv_tool,
 };
 use crate::links::Links;
@@ -1117,6 +1117,7 @@ pub fn execute(
         argv,
         cwd: model_copy.path.clone(),
         env: Vec::new(),
+        stdin: None,
         timeout_s: agent_timeout,
         batch: true,
         disposable: true,
@@ -1383,6 +1384,7 @@ pub fn execute(
                 argv: sandboxed(&env.ragon_bin, dir, dir, &argv),
                 cwd: dir.clone(),
                 env: sandbox_env(),
+                stdin: None,
                 timeout_s: 120,
                 batch: false,
                 disposable: true,
@@ -1457,15 +1459,15 @@ fn ruff_baseline(
     ruff: &str,
     path: &str,
 ) -> Result<Vec<(String, String)>, String> {
-    let script =
-        "git show \"HEAD:$1\" | \"$2\" check --output-format=concise --stdin-filename \"$1\" -";
-    let argv = ["sh", "-c", script, "sh", path, ruff]
-        .map(String::from)
-        .to_vec();
+    let Ok(text) = git(runner, wt, &["cat-file", "blob", &format!("HEAD:{path}")]) else {
+        return Ok(vec![]);
+    };
+    let argv = [ruff, "check", "--output-format=concise", "--stdin-filename", path, "-"].map(String::from);
     let spec = RunSpec {
-        argv: sandboxed(&env.ragon_bin, wt, wt, &argv),
+        argv: in_sandbox(&env.ragon_bin, wt, &argv),
         cwd: wt.to_path_buf(),
         env: sandbox_env(),
+        stdin: Some(text),
         timeout_s: 120,
         batch: false,
         disposable: true,
@@ -1524,7 +1526,7 @@ pub(crate) mod tests {
         swe_unit: bool,
         accept_exit: i32,
         ruff_exit: i32,
-        /// What `ruff check` prints now, and on the file at HEAD (`git show` in the pipeline).
+        /// What `ruff check` prints now, and on the file at HEAD (read from its input).
         ruff_out: String,
         ruff_base_out: String,
         ragon_exit: i32,
@@ -1554,9 +1556,13 @@ pub(crate) mod tests {
                 };
             }
             if j.starts_with("ragon sandbox") {
-                if j.ends_with(" -- true") {
+                if j.ends_with(crate::tools::tests::CHECK) {
                     let exit = if self.sandbox_ok { 0 } else { 1 };
                     return Ok(RunOutput { exit: Some(exit), output: "bwrap: no".into(), timed_out: false, elapsed_s: 0 });
+                }
+                if j.contains("--stdin-filename") {
+                    assert!(spec.stdin.is_some(), "ruff reads the file at HEAD");
+                    return Ok(RunOutput { exit: Some(self.ruff_exit), output: self.ruff_base_out.clone(), timed_out: false, elapsed_s: 1 });
                 }
                 let (inner, start) = crate::tools::tests::unwrap_sandbox(&spec.argv).expect("a well-formed sandbox argv");
                 assert!(Path::new(&start).starts_with(folder_of(&spec.argv)), "{start}");
@@ -1568,8 +1574,7 @@ pub(crate) mod tests {
                     return Ok(RunOutput { exit: Some(0), output: String::new(), timed_out: false, elapsed_s: 1 });
                 }
                 if inner.contains("ruff") {
-                    let output = if inner.contains("git show") { self.ruff_base_out.clone() } else { self.ruff_out.clone() };
-                    return Ok(RunOutput { exit: Some(self.ruff_exit), output, timed_out: false, elapsed_s: 1 });
+                    return Ok(RunOutput { exit: Some(self.ruff_exit), output: self.ruff_out.clone(), timed_out: false, elapsed_s: 1 });
                 }
                 return Err(format!("unexpected in the sandbox: {inner}"));
             }
@@ -3460,7 +3465,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6128: the findings at HEAD are asked of `sh`"]
     fn the_findings_at_head_come_without_a_posix_shell() {
         let (w, env, _) = repository("baseline", &[], |main| {
             put(main, "src/b.py", "src/b.py:3:1: E501 caf\u{e9}\n");

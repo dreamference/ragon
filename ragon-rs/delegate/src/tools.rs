@@ -272,6 +272,7 @@ pub(crate) fn run_test_in(
         argv: sandboxed(ragon_bin, &worktree, &dir, &argv),
         cwd: worktree,
         env: sandbox_env(),
+        stdin: None,
         timeout_s: timeout,
         batch: true,
         disposable,
@@ -557,14 +558,25 @@ pub(crate) mod tests {
         }
     }
 
+    /// How the check of the sandbox ends.
+    pub(crate) const CHECK: &str = if cfg!(windows) { "cmd.exe /d /c exit 0" } else { "-- true" };
+
     /// The command inside a sandboxed argv and the folder it starts in; `None` when the argv is
-    /// not `ragon sandbox -P :workspace --sandbox-state-disable-network -C <wt> -- sh -c … <dir> …`.
+    /// not `ragon sandbox -P :workspace --sandbox-state-disable-network -C <wt> -- sh -c … <dir> …`,
+    /// or on Windows `… -- powershell.exe … -Command <script>`.
     pub(crate) fn unwrap_sandbox(argv: &[String]) -> Option<(Vec<String>, String)> {
         let head: Vec<&str> = argv.iter().take(8).map(String::as_str).collect();
         if head.len() < 8 || head[1..6] != ["sandbox", "-P", ":workspace", "--sandbox-state-disable-network", "-C"] || head[7] != "--" {
             return None;
         }
         let rest = &argv[8..];
+        if cfg!(windows) {
+            // No word of these tests holds a quote, so each odd piece is a quoted word.
+            let script = rest.last().filter(|_| rest[0].ends_with("powershell.exe"))?;
+            let mut words = script.split('\'').skip(1).step_by(2).map(String::from).skip(1);
+            let dir = Path::new(&words.next()?).canonicalize().ok()?;
+            return Some((words.collect(), dir.display().to_string()));
+        }
         if rest.len() < 6 || rest[0] != "sh" || rest[1] != "-c" || rest[3] != "sh" {
             return None;
         }
@@ -575,7 +587,7 @@ pub(crate) mod tests {
     fn run_test_builds_one_fixed_command_per_runner_in_the_sandbox_and_the_batch_slice() {
         let dir = scratch_worktree("rt");
         let s = Script::new(vec![
-            ("-- true", 0, String::new()),
+            (CHECK, 0, String::new()),
             ("pytest", 0, "x\n1 passed in 0.1s\n".into()),
             ("cargo", 101, "test result: FAILED. 0 passed; 1 failed\n".into()),
         ]);
@@ -584,7 +596,7 @@ pub(crate) mod tests {
         assert_eq!(ok.summary, "1 passed in 0.1s");
         let seen = s.seen.borrow().clone();
         // First the sandbox is checked, then the test runs inside it, never bare on the host.
-        assert_eq!(seen[0].0.last().map(String::as_str), Some("true"));
+        assert!(seen[0].0.join(" ").ends_with(CHECK), "{:?}", seen[0].0);
         let (argv, cwd, batch) = seen[1].clone();
         assert!(batch);
         assert_eq!(argv[0], "ragon");
@@ -615,7 +627,7 @@ pub(crate) mod tests {
         let empty = "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out\n";
         let ran = "running 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out\n";
         let s = Script::new(vec![
-            ("-- true", 0, String::new()),
+            (CHECK, 0, String::new()),
             ("missing_filter", 0, format!("{empty}{empty}")),
             ("matching_filter", 0, format!("{empty}{ran}{empty}")),
         ]);
@@ -631,7 +643,7 @@ pub(crate) mod tests {
     fn run_test_refuses_when_the_sandbox_does_not_start_and_never_runs_on_the_host() {
         let dir = scratch_worktree("rt-nosbx");
         let s = Script::new(vec![
-            ("-- true", 1, "bwrap: setting up uid map: Permission denied\n".into()),
+            (CHECK, 1, "bwrap: setting up uid map: Permission denied\n".into()),
             ("pytest", 0, "1 passed\n".into()),
         ]);
         let err = run_test(&req(&dir, "pytest", "tests/test_a.py"), &s, "ragon").unwrap_err();
@@ -685,7 +697,7 @@ pub(crate) mod tests {
     fn run_test_bounds_its_output_and_clamps_the_timeout() {
         let dir = scratch_worktree("rt-bound");
         let long = (0..500).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
-        let s = Script::new(vec![("-- true", 0, String::new()), ("npm", 1, long)]);
+        let s = Script::new(vec![(CHECK, 0, String::new()), ("npm", 1, long)]);
         let mut r = req(&dir, "npm", "ui.test");
         r.lines = Some(10_000);
         r.timeout_s = Some(999_999);
@@ -852,7 +864,7 @@ pub(crate) mod tests {
         let dir = scratch_worktree("rt-sub");
         let spellings = submodule_spellings(&dir);
         let s = Script::new(vec![
-            ("-- true", 0, String::new()),
+            (CHECK, 0, String::new()),
             ("cargo", 0, "ok\n".into()),
         ]);
         let mut r = req(&dir, "cargo", "x");
@@ -896,7 +908,7 @@ pub(crate) mod tests {
         }
         for (cwd, leads) in folders {
             let s = Script::new(vec![
-                ("-- true", 0, String::new()),
+                (CHECK, 0, String::new()),
                 ("cargo", 0, "test result: ok. 1 passed; 0 failed\n".into()),
             ]);
             let mut r = req(&dir, "cargo", "x");
@@ -930,7 +942,7 @@ pub(crate) mod tests {
         let dir = scratch_worktree("rt-sub-file");
         std::fs::create_dir_all(dir.join("my sub/deep")).unwrap();
         let s = Script::new(vec![
-            ("-- true", 0, String::new()),
+            (CHECK, 0, String::new()),
             ("cargo", 0, "ok\n".into()),
         ]);
         let mut r = req(&dir, "cargo", "x");
@@ -982,7 +994,7 @@ pub(crate) mod tests {
         let dir = scratch_worktree("rt-gitlink");
         std::fs::create_dir_all(dir.join("vendor/sub/deep")).unwrap();
         let s = Script::new(vec![
-            ("-- true", 0, String::new()),
+            (CHECK, 0, String::new()),
             ("test", 0, "ok\n".into()),
         ]);
         let run = |runner: &str, cwd: Option<&str>, target: &str| {
@@ -1049,7 +1061,7 @@ pub(crate) mod tests {
         let outside = base.join("outside/x.py").display().to_string();
         let outside = outside.replace(r"\\?\", "").replace('\\', "/");
         let s = Script::new(vec![
-            ("-- true", 0, String::new()),
+            (CHECK, 0, String::new()),
             ("test", 0, "1 passed\n".into()),
         ]);
         let run = |runner: &str, cwd: Option<&str>, target: &str| {

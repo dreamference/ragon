@@ -180,7 +180,7 @@ fn remove_link(link: &Path) -> std::io::Result<()> {
 }
 
 /// `path` as a program takes it: without the `\\?\` Windows puts before a canonical path.
-fn plain(path: &Path) -> String {
+pub(crate) fn plain(path: &Path) -> String {
     let text = path.display().to_string();
     match text.strip_prefix(r"\\?\") {
         Some(rest) => match rest.strip_prefix(r"UNC\") {

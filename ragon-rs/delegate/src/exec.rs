@@ -9,13 +9,14 @@
 //! model server stay responsive.
 
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::contain::{Contained, finish};
+use crate::copy::plain;
 pub use crate::lookup::check_relative;
 use crate::paths::{Place, as_disk, inside, place, read_own};
 
@@ -32,6 +33,8 @@ pub struct RunSpec {
     pub argv: Vec<String>,
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
+    /// What it reads; nothing when `None`.
+    pub stdin: Option<String>,
     pub timeout_s: u64,
     /// Run in `ragon-batch.slice` at `nice 10`.
     pub batch: bool,
@@ -45,6 +48,7 @@ impl RunSpec {
             argv: argv.iter().map(|s| s.to_string()).collect(),
             cwd: cwd.to_path_buf(),
             env: Vec::new(),
+            stdin: None,
             timeout_s,
             batch: false,
             disposable: false,
@@ -181,7 +185,7 @@ impl Runner for SystemRunner {
         cmd.args(&words[1..])
             .args(args)
             .current_dir(&spec.cwd)
-            .stdin(Stdio::null())
+            .stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if program == "systemctl" {
@@ -194,6 +198,10 @@ impl Runner for SystemRunner {
         let mut contained =
             Contained::spawn(&mut cmd).map_err(failed)?;
         let child = contained.child();
+        if let (Some(mut to), Some(text)) = (child.stdin.take(), spec.stdin.clone()) {
+            // A command that ends before it has read all of it is no error.
+            std::thread::spawn(move || to.write_all(text.as_bytes()));
+        }
         let tail = Arc::new(Mutex::new(Vec::new()));
         let keep = if program == "git" {
             GIT_BYTES
@@ -389,20 +397,56 @@ fn sandbox_prefix(ragon_bin: &str, worktree: &Path) -> Vec<String> {
     ]
 }
 
+/// `argv` to run in [`sandbox_prefix`]'s sandbox, starting in the worktree.
+pub fn in_sandbox(ragon_bin: &str, worktree: &Path, argv: &[String]) -> Vec<String> {
+    let mut out = sandbox_prefix(ragon_bin, worktree);
+    out.extend(argv.iter().cloned());
+    out
+}
+
 /// `argv` wrapped to run in [`sandbox_prefix`]'s sandbox, starting in `dir` (the worktree or a
 /// folder inside it). There is no host fallback: when the sandbox cannot start, the run fails.
 pub fn sandboxed(ragon_bin: &str, worktree: &Path, dir: &Path, argv: &[String]) -> Vec<String> {
     sandboxed_on(cfg!(windows), ragon_bin, worktree, dir, argv)
 }
 
-fn sandboxed_on(_windows: bool, ragon_bin: &str, worktree: &Path, dir: &Path, argv: &[String]) -> Vec<String> {
+fn sandboxed_on(windows: bool, ragon_bin: &str, worktree: &Path, dir: &Path, argv: &[String]) -> Vec<String> {
     let mut out = sandbox_prefix(ragon_bin, worktree);
+    if windows {
+        // `cmd.exe` would read a `&` or a `%` in a folder's name as its own.
+        let mut script = "$ErrorActionPreference = 'Stop'; Set-Location -LiteralPath ".to_string();
+        script.push_str(&powershell_word(&plain(dir)));
+        script.push_str("; &");
+        for (i, word) in argv.iter().enumerate() {
+            let word = if i == 0 { absolute_program(word) } else { word.clone() };
+            script.push(' ');
+            script.push_str(&powershell_word(&word));
+        }
+        script.push_str("; exit $LASTEXITCODE");
+        out.push(ragon_safegit::programs::powershell().display().to_string());
+        out.extend(["-NoProfile", "-NonInteractive", "-Command"].map(String::from));
+        out.push(script);
+        return out;
+    }
     out.extend(["sh", "-c", "cd \"$1\" && shift && exec \"$@\"", "sh"].map(String::from));
     out.push(dir.display().to_string());
     if let Some((program, rest)) = argv.split_first() {
         out.push(absolute_program(program));
         out.extend(rest.iter().cloned());
     }
+    out
+}
+
+/// `word` as PowerShell takes it unread. It ends a quoted word at a typographic quote too.
+fn powershell_word(word: &str) -> String {
+    let mut out = String::from("'");
+    for c in word.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
     out
 }
 
@@ -418,11 +462,15 @@ pub fn sandbox_env() -> Vec<(String, String)> {
 }
 
 /// The words of a command that does nothing and succeeds.
-fn nothing_on(_windows: bool) -> Vec<String> {
-    vec!["true".into()]
+fn nothing_on(windows: bool) -> Vec<String> {
+    if !windows {
+        return vec!["true".into()];
+    }
+    let cmd = ragon_safegit::programs::system("cmd.exe").display().to_string();
+    [cmd.as_str(), "/d", "/c", "exit", "0"].map(String::from).to_vec()
 }
 
-/// Checks that the sandbox starts here (`true` inside it). `Err` means nothing may run: a test
+/// Checks that the sandbox starts here ([`nothing_on`] inside it). `Err` means nothing may run: a test
 /// that cannot be sandboxed is refused, never run on the host. `bwrap` needs the AppArmor
 /// profile `ragon-admin host setup` installs.
 pub fn sandbox_check(runner: &dyn Runner, ragon_bin: &str, worktree: &Path) -> Result<(), String> {
@@ -430,9 +478,14 @@ pub fn sandbox_check(runner: &dyn Runner, ragon_bin: &str, worktree: &Path) -> R
     argv.extend(nothing_on(cfg!(windows)));
     let mut spec = RunSpec::new(&[], worktree, 60);
     spec.argv = argv;
+    let help = if cfg!(target_os = "linux") {
+        " (`ragon-admin host setup` installs the AppArmor profile bwrap needs)"
+    } else {
+        ""
+    };
     let refused = |why: String| {
         Err(format!(
-            "the sandbox does not start here ({why}); tests and gates never run outside it (`ragon-admin host setup` installs the AppArmor profile bwrap needs)"
+            "the sandbox does not start here ({why}); tests and gates never run outside it{help}"
         ))
     };
     match runner.run(&spec) {
@@ -1051,7 +1104,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6128: on Windows the sandbox is asked for `true` and `sh`"]
     fn on_windows_the_sandbox_is_asked_for_windows_own_programs() {
         let words = [r"C:\it's\cargo.exe".into(), "test".into(), "x y".into()];
         let (wt, dir) = (Path::new(r"\\?\C:\w"), Path::new("\\\\?\\C:\\w\\R&D it\u{2019}s"));
@@ -1065,7 +1117,6 @@ pub(crate) mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[ignore = "bug #6128: on Windows the sandbox is asked for `true` and `sh`"]
     fn a_windows_without_sh_and_true_runs_what_the_sandbox_is_asked_for() {
         /// Runs what the sandbox would run, with Windows' own programs alone on the search path.
         struct Inside;
