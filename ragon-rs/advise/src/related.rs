@@ -10,8 +10,8 @@ pub(crate) struct Shown<'a> {
     pub excerpts: &'a [String],
     /// The packet's ledger; empty when it has none.
     pub ledger: &'a str,
-    /// The line of each file of the packet's diff, also of those cut out of it; empty when it has none.
-    pub file_lines: &'a str,
+    /// Paths selected by the full packet's diff reader before clipping.
+    pub diff_files: Option<&'a HashSet<String>>,
     pub cwd: &'a Path,
 }
 
@@ -20,8 +20,7 @@ pub(crate) fn related(answer: &mut Answer, shown: &Shown) {
     if answer.findings.is_empty() {
         return;
     }
-    let mut files = HashSet::new();
-    diff_files(shown.file_lines, &mut files);
+    let mut files = shown.diff_files.cloned().unwrap_or_default();
     let mut ledger_text = String::new();
     for line in shown.ledger.lines() {
         if let Some(entry) = line.strip_prefix("- ") {
@@ -132,25 +131,62 @@ fn ends_a_path(tail: &str) -> bool {
     }
 }
 
-/// Git disambiguates a rename or copy in its extended header. These fields are kept together
-/// with their file section even when the middle of the diff is cut.
-fn diff_files(headers: &str, files: &mut HashSet<String>) {
-    let mut lines = headers.lines().peekable();
-    while let Some(header) = lines.next() {
-        if !header.starts_with("diff --") { continue; }
-        let mut extended = false;
-        while let Some(line) = lines.next_if(|line| !line.starts_with("diff --")) {
-            if let Some(path) = ["rename from ", "rename to ", "copy from ", "copy to "].iter().find_map(|prefix| line.strip_prefix(*prefix)) {
-                extended = true;
-                if path.starts_with('"') {
-                    files.extend(quoted_names(path, " "));
+/// The release reader disables renames, so each tracked section names the same path twice.
+pub(crate) fn section_names(header: &str, files: &mut HashSet<String>) {
+    if let Some(label) = header.strip_prefix("New file ") {
+        // Untracked and reverted entries use Rust's quoted display of the relative path.
+        if let Some(name) = debug_path(label) {
+            files.insert(name);
+        }
+    } else if let Some(pair) = header.strip_prefix("diff --git ") {
+        let middle = pair.len() / 2;
+        if let Some((old, new)) = pair.split_at_checked(middle)
+            .and_then(|(old, rest)| rest.strip_prefix(' ').map(|new| (old, new))) {
+            // Preserve the line's diff.noprefix and mnemonic-prefix settings, including in its hashes.
+            let name = if old == new {
+                Some(old)
+            } else {
+                old.trim_start_matches('"').split_once('/').and_then(|(_, path)| {
+                    new.trim_start_matches('"').split_once('/').filter(|(_, other)| *other == path).map(|_| path)
+                })
+            };
+            if let Some(name) = name {
+                if old.starts_with('"') {
+                    if let Some((decoded, len)) = unescaped(name.strip_prefix('"').unwrap_or(name)) {
+                        files.insert(decoded);
+                        files.insert(name.strip_prefix('"').unwrap_or(name)[..len].to_owned());
+                    }
                 } else {
-                    files.insert(path.to_owned());
+                    files.insert(name.to_owned());
                 }
             }
         }
-        if !extended { diff_names(header, files); }
     }
+}
+
+/// Decode the form emitted by Debug for a string, including escaped Unicode control characters.
+fn debug_path(label: &str) -> Option<String> {
+    let mut chars = label.strip_prefix('"')?.strip_suffix('"')?.chars();
+    let mut path = String::new();
+    while let Some(ch) = chars.next() {
+        path.push(if ch == '\\' {
+            match chars.next()? {
+                'n' => '\n', 'r' => '\r', 't' => '\t', '0' => '\0',
+                'u' => {
+                    if chars.next()? != '{' { return None; }
+                    let mut code = 0u32;
+                    loop {
+                        let digit = chars.next()?;
+                        if digit == '}' { break; }
+                        code = code.checked_mul(16)?.checked_add(digit.to_digit(16)?)?;
+                    }
+                    char::from_u32(code)?
+                }
+                escaped => escaped,
+            }
+        } else { ch });
+    }
+    Some(path)
 }
 
 /// The names in the line that begins a file's diff (`diff --git a/OLD b/NEW`, `diff --cc NAME`).

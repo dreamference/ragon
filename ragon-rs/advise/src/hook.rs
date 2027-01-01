@@ -3,13 +3,13 @@
 use crate::client::{self, CallError, Endpoint, Probe};
 use crate::gate::{self, Consult};
 use crate::packet::{self, Inputs};
-use crate::related::{Shown, related};
+use crate::related::{Shown, related, section_names};
 use crate::rollout::{self, Item};
 use crate::schema::{self, Answer, Verdict};
 use crate::store::Store;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ChildStdout;
@@ -488,8 +488,8 @@ fn consult_packet(
 #[derive(Default)]
 struct Diff {
     text: String,
-    /// The line that names each file of the whole diff, also of those cut out of `text`.
-    file_lines: String,
+    /// Files in the selected sections, including those clipped from the packet text.
+    shown_files: HashSet<String>,
     hash: String,
     /// The time limit ended before git did: there is no diff, not an empty one.
     late: bool,
@@ -637,8 +637,7 @@ fn collect_sections(input: impl Read, before: Option<&BTreeMap<String, String>>)
         let section = capture_diff(key.as_slice().chain(SectionBody { sections: &mut sections, line: &mut line, next: 0 }))?;
         if before.and_then(|before| before.get(&header)) != Some(&section.hash) || section.submodule {
             text.push(&section.text);
-            result.file_lines.push_str(&header);
-            result.file_lines.push('\n');
+            section_names(&header, &mut result.shown_files);
         }
         result.submodule |= section.submodule;
         result.files.insert(header, section.hash);
@@ -720,6 +719,7 @@ fn collect_tree(
                 let header = format!("New file {name}");
                 if baseline.as_ref().and_then(|before| before.get(&header)).is_none_or(|old| old != fingerprint) {
                     text.push(&format!("\n{header}\n{contents}"));
+                    section_names(&header, &mut found.shown_files);
                     found.untracked = true;
                 }
                 found.files.insert(header, fingerprint.to_owned());
@@ -733,6 +733,7 @@ fn collect_tree(
             Ok(Some(found)) => {
                 text.push(&found.text);
                 diff.untracked = found.untracked;
+                diff.shown_files.extend(found.shown_files);
                 diff.files.extend(found.files);
             }
             Err(error) if error.kind() == io::ErrorKind::TimedOut => diff.tracked_only = true,
@@ -746,8 +747,7 @@ fn collect_tree(
     diff.hash = tree_hash(&diff.files);
     if let Some(before) = before {
         for header in before.keys().filter(|header| !diff.files.contains_key(*header)) {
-            diff.file_lines.push_str(header);
-            diff.file_lines.push('\n');
+            section_names(header, &mut diff.shown_files);
             text.push(&format!("\n{header}\n[change reverted since the turn began]\n"));
         }
     }
@@ -1089,8 +1089,8 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
                 excerpts.extend(advice.map(|text| text.into_owned()));
             }
             // Only a full packet includes the ledger and the diff.
-            let (ledger, file_lines) = if env.short_context { ("", "") } else { (ledger_text.as_str(), current_diff.file_lines.as_str()) };
-            related(&mut answer, &Shown { excerpts: &excerpts, ledger, file_lines, cwd: &cwd });
+            let (ledger, diff_files) = if env.short_context { ("", None) } else { (ledger_text.as_str(), Some(&current_diff.shown_files)) };
+            related(&mut answer, &Shown { excerpts: &excerpts, ledger, diff_files, cwd: &cwd });
             let advice = answer.render();
             store.record_call(&session, kind, round, "answered", millis);
             match &consult_kind {
@@ -1245,7 +1245,7 @@ mod tests {
         let part = |name: &str| format!("diff --git a/{name} b/{name}\nindex 1..2\n\n{text}");
         let captured = collect_sections([part("first"), part("middle"), part("last")].concat().as_bytes(), None).unwrap();
         assert!(!captured.text.contains("a/middle"));
-        assert_eq!(captured.file_lines, "diff --git a/first b/first\ndiff --git a/middle b/middle\ndiff --git a/last b/last\n");
+        assert_eq!(captured.shown_files, ["first", "middle", "last"].map(str::to_owned).into());
     }
 
     #[test]
