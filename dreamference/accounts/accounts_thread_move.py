@@ -188,10 +188,12 @@ class AccountsThreadMove:
             AccountsError: The root is the owner's home, or belongs to another account.
         """
         cls.refuse_shared(home, root)
-        cls._refuse_served(root, user_id)
+        web = cls._checked_rollout_path(root, "web")
         sessions = cls._checked_rollout_path(root, "sessions")
+        ask = cls._checked_rollout_path(root, "ask")
+        cls._refuse_served(root, user_id)
         made: list[str] = []
-        for folder in (root, root / "web", sessions, root / "ask"):
+        for folder in (root, web, sessions, ask):
             if not folder.is_dir():
                 folder.mkdir(mode=PRIVATE_DIR, parents=True)
                 made.append(str(folder))
@@ -1048,7 +1050,7 @@ class AccountsThreadMove:
     def _checked_rollout_path(cls, home: Path, rel: str) -> Path:
         """Return a move path with no traversal or filesystem redirection below its base."""
         relative = Path(rel)
-        message = "rollout path leaves or redirects within the account's sessions directory"
+        message = "rollout path or account directory leaves or redirects within the account's root"
         if relative.anchor or PARENT_SEGMENT in relative.parts:
             raise AccountsError(message)
         path = home / relative
@@ -1643,11 +1645,18 @@ class AccountsThreadMove:
     def _write_private(cls, path: Path, text: str) -> None:
         made = cls._to_be_made(path.parent)
         path.parent.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(text, encoding="utf-8")
-        temporary.chmod(PRIVATE_FILE)
-        cls._sync(temporary)
-        temporary.replace(path)
+        descriptor, name = tempfile.mkstemp(dir=path.parent)
+        temporary = Path(name)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                stream.write(text)
+                stream.flush()
+                if not cls._is_windows():
+                    os.fchmod(stream.fileno(), PRIVATE_FILE)
+                os.fsync(stream.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
         for folder in made:  # the new name, and the folders made for it
             cls._sync(folder)
 

@@ -320,7 +320,6 @@ def test_their_root_gets_the_model_settings_but_not_the_owners_projects(tmp_path
 
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #0: use fresh temporary files")
 @pytest.mark.parametrize("operation", ["write", "prepare"])
 def test_account_root_writes_use_fresh_temporary_files(tmp_path, monkeypatch, operation):
     home = tmp_path / "home"
