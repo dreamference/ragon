@@ -1,0 +1,10 @@
+id = "C-9"
+name = "Matrix authority"
+ends = true
+renewed_by = "Matrix daily run"
+
+[[maker]]
+at = "dreamference/remote/remote_certificate_authority.py::RemoteCertificateAuthority.make_ca"
+call = "openssl.req"
+role = "Matrix authority"
+owed = "step 11"

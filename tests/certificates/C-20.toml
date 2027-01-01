@@ -1,0 +1,10 @@
+id = "C-20"
+name = "Sandbox network proxy authority"
+ends = false
+why = "Each proxy process uses its own managed authority."
+
+[[maker]]
+at = "codex-rs/network-proxy/src/certs.rs::generate_ca"
+call = "self_signed"
+role = "managed proxy authority"
+owed = "step 16"

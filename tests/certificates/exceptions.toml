@@ -1,0 +1,11 @@
+[[exception]]
+at = "scripts/ask_conformance_rig/self_test.py::remote_endpoint"
+call = "openssl.req"
+kind = "test"
+reason = "One-off TLS listener in the conformance rig's self-test."
+
+[[exception]]
+at = "scripts/company_site_proxy.py::write_authority.sign"
+call = "x509.builder"
+kind = "test"
+reason = "Private authority and leaf for the company-site test proxy."

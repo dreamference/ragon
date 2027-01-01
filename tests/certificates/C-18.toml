@@ -1,0 +1,10 @@
+id = "C-18"
+name = "Advisor stages"
+ends = false
+why = "The peer compares the pinned public key."
+
+[[maker]]
+at = "dreamference/advisor/stage_hello.py::StageHello.certificate"
+call = "x509.builder"
+role = "stage identity"
+owed = "step 16"

@@ -1,0 +1,10 @@
+id = "R-1"
+name = "Cluster revocation list"
+ends = true
+renewed_by = "Root helper on the cluster renewal path"
+
+[[maker]]
+at = "dreamference/vllm_server/host_root_helper.py::ca_crl"
+call = "openssl.crl"
+role = "cluster revocation list"
+owed = "step 5"

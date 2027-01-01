@@ -1,0 +1,10 @@
+id = "C-3"
+name = "Node link"
+ends = true
+renewed_by = "Primary's daily cluster run and first contact"
+
+[[maker]]
+at = "dreamference/vllm_server/host_root_helper.py::ca_sign"
+call = "openssl.ca"
+role = "paired node link"
+owed = "step 5"

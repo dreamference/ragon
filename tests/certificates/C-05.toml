@@ -1,0 +1,16 @@
+id = "C-5"
+name = "Node's own HTTPS"
+ends = true
+renewed_by = "Daily run on Linux and the web certificate look in Rust"
+
+[[maker]]
+at = "dreamference/vllm_server/model_gate_tls.py::ModelGateTls.create_server_certificate"
+call = "x509.builder"
+role = "Python node leaf"
+owed = "step 8"
+
+[[maker]]
+at = "ragon-rs/web/src/node_tls.rs::create_server_certificate"
+call = "signed_by"
+role = "Rust node leaf"
+owed = "step 7"

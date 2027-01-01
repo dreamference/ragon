@@ -1,0 +1,10 @@
+id = "C-19"
+name = "Backup opener"
+ends = false
+why = "The certificate wraps backup material and is kept for later opening."
+
+[[maker]]
+at = "dreamference/admin/backup_authority.py::BackupAuthority._certificate"
+call = "x509.builder"
+role = "backup opener"
+owed = "step 16"

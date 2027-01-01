@@ -1,0 +1,16 @@
+id = "C-8"
+name = "Private relay"
+ends = true
+renewed_by = "Remote-access daily run"
+
+[[maker]]
+at = "dreamference/remote/remote_certificate_authority.py::RemoteCertificateAuthority._issue_locked"
+call = "openssl.x509"
+role = "Python private relay"
+owed = "step 9"
+
+[[maker]]
+at = "ragon-rs/remote-node/src/ca.rs::issue_locked"
+call = "signed_by"
+role = "Rust private relay"
+owed = "step 10b"

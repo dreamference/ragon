@@ -1,0 +1,10 @@
+id = "C-1"
+name = "Cluster authority"
+ends = true
+renewed_by = "Root helper on the cluster renewal path"
+
+[[maker]]
+at = "dreamference/vllm_server/host_root_helper.py::ca_init"
+call = "openssl.ca"
+role = "cluster authority"
+owed = "step 5"

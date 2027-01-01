@@ -1,0 +1,10 @@
+id = "C-21"
+name = "Sandbox network proxy host certificate"
+ends = false
+why = "The proxy issues a leaf for each host within the life of its authority."
+
+[[maker]]
+at = "codex-rs/network-proxy/src/certs.rs::issue_host_certificate_pem"
+call = "signed_by"
+role = "proxy host leaf"
+owed = "step 16"

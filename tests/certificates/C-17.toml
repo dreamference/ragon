@@ -1,0 +1,10 @@
+id = "C-17"
+name = "Desktop app's local address"
+ends = false
+why = "Web creates a fresh in-memory identity each time it starts."
+
+[[maker]]
+at = "ragon-rs/web/src/tls.rs::with_desktop_identity"
+call = "generate_simple_self_signed"
+role = "desktop loopback"
+owed = "step 16"

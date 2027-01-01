@@ -1,0 +1,23 @@
+id = "C-11"
+name = "Public control plane"
+ends = true
+renewed_by = "Remote-access daily run"
+
+[[maker]]
+at = "dreamference/remote/remote_public_certificate.py::RemotePublicCertificate.obtain"
+call = "lego.run"
+role = "control plane ACME order"
+owed = "step 13a"
+
+[[maker]]
+at = "dreamference/remote/remote_public_certificate.py::RemotePublicCertificate.obtain"
+call = "lego.run"
+role = "control plane ACME retry"
+owed = "step 13a"
+occurrence = 2
+
+[[maker]]
+at = "ragon-rs/remote-node/src/public_cert.rs::obtain"
+call = "lego.run"
+role = "Rust control plane ACME order"
+owed = "step 10b"

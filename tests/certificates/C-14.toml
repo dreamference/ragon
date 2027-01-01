@@ -1,0 +1,10 @@
+id = "C-14"
+name = "Public page and public door"
+ends = true
+renewed_by = "Public-name timer"
+
+[[maker]]
+at = "dreamference/remote/remote_public_acme.py::AcmeClient.obtain"
+call = "acme.order"
+role = "page and door ACME order"
+owed = "step 18"

@@ -1,0 +1,17 @@
+id = "C-13"
+name = "Messenger hooks"
+ends = true
+renewed_by = "Remote-access daily run"
+
+[[maker]]
+at = "dreamference/remote/remote_public_certificate.py::RemotePublicCertificate.obtain"
+call = "lego.run"
+role = "hooks ACME order"
+owed = "step 13a"
+
+[[maker]]
+at = "dreamference/remote/remote_public_certificate.py::RemotePublicCertificate.obtain"
+call = "lego.run"
+role = "hooks ACME retry"
+owed = "step 13a"
+occurrence = 2

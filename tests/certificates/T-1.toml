@@ -1,0 +1,16 @@
+id = "T-1"
+name = "Remote management token"
+ends = true
+renewed_by = "Remote-access daily run"
+
+[[maker]]
+at = "dreamference/remote/remote_control_plane.py::RemoteControlPlane.renew_token"
+call = "management.token"
+role = "Python management token"
+owed = "step 12b"
+
+[[maker]]
+at = "ragon-rs/remote-node/src/management.rs::new_token"
+call = "management.token"
+role = "Rust management token"
+owed = "step 12b"

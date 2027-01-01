@@ -1,0 +1,10 @@
+id = "C-2"
+name = "Primary door"
+ends = true
+renewed_by = "Cluster door look and startup"
+
+[[maker]]
+at = "dreamference/vllm_server/host_root_helper.py::ca_sign"
+call = "openssl.ca"
+role = "primary door"
+owed = "step 5"

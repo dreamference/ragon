@@ -1,0 +1,10 @@
+id = "C-10"
+name = "Matrix homeserver"
+ends = true
+renewed_by = "Matrix daily run"
+
+[[maker]]
+at = "dreamference/remote/remote_certificate_authority.py::RemoteCertificateAuthority._issue_locked"
+call = "openssl.x509"
+role = "Matrix leaf"
+owed = "step 11"

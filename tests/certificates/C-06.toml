@@ -1,0 +1,16 @@
+id = "C-6"
+name = "Remote-access authority"
+ends = true
+renewed_by = "Remote-access daily run"
+
+[[maker]]
+at = "dreamference/remote/remote_certificate_authority.py::RemoteCertificateAuthority.make_ca"
+call = "openssl.req"
+role = "Python remote authority"
+owed = "step 9"
+
+[[maker]]
+at = "ragon-rs/remote-node/src/ca.rs::make_ca"
+call = "self_signed"
+role = "Rust remote authority"
+owed = "step 10b"

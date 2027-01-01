@@ -1,0 +1,16 @@
+id = "C-16"
+name = "Enrolment window"
+ends = false
+why = "A new certificate is made for each short pairing window."
+
+[[maker]]
+at = "dreamference/remote/remote_enrolment.py::RemoteEnrolment.pairing_tls"
+call = "x509.builder"
+role = "Python enrolment"
+owed = "step 16"
+
+[[maker]]
+at = "ragon-rs/src/remote_enrol.rs::new_tls"
+call = "generate_simple_self_signed"
+role = "Rust enrolment"
+owed = "step 16"
