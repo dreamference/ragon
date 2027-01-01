@@ -135,6 +135,17 @@ fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: boo
                 ("GET", "/ragon/v1/users/me/sign-in-methods") if taken.contains(&"company-only") => {
                     (200, json!({"password": false, "company": {"issuer": "https://idp.test", "subject": "ab\u{2026}yz"}, "available": true}))
                 }
+                ("GET", "/ragon/v1/bindings?limit=1000") if taken.contains(&"paged-bindings") => (
+                    200,
+                    json!({"bindings": [
+                        {"id": "b-telegram", "chat_kind": "telegram", "chat_identity": "+15551234567"},
+                        {"id": "b-other", "chat_kind": "signal", "chat_identity": "+15557654321"},
+                    ], "next": "100_2"}),
+                ),
+                ("GET", "/ragon/v1/bindings?limit=1000&after=100_2") => (200, json!({"bindings": [
+                    {"id": "b-signal", "chat_kind": "signal", "chat_identity": "+15551234567"},
+                ]})),
+                ("GET", "/ragon/v1/bindings?limit=1000") |
                 ("GET", "/ragon/v1/bindings") => (200, json!({"bindings": [
                     {"id": "b-telegram", "chat_kind": "telegram", "chat_identity": "+15551234567"},
                     {"id": "b-other", "chat_kind": "signal", "chat_identity": "+15557654321"},
@@ -1770,6 +1781,27 @@ async fn pair_signal_remove_ends_that_signal_binding_only() {
     let seen = stub.seen.lock().unwrap();
     let deleted: Vec<&str> = seen.iter().filter_map(|line| line.strip_prefix("DELETE ")).map(|rest| rest.split(' ').next().unwrap()).collect();
     assert_eq!(deleted, ["/ragon/v1/bindings/b-signal"], "{out}");
+}
+
+#[test]
+#[ignore = "bug #7078: Signal removal requests the whole bindings list"]
+async fn pair_signal_remove_reads_bindings_in_pages() {
+    let (stub, home) = (stub(&["paged-bindings"]), tempdir("unbind-pages"));
+    let (login, out) = run("login", &["--username", "account", "--password-stdin"], &stub, &home, "right\n").await;
+    assert_eq!(login.code, 0, "{out}");
+    let args = ["signal", "--identity", "+15551234567", "--remove"];
+    let (code, out) = pair_in(&args, &stub, &home, &home, "").await;
+    assert_eq!(code, 0, "{out}");
+    let seen = stub.seen.lock().unwrap();
+    let binding_requests: Vec<_> = seen.iter()
+        .filter(|request| request.contains(" /ragon/v1/bindings"))
+        .map(|request| request.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(binding_requests, [
+        "GET /ragon/v1/bindings?limit=1000",
+        "GET /ragon/v1/bindings?limit=1000&after=100_2",
+        "DELETE /ragon/v1/bindings/b-signal",
+    ]);
 }
 
 #[test]
