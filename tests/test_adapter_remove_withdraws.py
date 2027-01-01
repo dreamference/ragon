@@ -289,12 +289,9 @@ def library_log():
     logger.removeHandler(handler)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no read-only folders")
-@pytest.mark.xfail(
-    sys.platform != "win32" and os.geteuid() == 0,
-    strict=True,
-    raises=AssertionError,
-    reason="bug #4576 (#2928): chmod does not prevent root from deleting the files",
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="requires POSIX directory write permissions",
 )
 @pytest.mark.parametrize(
     ("layout", "locked", "stays"),
@@ -341,9 +338,6 @@ def on_disk(repo):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #4576 (#2915): linked cache is left behind"
-)
 def test_a_linked_cache_repository_is_reported_without_deleting_it(typed, tmp_path, capsys):
     repo, _ = lay_out("one revision")
     relocated = tmp_path / "relocated"
@@ -362,9 +356,6 @@ def test_a_linked_cache_repository_is_reported_without_deleting_it(typed, tmp_pa
 @pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0,
     reason="requires POSIX directory write permissions",
-)
-@pytest.mark.xfail(
-    strict=True, raises=PermissionError, reason="bug #4576 (#2916): store write error escapes"
 )
 def test_an_unwritable_installed_set_is_reported_and_removal_can_resume(typed, capsys):
     repo, kept = lay_out("copied files")

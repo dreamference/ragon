@@ -188,7 +188,10 @@ class AdapterInstaller:
         if entry is None:
             return False
         cls.delete_snapshot(str(entry.get("repo") or ""), str(entry.get("commit") or ""))
-        AdapterStore.drop(name)
+        try:
+            AdapterStore.drop(name)
+        except OSError as error:
+            raise ValueError(f"the installed set could not be updated ({error})") from error
         return True
 
     @classmethod
@@ -250,6 +253,8 @@ class AdapterInstaller:
         snapshot = folder / "snapshots" / commit
         own = {snapshot}
         try:
+            if folder.is_symlink():
+                raise ValueError(f"the cache repository is a symbolic link: {folder}")
             present = cls._listed(folder)
             from huggingface_hub import DeleteCacheStrategy
 
