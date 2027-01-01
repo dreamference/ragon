@@ -198,7 +198,6 @@ def test_built_session_resume_check_detects_missing_prior_turn_history(
         assert done.returncode != 0, done.stdout + done.stderr
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6895: release can use the in-process web server")
 def test_release_browser_proof_uses_the_installed_web_process() -> None:
     """The release must exercise the installed launcher and web process."""
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
@@ -209,3 +208,23 @@ def test_release_browser_proof_uses_the_installed_web_process() -> None:
         if step.get("name") == "Test the web pages in a real browser"
     )
     assert "RAGON_BROWSER_E2E_INSTALLED=1" in step["run"]
+
+
+@pytest.mark.parametrize("outcome", ["passed", "missing", "skipped", "failure", "error"])
+def test_candidate_browser_receipt_requires_both_named_cases(tmp_path: Path, outcome: str) -> None:
+    """A missing or non-passing candidate case cannot count as a successful run."""
+    from scripts.release_check_suites import WEB_CANDIDATE_CASES, web_candidate_receipt_error
+
+    ask, admin = WEB_CANDIDATE_CASES
+    case = '<testcase classname="tests.test_web_ask_browser_gated" name="{}">{}</testcase>'
+    outcome_xml = "" if outcome in {"passed", "missing"} else f"<{outcome}/>"
+    rows = case.format(ask, "") + case.format("unrelated", "")
+    if outcome != "missing":
+        rows += case.format(admin, outcome_xml)
+    report = tmp_path / "junit.xml"
+    report.write_text(f"<testsuites><testsuite>{rows}</testsuite></testsuites>", encoding="utf-8")
+    result = web_candidate_receipt_error(report)
+    if outcome == "passed":
+        assert result is None
+    else:
+        assert result and admin in result

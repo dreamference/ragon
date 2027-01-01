@@ -75,6 +75,12 @@ NAMED_NOT_RUN = {
     ),
 }
 
+WEB_CANDIDATE_CASES = (
+    "test_the_web_composer_sends_and_shows_an_ask_turn_that_survives_a_reload",
+    "test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node",
+)
+
+
 SUITES: tuple[Suite, ...] = (
     Suite(
         "remote-conform",
@@ -280,6 +286,13 @@ SUITES: tuple[Suite, ...] = (
         needs=("RAGON_WEB_SIGNIN_NODE",),
         explicit_only=True,
     ),
+    Suite(
+        "web-candidate",
+        ("tests/test_web_ask_browser_gated.py",),
+        needs=("RAGON_ASK_ENGINE_PORT", "RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR", "RAGON_ASK_CONF_ARGS"),
+        sets={"RAGON_RELEASE_GATE": "1"},
+        explicit_only=True,
+    ),
 )
 
 
@@ -322,6 +335,23 @@ def junit_counts(path: Path, allowed: tuple[str, ...] = ()) -> tuple[int, int, i
             message = skip.get("message", "") + (skip.text or "")
             skipped -= any(a in message for a in allowed)
     return tests, skipped, bad
+
+
+
+def web_candidate_receipt_error(path: Path) -> str | None:
+    """Require one passing receipt for each named real-node browser case."""
+    cases = list(ET.parse(path).getroot().iter("testcase"))
+    for name in WEB_CANDIDATE_CASES:
+        matched = [
+            case for case in cases
+            if case.get("name") == name
+            and case.get("classname") == "tests.test_web_ask_browser_gated"
+        ]
+        if len(matched) != 1 or any(
+            matched[0].find(kind) is not None for kind in ("skipped", "failure", "error")
+        ):
+            return f"expected one passing browser receipt for {name}"
+    return None
 
 
 def skipped_with(path: Path, text: str) -> list[str]:
@@ -416,9 +446,14 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
             "no:cacheprovider",
             f"--junitxml={report}",
         ]
+        if suite.name == "web-candidate":
+            cmd.extend(("-k", " or ".join(WEB_CANDIDATE_CASES)))
         proc = subprocess.run(cmd, cwd=ROOT, env={**environ, **suite.sets}, check=False)
         if not report.is_file():
             return f"pytest wrote no report (exit {proc.returncode})"
+        if suite.name == "web-candidate":
+            if missing_receipt := web_candidate_receipt_error(report):
+                return missing_receipt
         allowed = suite.allowed_skips
         if environ.get(switch) == "0":
             allowed += (text,)

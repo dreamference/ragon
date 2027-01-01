@@ -622,7 +622,11 @@ async fn handle_mock_model_conn(
 
     if method == "POST" && path == "/v1/responses" {
         let parsed: Value = serde_json::from_slice(body_bytes).unwrap_or_else(|_| json!({}));
-        let serialized = parsed.to_string();
+        let current = parsed["input"]
+            .as_array()
+            .and_then(|items| items.iter().rev().find(|item| item["role"] == "user"))
+            .map(Value::to_string)
+            .unwrap_or_default();
         requests.lock().unwrap().push(parsed);
 
         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
@@ -630,7 +634,7 @@ async fn handle_mock_model_conn(
             return;
         }
 
-        if serialized.contains("HOLD_STREAM_FOR_STOP") {
+        if current.contains("HOLD_STREAM_FOR_STOP") {
             let first = format!(
                 "{}{}{}",
                 sse_frame(&json!({ "type": "response.created", "response": { "id": "resp-hold" } })),
@@ -672,7 +676,18 @@ async fn handle_mock_model_conn(
             return;
         }
 
-        let deltas = ["ASK-STREAM-ALPHA-", "BRAVO-", "SURVIVES-REOPEN-63"];
+        let deltas = match current.as_str() {
+            text if text.contains("REFUSED_ASK_6895") => [
+                "I cannot answer with ",
+                "ASK-STREAM-ALPHA-BRAVO-",
+                "SURVIVES-REOPEN-63",
+            ],
+            text if text.contains("RESUMED_ASK_6895") => ["RESUMED-", "ASK-", "6895"],
+            text if text.contains("WORK_SHARED_6895") => ["WORK-", "SHARED-", "6895"],
+            text if text.contains("WORK_PARENT_6895") => ["WORK-", "PARENT-", "6895"],
+            text if text.contains("WORK_CHILD_6895") => ["WORK-", "CHILD-", "6895"],
+            _ => ["ASK-STREAM-ALPHA-", "BRAVO-", "SURVIVES-REOPEN-63"],
+        };
         for delta in deltas {
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
             let frame = sse_frame(&json!({ "type": "response.output_text.delta", "delta": delta }));
@@ -1047,6 +1062,28 @@ async fn browser_ask_chat_streams_stops_and_survives_reopen_on_an_installed_buil
                         "ask_folder_exists": folder.is_some(),
                         "ask_folder_prefix_q": q_prefix,
                     })
+                } else if let Some(marker) = name.strip_prefix("verify_history:") {
+                    let requests = model_requests.lock().unwrap();
+                    let history = requests
+                        .iter()
+                        .rev()
+                        .filter_map(|request| request["input"].as_array())
+                        .find(|items| items.iter().rev().find(|item| item["role"] == "user")
+                            .is_some_and(|item| item.to_string().contains(marker)));
+                    let contains = |role: &str, text: &str| history.is_some_and(|items| {
+                        items.iter().any(|item| item["role"] == role && item.to_string().contains(text))
+                    });
+                    json!(match marker {
+                        "RESUMED_ASK_6895" =>
+                            contains("user", "SYNTHETIC_ASK_CHECK_63")
+                            && contains("assistant", "ASK-STREAM-ALPHA-BRAVO-SURVIVES-REOPEN-63"),
+                        "WORK_CHILD_6895" =>
+                            contains("user", "WORK_SHARED_6895")
+                            && contains("assistant", "WORK-SHARED-6895")
+                            && !contains("user", "WORK_PARENT_6895")
+                            && !contains("assistant", "WORK-PARENT-6895"),
+                        _ => false,
+                    })
                 } else if name == "restart_web" {
                     h_driver.lock().unwrap().start(&handle_driver);
                     json!(true)
@@ -1089,6 +1126,9 @@ async fn browser_ask_chat_streams_stops_and_survives_reopen_on_an_installed_buil
         "63 real app-server asked mock model with Ask prompt and created per-question ask folder",
         "63 streamed answer survives switching to a new question and reopening the thread",
         "63 streamed answer survives browser reload and server restart reopen",
+        "6895 resumed Ask keeps its thread and sends its history to the model",
+        "6895 a refusal and a stale success do not answer the current Ask turn",
+        "6895 Work fork and parent keep separate histories",
     ] {
         assert!(
             checks.iter().any(|(name, ok, _)| *ok && name.starts_with(prefix)),

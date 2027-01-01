@@ -5,6 +5,8 @@ when the release check sets the variables below; without them they skip.
 
 * Row 63, RAGON_ASK_CHAT_URL / RAGON_ASK_CHAT_LOGIN / RAGON_ASK_CHAT_MODULES: the installed page's
   composer sends a message and shows the streamed answer, which survives a reload.
+* Candidate Ask: RAGON_ASK_ENGINE_PORT, RAGON_E2E_RAGON and RAGON_E2E_PLAYWRIGHT_DIR
+  start a fresh packaged web process with real accounts and the resident loopback engine.
 * Row 64, RAGON_ASK_CONF_ARGS: the arguments of `scripts/ask_conformance_run.py` (the seeded
   node, its values, log and model proxy), run against the built release in a browser; the
   observations are then judged by `scripts/ask_conformance.py` and every `linux:browser` row
@@ -13,23 +15,36 @@ when the release check sets the variables below; without them they skip.
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import socket
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 import pytest
+from test_accounts_page_browser import PASSWORD
+from test_accounts_page_browser import stack as accounts_stack  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _missing_candidate_fixture(message: str) -> None:
+    if os.environ.get("RAGON_RELEASE_GATE") == "1":
+        pytest.fail(message)
+    pytest.skip(message)
 
 
 def _node() -> str:
     return os.environ.get("RAGON_ASK_NODE", "node")
 
 
-def _chat(url: str, login: str, modules: str) -> subprocess.CompletedProcess[str]:
+def _chat(
+    url: str, login: str, modules: str, *, user: tuple[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    credentials = ["--password-stdin"] if user else ["--login", login]
     return subprocess.run(
         [
             _node(),
@@ -38,9 +53,9 @@ def _chat(url: str, login: str, modules: str) -> subprocess.CompletedProcess[str
             url,
             "--modules",
             modules,
-            "--login",
-            login,
+            *credentials,
         ],
+        input=json.dumps(user) if user else None,
         capture_output=True,
         text=True,
         timeout=900,
@@ -49,16 +64,32 @@ def _chat(url: str, login: str, modules: str) -> subprocess.CompletedProcess[str
 
 
 @pytest.mark.installed_binary
-def test_the_web_composer_sends_and_shows_an_ask_turn_that_survives_a_reload() -> None:
-    url, login, modules = (
-        os.environ.get(k)
-        for k in ("RAGON_ASK_CHAT_URL", "RAGON_ASK_CHAT_LOGIN", "RAGON_ASK_CHAT_MODULES")
-    )
-    if not (url and login and modules):
-        pytest.skip(
-            "needs a node with a model: set RAGON_ASK_CHAT_URL, RAGON_ASK_CHAT_LOGIN, RAGON_ASK_CHAT_MODULES"
+def test_the_web_composer_sends_and_shows_an_ask_turn_that_survives_a_reload(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if os.environ.get("RAGON_RELEASE_GATE") == "1":
+        port = os.environ.get("RAGON_ASK_ENGINE_PORT", "")
+        if not (port.isascii() and port.isdecimal() and 0 < int(port) <= 65535):
+            pytest.fail("set RAGON_ASK_ENGINE_PORT to the candidate node's loopback engine port")
+        engine = f"http://127.0.0.1:{port}"
+        with urllib.request.urlopen(f"{engine}/v1/models", timeout=10) as response:
+            models = json.load(response)["data"]
+        assert any(model.get("owned_by") == "ragon-engine" for model in models)
+        monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", engine)
+        stack = request.getfixturevalue("accounts_stack")
+        run = _chat(
+            stack["base"], "", os.environ["RAGON_E2E_PLAYWRIGHT_DIR"], user=("alice", PASSWORD)
         )
-    run = _chat(url, login, modules)
+    else:
+        url, login, modules = (
+            os.environ.get(k)
+            for k in ("RAGON_ASK_CHAT_URL", "RAGON_ASK_CHAT_LOGIN", "RAGON_ASK_CHAT_MODULES")
+        )
+        if not (url and login and modules):
+            pytest.skip(
+                "needs a node with a model: set RAGON_ASK_CHAT_URL, RAGON_ASK_CHAT_LOGIN, RAGON_ASK_CHAT_MODULES"
+            )
+        run = _chat(url, login, modules)
     assert run.returncode == 0, run.stdout[-600:] + run.stderr[-600:]
     assert "answer survives a reload" in run.stdout
 
@@ -67,9 +98,10 @@ def test_the_web_composer_sends_and_shows_an_ask_turn_that_survives_a_reload() -
 def test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path: Path) -> None:
     given = os.environ.get("RAGON_ASK_CONF_ARGS")
     if not given:
-        pytest.skip(
+        _missing_candidate_fixture(
             "needs a seeded node with a model: set RAGON_ASK_CONF_ARGS (see scripts/ask_conformance_run.py)"
         )
+    assert given
     out = tmp_path / "browser.jsonl"
     run = subprocess.run(
         [
@@ -203,7 +235,6 @@ def test_the_chat_driver_keeps_the_network_error_code_but_not_the_link(tmp_path:
     assert "SECRET-CODE" not in run.stdout + run.stderr
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6895: an unarmed candidate check skips")
 def test_an_unarmed_web_candidate_fails_instead_of_skipping(tmp_path: Path) -> None:
     """An omitted real-node fixture must make a candidate run fail."""
     receipt = tmp_path / "receipt.xml"

@@ -4018,3 +4018,5 @@
 /scripts/stable_release_channel.sh @dreamference/release
 /tests/test_site_hold.py @dreamference/release
 /runs/7221.sh @dreamference/agent
+/scripts/qa/completed_ask_turn.mjs @dreamference/quality
+/runs/6895.sh @dreamference/release

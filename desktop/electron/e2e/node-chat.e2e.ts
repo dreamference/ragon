@@ -17,6 +17,8 @@
 //   RAGON_E2E_APP    the packaged executable (default: `ragon-app` on PATH, the installed app)
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { completedAskAnswer } from "../../../scripts/qa/completed_ask_turn.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -102,12 +104,13 @@ test("G14: the packaged app asks the node a question and refuses ragon web's ref
     // 1. A question answered by the node's model.
     await expect(page.getByRole("button", { name: "Mode", exact: true })).toBeVisible({ timeout: 60_000 });
     await mode(page, "Ask");
-    const question = "Reply with exactly one word: PONG";
+    const word = randomBytes(8).toString("hex").toUpperCase();
+    const question = `Reply with exactly this string and nothing else: ${word}`;
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     await composer.fill(question);
     await composer.press("Enter");
     await expect(page.locator(".item.user", { hasText: question })).toBeVisible({ timeout: 60_000 });
-    await expect(page.locator(".item.agent").last()).toContainText(/PONG/i, { timeout: 300_000 });
+    await expect(completedAskAnswer(page, question)).toHaveText(word, { timeout: 300_000 });
 
     // 2. The refused cases, through the app's own bridge to its main process.
     const answers = await page.evaluate(async (messages) => {

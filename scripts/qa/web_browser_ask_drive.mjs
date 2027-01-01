@@ -18,6 +18,7 @@
 //   stdin  first line: {url, modules, user: {name, password}}
 //          then one line per answer to a probe: {value: ...}
 //   stdout one JSON line per observation: {check, ok, detail?} or {probe: name}, then {done: true}.
+import { completedAskAnswer } from "./completed_ask_turn.mjs";
 import { createInterface } from "node:readline";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -145,10 +146,10 @@ async function waitAgentText(page, substring, timeoutMs = 20_000) {
 
 let exitCode = 0;
 const watchdog = setTimeout(() => {
-  check("63 driver completed within timeout budget", false, "watchdog=150s");
+  check("63 driver completed within timeout budget", false, "watchdog=240s");
   emit({ done: true });
   process.exit(1);
-}, 150_000);
+}, 240_000);
 watchdog.unref();
 
 try {
@@ -184,6 +185,20 @@ try {
     bootDispatched >= 1,
     `dispatched=${bootDispatched} initialized=${traffic.initialized}`,
   );
+
+  const selectedThread = () => page.locator(".thread-row.selected").getAttribute("data-thread-id");
+  const openThread = (id) => page.locator(`.thread-row[data-thread-id="${id}"] button.thread`).click();
+  const expectAnswer = async (question, text) => {
+    const answer = completedAskAnswer(page, question);
+    await answer.filter({ hasText: text }).waitFor({ state: "visible" });
+    const all = await answer.allInnerTexts();
+    if (all.length !== 1 || all[0].trim() !== text) throw new Error("the completed turn has an unexpected answer");
+  };
+  const send = async (question, text) => {
+    await composer.fill(question);
+    await page.locator('.composer button.send[aria-label="Send"]').click();
+    await expectAnswer(question, text);
+  };
 
   // 2. Send a streaming Ask turn that holds after chunk 1, verify live partial text + Stop button,
   // and click Stop (`a-web-03`, `a-ask-13`).
@@ -312,6 +327,18 @@ try {
         sawThreadRead,
       `restarted=${Boolean(restarted)} reopened=${Boolean(reopenedAfterRestart)} read_rpc=${sawThreadRead}`,
     );
+    await send("RESUMED_ASK_6895", "RESUMED-ASK-6895");
+    check(
+      "6895 resumed Ask keeps its thread and sends its history to the model",
+      (await selectedThread()) === threadId && await probe("verify_history:RESUMED_ASK_6895"),
+    );
+    const rejected = "REFUSED_ASK_6895";
+    await send(rejected, `I cannot answer with ${ASK_EXPECTED_REPLY}`);
+    const previous = await completedAskAnswer(page, ASK_PROMPT_TEXT).allInnerTexts();
+    const current = await completedAskAnswer(page, rejected).allInnerTexts();
+    check("6895 a refusal and a stale success do not answer the current Ask turn",
+      previous.length === 1 && previous[0].trim() === ASK_EXPECTED_REPLY
+      && current.length === 1 && current[0].trim() !== ASK_EXPECTED_REPLY);
   } else {
     check(
       "63 real app-server asked mock model with Ask prompt and created per-question ask folder",
@@ -329,6 +356,45 @@ try {
       "no Ask thread to reopen after reload",
     );
   }
+
+  const work = async () => {
+    const mode = page.getByRole("button", { name: "Mode", exact: true });
+    if ((await mode.innerText()).trim() !== "Work") {
+      await mode.click();
+      await page.getByRole("menuitemradio", { name: /^Work/ }).click();
+    }
+  };
+  await work();
+  await page.getByRole("button", { name: "Add new project", exact: true }).click();
+  const project = page.getByRole("dialog", { name: "New project" });
+  await project.getByLabel("Name", { exact: true }).fill("Fork proof");
+  await project.getByRole("button", { name: "Create project", exact: true }).click();
+  await project.waitFor({ state: "hidden" });
+  await page.locator(".server-project h2", { hasText: "Fork proof" }).click();
+  await send("WORK_SHARED_6895", "WORK-SHARED-6895");
+  await send("WORK_PARENT_6895", "WORK-PARENT-6895");
+  const parent = await selectedThread();
+  await page.locator(".turn").filter({
+    has: page.locator(".item.user").and(page.getByText("WORK_SHARED_6895", { exact: true })),
+  }).getByRole("button", { name: "Fork from here", exact: true }).click();
+  await page.locator(`.thread-row.selected:not([data-thread-id="${parent}"])`).waitFor();
+  const child = await selectedThread();
+  await send("WORK_CHILD_6895", "WORK-CHILD-6895");
+  const forkHistory = await probe("verify_history:WORK_CHILD_6895");
+  await page.reload();
+  await composer.waitFor({ state: "visible" });
+  await dismissWelcome(page);
+  await work();
+  await openThread(parent);
+  await expectAnswer("WORK_SHARED_6895", "WORK-SHARED-6895");
+  await expectAnswer("WORK_PARENT_6895", "WORK-PARENT-6895");
+  const parentDistinct = await page.getByText("WORK_CHILD_6895", { exact: true }).count() === 0;
+  await openThread(child);
+  await expectAnswer("WORK_SHARED_6895", "WORK-SHARED-6895");
+  await expectAnswer("WORK_CHILD_6895", "WORK-CHILD-6895");
+  const childDistinct = await page.getByText("WORK_PARENT_6895", { exact: true }).count() === 0;
+  check("6895 Work fork and parent keep separate histories",
+    Boolean(parent && child && parent !== child && forkHistory && parentDistinct && childDistinct));
 
   await context.close();
 } catch (err) {

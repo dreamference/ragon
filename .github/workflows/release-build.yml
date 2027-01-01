@@ -1539,6 +1539,7 @@ jobs:
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
           RAGON_SOURCE_ROOT="$GITHUB_WORKSPACE" \
           RAGON_BROWSER_E2E_ROOT="$GITHUB_WORKSPACE" \
+          RAGON_BROWSER_E2E_INSTALLED=1 \
           RAGON_BROWSER_E2E_MODULES="$GITHUB_WORKSPACE/desktop/electron" \
           RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
