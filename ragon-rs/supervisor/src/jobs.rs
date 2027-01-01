@@ -518,8 +518,7 @@ impl Store {
     /// Returns the record as written, or None when there is no such job.
     pub fn update<F: FnOnce(&mut Value)>(&self, id: &str, change: F) -> Result<Option<Value>, String> {
         let dir = self.job_dir(id)?;
-        // Not `record.lock`, the folder that earlier versions made as their lock.
-        let _lock = RecordLock::take(&dir.join("record.flock"))?;
+        let _lock = RecordLock::take(&dir)?;
         let Some(mut record) = self.read(id) else { return Ok(None) };
         change(&mut record);
         self.write(&record)?;
@@ -632,36 +631,66 @@ impl Store {
     }
 }
 
-/// The system's lock on a file, which ends with the process that holds it, so nobody has to judge
-/// whether a lock is stale. The file stays: a removed one could still be locked beside a new one.
-struct RecordLock(std::fs::File);
+/// The lock of a job's record: the system's lock on the file `record.flock`, which ends with the process
+/// that holds it, and under it the folder `record.lock`, the whole lock of earlier versions, which can use
+/// the same jobs folder during an update. The file stays: a removed one could still be locked beside a
+/// new one. A folder older than a minute is from a dead process; of this version only the holder of the
+/// file's lock judges that, so no two of them take it over at once.
+struct RecordLock {
+    file: std::fs::File,
+    folder: PathBuf,
+}
 
 impl RecordLock {
-    fn take(path: &Path) -> Result<RecordLock, String> {
+    fn take(dir: &Path) -> Result<RecordLock, String> {
+        let path = dir.join("record.flock");
         // Another account's file can be locked by who may only read it.
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(path)
-            .or_else(|_| std::fs::File::open(path))
+            .open(&path)
+            .or_else(|_| std::fs::File::open(&path))
             .map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
-        for _ in 0..500 {
-            match file.try_lock() {
-                Ok(()) => return Ok(RecordLock(file)),
-                Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
-                Err(std::fs::TryLockError::Error(e)) => return Err(format!("cannot lock {}: {e}", path.display())),
+        wait_for(&path, || match file.try_lock() {
+            Ok(()) => Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        })?;
+        let folder = dir.join("record.lock");
+        // An error drops `file`, and with it the lock on it.
+        wait_for(&folder, || match std::fs::create_dir(&folder) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let age = std::fs::metadata(&folder).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
+                if age.is_some_and(|age| age > Duration::from_secs(60)) {
+                    let _ = std::fs::remove_dir(&folder);
+                }
+                Ok(false)
             }
-        }
-        Err(format!("{} stayed locked", path.display()))
+            Err(e) => Err(e),
+        })?;
+        Ok(RecordLock { file, folder })
     }
+}
+
+/// Asks `take` for the lock at `path` every 10 ms, for 5 s.
+fn wait_for(path: &Path, mut take: impl FnMut() -> std::io::Result<bool>) -> Result<(), String> {
+    for _ in 0..500 {
+        if take().map_err(|e| format!("cannot lock {}: {e}", path.display()))? {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(format!("{} stayed locked", path.display()))
 }
 
 impl Drop for RecordLock {
     fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.folder);
         // Closing alone does not end it while a child that is being started holds a copy.
-        let _ = self.0.unlock();
+        let _ = self.file.unlock();
     }
 }
 

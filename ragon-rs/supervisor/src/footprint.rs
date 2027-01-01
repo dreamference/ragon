@@ -14,6 +14,28 @@ pub const SIGKILL: i32 = 9;
 
 unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
+    fn waitid(kind: i32, id: u32, info: *mut std::ffi::c_void, options: i32) -> i32;
+}
+
+/// Whether the child `pid` of this process ended, without reaping it: until it is reaped, its number, which
+/// is also that of the group it leads, is given to nobody else, so the group can still be signalled.
+///
+/// # Errors
+/// It is no child of this process, or it was reaped.
+pub fn has_ended(pid: i32) -> std::io::Result<bool> {
+    const P_PID: i32 = 1;
+    const WNOHANG: i32 = 1;
+    const WEXITED: i32 = 4;
+    const WNOWAIT: i32 = if cfg!(target_os = "macos") { 0x20 } else { 0x0100_0000 };
+    // Larger than any `siginfo_t`, zeroed; its first field, the signal, stays 0 while the child runs.
+    let mut info = [0u64; 32];
+    // SAFETY: the buffer outsizes siginfo_t and is aligned for it.
+    let rc = unsafe { waitid(P_PID, pid as u32, info.as_mut_ptr().cast(), WEXITED | WNOHANG | WNOWAIT) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the buffer begins with the signal, an i32.
+    Ok(unsafe { info.as_ptr().cast::<i32>().read() } != 0)
 }
 
 /// Sends `sig` to the process group `pgid` and to every process in `pids` (a child that left the

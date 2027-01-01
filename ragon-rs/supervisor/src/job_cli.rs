@@ -189,7 +189,7 @@ pub fn run(args: &[String], airgapped: Option<AirgapReader>) -> i32 {
                 }
                 #[cfg(unix)]
                 if let Some(runner) = opts.runner_pid {
-                    job_exec::stop_with_runner(&store, &id, runner);
+                    job_exec::stop_with_runner(runner);
                 }
                 let mut permit = job_service::Permit::new(level_of(opts.service.clone(), airgapped));
                 job_exec::execute(&store, &id, &sandbox, &mut permit)

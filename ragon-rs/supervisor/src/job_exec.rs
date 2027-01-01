@@ -272,7 +272,7 @@ fn exit_code(status: ExitStatus) -> i32 {
 fn end(child: &mut Child) {
     #[cfg(unix)]
     {
-        use crate::footprint::{Footprint, SIGKILL, SIGTERM, SystemFootprint, signal_job};
+        use crate::footprint::{Footprint, SIGKILL, SIGTERM, SystemFootprint, has_ended, signal_job};
         let pid = child.id() as i32;
         let pids = SystemFootprint.pids(pid, pid);
         // With its start, because the pid of one that ended can be given to another process.
@@ -281,8 +281,11 @@ fn end(child: &mut Child) {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             // A shell that leads the step ends at once; the programs under it have the same time.
-            let leader = if matches!(child.try_wait(), Ok(Some(_))) { 0 } else { pid };
-            let mut left = SystemFootprint.pids(pid, leader);
+            // It is reaped last, below: until then the group's number is not given to another one.
+            let mut left = SystemFootprint.pids(pid, pid);
+            if has_ended(pid).unwrap_or(true) {
+                left.remove(&pid);
+            }
             left.extend(asked.iter().filter(|(p, at)| *p != pid && at.is_some() && SystemFootprint.started(*p) == *at).map(|(p, _)| *p));
             if left.is_empty() {
                 break;
@@ -369,19 +372,26 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
             lost = while_a_command_runs(network).err();
             ask_at = Instant::now() + ASK_EVERY;
         }
+        // What the command left running ends with it, as the step's Job Object does on Windows; the
+        // command is reaped after that. Ended beside a change, it is ended below with what it left.
+        #[cfg(unix)]
+        {
+            use crate::footprint::{Footprint, SIGKILL, SystemFootprint, has_ended, signal_job};
+            let pid = child.id() as i32;
+            match has_ended(pid) {
+                Ok(true) if lost.is_none() => {
+                    signal_job(pid, &SystemFootprint.pids(pid, 0), SIGKILL);
+                    return Ended::Exited(child.wait().map_or(-1, exit_code));
+                }
+                Ok(_) => {}
+                Err(_) => return Ended::Exited(-1),
+            }
+        }
+        #[cfg(windows)]
         match child.try_wait() {
             // Ended by itself, but beside the change: what it leaves running is ended below.
             Ok(Some(_)) if lost.is_some() => {}
-            Ok(Some(status)) => {
-                // What the command left running ends with it, as the step's Job Object does on Windows.
-                #[cfg(unix)]
-                {
-                    use crate::footprint::{Footprint, SIGKILL, SystemFootprint, signal_job};
-                    let pid = child.id() as i32;
-                    signal_job(pid, &SystemFootprint.pids(pid, 0), SIGKILL);
-                }
-                return Ended::Exited(exit_code(status));
-            }
+            Ok(Some(status)) => return Ended::Exited(exit_code(status)),
             Ok(None) => {}
             Err(_) => return Ended::Exited(-1),
         }
@@ -395,22 +405,34 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
     }
 }
 
-/// Asks the job `id` to stop once this process is no longer the child of its runner `runner`: a runner
-/// that is killed takes nothing with it on Unix, and nobody would apply the job's limits any more.
+/// The runner whose job this process is, 0 for none ([`stop_with_runner`]).
 #[cfg(unix)]
-pub fn stop_with_runner(store: &Store, id: &str, runner: u32) {
-    let Ok(stop_file) = store.job_dir(id).map(|dir| dir.join(JOB_STOP_FILE)) else { return };
-    std::thread::spawn(move || {
-        while std::os::unix::process::parent_id() == runner {
-            std::thread::sleep(LOOK);
-        }
-        while std::fs::write(&stop_file, "the job was stopped without a result: its runner ended\n").is_err() {
-            std::thread::sleep(LOOK);
-        }
-    });
+static RUNNER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Ends the job of this process once it is no longer the child of its runner `runner`: a runner that is
+/// killed takes nothing with it on Unix, and nobody would apply the job's limits any more.
+#[cfg(unix)]
+pub fn stop_with_runner(runner: u32) {
+    RUNNER.store(runner, std::sync::atomic::Ordering::SeqCst);
 }
 
+fn runner_gone() -> bool {
+    #[cfg(unix)]
+    {
+        let runner = RUNNER.load(std::sync::atomic::Ordering::SeqCst);
+        runner != 0 && std::os::unix::process::parent_id() != runner
+    }
+    #[cfg(windows)]
+    false
+}
+
+/// Why the job has to stop. That its runner is gone is seen here, without a file that somebody writes.
 fn stop_requested(stop_file: &Path) -> Option<String> {
+    stop_written(stop_file).or_else(|| runner_gone().then(|| "the job was stopped without a result: its runner ended".into()))
+}
+
+/// The note in the stop file.
+fn stop_written(stop_file: &Path) -> Option<String> {
     let text = std::fs::read_to_string(stop_file).ok()?;
     let note = text.trim();
     Some(if note.is_empty() || note == "cancelled" { "the job was cancelled".into() } else { note.into() })
@@ -453,11 +475,17 @@ fn admit(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) -> Res
             Ok(Now::Silent) if store.read(id).is_none_or(|r| jobs::is_final(jobs::status_of(&r))) => {
                 return Err(format!("job {id} was cancelled before it started"));
             }
+            Ok(Now::Silent) if runner_gone() => break Ok(false),
             Ok(Now::Silent) => std::thread::sleep(LOOK),
         }
     };
     let mut decision = Ok(());
     let record = store.update(id, |record| {
+        // Left as it is: the next runner starts it.
+        if runner_gone() {
+            decision = Err(format!("the runner of job {id} ended before the job started"));
+            return;
+        }
         if !matches!(jobs::status_of(record), "queued" | "running") {
             decision = Err(format!("job {id} is {}, not queued", jobs::status_of(record)));
             return;
@@ -484,18 +512,21 @@ fn admit(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) -> Res
 /// The permission of a job's commands: `None` for a job that has no network to lose.
 type Network<'a> = Option<&'a mut Permit>;
 
-/// Waits for an answer before a command starts.
+/// Waits for an answer before a command starts, and lets none start after a stop.
 ///
 /// # Errors
 /// Why it does not start.
 fn before_a_command(network: &mut Network, stop_file: &Path) -> Result<(), String> {
-    while while_a_command_runs(network)? == Now::Silent {
+    loop {
+        let answer = while_a_command_runs(network)?;
         if let Some(note) = stop_requested(stop_file) {
             return Err(note);
         }
+        if answer != Now::Silent {
+            return Ok(());
+        }
         std::thread::sleep(LOOK);
     }
-    Ok(())
 }
 
 /// # Errors
@@ -584,7 +615,9 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) 
     // then removes what is left.
     match finish(store, id, &mut record, code, started) {
         Ok(Some(written)) if jobs::result_unsaved(&written) => {}
-        Ok(_) => remove_tree(&repo, &tree),
+        Ok(Some(_)) => remove_tree(&repo, &tree),
+        // Nothing on disk says that the result is saved elsewhere.
+        Ok(None) => eprintln!("job {id}: its record cannot be read; its files are kept in {}", tree.display()),
         Err(e) => eprintln!("job {id}: {e}"),
     }
     code
@@ -666,12 +699,22 @@ fn steps(store: &Store, record: &mut Value, repo: &Path, tree: &Path, log: &File
         .map(|c| c.iter().filter_map(Value::as_str).map(String::from).collect())
         .unwrap_or_default();
     // On disk before the command starts: this process can be killed at any time from here on.
-    record.set("result_unsaved", Value::Bool(true));
-    if let Err(e) = store.update(&id, |r| r.set("result_unsaved", Value::Bool(true))) {
-        record.set("result_unsaved", Value::Null);
+    let mut open = false;
+    let noted = store.update(&id, |r| {
+        // A cancel or the next runner ended the job meanwhile: that record stays as it is.
+        open = !jobs::is_final(jobs::status_of(r));
+        if open {
+            r.set("result_unsaved", Value::Bool(true));
+        }
+    });
+    if let Err(e) = noted {
         record.set("note", Value::str(format!("cannot write the job's record: {e}")));
         return 1;
     }
+    if !open {
+        return stopped(record, "the job was ended before its command started".into());
+    }
+    record.set("result_unsaved", Value::Bool(true));
     let mut code = match run_step("", command) {
         Ended::Exited(code) => code,
         Ended::Stopped(note) => return stopped(record, note),
@@ -720,20 +763,24 @@ fn stopped(record: &mut Value, note: String) -> i32 {
 
 /// Writes the job's final state: `cancelled` stays (a cancel raced the end), otherwise done or
 /// failed by the code. A job that the next runner settled stays as it is, with the files its note
-/// names. Returns the record as it is on disk.
+/// names. A stop that was asked before this counts, so the runner has nothing to change in the end
+/// that is read from here on. Returns the record as it is on disk.
 ///
 /// # Errors
 /// The record could not be written.
 fn finish(store: &Store, id: &str, record: &mut Value, code: i32, started: Instant) -> Result<Option<Value>, String> {
     let wall = started.elapsed().as_secs();
     let finished = now();
+    let stop_file = store.job_dir(id)?.join(JOB_STOP_FILE);
     store.update(id, |current| {
         if jobs::is_final(jobs::status_of(current)) && jobs::status_of(current) != "cancelled" {
             return;
         }
-        let status = if jobs::status_of(current) == "cancelled" {
+        let cancelled = jobs::status_of(current) == "cancelled";
+        let asked = stop_written(&stop_file).filter(|_| !cancelled);
+        let status = if cancelled {
             "cancelled"
-        } else if code == 0 {
+        } else if code == 0 && asked.is_none() {
             "done"
         } else {
             "failed"
@@ -749,6 +796,12 @@ fn finish(store: &Store, id: &str, record: &mut Value, code: i32, started: Insta
             && let Some(note) = current.get("note").filter(|n| !n.is_null())
         {
             merged.set("note", note.clone());
+        }
+        if let Some(note) = asked {
+            merged.set("stopped", Value::Bool(true));
+            if merged.get("note").is_none_or(Value::is_null) {
+                merged.set("note", Value::str(note));
+            }
         }
         merged.set("status", Value::str(status));
         merged.set("finished", Value::str(finished.clone()));

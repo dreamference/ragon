@@ -58,6 +58,9 @@ struct Active {
     lane: String,
     started: Instant,
     watch: Watch,
+    /// The first limit came after the job's process had recorded the job's end: it ends the process, which
+    /// may hang while it removes the worktree, and changes nothing in the record.
+    late: bool,
     job: Box<dyn RunningJob>,
 }
 
@@ -114,15 +117,32 @@ impl<S: Spawner> Runner<S> {
             let elapsed = active.started.elapsed();
             let tripped = active.job.memory_tripped();
             let cancelled = self.store.read(&active.id).is_none_or(|r| jobs::status_of(&r) == "cancelled");
+            let first = active.watch.reason().is_none();
+            let recorded = |r: &Value| jobs::is_final(jobs::status_of(r)) && jobs::status_of(r) != "cancelled";
             match active.watch.tick(elapsed, tripped, cancelled) {
                 Action::Run => {}
                 Action::SoftStop(reason) => {
-                    let note = self.store.read(&active.id).map(|r| reason.note(&r)).unwrap_or_default();
-                    if let Ok(dir) = self.store.job_dir(&active.id) {
-                        let _ = std::fs::write(dir.join(JOB_STOP_FILE), format!("{note}\n"));
+                    let ask = |note: String| {
+                        if let Ok(dir) = self.store.job_dir(&active.id) {
+                            let _ = std::fs::write(dir.join(JOB_STOP_FILE), format!("{note}\n"));
+                        }
+                    };
+                    // Under the record's lock, as the job's process looks for the file when it records the
+                    // end: either it finds the file there, or the end is found here.
+                    let mut asked = false;
+                    let _ = self.store.update(&active.id, |r| {
+                        active.late = recorded(r);
+                        ask(reason.note(r));
+                        asked = true;
+                    });
+                    if !asked {
+                        ask(String::new());
                     }
                 }
                 Action::Kill(_) => {
+                    if first {
+                        active.late = self.store.read(&active.id).is_some_and(|r| recorded(&r));
+                    }
                     let _ = active.job.kill();
                 }
             }
@@ -183,7 +203,7 @@ impl<S: Spawner> Runner<S> {
 
     fn finalize(&mut self, done: &mut Active, code: i32) {
         let peak = done.job.peak_memory();
-        let reason = done.watch.reason().or_else(|| done.job.memory_tripped().then_some(Reason::MemoryCap));
+        let reason = done.watch.reason().or_else(|| done.job.memory_tripped().then_some(Reason::MemoryCap)).filter(|_| !done.late);
         let wall = done.started.elapsed().as_secs();
         let now = job_exec::now();
         let dir = self.store.job_dir(&done.id);
@@ -301,6 +321,7 @@ impl<S: Spawner> Runner<S> {
                     lane,
                     started: Instant::now(),
                     watch: Watch::new(limit, self.grace),
+                    late: false,
                     job,
                 }),
                 Err(e) => {
@@ -404,7 +425,7 @@ pub mod unix {
     //! descendant (`ri_phys_footprint` on macOS, `VmRSS` on Linux; src/footprint.rs).
 
     use super::*;
-    use crate::footprint::{Footprint, SIGKILL, SystemFootprint, signal_job};
+    use crate::footprint::{Footprint, SIGKILL, SystemFootprint, has_ended, signal_job};
     use std::os::unix::process::CommandExt;
     use ragon_safegit::programs::Started;
     use std::process::Stdio;
@@ -436,14 +457,14 @@ pub mod unix {
             if let Some(code) = self.exited {
                 return Ok(Some(code));
             }
-            let status = self.child.try_wait()?;
-            self.exited = status.map(|s| s.code().unwrap_or(-1));
-            if self.exited.is_some() {
-                // Whatever the job left behind (a daemon) goes with it, as with KILL_ON_JOB_CLOSE.
-                let pid = self.child.id() as i32;
-                let rest = SystemFootprint.pids(pid, 0);
-                signal_job(pid, &rest, SIGKILL);
+            let pid = self.child.id() as i32;
+            if !has_ended(pid)? {
+                return Ok(None);
             }
+            // Whatever the job left behind (a daemon) goes with it, as with KILL_ON_JOB_CLOSE, before the
+            // job's process is reaped: until then the group's number is not given to another one.
+            signal_job(pid, &SystemFootprint.pids(pid, 0), SIGKILL);
+            self.exited = Some(self.child.wait()?.code().unwrap_or(-1));
             Ok(self.exited)
         }
 
