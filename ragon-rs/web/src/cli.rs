@@ -116,11 +116,15 @@ pub fn advertised_web(home: &Path) -> bool {
 
 /// The folder of the system's daemons on a Mac, None elsewhere.
 fn mac_daemons() -> Option<PathBuf> {
+    // A test never reads this machine's own daemons: it names a folder of its own, or there is none.
     #[cfg(test)]
-    if let Some(folder) = tests::MAC_DAEMONS.with_borrow(Clone::clone) {
-        return Some(folder);
+    {
+        tests::MAC_DAEMONS.with_borrow(Clone::clone)
     }
-    cfg!(target_os = "macos").then(|| ragon_supervisor::macos_launchd::DAEMONS_DIR.into())
+    #[cfg(not(test))]
+    {
+        cfg!(target_os = "macos").then(|| ragon_supervisor::macos_launchd::DAEMONS_DIR.into())
+    }
 }
 
 /// Whether `--lan` may serve this machine's network: the user's own settings say so, or this Mac is an
