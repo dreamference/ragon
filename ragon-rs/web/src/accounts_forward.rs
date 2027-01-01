@@ -590,6 +590,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #7115: the secondary loses the device-code request's public host"]
+    fn device_code_start_keeps_the_public_host_of_the_secondary() {
+        let head = concat!(
+            "POST /api/accounts/deviceauth/usercode HTTP/1.1\r\n",
+            "hOsT: secondary.example:8000\r\n",
+            "X-Ragon-Public-Host: unrelated.example",
+        );
+        let (_, _, out) = rewrite_head(head, "primary.example", 8000).unwrap();
+        assert!(out.contains("\r\nHost: primary.example:8000\r\n"), "{out}");
+        assert!(out.contains("\r\nX-Ragon-Public-Host: secondary.example:8000\r\n"), "{out}");
+        assert!(!out.contains("unrelated.example"), "{out}");
+    }
+
+    #[test]
     fn rewrite_head_requires_paired_line_endings() {
         for ending in ["\r", "\n"] {
             let head = format!("GET / HTTP/1.1\r\n{ending}");
