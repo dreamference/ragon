@@ -81,11 +81,6 @@ def _toolchain_of_the_service_test(tmp_path: Path, rustup: bool = True, **env: s
     return (out / "toolchain").read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6941: the nested build is given no toolchain",
-)
 def test_the_nested_build_is_given_the_active_toolchain(tmp_path):
     assert _toolchain_of_the_service_test(tmp_path) == ACTIVE
 

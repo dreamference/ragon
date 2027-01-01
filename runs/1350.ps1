@@ -37,6 +37,13 @@ function Remove-RunSmokeService($Service, [string]$FixturePattern) {
 
 function Invoke-SchedulerServiceProof([string[]]$Scheduler) {
     $service = 'windows_service_registration_records_one_run'
+    # This test runs outside cargo and builds the runner itself. With no toolchain named, rustup follows
+    # a crate's own rust-toolchain.toml there and replaces the compiler in the middle of the build.
+    if (!$env:RUSTUP_TOOLCHAIN -and (Get-Command -Name rustup.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+        $active = "$(& rustup.exe show active-toolchain)"
+        if ($LASTEXITCODE -ne 0 -or !$active) { throw 'rustup names no active toolchain' }
+        $env:RUSTUP_TOOLCHAIN = ($active -split '\s')[0]
+    }
     $buildLog = Join-Path $evidence 'service-build.jsonl'
     & cargo.exe @Scheduler --no-run --message-format=json > $buildLog 2> (Join-Path $evidence 'service-build.log')
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the scheduler service test (see service-build.log)' }

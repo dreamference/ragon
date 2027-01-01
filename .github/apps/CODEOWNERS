@@ -3520,3 +3520,4 @@
 /runs/4574.sh @dreamference/local-index
 /runs/6943.sh @dreamference/nodes
 /tests/test_run_1350_ps1.py @dreamference/quality
+/runs/6941.sh @dreamference/release
