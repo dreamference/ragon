@@ -1039,11 +1039,14 @@ def test_backup_and_restore_take_readable_history_with_format_errors(tmp_path, m
     monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos, True))
     NodeIdentity.ensure()
     ForgeSettings.update_state(role=ROLE_RECORD)
+    destination = tmp_path / "backup"
+    destination.mkdir()
+    ForgeBackup.configure(folder=destination)
 
     assert ForgeBackup.run() == 0
     folder = ForgeBackup.latest()
     assert folder is not None
-    assert ForgeBackup.check(folder) == 0
+    assert ForgeBackup.check(destination / folder.name) == 0
     manifest, _ = ForgeBackup.install_data(folder)
     assert manifest is not None
     assert subprocess.check_output([*git, "cat-file", "-p", sha], text=True) == commit
