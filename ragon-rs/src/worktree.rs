@@ -1092,9 +1092,20 @@ fn pending(session: &Session) -> Result<String, String> {
 fn current_tree(checkout: &Path) -> Result<String, String> {
     let index = std::env::temp_dir().join(format!("ragon-worktree-index-{}-{}", std::process::id(), rand::random::<u32>()));
     let own = git_text(checkout, &["rev-parse", "--path-format=absolute", "--git-path", "index"]);
-    let copied = own.is_some_and(|own| std::fs::copy(own, &index).is_ok());
+    let copied = own.and_then(|own| {
+        let modified = std::fs::metadata(&own).and_then(|metadata| metadata.modified());
+        std::fs::copy(own, &index).ok()?;
+        Some(modified)
+    });
     let env = Some(index.as_path());
-    let ready = copied || git(checkout, &["read-tree", "HEAD"], env).is_some_and(|output| output.status.success());
+    let ready = match copied {
+        // Git rechecks entries from the index's own clock tick. A fresh timestamp would
+        // make it trust matching stat data even when the file's contents have changed.
+        Some(modified) => modified
+            .and_then(|time| std::fs::OpenOptions::new().write(true).open(&index)?.set_modified(time))
+            .is_ok(),
+        None => git(checkout, &["read-tree", "HEAD"], env).is_some_and(|output| output.status.success()),
+    };
     let added = ready && git(checkout, &["add", "-A"], env).is_some_and(|output| output.status.success());
     let tree = if added { git(checkout, &["write-tree"], env).filter(|output| output.status.success()) } else { None };
     let _ = std::fs::remove_file(&index);
