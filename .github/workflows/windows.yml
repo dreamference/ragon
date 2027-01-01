@@ -127,6 +127,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # These tests write session and clock folders under the Ragon data directories.
+          test_data="$(mktemp -d "$RUNNER_TEMP/standalone-data.XXXXXX")"
+          trap 'rm -rf "$test_data"' EXIT
+          native_data="$test_data"
+          if command -v cygpath >/dev/null; then
+            native_data="$(cygpath -am "$test_data")"
+          fi
+          export CODEX_HOME="$native_data/home" LOCALAPPDATA="$native_data/local"
+          mkdir -p "$test_data/home" "$test_data/local"
           # skills takes safegit by path (../safegit): staged beside it, not tested here.
           rm -rf "$RUNNER_TEMP/safegit"
           cp -r ragon-rs/safegit "$RUNNER_TEMP/safegit"

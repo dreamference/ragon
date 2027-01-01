@@ -87,6 +87,7 @@
 /runs/2168.sh @dreamference/nodes
 /runs/2949.sh @dreamference/docs
 /runs/6194.sh @dreamference/agent
+/runs/7018.sh @dreamference/release
 /runs/5493.sh @dreamference/agent
 /runs/6029.sh                                   @dreamference/release
 /runs/6966.sh @dreamference/release

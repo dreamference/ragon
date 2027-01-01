@@ -58,9 +58,6 @@ def step(name: str, job: str = "ragon") -> str:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow step in a POSIX Bash")
-@pytest.mark.xfail(
-    strict=True, reason="bug #7018: standalone tests inherit the login data directories"
-)
 def test_standalone_crates_get_temporary_data_directories(tmp_path):
     runner = tmp_path / "runner temp"
     runner.mkdir()
