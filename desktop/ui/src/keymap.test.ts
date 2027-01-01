@@ -101,6 +101,15 @@ describe("the keymap", () => {
 });
 
 describe("on a Mac", () => {
+  it.fails("#5774 matches Mac ABC Option+digit for sidebar chat shortcuts", () => {
+    setMacKeys(true);
+    for (const [index, symbol] of [..."¡™£¢∞§¶•ª"].entries()) {
+      const digit = index + 1;
+      const event = { ...key(symbol, { altKey: true }), code: `Digit${digit}` };
+      expect(matches(event, keyAction(`goToChat${digit}`)), `Option+${digit}`).toBe(true);
+    }
+  });
+
   it("Ctrl is the Command key, Super the Control key; Tab and the terminal keep Control", () => {
     setMacKeys(true);
     // Cmd+P searches files and Cmd+T opens a preview; Control+P and Control+T do not.
