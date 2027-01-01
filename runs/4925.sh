@@ -3,38 +3,58 @@
 # Update rollback, records, services and the desktop app (package #4925): #2028 with #1956, #4183, #1937,
 # #2695, #4268, #4195, #4388, #4313, #4330.
 # The tests of the committed head, in a copy of it. PARTS picks some: crates launcher; only both together can
-# say PASS. On Windows (Git Bash) the list is `crates` alone: run it once as an administrator (#2028, #1956 and
-# #2695 want that) and once with an ordinary account (#2695: the tests that cannot run there say so).
+# say PASS. On Windows (Git Bash) run it once as an administrator (#2028, #1956 and #2695 want that) and once with
+# an ordinary account (#2695: the tests that cannot run there say so).
 # Needs: Rust; for the launcher PYTHON with the repository's dev extras and CODEX, a checkout of the pinned
 # Codex commit (default: the codex submodule). WORK keeps the build between runs; JOBS bounds it. The temporary
 # folder is one under folders that nobody else can write (as /tmp is): the opened-file test asks for that.
 set -uo pipefail
+result=PASS complete='' head=unknown temporary='' tree=''
+# Takes the link to the submodule out of the copy. On Windows it is a junction, and `rm -r` might follow it.
+drop_codex() {
+    [ -n "$tree" ] && [ -e "$tree/codex" ] || return 0
+    if [ "$system" = windows ]; then cmd //c rmdir "$(cygpath -w "$tree/codex")"
+    elif [ -L "$tree/codex" ]; then rm "$tree/codex"
+    else rmdir "$tree/codex"; fi
+}
+# The last line comes however the run ends, and only a run that came to its end can say PASS.
+finish() {
+    trap - EXIT
+    if ! drop_codex; then echo "left as it is: $temporary"
+    elif [ -n "$temporary" ]; then rm -rf "$temporary"; fi
+    [ -n "$complete" ] || { echo "FAIL the run ended before its end"; result=FAIL; }
+    printf 'RUN-RESULT issue=4925 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s)-$(uname -m)" "$head"
+    if [ "$result" = PASS ]; then exit 0; fi
+    exit 1 # a bare exit here would give the status from before the trap
+}
+trap finish EXIT
+trap 'exit 1' INT TERM HUP
 cd "$(dirname "$0")/.." || exit 1
 head=$(git rev-parse HEAD) || exit 1
 pin=$(git ls-tree HEAD codex | awk '{ print $3 }')
 codex=${CODEX:-$PWD/codex}
 python=${PYTHON:-python3}
 case $(uname -s) in
-MINGW* | MSYS* | CYGWIN*) system=windows needed=crates ;;
-*) system=unix needed="crates launcher" ;;
+MINGW* | MSYS* | CYGWIN*) system=windows ;;
+*) system=unix ;;
 esac
+needed="crates launcher"
 parts=${PARTS:-$needed}
 temporary=$(mktemp -d) || exit 1
-trap 'rm -rf "$temporary"' EXIT
-trap 'exit 1' INT TERM HUP
 work=${WORK:-$temporary/work}
 tree=$work/tree
 export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
 export CARGO_BUILD_JOBS=${JOBS:-8} PYTHONPATH=$tree
 mkdir -p "$work/home/.local/bin" || exit 1
 export HOME=$work/home
-rm -rf "$tree" && mkdir "$tree" && git archive HEAD | tar -x -m -C "$tree" || exit 1
+drop_codex && rm -rf "$tree" && mkdir "$tree" && git archive HEAD | tar -x -m -C "$tree" || exit 1
 # The export and the pinned V8 read the submodule there, in every part of the launcher.
+drop_codex || exit 1
 if [ "$system" = unix ]; then
-    rmdir "$tree/codex" 2> /dev/null
-    ln -sfn "$codex" "$tree/codex"
+    ln -sfn "$codex" "$tree/codex" || exit 1
+else # a junction: an ordinary account may make no link
+    cmd //c mklink //J "$(cygpath -w "$tree/codex")" "$(cygpath -w "$codex")" > /dev/null || exit 1
 fi
-result=PASS
 
 fail() {
     echo "FAIL $*"
@@ -148,14 +168,16 @@ for part in $parts; do
         green launcher "#4388 a record that cannot be looked at" \
             update::app_record_tests::a_record_or_an_app_that_cannot_be_looked_at_stays \
             update::app_record_tests::an_app_that_is_gone_still_takes_its_record_with_it
+        green launcher "#4195 a setup that others can exchange" \
+            update::app_record_tests::an_administrator_starts_no_setup_that_others_can_exchange
+        # The others are tests of Unix alone.
+        [ "$system" = unix ] || continue
         green launcher "#4313 only \"not found\" is not found" \
             node_update::tests::a_ragon_that_cannot_be_looked_at_is_refused_with_the_reason \
             mac_node_update::tests::a_ragon_that_cannot_be_looked_at_is_refused_with_the_reason \
             nothing_goes_while_the_home_folder_cannot_be_looked_at
         green launcher "#4268 a set-up with root's rights" \
             a_set_up_with_root_rights_does_not_take_the_app_from_a_record_that_others_can_write
-        green launcher "#4195 a setup that others can exchange" \
-            update::app_record_tests::an_administrator_starts_no_setup_that_others_can_exchange
         green launcher "#4330 a temporary folder called folders" \
             mac_node_update::tests::an_update_of_a_node_without_an_install_record_begins_one
         ;;
@@ -168,8 +190,6 @@ done
 for part in $needed; do
     [[ " $parts " == *" $part "* ]] || fail "the part $part did not run; the others are above"
 done
-[ "$system" = unix ] || echo "note: the launcher's tests (#4388, #4313, #4268, #4195, #4330) are not in this run"
+[ "$system" = unix ] || echo "note: the launcher's tests of Unix alone (#4313, #4268, #4330) are not in this run"
 [ "$system" = windows ] || echo "note: this run says nothing of Windows: the lock drill (#2028), its accounts (#2695) and its access lists (#4195) are owed there"
-
-printf 'RUN-RESULT issue=4925 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s)-$(uname -m)" "$head"
-[ "$result" = PASS ]
+complete=yes

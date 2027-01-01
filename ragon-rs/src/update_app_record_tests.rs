@@ -90,15 +90,25 @@ fn an_app_that_is_gone_still_takes_its_record_with_it() {
 
 /// Tracker #4195: with an administrator's rights a setup is started only from a place that ordinary users
 /// cannot change. Elsewhere another file can have taken its name since it was compared.
-#[cfg(unix)]
 #[test]
 fn an_administrator_starts_no_setup_that_others_can_exchange() {
-    use std::os::unix::fs::PermissionsExt;
     let at = client();
-    let setup = at.root.join("Ragon-Setup-0.9.13-x64.exe");
-    let ran = at.root.join("ran");
-    std::fs::write(&setup, format!("#!/bin/sh\necho \"$1\" > '{}'\n", ran.display())).unwrap();
-    std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let ran = at.bin.join("ran");
+    #[cfg(unix)]
+    let setup = {
+        use std::os::unix::fs::PermissionsExt;
+        let setup = at.bin.join("Ragon-Setup-0.9.13-x64.exe");
+        std::fs::write(&setup, format!("#!/bin/sh\necho \"$1\" > '{}'\n", ran.display())).unwrap();
+        std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o777)).unwrap();
+        setup
+    };
+    // In the user's temporary folder, as the real one was: its access list lets the user change it.
+    #[cfg(windows)]
+    let setup = {
+        let setup = at.bin.join("Ragon-Setup-0.9.13-x64.cmd");
+        std::fs::write(&setup, "@echo off\r\n(echo %~1)>\"%~dp0ran\"\r\n").unwrap();
+        setup
+    };
     let refused = run_app_setup(&setup, true, ragon_update_rollback::only_administrators_write);
     assert!(!ran.exists(), "the setup ran with an administrator's rights");
     let why = format!("{:#}", refused.unwrap_err());
@@ -110,7 +120,7 @@ fn an_administrator_starts_no_setup_that_others_can_exchange() {
     let administrators: Judge = |_| Ok(());
     for (administrator, trusted) in [(false, anyone), (true, administrators)] {
         run_app_setup(&setup, administrator, trusted).unwrap();
-        assert_eq!(std::fs::read_to_string(&ran).unwrap(), "/S\n");
+        assert_eq!(std::fs::read_to_string(&ran).unwrap().trim_end(), "/S");
         std::fs::remove_file(&ran).unwrap();
     }
 }
