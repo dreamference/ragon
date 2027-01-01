@@ -88,7 +88,7 @@ def test_the_list_has_the_tables_of_the_pinned_forgejo():
     assert ":15.0.11-rootless" in forge_settings.FORGE_IMAGE, (
         "start a node with the new image, and one that was updated to it, and add both fingerprints"
     )
-    assert json.loads(LIST.read_text(encoding="utf-8"))["forge"] == ["ee26764cb3e6e366"]
+    assert json.loads(LIST.read_text(encoding="utf-8"))["forge/tables"] == ["ee26764cb3e6e366"]
 
 
 @pytest.mark.installed_binary
@@ -112,4 +112,6 @@ def test_the_built_program_reads_the_accounts_that_this_version_makes(tmp_path):
         db.execute("CREATE TABLE later (id TEXT)")
         named = [line.split(":")[0] for line in unlisted(known, definitions(db).items())]
     assert named == ["accounts/later", "accounts/users"]
-    assert known["forge"]
+    assert known["forge/tables"]
+    # 0.9.12 reports these two without a form, and refuses an update to a version that lists one.
+    assert not {"accounts", "forge"} & known.keys()

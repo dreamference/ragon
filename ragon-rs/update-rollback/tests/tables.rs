@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use support::{Machine, N, N1};
+use support::{Machine, N, N1, at_every_point};
 
 const ACCOUNTS: &str = ".local/share/dreamference/accounts/accounts.db";
 const FORGE: &str = ".local/share/dreamference/forge/data/data/forgejo.db";
@@ -27,7 +27,7 @@ fn store(home: &Path, file: &str) -> (PathBuf, Connection) {
     (path, db)
 }
 
-fn live(home: &Path) -> Result<BTreeMap<String, String>> {
+fn live(home: &Path) -> Result<BTreeMap<String, Vec<String>>> {
     live_stores(&[home.to_path_buf()], &[])
 }
 
@@ -35,9 +35,11 @@ fn live(home: &Path) -> Result<BTreeMap<String, String>> {
 fn unread(home: &Path) -> Vec<String> {
     let known = known_stores();
     let found = live(home).unwrap();
-    let unread = found
-        .into_iter()
-        .filter(|(name, form)| !known.get(name).is_some_and(|forms| forms.contains(form)));
+    let unread = found.into_iter().filter(|(name, live)| {
+        !known
+            .get(name)
+            .is_some_and(|forms| live.iter().all(|form| forms.contains(form)))
+    });
     unread.map(|(name, _)| name).collect()
 }
 
@@ -84,6 +86,117 @@ fn a_node_with_accounts_goes_back_while_the_older_version_reads_them() {
     }
 }
 
+/// The answer of `ragon-rescue --stores` of 0.9.12, which an update finds in the kept version's manifest.
+const LIST_OF_0_9_12: &str = include_str!("earlier/stores-0.9.12.json");
+
+/// The accounts and the forge of a real node.
+fn node(home: &Path) -> Connection {
+    let (_, db) = store(home, ACCOUNTS);
+    db.execute_batch(&format!("{CUTOFFS}{OLD_AUDIT}")).unwrap();
+    let (_, forge) = store(home, FORGE);
+    forge
+        .execute_batch("CREATE TABLE version (id INTEGER)")
+        .unwrap();
+    db
+}
+
+/// 0.9.12, set up. It makes the update itself, and it has a name for each of the two stores and no form.
+fn machine_of_0_9_12(root: &Path) -> Machine {
+    let mut machine = Machine::before_set_up(root);
+    machine.reads = serde_json::from_str(LIST_OF_0_9_12).unwrap();
+    machine.set_up();
+    let stores = ["accounts", "forge"].map(|name| (name.into(), vec!["without a number".into()]));
+    machine.stores = Ok(stores.into());
+    machine
+}
+
+/// Its manifest knows none of the new names. Only the way back by hand asks it.
+#[test]
+fn an_update_of_0_9_12_that_fails_or_is_cut_off_goes_back_by_itself() {
+    let (_root, home) = self::home();
+    let mut machine = machine_of_0_9_12(&home);
+    machine.sick.insert(N1.into());
+    let failed = machine.update(true, N1).unwrap();
+    assert!(
+        matches!(&failed, Outcome::Returned(why) if why.contains("health check")),
+        "{failed:?}"
+    );
+    machine.assert_installed(N, &[N]);
+
+    // After the cut the new version's `ragon-rescue` goes on, and sees what the new version made.
+    node(&home)
+        .execute_batch("ALTER TABLE enterprise_cutoffs ADD COLUMN later TEXT")
+        .unwrap();
+    let points = at_every_point(
+        machine_of_0_9_12,
+        |machine| machine.update(true, N1),
+        |machine, point| {
+            let committed = machine.record().installed.version == N1;
+            machine.stores = live(&home);
+            machine
+                .resume()
+                .unwrap_or_else(|why| panic!("point {point}: {why}"));
+            if committed {
+                machine.assert_installed(N1, &[N, N1]);
+            } else {
+                machine.assert_installed(N, &[N]);
+            }
+        },
+    );
+    assert!(points > 15, "only {points} points");
+}
+
+#[test]
+fn an_update_of_0_9_12_succeeds_and_the_way_back_by_hand_is_refused_before_anything_stops() {
+    let (_root, home) = home();
+    let _db = node(&home);
+    let mut machine = machine_of_0_9_12(&home.join("machine"));
+    assert_eq!(machine.update(true, N1), Ok(Outcome::Done));
+    machine.stores = live(&home);
+    machine.log.clear();
+    let why = machine.rollback().unwrap_err();
+    assert!(
+        why.contains("does not know the store accounts/enterprise_cutoffs"),
+        "{why}"
+    );
+    machine.assert_installed(N1, &[N, N1]);
+    assert!(machine.log.is_empty(), "{:?}", machine.log);
+}
+
+/// The services of a Mac or Windows node may run as accounts with home folders of their own.
+#[test]
+fn two_homes_count_each_with_its_own_form() {
+    let (_root, root) = home();
+    let homes = [root.join("one"), root.join("two")];
+    let (_, one) = store(&homes[0], ACCOUNTS);
+    let (_, two) = store(&homes[1], ACCOUNTS);
+    one.execute_batch(AUDIT).unwrap();
+    two.execute_batch(OLD_AUDIT).unwrap();
+    let mut machine = Machine::new(&root.join("machine"));
+    machine.stores = live_stores(&homes, &[]);
+    assert_eq!(
+        machine.stores.as_ref().unwrap()["accounts/pairing_audit_due"].len(),
+        2
+    );
+    assert_eq!(machine.update(true, N1), Ok(Outcome::Done));
+    assert_eq!(machine.rollback(), Ok(Outcome::Done));
+
+    assert_eq!(machine.update(true, N1), Ok(Outcome::Done));
+    for db in [&one, &two] {
+        db.execute_batch("ALTER TABLE pairing_audit_due ADD COLUMN later TEXT")
+            .unwrap();
+        machine.stores = live_stores(&homes, &[]);
+        let why = machine.rollback().unwrap_err();
+        assert!(
+            why.contains("cannot read accounts/pairing_audit_due"),
+            "{why}"
+        );
+        machine.assert_installed(N1, &[N, N1]);
+        db.execute_batch("ALTER TABLE pairing_audit_due DROP COLUMN later")
+            .unwrap();
+    }
+}
+
 #[test]
 fn a_change_of_a_table_an_index_or_a_trigger_is_seen() {
     let (_root, home) = home();
@@ -105,12 +218,12 @@ fn a_change_of_a_table_an_index_or_a_trigger_is_seen() {
     forge
         .execute_batch("CREATE TABLE version (id INTEGER)")
         .unwrap();
-    let before = live(&home).unwrap()["forge"].clone();
-    assert!(unread(&home).contains(&"forge".into()));
+    let before = live(&home).unwrap()["forge/tables"].clone();
+    assert!(unread(&home).contains(&"forge/tables".into()));
     forge
         .execute_batch("ALTER TABLE version ADD COLUMN version INTEGER")
         .unwrap();
-    assert_ne!(live(&home).unwrap()["forge"], before);
+    assert_ne!(live(&home).unwrap()["forge/tables"], before);
 }
 
 /// Forgejo keeps its tables in the write-ahead log, also after it stopped.
