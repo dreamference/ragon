@@ -2,8 +2,6 @@
 
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -25,7 +23,6 @@ def test_scheduled_work_guides_disclose_mac_cli_limits() -> None:
     assert "Linux nodes only" in manage.split("## Start a run now", 1)[0]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6085: Mac guides omit the Desktop account requirement")
 def test_scheduled_desktop_creation_discloses_standalone_mac_account_requirement() -> None:
     docs = ROOT / "docs"
     scheduled = (docs / "night-shift" / "scheduled-tasks.md").read_text(encoding="utf-8")

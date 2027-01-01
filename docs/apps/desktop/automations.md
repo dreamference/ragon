@@ -6,6 +6,11 @@ Automations in the app are switched off by default. Without the switch, **Schedu
 
 ## Turn it on
 
+On a Mac, sign in to the desktop app with an account that this machine's Ragon web server serves.
+A [standalone Mac node](../../nodes/mac.md#mac-node-limitations) keeps no accounts, so you
+cannot save an automation from the desktop app on that node. If the Mac belongs to a cluster, see
+[how to sign in to the primary](../../nodes/accounts.md#sign-in-from-the-command-line).
+
 On Windows, automations require the elevated Windows sandbox. The installer sets it up when you accept its Administrator prompt. See [On Windows](../../night-shift/scheduled-tasks.md#on-windows) for scheduler setup.
 
 1. Add this to `~/.ragon/config.toml`. If the file already has a `[features]` section, add only the second line to it.

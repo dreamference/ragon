@@ -60,6 +60,11 @@ what it would write and run. It is off until `config.toml` has `automations_wave
 
 ## On a Mac
 
+On a Mac, sign in to the desktop app with an account that this machine's Ragon web server serves.
+A [standalone Mac node](../nodes/mac.md#mac-node-limitations) keeps no accounts, so you
+cannot save an automation from the desktop app on that node. If the Mac belongs to a cluster, see
+[how to sign in to the primary](../nodes/accounts.md#sign-in-from-the-command-line).
+
 Start the web server once; macOS then starts it again each time you log in:
 
 ```bash
