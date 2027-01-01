@@ -84,7 +84,7 @@ jobs:
         # Each target with the number of its tests (a test compares them with the sources).
         run: |
           set -o pipefail
-          for target in real_web:4 real_signal:2 real_wechat:1 real_kakao:1 real_telegram_app:1; do
+          for target in real_web:4 real_signal:2 real_wechat:1 real_kakao:1 real_telegram_app:1 wecom:75; do
             name="${target%:*}" log="$RUNNER_TEMP/${target%:*}.log"
             cargo test -p ragon-chat --test "$name" -- --test-threads 1 2>&1 | tee "$log"
             grep -q "^test result: ok\. ${target#*:} passed; 0 failed; 0 ignored;" "$log" \
