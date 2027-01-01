@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 import zipfile
 from collections.abc import Iterator
@@ -28,6 +29,9 @@ INSTALL_LOCK: Final = ".ragon-install.lock"
 INSTALL_LEASE: Final = ".ragon-install.lease"
 STAGE_PREFIX: Final = ".ragon-install-"
 ROLLBACK_DIR: Final = "rollback"
+RETIRED_DIR: Final = "retired"
+MARKER_OWNER: Final = "lease-owner"
+OLD_MARKER_AGE: Final = 60 * 60  # seconds
 WINDOWS: Final = "nt"
 MAX_ARCHIVE: Final = 128 << 20
 MAX_EXPANDED: Final = 256 << 20
@@ -227,6 +231,31 @@ def plugin_directory(path: Path) -> Iterator[Path]:
         os.close(fd)
 
 
+def claim_marker(plugins: Path) -> Path:
+    """Take the lock directory that installers without a lease file use, while holding the lease.
+
+    The owner file tells our marker from theirs. One of ours is stale, because we hold the lease.
+    An empty one may belong to a running older installer, so only its age can show that it is stale.
+    """
+    lock = plugins / INSTALL_LOCK
+    owner = lock / MARKER_OWNER
+    try:
+        lock.mkdir(mode=0o700)
+    except FileExistsError:
+        if lock.resolve() != plugins.resolve() / lock.name or any(
+            entry.name != MARKER_OWNER or entry.is_symlink() for entry in lock.iterdir()
+        ):
+            raise PackagingError("unsafe installation lock directory") from None
+        if not os.path.lexists(owner) and time.time() - lock.stat().st_mtime < OLD_MARKER_AGE:
+            raise PackagingError(
+                "an older installer may still be running; "
+                f"if none is, delete {INSTALL_LOCK!r} in the plugins directory"
+            ) from None
+    # An older installer can neither create nor remove a directory that is not empty.
+    owner.touch(mode=0o600)
+    return owner
+
+
 @contextmanager
 def installation_lease(plugins: Path) -> Iterator[None]:
     """Lock a stable file that remains available after an interrupted install."""
@@ -246,15 +275,13 @@ def installation_lease(plugins: Path) -> Iterator[None]:
             import fcntl
 
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        lock = plugins / INSTALL_LOCK
-        lock.mkdir(mode=0o700, exist_ok=True)
-        if lock.resolve() != plugins.resolve() / lock.name or any(lock.iterdir()):
-            raise PackagingError("unsafe installation lock directory")
+        owner = claim_marker(plugins)
         try:
             yield
         finally:
             # Remove the legacy marker so older installers can still run after this one.
-            lock.rmdir()
+            owner.unlink()
+            owner.parent.rmdir()
     finally:
         # Keep the lease file in place so every installer locks the same file.
         os.close(fd)
@@ -322,12 +349,21 @@ def previous_plugins(plugins: Path, default: Path) -> list[tuple[Path, Path]]:
     return backups
 
 
+def retire_backup(stage: Path, backup: Path) -> None:
+    """Make a superseded backup unusable for recovery in one step, before deleting it."""
+    backup.rename(stage / RETIRED_DIR)
+
+
 def restore_previous_plugin(plugins: Path) -> Path:
     """Restore a single interrupted replacement before attempting another."""
     dest = install_destination(plugins)
-    if os.path.lexists(dest):
-        return dest
     backups = previous_plugins(plugins, dest)
+    if os.path.lexists(dest):
+        for backup, _ in backups:
+            stage = plugins / backup.relative_to(plugins).parts[0]
+            retire_backup(stage, backup)
+            shutil.rmtree(stage, ignore_errors=True)
+        return dest
     if len(backups) > 1:
         raise PackagingError("multiple interrupted installations need recovery")
     if backups:
@@ -367,7 +403,7 @@ def replace_plugin(plugins: Path, plugin: Path, top: str) -> str:
                 backup.rename(dest)
             raise
         if backup.exists():
-            shutil.rmtree(backup)
+            retire_backup(stage, backup)
     return dest.name
 
 

@@ -438,7 +438,6 @@ def test_restores_a_backup_from_the_old_installer_layout(installer, bundle):
     assert not (stage / "previous").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6351: review of 77a0a53b34")
 def test_a_live_old_installer_keeps_its_marker(installer, bundle, capsys):
     _, _, _, plugins = bundle
     marker = old_marker(plugins)
@@ -450,7 +449,6 @@ def test_a_live_old_installer_keeps_its_marker(installer, bundle, capsys):
     assert run_install(installer, bundle) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6351: review of 77a0a53b34")
 def test_an_old_installer_cannot_enter_or_release_a_live_installation(installer, bundle):
     _, _, _, plugins = bundle
     marker = plugins / ".ragon-install.lock"
@@ -485,7 +483,19 @@ def test_a_marker_of_a_killed_new_installer_is_taken_over_at_once(installer, bun
     assert not marker.exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6351: review of 77a0a53b34")
+@pytest.mark.parametrize("name", ["foreign", "lease-owner"])
+def test_a_marker_with_foreign_content_is_refused(installer, bundle, tmp_path, name, capsys):
+    _, _, _, plugins = bundle
+    marker = old_marker(plugins)
+    (marker / name).symlink_to(tmp_path / "elsewhere")
+    os.utime(marker, (0, 0))
+
+    assert run_install(installer, bundle) == 1
+    assert "unsafe installation lock directory" in capsys.readouterr().err
+    assert (marker / name).is_symlink()
+    assert not (tmp_path / "elsewhere").exists()
+
+
 @pytest.mark.parametrize("delete_always_fails", [False, True])
 @pytest.mark.parametrize("old_layout", [False, True])
 def test_a_second_interruption_restores_the_newest_plugin(
