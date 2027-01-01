@@ -671,7 +671,10 @@ def test_forge_backup_take_reports_a_failed_dump_and_returns_none(monkeypatch, c
 
 @pytest.mark.parametrize("run", ["take", "check", "receive", "copy"])
 def test_the_scratch_folders_of_a_killed_run_go_after_a_day(
-    tmp_path, monkeypatch, run, repositories
+    tmp_path,
+    monkeypatch,
+    run,
+    repositories,  # noqa: F811
 ):
     monkeypatch.setattr(
         ForgeContainer,
