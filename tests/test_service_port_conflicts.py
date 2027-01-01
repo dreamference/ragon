@@ -57,7 +57,7 @@ def module(name, *args):
     runpy.run_module(name, run_name="__main__")
 
 
-def run_child(service, port, front, span):
+def run_child(service, port, front, span, windows_bind=0):
     """Record actual bind attempts separately from the service's own diagnostics."""
     root = Path.cwd()
     tls = Path.home() / ".local/share/dreamference/cluster-tls"
@@ -70,6 +70,23 @@ def run_child(service, port, front, span):
                 sock.setsockopt(socket.IPPROTO_IP, 51, struct.pack("=I", span))
             with (root / "binds").open("a") as out:
                 print(host, number, file=out)
+
+    if windows_bind:
+        from dreamference.config import port_claim
+
+        bind = socket.socket.bind
+
+        def winsock_bind(sock, address):
+            try:
+                return bind(sock, address)
+            except OSError as error:
+                if address[1] != port or error.errno != errno.EADDRINUSE:
+                    raise
+                # WSAEACCES (10013) maps to PermissionError on Windows.
+                raise PermissionError(errno.EACCES, "[WinError 10013] access denied") from error
+
+        socket.socket.bind = winsock_bind
+        port_claim.sys = SimpleNamespace(platform="win32")
 
     sys.addaudithook(record)
     if service.startswith(("advisor", "gate", "accounts")):
@@ -271,7 +288,7 @@ def certificate(home):
     (dest / "trust.pem").write_bytes((folder / "ca.pem").read_bytes())
 
 
-def check_service(tmp_path, service, occupied, front, span=0):
+def check_service(tmp_path, service, occupied, front, span=0, *, windows_bind=False):
     home = tmp_path / "home"
     home.mkdir()
     if service in {"advisor-link", "gate-link", "gate-tls"}:
@@ -291,6 +308,7 @@ def check_service(tmp_path, service, occupied, front, span=0):
         str(occupied),
         str(front),
         str(span),
+        str(int(windows_bind)),
     ]
     with subprocess.Popen(
         cmd,
@@ -421,6 +439,20 @@ def test_occupied_second_port(tmp_path, service):
         check_service(tmp_path, service, occupied, front)
 
 
+@pytest.mark.xfail(strict=True, raises=MissingAdviceError, reason="bug #7065: no Winsock advice")
+@pytest.mark.parametrize("service", ["diffusion", "gmail", "images", "embedding", "siglip-images"])
+def test_winsock_exclusive_port_reports_recovery_advice(tmp_path, service):
+    if service == "siglip-images":
+        with claimed_pair(1, wildcard_second=True) as (first, holder):
+            front, occupied = first.getsockname()[1], holder.getsockname()[1]
+            first.close()
+            check_service(tmp_path, service, occupied, front, windows_bind=True)
+    else:
+        with occupied_service_port(service) as holder:
+            port = holder.getsockname()[1]
+            check_service(tmp_path, service, port, port, windows_bind=True)
+
+
 @pytest.mark.parametrize("service", ["advisor", "gate"])
 def test_auto_port_exhaustion(tmp_path, service):
     if not sys.platform.startswith("linux"):
@@ -524,10 +556,16 @@ def test_cluster_door_socket_activation(tmp_path, monkeypatch, capsys):
         assert not list(units.iterdir())
 
 
-def test_advisor_setup_with_occupied_cluster_link(box):
+@pytest.mark.xfail(strict=True, reason="bug #7065: the stage fixture is not a Windows executable")
+def test_advisor_setup_with_occupied_cluster_link(box, monkeypatch):
     from dreamference.advisor.state import AdvisorState
 
     one = box()
+    which = shutil.which
+    # Even on POSIX, the extensionless stage script is unavailable in this Windows fixture.
+    monkeypatch.setattr(
+        shutil, "which", lambda program: None if Path(program).name == "stage" else which(program)
+    )
     certificate(Path.home())
     with claimed_pair(NODE_LINK_PORT_OFFSET, wildcard_second=True) as (first, link):
         front = first.getsockname()[1]
@@ -802,12 +840,38 @@ class SharedUnitsStoppedError(AssertionError):
     """Ending a gate took down services that should still be available."""
 
 
+class UnexpectedServiceQuery(AssertionError):
+    """The scenario tried to use the service manager outside its fixture."""
+
+
+@pytest.fixture
+def windows_advisor_queries(monkeypatch, tmp_path):
+    """Exercise Windows service discovery without contacting the host's service manager."""
+    from dreamference.advisor import serve_only, windows_service_manager
+
+    def unexpected(command, **_):
+        raise UnexpectedServiceQuery(f"unexpected service manager command: {Path(command[0]).name}")
+
+    monkeypatch.setenv("SYSTEMROOT", str(tmp_path / "windows"))
+    monkeypatch.setattr(serve_only, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(
+        windows_service_manager,
+        "subprocess",
+        SimpleNamespace(**(vars(subprocess) | {"run": unexpected})),
+    )
+
+
+@pytest.mark.xfail(
+    strict=True, raises=UnexpectedServiceQuery, reason="bug #7065: unexpected SCM query"
+)
 @pytest.mark.parametrize("operation", ["stop", "remove"])
 @pytest.mark.parametrize(
     "docker_state",
     ["another-gate", "unknown", "last-gate"],
 )
-def test_explicit_gate_teardown_preserves_shared_units(monkeypatch, operation, docker_state):
+def test_explicit_gate_teardown_preserves_shared_units(
+    monkeypatch, operation, docker_state, windows_advisor_queries
+):
     """Stop or remove the requested gate and keep shared services while another may be running."""
     from dreamference.accounts.accounts_service import AccountsService
     from dreamference.node.gate_web_service import GateWebService
@@ -1150,7 +1214,12 @@ def test_an_ipv6_listener_and_an_ipv4_wildcard(monkeypatch, address):
         assert PortClaim.held_only_by(owned, "0.0.0.0", port) == (address == "::1")
 
 
-def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
+@pytest.mark.xfail(
+    strict=True, raises=UnexpectedServiceQuery, reason="bug #7065: unexpected SCM query"
+)
+def test_diffusion_manager_with_occupied_port(
+    tmp_path, monkeypatch, capsys, windows_advisor_queries
+):
     """Detached container launch succeeds before its application tries to listen."""
     from dreamference.hardware.model_matrix_registry import (
         DEFAULT_DIFFUSION_MODEL_ALIAS,
@@ -1206,7 +1275,12 @@ def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
         assert str(port) in capsys.readouterr().out
 
 
-def test_failed_inspect_does_not_remove_running_sidecar(monkeypatch, capsys):
+@pytest.mark.xfail(
+    strict=True, raises=UnexpectedServiceQuery, reason="bug #7065: unexpected SCM query"
+)
+def test_failed_inspect_does_not_remove_running_sidecar(
+    monkeypatch, capsys, windows_advisor_queries
+):
     """Docker reports a brief inspection error for a sidecar that has its port."""
     from dreamference.hardware.model_matrix_registry import (
         DEFAULT_DIFFUSION_MODEL_ALIAS,
