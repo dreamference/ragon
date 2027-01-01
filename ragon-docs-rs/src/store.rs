@@ -1045,4 +1045,23 @@ pub(crate) mod tests {
             )
         );
     }
+
+    /// A rollback reads the number at byte 60 of the file and not in a write-ahead log
+    /// (`user_version` in ragon-rs/update-rollback/src/stores.rs).
+    #[test]
+    fn the_number_of_the_schema_is_in_the_file_while_the_index_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.db");
+        let number = || {
+            let bytes = std::fs::read(&path).unwrap();
+            i64::from(u32::from_be_bytes(bytes[60..64].try_into().unwrap()))
+        };
+        let conn = open_rw(&path).unwrap();
+        assert_eq!(number(), SCHEMA_VERSION);
+        let next = SCHEMA_VERSION + 1;
+        conn.execute_batch(&format!("PRAGMA user_version = {next}"))
+            .unwrap();
+        assert_eq!(number(), next);
+        assert!(!dir.path().join("c.db-wal").exists());
+    }
 }
