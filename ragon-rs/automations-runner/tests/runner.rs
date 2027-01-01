@@ -1724,7 +1724,6 @@ fn what_a_heartbeat_asks_before_its_message_shows_is_declined_after_it() {
 /// The web interface waits five seconds for the run to say whose turn it is, then claims it for the
 /// person and hands the request to a tab. A run that comes to it later leaves the tab the only one.
 #[test]
-#[ignore = "bug #5074: the second refusal can arrive after the fixture deadline"]
 fn a_heartbeat_answers_nothing_in_a_turn_a_tab_was_given() {
     for (claimed, answered) in [("turn1", vec![]), ("turn0", vec![956, 957])] {
         let fx = fixture();
@@ -1740,11 +1739,14 @@ fn a_heartbeat_answers_nothing_in_a_turn_a_tab_was_given() {
         let mut stub = Stub::new(Turn::Joined(events));
         stub.resume_approval = json!("on-request");
         stub.person_claims = Some((fx.codex_home.clone(), claimed));
-        if claimed == "turn0" {
+        let limit = if claimed == "turn0" {
             // Under load the app-server can deliver the second request late in the same turn.
             stub.event_after_reply = Some((956, ms(1000), asks(957, "thr-x")));
-        }
-        let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
+            ms(3000)
+        } else {
+            ms(600)
+        };
+        let (rec, log, _) = go(&fx, &beat, stub, false, Some(limit));
         assert_eq!(declined(&log), answered, "{rec:?}");
         let saved = fx.store.load_run("daily-check", "run-1").unwrap();
         assert!(saved.person_turns.keys().eq([claimed]), "the run's own saves keep the claim");
