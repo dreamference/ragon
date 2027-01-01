@@ -399,10 +399,24 @@ def test_a_request_that_waited_too_long_hears_that_all_are_busy(cluster, monkeyp
     run(scenario())
 
 
-def test_a_client_that_leaves_the_queue_gives_its_place_to_the_next(cluster):
+@pytest.mark.parametrize(
+    "ready_delay",
+    [
+        pytest.param(0, id="ready"),
+        pytest.param(
+            1.1,
+            id="slow-to-become-ready",
+            marks=pytest.mark.xfail(strict=True, raises=TimeoutError, reason="bug #6509: setup uses soon()"),
+        ),
+    ],
+)
+def test_a_client_that_leaves_the_queue_gives_its_place_to_the_next(cluster, ready_delay):
     async def scenario():
         async with cluster(listed=1) as made:
             made.own_up = False
+            if ready_delay:
+                made.a.tells.clear()
+                asyncio.get_running_loop().call_later(ready_delay, made.a.tells.set)
             await soon(made.ready(NODE))
             async with Browser() as second, Browser() as third:
                 async with made.running(made.a), made.running(made.a):
