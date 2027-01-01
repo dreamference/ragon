@@ -91,7 +91,8 @@ afterEach(() => { act(() => root.unmount()); host.remove(); });
 async function open(state: State) {
   const node_ = server(state);
   const send: typeof node_.send = async message => {
-    if ((message as Record<string, unknown>).action === "node.user.limits") await state.held;
+    const action = (message as Record<string, unknown>).action;
+    if (action === "node.user.limits" || action === "node.group.set") await state.held;
     return node_.send(message);
   };
   const transport: AdminTransport = await connectAdmin(send, true);
@@ -406,6 +407,80 @@ describe("Admin Accounts page buttons", () => {
     await confirm(n);
     expect(n.received[1]).toEqual({ action: "node.group.set", inputs: { group: "crew", members: [], tokensPerDay: null } });
     expect(groupRow("crew")).toEqual(["crew", "No members", "4 sessions · No limit tokens / day"]);
+  });
+
+  for (const [field, initial, typed, theirs] of [
+    ["sessions", 3, 4, 5],
+    ["tokensPerDay", 5000, 6000, 7000],
+    ["sessions", null, 4, 5],
+  ] as const) {
+    it.fails(`forgets a group limit put back to the saved one (${field}, ${initial}) (bug #6998)`, async () => {
+      const group = { name: "crew", members: ["root"], sessions: 3, tokensPerDay: 5000, [field]: initial };
+      const state: State = { ...fresh(), groups: [group], invites: [{ id: "inv1", role: "user" }] };
+      const n = await open(state);
+      const form = control("accounts.groups")!.querySelector("form")!;
+      const [sessions, tokens] = Array.from(form.querySelectorAll<HTMLInputElement>("input[type=number]"));
+      const [limit, other, otherField] = field === "sessions"
+        ? [sessions, tokens, "tokensPerDay"] as const
+        : [tokens, sessions, "sessions"] as const;
+      await typeInto(form.querySelector<HTMLInputElement>("input[required]")!, "crew");
+      await typeInto(limit, String(typed));
+      await typeInto(limit, String(initial ?? ""));
+      state.groups = [{ ...group, [field]: theirs }];
+      await pressAndSettle(n, control("accounts.revoke-invite.inv1"));
+      const reread = limit.value;
+      await typeInto(other, "8");
+      const before = n.events.length;
+      await press(form.querySelector("button"));
+      if (host.querySelector("dialog")) await confirm(n);
+      else await settled(n, before, "node.user.list");
+      expect({ reread, request: n.received[1] }).toEqual({
+        reread: String(theirs),
+        request: { action: "node.group.set", inputs: { group: "crew", [otherField]: 8 } },
+      });
+    });
+  }
+
+  it.fails("forgets a group member tick put back to the saved one (bug #6998)", async () => {
+    const group = { name: "crew", members: ["root"], sessions: 3, tokensPerDay: 5000 };
+    const state: State = { ...fresh(), groups: [group], invites: [{ id: "inv1", role: "user" }] };
+    const n = await open(state);
+    const form = control("accounts.groups")!.querySelector("form")!;
+    const ana = Array.from(form.querySelectorAll<HTMLInputElement>("input[type=checkbox]"))
+      .find(input => input.parentElement!.textContent!.trim() === "ana")!;
+    await typeInto(form.querySelector<HTMLInputElement>("input[required]")!, "crew");
+    await press(ana);
+    await press(ana);
+    state.groups = [{ ...group, members: ["ana", "root"] }];
+    await pressAndSettle(n, control("accounts.revoke-invite.inv1"));
+    const reread = ana.checked;
+    await typeInto(form.querySelector<HTMLInputElement>("input[type=number]")!, "4");
+    await pressAndSettle(n, form.querySelector("button"));
+    expect({ reread, request: n.received[1] }).toEqual({
+      reread: true,
+      request: { action: "node.group.set", inputs: { group: "crew", sessions: 4 } },
+    });
+  });
+
+  it.fails("keeps a group limit typed back while its save is running (bug #6998)", async () => {
+    let answer = () => {};
+    const group = { name: "crew", members: ["root"], sessions: 3, tokensPerDay: 5000 };
+    const state: State = { ...fresh(), groups: [group], held: new Promise(resolve => { answer = resolve; }) };
+    const n = await open(state);
+    const form = control("accounts.groups")!.querySelector("form")!;
+    const sessions = form.querySelector<HTMLInputElement>("input[type=number]")!;
+    await typeInto(form.querySelector<HTMLInputElement>("input[required]")!, "crew");
+    await typeInto(sessions, "4");
+    await press(form.querySelector("button"));
+    await typeInto(sessions, "3");
+    expect(n.received).toEqual([]);
+    const before = n.events.length;
+    answer();
+    await settled(n, before, "node.user.list");
+    expect(state.groups[0].sessions).toBe(4);
+    expect(sessions.value).toBe("3");
+    await pressAndSettle(n, form.querySelector("button"));
+    expect(n.received[1]).toEqual({ action: "node.group.set", inputs: { group: "crew", sessions: 3 } });
   });
 
   it("drops unsaved group edits when the name moves to another group (bug #6377)", async () => {
