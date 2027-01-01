@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux,spark,mac scope=shared kit=none tools=python3.11
+# est_minutes=2 needs=none platform=linux,spark,mac scope=shared kit=none tools=python3.11,sha256sum
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 6700 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'

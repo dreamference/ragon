@@ -399,7 +399,8 @@ def test_stage_refuses_an_unknown_target_a_missing_forgejo_and_a_wrong_zip_sum(t
     )
     curl = tmp_path / "curl"
     curl.write_text(
-        '#!/bin/sh\n[ "${no_proxy:-${NO_PROXY:-}}" != "*" ] || exit 28\nexit 7\n',
+        '#!/bin/sh\n[ "${no_proxy:-${NO_PROXY:-}}" != "*" ] || exit 28\n'
+        'echo "fixture curl: refusing download" >&2\nexit 7\n',
         encoding="utf-8",
     )
     curl.chmod(0o700)
@@ -431,4 +432,5 @@ def test_stage_refuses_an_unknown_target_a_missing_forgejo_and_a_wrong_zip_sum(t
     assert missing.returncode == 1 and "is missing" in missing.stderr
     tampered = run("windows-amd64", str(tmp_path / "o3"), str(forgejo), "-")
     assert tampered.returncode == 7, tampered.stderr
+    assert "fixture curl: refusing download" in tampered.stderr
     assert not (tmp_path / "o3" / "forge" / "bin").exists()
