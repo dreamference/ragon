@@ -27,7 +27,22 @@ class Machine:
         self.http: list[tuple[str, str, dict[str, Any] | None]] = []
         self.network = False
         self.container = False
+        # What `tailscale serve` offers on port 443: a path, and where it leads.
+        self.served: dict[str, str] = {}
         self.registered: list[str] = []
+
+    def serve(self, argv: list[str]) -> str:
+        if argv[2:] == ["status", "--json"]:
+            handlers = {path: {"Proxy": to} for path, to in self.served.items()}
+            web = {f"{self.tailnet_name}:443": {"Handlers": handlers}}
+            return json.dumps({"TCP": {"443": {"HTTPS": True}}, "Web": web} if handlers else {})
+        if argv[-1] != "off":
+            self.served["/"] = argv[-1]
+        elif "--set-path=/" in argv:
+            del self.served["/"]
+        else:
+            self.served.clear()
+        return ""
 
     def run(  # noqa: C901
         self, argv: list[str], timeout: int = 120, env: dict[str, str] | None = None
@@ -42,6 +57,8 @@ class Machine:
                 )
             else:
                 code = 1
+        elif argv[:2] == ["tailscale", "serve"]:
+            out = self.serve(argv)
         elif argv[:4] == ["docker", "network", "inspect", mh.MATRIX_NETWORK]:
             code = 0 if self.network else 1
         elif argv[:3] == ["docker", "network", "create"]:
@@ -273,6 +290,65 @@ def test_remove_needs_yes_and_then_deletes_everything(machine):
     assert not pathlib.Path(MatrixHomeserver._path("matrix-state.json")).exists()
     for unit in (mh.PROXY_SOCKET_UNIT, mh.PROXY_SERVICE_UNIT):
         assert not pathlib.Path(MatrixHomeserver.unit_dir(), unit).exists()
+
+
+@pytest.mark.parametrize(
+    "others", [{"/": "http://127.0.0.1:8080"}, {"/": mh.PROXY_URL, "/app": "http://127.0.0.1:8080"}]
+)
+@pytest.mark.parametrize("remove", [False, True])
+def test_stop_and_remove_leave_what_else_tailscale_offers_on_port_443(machine, others, remove):
+    assert MatrixHomeserver.start() == 0
+    machine.served = dict(others)
+    assert (MatrixHomeserver.remove(True) if remove else MatrixHomeserver.stop()) == 0
+    assert machine.served == {path: to for path, to in others.items() if to != mh.PROXY_URL}
+
+
+@pytest.mark.parametrize("silent", ["status", "garbled", "off", "timeout"])
+@pytest.mark.parametrize("remove", [False, True])
+def test_stop_and_remove_say_when_tailscale_does_not_confirm(
+    machine, monkeypatch, capsys, silent, remove
+):
+    """The homeserver itself is stopped all the same."""
+    assert MatrixHomeserver.start() == 0
+    base_run = machine.run
+
+    def run(argv, timeout=120, env=None):
+        if argv[:2] == ["tailscale", "serve"]:
+            if silent == "timeout":
+                raise subprocess.TimeoutExpired(argv, timeout)
+            if silent == "garbled":
+                return subprocess.CompletedProcess(argv, 0, "[1]", "")
+            if silent in argv:
+                return subprocess.CompletedProcess(argv, 1, "", "no answer")
+        return base_run(argv, timeout, env)
+
+    monkeypatch.setattr(
+        MatrixHomeserver, "_run", classmethod(lambda cls, argv, timeout=120, env=None: run(argv))
+    )
+    machine.runs.clear()
+    assert (MatrixHomeserver.remove(True) if remove else MatrixHomeserver.stop()) == 1
+    out = capsys.readouterr().out
+    assert "`tailscale serve status`" in out
+    assert ("are deleted" if remove else "is stopped") in out
+    assert machine.argv("docker", *(("rm", "-f") if remove else ("stop",)), mh.MATRIX_CONTAINER)
+    if silent != "off":
+        assert not any(argv[-1] == "off" for argv in machine.runs)
+
+
+def test_stop_without_tailscale_has_nothing_to_take_down(machine, monkeypatch, capsys):
+    assert MatrixHomeserver.start() == 0
+    base_run = machine.run
+
+    def run(argv, timeout=120, env=None):
+        if argv[0] == "tailscale":
+            return subprocess.CompletedProcess(argv, 127, "", "not found")
+        return base_run(argv, timeout, env)
+
+    monkeypatch.setattr(
+        MatrixHomeserver, "_run", classmethod(lambda cls, argv, timeout=120, env=None: run(argv))
+    )
+    assert MatrixHomeserver.stop() == 0
+    assert "tailscale serve" not in capsys.readouterr().out
 
 
 def test_stop_turns_it_off_until_the_next_start(machine):
