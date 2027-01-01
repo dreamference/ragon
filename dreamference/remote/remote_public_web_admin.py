@@ -358,15 +358,22 @@ class PublicWebAdmin:
     def _send_notice(self, name: str, staging: bool) -> bool:
         """True when no notice was due or it was stored and recorded; False when it could not be stored."""
         report = self.certificate.report(name, staging=staging)
-        if report is None or report.notice is None:
+        if report is None:
             return True
-        if not self.notice.send(report.notice):
+        due = [(report.notice, False), (report.caa_notice, True)]
+        stored = [self._store_notice(name, staging, text, caa) for text, caa in due if text]
+        return all(stored)
+
+    def _store_notice(self, name: str, staging: bool, text: str, caa: bool) -> bool:
+        if not self.notice.send(text):
+            subject = "CAA" if caa else "expiry"
             print(
-                "The expiry notice could not be stored in the node monitor's outbox; retried next run."
+                f"The {subject} notice could not be stored in the node monitor's outbox; "
+                "retried next run."
             )
             return False
         try:
-            self.certificate.notice_sent(name, staging=staging)
+            self.certificate.notice_sent(name, staging=staging, caa=caa)
         except (PublicRouteError, OSError):
             print("The notice went out but could not be recorded; it may repeat on the next run.")
             return False

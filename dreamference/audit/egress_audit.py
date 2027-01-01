@@ -1266,6 +1266,7 @@ class EgressAudit:
             f"Public page enabled ({name}): `ragon-admin web public enable` and the renewal timer "
             f"({PublicWebTimer.name()}) reach {authority} to obtain and renew its certificate, "
             "one declared outbound connection, outside this trace; refused at `/airgapped on`. "
+            "Before that they ask the name's DNS servers for its CAA records (TCP port 53). "
             "`ragon-admin web public status` shows it.",
             *tunnel,
         ]

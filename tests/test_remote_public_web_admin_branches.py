@@ -36,7 +36,7 @@ class Certificate:
         self.calls.append(("renew", name, staging))
         return self.outcome
 
-    def notice_sent(self, name, *, staging=False):
+    def notice_sent(self, name, *, staging=False, caa=False):
         self.calls.append(("sent", name, staging))
         if self.sent_error:
             raise self.sent_error
@@ -116,7 +116,7 @@ def test_a_failed_renewal_exits_nonzero_even_when_no_notice_is_due(capsys):
 
 
 def test_a_notice_the_outbox_refuses_fails_the_run_and_is_not_recorded(capsys):
-    certificate = Certificate(report=SimpleNamespace(notice="expired"))
+    certificate = Certificate(report=SimpleNamespace(notice="expired", caa_notice=None))
     notice = Notice(stored=False)
     assert _admin(certificate, notice=notice).renew() == 1
     assert notice.sent == ["expired"]
@@ -125,12 +125,14 @@ def test_a_notice_the_outbox_refuses_fails_the_run_and_is_not_recorded(capsys):
 
 
 def test_a_notice_that_cannot_be_recorded_fails_the_run_and_warns_of_a_repeat(capsys):
-    certificate = Certificate(report=SimpleNamespace(notice="expired"), sent_error=OSError("disk"))
+    certificate = Certificate(
+        report=SimpleNamespace(notice="expired", caa_notice=None), sent_error=OSError("disk")
+    )
     assert _admin(certificate).renew() == 1
     assert "may repeat" in capsys.readouterr().out
 
 
 def test_a_stored_and_recorded_notice_is_a_clean_run():
-    certificate = Certificate(report=SimpleNamespace(notice="expired"))
+    certificate = Certificate(report=SimpleNamespace(notice="expired", caa_notice=None))
     assert _admin(certificate).renew() == 0
     assert ("sent", NAME, False) in certificate.calls

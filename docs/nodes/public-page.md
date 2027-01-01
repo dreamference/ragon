@@ -42,7 +42,11 @@ To anyone who knows or guesses the address and a password:
 - **A name of your own.** A full DNS name in lower case, such as `chat.example.net`: at least two
   labels; only letters, digits, hyphens and dots; no dot at the end; not an IP address. It must
   differ from the relay box's own name.
-- **DNS and ports.** The name must point to the relay box, with ports 80 and 443 open there.
+- **DNS and ports.** The name must point to the relay box with an address record (A or AAAA, not a
+  CNAME), with ports 80 and 443 open there. The node must reach the name's DNS servers on TCP port 53.
+- **A DNS host that offers CAA records.** The name needs exactly two: they let only this node's account
+  at the certificate authority get a certificate for it, so the relay box cannot get one. `enable`
+  prints both for you to add, and does not open the page before every DNS server of the name has them.
 - **The account that `ragon web` serves, with a password of 12 characters or more.** Only this one
   account can sign in from the internet; every other account is refused, even with the right
   password. It is the account signed in on this node. If there is none yet, run `ragon login` on the
@@ -73,7 +77,9 @@ If remote access is not set up, add `--box` and the relay box's name to `setup`.
    in from the internet.
 2. Shows the two risks above and asks you to type `I accept this risk`. A script cannot answer: it
    is read from a terminal only.
-3. Writes the setting, starts the tunnel to the relay box, restarts the web server, gets the
+3. Checks the two CAA records. If they are missing or different, it prints them and stops: add them at
+   your DNS host and run `enable` again. A page that is already on stays on.
+4. Writes the setting, starts the tunnel to the relay box, restarts the web server, gets the
    certificate, restarts the web server again and installs the renewal timer.
 
 There is nothing else to run. Your acceptance is saved in `~/.config/dreamference/web-public-accepted`.
@@ -102,7 +108,12 @@ them: the files stay in `~/.local/state/dreamference/web-public` until you delet
 `renew` renews the certificate once a third of its lifetime or less is left. The timer runs it
 every six hours. If a renewal fails, the old certificate stays in use and the next run tries again.
 
-What you are told while renewal keeps failing:
+Each run also checks the two CAA records. While they are missing or different, the page stays on but
+its certificate is not renewed: `status` warns and shows the records to add, and the admins get a
+notice in the node monitor at once and then once a day. This also applies to a page that was turned
+on before Ragon asked for these records. Add them, then run `ragon-admin web public renew`.
+
+What you are told while renewal keeps failing for another reason:
 
 - With more than 14 days left, Ragon announces nothing, and `status` still shows the certificate as
   valid. Once renewal is due, `renew` run by hand says whether it worked.

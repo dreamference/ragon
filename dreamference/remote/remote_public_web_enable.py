@@ -90,6 +90,12 @@ class PublicWebEnable:
         if reason is not None or route is None:
             print(f"The public page is not enabled: {reason}")
             return EXIT_FAILED
+        caa_refusal = self._caa_refusal(route.public_name, staging=staging)
+        if caa_refusal is not None:
+            print(f"The public page is not enabled: {caa_refusal}")
+            if self.switch.settings.recorded_on():
+                print("The page that is on stays on.")
+            return EXIT_FAILED
         if self.switch.settings.recorded_on() and not self.switch.close():
             print("The public page is not enabled: the page that was on could not be closed first.")
             return EXIT_FAILED
@@ -108,6 +114,14 @@ class PublicWebEnable:
         if staging:
             print("Its certificate is from the staging service: every browser warns about it.")
         return EXIT_OK
+
+    def _caa_refusal(self, name: str, *, staging: bool) -> str | None:
+        """Why the name's CAA records do not let this node alone have its certificate."""
+        try:
+            self.certificate.check_caa(name, staging=staging)
+        except FAILURES as error:
+            return str(error) or type(error).__name__
+        return None
 
     def _open(self, name: str, box: str, *, staging: bool) -> str | None:
         """Every step; the sentence of the first failure, or None."""

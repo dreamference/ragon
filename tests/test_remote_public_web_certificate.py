@@ -21,7 +21,9 @@ from dreamference.remote.remote_public_acme_http import MAX_BODY, UrllibTranspor
 from dreamference.remote.remote_public_acme_no_redirect import _NoRedirect
 from dreamference.remote.remote_public_acme_response import AcmeResponse
 from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_public_web_caa import CaaRecord, wanted
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
+from dreamference.remote.remote_public_web_notice import TEXT_LIMIT
 from dreamference.remote.remote_public_web_rules import DAY_S
 from dreamference.remote.remote_public_web_store import STATE_FIELDS, TOKEN, PublicWebStore
 from dreamference.remote.remote_settings import ACME_PRODUCTION, ACME_STAGING
@@ -43,6 +45,7 @@ class Rig:
         self.airgap = "off"
         self.authority = StandInAuthority(self.fetch, lambda: self.now)
         self.slept: list[float] = []
+        self.caa = [wanted(f"{BASE}/acct/1")]
         self.certificate = PublicWebCertificate(
             self.store,
             self.authority,
@@ -51,6 +54,7 @@ class Rig:
             sleep=self.slept.append,
             directory=DIRECTORY,
         )
+        self.certificate.read_caa = lambda name: self.caa
 
     def fetch(self, name: str, token: str) -> str | None:
         """What the box's port 80 route returns for the challenge path: the node's challenge file."""
@@ -311,10 +315,10 @@ def test_an_unreadable_or_unknown_level_counts_as_on(rig: Rig, answer: object) -
 def test_a_certificate_is_kept_until_a_third_of_its_life_remains(rig: Rig) -> None:
     rig.certificate.obtain(NAME)
     before = rig.store.serving(NAME, staging=False)
-    calls = len(rig.authority.log)
+    orders = len(rig.authority.csrs)
     rig.now += 59 * DAY_S
     assert rig.certificate.renew_if_due(NAME) == "kept"
-    assert len(rig.authority.log) == calls
+    assert len(rig.authority.csrs) == orders  # only the account is asked, for the CAA records
     rig.now += 2 * DAY_S  # 61 days of 90: less than a third remains
     assert rig.certificate.renew_if_due(NAME) == "renewed"
     after = rig.store.serving(NAME, staging=False)
@@ -492,25 +496,114 @@ def test_a_malformed_http_reply_is_an_authority_failure_not_a_crash(monkeypatch)
 # -- the CAA records (#7188) ------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: a renewal does not ask for the CAA records")
 def test_a_renewal_is_refused_while_the_caa_records_are_missing(rig: Rig) -> None:
     rig.certificate.obtain(NAME)
     kept = rig.store.serving(NAME, staging=False)
     rig.now += 70 * DAY_S
     orders = len(rig.authority.csrs)
-    rig.certificate.read_caa = lambda name: [[]]
+    rig.caa = [[]]
     assert rig.certificate.renew_if_due(NAME) == "failed"
     assert len(rig.authority.csrs) == orders
     assert rig.store.serving(NAME, staging=False) == kept
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: no run looks at the CAA records")
 def test_every_run_looks_at_the_caa_records_and_status_warns_at_once(rig: Rig) -> None:
     rig.certificate.obtain(NAME)
-    rig.certificate.read_caa = lambda name: [[]]
+    rig.caa = [[]]
     assert rig.certificate.renew_if_due(NAME) == "kept"
     report = rig.certificate.report(NAME)
     assert report is not None
     said = "\n".join(report.lines)
     assert f"accounturi={BASE}/acct/1" in said and 'issuewild ";"' in said
     assert "stays on" in said
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (lambda right: [], "does not have the two CAA records yet"),
+        (lambda right: right[:1], "has other CAA records"),
+        (lambda right: right[1:], "has other CAA records"),
+        (lambda right: wanted(f"{BASE}/acct/2"), "has other CAA records"),
+        (lambda right: [*right, CaaRecord(0, "issue", "ca.example")], "has other CAA records"),
+        (lambda right: [CaaRecord(0, "issue", "letsencrypt.org"), right[1]], "has other CAA"),
+        (lambda right: [CaaRecord(0, "CNAME", "")], "is an alias (CNAME)"),
+    ],
+)
+def test_one_name_server_with_other_records_refuses_the_order(rig: Rig, change, said) -> None:
+    right = wanted(f"{BASE}/acct/1")
+    rig.caa = [right, change(right)]
+    with pytest.raises(PublicRouteError, match=re.escape(said)) as refused:
+        rig.certificate.obtain(NAME)
+    assert f'{NAME}. CAA 0 issuewild ";"' in str(refused.value)
+    assert rig.authority.csrs == [] and rig.store.serving(NAME, staging=False) is None
+
+
+def test_spaces_and_the_order_of_parameters_do_not_matter(rig: Rig) -> None:
+    value = f"LetsEncrypt.org ;accounturi = {BASE}/acct/1;  validationmethods=http-01;"
+    rig.caa = [[CaaRecord(0, "issuewild", ";"), CaaRecord(0, "issue", value)]]
+    assert rig.certificate.obtain(NAME)
+
+
+def test_the_caa_notice_goes_out_at_once_then_daily_and_ends_with_the_repair(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    rig.caa = [[]]
+    rig.certificate.renew_if_due(NAME)
+    notice = rig.certificate.report(NAME).caa_notice
+    assert notice and "stays on" in notice and len(notice) < TEXT_LIMIT
+    rig.certificate.notice_sent(NAME, caa=True)
+    rig.certificate.renew_if_due(NAME)
+    assert rig.certificate.report(NAME).caa_notice is None
+    rig.now += DAY_S
+    assert rig.certificate.report(NAME).caa_notice == notice
+    rig.caa = [wanted(f"{BASE}/acct/1")]
+    assert rig.certificate.renew_if_due(NAME) == "kept"
+    report = rig.certificate.report(NAME)
+    assert report.caa_notice is None and "CAA" not in "".join(report.lines)
+
+
+def test_records_that_cannot_be_read_refuse_a_renewal_but_are_not_called_missing(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+
+    def unreadable(name):
+        raise PublicRouteError("no name server answered")
+
+    rig.certificate.read_caa = unreadable
+    assert rig.certificate.renew_if_due(NAME) == "kept"
+    report = rig.certificate.report(NAME)
+    assert report.caa_notice is None
+    assert "could not be checked (no name server answered)" in "".join(report.lines)
+    rig.now += 70 * DAY_S
+    assert rig.certificate.renew_if_due(NAME) == "failed"
+
+
+def test_airgapped_asks_no_name_server(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    asked: list[str] = []
+    rig.certificate.read_caa = asked.append
+    rig.airgap = "on"
+    assert rig.certificate.renew_if_due(NAME) == "kept" and asked == []
+
+
+def test_the_timers_run_sends_the_caa_notice_once_a_day(rig: Rig) -> None:
+    from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+
+    sent: list[str] = []
+
+    class Notice:
+        def send(self, text):
+            sent.append(text)
+            return True
+
+    class Settings:
+        def read(self):
+            return NAME, False
+
+        def recorded_on(self):
+            return False
+
+    rig.certificate.obtain(NAME)
+    rig.caa = [[]]
+    admin = PublicWebAdmin(rig.certificate, Settings(), Notice())
+    assert (admin.renew(), admin.renew()) == (0, 0)
+    assert len(sent) == 1 and "CAA" in sent[0]

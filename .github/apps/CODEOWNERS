@@ -1805,6 +1805,10 @@
 /dreamference/remote/remote_public_web_name.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_name.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_launchd.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_caa.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_caa_error.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_dns.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_dns_answer.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_settings.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_timer.py @dreamference/nodes @dreamference/security
@@ -2000,6 +2004,7 @@
 /tests/test_hooks_certificate_journal.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_admin_branches.py @dreamference/nodes @dreamference/security
 /tests/test_cloud_store_write_failure.py @dreamference/models @dreamference/nodes
+/tests/test_remote_public_web_dns.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_timer.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_box_log.py @dreamference/nodes @dreamference/security
@@ -2475,6 +2480,7 @@
 /runs/4786.sh                                  @dreamference/release
 /runs/4788.sh                                  @dreamference/release
 /runs/4792.sh                                  @dreamference/release
+/runs/7188.sh                                  @dreamference/release
 /ragon-rs/web/src/public_log.rs                @dreamference/web
 /runs/5032.sh                                    @dreamference/quality
 /runs/4882.sh @dreamference/quality

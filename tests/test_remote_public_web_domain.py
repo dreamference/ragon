@@ -15,6 +15,7 @@ import pytest
 from dreamference.remote import remote_public_web_domain as domain
 from dreamference.remote.remote_public_acme_error import AcmeError
 from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_public_web_caa import wanted
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
 from dreamference.remote.remote_public_web_domain import (
     DomainRefusedError,
@@ -58,6 +59,7 @@ class Rig:
             sleep=lambda _s: None,
             directory=f"{BASE}/directory",
         )
+        self.certificate.read_caa = lambda name: [wanted(f"{BASE}/acct/1")]
         self.names = PublicNames(
             self.store,
             self.certificate,

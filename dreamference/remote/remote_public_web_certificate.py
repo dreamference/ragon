@@ -9,6 +9,9 @@ Ties the ACME client (`remote_public_acme`), the folders (`remote_public_web_sto
 - An expired certificate is never removed: `ragon web` keeps serving it (owner answer Q110), the
   record says `expired`, and `notice` returns the text for the node's notice channel once at
   expiry and once a day after, until a valid certificate is in use.
+- Both ask the name servers first and refuse while the name lacks the two CAA records that let only
+  this node's ACME account have a certificate (`remote_public_web_caa`). Every timer run asks, also
+  when no renewal is due; a page that is on stays on, and `report` says what is missing.
 - Both refuse to reach the authority at `/airgapped on`, and when the level cannot be read (PW-27).
 
 The admin command, the banner and the notice channel are later rows (PW9, PW6); this module gives
@@ -32,8 +35,12 @@ from dreamference.remote.remote_public_acme_http import UrllibTransport
 from dreamference.remote.remote_public_acme_issued import IssuedCertificate
 from dreamference.remote.remote_public_acme_transport import AcmeTransport
 from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_public_web_caa import CaaRecord, require
+from dreamference.remote.remote_public_web_caa_error import PublicWebCaaError
+from dreamference.remote.remote_public_web_dns import PublicWebDns
 from dreamference.remote.remote_public_web_report import CertificateReport
 from dreamference.remote.remote_public_web_rules import (
+    DAY_S,
     LEVEL_EXPIRED,
     CertificateWindow,
     banner_text,
@@ -46,6 +53,7 @@ from dreamference.remote.remote_public_web_store import PublicWebStore
 
 AIRGAPPED_OFF: Final[str] = "off"
 ERROR_LIMIT: Final[int] = 200
+RENEW_COMMAND: Final[str] = "ragon-admin web public renew"
 
 
 class PublicWebCertificate:
@@ -67,6 +75,7 @@ class PublicWebCertificate:
         self.clock = clock
         self.sleep = sleep
         self.directory = directory
+        self.read_caa: Callable[[str], list[list[CaaRecord]]] = PublicWebDns().caa
 
     # -- reading the kept certificate -------------------------------------------------------------
 
@@ -95,8 +104,8 @@ class PublicWebCertificate:
         if current != AIRGAPPED_OFF:
             raise PublicRouteError("/airgapped is on: the authority is not asked")
 
-    def obtain(self, name: str, *, staging: bool = False) -> IssuedCertificate:
-        """Gets a certificate for `name` and installs it, replacing the kept one only on success."""
+    def _permitted_client(self, name: str, *, staging: bool) -> AcmeClient:
+        """A client whose account the name's CAA records let in; raises when they do not."""
         self._refuse_when_airgapped()
         self.store.prepare(name, staging=staging)
         client = AcmeClient(
@@ -106,6 +115,43 @@ class PublicWebCertificate:
             self.sleep,
             self.clock,
         )
+        require(name, client.register(), self.read_caa(name))
+        return client
+
+    def check_caa(self, name: str, *, staging: bool = False) -> None:
+        """Raises unless every name server holds exactly the two CAA records; the result is kept."""
+        fault: list[str] | None = None
+        unread: str | None = None
+        try:
+            self._permitted_client(name, staging=staging)
+        except PublicWebCaaError as error:
+            fault = [error.fault, *error.records]
+            raise
+        except (AcmeError, PublicRouteError, OSError, ValueError) as error:
+            unread = str(error)[:ERROR_LIMIT]
+            raise
+        finally:
+            self._record_caa(name, fault, unread, staging=staging)
+
+    def _record_caa(
+        self, name: str, fault: list[str] | None, unread: str | None, *, staging: bool
+    ) -> None:
+        """Keeps what the last look found; records that cannot be read leave an earlier fault."""
+        try:
+            if self.store.serving(name, staging=staging) is None:
+                return
+            record: dict[str, Any] = dict(self.store.state(name, staging=staging) or {})
+            record["caa_unread"] = unread
+            if unread is None:
+                record["caa_fault"] = fault
+                record["caa_notice"] = record.get("caa_notice") if fault else None
+            self.store.save_state(name, record, staging=staging)
+        except (PublicRouteError, OSError):
+            return  # as in `_record_failure`: the caller still says what it found
+
+    def obtain(self, name: str, *, staging: bool = False) -> IssuedCertificate:
+        """Gets a certificate for `name` and installs it, replacing the kept one only on success."""
+        client = self._permitted_client(name, staging=staging)
         issued = client.obtain(name, self.store)
         self.store.install(name, issued.key_pem, issued.chain_pem, staging=staging)
         now = int(self.clock())
@@ -133,15 +179,25 @@ class PublicWebCertificate:
         return window is None or renew_due(window, int(self.clock()))
 
     def renew_if_due(self, name: str, *, staging: bool = False) -> str:
-        """`kept`, `renewed`, `refused` (air-gapped) or `failed`; a failure keeps the old certificate."""
+        """`kept`, `renewed`, `refused` (air-gapped) or `failed`; a failure keeps the old certificate.
+
+        The CAA records are looked at on every run, also when the certificate is kept.
+        """
         now = int(self.clock())
         window = self._window(name, staging=staging)
-        if window is not None and not renew_due(window, now):
-            return "kept"
+        kept = window is not None and not renew_due(window, now)
         try:
             self._refuse_when_airgapped()
         except PublicRouteError:
-            return "refused"
+            return "kept" if kept else "refused"
+        try:
+            self.check_caa(name, staging=staging)
+        except (AcmeError, PublicRouteError, OSError, ValueError) as error:
+            if not kept:
+                self._record_failure(name, window, now, str(error), staging=staging)
+                return "failed"
+        if kept:
+            return "kept"
         try:
             self.obtain(name, staging=staging)
         except (AcmeError, PublicRouteError, OSError, ValueError) as error:
@@ -184,13 +240,53 @@ class PublicWebCertificate:
             notice = banner_text(state, name)
         return CertificateReport(
             state,
-            status_lines(window, now, name, renewal_failed=failed),
+            [
+                *status_lines(window, now, name, renewal_failed=failed),
+                *self._caa_lines(name, record),
+            ],
             banner_text(state, name),
             notice,
+            self._caa_notice(name, record, now),
         )
 
-    def notice_sent(self, name: str, *, staging: bool = False) -> None:
+    @staticmethod
+    def _caa_fault(record: dict[str, Any]) -> list[str] | None:
+        """The sentence and the two records of the last look; None when nothing was wrong."""
+        fault = record.get("caa_fault")
+        usable = isinstance(fault, list) and fault and all(isinstance(line, str) for line in fault)
+        return fault if usable else None
+
+    @classmethod
+    def _caa_lines(cls, name: str, record: dict[str, Any]) -> list[str]:
+        """What `status` says about the CAA records; nothing while they are right."""
+        lines = []
+        if fault := cls._caa_fault(record):
+            lines = [
+                f"WARNING: {fault[0]} The page stays on, but its certificate is not renewed. "
+                f"Add these, then run `{RENEW_COMMAND}`:",
+                *(f"  {line}" for line in fault[1:]),
+            ]
+        if isinstance(unread := record.get("caa_unread"), str):
+            lines.append(
+                f"WARNING: the CAA records of {name} could not be checked ({unread}). "
+                "The certificate is not renewed until they can be."
+            )
+        return lines
+
+    @classmethod
+    def _caa_notice(cls, name: str, record: dict[str, Any], now: int) -> str | None:
+        """The notice about the CAA records: at once, then once a day while they are wrong."""
+        last = record.get("caa_notice")
+        sent = isinstance(last, int) and not isinstance(last, bool) and 0 <= now - last < DAY_S
+        if sent or cls._caa_fault(record) is None:
+            return None
+        return (
+            f"The CAA records of {name} are missing or different. The public page stays on, but its "
+            "certificate is not renewed. `ragon-admin web public status` shows the two records to add."
+        )
+
+    def notice_sent(self, name: str, *, staging: bool = False, caa: bool = False) -> None:
         """Records that today's notice went out (so the next is a day later)."""
         record: dict[str, Any] = dict(self.store.state(name, staging=staging) or {})
-        record["last_notice"] = int(self.clock())
+        record["caa_notice" if caa else "last_notice"] = int(self.clock())
         self.store.save_state(name, record, staging=staging)

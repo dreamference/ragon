@@ -64,6 +64,9 @@ STATE_FIELDS: Final[tuple[str, ...]] = (
     "renewal_failed",
     "last_error",
     "last_notice",
+    "caa_fault",
+    "caa_unread",
+    "caa_notice",
 )
 
 

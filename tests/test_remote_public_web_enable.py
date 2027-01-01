@@ -68,6 +68,10 @@ def serving_pem(name: str = NAME) -> bytes:
     ) + certificate.public_bytes(encoding)
 
 
+def caa_is_right(name: str, *, staging: bool = False) -> None:
+    """The name has both CAA records."""
+
+
 class Page(Node):
     """A primary with a route, one account and a switch that is on; every step is recorded."""
 
@@ -109,6 +113,7 @@ class Page(Node):
 
         class Certificate:
             due_now = True
+            check_caa = staticmethod(caa_is_right)
 
             def due(self, name, *, staging=False):
                 return self.due_now
@@ -301,7 +306,6 @@ def test_an_acceptance_of_another_text_or_through_a_link_asks_again(tmp_path: Pa
 # -- opening ----------------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: enable does not ask for the CAA records")
 @pytest.mark.parametrize("was_on", [False, True])
 def test_enable_refuses_a_name_without_the_nodes_caa_record(page: Page, capsys, was_on) -> None:
     records = [

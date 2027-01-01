@@ -11,6 +11,7 @@ class CertificateReport:
     lines: list[str]
     banner: str | None
     notice: str | None
+    caa_notice: str | None = None
 
 
 __all__ = ["CertificateReport"]
