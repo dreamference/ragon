@@ -102,10 +102,11 @@ fn repositories_under(root: &Path, found: &mut Vec<PathBuf>) -> Result<(), Strin
         for entry in entries(&dir)? {
             let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
             let name = entry.file_name();
-            // The file systems of Windows and macOS find `.git` under any case.
+            // Git can find repository entries under any case on case-insensitive disks.
             dot_git |= name.eq_ignore_ascii_case(".git");
-            store |= name == "objects" && holds_objects(&entry.path())?;
-            store |= name == "refs" && ["heads", "tags", "remotes"].iter().any(|kind| entry.path().join(kind).is_dir());
+            store |= name.eq_ignore_ascii_case("objects") && holds_objects(&entry.path())?;
+            store |= name.eq_ignore_ascii_case("refs")
+                && ["heads", "tags", "remotes"].iter().any(|kind| entry.path().join(kind).is_dir());
             if entry.file_type().map_err(|err| format!("{}: {err}", entry.path().display()))?.is_dir() {
                 below.push(entry.path());
             }
@@ -201,7 +202,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6947"]
     fn a_bare_repository_with_mixed_case_store_names_is_found() {
         let root = std::env::temp_dir().join(format!("ragon-safegit-store-case-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
