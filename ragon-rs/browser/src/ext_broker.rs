@@ -840,12 +840,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6954: the fixture can inherit the setup broker's lock"]
     fn a_dead_socket_inherited_across_a_fork_is_still_stale_and_replaced() {
         let home = tempfile::tempdir().unwrap();
-        let broker = Broker::bind(home.path()).unwrap();
-        let _inherited_setup_lock = broker._lock.try_clone().unwrap();
-        drop(broker);
+        // Create the stale socket directly. A setup broker would hold a lock
+        // that a concurrent fork could keep after dropping that broker.
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(broker_dir(home.path())).unwrap();
         let path = socket_path(home.path());
         let sock = bind_dead_socket(&path);
         let _inherited_by_concurrent_fork = sock.try_clone().unwrap();
