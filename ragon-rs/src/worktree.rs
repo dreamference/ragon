@@ -602,7 +602,7 @@ fn held_by(session: &Session) -> Option<HeldBy> {
     } else if session.source.exists() {
         repositories_left_by(&session.source, &session.checkout)
     } else {
-        // The repository is gone too: only the session's own folder is left to remove.
+        // The commit check handles a repository we cannot locate.
         return None;
     };
     let last = format!("Then: ragon worktree discard {}", session.id);
@@ -704,9 +704,9 @@ fn left_with_commits(session: &Session) -> Option<HeldBy> {
 /// Not those that its base, a tag or a branch that is not a session's has too.
 fn own_commits(session: &Session) -> Result<Vec<(String, String)>, String> {
     let repository = repository_of(session);
-    // Without the repository, only the session's own folder is left to remove.
+    // A moved repository can still hold the session's commits even if its checkout is gone.
     if !repository.exists() {
-        return Ok(Vec::new());
+        return Err(moved_hint(session).unwrap_or_else(|| format!("could not locate the repository of session {}", session.id)));
     }
     let read = |args: &[&str]| {
         git_text(&repository, args)
@@ -949,12 +949,18 @@ fn repository_of(session: &Session) -> PathBuf {
 
 /// What to do about a checkout git cannot read because its repository is not where it was.
 fn moved_hint(session: &Session) -> Option<String> {
-    (session.checkout.is_dir() && !session.source.exists()).then(|| {
-        format!(
-            "Its repository is no longer at {}. If you moved it, run this in its new folder: git worktree repair {}",
-            session.source.display(),
-            session.checkout.display()
-        )
+    (!session.source.exists()).then(|| {
+        let source = session.source.display();
+        let checkout = session.checkout.display();
+        let steps = if session.checkout.is_dir() {
+            format!("If you moved it, run git worktree repair in its new folder. If it was deleted, copy any remaining files you need from {checkout} and restore the repository from a backup before retrying")
+        } else {
+            format!(
+                "Move the original repository back to that path, or restore it there from a backup. Then run ragon worktree discard {} to keep its commits and clear the session record",
+                session.id
+            )
+        };
+        format!("Its repository is no longer at {source}. {steps}")
     })
 }
 
@@ -2635,7 +2641,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6676"]
     fn a_missing_source_and_checkout_keep_the_session_record() {
         let fixture = Fixture::new("source-and-checkout-gone");
         let (home, repo) = (fixture.home(), fixture.repo());
