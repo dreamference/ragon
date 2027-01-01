@@ -10,7 +10,7 @@ source "$RUN_REPO/runs/common.bash"
 start_run 6499 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 cd "$fixture"
 cp "$RUN_REPO/ragon-rs/src/worktree.rs" .
-cp -R "$RUN_REPO/ragon-rs/safegit" .
+copy_source ragon-rs/{airgapped,automations,automations-sched,log,node-locator,node-package,primary-store,safegit,supervisor,telemetry-store}
 printf 'mod worktree;\n' > lib.rs
 
 # Use the release's real home-directory utilities in the isolated worktree crate.
@@ -40,7 +40,9 @@ path = "lib.rs"
 
 [dependencies]
 codex-utils-home-dir = { workspace = true }
-ragon-safegit = { path = "safegit" }
+ragon-automations-sched = { path = "source/ragon-rs/automations-sched" }
+ragon-safegit = { path = "source/ragon-rs/safegit" }
+ragon-supervisor = { path = "source/ragon-rs/supervisor" }
 chrono = "0.4.43"
 libc = "0.2.182"
 rand = "0.9"
@@ -52,7 +54,18 @@ toml_edit = "0.24.0"
 
 [workspace]
 members = ["codex-rs/utils/home-dir", "codex-rs/utils/absolute-path"]
-exclude = ["safegit"]
+exclude = [
+    "source/ragon-rs/airgapped",
+    "source/ragon-rs/automations",
+    "source/ragon-rs/automations-sched",
+    "source/ragon-rs/log",
+    "source/ragon-rs/node-locator",
+    "source/ragon-rs/node-package",
+    "source/ragon-rs/primary-store",
+    "source/ragon-rs/safegit",
+    "source/ragon-rs/supervisor",
+    "source/ragon-rs/telemetry-store",
+]
 
 [workspace.package]
 version = "0.0.0"
