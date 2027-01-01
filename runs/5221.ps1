@@ -8,7 +8,12 @@ Invoke-IssueRun '5221' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
     $env:CARGO_INCREMENTAL = '0'
     $editor = 'an_editor_named_without_a_folder_does_not_come_from_the_project'
     $manifest = Join-Path $checkout 'ragon-rs/automations-cli/Cargo.toml'
+    # ragon-rs is part of a workspace only in the launcher's export; cargo finds no root above this crate.
+    $member = Join-Path $checkout 'ragon-rs/Cargo.toml'
+    $aside = Join-Path $fixture 'ragon-rs.Cargo.toml'
+    Move-Item -LiteralPath $member -Destination $aside
     Invoke-Logged 'automations.log' cargo.exe @('test', '--manifest-path', $manifest, '--test', 'cli', '--', '--exact', $editor)
+    Move-Item -LiteralPath $aside -Destination $member
     Assert-CargoPass 'automations.log' $editor
 
     $prepare = Join-Path $fixture 'prepare.py'
