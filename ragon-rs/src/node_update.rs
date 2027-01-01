@@ -645,6 +645,23 @@ impl CommandHost<'_> {
             .with_context(|| format!("could not run {}", self.install.ragon().display()))?;
         Ok(output)
     }
+
+    /// Runs `server <args>` and reads its answer. While an interrupted swap is on record, the kept
+    /// old launcher is asked when the one in `current` gives none: that one may be why it is settled.
+    fn answer<T>(&self, args: &[&str], read: impl Fn(std::process::Output) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let answer = self.server(args).and_then(&read);
+        let kept = self.install.previous().join("bin/ragon.exe");
+        match answer {
+            Err(error) if self.install.root.join(SWAP_RECORD).is_file() && kept.is_file() => std::process::Command::new(&kept)
+                .arg("server")
+                .args(args)
+                .output()
+                .map_err(Into::into)
+                .and_then(read)
+                .map_err(|again| anyhow::anyhow!("{error:#}; and with {}: {again:#}", kept.display())),
+            answer => answer,
+        }
+    }
 }
 
 impl CommandHost<'_> {
@@ -690,19 +707,19 @@ impl NodeHost for CommandHost<'_> {
         if let Some(jobs) = &jobs {
             args.extend(["--jobs-dir", jobs.as_str()]);
         }
-        let output = self.server(&args)?;
-        if !output.status.success() {
-            bail!("{}", job_list_error(&String::from_utf8_lossy(&output.stderr)));
-        }
-        count_in_flight(&String::from_utf8_lossy(&output.stdout))
+        self.answer(&args, |output| {
+            if !output.status.success() {
+                bail!("{}", job_list_error(&String::from_utf8_lossy(&output.stderr)));
+            }
+            count_in_flight(&String::from_utf8_lossy(&output.stdout))
+        })
     }
 
     fn stop(&self) -> anyhow::Result<()> {
         let state = self.install.state_dir.display().to_string();
-        let output = self.server(&["stop", "--name", &self.install.service, "--state-dir", &state])?;
-        if !output.status.success() {
-            bail!("ragon server stop: {}", String::from_utf8_lossy(&output.stderr).trim())
-        }
+        self.answer(&["stop", "--name", &self.install.service, "--state-dir", &state], |output| {
+            succeeded(output).map_err(|error| anyhow::anyhow!("ragon server stop: {error}"))
+        })?;
         #[cfg(windows)]
         stop_advisor()?;
         Ok(())
@@ -2179,7 +2196,6 @@ mod tests {
     /// Tracker #6610, the real host: an update was cut off with its new tree in `current`.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6610"]
     fn an_interrupted_update_is_recovered_when_the_new_launcher_does_not_work() {
         let cut_off = |name: &str, kept_jobs: &str| {
             let install = running_node(name);
