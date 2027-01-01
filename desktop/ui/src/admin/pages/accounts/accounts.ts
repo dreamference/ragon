@@ -342,6 +342,19 @@ function parseOptionalInt(raw: string, max: number): number | undefined {
   return n;
 }
 
+/** A field of a save whose result the last read list may not show: the save is running, or its answer was lost. */
+export interface OpenField { action: string; target: unknown; field: string; save: Inputs; lost: boolean }
+
+export function fieldsOfSave({ action, inputs }: Request): OpenField[] {
+  const { name, group, ...fields } = inputs;
+  return Object.keys(fields).map(field => ({ action, target: name ?? group, field, save: inputs, lost: false }));
+}
+
+/** The open fields of one person's limits or of one group. */
+export function openFieldsOf(open: readonly OpenField[], action: string, target: string): string[] {
+  return open.filter(entry => entry.action === action && entry.target === target).map(entry => entry.field);
+}
+
 /** What the person form changed: the limits typed in for this person and not saved yet. */
 export interface LimitEdits { username: string; sessions?: string; tokensPerDay?: string }
 
@@ -363,23 +376,26 @@ export function unsavedLimit(raw: string | undefined, saved: number | null): str
   return raw !== undefined && (raw.trim() ? Number(raw) : null) === saved ? undefined : raw;
 }
 
-/** The edits a save leaves: those typed for somebody else, or changed again while it ran. */
-export function unsavedLimitEdits(edits: LimitEdits, username: string, saved: LimitPair): LimitEdits {
+/** The edits a save leaves: those typed for somebody else, changed again while it ran, or of a field still open. */
+export function unsavedLimitEdits(edits: LimitEdits, username: string, saved: LimitPair, open: readonly string[] = []): LimitEdits {
   if (edits.username !== username) return edits;
-  return { username, sessions: unsavedLimit(edits.sessions, saved.sessions), tokensPerDay: unsavedLimit(edits.tokensPerDay, saved.tokensPerDay) };
+  const left = (limit: keyof LimitPair) => (open.includes(limit) ? edits[limit] : unsavedLimit(edits[limit], saved[limit]));
+  return { username, sessions: left("sessions"), tokensPerDay: left("tokensPerDay") };
 }
 
 /**
  * The edits after typing in one limit. One put back to its saved value is no edit any more, so the next read shows
- * what the node has; while a save of that limit is running the saved value is open, and what is typed stays.
+ * what the node has; while a save of that limit is open the saved value is not known, and what is typed stays.
  */
-export function typeLimit(edits: LimitEdits, limit: keyof LimitPair, raw: string, saved: LimitPair, saving?: Inputs): LimitEdits {
+export function typeLimit(edits: LimitEdits, limit: keyof LimitPair, raw: string, saved: LimitPair, open: readonly string[]): LimitEdits {
   const typed = { ...edits, [limit]: raw };
-  if (saving?.name === edits.username && limit in saving) return typed;
-  return { ...typed, [limit]: unsavedLimitEdits(typed, edits.username, saved)[limit] };
+  return { ...typed, [limit]: unsavedLimitEdits(typed, edits.username, saved, open)[limit] };
 }
 
-/** Sends only the limits that were changed: one left out stays as it is, null clears it. */
+/**
+ * Sends only the limits that were changed: one left out stays as it is, null clears it. `resend` names the edited
+ * limits whose saved value is not known; they are sent also when they equal the last read one.
+ */
 export function userLimitsRequest(
   node: string,
   username: string,
@@ -387,26 +403,27 @@ export function userLimitsRequest(
   saved: LimitPair,
   sessionsRaw: string,
   tokensRaw: string,
+  resend: readonly string[] = [],
 ): Request {
   if (!users.includes(username)) throw new Error("user");
   const inputs: Inputs = { name: username };
   const sessions = parseOptionalInt(sessionsRaw, 64) ?? null;
   const tokens = parseOptionalInt(tokensRaw, 100_000_000) ?? null;
-  if (sessions !== saved.sessions) inputs.sessions = sessions;
-  if (tokens !== saved.tokensPerDay) inputs.tokensPerDay = tokens;
+  if (sessions !== saved.sessions || resend.includes("sessions")) inputs.sessions = sessions;
+  if (tokens !== saved.tokensPerDay || resend.includes("tokensPerDay")) inputs.tokensPerDay = tokens;
   return { node, action: "node.user.limits", inputs };
 }
 
 /** What the group form changed: ticked and unticked names, and the limits typed in; anything else was left alone. */
 export interface GroupEdits { ticks: Readonly<Record<string, boolean>>; sessions?: string; tokens?: string }
 
-/** Keep only changes that the group save left unsaved. */
-export function unsavedGroupEdits(edits: GroupEdits, saved: GroupEntry | undefined): GroupEdits {
+/** Keep only changes that the group save left unsaved, and those of a field still open. */
+export function unsavedGroupEdits(edits: GroupEdits, saved: GroupEntry | undefined, open: readonly string[] = []): GroupEdits {
   return {
-    ticks: Object.fromEntries(Object.entries(edits.ticks)
+    ticks: open.includes("members") ? edits.ticks : Object.fromEntries(Object.entries(edits.ticks)
       .filter(([name, checked]) => checked !== (saved?.members.includes(name) ?? false))),
-    sessions: unsavedLimit(edits.sessions, saved?.sessions ?? null),
-    tokens: unsavedLimit(edits.tokens, saved?.tokensPerDay ?? null),
+    sessions: open.includes("sessions") ? edits.sessions : unsavedLimit(edits.sessions, saved?.sessions ?? null),
+    tokens: open.includes("tokensPerDay") ? edits.tokens : unsavedLimit(edits.tokens, saved?.tokensPerDay ?? null),
   };
 }
 
@@ -422,22 +439,27 @@ export function groupDraft(saved: GroupEntry | undefined, edits: GroupEdits, use
   };
 }
 
-/** Sends only what was changed: a field left out stays as it is, an empty list or null clears it. */
+/**
+ * Sends only what was changed: a field left out stays as it is, an empty list or null clears it. An edit of an
+ * `open` field is sent also when it equals the last read value.
+ */
 export function groupSetRequest(
   node: string,
   group: string,
   saved: GroupEntry | undefined,
   edits: GroupEdits,
   users: readonly string[],
+  open: readonly string[] = [],
 ): Request {
   if (!GROUP_NAME.test(group)) throw new Error("group");
   const inputs: Inputs = { group };
   const draft = groupDraft(saved, edits, users);
-  if (users.some(name => draft.members.includes(name) !== (saved?.members.includes(name) ?? false))) inputs.members = draft.members;
+  const membersOpen = open.includes("members") && Object.keys(edits.ticks).length > 0;
+  if (membersOpen || users.some(name => draft.members.includes(name) !== (saved?.members.includes(name) ?? false))) inputs.members = draft.members;
   const sessions = parseOptionalInt(draft.sessions, 64);
   const tokens = parseOptionalInt(draft.tokens, 100_000_000);
-  if (edits.sessions !== undefined && (sessions !== undefined || (saved?.sessions ?? null) !== null)) inputs.sessions = sessions ?? null;
-  if (edits.tokens !== undefined && (tokens !== undefined || (saved?.tokensPerDay ?? null) !== null)) inputs.tokensPerDay = tokens ?? null;
+  if (edits.sessions !== undefined && (sessions !== undefined || open.includes("sessions") || (saved?.sessions ?? null) !== null)) inputs.sessions = sessions ?? null;
+  if (edits.tokens !== undefined && (tokens !== undefined || open.includes("tokensPerDay") || (saved?.tokensPerDay ?? null) !== null)) inputs.tokensPerDay = tokens ?? null;
   return { node, action: "node.group.set", inputs };
 }
 

@@ -376,7 +376,7 @@ describe("Admin Accounts page buttons", () => {
     return { state: { ...state, invites: [{ id: "inv1", role: "user" }], held: new Promise(resolve => { answer = resolve; }) }, answer: () => answer() };
   }
 
-  it.fails("keeps a limit typed back while its save is running when the answer is lost (bug #6916)", async () => {
+  it("keeps a limit typed back while its save is running when the answer is lost (bug #6916)", async () => {
     const { state, answer } = holding({ ...bobWithLimits(), lost: "written" });
     const n = await open(state);
     await select("bob");
@@ -393,7 +393,7 @@ describe("Admin Accounts page buttons", () => {
     expect(n.received[2]).toEqual({ action: "node.user.limits", inputs: { name: "bob", sessions: 3 } });
   });
 
-  it.fails("sends a limit typed back after the answer to its save was lost, before the list is read (bug #6916)", async () => {
+  it("sends a limit typed back after the answer to its save was lost, before the list is read (bug #6916)", async () => {
     const state: State = { ...bobWithLimits(), lost: "written" };
     const n = await open(state);
     await select("bob");
@@ -566,7 +566,7 @@ describe("Admin Accounts page buttons", () => {
     ["member tick", (f: CrewForm) => press(f.ana), (f: CrewForm) => press(f.ana), { members: ["root"] }, ["3", false]],
   ] as const;
 
-  it.fails.each(putBack)("keeps a group %s put back while its save is running when the answer is lost (bug #6998)", async (_, edit, back, sent, shown) => {
+  it.each(putBack)("keeps a group %s put back while its save is running when the answer is lost (bug #6998)", async (_, edit, back, sent, shown) => {
     const { state, answer } = holding({ ...fresh(), groups: [crew], lost: "written" });
     const n = await open(state);
     const form = await crewForm();
@@ -584,7 +584,7 @@ describe("Admin Accounts page buttons", () => {
     expect(state.groups[0]).toMatchObject(crew);
   });
 
-  it.fails.each(putBack)("sends a group %s put back after the answer to its save was lost, before the list is read (bug #6998)", async (_, edit, back, sent, shown) => {
+  it.each(putBack)("sends a group %s put back after the answer to its save was lost, before the list is read (bug #6998)", async (_, edit, back, sent, shown) => {
     const state: State = { ...fresh(), groups: [crew], lost: "written" };
     const n = await open(state);
     const form = await crewForm();
@@ -598,7 +598,7 @@ describe("Admin Accounts page buttons", () => {
     expect(form.shown()).toEqual(shown);
   });
 
-  it.fails("sends a group limit emptied again after the answer to its save was lost (bug #6998)", async () => {
+  it("sends a group limit emptied again after the answer to its save was lost (bug #6998)", async () => {
     const state: State = { ...fresh(), groups: [{ ...crew, sessions: null }], lost: "written" };
     const n = await open(state);
     const form = await crewForm();
@@ -629,7 +629,7 @@ describe("Admin Accounts page buttons", () => {
     expect(form.shown()).toEqual(["5", false]);
   });
 
-  it.fails.each(putBack)("keeps a group %s put back during a save after the name was typed anew (bug #6998)", async (_, edit, back, sent, shown) => {
+  it.each(putBack)("keeps a group %s put back during a save after the name was typed anew (bug #6998)", async (_, edit, back, sent, shown) => {
     const { state, answer } = holding({ ...fresh(), groups: [crew] });
     const n = await open(state);
     const form = await crewForm();

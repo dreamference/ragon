@@ -15,7 +15,7 @@ import {
   type SortState,
 } from "../../TableToolbar";
 import { clearsField } from "../../../../../shared/policy";
-import { inputRisk, needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request, type Session } from "../../transport";
+import { AdminRunOutcomeUnknown, inputRisk, needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request, type Session } from "../../transport";
 import {
   formatEpochUtc,
   groupRemoveRequest,
@@ -35,6 +35,8 @@ import {
   stopTargetRequest,
   limitsDraft,
   savedLimits,
+  fieldsOfSave,
+  openFieldsOf,
   typeLimit,
   unsavedGroupEdits,
   unsavedLimit,
@@ -46,6 +48,7 @@ import {
   type LimitEdits,
   type OpenInviteEntry,
   type RegularKeyEntry,
+  type OpenField,
 } from "./accounts";
 import { accountsText as text } from "./english";
 import { AccountDetail } from "./AccountDetail";
@@ -378,11 +381,12 @@ export function AccountsPage({
 
   const [resetChannel, setResetChannel] = useState("");
   const [limitEdits, setLimitEdits] = useState<LimitEdits>({ username: initialSelectedUser ?? "" });
-  /** The save of a person's limits the node has not answered yet. */
-  const savingLimits = useRef<Request["inputs"]>(undefined);
+  /** What was sent and the list may not show yet: an edit of such a field stays, also one equal to the listed value. */
+  const openFields = useRef<readonly OpenField[]>([]);
   const [groupName, setGroupName] = useState("");
   const [groupEdits, setGroupEdits] = useState<GroupEdits>({ ticks: {} });
-  const savingGroup = useRef<Request["inputs"]>(undefined);
+  /** The group the form names now, for an answer that arrives later. */
+  const namedGroup = useRef("");
   const [stopKind, setStopKind] = useState<"device" | "session">("device");
   const [stopTarget, setStopTarget] = useState("");
 
@@ -400,10 +404,30 @@ export function AccountsPage({
     setLimitEdits({ username: username ?? "" });
   }
 
+  /** Drops the edits that equal the list's values, except those of a field still open. */
+  function forgetUnchanged(list: AccountsSnapshot) {
+    const open = openFields.current;
+    const group = namedGroup.current;
+    setLimitEdits(prev => {
+      const account = list.users.find(u => u.username === prev.username);
+      return account ? unsavedLimitEdits(prev, account.username, account.limits, openFieldsOf(open, "node.user.limits", account.username)) : prev;
+    });
+    setGroupEdits(prev => unsavedGroupEdits(prev, list.groups.find(g => g.name === group), openFieldsOf(open, "node.group.set", group)));
+  }
+
+  /** Shows a list read after the answers in `lost` were lost: it says what those saves did. */
+  function showRead(next: AccountsSnapshot, lost: readonly OpenField[]) {
+    setSnapshot(next);
+    if (!lost.length) return;
+    openFields.current = openFields.current.filter(entry => !lost.includes(entry));
+    forgetUnchanged(next);
+  }
+
   const refresh = useCallback(() => run(async () => {
+    const lost = openFields.current.filter(entry => entry.lost);
     const next = await loadAccounts(transport, node.id);
     if (!next) throw new Error(text.unreadable);
-    setSnapshot(next);
+    showRead(next, lost);
     if (linksListed) setLinks(parseLinks(await transport.read(node.id, "node.sso.links", {}).catch(() => undefined)) ?? []);
     return next;
   }), [run, transport, node.id]);
@@ -435,13 +459,8 @@ export function AccountsPage({
       ...prev,
       users: prev.users.map(u => (u.username === account.username ? { ...u, limits: savedLimits(u.limits, sent) } : u)),
     });
-    setLimitEdits(prev => unsavedLimitEdits(prev, account.username, saved));
-  }
-
-  /** The node did not take the save: a limit typed back to its saved value meanwhile is no edit. */
-  function forgetUnchangedLimits(name: unknown) {
-    const account = snapshot?.users.find(u => u.username === name);
-    if (account) setLimitEdits(prev => unsavedLimitEdits(prev, account.username, account.limits));
+    const open = openFieldsOf(openFields.current, "node.user.limits", account.username);
+    setLimitEdits(prev => unsavedLimitEdits(prev, account.username, saved, open));
   }
 
   async function execute(item: Pending, proof?: string) {
@@ -451,10 +470,10 @@ export function AccountsPage({
     setRequired(false);
     setRefused(undefined);
     setBusy(true);
-    if (item.request.action === "node.user.limits") savingLimits.current = item.request.inputs;
+    const { action, inputs } = item.request;
+    if (action === "node.user.limits" || action === "node.group.set") openFields.current = [...openFields.current, ...fieldsOfSave(item.request)];
     const groupSave = item.request.action === "node.group.set" ? item.request.inputs : undefined;
     const groupBeforeSave = groupSave && snapshot?.groups.find(g => g.name === groupSave.group);
-    savingGroup.current = groupSave;
     try {
       await runAccountsMutation(transport, node.id, item, proof, {
         wasRequired: asked,
@@ -474,6 +493,9 @@ export function AccountsPage({
         onCommitted({ summary, once: oncePayload, job, clearSelectedUser }) {
           setMessage(summary);
           setProblem("");
+          // What the node took is known now, also for an earlier save of the same field.
+          const target = inputs.name ?? inputs.group;
+          openFields.current = openFields.current.filter(entry => entry.action !== action || entry.target !== target || !(entry.field in inputs));
           if (groupSave) {
             const saved = {
               name: String(groupSave.group),
@@ -490,13 +512,12 @@ export function AccountsPage({
                 ? prev.groups.map(g => g.name === saved.name ? saved : g)
                 : [...prev.groups, saved],
             });
-            if (savingGroup.current === groupSave) {
-              setGroupEdits(prev => unsavedGroupEdits(prev, saved));
-              savingGroup.current = undefined;
+            if (namedGroup.current === saved.name) {
+              const open = openFieldsOf(openFields.current, action, saved.name);
+              setGroupEdits(prev => unsavedGroupEdits(prev, saved, open));
             }
           }
           if (item.request.action === "node.user.limits") {
-            savingLimits.current = undefined;
             acknowledgeLimits(item.request.inputs);
           }
           if (clearSelectedUser) {
@@ -510,7 +531,7 @@ export function AccountsPage({
           }
         },
         onRefreshed(next, activeSelectedUser) {
-          setSnapshot(next);
+          showRead(next, openFields.current.filter(entry => entry.lost));
           if (linksListed) {
             transport.read(node.id, "node.sso.links", {})
               .then(raw => setLinks(parseLinks(raw) ?? []))
@@ -524,16 +545,19 @@ export function AccountsPage({
           setProblem(text.refreshFailed);
         },
         onActionFailed(error) {
+          // The node may have written it: the next read says so.
+          if (error instanceof AdminRunOutcomeUnknown) {
+            openFields.current = openFields.current.map(entry => (entry.save === inputs ? { ...entry, lost: true } : entry));
+          }
           setProblem(failure(error));
         },
       });
     } finally {
-      if (groupSave && savingGroup.current === groupSave) {
-        setGroupEdits(prev => unsavedGroupEdits(prev, groupBeforeSave));
-        savingGroup.current = undefined;
+      // Still open and not lost: the node wrote nothing, so a field put back to its listed value is no edit.
+      if (openFields.current.some(entry => entry.save === inputs && !entry.lost)) {
+        openFields.current = openFields.current.filter(entry => entry.save !== inputs);
+        if (snapshot) forgetUnchanged(snapshot);
       }
-      if (savingLimits.current) forgetUnchangedLimits(savingLimits.current.name);
-      savingLimits.current = undefined;
       setBusy(false);
     }
   }
@@ -557,7 +581,7 @@ export function AccountsPage({
   const group = groupDraft(savedGroup, groupEdits, usernames);
   function changeGroupLimit(field: "sessions" | "tokensPerDay", raw: string) {
     const key = field === "sessions" ? "sessions" : "tokens";
-    const value = savingGroup.current && field in savingGroup.current
+    const value = openFieldsOf(openFields.current, "node.group.set", groupName.trim()).includes(field)
       ? raw
       : unsavedLimit(raw, savedGroup?.[field] ?? null);
     setGroupEdits(prev => ({ ...prev, [key]: value }));
@@ -647,8 +671,8 @@ export function AccountsPage({
         : String(selectedAccount.effectiveLimits.tokensPerDay);
       const limits = limitsDraft(selectedAccount.limits, limitEdits);
       const changeLimit = (limit: keyof typeof selectedAccount.limits, raw: string) => {
-        const saving = savingLimits.current;
-        setLimitEdits(prev => typeLimit(prev, limit, raw, selectedAccount.limits, saving));
+        const open = openFieldsOf(openFields.current, "node.user.limits", selectedAccount.username);
+        setLimitEdits(prev => typeLimit(prev, limit, raw, selectedAccount.limits, open));
       };
       const chats = selectedAccount.channels.map(ch => ch.kind).join(", ") || text.noneValue;
       const hasDevicesOrSessions = selectedAccount.devices.length > 0 || selectedAccount.sessions.length > 0;
@@ -702,7 +726,9 @@ export function AccountsPage({
           <form onSubmit={event => {
             event.preventDefault();
             try {
-              const req = userLimitsRequest(node.id, selectedAccount.username, usernames, selectedAccount.limits, limits.sessions, limits.tokensPerDay);
+              const resend = openFieldsOf(openFields.current, "node.user.limits", selectedAccount.username)
+                .filter(field => limitEdits[field as keyof typeof limits] !== undefined);
+              const req = userLimitsRequest(node.id, selectedAccount.username, usernames, selectedAccount.limits, limits.sessions, limits.tokensPerDay, resend);
               dispatch(find("node.user.limits"), req);
             } catch {
               setProblem(text.failed);
@@ -905,7 +931,8 @@ export function AccountsPage({
       {find("node.group.set") && <form onSubmit={event => {
         event.preventDefault();
         try {
-          const req = groupSetRequest(node.id, groupName.trim(), savedGroup, groupEdits, usernames);
+          const req = groupSetRequest(node.id, groupName.trim(), savedGroup, groupEdits, usernames,
+            openFieldsOf(openFields.current, "node.group.set", groupName.trim()));
           dispatch(find("node.group.set"), req);
         } catch {
           setProblem(text.failed);
@@ -913,16 +940,16 @@ export function AccountsPage({
       }}>
         <label>{text.groupName} <input {...askAnchor("accounts", "node.group.set.group")} value={groupName} required onChange={e => {
           const next = e.target.value;
-          if (savingGroup.current && next.trim() !== savingGroup.current.group) savingGroup.current = undefined;
           // Edits belong to the saved group they were made on; another one shows as it was saved.
           if (snapshot.groups.find(g => g.name === next.trim()) !== savedGroup) setGroupEdits({ ticks: {} });
           setGroupName(next);
+          namedGroup.current = next.trim();
         }} autoComplete="off" /></label>
         <fieldset {...askAnchor("accounts", "node.group.set.members")}><legend>{text.groupMembers}</legend>
           {usernames.map(name => <label key={name}>
             <input data-ask-part="node.group.set.members" type="checkbox" checked={group.members.includes(name)} onChange={e => {
               const { checked } = e.target;
-              const keep = Array.isArray(savingGroup.current?.members)
+              const keep = openFieldsOf(openFields.current, "node.group.set", groupName.trim()).includes("members")
                 || checked !== (savedGroup?.members.includes(name) ?? false);
               setGroupEdits(prev => {
                 const ticks = { ...prev.ticks, [name]: checked };
