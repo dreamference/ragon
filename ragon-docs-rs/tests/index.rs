@@ -5129,6 +5129,57 @@ fn search_embeds_before_locking_a_collection() {
         .expect("a writer can acquire an exclusive lock during embedding");
 }
 
+/// A searcher keeps the vectors it read; a document that waits for its index again is no hit for them.
+#[test]
+fn a_document_that_waits_again_is_no_hit_of_the_kept_vectors() {
+    use ragon_docs::embed::Embed;
+
+    struct OneWay;
+    impl Embed for OneWay {
+        fn dim(&self) -> usize {
+            1
+        }
+        fn name(&self) -> &str {
+            "test"
+        }
+        fn embed(&self, _: &str) -> anyhow::Result<Vec<f32>> {
+            Ok(vec![1.0])
+        }
+    }
+
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let conn = ragon_docs::store::open_rw(&ragon_docs::config::db_path("documents")).unwrap();
+    conn.execute_batch(
+        "INSERT INTO documents(id, path, title, kind, size, mtime_ns, status)
+         VALUES (1, 'a.txt', 'A', 'text', 1, 0, 'ok');
+         INSERT INTO chunks(id, doc_id, ord, loc, heading, text)
+         VALUES (1, 1, 0, 'lines 1-1', '', 'the old text');",
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE chunks SET vector = ?",
+        [1.0f32.to_le_bytes().as_slice()],
+    )
+    .unwrap();
+    let mut searcher = Searcher::default();
+    searcher
+        .refresh(&[ragon_docs::collections::Collection::new("documents", home)])
+        .unwrap();
+    // No word of the question is in the text: only the vectors can find it.
+    let mut hits = || {
+        searcher
+            .search("kettle", 5, &Filters::default(), Some(&OneWay), 1.0)
+            .unwrap()
+            .hits
+            .len()
+    };
+    assert_eq!(hits(), 1);
+    conn.execute("UPDATE documents SET status = 'pending'", [])
+        .unwrap();
+    assert_eq!(hits(), 0, "the text of a pending document was shown");
+}
+
 #[test]
 fn search_releases_a_collection_before_waiting_for_the_next() {
     use rusqlite::Connection;

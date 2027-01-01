@@ -33,4 +33,5 @@ prove --test index a_failed_embed_worker_preserves_the_remembered_pdf
 prove --test index the_prompt_distinguishes_an_unreadable_index_from_a_pending_index
 prove --test index search_embeds_before_locking_a_collection
 prove --test index search_releases_a_collection_before_waiting_for_the_next
+prove --test index a_document_that_waits_again_is_no_hit_of_the_kept_vectors
 finish_run
