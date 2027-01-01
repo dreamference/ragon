@@ -32,6 +32,7 @@ import argparse
 import importlib.util
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -39,7 +40,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import ModuleType
 from typing import Final
@@ -306,8 +307,16 @@ def build_ragon_exec_command(ragon_bin: str, workdir: Path, prompt: str) -> list
     ]
 
 
-def completed_browser_tools(stream: str) -> tuple[str, ...]:
-    """Collect successful browser tool events from the launcher JSONL stream."""
+def completed_browser_tools(stream: str, page_code: str = "") -> tuple[str, ...]:
+    """Collect successful browser tool events from the launcher JSONL stream.
+
+    Args:
+        stream: The launcher's JSONL output.
+        page_code: Text only the served page holds; an event counts when its result shows it.
+
+    Returns:
+        The tool names, in order.
+    """
     tools: list[str] = []
     for line in stream.splitlines():
         try:
@@ -326,6 +335,7 @@ def completed_browser_tools(stream: str) -> tuple[str, ...]:
             and item.get("status") == TOOL_COMPLETED
             and isinstance(tool, str)
             and tool.startswith("browser_")
+            and page_code in json.dumps(item.get("result"))
         ):
             tools.append(tool)
     return tuple(tools)
@@ -356,8 +366,16 @@ def run_live_task(
         )
     desk = _load_desk_eval()
     approval = task.approval or "none"
+    pages = dict(task.pages)
+    page_code = ""
+    if browser == NIGHTLY_SMOKE:
+        # New in every run, so a browser result that shows it can only come from this fixture.
+        page_code = secrets.token_hex(8)
+        start = pages[task.start_path]
+        body = str(start.body).replace("</h1>", f"</h1><p>Page code: {page_code}</p>", 1)
+        pages[task.start_path] = replace(start, body=body)
     with (
-        FixtureServer(task.task_id, dict(task.pages)) as server,
+        FixtureServer(task.task_id, pages) as server,
         tempfile.TemporaryDirectory() as tmp,
     ):
         prompt = f"The site is at {server.origin}{task.start_path}. {task.prompt}"
@@ -394,7 +412,7 @@ def run_live_task(
             stdout = ""
         _usage, answer = desk.parse_ragon_json_stream(stdout)
         if browser == NIGHTLY_SMOKE:
-            tool_calls = completed_browser_tools(stdout)
+            tool_calls = completed_browser_tools(stdout, page_code)
             if not completed_ok:
                 answer = ""
         else:
