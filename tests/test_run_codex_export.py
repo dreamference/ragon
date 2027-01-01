@@ -97,3 +97,38 @@ def test_run_fixture_does_not_inherit_the_sccache_wrapper(tmp_path: Path) -> Non
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6822: the run scripts' Python lacks tzlocal")
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="the helper needs Bash")
+def test_the_run_scripts_python_has_what_the_accounts_import(tmp_path: Path) -> None:
+    """`dreamference.accounts` imports tzlocal: without it every test that starts a gate fails."""
+    asked = tmp_path / "asked"
+    python = tmp_path / "python3"
+    # Makes the "environment" a copy of itself and writes down what pip is asked for.
+    python.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  "-m venv "*) mkdir -p "$3/bin" && cp "$0" "$3/bin/python3" ;;\n'
+        f"  \"-m pip install \"*) printf '%s\\n' \"$@\" > '{asked}' ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    completed = subprocess.run(
+        ["bash", "-ec", 'source "$1"; prepare_run_python', "--", str(COMMON)],
+        env={
+            **os.environ,
+            "RUN_PYTHON": str(python),
+            "RUN_EVIDENCE": str(evidence),
+            "fixture": str(tmp_path / "fixture"),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "tzlocal" in asked.read_text(encoding="utf-8").split()
