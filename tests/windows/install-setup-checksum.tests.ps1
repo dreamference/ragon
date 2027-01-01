@@ -43,6 +43,21 @@ try {
     Copy-Item -LiteralPath $Program -Destination $Setup
     Assert-Refused (Invoke-Install $Arguments) "ERROR: SHA256SUMS has no checksum for $SetupName; nothing was installed." $Before
 
+    Write-Host "A release-signed Setup exe that exits 1"
+    Remove-Installed
+    Reset-Release
+    $env:RAGON_TEST_SETUP_EXIT = "1"
+    $Code = Invoke-Install $Arguments
+    $Runs = @(Get-Content -LiteralPath $Ran)
+    Assert-True (($Runs.Count -eq 1) -and ($Runs[0] -clike "$SetupName /S /D=*")) "the failing Setup ran once, silently"
+    Assert-True (Test-Said "The desktop app was NOT installed (the installer exited with 1).") "it says why the app was not installed"
+    foreach ($Name in @("ragon.exe", "codex-code-mode-host.exe")) {
+        $File = Join-Path $Prefix "bin\$Name"
+        Assert-True ((Test-Path -LiteralPath $File) -and ((Get-FileHash -LiteralPath $File).Hash -eq (Get-FileHash -LiteralPath $Program).Hash)) "the release's client is still installed ($Name)"
+    }
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $Prefix "desktop-app"))) "no desktop-app record is written"
+    Assert-True ($Code -ne 0) "install.ps1 exits non-zero (got $Code)"
+
     Write-Host "Desktop app checksum checks passed."
 } finally {
     Close-StandIn
