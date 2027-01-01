@@ -461,10 +461,13 @@ describe("stopping a child", () => {
       if (target === dir) throw Object.assign(new Error("fixture folder still held"), { code: "EBUSY" });
       return removeSync(target, options);
     });
+    const removal = vi.spyOn(fs.promises, "rm");
     try {
       await removeStoppingChildFixture(dir);
+      expect(removal).toHaveBeenCalledWith(dir, { recursive: true, force: true, maxRetries: 10 });
       expect(fs.existsSync(dir)).toBe(false);
     } finally {
+      removal.mockRestore();
       remove.mockRestore();
       removeSync(dir, { recursive: true, force: true });
     }
