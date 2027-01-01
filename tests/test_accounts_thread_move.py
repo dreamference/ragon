@@ -319,6 +319,38 @@ def test_their_root_gets_the_model_settings_but_not_the_owners_projects(tmp_path
     assert AccountsThreadMove.prepare_root(home, root, "7") == []
 
 
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #0: use fresh temporary files")
+@pytest.mark.parametrize("operation", ["write", "prepare"])
+def test_account_root_writes_use_fresh_temporary_files(tmp_path, monkeypatch, operation):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.toml").write_text('model = "test"\n', encoding="utf-8")
+    root = tmp_path / "root"
+    destination = root / "config.toml"
+    stage_names = []
+    replace = Path.replace
+
+    def record_replace(source, target):
+        if target == destination:
+            stage_names.append(source)
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", record_replace)
+
+    for _ in range(2):
+        if operation == "prepare":
+            AccountsThreadMove.prepare_root(home, root, "7")
+        else:
+            AccountsThreadMove._write_private(destination, 'model = "test"\n')
+        assert destination.read_text(encoding="utf-8") == 'model = "test"\n'
+        destination.unlink()
+
+    assert len(stage_names) == 2
+    assert all(path.parent == root and not path.exists() for path in stage_names)
+    assert stage_names[0] != stage_names[1], "each write needs a fresh temporary name"
+
+
 def test_admin_move_threads_prints_one_json_line_and_writes_the_manifest(tmp_path, capsys):
     home = _home(tmp_path)
     store = AccountsStore(tmp_path / "a.db", primary_name="box", audit_sink=[].append)
