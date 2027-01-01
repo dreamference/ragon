@@ -26,7 +26,7 @@ use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const DOCKER: &str = "/usr/bin/docker";
@@ -45,7 +45,11 @@ pub struct Linux {
     signal: Tries,
     model: Model,
     requests: u64,
+    run: Run,
 }
+
+/// How a command that is about the whole computer runs: [`child::run`], but in the tests.
+type Run = Box<dyn FnMut(&[String], Duration) -> Option<(i32, String)>>;
 
 fn as_account(account: &Account, command: &[&str]) -> Option<(i32, String)> {
     let mut line = shared::as_account(account.user, account.group, &account.home);
@@ -77,6 +81,7 @@ impl Linux {
             signal: Tries::default(),
             model: Model::default(),
             requests: 0,
+            run: Box::new(child::run),
         }
     }
 
@@ -292,7 +297,7 @@ impl Machine for Linux {
         };
         let found = [program, socket];
         self.account().is_some()
-            && no_container_starts_itself(found, &mut |line| child::run(line, LOOK))
+            && no_container_starts_itself(found, &mut |line| (self.run)(line, LOOK))
     }
 
     fn escalate(&mut self, action: Action) -> RequestResult {
@@ -304,7 +309,7 @@ impl Machine for Linux {
             return RequestResult::Refused;
         }
         let line = [SYSTEMCTL, "reboot"].map(str::to_owned);
-        match child::run(&line, RESTART) {
+        match (self.run)(&line, RESTART) {
             Some((0, _)) => RequestResult::Submitted,
             _ => RequestResult::Failed,
         }

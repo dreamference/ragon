@@ -277,12 +277,24 @@ fn the_program_alerts_and_serves_its_page_with_no_other_service() {
     let whole = json!({ "sender": node.sender("one"), "recipients": recipients(&["!ada:node"]) });
     assert!(node.setup(&whole).status.success());
     node.ask_for_a_test();
-    let program = Running(
-        node.command(&["run"])
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
+    // The loop itself tells systemd that it runs, at every step.
+    #[cfg(target_os = "linux")]
+    let heard = {
+        let path = node.dir.path().join("notify");
+        let heard = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+        heard.set_read_timeout(Some(DEADLINE)).unwrap();
+        (heard, path)
+    };
+    let mut command = node.command(&["run"]);
+    #[cfg(target_os = "linux")]
+    command.env("NOTIFY_SOCKET", &heard.1);
+    let program = Running(command.stdout(Stdio::null()).spawn().unwrap());
+    #[cfg(target_os = "linux")]
+    for step in ["first", "second"] {
+        let mut word = [0; 32];
+        let length = heard.0.recv(&mut word).expect(step);
+        assert_eq!(&word[..length], b"WATCHDOG=1");
+    }
 
     // Switch off: nothing is served, sent or written. The first step comes at once.
     thread::sleep(Duration::from_secs(2));

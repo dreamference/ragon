@@ -1,5 +1,6 @@
 use super::*;
-use std::time::Duration;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 fn text(line: &str) -> String {
     format!("ExecStart={{ path=/h/ragon ; argv[]=/h/ragon {line} ; ignore_errors=no ; pid=1 }}\n")
@@ -195,4 +196,85 @@ fn a_boot_loads_no_model_only_when_no_container_starts_by_itself() {
     let mut unasked = |_: &[String]| -> Option<(i32, String)> { panic!("nothing to ask") };
     assert!(no_container_starts_itself([false, false], &mut unasked));
     assert!(!no_container_starts_itself([false, true], &mut unasked));
+}
+
+#[test]
+#[ignore = "bug #164"]
+fn docker_is_asked_only_while_its_service_runs() {
+    for state in [
+        None,
+        Some((3, "inactive\n")),
+        Some((3, "failed\n")),
+        Some((3, "activating\n")),
+        Some((0, "reloading\n")),
+        Some((4, "unknown\n")),
+    ] {
+        let mut asked = Vec::new();
+        let quiet = no_container_starts_itself([true, true], &mut |line| {
+            asked.push(line.join(" "));
+            // Docker's program would start the service through its socket, and then answer.
+            if line[0] == DOCKER {
+                return Some((0, String::new()));
+            }
+            state.map(|(code, text)| (code, text.to_owned()))
+        });
+        assert!(!quiet, "{state:?}");
+        assert_eq!(
+            asked,
+            ["/usr/bin/systemctl is-active docker.service"],
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn the_computer_is_restarted_by_one_fixed_command_and_only_while_it_may_be() {
+    let home = tempfile::tempdir().unwrap();
+    let programs = home.path().join(PROGRAMS);
+    let settings = home.path().join(".config/dreamference");
+    fs::create_dir_all(&programs).unwrap();
+    fs::create_dir_all(&settings).unwrap();
+    let switch = |on: bool| {
+        let text = format!("[features]\nprimary_watchdog = {on}\n");
+        fs::write(settings.join("config.toml"), text).unwrap();
+    };
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let answer = Rc::new(RefCell::new(Some((0, String::new()))));
+    let mut computer = Linux::new(home.path().to_owned());
+    computer.run = Box::new({
+        let (asked, answer) = (Rc::clone(&asked), Rc::clone(&answer));
+        move |line: &[String], _| {
+            asked.borrow_mut().push(line.join(" "));
+            answer.borrow().clone()
+        }
+    });
+    let reboot = Action::SoftwareReboot;
+
+    switch(false);
+    assert_eq!(computer.escalate(reboot), RequestResult::Refused);
+    switch(true);
+    let advertise = settings.join("node-advertise.json");
+    fs::write(&advertise, r#"{"primary": "another"}"#).unwrap();
+    assert_eq!(computer.escalate(reboot), RequestResult::Refused);
+    fs::remove_file(&advertise).unwrap();
+    let lock = fs::File::create(programs.join(".install.lock")).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(computer.escalate(reboot), RequestResult::Refused);
+    lock.unlock().unwrap();
+    for other in [
+        Action::RestartGroup,
+        Action::Rollback {
+            update_generation: 1,
+        },
+    ] {
+        assert_eq!(computer.escalate(other), RequestResult::Refused);
+    }
+    assert!(asked.borrow().is_empty());
+
+    assert_eq!(computer.escalate(reboot), RequestResult::Submitted);
+    assert_eq!(asked.take(), ["/usr/bin/systemctl reboot"]);
+    for failed in [Some((1, String::new())), None] {
+        answer.replace(failed);
+        assert_eq!(computer.escalate(reboot), RequestResult::Failed);
+    }
 }
