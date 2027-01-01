@@ -1,6 +1,7 @@
 import { createHash, generateKeyPairSync, sign, X509Certificate } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import files from "node:fs/promises";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -591,11 +592,11 @@ function prScenario(f: Fixture, args: unknown[], stdout: string, result: unknown
   });
 }
 
-function chooseBundle(home: string) {
+function chooseBundle(home: string, name = bundleName) {
   const file = path.join(home, "fixture.mcpb");
   fs.writeFileSync(file, makeZip([
     { name: "manifest.json", data: manifestText({
-      user_config: {},
+      name, user_config: {},
       server: { type: "node", entry_point: "server/index.js", mcp_config: { command: "node", args: ["${__dirname}/server/index.js"] } },
     }) },
     { name: "server/index.js", data: "// fixture server\n" },
@@ -603,10 +604,10 @@ function chooseBundle(home: string) {
   desktop.openDialog.mockResolvedValue({ canceled: false, filePaths: [file] });
 }
 
-async function pickBundle(f: Fixture) {
-  chooseBundle(f.home);
+async function pickBundle(f: Fixture, name = bundleName) {
+  chooseBundle(f.home, name);
   const picked = await f.handle({ type: "mcpb/pick" }, f.own);
-  expect(picked).toEqual({ token: expect.any(String), file: "fixture.mcpb", summary: expect.objectContaining({ name: bundleName }) });
+  expect(picked).toEqual({ token: expect.any(String), file: "fixture.mcpb", summary: expect.objectContaining({ name }) });
   return (picked as { token: string }).token;
 }
 
@@ -2199,4 +2200,67 @@ it("#6791 a Remove that waits for a replacement takes out the server the replace
   await Promise.all([replaced, removed]);
   expect(servers).toEqual({ [`mcp_servers.${bundleName}`]: null });
   expect(fs.existsSync(path.join(f.agent, "mcpb", bundleName))).toBe(false);
+});
+
+// Model case-insensitive lookup of directory entries on the fixture's volume. Keep the
+// native files, archive extraction, store lock, and IPC handlers in use.
+function caseInsensitiveStore(root: string) {
+  function resolveEntry(entry: string) {
+    if (path.dirname(entry) !== root || !fs.existsSync(root)) return entry;
+    const name = fs.readdirSync(root).find((name) => name.toLowerCase() === path.basename(entry).toLowerCase());
+    return name === undefined ? entry : path.join(root, name);
+  }
+  const { lstat, rename, rm } = files;
+  vi.spyOn(files, "lstat").mockImplementation((entry, options) => lstat(resolveEntry(String(entry)), options));
+  vi.spyOn(files, "rename").mockImplementation((from, to) => rename(resolveEntry(String(from)), resolveEntry(String(to))));
+  vi.spyOn(files, "rm").mockImplementation((entry, options) => rm(resolveEntry(String(entry)), options));
+}
+
+it.each([
+  ["a differently capitalized replacement leaves one server key", false],
+  ["a queued Remove clears the key of a differently capitalized replacement", true],
+])("#6791 %s", async (_test, queueRemoval) => {
+  const f = fixture();
+  await seedInstalledBundle(f);
+  const root = path.join(f.agent, "mcpb");
+  caseInsensitiveStore(root);
+  const replacement = "Notes-Search";
+  const token = await pickBundle(f, replacement);
+  const servers: Record<string, unknown> = {
+    [bundleName]: { command: "node", cwd: path.join(root, bundleName) },
+    "NOTES-SEARCH": { command: "node", cwd: path.join(root, "NOTES-SEARCH") },
+    unrelated: { command: "other" },
+  };
+  let saving = () => {};
+  let save = () => {};
+  const reached = new Promise<void>((resolve) => (saving = resolve));
+  const held = new Promise<void>((resolve) => (save = resolve));
+  vi.spyOn(f.server, "request").mockImplementation(async (method, params) => {
+    if (method === "config/read") return { result: { config: { mcp_servers: { ...servers } } } };
+    expect(method).toBe("config/batchWrite");
+    const { edits } = params as { edits: { keyPath: string; value: unknown }[] };
+    if (edits.some((edit) => edit.value !== null)) {
+      saving();
+      await held;
+    }
+    for (const edit of edits) {
+      const key = edit.keyPath.slice("mcp_servers.".length);
+      if (edit.value === null) delete servers[key];
+      else servers[key] = edit.value;
+    }
+    return { result: {} };
+  });
+  const replaced = f.handle({ type: "mcpb/install", token, values: {}, replace: true }, f.own);
+  // Surface an install error even if it happens before the config write starts.
+  await Promise.race([reached, replaced]);
+  const removed = queueRemoval ? f.handle({ type: "mcpb/remove", name: bundleName }, f.own) : undefined;
+  try {
+    if (removed) await new Promise((resolve) => setTimeout(resolve, 200));
+  } finally {
+    save();
+  }
+  await Promise.all([replaced, removed]);
+  expect(fs.readdirSync(root)).toEqual(queueRemoval ? [] : [replacement]);
+  const expected = queueRemoval ? {} : { [replacement]: expect.objectContaining({ cwd: path.join(root, replacement) }) };
+  expect(servers).toEqual({ unrelated: { command: "other" }, ...expected });
 });

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import files from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -452,23 +453,54 @@ describe("a leftover that cannot be cleared", () => {
     }
     expect((await listBundles(codexHome)).map((entry) => entry.name)).toEqual(["notes-search"]);
   });
-  it.skipIf(process.platform === "win32")("#6791 a removal fails when an older folder of the same name in other capitals cannot be removed", async () => {
-    // A store that ignores case, as on macOS and Windows: both names are one folder.
-    if (!fs.existsSync(path.join(root, "Notes-Search"))) fs.symlinkSync("notes-search", path.join(root, "Notes-Search"));
-    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
-    const stuck = path.join(root, old.replace("notes-search", "Notes-Search"), "stuck");
-    fs.mkdirSync(stuck, { recursive: true });
-    fs.writeFileSync(path.join(stuck, "file"), "x");
-    fs.chmodSync(stuck, 0o555);
+  it("#6791 a removal fails when an older folder of the same name in other capitals cannot be removed", async () => {
+    const backup = path.join(root, old.replace("notes-search", "Notes-Search"));
+    const alias = path.join(root, old);
+    fs.mkdirSync(backup);
+    // Model case-insensitive lookup without pretending that Linux is macOS.
+    const { lstat, rm } = files;
+    const lookup = vi.spyOn(files, "lstat").mockImplementation((entry, options) => {
+      const resolved = entry === alias ? backup : entry === path.join(root, "Notes-Search") ? path.join(root, "notes-search") : entry;
+      return lstat(resolved, options);
+    });
+    const refuse = vi.spyOn(files, "rm").mockImplementation(async (entry, options) => {
+      if (entry === backup) throw new Error("backup cannot be removed");
+      return rm(entry, options);
+    });
     const removeConfig = vi.fn(async () => undefined);
     try {
       await expect(removeBundle(codexHome, "notes-search", 100, removeConfig)).rejects.toThrow(/an earlier install of notes-search left/);
       expect(removeConfig).not.toHaveBeenCalled();
       expect(fs.existsSync(path.join(root, "notes-search", "manifest.json"))).toBe(true);
     } finally {
-      fs.chmodSync(stuck, 0o755);
+      refuse.mockRestore();
+      lookup.mockRestore();
+    }
+  });
+  it("#6791 an uncleared differently capitalized backup does not block a distinct bundle", async () => {
+    const backup = path.join(root, old.replace("notes-search", "Notes-Search"));
+    const alias = path.join(root, old);
+    fs.mkdirSync(backup);
+    const { lstat, rename } = files;
+    const lookup = vi.spyOn(files, "lstat").mockImplementation(async (entry, options) => {
+      if (entry === alias || entry === path.join(root, "Notes-Search")) {
+        throw Object.assign(new Error("not found on the case-sensitive store"), { code: "ENOENT" });
+      }
+      return lstat(entry, options);
+    });
+    const refuse = vi.spyOn(files, "rename").mockImplementation(async (from, to) => {
+      if (from === backup) throw new Error("backup cannot be restored");
+      return rename(from, to);
+    });
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+    try {
+      await removeBundle(codexHome, "notes-search");
+      expect(fs.readdirSync(root)).toEqual([path.basename(backup)]);
+    } finally {
       Object.defineProperty(process, "platform", platform);
+      refuse.mockRestore();
+      lookup.mockRestore();
     }
   });
   it("#6791 a removal keeps the folder when the server cannot be taken out, and takes the server out when the folder is gone", async () => {
