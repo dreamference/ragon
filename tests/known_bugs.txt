@@ -33,3 +33,4 @@
 5515 tests/test_company_site.py::test_subnets_are_routed_and_the_firewall_logs_what_it_drops
 5515 tests/test_company_site.py::test_the_exit_code_of_the_command_is_passed_on
 5515 tests/test_company_site.py::test_multicast_does_not_pass_between_two_computers_of_one_subnet
+5515 tests/test_company_site.py::test_only_the_inspecting_proxy_goes_out_and_only_to_allowed_names

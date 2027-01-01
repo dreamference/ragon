@@ -89,5 +89,25 @@ def test_multicast_does_not_pass_between_two_computers_of_one_subnet() -> None:
     } in seen["drops"]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5515: the site has no proxy and no way out")
+def test_only_the_inspecting_proxy_goes_out_and_only_to_allowed_names() -> None:
+    seen = probe("proxy")
+    at = seen["address"]
+
+    # The page comes from outside, under a certificate that the company's own authority signed.
+    page = {"issuer": "Company inspection CA", "body": "hello from outside"}
+    assert seen["allowed"] == {"staff-1": page, "primary": page, "node": page}
+    assert "CERTIFICATE_VERIFY_FAILED" in seen["outside_ca_only"]["error"]
+    assert "403" in seen["blocked"]["error"]
+    # The proxy read the request itself, which only the end of a TLS connection can.
+    request = {"host": "allowed.example.test", "allowed": True, "request": "GET /hello HTTP/1.1"}
+    assert seen["log"].count(request) == 3
+    assert {"host": "blocked.example.test", "allowed": False, "request": None} in seen["log"]
+    # Nothing goes round the proxy, and the proxy itself goes to web servers only.
+    assert set(seen["direct"].values()) == {None}
+    for source, port in (("staff-1", 443), ("primary", 443), ("node", 443), ("proxy", 22)):
+        assert drop("forward", at[source], at["outside"], port) in seen["drops"]
+
+
 def test_the_exit_code_of_the_command_is_passed_on() -> None:
     assert in_site("sh", "-c", "exit 7").returncode == 7

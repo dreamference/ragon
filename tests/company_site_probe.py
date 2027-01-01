@@ -3,11 +3,14 @@
 `company_site_probe.py CHECK` prints one JSON object. The other forms run inside one part.
 """
 
+import http.client
 import json
 import socket
+import ssl
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +51,11 @@ def reach(part: str, address: str, port: int) -> str | None:
     return json.loads(done.stdout)
 
 
+def reach_all(flows: dict[str, tuple[str, str, int]]) -> dict[str, str | None]:
+    with ThreadPoolExecutor() as pool:
+        return dict(zip(flows, pool.map(lambda flow: reach(*flow), flows.values()), strict=True))
+
+
 def connect(address: str, port: int) -> None:
     try:
         with socket.create_connection((address, port), WAIT) as link:
@@ -78,17 +86,20 @@ def subnets() -> dict[str, Any]:
         ("staff-2", SSH),
     ):
         start(part, "serve", str(port))
+    flows = {
+        "staff_to_staff": ("staff-1", ADDRESS["staff-2"], SSH),
+        "staff_to_door": ("staff-1", ADDRESS["primary"], site.DOOR_PORT),
+        "primary_to_node": ("primary", ADDRESS["node"], site.NODE_LINK_PORT),
+        "staff_to_node": ("staff-1", ADDRESS["node"], site.NODE_LINK_PORT),
+        "staff_to_primary_ssh": ("staff-1", ADDRESS["primary"], SSH),
+        "primary_to_node_ssh": ("primary", ADDRESS["node"], SSH),
+        "node_to_staff": ("node", ADDRESS["staff-1"], SSH),
+        "staff_to_router": ("staff-1", site.gateway("staff"), SSH),
+    }
     return {
         "address": ADDRESS,
         "own_interfaces": [name for _, name in socket.if_nameindex()],
-        "staff_to_staff": reach("staff-1", ADDRESS["staff-2"], SSH),
-        "staff_to_door": reach("staff-1", ADDRESS["primary"], site.DOOR_PORT),
-        "primary_to_node": reach("primary", ADDRESS["node"], site.NODE_LINK_PORT),
-        "staff_to_node": reach("staff-1", ADDRESS["node"], site.NODE_LINK_PORT),
-        "staff_to_primary_ssh": reach("staff-1", ADDRESS["primary"], SSH),
-        "primary_to_node_ssh": reach("primary", ADDRESS["node"], SSH),
-        "node_to_staff": reach("node", ADDRESS["staff-1"], SSH),
-        "staff_to_router": reach("staff-1", site.gateway("staff"), SSH),
+        **reach_all(flows),
         "drops": drops(5),
     }
 
@@ -121,7 +132,41 @@ def multicast() -> dict[str, Any]:
     return {"address": ADDRESS, "heard": heard.splitlines(), "drops": drops(3)}
 
 
-CHECKS = {"subnets": subnets, "multicast": multicast}
+def fetch(host: str, authority: str) -> None:
+    """Ask the proxy for https://HOST/hello, trusting only the certificate authority in that file."""
+    trust = ssl.create_default_context(cafile=authority)
+    link = http.client.HTTPSConnection(*site.PROXY, timeout=10, context=trust)
+    link.set_tunnel(host, 443)
+    try:
+        link.request("GET", "/hello")
+        issuer = dict(pair for (pair,) in link.sock.getpeercert()["issuer"])["commonName"]
+        print(json.dumps({"issuer": issuer, "body": link.getresponse().read().decode()}))
+    except OSError as error:
+        print(json.dumps({"error": str(error)}))
+
+
+def fetched(part: str, host: str, authority: Path) -> dict[str, str]:
+    command = inside(part, "fetch", host, str(authority))
+    done = subprocess.run(command, capture_output=True, text=True, check=True)
+    return json.loads(done.stdout)
+
+
+def proxy() -> dict[str, Any]:
+    start("outside", "serve", str(SSH))
+    parts = ("staff-1", "primary", "node")
+    flows = {part: (part, ADDRESS["outside"], 443) for part in parts}
+    return {
+        "address": ADDRESS,
+        "allowed": {part: fetched(part, "allowed.example.test", site.COMPANY_CA) for part in parts},
+        "outside_ca_only": fetched("staff-1", "allowed.example.test", site.OUTSIDE_CA),
+        "blocked": fetched("staff-1", "blocked.example.test", site.COMPANY_CA),
+        "direct": reach_all({**flows, "proxy": ("proxy", ADDRESS["outside"], SSH)}),
+        "drops": drops(4),
+        "log": [json.loads(line) for line in site.PROXY_LOG.read_text().splitlines()],
+    }
+
+
+CHECKS = {"subnets": subnets, "multicast": multicast, "proxy": proxy}
 
 if __name__ == "__main__":
     match sys.argv[1:]:
@@ -133,5 +178,7 @@ if __name__ == "__main__":
             listen()
         case ["say", address, text]:
             say(address, text)
+        case ["fetch", host, authority]:
+            fetch(host, authority)
         case [name]:
             print(json.dumps(CHECKS[name]()))
