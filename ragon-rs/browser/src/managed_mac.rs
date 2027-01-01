@@ -2,13 +2,27 @@
 //! while it starts, so it would open another profile than the one the launcher prepared and locked.
 
 use std::ffi::{CStr, c_char, c_void};
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 type Ref = *const c_void;
 
 const UTF8: u32 = 0x0800_0100;
+
+/// Where the browsers a script may start look for their policies: those `status.rs` knows, and
+/// the one `ragon-admin browser install` installs.
+const KNOWN_DOMAINS: [&str; 8] = [
+    "com.google.Chrome",
+    "com.google.chrome.for.testing",
+    "org.chromium.Chromium",
+    "com.brave.Browser",
+    "com.brave.Browser.beta",
+    "com.brave.Browser.nightly",
+    "com.microsoft.Edge",
+    "com.vivaldi.Vivaldi",
+];
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -62,7 +76,7 @@ impl Drop for Owned {
 }
 
 /// Where Chromium looks for its policies: its bundle's identifier, and one name for every channel
-/// of Google Chrome. `None` for a program outside a bundle, which has no policies.
+/// of Google Chrome. `None` for a program outside a bundle.
 fn policy_domain(executable: &Path) -> Option<String> {
     // The installed browser is a link from outside its bundle.
     let resolved = executable.canonicalize().unwrap_or_default();
@@ -103,6 +117,12 @@ std::thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+fn is_script(executable: &Path) -> bool {
+    let mut start = [0; 2];
+    File::open(executable).and_then(|mut file| file.read_exact(&mut start)).is_ok()
+        && start == *b"#!"
+}
+
 fn is_forced(domain: &str) -> bool {
     #[cfg(test)]
     if TEST_FORCED_DOMAIN.with(|forced| forced.get() == Some(domain)) {
@@ -121,10 +141,22 @@ pub(crate) fn require_own_profile(executable: &Path) -> io::Result<()> {
 }
 
 fn require_unforced(executable: &Path, is_forced: impl Fn(&str) -> bool) -> io::Result<()> {
-    if policy_domain(executable).is_some_and(|domain| is_forced(&domain)) {
+    let own = policy_domain(executable);
+    if own.as_deref().is_some_and(&is_forced) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "This Mac's administrator set the browser's profile folder (the policy UserDataDir), so the clean browser cannot use its own",
+        ));
+    }
+    // A script, or a program outside a bundle, does not show which browser it starts.
+    if (own.is_none() || is_script(executable))
+        && let Some(domain) = KNOWN_DOMAINS.into_iter().find(|domain| is_forced(domain))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "This Mac's administrator set a browser's profile folder (the policy UserDataDir of {domain}), and the clean browser's program is a script or lies outside an app, so it may start that browser. Set RAGON_BROWSER_EXECUTABLE to the program inside the app of a browser without that policy, for example /Applications/Chromium.app/Contents/MacOS/Chromium"
+            ),
         ));
     }
     Ok(())
@@ -165,7 +197,12 @@ mod tests {
             assert_eq!(*asked.borrow(), [domain]);
             require_unforced(&executable, |_| false).unwrap();
         }
-        require_unforced(&root.path().join("chromium"), |_| true).unwrap();
+        // A program outside a bundle has no policies of its own, but may start a browser with some.
+        require_unforced(&root.path().join("chromium"), |domain| {
+            !KNOWN_DOMAINS.contains(&domain)
+        })
+        .unwrap();
+        assert!(require_unforced(&root.path().join("chromium"), |_| true).is_err());
         assert!(!is_forced("ai.dreamference.no-such-application"));
     }
 
@@ -189,7 +226,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5393"]
     fn a_script_is_refused_when_any_known_browser_has_a_forced_profile_folder() {
         let root = tempfile::tempdir().unwrap();
         let contents = root.path().join("wrapper.app/Contents");
