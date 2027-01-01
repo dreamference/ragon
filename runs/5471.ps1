@@ -4,7 +4,7 @@
 # of this run on loopback, with folders of its own; the primary is this checkout.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 Invoke-IssueRun '5471' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
-    $ragon = Join-Path (Require-Kit) 'bin/ragon.exe'
+    $ragon = Get-KitLauncher (Require-Kit)
     # The setting is the machine's, so this run reads it and does not change it.
     $shell = [string](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\OpenSSH' -ErrorAction SilentlyContinue).PSObject.Properties['DefaultShell'].Value
     Write-Host "DefaultShell=$shell"
