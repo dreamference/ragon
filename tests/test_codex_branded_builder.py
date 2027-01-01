@@ -620,6 +620,106 @@ def test_codex_patches_rejects_unexpected_files(tmp_path, monkeypatch, filename)
         test_the_patches_stay_small()
 
 
+def _commit_patch_record(repo, patches, constant, approvals):
+    shutil.rmtree(repo / "codex-patches", ignore_errors=True)
+    (repo / "codex-patches").mkdir(parents=True)
+    for number in range(1, patches + 1):
+        (repo / "codex-patches" / f"{number:04}-probe.patch").write_text("x\n", encoding="utf-8")
+    (repo / "tests").mkdir(exist_ok=True)
+    (repo / "tests" / "test_codex_branded_builder.py").write_text(
+        f"MAX_CODEX_PATCH_COUNT: Final[int] = {constant}\n"
+        f"PATCH_COUNT_APPROVALS: Final[tuple[tuple[int, str, str], ...]] = {approvals!r}\n",
+        encoding="utf-8",
+    )
+    _probe_git(repo, "add", "-A")
+    _probe_git(repo, "commit", "-q", "-m", "probe")
+
+
+def _probe_git(repo, *args):
+    identity = ("-c", "user.name=probe", "-c", "user.email=probe@example.invalid")
+    subprocess.run(
+        ["git", "-C", str(repo), *identity, "-c", "commit.gpgsign=false", *args],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _patch_record_repo(tmp_path, monkeypatch, steps):
+    """Commit each (patches, constant, approvals) and make the last one the running record; no remote, no base."""
+    repo = tmp_path / "line"
+    repo.mkdir()
+    _probe_git(repo, "init", "-q", "-b", "line")
+    for step in steps:
+        _commit_patch_record(repo, *step)
+    monkeypatch.delenv("RAGON_PATCH_BASE_REF", raising=False)
+    monkeypatch.setattr(sys.modules[__name__], "MAX_CODEX_PATCH_COUNT", steps[-1][1])
+    monkeypatch.setattr(sys.modules[__name__], "PATCH_COUNT_APPROVALS", steps[-1][2])
+    return repo
+
+
+APPROVED_THREE: Final[tuple[tuple[int, str, str], ...]] = ((3, "#1", "2026-12-29"),)
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        pytest.param([(2, 2, ())], id="unchanged"),
+        pytest.param([(3, 3, ()), (2, 2, ())], id="a fall"),
+        pytest.param([(2, 2, ()), (3, 3, APPROVED_THREE)], id="an approved raise"),
+        pytest.param(
+            [(1, 1, ()), (3, 3, APPROVED_THREE), (2, 2, APPROVED_THREE)],
+            id="a fall after an approved raise",
+        ),
+    ],
+)
+def test_the_patch_count_needs_no_base_ref(tmp_path, monkeypatch, steps):
+    repo = _patch_record_repo(tmp_path, monkeypatch, steps)
+    _check_patch_directory(repo / "codex-patches")
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        pytest.param([(2, 2, ()), (3, 3, ())], id="patch and record together"),
+        pytest.param([(2, 2, ()), (3, 2, ()), (3, 3, ())], id="patch first, record later"),
+        pytest.param([(3, 3, ()), (2, 2, ()), (3, 3, ())], id="a freed slot taken again"),
+        pytest.param([(2, 2, ()), (4, 4, ()), (3, 3, ())], id="a raise partly taken back"),
+        pytest.param(
+            [(2, 2, ()), (3, 3, APPROVED_THREE), (2, 2, APPROVED_THREE), (3, 3, APPROVED_THREE)],
+            id="an approval used twice",
+        ),
+    ],
+)
+def test_a_raise_is_refused_without_a_base_ref(tmp_path, monkeypatch, steps):
+    repo = _patch_record_repo(tmp_path, monkeypatch, steps)
+    with pytest.raises(AssertionError, match="without a new owner approval"):
+        _check_patch_directory(repo / "codex-patches")
+
+
+def test_a_raise_that_a_merge_brings_is_refused_without_a_base_ref(tmp_path, monkeypatch):
+    repo = _patch_record_repo(tmp_path, monkeypatch, [(2, 2, ())])
+    _probe_git(repo, "checkout", "-q", "-b", "side")
+    _commit_patch_record(repo, 3, 3, ())
+    _probe_git(repo, "checkout", "-q", "line")
+    _probe_git(repo, "merge", "-q", "--no-ff", "-m", "probe", "side")
+    monkeypatch.setattr(sys.modules[__name__], "MAX_CODEX_PATCH_COUNT", 3)
+    with pytest.raises(AssertionError, match="without a new owner approval"):
+        _check_patch_directory(repo / "codex-patches")
+
+
+def test_a_shallow_checkout_needs_no_base_ref(tmp_path, monkeypatch):
+    repo = _patch_record_repo(tmp_path, monkeypatch, [(3, 3, ()), (2, 2, ())])
+    _probe_git(tmp_path, "clone", "-q", "--depth", "1", repo.as_uri(), "shallow")
+    _check_patch_directory(tmp_path / "shallow" / "codex-patches")
+
+
+def test_a_base_ref_that_cannot_be_read_still_fails(tmp_path, monkeypatch):
+    repo = _patch_record_repo(tmp_path, monkeypatch, [(2, 2, ())])
+    monkeypatch.setenv("RAGON_PATCH_BASE_REF", "origin/absent")
+    with pytest.raises(AssertionError, match=r"baseline unavailable.*origin/absent"):
+        _check_patch_directory(repo / "codex-patches")
+
+
 def _checked_patch_sizes() -> dict[str, int]:
     _check_patch_directory(Path(builder_module.CODEX_PATCH_DIR))
     return {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
