@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Final
 
 import pytest
 
@@ -84,3 +85,38 @@ def test_release_scripts_get_a_jq_that_is_outside_the_default_path(tmp_path: Pat
         done = run_cases(path, [suite])
         assert done.returncode == 0, (done.stdout + done.stderr)[-6000:]
         assert used.exists(), f"{suite} ran its script without this jq"
+
+
+LIBRESSL_ADDEXT_CASES: Final[list[str]] = [
+    "tests/test_model_gate_claude_image_urls.py::test_https_checks_the_certificate_for_the_name",
+    "tests/test_remote_conform_t1.py::test_the_stand_in_primary_is_trusted_only_through_its_ca",
+]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4692: LibreSSL req rejects -addext")
+def test_https_image_and_stand_in_primary_tests_handle_libressl_without_addext(
+    tmp_path: Path,
+) -> None:
+    """macOS 12.3 puts LibreSSL 2.8.3 first on PATH, whose `openssl req` has no `-addext`."""
+    real = shutil.which("openssl")
+    if real is None:
+        pytest.skip("needs openssl")
+    bin_dir = tmp_path / "libre-283"
+    bin_dir.mkdir()
+    wrapper = bin_dir / "openssl"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'for word in "$@"; do\n'
+        '    if [ "$word" = -addext ]; then echo "unknown option -addext" >&2; exit 1; fi\n'
+        "done\n"
+        f'exec {shlex.quote(real)} "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    path = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
+    done = run_cases(path, LIBRESSL_ADDEXT_CASES)
+    assert done.returncode == 0, (done.stdout + done.stderr)[-6000:]
+    for line in done.stdout.splitlines():
+        if line.startswith("SKIPPED "):
+            reason = line.split(": ", 1)[1].strip() if ": " in line else ""
+            assert reason and reason != "unconditional skip", line
