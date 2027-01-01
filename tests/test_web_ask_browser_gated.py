@@ -233,7 +233,7 @@ def _served_by(binary: Path, port: int) -> bool:
                 for row in rows
                 if row[3] == "0A" and int(row[1].rpartition(":")[2], 16) == port
             }
-            held = {os.readlink(handle) for handle in (process / "fd").iterdir()}
+            held = {str(handle.readlink()) for handle in (process / "fd").iterdir()}
             if listening & held and hashlib.sha256(program.read_bytes()).digest() == wanted:
                 return True
         except OSError:  # it ended, or belongs to another account
