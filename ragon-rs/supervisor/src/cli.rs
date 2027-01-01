@@ -192,6 +192,11 @@ pub fn parse_typed(args: &[String], typed: &[String], env: &[String]) -> Result<
 /// processes held beside the engine and what follows a change of the reported state (the Bonjour
 /// registration). The drill binary and the Windows service use [`NoHooks`].
 pub trait NodeHooks {
+    /// The Mac node's settings home and installed memory, for each engine start.
+    fn mac_pictures(&self) -> Option<(PathBuf, Option<u32>)> {
+        None
+    }
+
     /// `(name, command line)` of each process held beside the engine (`ragon web serve --lan`):
     /// started with it, under the same guard, restarted with the core's backoff (exit 3 is not
     /// retried), logging to `<name>.log`. Its state never changes the engine's.
@@ -737,6 +742,7 @@ fn supervise_engine(
     let mut engine_port = hooks.engine_port();
     let engine = match ChildEngine::new(program, args_at(engine_port), Some(opts.state_dir.join(ENGINE_LOG))) {
         Ok(mut engine) => {
+            engine.mac_pictures = hooks.mac_pictures();
             // Without one, empty: a value from the supervisor's own environment is not its release.
             engine.env = vec![(RELEASE_ENV.to_string(), hooks.release().unwrap_or_default().to_string())];
             engine

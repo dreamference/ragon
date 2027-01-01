@@ -300,17 +300,7 @@ pub async fn served_slower_mode_line(client: &reqwest::Client, host: &str) -> Op
     slower_mode_line(&response.json::<serde_json::Value>().await.ok()?)
 }
 
-/// The machine's memory in GB (GiB, as the recipes count it), from `sysctl -n hw.memsize`.
-pub fn memory_gb() -> Option<u32> {
-    let out = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
-    parse_memsize(&String::from_utf8_lossy(&out.stdout))
-}
-
-/// `hw.memsize` bytes -> GiB.
-pub fn parse_memsize(text: &str) -> Option<u32> {
-    let bytes: u64 = text.trim().parse().ok()?;
-    u32::try_from(bytes >> 30).ok()
-}
+pub use ragon_supervisor::mac_pictures::{memory_gb, parse_memsize};
 
 // Unix paths throughout (the node is a Mac); Windows would join them with `\`.
 #[cfg(all(test, unix))]

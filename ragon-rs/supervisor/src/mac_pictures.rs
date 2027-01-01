@@ -1,31 +1,143 @@
 //! The Mac node's picture-input setting and its launch-time application.
 
+use std::fs;
+#[cfg(unix)]
+use std::fs::OpenOptions;
+use std::io;
 use std::path::Path;
 use std::process::Command;
 
+use serde_json::{Map, Value};
+
+const KEY: &str = "picture_input";
+const SETTINGS: &str = ".config/dreamference/node-advertise.json";
+const MIN_MEMORY_GB: u32 = 64;
+const FLAG: &str = "--vision";
+const UPDATE: &str = "This Mac's engine does not support picture input yet. It will start with pictures off.";
+pub const FIELD: &str = "pictureInput";
 pub const HELP: &str = "On a 64 GB Mac the node then holds one conversation at a time instead of two.";
+pub const RESTART: &str = "This change takes effect at the next engine start.";
 pub const UNAVAILABLE: &str = "Picture input requires a Mac with at least 64 GB of memory.";
 
-pub fn available(_memory_gb: Option<u32>) -> bool {
-    true
+pub fn available(memory_gb: Option<u32>) -> bool {
+    memory_gb.is_some_and(|gb| gb >= MIN_MEMORY_GB)
 }
 
-pub fn requested(_home: &Path) -> bool {
-    false
+/// Installed memory, in the same GiB as the Metal recipe rows.
+pub fn memory_gb() -> Option<u32> {
+    let output = Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+    output.status.success().then_some(())?;
+    parse_memsize(std::str::from_utf8(&output.stdout).ok()?)
 }
 
-pub fn change(_home: &Path, _memory_gb: Option<u32>, _on: bool) -> Result<(), String> {
-    Ok(())
+pub fn parse_memsize(text: &str) -> Option<u32> {
+    let bytes: u64 = text.trim().parse().ok()?;
+    u32::try_from(bytes >> 30).ok()
 }
 
+fn settings(path: &Path) -> io::Result<Map<String, Value>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn requested(home: &Path) -> bool {
+    settings(&home.join(SETTINGS)).is_ok_and(|settings| settings.get(KEY) == Some(&Value::Bool(true)))
+}
+
+/// Merge using the same sibling lock as the other writers of node-advertise.json.
+pub fn change(home: &Path, memory_gb: Option<u32>, on: bool) -> Result<(), String> {
+    if !available(memory_gb) {
+        return Err(UNAVAILABLE.into());
+    }
+    write(home, on).map_err(|error| format!("Could not save the node's picture input setting. {error}"))
+}
+
+#[cfg(unix)]
+fn write(home: &Path, on: bool) -> io::Result<()> {
+    let path = home.join(SETTINGS);
+    fs::create_dir_all(path.parent().expect("settings have a parent directory"))?;
+    let lock = OpenOptions::new().create(true).append(true).open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let mut settings = settings(&path)?;
+    settings.insert(KEY.into(), Value::Bool(on));
+    let mut text = serde_json::to_vec_pretty(&settings)?;
+    text.push(b'\n');
+    crate::private_file::write_settings(&path, &text)
+}
+
+#[cfg(not(unix))]
+fn write(_home: &Path, _on: bool) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, UNAVAILABLE))
+}
+
+/// Runs the local server command against the same settings the supervisor reads.
+pub fn cli(home: &Path, memory_gb: Option<u32>, args: &[String]) -> Result<String, String> {
+    if !available(memory_gb) {
+        return Err(UNAVAILABLE.into());
+    }
+    match args {
+        [] => {
+            let saved = settings(&home.join(SETTINGS))
+                .map_err(|error| format!("Could not read the node's picture input setting. {error}"))?;
+            let state = if saved.get(KEY) == Some(&Value::Bool(true)) { "on" } else { "off" };
+            Ok(format!("Picture input is {state}. {RESTART} {HELP}"))
+        }
+        [arg] if arg == "--help" => Ok(format!("Usage: ragon server pictures [on|off]\n{RESTART} {HELP}")),
+        [arg] if arg == "on" || arg == "off" => {
+            change(home, memory_gb, arg == "on")?;
+            Ok(format!("Saved. {RESTART} {HELP}"))
+        }
+        _ => Err("Usage: ragon server pictures [on|off]".into()),
+    }
+}
+
+/// Apply just before a child starts so changes also reach watchdog and model-swap restarts.
+/// The built-in Mac command uses env with its projection setting, even in saved launchd plists.
 pub fn apply(
-    _command: &mut Command,
-    _program: &Path,
-    _args: &[String],
-    _home: &Path,
-    _memory_gb: Option<u32>,
+    command: &mut Command,
+    program: &Path,
+    args: &[String],
+    home: &Path,
+    memory_gb: Option<u32>,
 ) -> Option<&'static str> {
+    let [projection, rest @ ..] = args else { return None };
+    if program != Path::new("/usr/bin/env") || !projection.starts_with("RAGON_METAL_PROJ=") {
+        return None;
+    }
+    let rest = match rest {
+        [ane, rest @ ..] if ane.starts_with("RAGON_METAL_ANE=") => rest,
+        _ => rest,
+    };
+    let (binary, flags) = rest.split_first()?;
+    if Path::new(binary).file_name()?.to_str()? != "ragon-serve"
+        || flags.iter().any(|arg| arg == FLAG || arg.starts_with("--vision="))
+        || !requested(home)
+    {
+        return None;
+    }
+    if !available(memory_gb) {
+        return Some(UNAVAILABLE);
+    }
+    if !supports_vision(Path::new(binary)) {
+        return Some(UPDATE);
+    }
+    command.args([FLAG, "on"]);
     None
+}
+
+fn supports_vision(binary: &Path) -> bool {
+    // Older pinned Metal engines have no feature manifest. Their --help exits before model load.
+    Command::new(binary).arg("--help").output().is_ok_and(|output| {
+        output.status.success()
+            && [output.stdout, output.stderr].iter().any(|stream| {
+                String::from_utf8_lossy(stream)
+                    .split_ascii_whitespace()
+                    .any(|word| word.trim_start_matches('[') == FLAG)
+            })
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -54,6 +166,20 @@ mod tests {
         let mut seen = String::new();
         out.read_to_string(&mut seen).unwrap();
         seen.lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn mac_pictures_preserve_the_node_settings_and_their_permissions() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(SETTINGS);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"advertise":true,"cluster_name":"test node"}"#).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        change(home.path(), Some(64), true).unwrap();
+        assert_eq!(settings(&path).unwrap(), serde_json::json!({
+            "advertise": true, "cluster_name": "test node", "picture_input": true
+        }).as_object().unwrap().clone());
+        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o640);
     }
 
     #[test]
