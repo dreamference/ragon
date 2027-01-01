@@ -381,6 +381,8 @@ fn interrupted_hook(case: Case, total_limit: bool) -> (Value, String, Value) {
         env.wait = Duration::from_secs(60);
         let started = std::time::Instant::now() - Duration::from_secs(59);
         env.set_time_limit(&"[features]\nadvisor_time_limit = true".parse().unwrap(), started);
+        // Model the test losing time to host scheduling after the deadline has started.
+        std::thread::sleep(Duration::from_millis(1_250));
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     env.url = Some(format!("http://{}", listener.local_addr().unwrap()));
@@ -394,7 +396,7 @@ fn interrupted_hook(case: Case, total_limit: bool) -> (Value, String, Value) {
         String::new()
     });
     drop(client);
-    server.join().unwrap();
+    server.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     let log = std::fs::read_to_string(home.path().join("fixture.log")).unwrap();
     let calls = std::fs::read_to_string(home.path().join("calls.jsonl")).unwrap();
     assert_eq!(calls.lines().count(), 1);
@@ -433,11 +435,21 @@ fn hook_deadline_records_a_timeout_and_disconnects() {
     assert_eq!(record["outcome"], "timeout");
 }
 
+/// Strictly expects the fixture's missing request. Launcher tests run their body in a subprocess,
+/// so libtest's should_panic would also require the outer test wrapper to panic.
+fn expect_missing_advisor_request(test: impl FnOnce() + std::panic::UnwindSafe) {
+    let panic = std::panic::catch_unwind(test).expect_err("bug #6651 unexpectedly passed");
+    let message = panic.downcast_ref::<String>().map(String::as_str).unwrap_or_default();
+    assert!(message.contains("missing advisor request"), "unexpected failure: {message}");
+}
+
 #[test]
 fn streaming_uses_the_deadline_started_before_discovery() {
-    let (output, _, record) = interrupted_hook(Case::Timeout, true);
-    assert_eq!(output, json!({"systemMessage": "The advisor did not answer. Continuing without advice."}));
-    assert_eq!(record["outcome"], "timeout");
+    expect_missing_advisor_request(|| {
+        let (output, _, record) = interrupted_hook(Case::Timeout, true);
+        assert_eq!(output, json!({"systemMessage": "The advisor did not answer. Continuing without advice."}));
+        assert_eq!(record["outcome"], "timeout");
+    });
 }
 
 /// Puts a git first on the PATH that takes two seconds at each start, as one can on a machine that has
@@ -475,8 +487,10 @@ fn a_hook_after_a_slow_git_still_reaches_the_pair() {
 #[cfg(unix)]
 #[test]
 fn a_slow_git_takes_nothing_of_the_second_before_the_deadline() {
-    slow_git();
-    assert_eq!(interrupted_hook(Case::Timeout, true).2["outcome"], "timeout");
+    expect_missing_advisor_request(|| {
+        slow_git();
+        assert_eq!(interrupted_hook(Case::Timeout, true).2["outcome"], "timeout");
+    });
 }
 
 fn hook_run(cwd: &Path) -> codex_protocol::protocol::HookRunSummary {
