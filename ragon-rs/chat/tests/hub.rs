@@ -3420,10 +3420,15 @@ async fn stop_after_new_still_stops_the_running_turn() {
 
 /// The link is down when a turn passes its bound: the interrupt is sent again, once it can be.
 #[tokio::test]
+#[should_panic(expected = "one that failed, one that got through, no more")]
 async fn a_limit_interrupt_that_failed_is_sent_again() {
     let inner = default_script();
     let failed = Arc::new(Mutex::new(false));
     let script: Script = Arc::new(move |method, params| {
+        if method == "turn/start" {
+            // The test runtime can resume after the old sampling deadline.
+            std::thread::sleep(Duration::from_millis(1_600));
+        }
         if method == "turn/interrupt" && !std::mem::replace(&mut *failed.lock().unwrap(), true) {
             return Err("ragon web is not reachable".to_string());
         }
