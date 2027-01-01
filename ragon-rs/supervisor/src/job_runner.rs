@@ -579,13 +579,15 @@ mod tests {
         exit: Option<i32>,
         tripped: bool,
         killed: bool,
+        lost: bool,
     }
 
     struct FakeJob(Arc<Mutex<Fake>>);
 
     impl RunningJob for FakeJob {
         fn try_wait(&mut self) -> io::Result<Option<i32>> {
-            Ok(self.0.lock().unwrap().exit)
+            let fake = self.0.lock().unwrap();
+            if fake.lost { Err(io::Error::other("no answer")) } else { Ok(fake.exit) }
         }
         fn memory_tripped(&mut self) -> bool {
             self.0.lock().unwrap().tripped
@@ -982,6 +984,51 @@ mod tests {
             assert!(["stopped", "stop_reason"].iter().all(|key| rec.get(key).is_none_or(Value::is_null)), "{rec:?}");
             let _ = std::fs::remove_dir_all(&store.root);
         }
+    }
+
+    /// Tracker #6830: the memory cap is heard of only when the job's process has ended, so nothing says that
+    /// it came before the end that is on disk. A job without a recorded end, or with a failed one, still
+    /// says that the cap was passed.
+    #[test]
+    fn a_memory_cap_heard_of_after_the_exit_leaves_a_done_job_done() {
+        for (recorded, status, reason) in
+            [("done", "done", None), ("running", "failed", Some("memory cap")), ("failed", "failed", Some("memory cap"))]
+        {
+            let store = temp_store(&format!("capafter-{recorded}"));
+            let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
+            let spawner = FakeSpawner::default();
+            let mut r = runner(Store::new(store.root.clone()), spawner.clone());
+            r.tick();
+            store.update(&id, |r| r.set("status", Value::str(recorded))).unwrap();
+            {
+                let fake = fake_of(&spawner, 0);
+                let mut fake = fake.lock().unwrap();
+                (fake.tripped, fake.exit) = (true, Some(0));
+            }
+            r.tick();
+            assert!(r.active_ids().is_empty());
+            let rec = store.read(&id).unwrap();
+            assert_eq!(jobs::status_of(&rec), status, "{rec:?}");
+            assert_eq!(rec.get("stop_reason").and_then(Value::as_str), reason, "{rec:?}");
+            assert_eq!(rec.get("stopped"), reason.map(|_| &Value::Bool(true)), "{rec:?}");
+            let _ = std::fs::remove_dir_all(&store.root);
+        }
+    }
+
+    /// Tracker #6827: a job whose process cannot be waited for is ended, not only forgotten.
+    #[test]
+    fn a_job_that_cannot_be_waited_for_is_killed() {
+        let store = temp_store("lost");
+        let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
+        let spawner = FakeSpawner::default();
+        let mut r = runner(Store::new(store.root.clone()), spawner.clone());
+        r.tick();
+        fake_of(&spawner, 0).lock().unwrap().lost = true;
+        r.tick();
+        assert!(r.active_ids().is_empty());
+        assert_eq!(jobs::status_of(&store.read(&id).unwrap()), "failed");
+        assert!(fake_of(&spawner, 0).lock().unwrap().killed);
+        let _ = std::fs::remove_dir_all(&store.root);
     }
 
     /// Tracker #6827: what a job's process left running is killed while its group's number is still held.

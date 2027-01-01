@@ -559,6 +559,8 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) 
         }
     };
     if let Err(reason) = jobs::recheck(&record) {
+        #[cfg(test)]
+        jobs::fixture::reached();
         let _ = store.update(id, |r| {
             r.set("status", Value::str("refused"));
             r.set("note", Value::str(reason.clone()));
@@ -995,6 +997,98 @@ mod tests {
         assert!(matches!(ended, Ended::Stopped(note) if note == "limit"));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((by_itself, stopped), (vec![], vec![]), "signalled after the leader was reaped");
+    }
+
+    /// Whether the process `pid` ended, or ends within 3 s: gone, or a zombie waiting for its new parent.
+    #[cfg(target_os = "linux")]
+    fn ends_soon(pid: i32) -> bool {
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+            if stat.map_or(true, |stat| stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))) {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Tracker #6827: a wait that a signal interrupts says nothing about the step.
+    #[cfg(unix)]
+    #[test]
+    fn a_step_whose_wait_is_interrupted_goes_on() {
+        const EINTR: i32 = 4;
+        let dir = std::env::temp_dir().join(format!("ragon-interrupted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = File::create(dir.join("log")).unwrap();
+        let mut left = 3;
+        crate::footprint::fixture::WAIT_ERROR.set(Some(Box::new(move || {
+            left -= 1;
+            (left >= 0).then_some(EINTR)
+        })));
+        let argv = ["/bin/sh", "-c", "sleep 0.5; exit 3"].map(String::from);
+        let ended = run(&argv, &dir, None, &log, "t", &dir.join("stop"), &mut None);
+        crate::footprint::fixture::WAIT_ERROR.take();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(ended, Ended::Exited(3)));
+    }
+
+    /// Tracker #6827: a step that cannot be waited for is ended, not left running. Only when somebody
+    /// else reaped it and its number is another process's by now is nothing signalled.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_step_that_cannot_be_waited_for_is_ended() {
+        const ECHILD: i32 = 10;
+        const EINVAL: i32 = 22;
+        for (error, ends) in [(EINVAL, true), (ECHILD, false)] {
+            let dir = std::env::temp_dir().join(format!("ragon-unwaitable-{error}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let log = File::create(dir.join("log")).unwrap();
+            let pids = dir.join("pids");
+            let written = pids.clone();
+            crate::footprint::fixture::WAIT_ERROR
+                .set(Some(Box::new(move || written.exists().then_some(error))));
+            let script = format!("sleep 300 & echo $$ $! > {0}.new; mv {0}.new {0}; wait", pids.display());
+            let ended = run(&["/bin/sh".into(), "-c".into(), script], &dir, None, &log, "t", &dir.join("stop"), &mut None);
+            crate::footprint::fixture::WAIT_ERROR.take();
+            let text = std::fs::read_to_string(&pids).unwrap();
+            let pids: Vec<i32> = text.split_whitespace().map(|pid| pid.parse().unwrap()).collect();
+            let gone: Vec<bool> = pids.iter().map(|pid| ends_soon(*pid)).collect();
+            let _ = std::process::Command::new("kill").arg("-KILL").args(text.split_whitespace()).status();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(matches!(ended, Ended::Exited(-1)));
+            assert_eq!(gone, [ends, ends], "error {error}: whether the shell and its program ended");
+        }
+    }
+
+    /// Tracker #6828: the next runner settles the job after it was admitted and before the worker refuses
+    /// what its record asks for.
+    #[test]
+    fn a_job_settled_before_its_refusal_stays_as_it_was_settled() {
+        let root = std::env::temp_dir().join(format!("rsj-settled-refusal-{}", std::process::id()));
+        let id = "20261231-0000-005";
+        let store = queued_job(&root, id, r#""lane":"a""#);
+        store
+            .update(id, |r| {
+                r.set("status", Value::str("running"));
+                r.set("commit", Value::str("main"));
+            })
+            .unwrap();
+        let (seen, settled) = (store.clone(), std::rc::Rc::new(std::cell::RefCell::new(None)));
+        let first = std::rc::Rc::clone(&settled);
+        jobs::fixture::BETWEEN.set(Some(Box::new(move || {
+            assert_eq!(seen.settle_orphans("2026-12-31T00:00:00Z"), [id]);
+            *first.borrow_mut() = seen.read(id);
+        })));
+        let code = execute(&store, id, &Sandbox::None, &mut Permit::new(Some(Box::new(|| Ok(false)))));
+        let settled = settled.take().expect("settled before the refusal");
+        assert_eq!(store.read(id).unwrap().to_json(), settled.to_json());
+        assert_ne!(code, 0);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Tracker #6828: the stop is there before the command, and nothing else holds the command back.

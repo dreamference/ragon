@@ -29,6 +29,10 @@ pub fn has_ended(pid: i32) -> std::io::Result<bool> {
     const WNOWAIT: i32 = if cfg!(target_os = "macos") { 0x20 } else { 0x0100_0000 };
     // Larger than any `siginfo_t`, zeroed; its first field, the signal, stays 0 while the child runs.
     let mut info = [0u64; 32];
+    #[cfg(test)]
+    if let Some(error) = fixture::WAIT_ERROR.with_borrow_mut(|next| next.as_mut().and_then(|next| next())) {
+        return Err(std::io::Error::from_raw_os_error(error));
+    }
     // SAFETY: the buffer outsizes siginfo_t and is aligned for it.
     let rc = unsafe { waitid(P_PID, pid as u32, info.as_mut_ptr().cast(), WEXITED | WNOHANG | WNOWAIT) };
     if rc != 0 {
@@ -53,9 +57,13 @@ pub fn signal_job(pgid: i32, pids: &BTreeSet<i32>, sig: i32) {
 
 #[cfg(test)]
 pub mod fixture {
+    pub type WaitError = Box<dyn FnMut() -> Option<i32>>;
+
     thread_local! {
         /// The groups this thread signalled after their leader was reaped: the number can be another's by then.
         pub static FREED: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// Asked at each wait of this thread: the error that the system answers with, None for its own answer.
+        pub static WAIT_ERROR: std::cell::RefCell<Option<WaitError>> = const { std::cell::RefCell::new(None) };
     }
 }
 

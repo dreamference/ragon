@@ -1091,3 +1091,95 @@ fn a_job_that_is_done_stays_done_when_its_limit_passes_during_the_removal() {
     assert!(!jobs.join(&id).join("tree").exists());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Tracker #6827: the stop is there, and the shell that leads the step has ended by itself, before the job's
+/// process looks again: what the shell left running still has the grace. The process is halted meanwhile.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_beside_the_end_of_the_shell_gives_its_programs_the_grace() {
+    let (jobs, commit) = jobs_dir("grace-ended");
+    let line = "sh -c 'trap \"sleep 1; echo flushed > group.txt; exit 0\" TERM; echo ready; while :; do sleep 0.1; done' & \
+                echo shell $$; until [ -e ../go ]; do sleep 0.05; done";
+    let id = submit(&jobs, &request(&commit, &["/bin/sh", "-c", line], &[]));
+    let mut runner = exec_runner(&jobs);
+    let said = || std::fs::read_to_string(jobs.join(&id).join("output.log")).unwrap_or_default();
+    drive(&mut runner, 60, "the program to be ready", |_| said().lines().any(|line| line == "ready"));
+    let shell = said().lines().find_map(|line| line.strip_prefix("shell ").map(str::to_owned)).unwrap();
+    // State and parent, the fields after the name.
+    let stat = |pid: &str| {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let mut fields = stat[stat.rfind(')').unwrap() + 2..].split(' ').map(str::to_owned);
+        (fields.next().unwrap(), fields.next().unwrap())
+    };
+    let signal = |name: &str, pid: &str| assert!(Command::new("kill").args([name, pid]).status().unwrap().success());
+    let exec = stat(&shell).1;
+    signal("-STOP", &exec);
+    wait_until(10, "the job's process to halt", || stat(&exec).0 == "T");
+    std::fs::write(jobs.join(&id).join("go"), "").unwrap();
+    wait_until(10, "the shell to end", || stat(&shell).0 == "Z");
+    std::fs::write(jobs.join(&id).join("stop"), "stopped by the test\n").unwrap();
+    signal("-CONT", &exec);
+    drive(&mut runner, 30, "the stop", |r| r.active_ids().is_empty());
+    let rec = record(&jobs, &id);
+    let flushed = std::fs::read_to_string(jobs.join(&id).join("tree").join("group.txt")).unwrap_or_default();
+    assert_eq!(flushed, "flushed\n", "{}", rec.to_json());
+    assert_eq!((text(&rec, "status"), text(&rec, "note").contains("stopped by the test")), ("failed", true), "{}", rec.to_json());
+    let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+}
+
+/// Tracker #6828: the runner is killed while its job's process waits for git before the command.
+#[cfg(unix)]
+#[test]
+fn a_job_that_waits_for_git_in_its_setup_ends_with_its_killed_runner() {
+    ends_while_git_hangs("setup", "worktree add");
+}
+
+/// Tracker #6828: the same after the command, whose result is then only in the worktree.
+#[cfg(unix)]
+#[test]
+fn a_job_that_waits_for_git_in_its_commit_ends_with_its_killed_runner() {
+    ends_while_git_hangs("commit", "commit -q");
+}
+
+/// Kills the runner of a job whose git hangs at `step`.
+#[cfg(unix)]
+fn ends_while_git_hangs(name: &str, step: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let (jobs, commit) = jobs_dir(&format!("orphan-git-{name}"));
+    let root = jobs.parent().unwrap().to_path_buf();
+    let path = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&path).map(|dir| dir.join("git")).find(|file| file.is_file()).unwrap();
+    let (bin, hangs) = (root.join("bin"), root.join("hangs"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' {step} '*) sleep 300 & : > '{}'; wait ;; esac\nexec '{}' \"$@\"\n",
+        hangs.display(),
+        real.display()
+    );
+    std::fs::write(bin.join("git"), script).unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap();
+
+    let id = submit(&jobs, &request(&commit, &[STANDIN, "write", "out.txt", "hello"], &[]));
+    let runner = RunnerProcess::start(&jobs, &path);
+    wait_until(60, "git to hang", || hangs.exists());
+    let left: Vec<i32> = descendants(runner.0.id()).iter().map(|pid| pid.parse().unwrap()).collect();
+    assert!(left.len() >= 3, "{name}: the job's process, git and its child: {left:?}");
+    drop(runner);
+    let until = Instant::now() + Duration::from_secs(15);
+    while left.iter().any(|pid| alive(*pid)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let running: Vec<String> = left.iter().filter(|pid| alive(**pid)).map(i32::to_string).collect();
+    if !running.is_empty() {
+        let _ = Command::new("kill").arg("-9").args(&running).status();
+    }
+    assert!(running.is_empty(), "{name}: still running without a runner: {running:?} of {left:?}");
+    let rec = record(&jobs, &id);
+    assert_eq!(text(&rec, "status"), "failed", "{name}: {}", rec.to_json());
+    assert_eq!(rec.get("stopped"), Some(&Value::Bool(true)), "{name}: {}", rec.to_json());
+    assert!(text(&rec, "note").contains("its runner ended"), "{name}: {}", rec.to_json());
+    let kept = std::fs::read_to_string(jobs.join(&id).join("tree").join("out.txt")).unwrap_or_default();
+    assert_eq!(kept == "hello", name == "commit", "{name}: {kept:?} {}", rec.to_json());
+    let _ = std::fs::remove_dir_all(&root);
+}

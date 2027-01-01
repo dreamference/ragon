@@ -665,6 +665,8 @@ impl RecordLock {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let age = std::fs::metadata(&folder).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
                 if age.is_some_and(|age| age > Duration::from_secs(60)) {
+                    #[cfg(test)]
+                    fixture::reached();
                     let _ = std::fs::remove_dir(&folder);
                 }
                 Ok(false)
@@ -691,6 +693,22 @@ impl Drop for RecordLock {
         let _ = std::fs::remove_dir(&self.folder);
         // Closing alone does not end it while a child that is being started holds a copy.
         let _ = self.file.unlock();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod fixture {
+    type Step = Box<dyn FnOnce()>;
+
+    thread_local! {
+        /// What another process does, once, when this thread comes to the next gap between a look and a change.
+        pub(crate) static BETWEEN: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn reached() {
+        if let Some(step) = BETWEEN.take() {
+            step();
+        }
     }
 }
 
@@ -974,6 +992,144 @@ mod tests {
         });
         assert!(!early, "changed while an earlier version held the record");
         assert!(inside.into_inner() && !folder.exists());
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    /// The lock of the versions before `record.flock`, as it was. `between` runs after it judged a folder
+    /// stale and before it removes what is at that path.
+    struct EarlierLock(PathBuf);
+
+    impl EarlierLock {
+        fn take(path: &Path, mut between: impl FnMut()) -> Result<EarlierLock, String> {
+            for _ in 0..500 {
+                match std::fs::create_dir(path) {
+                    Ok(()) => return Ok(EarlierLock(path.to_path_buf())),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let old = std::fs::metadata(path)
+                            .and_then(|m| m.modified())
+                            .ok()
+                            .and_then(|at| at.elapsed().ok())
+                            .is_some_and(|age| age > Duration::from_secs(60));
+                        if old {
+                            between();
+                            let _ = std::fs::remove_dir(path);
+                            continue;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
+                }
+            }
+            Err(format!("{} stayed locked", path.display()))
+        }
+    }
+
+    impl Drop for EarlierLock {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    /// A job whose folder holds the lock that a process of an earlier version left an hour ago.
+    #[cfg(unix)]
+    fn stale_lock(name: &str) -> (Store, String, PathBuf) {
+        let store = temp_store(name);
+        let id = id_of(&store.submit(&request(&[]), &node(), "2026-11-25T11:30:00Z").unwrap()).to_string();
+        let folder = store.job_dir(&id).unwrap().join("record.lock");
+        std::fs::create_dir(&folder).unwrap();
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::open(&folder).unwrap().set_modified(hour_ago).unwrap();
+        (store, id, folder)
+    }
+
+    /// Tracker #6835: an earlier version takes the stale folder over after a change judged it and before
+    /// the change removes it. What is there then is a lock that is held.
+    #[cfg(unix)]
+    #[test]
+    fn a_stale_lock_that_an_earlier_version_took_over_is_not_removed() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+        let (store, id, folder) = stale_lock("taken-over");
+        let inside = AtomicBool::new(false);
+        let (held, theirs) = mpsc::channel();
+        let (store, id, inside) = (&store, &id, &inside);
+        let early = std::thread::scope(|scope| {
+            let change = scope.spawn(move || {
+                fixture::BETWEEN.set(Some(Box::new(move || held.send(EarlierLock::take(&folder, || ())).unwrap())));
+                store.update(id, |_| inside.store(true, Ordering::SeqCst))
+            });
+            let theirs = theirs.recv_timeout(Duration::from_secs(30)).unwrap().expect("the earlier version's lock");
+            std::thread::sleep(Duration::from_millis(300));
+            let early = inside.load(Ordering::SeqCst);
+            drop(theirs);
+            change.join().unwrap().unwrap();
+            early
+        });
+        assert!(!early, "changed while an earlier version held the record");
+        assert!(inside.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    /// Tracker #6835: the other way round: a change takes the stale folder over after an earlier version
+    /// judged it, which then removes what it finds at that path.
+    #[cfg(unix)]
+    #[test]
+    fn an_earlier_version_does_not_remove_the_lock_of_a_change() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (store, id, folder) = stale_lock("judged-before");
+        let (judged, inside, theirs) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
+        let wait_for = |flag: &AtomicBool| {
+            let until = std::time::Instant::now() + Duration::from_secs(30);
+            while !flag.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let mut together = false;
+        std::thread::scope(|scope| {
+            let earlier = scope.spawn(|| {
+                let lock = EarlierLock::take(&folder, || {
+                    judged.store(true, Ordering::SeqCst);
+                    wait_for(&inside);
+                });
+                theirs.store(true, Ordering::SeqCst);
+                lock.map(drop)
+            });
+            wait_for(&judged);
+            let changed = store.update(&id, |_| {
+                inside.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(300));
+                together = theirs.load(Ordering::SeqCst);
+            });
+            inside.store(true, Ordering::SeqCst);
+            changed.unwrap();
+            earlier.join().unwrap().expect("free after the change");
+        });
+        assert!(!together, "an earlier version held the record during the change");
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    /// Tracker #6835: a process of this version dies inside a change: the next change does not wait for
+    /// the lock to grow old.
+    #[test]
+    fn a_change_goes_on_at_once_after_a_process_died_in_one() {
+        const ROOT: &str = "RSJ_DIES_IN_A_CHANGE";
+        let id = "20261125-1130-abc";
+        if let Some(root) = std::env::var_os(ROOT) {
+            let _ = Store::new(root).update(id, |_| std::process::abort());
+            return;
+        }
+        let store = temp_store("died-inside");
+        store.submit(&request(&[]), &node(), "2026-11-25T11:30:00Z").unwrap();
+        let died = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "jobs::tests::a_change_goes_on_at_once_after_a_process_died_in_one"])
+            .env(ROOT, &store.root)
+            .output()
+            .unwrap();
+        assert!(!died.status.success());
+        let lock = store.job_dir(id).unwrap().join("record.lock");
+        assert!(lock.exists(), "the child died before it had the lock: {died:?}");
+        store.update(id, |r| r.set("status", Value::str("running"))).unwrap();
+        assert!(status_of(&store.read(id).unwrap()) == "running" && !lock.exists());
         let _ = std::fs::remove_dir_all(&store.root);
     }
 }
