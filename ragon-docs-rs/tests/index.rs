@@ -1061,6 +1061,46 @@ fn spreadsheet_budget_sparse_rows_keep_later_sheets_and_locations() {
     assert!(units
         .iter()
         .any(|u| u.loc.starts_with("sheet Summary,") && u.text == "175"));
+
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    indexed_collections(&home, &[("finance", &[("budget.xlsx", workbook)])]);
+    let docs = DocsToml::load().unwrap();
+    let collections: Vec<_> = docs.enabled().cloned().collect();
+    for locator in [
+        "sheet Ledger, rows 120002-120003",
+        "sheet Ledger, rows 120003-120003",
+    ] {
+        let read = ragon_docs::read::read(&collections, "finance:1", Some(locator), 6000).unwrap();
+        assert_eq!(read.text.trim(), "Amount: 42");
+    }
+}
+
+#[test]
+fn spreadsheet_budget_sparse_row_ranges_use_the_units_they_overlap() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let workbook = xml_workbook(
+        r#"
+        <row r="1"><c r="A1" t="inlineStr"><is><t>Amount</t></is></c></row>
+        <row r="50"><c r="A50"><v>42</v></c></row>
+        <row r="100"><c r="A100"><v>84</v></c></row>"#,
+    );
+    indexed_collections(&home, &[("finance", &[("budget.xlsx", workbook)])]);
+    let docs = DocsToml::load().unwrap();
+    let collections: Vec<_> = docs.enabled().cloned().collect();
+    let read = |loc| {
+        ragon_docs::read::read(&collections, "finance:1", Some(loc), 6000)
+            .unwrap()
+            .text
+    };
+    assert_eq!(read("sheet Ledger, rows 42-61").trim(), "Amount: 42");
+    let across = read("sheet Ledger, rows 50-100");
+    let non_blank: Vec<_> = across.lines().filter(|line| !line.is_empty()).collect();
+    assert_eq!(non_blank, ["Amount: 42", "Amount: 84"]);
+    for locator in ["sheet Ledger, rows 62-81", "sheet Ledger, rows 101-120"] {
+        assert_eq!(read(locator), "finance:1 has no rows in that range");
+    }
 }
 
 #[test]

@@ -29,6 +29,7 @@ for case in \
     ods_ignores_nested_table_counters \
     ods_isolates_bad_repeat \
     sparse_rows_keep_later_sheets_and_locations \
+    sparse_row_ranges_use_the_units_they_overlap \
     xml_stops_reading_after_the_retained_prefix \
     xls_counts_retained_sheets_together \
     xls_reports_oversized_sheet_and_preserves_summary \
