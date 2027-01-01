@@ -7,6 +7,7 @@ RAGON_MESSENGER_BIN pointing to a built release executable. Tracker #6864.
 
 import json
 import re
+import time
 
 import messenger_node
 import pytest
@@ -167,9 +168,16 @@ def test_a_signal_status_that_cannot_be_written(claim, tmp_path):
         status.mkdir()  # no file can take the place of a folder
         signal.start()
         asked = signal.ask()
+
+        def unwritten():
+            log = (node.home / "serve.log").read_text()
+            return [each for each in log.splitlines() if "could not write its status" in each]
+
+        until(unwritten, 30, "the unwritten status was not logged")
         signal.ask([asked])
+        time.sleep(11)  # the bridge writes its status every 5 s: two more that fail
         log = (node.home / "serve.log").read_text()
-        told = [each for each in log.splitlines() if "could not write its status" in each]
+        told = unwritten()
         assert len(told) == 1, f"the unwritten status was not logged exactly once: {told!r}"
         assert asked not in log and str(node.home) not in told[0]
         status.rmdir()
