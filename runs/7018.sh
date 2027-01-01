@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux,mac scope=shared
+# est_minutes=1 needs=none platform=linux,mac scope=platform-specific
 set -euo pipefail
 
 platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
@@ -11,6 +11,11 @@ receipt() {
 }
 trap receipt EXIT
 
+# The test is skipped elsewhere, and a skip would read as a pass.
+case $(uname -s) in
+    Linux | Darwin) ;;
+    *) exit 1 ;;
+esac
 repo=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 head=${RUN_HEAD:-$(git -C "$repo" rev-parse HEAD)}
 cd "$repo"
