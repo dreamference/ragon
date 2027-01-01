@@ -68,15 +68,29 @@ def port_nobody_is_given() -> int:
     raise RuntimeError("no free port between 20000 and 30000")
 
 
-def arguments(tmp_path, name="askconf-a", *, disconnect_at_login=False):
+# How the stand-in ends a login it does not answer.
+CLOSED = "self.close_connection = True"
+RESET = (
+    "import socket, struct; "
+    'linger = struct.pack("hh" if os.name == "nt" else "ii", 1, 0); '
+    "self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger); "
+    "socket.close(self.connection.detach())"
+)
+EXITED = "os._exit(3)"
+
+
+def arguments(tmp_path, name="askconf-a", *, dropped_logins=0, drop=CLOSED):
     port = port_nobody_is_given()
     script = tmp_path / "server.py"
     source = SERVER
-    if disconnect_at_login:
+    if dropped_logins:
         source = source.replace(
             "    def do_POST(self):",
-            '    def do_POST(self):\n        print("fixture closed the login connection", flush=True)\n'
-            "        self.close_connection = True\n        return",
+            "    dropped = 0\n\n    def do_POST(self):\n"
+            f"        if Node.dropped < {dropped_logins}:\n"
+            "            Node.dropped += 1\n"
+            '            print("fixture closed the login connection", flush=True)\n'
+            f"            {drop}\n            return",
             1,
         )
     script.write_text(source, encoding="utf-8")
@@ -175,17 +189,34 @@ def _assert_unseeded_node_refused(argv, tmp_path):
     assert not NODE["pid_file"](tmp_path / "home").exists()
 
 
-def test_a_login_disconnect_includes_the_fixture_server_log(tmp_path, monkeypatch):
+def test_a_login_whose_connection_is_dropped_once_is_asked_again(tmp_path, monkeypatch):
+    """Bug #6541: on a loaded host the node closed one login without an answer."""
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("RAGON_ASK_MODEL_URL", "fixture-model")
-    argv = arguments(tmp_path, "attic", disconnect_at_login=True)
-    with pytest.raises(http.client.RemoteDisconnected) as disconnected:
+    _assert_unseeded_node_refused(arguments(tmp_path, "attic", dropped_logins=1), tmp_path)
+    log = (tmp_path / "node.log").read_text(encoding="utf-8")
+    assert log.count("fixture closed the login connection") == 1
+
+
+def test_a_server_that_exits_at_the_login_is_named_and_not_asked_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    argv = arguments(tmp_path, "attic", dropped_logins=1, drop=EXITED)
+    with pytest.raises(RuntimeError, match="the server exited with 3"):
+        NODE["main"](argv)
+    assert not NODE["pid_file"](tmp_path / "home").exists()
+
+
+@pytest.mark.parametrize("drop", [CLOSED, RESET], ids=["closed", "reset"])
+def test_a_login_disconnect_includes_the_fixture_server_log(tmp_path, monkeypatch, drop):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("RAGON_ASK_MODEL_URL", "fixture-model")
+    argv = arguments(tmp_path, "attic", dropped_logins=1000, drop=drop)
+    with pytest.raises(ConnectionError) as disconnected:
         _assert_unseeded_node_refused(argv, tmp_path)
     assert not NODE["pid_file"](tmp_path / "home").exists()
-    assert any(
-        "fixture closed the login connection" in note
-        for note in getattr(disconnected.value, "__notes__", [])
-    )
+    notes = "".join(getattr(disconnected.value, "__notes__", []))
+    # Asked again a few times only: a node that always drops the login is still a failure.
+    assert notes.count("fixture closed the login connection") == 3
 
 
 def test_a_failed_rebuild_ends_its_own_server_where_windows_refuses_the_id(tmp_path, monkeypatch):
