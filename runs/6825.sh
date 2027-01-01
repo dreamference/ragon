@@ -13,7 +13,7 @@ result=FAIL
 if fixture=$(mktemp -d "${TMPDIR:-/tmp}/ragon-run-6825.XXXXXX"); then
     trap 'rm -rf -- "$fixture"' EXIT
     "$python" -m pytest -q -p no:cacheprovider --basetemp="$fixture/pytest" \
-        tests/test_swe_bench_multilingual.py::test_the_agent_check_prepares_git_ownership_before_running_as_the_agent && result=PASS
+        tests/test_swe_bench_multilingual.py::test_the_agent_check_gives_git_the_ownership_answer_a_run_gives && result=PASS
 fi
 printf 'RUN-RESULT issue=6825 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
 [[ $result == PASS ]]
