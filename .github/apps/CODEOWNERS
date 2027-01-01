@@ -2826,6 +2826,7 @@
 /runs/5989.sh @dreamference/desktop
 /runs/6070.sh                                    @dreamference/desktop
 /runs/5641.sh                                     @dreamference/desktop
+/runs/5641.ps1                                    @dreamference/desktop
 /runs/5776.sh                                    @dreamference/messengers
 /runs/5798.sh                                    @dreamference/agent
 /runs/6277.sh @dreamference/nodes

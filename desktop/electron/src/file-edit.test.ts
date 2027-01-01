@@ -99,6 +99,21 @@ it("edits a file on a local Windows drive without starting a program (bug #5641)
   }
 });
 
+it("saves through the native local filesystem (bug #5641)", async () => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), "file-edit-local-"));
+  try {
+    const project = await userFs.realPath(folder);
+    const file = path.join(project, "notes.txt");
+    await fs.writeFile(file, "before");
+    const editor = new FileEdits();
+    expect(await editor.canEdit(file, [project])).toBe(true);
+    expect(await editor.save(file, [project], Buffer.from("before").toString("base64"), "after")).toEqual({ saved: true });
+    expect(await fs.readFile(file, "utf8")).toBe("after");
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
 it("failed_save_preserves_original_bytes (bug #5606)", async () => {
   const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "file-save-")));
   const file = path.join(folder, "note.txt");
