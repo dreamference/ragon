@@ -21,8 +21,24 @@ unsafe extern "C" {
 /// is also that of the group it leads, is given to nobody else, so the group can still be signalled.
 ///
 /// # Errors
-/// It is no child of this process, or it was reaped.
+/// It is no child of this process, or it was reaped. A wait that a signal interrupts is asked again.
 pub fn has_ended(pid: i32) -> std::io::Result<bool> {
+    loop {
+        match asked_whether_ended(pid) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            answer => return answer,
+        }
+    }
+}
+
+/// Whether the number of `pid`, a child that is not reaped here yet, is another process's by now: somebody
+/// else reaped the child, and the number was given away. Nothing may be signalled by it then.
+pub fn given_away(pid: i32) -> bool {
+    const ECHILD: i32 = 10;
+    has_ended(pid).is_err_and(|error| error.raw_os_error() == Some(ECHILD)) && SystemFootprint.started(pid).is_some()
+}
+
+fn asked_whether_ended(pid: i32) -> std::io::Result<bool> {
     const P_PID: i32 = 1;
     const WNOHANG: i32 = 1;
     const WEXITED: i32 = 4;

@@ -107,7 +107,12 @@ impl<S: Spawner> Runner<S> {
         let mut next = Duration::from_secs(1);
         let mut index = 0;
         while index < self.active.len() {
-            let ended = self.active[index].job.try_wait().unwrap_or(Some(-1));
+            let job = &mut self.active[index].job;
+            // A job that cannot be waited for is ended: nobody would apply its limits any more.
+            let ended = job.try_wait().unwrap_or_else(|_| {
+                let _ = job.kill();
+                Some(-1)
+            });
             if let Some(code) = ended {
                 let mut done = self.active.swap_remove(index);
                 self.finalize(&mut done, code);
@@ -203,7 +208,10 @@ impl<S: Spawner> Runner<S> {
 
     fn finalize(&mut self, done: &mut Active, code: i32) {
         let peak = done.job.peak_memory();
-        let reason = done.watch.reason().or_else(|| done.job.memory_tripped().then_some(Reason::MemoryCap)).filter(|_| !done.late);
+        let seen = done.watch.reason();
+        // First heard of now, when the job's process has ended: it can have come after the recorded end.
+        let unseen = seen.is_none() && done.job.memory_tripped();
+        let reason = seen.or(unseen.then_some(Reason::MemoryCap)).filter(|_| !done.late);
         let wall = done.started.elapsed().as_secs();
         let now = job_exec::now();
         let dir = self.store.job_dir(&done.id);
@@ -212,6 +220,7 @@ impl<S: Spawner> Runner<S> {
             if let Some(peak) = peak {
                 r.set("peak_memory_bytes", Value::num(peak as f64));
             }
+            let reason = reason.filter(|_| !(unseen && jobs::status_of(r) == "done"));
             if let Some(reason) = reason {
                 r.set("stopped", Value::Bool(true));
                 r.set("stop_reason", Value::str(reason.as_str()));
@@ -425,7 +434,7 @@ pub mod unix {
     //! descendant (`ri_phys_footprint` on macOS, `VmRSS` on Linux; src/footprint.rs).
 
     use super::*;
-    use crate::footprint::{Footprint, SIGKILL, SystemFootprint, has_ended, signal_job};
+    use crate::footprint::{Footprint, SIGKILL, SystemFootprint, given_away, has_ended, signal_job};
     use std::os::unix::process::CommandExt;
     use ragon_safegit::programs::Started;
     use std::process::Stdio;
@@ -480,6 +489,9 @@ pub mod unix {
 
         fn kill(&mut self) -> io::Result<()> {
             let pid = self.child.id() as i32;
+            if given_away(pid) {
+                return Err(io::Error::other("the job's process was reaped by another one"));
+            }
             for _ in 0..3 {
                 let pids = SystemFootprint.pids(pid, pid);
                 signal_job(pid, &pids, SIGKILL);

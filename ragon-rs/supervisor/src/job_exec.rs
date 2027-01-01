@@ -155,9 +155,15 @@ pub fn remove_git_repo_env(command: &mut ragon_safegit::programs::Given) {
     }
 }
 
-/// Runs git as [`git_command`] sets it up and collects its output.
+/// Runs git as [`git_command`] sets it up and collects its output. In the process of a job git ends with
+/// the job's runner ([`stop_with_runner`]).
 pub fn git(args: &[&str]) -> Output {
-    let result = git_command().args(args).stdin(Stdio::null()).output();
+    let mut command = git_command();
+    command.args(args).stdin(Stdio::null());
+    #[cfg(unix)]
+    let result = if watches_runner() { output_while_the_runner_lives(&mut command) } else { command.output() };
+    #[cfg(windows)]
+    let result = command.output();
     match result {
         Ok(out) => Output {
             code: out.status.code().unwrap_or(-1),
@@ -166,6 +172,42 @@ pub fn git(args: &[&str]) -> Output {
         },
         Err(e) => Output { code: 127, stdout: String::new(), stderr: format!("could not run git: {e}") },
     }
+}
+
+/// `Command::output`, but the command and what it started are ended once the runner is gone.
+///
+/// # Errors
+/// The command could not run, or the runner is gone.
+#[cfg(unix)]
+fn output_while_the_runner_lives(command: &mut ragon_safegit::programs::Given) -> io::Result<std::process::Output> {
+    use std::io::Read;
+    fn read(stream: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            if let Some(mut stream) = stream {
+                let _ = stream.read_to_end(&mut text);
+            }
+            text
+        })
+    }
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // Read beside the wait: git stops at a full pipe.
+    let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
+    let mut pause = Duration::from_millis(1);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if runner_gone() {
+            end(&mut child);
+            // What the command said is not waited for: a program that left it can hold the pipes.
+            return Err(io::Error::other(RUNNER_ENDED));
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(50));
+    };
+    let text = |reader: std::thread::JoinHandle<Vec<u8>>| reader.join().unwrap_or_default();
+    Ok(std::process::Output { status, stdout: text(stdout), stderr: text(stderr) })
 }
 
 fn tail(text: &str, n: usize) -> String {
@@ -373,18 +415,27 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
             ask_at = Instant::now() + ASK_EVERY;
         }
         // What the command left running ends with it, as the step's Job Object does on Windows; the
-        // command is reaped after that. Ended beside a change, it is ended below with what it left.
+        // command is reaped after that. Ended beside a change or a stop, it is ended below with what it left.
         #[cfg(unix)]
         {
-            use crate::footprint::{Footprint, SIGKILL, SystemFootprint, has_ended, signal_job};
+            use crate::footprint::{Footprint, SIGKILL, SystemFootprint, given_away, has_ended, signal_job};
             let pid = child.id() as i32;
-            match has_ended(pid) {
+            let ended = has_ended(pid);
+            // Looked for after that: a stop that was there when the command ended is a stop, and what the
+            // command left has the grace.
+            lost = lost.or_else(|| stop_requested(stop_file));
+            match ended {
                 Ok(true) if lost.is_none() => {
                     signal_job(pid, &SystemFootprint.pids(pid, 0), SIGKILL);
                     return Ended::Exited(child.wait().map_or(-1, exit_code));
                 }
                 Ok(_) => {}
-                Err(_) => return Ended::Exited(-1),
+                Err(_) => {
+                    if !given_away(pid) {
+                        end(&mut child);
+                    }
+                    return Ended::Exited(-1);
+                }
             }
         }
         #[cfg(windows)]
@@ -416,6 +467,13 @@ pub fn stop_with_runner(runner: u32) {
     RUNNER.store(runner, std::sync::atomic::Ordering::SeqCst);
 }
 
+#[cfg(unix)]
+fn watches_runner() -> bool {
+    RUNNER.load(std::sync::atomic::Ordering::SeqCst) != 0
+}
+
+const RUNNER_ENDED: &str = "the job was stopped without a result: its runner ended";
+
 fn runner_gone() -> bool {
     #[cfg(unix)]
     {
@@ -428,7 +486,7 @@ fn runner_gone() -> bool {
 
 /// Why the job has to stop. That its runner is gone is seen here, without a file that somebody writes.
 fn stop_requested(stop_file: &Path) -> Option<String> {
-    stop_written(stop_file).or_else(|| runner_gone().then(|| "the job was stopped without a result: its runner ended".into()))
+    stop_written(stop_file).or_else(|| runner_gone().then(|| RUNNER_ENDED.into()))
 }
 
 /// The note in the stop file.
@@ -562,6 +620,10 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) 
         #[cfg(test)]
         jobs::fixture::reached();
         let _ = store.update(id, |r| {
+            // A cancel or the next runner ended the job meanwhile: that record stays as it is.
+            if jobs::is_final(jobs::status_of(r)) {
+                return;
+            }
             r.set("status", Value::str("refused"));
             r.set("note", Value::str(reason.clone()));
             r.set("finished", Value::str(now()));
@@ -632,6 +694,9 @@ fn steps(store: &Store, record: &mut Value, repo: &Path, tree: &Path, log: &File
     let added = git(&["--git-dir", &path_str(repo), "worktree", "add", "--detach", &path_str(tree), &commit_sha]);
     let admin = if added.code == 0 { admin_dir(tree, repo) } else { None };
     let Some(admin) = admin else {
+        if runner_gone() {
+            return stopped(record, RUNNER_ENDED.into());
+        }
         let note = if added.code != 0 {
             format!("git worktree add failed: {}", tail(&added.stderr, 200))
         } else {
@@ -750,6 +815,7 @@ fn steps(store: &Store, record: &mut Value, repo: &Path, tree: &Path, log: &File
             record.set("result_unsaved", Value::Null);
             code
         }
+        Err(_) if runner_gone() => stopped(record, RUNNER_ENDED.into()),
         Err(why) => {
             record.set("note", Value::str(why));
             if code == 0 { 1 } else { code }

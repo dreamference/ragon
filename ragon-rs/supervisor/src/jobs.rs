@@ -632,13 +632,13 @@ impl Store {
 }
 
 /// The lock of a job's record: the system's lock on the file `record.flock`, which ends with the process
-/// that holds it, and under it the folder `record.lock`, the whole lock of earlier versions, which can use
-/// the same jobs folder during an update. The file stays: a removed one could still be locked beside a
-/// new one. A folder older than a minute is from a dead process; of this version only the holder of the
-/// file's lock judges that, so no two of them take it over at once.
+/// that holds it, and under it the file `record.lock`. The versions before this one lock a record by making
+/// a folder of that name, and can use the same jobs folder during an update: they cannot make it while the
+/// file is there, and cannot remove the file, however old it is. `record.flock` stays: a removed one could
+/// still be locked beside a new one.
 struct RecordLock {
     file: std::fs::File,
-    folder: PathBuf,
+    fence: PathBuf,
 }
 
 impl RecordLock {
@@ -658,22 +658,104 @@ impl RecordLock {
             Err(std::fs::TryLockError::WouldBlock) => Ok(false),
             Err(std::fs::TryLockError::Error(e)) => Err(e),
         })?;
-        let folder = dir.join("record.lock");
+        let fence = dir.join("record.lock");
         // An error drops `file`, and with it the lock on it.
-        wait_for(&folder, || match std::fs::create_dir(&folder) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let age = std::fs::metadata(&folder).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
-                if age.is_some_and(|age| age > Duration::from_secs(60)) {
-                    #[cfg(test)]
-                    fixture::reached();
-                    let _ = std::fs::remove_dir(&folder);
+        wait_for(&fence, || match std::fs::OpenOptions::new().write(true).create_new(true).open(&fence) {
+            Ok(_) => Ok(true),
+            Err(e) => match std::fs::symlink_metadata(&fence) {
+                // Made under the lock that is held here, so by a process that died with it.
+                Ok(there) if there.is_file() => Ok(true),
+                Ok(there) if there.is_dir() => {
+                    retire(&fence);
+                    Ok(false)
                 }
-                Ok(false)
-            }
-            Err(e) => Err(e),
+                // An earlier version let go in between.
+                Err(gone) if gone.kind() == std::io::ErrorKind::NotFound && e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                _ => Err(e),
+            },
         })?;
-        Ok(RecordLock { file, folder })
+        Ok(RecordLock { file, fence })
+    }
+}
+
+/// Whether a lock folder is older than a minute, so from a dead process.
+fn is_stale(folder: std::io::Result<std::fs::Metadata>) -> bool {
+    let age = folder.and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
+    let stale = age.is_some_and(|age| age > Duration::from_secs(60));
+    #[cfg(test)]
+    if stale {
+        fixture::reached();
+    }
+    stale
+}
+
+/// Removes the lock folder that a dead process of an earlier version left. An earlier version can remove it
+/// at any time and make its own there, so what is removed is the folder that was judged, not what is at its
+/// path by then: a folder made in it, through its handle, keeps the earlier versions from removing it.
+#[cfg(unix)]
+fn retire(folder: &Path) {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "macos")]
+    type Mode = u16;
+    #[cfg(not(target_os = "macos"))]
+    type Mode = u32;
+    unsafe extern "C" {
+        fn mkdirat(folder: i32, name: *const std::ffi::c_char, mode: Mode) -> i32;
+    }
+    const PIN: &std::ffi::CStr = c"taken";
+    // A pin that is there already is of a process that died before the removal.
+    if !folder.join("taken").is_dir() {
+        let handle = std::fs::File::open(folder);
+        if !is_stale(handle.as_ref().map_or_else(|_| std::fs::metadata(folder), std::fs::File::metadata)) {
+            return;
+        }
+        let pinned = handle.and_then(|handle| {
+            // SAFETY: an open folder and a C string, both alive during the call.
+            let made = unsafe { mkdirat(handle.as_raw_fd(), PIN.as_ptr(), 0o700) };
+            if made == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        });
+        if let Err(error) = pinned {
+            // Another account's folder cannot be pinned; only its path is left to remove it by.
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                let _ = std::fs::remove_dir(folder);
+            }
+            return;
+        }
+    }
+    let aside = folder.with_extension("lock.old");
+    let _ = std::fs::remove_dir_all(&aside);
+    if std::fs::rename(folder, &aside).is_ok() {
+        let _ = std::fs::remove_dir_all(&aside);
+    }
+}
+
+/// As on Unix. Here nobody can remove the folder while this handle of it is open, and it is removed
+/// through the handle.
+#[cfg(windows)]
+fn retire(folder: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FileDispositionInfo, SetFileInformationByHandle,
+    };
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder);
+    let Ok(handle) = opened else { return };
+    if is_stale(handle.metadata()) {
+        let gone = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+        // SAFETY: an open handle and the information of this class, with its size.
+        unsafe {
+            SetFileInformationByHandle(
+                handle.as_raw_handle() as _,
+                FileDispositionInfo,
+                (&gone as *const FILE_DISPOSITION_INFO).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
     }
 }
 
@@ -690,7 +772,7 @@ fn wait_for(path: &Path, mut take: impl FnMut() -> std::io::Result<bool>) -> Res
 
 impl Drop for RecordLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir(&self.folder);
+        let _ = std::fs::remove_file(&self.fence);
         // Closing alone does not end it while a child that is being started holds a copy.
         let _ = self.file.unlock();
     }
