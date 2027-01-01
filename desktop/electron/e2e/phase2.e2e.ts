@@ -395,13 +395,17 @@ test("7 worktrees: a new thread in a worktree with setup, Create branch here, ha
     await page.getByRole("textbox", { name: "Branch name" }).press("Enter");
     await expect(page.locator(".chip.location")).toContainText("worktree · agent/retry-count");
     await shoot("7-worktree-thread.png");
+    const worktreeFile = path.join(checkout, "fetcher", "client.py");
+    const worktreeContents = fs.readFileSync(worktreeFile);
+    const worktreeStatus = gitIn(checkout, "status", "--porcelain");
     await page.getByRole("button", { name: "Hand off" }).click();
     await page.getByRole("menuitem", { name: "To the local checkout" }).click();
-    test.fail(true, "bug #6999: the test still expects a branch switch after hand-off");
-    await expect(page.locator(".chip.location")).toContainText("local · agent/retry-count");
-    expect(gitIn(root, "symbolic-ref", "--short", "HEAD")).toBe("agent/retry-count");
+    await expect(page.locator(".chip.location")).toContainText("local · main");
+    expect(gitIn(root, "symbolic-ref", "--short", "HEAD")).toBe("main");
     expect(fs.readFileSync(path.join(root, "fetcher", "client.py"), "utf8")).toContain("# retries counted");
-    expect(gitIn(checkout, "status", "--porcelain")).toBe("");
+    expect(gitIn(checkout, "symbolic-ref", "--short", "HEAD")).toBe("agent/retry-count");
+    expect(fs.readFileSync(worktreeFile)).toEqual(worktreeContents);
+    expect(gitIn(checkout, "status", "--porcelain")).toBe(worktreeStatus);
 
     // An action of the environment runs in a terminal tab (item 8), in the folder the thread now works in.
     await panel.getByRole("button", { name: "Tests" }).click();
