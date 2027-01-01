@@ -4,14 +4,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use ragon_automations::{
-    AutomationFile, AutomationKind, AutomationStore, NightRole, RunRecord, RunState, Sidecar,
+    AutomationError, AutomationFile, AutomationKind, AutomationStore, NO_IDENTITY, NightRole, RunRecord, RunState, Sidecar,
     local_date_iso, make_run_id, next_due_time, resolve_anchor_ms,
 };
 use ragon_node_locator::{self as locator, Node};
@@ -76,50 +76,79 @@ pub fn machine_name(home: &Path) -> String {
     {
         return name.trim().to_string();
     }
-    std::fs::read_to_string(home.join(".config/dreamference/node-id")).ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).unwrap_or_else(|| NO_IDENTITY.to_string())
+    node_identity(home).unwrap_or_else(|| NO_IDENTITY.to_string())
 }
 
-/// What [`machine_name`] answers while the machine has no node identity.
-const NO_IDENTITY: &str = "local";
+/// The machine's own node identity, which lasts. A name from `RAGON_AUTOMATIONS_NODE` may be there for
+/// one start only.
+pub(crate) fn node_identity(home: &Path) -> Option<String> {
+    std::fs::read_to_string(home.join(".config/dreamference/node-id")).ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty())
+}
 
-/// Names the identity that took the entries of [`NO_IDENTITY`] over in this store.
-fn first_identity_path(store: &AutomationStore) -> PathBuf {
-    store.sidecars_root().join(".first-identity")
+/// What the store keeps of the take-over in `.first-identity`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FirstIdentity {
+    /// The identity that took the entries of [`NO_IDENTITY`] over.
+    identity: String,
+    /// Entries of that time whose owner could not be read yet; only these are looked at again.
+    unread: Vec<String>,
+}
+
+impl FirstIdentity {
+    fn path(store: &AutomationStore) -> PathBuf {
+        store.sidecars_root().join(".first-identity")
+    }
+
+    /// `None` when no identity took the entries over yet.
+    fn load(store: &AutomationStore) -> ragon_automations::Result<Option<Self>> {
+        match std::fs::read_to_string(Self::path(store)) {
+            Ok(text) => serde_json::from_str(&text).map(Some).map_err(|err| AutomationError::Json(err.to_string())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn save(&self, store: &AutomationStore) -> ragon_automations::Result<()> {
+        let text = serde_json::to_string(self).map_err(|err| AutomationError::Json(err.to_string()))?;
+        std::fs::create_dir_all(store.sidecars_root())?;
+        let path = Self::path(store);
+        let tmp = path.with_extension("tmp");
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        Ok(std::fs::rename(&tmp, &path)?)
+    }
 }
 
 /// An automation made while the machine had no node identity belongs to this machine: its first
-/// identity takes those entries over, once. An entry of another node is never taken. The caller
-/// holds the scheduler's instance lock: a loop that still runs without an identity keeps its entries.
+/// `identity` takes those entries over, once. An entry of another node is never taken, and nothing is
+/// while the scheduler runs under another name (`machine`). The caller holds the scheduler's instance
+/// lock: a loop that still runs without an identity keeps its entries.
 ///
 /// # Errors
-/// An entry or the note that it is done could not be written; the next start tries again.
-pub(crate) fn take_over_local(store: &AutomationStore, machine: &str) -> ragon_automations::Result<()> {
-    let done = first_identity_path(store);
-    if machine == NO_IDENTITY || done.try_exists()? {
+/// An entry could not be read or written, or the note that it is done; the next start tries again.
+pub(crate) fn take_over_local(store: &AutomationStore, machine: &str, identity: Option<&str>) -> ragon_automations::Result<()> {
+    if identity != Some(machine) || machine == NO_IDENTITY {
         return Ok(());
     }
-    let mut failed = None;
-    for automation in store.list()? {
-        if automation.sidecar.node.as_deref() == Some(NO_IDENTITY)
-            && let Err(err) = store.save_sidecar(&automation.id, &Sidecar { node: Some(machine.to_string()), ..automation.sidecar })
-        {
-            failed = Some(err);
-        }
+    let only = match FirstIdentity::load(store)? {
+        Some(first) if first.identity != machine || first.unread.is_empty() => return Ok(()),
+        Some(first) => Some(first.unread),
+        None => None,
+    };
+    let unread = store.replace_owner(NO_IDENTITY, machine, only.as_deref())?;
+    let first = FirstIdentity { identity: machine.to_string(), unread };
+    first.save(store)?;
+    if first.unread.is_empty() {
+        return Ok(());
     }
-    if let Some(err) = failed {
-        return Err(err);
-    }
-    std::fs::create_dir_all(store.sidecars_root())?;
-    let tmp = done.with_extension("tmp");
-    std::fs::write(&tmp, machine)?;
-    std::fs::rename(&tmp, &done)?;
-    Ok(())
+    Err(AutomationError::Validation(format!("the settings of {} cannot be read; the next start tries again", first.unread.join(", "))))
 }
 
 /// Whether the machine named in a run record is this one. A record from before the first identity
 /// keeps the name of that time.
 pub(crate) fn is_our_name(store: &AutomationStore, machine: &str, name: &str) -> bool {
-    name == machine || (name == NO_IDENTITY && std::fs::read_to_string(first_identity_path(store)).is_ok_and(|first| first == machine))
+    name == machine || (name == NO_IDENTITY && matches!(FirstIdentity::load(store), Ok(Some(first)) if first.identity == machine))
 }
 
 /// Why a node of `primary` starts no automation and takes no new one. The id is empty when it is not
@@ -1425,6 +1454,10 @@ impl Machine for HostMachine {
     fn refresh(&mut self) {
         self.held = None;
         self.reap();
+    }
+
+    fn identity(&self) -> Option<String> {
+        node_identity(&self.home)
     }
 
     fn automations_disabled(&self) -> bool {

@@ -132,6 +132,10 @@ pub trait Machine {
     fn automations_disabled(&self) -> bool {
         false
     }
+    /// The machine's own node identity, whatever name this start was given. The default knows none.
+    fn identity(&self) -> Option<String> {
+        None
+    }
     /// Whether a run recorded in flight still has a live process (after a restart).
     fn run_alive(&self, _record: &RunRecord) -> bool {
         false
@@ -467,7 +471,7 @@ impl Scheduler {
     /// interrupted `failed` ("interrupted"); they are never rerun (the history key blocks it).
     fn boot(&mut self, machine: &dyn Machine, now_ms: i64, report: &mut TickReport) -> Result<()> {
         self.booted = true;
-        if let Err(err) = crate::host::take_over_local(&self.store, &self.settings.machine) {
+        if let Err(err) = crate::host::take_over_local(&self.store, &self.settings.machine, machine.identity().as_deref()) {
             report.errors.push(format!("the automations made before this machine had a node identity could not be taken over: {err}"));
         }
         let mut summaries: Vec<(String, i64)> = Vec::new();

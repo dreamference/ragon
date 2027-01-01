@@ -176,7 +176,7 @@ pub fn prepare_on(
     let store = AutomationStore::new(codex_home.clone());
     if store.sidecars_root().is_dir()
         && let Some(_lock) = crate::host::acquire_instance_lock(&store.sidecars_root().join(".scheduler.lock"))
-        && let Err(err) = crate::host::take_over_local(&store, &machine)
+        && let Err(err) = crate::host::take_over_local(&store, &machine, crate::host::node_identity(&home).as_deref())
     {
         eprintln!("ragon automations: the automations made before this machine had a node identity could not be taken over: {err}");
     }

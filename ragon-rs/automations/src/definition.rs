@@ -279,6 +279,9 @@ pub enum NightRole {
     Template,
 }
 
+/// The owner that a machine without a node identity writes in the sidecar's `node`.
+pub const NO_IDENTITY: &str = "local";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidecar {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -873,6 +876,13 @@ impl AutomationStore {
 
     pub fn save_sidecar(&self, id: &str, sidecar: &Sidecar) -> Result<()> {
         crate::engine::store_save_sidecar(self, id, sidecar)
+    }
+
+    /// Names `to` as the owner of every automation that names `from` now, in one step under the
+    /// store's lock; `only` limits it to these ids. Nothing else of an entry changes. Returns the ids
+    /// whose sidecar could not be read, so that their owner is not known.
+    pub fn replace_owner(&self, from: &str, to: &str, only: Option<&[String]>) -> Result<Vec<String>> {
+        crate::engine::store_replace_owner(self, from, to, only)
     }
 
     pub fn ensure_memory_file(&self, id: &str) -> Result<PathBuf> {

@@ -16,7 +16,7 @@ use crate::definition::{
     AutomationCreate, AutomationError, AutomationFile, AutomationInfo, AutomationKind,
     AutomationPatch, AutomationStatus, AutomationStore, ByDayRule, HEARTBEAT_ENVELOPE_LIMIT,
     LoadedAutomation, MAX_ID_LEN, MAX_MAX_MINUTES, MAX_PROJECTS_PER_AUTOMATION,
-    MAX_STANDALONE_PROMPT_CHARS, MEMORY_WARN_BYTES, MIN_MAX_MINUTES, NO_FINDINGS_SENTINEL,
+    MAX_STANDALONE_PROMPT_CHARS, MEMORY_WARN_BYTES, MIN_MAX_MINUTES, NO_FINDINGS_SENTINEL, NO_IDENTITY,
     ParsedRrule, RUN_RETENTION_DAYS, Result, RruleFreq, RruleWeekday, RunRecord, SCHEMA_VERSION,
     SchedulerState, Sidecar, TRASH_RETENTION_DAYS,
 };
@@ -2215,8 +2215,7 @@ pub(crate) fn store_update(
     let rendered = file.to_toml_string()?;
     atomic_write(&toml_path, rendered.as_bytes())?;
     if let Some(sc) = sidecar {
-        let sc_text = sc.to_toml_string()?;
-        atomic_write(&store.sidecar_toml_path(id), sc_text.as_bytes())?;
+        write_sidecar(store, id, sc)?;
     }
     load_entry_unvalidated_id(store, id)
 }
@@ -2233,8 +2232,57 @@ pub(crate) fn store_save_sidecar(
         return Err(AutomationError::NotFound(format!("automation '{id}'")));
     }
     refuse_broken_sidecar(store, id)?;
-    let sc_text = sidecar.to_toml_string()?;
-    atomic_write(&store.sidecar_toml_path(id), sc_text.as_bytes())
+    write_sidecar(store, id, sidecar)
+}
+
+/// Writes the sidecar of an automation that is there. A writer that read it before the machine's first
+/// identity took it over still names [`NO_IDENTITY`]: the entry keeps its owner of now. Call it with
+/// the store's lock held.
+fn write_sidecar(store: &AutomationStore, id: &str, sidecar: &Sidecar) -> Result<()> {
+    let mut sidecar = sidecar.clone();
+    if sidecar.node.as_deref() == Some(NO_IDENTITY)
+        && let Some(owner) = read_sidecar(store, id)?.node
+    {
+        sidecar.node = Some(owner);
+    }
+    let text = sidecar.to_toml_string()?;
+    atomic_write(&store.sidecar_toml_path(id), text.as_bytes())
+}
+
+pub(crate) fn store_replace_owner(
+    store: &AutomationStore,
+    from: &str,
+    to: &str,
+    only: Option<&[String]>,
+) -> Result<Vec<String>> {
+    let _lock = store.acquire_lock()?;
+    let mut unread = Vec::new();
+    let entries = match fs::read_dir(store.automations_root()) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(unread),
+        Err(err) => return Err(err.into()),
+    };
+    for entry in entries {
+        let Ok(id) = entry?.file_name().into_string() else {
+            continue;
+        };
+        if only.is_some_and(|only| !only.contains(&id))
+            || matches!(store.automation_toml_path(&id).try_exists(), Ok(false))
+        {
+            continue;
+        }
+        match read_sidecar(store, &id) {
+            Ok(mut sidecar) if sidecar.node.as_deref() == Some(from) => {
+                sidecar.node = Some(to.to_owned());
+                let text = sidecar.to_toml_string()?;
+                atomic_write(&store.sidecar_toml_path(&id), text.as_bytes())?;
+            }
+            Ok(_) => {}
+            Err(_) => unread.push(id),
+        }
+    }
+    unread.sort();
+    Ok(unread)
 }
 
 pub(crate) fn store_ensure_memory_file(store: &AutomationStore, id: &str) -> Result<PathBuf> {

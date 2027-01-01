@@ -11,7 +11,11 @@ copy_source ragon-rs
 # The launcher manifest is valid only inside the exported workspace.
 rm -f "$fixture/source/ragon-rs/Cargo.toml"
 for name in local_automation_survives_first_node_identity \
-    the_first_identity_takes_over_once_and_only_from_a_stopped_scheduler; do
+    the_first_identity_takes_over_once_and_only_from_a_stopped_scheduler \
+    a_change_made_while_the_first_identity_takes_over_is_kept \
+    a_writer_from_before_the_first_identity_does_not_give_the_automation_back \
+    an_automation_that_could_not_be_read_is_taken_over_at_a_later_start \
+    a_name_set_for_one_start_is_not_the_first_identity; do
     log="$RUN_EVIDENCE/$name.log"
     cargo test --manifest-path "$fixture/source/ragon-rs/automations-sched/Cargo.toml" --test api \
         "$name" -- --exact 2>&1 | tee "$log"
