@@ -270,7 +270,9 @@ def test_three_power_windows_and_raw_receipts(endpoint, rig, tmp_path, monkeypat
     # turn records pass the window checks only while both modules read the same clock.
     apart = SimpleNamespace(
         monotonic=lambda: time.perf_counter() + 1000.0,
-        perf_counter=time.perf_counter, sleep=time.sleep, time=time.time,
+        perf_counter=time.perf_counter,
+        sleep=time.sleep,
+        time=time.time,
     )
     monkeypatch.setattr(power, "time", apart)
     monkeypatch.setattr(replay, "time", apart)
