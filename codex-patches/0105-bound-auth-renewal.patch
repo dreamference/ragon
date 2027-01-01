@@ -9,39 +9,50 @@ diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manage
      refresh_lock: Semaphore,
 +    last_renewal: Mutex<Option<Instant>>,
      agent_identity_lock: Semaphore,
-@@ -2220,2 +2222,3 @@ impl AuthManager {
+@@ -2189,2 +2191,10 @@ impl AuthManager {
+             .flatten();
++        // The limit also holds for a renewal by another manager or process.
++        let last_renewal = managed_auth.as_ref().and_then(|auth| {
++            let CodexAuth::Chatgpt(auth) = auth else {
++                return None;
++            };
++            let age = Utc::now() - auth.current_auth_json()?.last_refresh?;
++            Instant::now().checked_sub(age.to_std().ok()?)
++        });
+         let AuthConfig {
+@@ -2220,2 +2230,3 @@ impl AuthManager {
+             refresh_lock: Semaphore::new(/*permits*/ 1),
++            last_renewal: Mutex::new(last_renewal),
+             agent_identity_lock: Semaphore::new(/*permits*/ 1),
+@@ -2256,2 +2267,3 @@ impl AuthManager {
              refresh_lock: Semaphore::new(/*permits*/ 1),
 +            last_renewal: Mutex::default(),
              agent_identity_lock: Semaphore::new(/*permits*/ 1),
-@@ -2256,2 +2259,3 @@ impl AuthManager {
+@@ -2286,2 +2298,3 @@ impl AuthManager {
              refresh_lock: Semaphore::new(/*permits*/ 1),
 +            last_renewal: Mutex::default(),
              agent_identity_lock: Semaphore::new(/*permits*/ 1),
-@@ -2286,2 +2290,3 @@ impl AuthManager {
+@@ -2324,2 +2337,3 @@ impl AuthManager {
              refresh_lock: Semaphore::new(/*permits*/ 1),
 +            last_renewal: Mutex::default(),
              agent_identity_lock: Semaphore::new(/*permits*/ 1),
-@@ -2324,2 +2329,3 @@ impl AuthManager {
+@@ -2352,2 +2366,3 @@ impl AuthManager {
              refresh_lock: Semaphore::new(/*permits*/ 1),
 +            last_renewal: Mutex::default(),
              agent_identity_lock: Semaphore::new(/*permits*/ 1),
-@@ -2352,2 +2358,3 @@ impl AuthManager {
-             refresh_lock: Semaphore::new(/*permits*/ 1),
-+            last_renewal: Mutex::default(),
-             agent_identity_lock: Semaphore::new(/*permits*/ 1),
-@@ -2404,3 +2411,3 @@ impl AuthManager {
+@@ -2404,3 +2419,3 @@ impl AuthManager {
          if Self::should_refresh_proactively(&auth)
 -            && let Err(err) = self.refresh_token().await
 +            && let Err(err) = self.renew_token(/*proactive*/ true).await
          {
-@@ -2852,2 +2859,6 @@ impl AuthManager {
+@@ -2852,2 +2867,6 @@ impl AuthManager {
      pub async fn refresh_token(&self) -> Result<(), RefreshTokenError> {
 +        self.renew_token(/*proactive*/ false).await
 +    }
 +
 +    async fn renew_token(&self, proactive: bool) -> Result<(), RefreshTokenError> {
          let _refresh_guard = self.refresh_lock.acquire().await.map_err(|_| {
-@@ -2858,2 +2869,10 @@ impl AuthManager {
+@@ -2858,2 +2877,10 @@ impl AuthManager {
          })?;
 +        // With a wrong clock a new token looks expired too. A 401 still renews at once.
 +        if proactive
@@ -52,17 +63,17 @@ diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manage
 +            return Ok(());
 +        }
          let auth_before_reload = self.auth_cached();
-@@ -2875,2 +2894,3 @@ impl AuthManager {
+@@ -2875,2 +2902,3 @@ impl AuthManager {
                  tracing::info!("Skipping token refresh because auth changed after guarded reload.");
 +                self.record_renewal();
                  Ok(())
-@@ -2942,2 +2962,5 @@ impl AuthManager {
+@@ -2942,2 +2970,5 @@ impl AuthManager {
          }
 +        if result.is_ok() {
 +            self.record_renewal();
 +        }
          result
-@@ -2945,2 +2968,8 @@ impl AuthManager {
+@@ -2945,2 +2976,8 @@ impl AuthManager {
 
 +    fn record_renewal(&self) {
 +        if let Ok(mut last) = self.last_renewal.lock() {

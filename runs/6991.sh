@@ -20,6 +20,8 @@ check() {
 }
 check auth-renewal suite::auth_refresh::auth_renews_once_when_every_new_token_looks_expired \
     -p codex-login --test all
+check later-manager suite::auth_refresh::a_manager_made_after_a_renewal_does_not_renew_again \
+    -p codex-login --test all
 check question-sent suite::auth_env::exec_asks_when_every_new_token_looks_expired \
     -p codex-exec --test all
 check client-setup client::tests::client_setup_stops_when_credentials_keep_refreshing \

@@ -754,8 +754,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0101-attached-image-warning.patch") <= 1_388
     # #6991: bound request-setup retries while credentials are changing.
     assert sizes.pop("0104-bound-auth-setup.patch") <= 1_046
-    # #6991: an automatic sign-in renewal at most once a minute, for a clock that is ahead.
-    assert sizes.pop("0105-bound-auth-renewal.patch") <= 3_201
+    # #6991: an automatic sign-in renewal at most once a minute for all sign-in managers, for a
+    # clock that is ahead.
+    assert sizes.pop("0105-bound-auth-renewal.patch") <= 3_700
     # Raised from 133,294, by what was needed, for growth in 0001 (1,047 bytes, #5854), 0002
     # (1,651 bytes, #5716) and 0029 (221 bytes, #5894); 135,347 after.
     # Raised from 135,348, by what was needed, for 0034's Mac search fallback (832 bytes, #5597);
