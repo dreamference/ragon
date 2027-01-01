@@ -433,6 +433,27 @@ mod tests {
         assert!(settings.excluded(&text_of(&srv.join("app"))));
     }
 
+    /// #7089: the user configuration may be a link into a dotfiles folder.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #7089"]
+    fn exclude_writes_the_file_a_linked_configuration_leads_to() {
+        let dir = scratch("linked-config");
+        let (kept, config) = (dir.join("dotfiles/config.toml"), dir.join("config.toml"));
+        std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        std::fs::write(&kept, "# mine\nvllm_host = \"http://n:8000\"\n").unwrap();
+        std::os::unix::fs::symlink("dotfiles/config.toml", &config).unwrap();
+        assert_eq!(add_exclude(&config, &abs("w/secret")), Ok(true));
+        assert_eq!(std::fs::read_link(&config).unwrap(), Path::new("dotfiles/config.toml"), "the link stays");
+        let text = std::fs::read_to_string(&kept).unwrap();
+        assert!(text.starts_with("# mine\nvllm_host = \"http://n:8000\"\n"), "{text}");
+        assert_eq!(Settings::parse(&text, None).exclude, [abs("w/secret")]);
+        // A link that leads nowhere is the user's to mend, not a place for a new file.
+        std::fs::remove_file(&kept).unwrap();
+        assert!(add_exclude(&config, &abs("w/other")).is_err());
+        assert!(config.is_symlink() && !kept.exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn exclude_keeps_the_configuration_private() {
