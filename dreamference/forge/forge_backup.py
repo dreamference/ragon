@@ -72,6 +72,8 @@ BACKUP_DESTINATION: Final[str] = "backup-destination"
 # The chosen folder's marker, and the setting that holds the same id.
 FOLDER_MARKER: Final[str] = ".ragon-forge-backup-id"
 BACKUP_FOLDER_ID: Final[str] = "backup-folder-id"
+# Held in the chosen folder by whichever node publishes a set, prunes or takes the folder over.
+FOLDER_LOCK: Final[str] = ".ragon-forge-backup.lock"
 FOLDER_UNAVAILABLE: Final[str] = (
     "The forge backup folder is unavailable (unmounted or replaced). Mount it again, or set a "
     "folder with `ragon-admin forge on --backup-dir PATH`."
@@ -95,6 +97,8 @@ ONLY_ADVISORS: Final[str] = (
 )
 DUMP_FAILED: Final[str] = "the dump failed"
 MANIFEST: Final[str] = "manifest.json"
+# The database in Forgejo's dump.
+DUMP_SQL: Final[str] = "forgejo-db.sql"
 # What can break a backup off: a full disk, a busy database, a command that hangs, no node id.
 TAKE_FAULTS: Final = (
     OSError,
@@ -447,11 +451,14 @@ class ForgeBackup:
             folder: The folder the operator chose.
         """
         marker = str(uuid.uuid4())
-        # A new file, so that a link in the folder is never written through.
-        (folder / FOLDER_MARKER).unlink(missing_ok=True)
-        descriptor = os.open(folder / FOLDER_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "w") as handle:
-            handle.write(f"{marker}\n")
+        path = folder / FOLDER_MARKER
+        # The node that had the folder ends its publication first, and then finds the new id.
+        with FileLock.holding(folder / FOLDER_LOCK, shared=True):
+            # A new file, so that a link in the folder is never written through.
+            path.unlink(missing_ok=True)
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w") as handle:
+                handle.write(f"{marker}\n")
         ForgeSettings.write_secret(BACKUP_FOLDER_ID, marker)
 
     @classmethod
@@ -474,6 +481,27 @@ class ForgeBackup:
             found = ""
         if not chosen or found != chosen:
             raise ValueError(FOLDER_UNAVAILABLE)
+
+    @classmethod
+    @contextmanager
+    def _holding_chosen_folder(cls, folder: Path) -> Iterator[None]:
+        """Keep every other node out of the chosen folder, which stays this node's meanwhile.
+
+        Args:
+            folder: The configured destination.
+
+        Yields:
+            None: While sets may be published and pruned there.
+
+        Raises:
+            OSError: The folder cannot be locked; nothing may be changed in it.
+            ValueError: As `check_chosen_folder`.
+        """
+        # Before the lock too: an unmounted folder gets no lock file.
+        cls.check_chosen_folder(folder)
+        with FileLock.holding(folder / FOLDER_LOCK, shared=True):
+            cls.check_chosen_folder(folder)
+            yield
 
     @staticmethod
     def configured_destination() -> tuple[str, str]:
@@ -515,17 +543,19 @@ class ForgeBackup:
     @classmethod
     def copy_to_folder(cls, source: Path, folder: Path) -> None:
         """Publish a complete private backup in the chosen folder and apply the retention."""
-        cls.check_chosen_folder(folder)
-        cls._sweep_scratch(folder, FOLDER_SCRATCH)
-        cls.make_room(folder, source.name)
+        with cls._holding_chosen_folder(folder):
+            cls._sweep_scratch(folder, FOLDER_SCRATCH)
+            cls.make_room(folder, source.name)
         with tempfile.TemporaryDirectory(prefix=FOLDER_SCRATCH, dir=folder) as temporary:
             staged = Path(temporary) / source.name
             shutil.copytree(source, staged)
             staged.chmod(0o700)
             cls._flush_tree(staged)
-            staged.rename(folder / source.name)
-            cls._flush(folder)
-        cls.keep(folder)
+            # Another node may have been given the folder during the copy.
+            with cls._holding_chosen_folder(folder):
+                staged.rename(folder / source.name)
+                cls._flush(folder)
+                cls.keep(folder)
 
     @classmethod
     def run(cls, *, scheduled: bool = False) -> int:
@@ -718,17 +748,48 @@ class ForgeBackup:
             if not (staged / MANIFEST).is_file():
                 print("refused: the stream held no backup set", flush=True)
                 return 2
+            # Before it takes the place of a set that restores, or the retention counts it.
+            cls._check_received(staged)
             cls._flush_tree(staged)
             with cls._received_lock():
                 cls._settle_replaced(root)
                 cls._publish_received(staged, root / name)
                 cls.keep(root)
-        except (tarfile.TarError, OSError) as error:
+        except (tarfile.TarError, OSError, RuntimeError, ValueError) as error:
             print(f"refused: {error}", flush=True)
             return 2
         finally:
             shutil.rmtree(staging, ignore_errors=True)
         return 0
+
+    @classmethod
+    def _check_received(cls, staged: Path) -> None:
+        """Refuse a set that `unpack` would refuse, without unpacking it.
+
+        The dump is read to its end. Only a restore compares the refs.
+
+        Args:
+            staged: The received set, still in its scratch folder.
+
+        Raises:
+            OSError: A file of the set is missing or cannot be read.
+            RuntimeError: The set is incomplete or damaged.
+            ValueError: Its manifest is no JSON.
+            tarfile.TarError: Its dump is no archive.
+        """
+        cls._read_manifest(staged)
+        try:
+            with tarfile.open(staged / "dump.tar.gz", "r:gz") as archive:
+                names = {os.path.normpath(member.name) for member in archive if member.isfile()}
+        except (EOFError, zlib.error) as error:
+            raise RuntimeError(f"the dump is truncated or corrupt: {error}") from error
+        if DUMP_SQL not in names:
+            raise RuntimeError("the dump holds no database")
+        if names.isdisjoint((os.path.normpath(APP_INI_RELATIVE), "app.ini")):
+            raise RuntimeError("the dump holds no app.ini")
+        database = staged / "forgejo.db"
+        if database.is_file() and not cls._sound_database(database):
+            raise RuntimeError("the set's forgejo.db is damaged")
 
     @classmethod
     def _received_lock(cls) -> AbstractContextManager[None]:
@@ -895,6 +956,31 @@ class ForgeBackup:
         return max(sets, key=lambda item: item.name) if sets else None
 
     @classmethod
+    def _read_manifest(cls, folder: Path) -> dict[str, Any]:
+        """Read a set's manifest, and see that its secrets can be read.
+
+        Args:
+            folder: The set.
+
+        Returns:
+            dict[str, Any]: The manifest.
+
+        Raises:
+            RuntimeError: It lists no refs, or the secrets cannot be read.
+        """
+        manifest = json.loads((folder / MANIFEST).read_text())
+        # A received set is another node's word: its refs are compared after the data is replaced.
+        refs = manifest.get("refs") if isinstance(manifest, dict) else None
+        if not isinstance(refs, dict) or not all(isinstance(r, dict) for r in refs.values()):
+            raise RuntimeError("the set's manifest lists no refs")
+        try:
+            json.loads((folder / "secrets.json").read_text())
+        except (OSError, ValueError) as error:
+            # Without them the push hook's denylist would stay behind (`restore_secrets`).
+            raise RuntimeError("the set's secrets are not readable") from error
+        return manifest
+
+    @classmethod
     def unpack(cls, folder: Path, target: Path) -> dict[str, Any]:
         """Build a data folder from a backup set.
 
@@ -911,16 +997,7 @@ class ForgeBackup:
         Raises:
             RuntimeError: The set is incomplete, its database is damaged or could not be rebuilt.
         """
-        manifest = json.loads((folder / "manifest.json").read_text())
-        # A received set is another node's word: its refs are compared after the data is replaced.
-        refs = manifest.get("refs") if isinstance(manifest, dict) else None
-        if not isinstance(refs, dict) or not all(isinstance(r, dict) for r in refs.values()):
-            raise RuntimeError("the set's manifest lists no refs")
-        try:
-            json.loads((folder / "secrets.json").read_text())
-        except (OSError, ValueError) as error:
-            # Without them the push hook's denylist would stay behind (`restore_secrets`).
-            raise RuntimeError("the set's secrets are not readable") from error
+        manifest = cls._read_manifest(folder)
         target.parent.mkdir(parents=True, exist_ok=True)
         extract = Path(tempfile.mkdtemp(prefix="forge-restore-", dir=target.parent))
         try:
@@ -929,7 +1006,7 @@ class ForgeBackup:
                     archive.extractall(extract, filter="data")
             except (EOFError, zlib.error) as error:
                 raise RuntimeError(f"the dump is truncated or corrupt: {error}") from error
-            sql = extract / "forgejo-db.sql"
+            sql = extract / DUMP_SQL
             if not sql.is_file():
                 raise RuntimeError("the dump holds no database")
             target.mkdir(parents=True, exist_ok=True)
@@ -1007,7 +1084,8 @@ class ForgeBackup:
         """Tell a Forgejo database from an empty, cut or foreign file.
 
         Args:
-            database: The copy to look at, never the set's own file: SQLite may write beside it.
+            database: A copy to look at, never a published set's own file: SQLite may write
+                beside it.
 
         Returns:
             bool: Whether SQLite finds no damage and Forgejo's `user` table is there.

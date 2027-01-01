@@ -67,7 +67,7 @@ class FileLock:
 
     @classmethod
     @contextlib.contextmanager
-    def holding(cls, path: Path) -> Iterator[None]:
+    def holding(cls, path: Path, shared: bool = False) -> Iterator[None]:
         """Holds the lock file at `path` while the block runs, waiting for it first.
 
         The thread that holds it may take it again, so code that holds a file's lock can call the
@@ -75,6 +75,8 @@ class FileLock:
 
         Args:
             path: The lock file, made when missing; its folder must exist.
+            shared: The folder may be on a network share, where only a file opened for writing
+                can be locked.
 
         Raises:
             OSError: The lock file cannot be opened.
@@ -84,8 +86,9 @@ class FileLock:
         if key in held:
             yield
             return
-        # Reading is enough to lock it.
-        descriptor = os.open(path, os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        # On this machine's own disk reading is enough to lock it.
+        access = os.O_RDWR if shared else os.O_RDONLY
+        descriptor = os.open(path, access | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(descriptor, "rb") as handle:
             if hasattr(os, "geteuid") and os.geteuid() == 0:
                 # Made by root in another account's folder, it must not shut that account out.

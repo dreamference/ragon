@@ -606,7 +606,6 @@ def without(*members: str) -> dict[str, bytes]:
     return {name: data for name, data in whole_set(NAME, b"second").items() if name not in members}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6761: a good set goes too early")
 @pytest.mark.parametrize("held", [NAME, "forge-20151027-060000"])
 @pytest.mark.parametrize(
     "files",
@@ -628,7 +627,6 @@ def test_a_received_set_that_cannot_restore_takes_no_good_one_away(held, files, 
     assert [item.name for item in good.parent.iterdir()] == [held]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6761: a good set goes too early")
 def test_a_folder_given_to_another_node_during_a_copy_is_left_alone(tmp_path, monkeypatch):
     folder = tmp_path / "share"
     older = write_set(folder / "forge-20151027-060000", whole_set(NAME))
@@ -647,7 +645,6 @@ def test_a_folder_given_to_another_node_during_a_copy_is_left_alone(tmp_path, mo
     assert older.is_dir() and not (folder / NAME).exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6761: a good set goes too early")
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs two processes")
 def test_a_writer_never_prunes_for_a_set_the_folders_next_node_has_not_flushed(
     tmp_path, monkeypatch
