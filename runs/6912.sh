@@ -56,6 +56,8 @@ tests=(
     a_message_ahead_of_the_word_of_the_refusal_is_served_after_the_sign_in
     a_served_account_known_by_its_id_alone_serves_the_refused_chat
     a_sign_in_that_cannot_be_read_is_no_reason_to_ask_again
+    an_account_that_signed_out_during_the_request_is_served_again_after_its_sign_in
+    a_state_folder_whose_name_is_not_utf8_serves_the_refused_chat
 )
 
 if (cd "$repo" && tar --exclude=target -cf - ragon-rs tests/fixtures codex-patches/Cargo.lock) |
