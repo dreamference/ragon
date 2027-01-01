@@ -7,5 +7,5 @@ start_run 7007 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 4 tests/test_release_install.py::test_node_update_budgets_only_for_missing_default_model_downloads
+run_pytest 5 tests/test_release_install.py::test_node_update_budgets_only_for_missing_default_model_downloads
 finish_run
