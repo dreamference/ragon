@@ -84,6 +84,9 @@ function server(state: State) {
       else if (action === "node.group.set") {
         const group = String(inputs.group);
         const kept = state.groups.find(g => g.name === group) ?? { name: group, members: [], sessions: null, tokensPerDay: null };
+        if (typeof inputs.expectedMembers === "string" && inputs.expectedMembers !== JSON.stringify([...kept.members].sort())) {
+          return { summary: "Group membership changed. Reload and try again.", ok: false };
+        }
         const next = { ...kept, ...(inputs as Partial<typeof kept>), name: group };
         next.members = [...new Set(next.members)].sort();
         state.groups = [...state.groups.filter(g => g.name !== group), next];
@@ -673,6 +676,29 @@ describe("Admin Accounts page buttons", () => {
     await pressAndSettle(n, form.save);
     expect(sent()).toEqual({ group: "crew", ...changes });
     expect(state.groups[0]).toMatchObject({ ...crew, members: ["bob", "root"], sessions: 4 });
+  });
+
+  it("retains a tick edit when another administrator adds a member during confirmation (bug #6998)", async () => {
+    const state: State = { ...fresh(), groups: [{ ...crew, members: [] }], lost: "written" };
+    await open(state);
+    const form = await crewForm();
+    await press(form.ana);
+    await press(form.save);
+    await alerted();
+    state.lost = undefined;
+    expect(state.groups[0].members).toEqual(["ana"]);
+
+    await press(form.ana);
+    await press(form.save);
+    const dialog = host.querySelector("dialog");
+    expect(dialog?.textContent).toContain("Removes every member from the group.");
+    state.groups[0].members.push("bob");
+    const buttons = dialog!.querySelectorAll<HTMLButtonElement>(".dialog-buttons button");
+    await press(buttons[buttons.length - 1]);
+
+    expect(state.groups[0].members).toEqual(["ana", "bob"]);
+    expect(await alerted()).toContain("Group membership changed");
+    expect(form.ana.checked).toBe(false);
   });
 
   it("keeps another administrator's member when a lost tick is saved again (bug #6998)", async () => {
