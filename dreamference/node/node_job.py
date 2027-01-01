@@ -905,14 +905,19 @@ class NodeJob:
         Git looks through the checkout's original metadata, and ignored dependency folders such
         as node_modules count. A fresh checkout need not be clean: line-ending attributes can
         make a file modified at once, and its status stays the same when setup writes it again.
-        So the mode and content of every listed path count too.
+        So the mode and content of every listed path count too. A new folder is one entry: a
+        fresh checkout has none, so its name alone is a difference.
+
+        Args:
+            tree: The job's worktree.
+            admin: Its administrative folder in the job repository.
 
         Returns:
             list[tuple[bytes, int, bytes]] | None: Status and path, mode, and content digest (a
             link's target) of each path; None when git or a path could not be read.
         """
         look = ["--work-tree", str(tree), "-c", "core.fsmonitor=false", "status", "--porcelain"]
-        look += ["-z", "--no-renames", "--untracked-files=all", "--ignored"]
+        look += ["-z", "--no-renames", "--untracked-files=normal", "--ignored"]
         status = SafeGit.run(look, git_dir=admin, text=False)
         if status.returncode:
             return None
@@ -925,6 +930,7 @@ class NodeJob:
 
     @staticmethod
     def _path_state(path: Path) -> tuple[int, bytes]:
+        """Reads a path's mode and content digest; a link is not followed, a missing path is 0."""
         if not os.path.lexists(path):
             return 0, b""
         mode = path.lstat().st_mode
