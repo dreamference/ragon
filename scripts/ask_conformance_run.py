@@ -47,6 +47,7 @@ from typing import Any, TextIO
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 
+import ask_candidate_browser as candidate_browser  # noqa: E402
 import ask_conformance as conformance  # noqa: E402 (the judge lives with the tests)
 import ask_conformance_evidence as evidence  # noqa: E402
 import ask_conformance_stage_a as stage_a  # noqa: E402
@@ -313,6 +314,7 @@ class Run:
         self.driver: Driver | None = None
         self.stale: str | None = None
         self.forge_node: str | None = None
+        self.candidate: candidate_browser.Candidate | None = None
         self.use(values)
 
     def use(self, values: dict[str, Any]) -> None:
@@ -330,6 +332,43 @@ class Run:
         self.get = evidence.fetch(self.options.url, self.token)
         self.page_get = self.mode_reader(self.options.url)
         self.seeded = values
+        if os.environ.get("RAGON_RELEASE_GATE") == "1":
+            try:
+                self.candidate = candidate_browser.Candidate(
+                    Path(os.environ["RAGON_E2E_RAGON"]), self.options.home
+                )
+            except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+                raise ModeMismatchError(
+                    "the reset must record the launched candidate process"
+                ) from error
+
+    def browser_origin(self, url: str) -> tuple[str, str, int]:
+        """Refuse an alternate row origin unless the fixture expressly monitors it."""
+        selected = candidate_browser.origin(url)
+        if selected not in self.monitored_origins():
+            raise ModeMismatchError("the row destination is outside the monitored browser origins")
+        return selected
+
+    def monitored_origins(self) -> set[tuple[str, str, int]]:
+        """Only the main URL and explicitly configured fixture origins may be tunneled."""
+        return {
+            candidate_browser.origin(url)
+            for url in (self.options.url, *self.options.candidate_browser_origin)
+        }
+
+    def drive(
+        self, driver: Driver, command: dict[str, Any], change: Callable[[str], None]
+    ) -> dict[str, Any]:
+        """Accept each candidate observation only after its own attributed browser traffic."""
+        if self.candidate is None:
+            return driver.attempt(command, change)
+        _, host, port = self.browser_origin(command.get("url") or self.options.url)
+        targets = {(host, port) for _, host, port in self.monitored_origins()}
+        with candidate_browser.BrowserRelay(self.candidate, targets, (host, port)) as relay:
+            seen = driver.attempt({**command, "candidateProxy": relay.server_address[1]}, change)
+        if relay.refused or not relay.served:
+            raise ModeMismatchError("the browser journey was not served by the launched candidate")
+        return seen
 
     def close(self) -> None:
         """Stops the driver if one is running."""
@@ -415,7 +454,7 @@ class Run:
                 set_role(home, given[-1], "admin")
 
         try:
-            seen = self.driver.attempt(command, change)
+            seen = self.drive(self.driver, command, change)
             lines = audit.read()
             pre_turn = seen.pop("driver_pre_turn", False)
             if pre_turn and seen.get("driver_error") and not (lines or seen.get("sends")):
@@ -587,7 +626,7 @@ class Run:
         argv += ["--surface", self.options.surface, *self.options.driver_args]
         driver = Driver(argv, self.seeded, self.token)
         try:
-            seen = driver.attempt(first, lambda name: None)
+            seen = self.drive(driver, first, lambda name: None)
         finally:
             driver.close()
         if seen.get("driver_error"):
@@ -719,6 +758,8 @@ class Run:
             self.forge_node = values.get("$node_second") if "second_node_selected" in tags else None
             if REMOTE in tags:
                 command = {**command, "url": values["$remote_url"]}
+                if os.environ.get("RAGON_RELEASE_GATE") == "1":
+                    self.browser_origin(command["url"])
                 self.require_mode(command["url"])
             if self.proxy:
                 self.proxy.fault = staging.model_fault(case)
@@ -763,6 +804,12 @@ def arguments(argv: list[str]) -> argparse.Namespace:
         parser.add_argument(name, type=Path, required=True)
     parser.add_argument("--values", type=Path)
     parser.add_argument("--url", required=True)
+    parser.add_argument(
+        "--candidate-browser-origin",
+        action="append",
+        default=[],
+        help="an additional origin to monitor for the release browser gate",
+    )
     parser.add_argument("--platform", choices=conformance.PLATFORMS, required=True)
     parser.add_argument("--surface", choices=("browser", "phone"), required=True)
     parser.add_argument("--model-upstream")
@@ -788,6 +835,8 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     options = parser.parse_args(argv[:cut])
     if not (options.values or options.reset):
         parser.error("--values, or --reset to start the node and make them")
+    if os.environ.get("RAGON_RELEASE_GATE") == "1" and (not options.reset or options.values):
+        parser.error("the candidate browser gate requires --reset to launch the candidate")
     options.driver, options.driver_args = DRIVER, argv[cut + 1 :]
     driver_flags = {"--modules", "--timeout", "--login", "--fresh-login", "--pair"}
     for name in options.driver_args[::2]:
@@ -850,8 +899,9 @@ def main(argv: list[str] | None = None) -> int:
             if options.values
             else rebuilt(options.reset, proxy)
         )
-        run = Run(options, values, proxy)
+        run = None
         try:
+            run = Run(options, values, proxy)
             # Before the first row: a run in the wrong mode leaves no observations at all.
             run.require_mode()
             if options.dry_run:
@@ -860,7 +910,8 @@ def main(argv: list[str] | None = None) -> int:
         except ModeMismatchError as why:
             sys.exit(f"ask-conformance: refused: {why}")
         finally:
-            run.close()
+            if run:
+                run.close()
             if proxy:
                 proxy.close()
     return 0

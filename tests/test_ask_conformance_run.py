@@ -1294,6 +1294,22 @@ def test_candidate_gate_refuses_a_second_unmonitored_origin(tmp_path, monkeypatc
     assert not driven
 
 
+def _send_candidate_journey(host, port, proxy):
+    """Use the browser's SOCKS route when present, as a real TCP peer."""
+    with (
+        socket.create_connection((host, proxy or port), timeout=5) as sock,
+        sock.makefile("rb") as response,
+    ):
+        if proxy:
+            sock.sendall(b"\x05\x01\x00")
+            assert response.read(2) == b"\x05\x00"
+            sock.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(host) + port.to_bytes(2, "big"))
+            if response.read(10)[1] != 0:
+                return b""
+        sock.sendall(b"journey")
+        return response.read(6)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the candidate gate runs on Linux")
 @pytest.mark.parametrize("swapped", [False, True])
 def test_candidate_gate_checks_the_socket_that_served_the_journey(tmp_path, monkeypatch, swapped):
@@ -1323,53 +1339,35 @@ def test_candidate_gate_checks_the_socket_that_served_the_journey(tmp_path, monk
     processes = []
     accepted = []
     candidate = start()
-    try:
-        # The fixture records only the process it actually launched. The replacement uses the
-        # exact same executable, but it never gets the candidate's launch record.
-        began = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(candidate.pid)], text=True)
-        home.with_name(f"{home.name}.pid").write_text(json.dumps([candidate.pid, began.strip()]))
-        args = []
-        original = RUN["Driver"].__init__
 
-        def driver(self, argv, given, token):
-            args[:] = argv
-            original(self, argv, given, token)
-
-        def attempt(self, command, change):
-            if swapped:
-                candidate.kill()
-                candidate.wait()
-                replacement = start()
-            try:
-                if "--candidate-proxy" in args:
-                    proxy = int(args[args.index("--candidate-proxy") + 1])
-                    sock = socket.create_connection((host, proxy), timeout=5)
-                    sock.sendall(b"\x05\x01\x00")
-                    assert sock.recv(2) == b"\x05\x00"
-                    sock.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(host) + port.to_bytes(2, "big"))
-                    with sock.makefile("rb") as response:
-                        if response.read(10)[1] != 0:
-                            sock.close()
-                            return {}
-                else:
-                    sock = socket.create_connection((host, port), timeout=5)
-                with sock:
-                    sock.sendall(b"journey")
-                    accepted.append(sock.recv(6))
-            finally:
-                if swapped:
-                    replacement.kill()
-                    replacement.wait()
+    def attempt(self, command, change):
+        if swapped:
+            candidate.kill()
+            candidate.wait()
+            replacement = start()
+        try:
+            accepted.append(_send_candidate_journey(host, port, command.get("candidateProxy")))
             return {}
+        finally:
+            if swapped:
+                replacement.kill()
+                replacement.wait()
 
-        monkeypatch.setattr(RUN["Driver"], "__init__", driver)
+    try:
+        # Even another instance of the same executable has no launch record for this fixture.
+        began = subprocess.check_output(
+            ["ps", "-o", "lstart=", "-p", str(candidate.pid)], text=True
+        )
+        home.with_name(f"{home.name}.pid").write_text(json.dumps([candidate.pid, began.strip()]))
         monkeypatch.setattr(RUN["Driver"], "attempt", attempt)
         run.use(run.seeded)
         command = {"id": "41", "variant": "plain"}
         if swapped:
-            with pytest.raises(RUN["ModeMismatchError"], match="not served by the launched candidate"):
+            with pytest.raises(
+                RUN["ModeMismatchError"], match="not served by the launched candidate"
+            ):
                 run.attempt(command)
-            assert not accepted
+            assert accepted == [b""]
         else:
             run.attempt(command)
             assert accepted == [b"served"]

@@ -4020,3 +4020,5 @@
 /runs/7221.sh @dreamference/agent
 /scripts/qa/completed_ask_turn.mjs @dreamference/quality
 /runs/6895.sh @dreamference/release
+
+/tests/ask_candidate_browser.py @dreamference/quality

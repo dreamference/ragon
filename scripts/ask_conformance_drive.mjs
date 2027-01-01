@@ -598,7 +598,8 @@ async function main() {
   const password = process.env.RAGON_ASK_PASSWORD ?? "preview-password";
   const served = config.previewUi ? await preview(config.previewUi) : null;
   const url = served?.url ?? config.url;
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+  const executablePath = process.env.CHROMIUM_EXECUTABLE;
+  let browser;
   try {
     const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
     const next = async () => {
@@ -612,9 +613,18 @@ async function main() {
       // A new context per attempt: no conversation, review or draft carries over.
       const out = { case: command.id, variant: command.variant, surface: config.surface };
       let context;
+      let guardedBrowser;
       let preTurn = true;
       try {
-        context = await browser.newContext({ viewport: VIEWPORTS.browser, bypassCSP: !!served,
+        if (command.candidateProxy) {
+          guardedBrowser = await chromium.launch({ executablePath, args: [
+            `--proxy-server=socks5://127.0.0.1:${command.candidateProxy}`,
+            "--proxy-bypass-list=<-loopback>", "--disable-quic",
+          ] });
+        } else {
+          browser ??= await chromium.launch({ executablePath });
+        }
+        context = await (guardedBrowser ?? browser).newContext({ viewport: VIEWPORTS.browser, bypassCSP: !!served,
           ignoreHTTPSErrors: !served, hasTouch: config.surface === "phone" });
         const page = await context.newPage();
         page.setDefaultTimeout(Number(config.timeout));
@@ -654,11 +664,12 @@ async function main() {
         out.driver_error = errorLines(error);
         out.driver_pre_turn = preTurn;
       }
-      process.stdout.write(`${JSON.stringify(out)}\n`);
       await context?.close();
+      await guardedBrowser?.close();
+      process.stdout.write(`${JSON.stringify(out)}\n`);
     }
   } finally {
-    await browser.close();
+    await browser?.close();
     await served?.close();
   }
 }

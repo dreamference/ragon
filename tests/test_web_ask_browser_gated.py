@@ -304,9 +304,10 @@ def test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path: P
         )
     assert given
     out = tmp_path / "browser.jsonl"
+    words = shlex.split(given)
+    cut = words.index("--") if "--" in words else len(words)
     node = None
     if os.environ.get("RAGON_RELEASE_GATE") == "1":
-        words = shlex.split(given)
         url = words[words.index("--url") + 1]
         node = _AdminNode(Path(os.environ["RAGON_E2E_RAGON"]), url)
     with node or contextlib.nullcontext():
@@ -314,13 +315,14 @@ def test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path: P
             [
                 sys.executable,
                 str(ROOT / "scripts/ask_conformance_run.py"),
-                *shlex.split(given),
+                *words[:cut],
                 "--platform",
                 "linux",
                 "--surface",
                 "browser",
                 "--out",
                 str(out),
+                *words[cut:],
             ],
             capture_output=True,
             text=True,
@@ -328,6 +330,7 @@ def test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path: P
             cwd=ROOT,
         )
     assert out.is_file(), run.stdout[-600:] + run.stderr[-600:]
+    assert run.returncode == 0, run.stderr[-600:]
     judged = subprocess.run(
         [
             sys.executable,
