@@ -28,6 +28,12 @@ admin() { # [NAME=VALUE ...] -- ARGS...
 }
 notices() { grep -c 'runner was removed in Ragon 0.9.13' "$work/err"; }
 
+"$python" "$root/scripts/release_notes.py" --version 0.9.13 >"$work/notes" ||
+    fail "could not render the 0.9.13 release notes"
+grep -F 'bundled external agent runners were removed' "$work/notes" |
+    grep -Fq 'entering the model server address' ||
+    fail "the 0.9.13 release notes do not explain runner removal and client setup"
+
 for name in cline continue openhands; do
     admin -- --agent "$name" model list
     [ $? = 2 ] && [ "$(notices)" = 1 ] || fail "--agent $name was not refused with the notice"

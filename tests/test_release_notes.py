@@ -45,7 +45,6 @@ def _spec(
 
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5069: release notes omit the runner removal")
 def test_0913_notes_explain_runner_removal_and_manual_client_setup(notes):
     rendered = notes.render(Path(ROOT, "specs", "DREAMFERENCE_RELEASE_0.9.13.md"))
     assert any(
