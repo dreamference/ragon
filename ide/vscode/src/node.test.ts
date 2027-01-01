@@ -1,6 +1,6 @@
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import fs, { readFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -444,6 +444,33 @@ describe("POSIX executable check on candidate binaries (I2-f1)", () => {
 });
 
 describe("AppServer (Requester + PolicyFilter)", () => {
+  // bug #4730: Windows keeps the account fixture's SQLite files locked until the child closes.
+  it.fails("waits for the app-server child to close before fixture cleanup (#4730)", async () => {
+    const proc = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+    let closed = false;
+    const close = new Promise<void>((resolve) => {
+      proc.once("close", () => {
+        closed = true;
+        resolve();
+      });
+    });
+    const server = new AppServer(
+      { message: () => undefined, protocolError: () => undefined, stderr: () => undefined, exit: () => undefined },
+      {
+        spawn: (found, events) => new ChildProcess({ file: found.path, args: [] }, events, { spawn: () => proc }),
+      },
+    );
+    try {
+      server.start({ path: process.execPath, via: "setting" });
+      await once(proc, "spawn");
+      await server.stop();
+      expect(closed, "the app-server child must be closed before its fixture is removed").toBe(true);
+    } finally {
+      if (!proc.killed) proc.kill();
+      await close;
+    }
+  });
+
   function fakeSpawn(pid?: number) {
     const written: unknown[] = [];
     let eventsRef: ChildEvents | null = null;
