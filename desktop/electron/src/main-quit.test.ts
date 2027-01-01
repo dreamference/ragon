@@ -6,6 +6,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const desktop = vi.hoisted(() => {
@@ -24,7 +25,7 @@ const desktop = vi.hoisted(() => {
     });
     return self;
   };
-  return { anything, openWork: vi.fn(), openQuick: vi.fn(), openPet: vi.fn(), installTray: vi.fn(), quit: vi.fn(), stop: vi.fn(), home: "", heard: [] as [string, (event: unknown) => void][], handled: new Map<string, (event: unknown, data: unknown) => unknown>() };
+  return { anything, openWork: vi.fn(), openQuick: vi.fn(), openPet: vi.fn(), installTray: vi.fn(), quit: vi.fn(), stop: vi.fn(), allStopped: vi.fn(), startServer: null as null | (() => unknown), server: null as null | import("./server").AppServer, home: "", heard: [] as [string, (event: unknown) => void][], handled: new Map<string, (event: unknown, data: unknown) => unknown>() };
 });
 
 vi.mock("electron", () => {
@@ -49,11 +50,16 @@ vi.mock("./shell", () => ({
 vi.mock("./work", () => ({ openWork: () => desktop.openWork() ?? desktop.anything() }));
 vi.mock("./quick", async (original) => ({ ...await original<typeof import("./quick")>(), openQuick: desktop.openQuick, placeQuick: () => {} }));
 vi.mock("./pet", async (original) => ({ ...await original<typeof import("./pet")>(), openPet: desktop.openPet }));
-vi.mock("./server", () => ({
-  AppServer: function () {
-    return new Proxy(desktop.anything(), { get: (target, key) => key === "stop" ? desktop.stop : target[key] });
-  },
-}));
+// With `startServer` the app's own server class runs, and each program it starts is what that gives.
+vi.mock("./server", async (original) => {
+  const real = await original<typeof import("./server")>();
+  return {
+    AppServer: function (...args: ConstructorParameters<typeof real.AppServer>) {
+      if (desktop.startServer) return desktop.server = new real.AppServer(...args);
+      return new Proxy(desktop.anything(), { get: (target, key) => key === "stop" ? desktop.stop : key === "allStopped" ? desktop.allStopped : target[key] });
+    },
+  };
+});
 vi.mock("./sync-host", () => ({ SyncHost: function () { return desktop.anything(); } }));
 // Nothing of the machine is started or asked: only the handoff's git runs. On Windows git's holder is started, and
 // what a holder is told to start is checked where the app starts it.
@@ -61,6 +67,7 @@ const gitFile = vi.hoisted(() => /(?:^|[\\/])git(?:\.exe)?$/i);
 vi.mock("../../shared/leader", async (original) => {
   const real = await original<typeof import("../../shared/leader")>();
   const gitOnly = <T extends (...args: any[]) => unknown>(start: T): T => ((file: string, ...rest: unknown[]) => {
+    if (desktop.startServer && file === process.env.RAGON_BIN) return desktop.startServer();
     if (!gitFile.test(file)) throw new Error("unexpected program in the quit fixture");
     return start(file, ...rest);
   }) as T;
@@ -97,7 +104,8 @@ beforeEach(() => {
   fs.writeFileSync(path.join(tools, "git"), "");
   desktop.heard = [];
   desktop.handled.clear();
-  for (const mock of [desktop.openWork, desktop.openQuick, desktop.openPet, desktop.installTray, desktop.quit, desktop.stop]) mock.mockReset();
+  for (const mock of [desktop.openWork, desktop.openQuick, desktop.openPet, desktop.installTray, desktop.quit, desktop.stop, desktop.allStopped]) mock.mockReset();
+  desktop.startServer = desktop.server = null;
   for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, desktop.home);
   vi.stubEnv("CODEX_HOME", path.join(desktop.home, ".ragon"));
 });
@@ -308,16 +316,9 @@ it("activate shows the hidden full window when a popped-out chat was focused las
   expect(full.isVisible()).toBe(true);
 });
 
-// The holder that ends the server on Windows ends with the app, and with it what it had still to do (ragon-tracker#6913).
-it.each([["win32", 1], ["linux", 0]] as const)("ends on %s only once the server has (bug #6913)", async (platform, held) => {
+/** Starts the app as on `platform`; answers what `will-quit` does: 1 where it holds the quit back. */
+async function startedOn(platform: string): Promise<() => number> {
   const real = Object.getOwnPropertyDescriptor(process, "platform")!;
-  let ended = () => {};
-  desktop.stop.mockReturnValue(new Promise<void>((resolve) => { ended = resolve; }));
-  const willQuit = () => {
-    const event = { preventDefault: vi.fn() };
-    for (const [name, listener] of desktop.heard) if (name === "will-quit") listener(event);
-    return event.preventDefault.mock.calls.length;
-  };
   vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
   Object.defineProperty(process, "platform", { ...real, value: platform });
   try {
@@ -327,11 +328,54 @@ it.each([["win32", 1], ["linux", 0]] as const)("ends on %s only once the server 
     vi.useRealTimers();
   }
   desktop.quit.mockClear();
+  return () => {
+    const event = { preventDefault: vi.fn() };
+    for (const [name, listener] of desktop.heard) if (name === "will-quit") listener(event);
+    return event.preventDefault.mock.calls.length;
+  };
+}
+const soon = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+// The holder that ends the server on Windows ends with the app, and with it what it had still to do (ragon-tracker#6913).
+it.each([["win32", 1], ["linux", 0]] as const)("ends on %s only once the server has (bug #6913)", async (platform, held) => {
+  let ended = () => {};
+  desktop.allStopped.mockReturnValue(new Promise<void>((resolve) => { ended = resolve; }));
+  const willQuit = await startedOn(platform);
   expect(willQuit()).toBe(held);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await soon();
   expect(desktop.quit).not.toHaveBeenCalled();
   ended();
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await soon();
   expect(desktop.quit).toHaveBeenCalledTimes(held);
+  expect(willQuit()).toBe(0);
+});
+
+it("ends on win32 only once every server it stopped has, the older one last (bug #6913)", async () => {
+  // A program whose holder is still busy after the stop, until the test lets it close.
+  const holders: EventEmitter[] = [];
+  desktop.startServer = () => {
+    const holder = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => true),
+    });
+    holders.push(holder);
+    return holder;
+  };
+  const ragon = path.join(desktop.home, process.platform === "win32" ? "ragon.exe" : "ragon");
+  fs.writeFileSync(ragon, "", { mode: 0o755 });
+  vi.stubEnv("RAGON_BIN", ragon);
+  const willQuit = await startedOn("win32");
+  const server = desktop.server!;
+  server.start();
+  void server.stop();
+  server.start();
+  for (const [name, listener] of desktop.heard) if (name === "before-quit") listener({ preventDefault() {} });
+  expect(holders.map((holder) => (holder as unknown as { kill: ReturnType<typeof vi.fn> }).kill.mock.calls.length)).toEqual([1, 1]);
+  expect(willQuit()).toBe(1);
+  holders[1].emit("close", null, "SIGKILL");
+  await soon();
+  expect(desktop.quit).not.toHaveBeenCalled();
+  holders[0].emit("close", null, "SIGKILL");
+  await soon();
+  expect(desktop.quit).toHaveBeenCalledOnce();
   expect(willQuit()).toBe(0);
 });
