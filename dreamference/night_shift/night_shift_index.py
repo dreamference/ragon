@@ -27,6 +27,7 @@ KILL_GRACE_S: Final[int] = 20
 STATUS_SEPARATOR: Final[str] = ": "
 # The status of a run that finished.
 STATUS_OK: Final[str] = "ok"
+STATUS_FAILED: Final[str] = "failed"
 WINDOWS_OS_NAME: Final[str] = "nt"
 WINDOWS_BINARIES: Final[tuple[str, ...]] = ("ragon-code.exe", "ragon-code.cmd")
 
@@ -86,10 +87,15 @@ class NightShiftIndex:
                 f"stopped after {int(timeout_s // 60)} min ([night] index_timeout); "
                 "the tasks start on the index as it was"
             )
-        if process.returncode != 0:
+        # A failed unit makes the command exit 1 and repeat it on a closing `ragon-code:` line.
+        units = "\n".join(
+            line for line in output.splitlines() if not line.startswith("ragon-code:")
+        )
+        summary = cls.summarise(units)
+        if process.returncode != 0 and f" {STATUS_FAILED}" not in summary:
             last = (output.strip().splitlines() or ["no output"])[-1]
             return f"not refreshed (exit {process.returncode}): {last[:200]}"
-        return cls.summarise(output)
+        return summary
 
     @classmethod
     def summarise(cls, output: str) -> str:
