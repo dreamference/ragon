@@ -272,55 +272,46 @@ def _read_all(conn: socket.socket) -> bytes:
     return raw
 
 
-def test_refusals_in_flight_are_bounded(monkeypatch):
-    # Long enough that only the client's close can end a drain within this test.
-    monkeypatch.setattr(sidecar_http_server, "DRAIN_SECONDS", 30.0)
-    monkeypatch.setattr(sidecar_http_server, "MAX_REFUSALS", 2)
-    monkeypatch.setattr(sidecar_http_server, "PLACE_SECONDS", 0.05)
+def test_every_refusal_is_drained_and_none_outlives_its_limit(monkeypatch):
+    """Nothing but the rate of admission bounds the drains, so each of them has to end by itself."""
+    monkeypatch.setattr(sidecar_http_server, "DRAIN_SECONDS", 1.5)
     server, release, serving = _busy_server(monkeypatch)
     drain = server._drain_refusal
-    close = server.shutdown_request
-    draining: list[int] = []
-    closed: list[int] = []
-    drained = threading.Semaphore(0)
+    waits: list[float | None] = []
+    acquire = server._active.acquire
+    under_way: set[int] = set()
+    drained: list[int] = []
+
+    class Lock:
+        """The admission lock; it notes how long each connection was held for it."""
+
+        release = staticmethod(server._active.release)
+
+        @staticmethod
+        def acquire(timeout: float) -> bool:
+            waits.append(timeout)
+            return acquire(timeout=timeout)
 
     def recording_drain(request):
-        draining.append(request.getpeername()[1])
+        under_way.add(id(request))
         drain(request)
-        drained.release()
+        under_way.discard(id(request))
+        drained.append(1)
 
-    def recording_close(request):
-        try:
-            port = request.getpeername()[1]
-        except OSError:
-            port = 0  # a drain ends after the client has left
-        close(request)
-        closed.append(port)
-
+    monkeypatch.setattr(server, "_active", Lock())
     monkeypatch.setattr(server, "_drain_refusal", recording_drain)
-    monkeypatch.setattr(server, "shutdown_request", recording_close)
     held: list[socket.socket] = []
-
-    def refused() -> int:
-        # One at a time, each answer read before the next connects: the backlog holds only 5.
-        conn = socket.create_connection(server.server_address, timeout=3)
-        held.append(conn)
-        assert _read_all(conn) == BUSY
-        return conn.getsockname()[1]
-
     try:
-        ports = [refused() for _ in range(6)]
-        # the accept thread handles one connection at a time: a seventh answer means the sixth is done
-        ports.append(refused())
-        assert draining == ports[:2]
-        assert closed[:4] == ports[2:6], "a refusal that found no place in time is closed at once"
-        for conn in held:
-            conn.close()
-        assert drained.acquire(timeout=3)
-        assert drained.acquire(timeout=3)
-        # the places are free again: the next refusal is drained, not closed at once
-        later = refused()
-        assert draining == [*ports[:2], later]
+        # More than the sixteen that once had a place; none of them closes its side.
+        for _ in range(20):
+            held.append(socket.create_connection(server.server_address, timeout=WAIT_SECONDS))
+        assert [_read_all(conn) for conn in held] == [BUSY] * 20
+        until = time.monotonic() + WAIT_SECONDS
+        while len(drained) < 20 and time.monotonic() < until:
+            time.sleep(0.01)
+        assert len(drained) == 20, "a drain went on past its limit"
+        assert not under_way
+        assert waits == [sidecar_http_server.ADMISSION_SECONDS] * 20
     finally:
         for conn in held:
             conn.close()

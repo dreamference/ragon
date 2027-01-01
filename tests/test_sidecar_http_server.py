@@ -89,34 +89,19 @@ def test_process_request_busy_and_oserror(
     assert call(mod.READ_SECONDS) not in conn.settimeout.call_args_list
     super_proc.assert_not_called()
     shutdown.assert_called_once_with(conn)
-    # The place among the refusals is free again, whether the answer went out or not.
-    assert srv._refusals._value == mod.MAX_REFUSALS
 
 
-@pytest.mark.parametrize("failure", [None, BrokenPipeError("closed")])
-def test_process_request_without_a_free_place_never_waits_for_the_client(
-    monkeypatch: pytest.MonkeyPatch, failure: OSError | None
-) -> None:
-    monkeypatch.setattr(mod, "MAX_REFUSALS", 0)
-    monkeypatch.setattr(mod, "PLACE_SECONDS", 0.05)
+def test_a_refusal_without_a_thread_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     srv = _server(monkeypatch)
-    lock, shutdown, super_proc, thread = MagicMock(), MagicMock(), MagicMock(), MagicMock()
-    lock.acquire.return_value = False
-    monkeypatch.setattr(srv, "_active", lock)
+    shutdown, thread = MagicMock(), MagicMock()
+    thread.return_value.start.side_effect = RuntimeError("can't start new thread")
     monkeypatch.setattr(srv, "shutdown_request", shutdown)
-    monkeypatch.setattr(ThreadingHTTPServer, "process_request", super_proc)
     monkeypatch.setattr(mod.threading, "Thread", thread)
-
     conn = MagicMock(spec=socket.socket)
-    conn.send.side_effect = failure
-    srv.process_request(conn, CLIENT_ADDR)
-    conn.setblocking.assert_called_once_with(False)
-    conn.send.assert_called_once_with(mod.BUSY)
-    conn.settimeout.assert_not_called()
-    thread.assert_not_called()
-    super_proc.assert_not_called()
+    assert srv._active.acquire(blocking=False)
+    with pytest.raises(RuntimeError, match="new thread"):
+        srv.process_request(conn, CLIENT_ADDR)
     shutdown.assert_called_once_with(conn)
-
 
 def test_process_request_releases_lock_on_base_exception(monkeypatch: pytest.MonkeyPatch) -> None:
     srv = _server(monkeypatch)

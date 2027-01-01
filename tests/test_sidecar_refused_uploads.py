@@ -218,48 +218,73 @@ def test_callers_are_held_while_a_sidecar_is_late_to_accept():
         server.server_close()
 
 
-class _Never(BaseHTTPRequestHandler):
-    """Would answer a request that these tests never admit."""
+def _upload(address: tuple[str, int], answers: list[object]) -> None:
+    """Send the whole body, whatever comes, and keep the answer or the fault."""
+    try:
+        with socket.create_connection(address, timeout=20) as caller:
+            caller.sendall(_request("POST", "/", LOCAL) + BODY)
+            answers.append(_answer(_all(caller)))
+    except OSError as error:
+        answers.append(error)
 
 
-def test_every_upload_past_the_drain_places_gets_its_whole_answer(running, monkeypatch):
-    """More refused callers than places: each reads the 503, though it still sends when it comes."""
-    monkeypatch.setattr(sidecar_http_server, "MAX_REFUSALS", 1)
-    server = SidecarHTTPServer(("127.0.0.1", 0), _Never)
-    assert server._active.acquire(blocking=False)  # a request is at work all the time
+@pytest.fixture
+def late_drain(running, monkeypatch):
+    """A busy sidecar with one place, whose first drain thread does not get to run."""
+    monkeypatch.setattr(sidecar_http_server, "MAX_REFUSALS", 1, raising=False)
+    server = SidecarHTTPServer(("127.0.0.1", 0), _Quick)
+    drain = server._drain_refusal
+    begun, go_on = threading.Event(), threading.Event()
+
+    def first_is_late(request: socket.socket) -> None:
+        if not begun.is_set():
+            begun.set()
+            go_on.wait(30)
+        drain(request)
+
+    monkeypatch.setattr(server, "_drain_refusal", first_is_late)
+    assert server._active.acquire(blocking=False)  # a request is at work
     address = running(server)
-    with socket.create_connection(address, timeout=20) as slow:
-        # It holds the only place until the drain's own limit.
-        slow.sendall(_request("POST", "/", LOCAL) + b"x")
-        assert slow.recv(12) == b"HTTP/1.0 503"
-        answers: list[object] = []
+    with socket.create_connection(address, timeout=20):
+        assert begun.wait(20)
+        yield server, address
+        go_on.set()
 
-        def upload() -> None:
-            try:
-                with socket.create_connection(address, timeout=20) as caller:
-                    caller.sendall(_request("POST", "/", LOCAL) + BODY)
-                    answers.append(_answer(_all(caller)))
-            except OSError as error:
-                answers.append(error)
 
-        callers = [threading.Thread(target=upload) for _ in range(3)]
-        for caller in callers:
-            caller.start()
-        for caller in callers:
-            caller.join(30)
+class _Quick(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.server.answering()
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args: object) -> None:
+        """Stays quiet."""
+
+
+def test_uploads_get_their_whole_answer_while_another_drain_is_late(late_drain, monkeypatch):
+    """However late a drain is, the next refused caller still reads the 503 to its end."""
+    monkeypatch.setattr(sidecar_http_server, "PLACE_SECONDS", 0.2, raising=False)
+    _, address = late_drain
+    answers: list[object] = []
+    callers = [threading.Thread(target=_upload, args=(address, answers)) for _ in range(3)]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join(30)
     assert answers == [(503, {"error": "sidecar busy"})] * 3
 
 
-def test_the_wait_for_a_drain_place_has_an_end(running, monkeypatch):
-    """Whatever holds the places, the accept thread goes on after `PLACE_SECONDS`."""
-    monkeypatch.setattr(sidecar_http_server, "MAX_REFUSALS", 1)
-    monkeypatch.setattr(sidecar_http_server, "PLACE_SECONDS", 0.2, raising=False)
-    server = SidecarHTTPServer(("127.0.0.1", 0), _Never)
-    assert server._active.acquire(blocking=False)
-    assert server._refusals.acquire(blocking=False)  # held for good
-    address = running(server)
-    started = time.monotonic()
-    for _ in range(3):
-        with socket.create_connection(address, timeout=20) as caller:
-            assert _answer(_all(caller))[0] == 503
-    assert time.monotonic() - started < 10
+def test_a_late_drain_does_not_hold_up_the_next_caller(late_drain):
+    """The accept thread waits for no drain: a caller that comes when the work is done is served."""
+    server, address = late_drain
+    with socket.create_connection(address, timeout=20) as refused:
+        refused.sendall(_request("POST", "/", LOCAL) + b"x")
+        time.sleep(0.3)  # the accept thread is at the refusal
+        server._active.release()
+        started = time.monotonic()
+        with socket.create_connection(address, timeout=20) as following:
+            following.sendall(b"GET / HTTP/1.0\r\n\r\n")
+            assert _all(following).endswith(b"ok")
+        assert time.monotonic() - started < 1.5
