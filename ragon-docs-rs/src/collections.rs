@@ -95,20 +95,27 @@ impl DocsToml {
         // A staging file of this save's own: two writers (`ragon docs add` beside the session) never
         // share one, and one left behind with another mode is not reused.
         static SAVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let staging = path.with_extension(format!("toml.{}-{n}.new", std::process::id()));
-        let written = (|| -> Result<()> {
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let (staging, mut file) = loop {
+            let n = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let staging = path.with_extension(format!("toml.{}-{n}.new", std::process::id()));
+            match opts.open(&staging) {
+                Ok(file) => break (staging, file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
             }
-            let mut file = opts.open(&staging)?;
+        };
+        let written = (|| -> Result<()> {
             file.write_all(HEADER.as_bytes())?;
             file.write_all(toml::to_string_pretty(self)?.as_bytes())?;
             file.sync_all()?;
+            drop(file);
             std::fs::rename(&staging, path)?;
             Ok(())
         })();
@@ -758,7 +765,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #7056: an existing staging name prevents saving"]
     fn save_retries_a_stale_staging_name() {
         const CHILD: &str = "RAGON_DOCS_STAGING_COLLISION_CHILD";
         if std::env::var_os(CHILD).is_none() {
