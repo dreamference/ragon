@@ -20,6 +20,8 @@ import json
 import sys
 from pathlib import Path
 
+CHAT_COMPLETIONS = "/v1/chat/completions"
+
 MODEL = {"id": "stub-model", "object": "model", "owned_by": "ci", "max_model_len": 32768}
 
 USAGE = {"input_tokens": 1, "input_tokens_details": None, "output_tokens": 1,
@@ -53,6 +55,7 @@ def make_server(
     command: str | None = None,
     record: str | Path | None = None,
     metrics: bool = False,
+    judge_reply: str | None = None,
 ) -> http.server.ThreadingHTTPServer:
     """Bind the CI model double to loopback, optionally reporting an idle engine."""
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -67,6 +70,10 @@ def make_server(
         def do_POST(self) -> None:  # noqa: N802
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length)
+            if judge_reply is not None and self.path.rstrip("/") == CHAT_COMPLETIONS:
+                body = json.dumps({"choices": [{"message": {"content": judge_reply}}]}).encode()
+                self.reply(200, body, "application/json")
+                return
             if self.path.rstrip("/") != "/v1/responses":
                 self.reply(404, b"{}", "application/json")
                 return
