@@ -102,6 +102,8 @@ pub struct Reference {
     page_names: HashMap<String, String>,
     /// Every page's label by its id ("nodes" -> "Nodes"): the advisor's page names.
     page_labels: HashMap<String, String>,
+    /// The words of each page's id and label, by its id: a question with one of them names the page.
+    page_words: HashMap<String, Vec<String>>,
 }
 
 impl Reference {
@@ -188,7 +190,8 @@ impl Reference {
             .map(|(name, id)| (name.to_lowercase(), id))
             .collect();
         let page_labels = page_list.iter().map(|page| (text_of(page, "id"), text_of(page, "label"))).collect();
-        Ok(Reference { pages, controls, actions, docs, place_words, page_names, page_labels })
+        let page_words = page_list.iter().map(|page| (text_of(page, "id"), words(&format!("{} {}", text_of(page, "id"), text_of(page, "label"))))).collect();
+        Ok(Reference { pages, controls, actions, docs, place_words, page_names, page_labels, page_words })
     }
 
     /// The installed reference.
@@ -266,7 +269,11 @@ impl Reference {
                 // matches of their words on other pages would otherwise fill the excerpt and leave out the page's
                 // invite list for "Show me outstanding invitations." (row 21).
                 let prior = usize::from(prior_hits > 0);
-                let score = hits * 4 + here.max(prior) + usize::from(here == 1 && prior == 1);
+                // A control of a page the question names goes before long lines that only share the word: on
+                // other pages they filled the excerpt and left out the Models page's field for "Where do I
+                // change the model?" (bug #4428). Naming the page counts as two more shared words.
+                let named = doc.control_page.as_ref().and_then(|id| self.page_words.get(id)).is_some_and(|page| page.iter().any(|word| words.contains(word)));
+                let score = hits * 4 + here.max(prior) + usize::from(here == 1 && prior == 1) + 9 * usize::from(named);
                 (score > 0).then_some(((score, prior_hits), order, doc))
             })
             .collect();
@@ -2144,17 +2151,32 @@ fn states(said: &[String], value: &[String]) -> bool {
     (0..said.len()).any(|i| said[i] == *first && from(said, &value[1..], i + 1))
 }
 
-/// Recognize a direct statement of how long the audit is kept.
-fn states_audit_retention(answer: &str) -> bool {
-    static RETENTION: OnceLock<regex::Regex> = OnceLock::new();
-    let retention = RETENTION.get_or_init(|| {
-        regex::Regex::new(r"(?i)^(?:the )?(?:admin )?audit(?: log)? is (?:kept|retained) for ([0-9]+) days$")
-            .expect("audit retention pattern")
-    });
-    answer.split_inclusive(['.', ';', '!', '?']).any(|clause| {
-        let clause = clause.trim().trim_end_matches(['.', ';', '!']);
-        retention.captures(clause).is_some_and(|matched| {
-            matched[1].parse::<u32>() == Ok(AUDIT_RETENTION_DAYS)
+/// The length of time at a word of `said`: a number and the unit right after it, `days` read as `day`.
+fn duration_at(said: &[String], at: usize) -> Option<(&str, &str)> {
+    let (number, unit) = (said.get(at)?, said.get(at + 1)?.trim_end_matches('s'));
+    (is_number(number) && ["minute", "hour", "day", "week", "month", "year"].contains(&unit)).then_some((number.as_str(), unit))
+}
+
+/// Whether the answer states a node-wide fact's length of time in other words than the fact's own: "audit
+/// lines older than 90 days are removed" is stated by "the audit is kept for 90 days". One sentence must name
+/// what the fact is about (the word after `fact.` in its id; an opening "It" is what the question named) and
+/// give its number and unit. The number that counts is the first one after that name, else the last one before
+/// it, so a length of time said of something else beside it is not the fact's. A question or a denial states nothing.
+fn states_duration(question: &Question, fact: &Fact, answer: &str) -> bool {
+    static SENTENCE: OnceLock<regex::Regex> = OnceLock::new();
+    let sentence = SENTENCE.get_or_init(|| regex::Regex::new(r"(?s).+?(?:[.!?]+[*_)]*(?:\s+|$)|\n\s*\n|$)").expect("pattern"));
+    let value = value_words(&fact.value);
+    let Some(kept) = (0..value.len()).find_map(|at| duration_at(&value, at)) else { return false };
+    let Some(about) = fact.id.split('.').nth(1).filter(|_| fact.node.is_none()) else { return false };
+    let asked_about = value_words(&question.words).iter().any(|word| word == about);
+    sentence.find_iter(answer).enumerate().any(|(nth, sentence)| {
+        let said = value_words(sentence.as_str());
+        if sentence.as_str().contains('?') || said.iter().any(|word| ["not", "never", "t"].contains(&word.as_str())) {
+            return false;
+        }
+        (0..said.len()).filter(|&at| said[at] == about || (nth == 0 && at == 0 && said[at] == "it" && asked_about)).any(|named| {
+            let number = (named + 1..said.len()).find(|&at| is_number(&said[at])).or_else(|| (0..named).rev().find(|&at| is_number(&said[at])));
+            number.and_then(|at| duration_at(&said, at)) == Some(kept)
         })
     })
 }
@@ -2180,11 +2202,8 @@ fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
         .iter()
         .filter(|fact| fact.node.as_deref().is_none_or(|node| node == question.node))
         .filter(|fact| {
-            if fact.id == "fact.audit.retention" && states_audit_retention(answer) {
-                return true;
-            }
             let words = fact_words(&fact.value);
-            (words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(&said, &words)
+            ((words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(&said, &words)) || states_duration(question, fact, answer)
         })
         .filter(|fact| !said_of_another(fact))
         .collect()
@@ -3771,7 +3790,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #4428"]
     fn changing_the_model_includes_the_model_name_field_in_the_ask_reference() {
         let q = question("dashboard", "Where do I change the model?");
         let prompt = messages(reference(), &q, &[]);
