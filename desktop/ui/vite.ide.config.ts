@@ -12,7 +12,7 @@ const absent = fileURLToPath(new URL("./src/ide/absent.tsx", import.meta.url));
 
 /** What the panel does not carry: see src/ide/absent.tsx. */
 export const ABSENT =
-  /^(?:mermaid|pdfjs-dist(?:\/.*)?|\.\/(?:TerminalView|SettingsDialog|ExtensionsView|ScheduledView|WelcomeDialog|PetView|QuickView|docslink)|\.\/admin\/(?:AdminShell|transport|production|ask\/connect))$/;
+  /^(?:mermaid|pdfjs-dist(?:\/.*)?|\.\/(?:TerminalView|SettingsDialog|ExtensionsView|ExploreView|ScheduledView|WelcomeDialog|PetView|QuickView|docslink)|\.\/admin\/(?:AdminShell|transport|production|ask\/connect))$/;
 
 function editorPanel(): Plugin {
   return {

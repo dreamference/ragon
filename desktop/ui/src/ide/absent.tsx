@@ -1,5 +1,5 @@
 // What the editor's panel does not carry (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §3.3): Admin, Settings,
-// Customize, Scheduled, the welcome dialog, the pet, Quick Entry, terminals, drawn diagrams, the PDF reader
+// Customize, Explore, Scheduled, the welcome dialog, the pet, Quick Entry, terminals, drawn diagrams, the PDF reader
 // and every direct request. `vite.ide.config.ts` puts this module in the place
 // of the ones that have them, so their code, and the addresses in it, never reach the extension's package.
 // The page talks to the extension host alone.
@@ -46,6 +46,7 @@ export const settingsNavigation = (): never[] => [];
 export const settingsPageOf = (): null => null;
 export const humanBytes = (n: number): string => `${Math.round(n / 1024)} KB`;
 export const ExtensionsView = (): ReactNode => null;
+export const ExploreView = (): ReactNode => null;
 export const ScheduledView = (): ReactNode => null;
 export const WelcomeDialog = (): ReactNode => null;
 export const showsWelcome = (): boolean => false;
