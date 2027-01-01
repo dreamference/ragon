@@ -559,6 +559,6 @@ describe("the time limit of composing a prompt", () => {
     await expect(composePrompt(ragon, "work", path.join(dir, "cwd"), process.env, 5000)).rejects.toThrow("took too long");
     const pid = Number(fs.readFileSync(pidFile, "utf8"));
     expect(() => process.kill(pid, 0)).toThrow();
-    fs.rmSync(dir, { recursive: true, force: true });
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10 });
   });
 });
