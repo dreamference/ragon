@@ -142,8 +142,6 @@ jobs:
       committed_locales: ${{ steps.release-note-sources.outputs.committed_locales }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
       - name: Find committed release notes
         id: release-note-sources
         run: |
@@ -204,7 +202,6 @@ jobs:
       - name: Test
         if: ${{ inputs.run_tests }}
         env:
-          RAGON_PATCH_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
           RAGON_REQUIRE_HAPROXY: "1"
           RAGON_REQUIRE_PWSH: "1"
           RAGON_REQUIRE_NETNS: "1"

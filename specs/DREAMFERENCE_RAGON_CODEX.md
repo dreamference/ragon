@@ -150,9 +150,9 @@ Hiding a subcommand only removes it from `--help`, so each hidden CLI subcommand
 **What is built:**
 1. **A recorded count with an owner-only exception.** `tests/test_codex_branded_builder.py` holds `MAX_CODEX_PATCH_COUNT: Final[int] = 76` and `PATCH_COUNT_APPROVALS: Final[tuple[tuple[int, str, str], ...]] = ()`. Each approval line `(new_count, tracker_issue, iso_date)` records an explicit owner decision.
    - The number of `.patch` files equals `MAX_CODEX_PATCH_COUNT`, or the test fails and prints the value the constant must have (the downward ratchet of `tests/test_code_quality.py:1-20`: a removed patch leaves no free slot).
-   - The trusted baseline is the number of `.patch` files in `codex-patches/` at the merge base of `HEAD` and `RAGON_PATCH_BASE_REF`. CI sets it to the pull request's base branch, and on a push to the tip before the push (an all-zero value counts as unset). When it is unset (a landing, a local run, a dispatched build), the baseline comes from the line's own first-parent history, never from `origin/main`: the walk starts at the parent of the commit that brought the record, and each later commit becomes the baseline if its count does not rise or if it carries a new approval for exactly its count. A raise without one never becomes the baseline. An approval that any baseline state on the way already had is not new.
+   - The trusted baseline is the number of `.patch` files in `codex-patches/` at the merge base of `HEAD` and the base ref: `RAGON_PATCH_BASE_REF`, else `origin/main`. CI sets it to the pull request's base branch, and on a push to the tip before the push (an all-zero value counts as unset).
    - The count may only fall under ordinary review. A count above the baseline requires an explicit owner decision recorded as a line in `PATCH_COUNT_APPROVALS`. The check reads that record and requires the exact new count, its tracker issue and decision date, and a line absent from the baseline's copy. Review checks that the line records the owner's decision. Matching the constant alone gives no authority to raise the count.
-   - In a git checkout where the baseline cannot be read (a shallow clone, a missing ref) the test fails and names the ref or the shallow clone; it does not skip. A tree without `.git` has no change to judge: only the equality is checked.
+   - In a git checkout where the merge base cannot be read (a shallow clone, a missing ref) the test fails and names the ref; it does not skip. A tree without `.git` has no change to judge: only the equality is checked.
    - Every entry in `codex-patches/` is a `00NN-<slug>.patch` file returned by `patches()` or one of the three non-patch artifacts (`Cargo.lock`, the two `.json.zst` protocol exports). A `.diff`, an unnumbered patch or any other file fails.
    - Byte caps stay. The change that removes or merges a patch deletes that file's allowance line in `test_the_patches_stay_small` and gives it to no other file. The aggregate limit goes down by the net bytes the change takes out of the files it counts, and never up. A merged patch keeps the receiving file's cap; what does not fit moves into `ragon-rs/`.
 2. **Ordered migration of replaceable patches into `ragon-rs/` hooks.** Patches move out of `codex-patches/` in the order below, lowest-risk first, lowering `MAX_CODEX_PATCH_COUNT` at each removal. Row 2 records the retained test seam.
@@ -177,10 +177,10 @@ Hiding a subcommand only removes it from `--help`, so each hidden CLI subcommand
 - Developers and CI see a pytest failure naming the count, the constant, the baseline and the added files.
 
 **Defaults, limits and failure behaviour:**
-- **Default:** `MAX_CODEX_PATCH_COUNT = 76`; no base ref: the line's own history.
+- **Default:** `MAX_CODEX_PATCH_COUNT = 76`; base ref `origin/main`.
 - **Failure modes:**
   - *A raise without a new line recording an owner decision, a constant that differs from the count, or a stray file in `codex-patches/`:* `tests/test_codex_branded_builder.py` fails in offline pytest before any Rust build runs.
-  - *The base ref is missing or the clone too shallow:* pytest fails and names the ref to fetch, or asks for the full history.
+  - *The base ref is missing or the clone too shallow:* pytest fails and names the ref to fetch.
   - *Hook migration alters runtime or sandbox behaviour:* `ragon-admin codex build` (§2), `ragon-admin audit egress` (§2 step 10) or `ragon-admin codex test` (§7) fails and blocks landing.
 
 **Owner rulings:**
