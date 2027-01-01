@@ -168,6 +168,8 @@ INTEL_APP = "Ragon-0.9.12-x64-preview.dmg"
         ("0.9.12", "ragon-desktop-0.9.12-windows-x64.files", False),
         ("0.9.12", "ragon-aarch64-pc-windows-msvc.gz", False),
         ("0.9.13", None, True),
+        ("0.9.13", "Ragon-Setup-0.9.13-arm64.exe", False),
+        ("0.9.13", "ragon-desktop-0.9.13-windows-arm64.files", False),
     ],
 )
 def test_the_stage_step_misses_no_file_of_the_last_release(
@@ -213,7 +215,19 @@ def test_the_stage_step_misses_no_file_of_the_last_release(
     notes = ROOT / "specs/DREAMFERENCE_RELEASE_0.9.12.md"
     shutil.copy(notes, tmp_path / f"specs/DREAMFERENCE_RELEASE_{version}.md")
     (tmp_path / f"specs/DREAMFERENCE_KNOWN_ISSUES_{version}.md").write_text("- Known slow start.\n")
-    (tmp_path / "old-names").write_text("\n".join(old) + "\n")
+    previous_assets = {
+        "assets": [
+            {"name": name}
+            for name in [
+                *old,
+                "SHA256SUMS",
+                "SHA256SUMS.sig",
+                "SHA256SUMS.digest",
+                "SHA256SUMS.digest.sig",
+            ]
+        ]
+    }
+    (tmp_path / "old-release").write_text(json.dumps(previous_assets))
     # Neither a draft nor a pre-release is the release before this one.
     stable = [
         {"tag_name": tag, "draft": False, "prerelease": False}
@@ -231,7 +245,7 @@ def test_the_stage_step_misses_no_file_of_the_last_release(
         'case "$*" in\n'
         f"  *tagName*) echo {latest} ;;\n"
         '  "api --paginate "*) jq -r "$5" releases ;;\n'
-        '  "release view v0.9.11.1 "*"--json assets"*) cat old-names ;;\n'
+        '  "release view v0.9.11.1 "*"--json assets"*) jq -r "$9" old-release ;;\n'
         '  *"--json assets"*) echo "only-in-$3" ;;\n'
         '  "release create "*) echo "$*" > created ;;\n'
         "esac\n"

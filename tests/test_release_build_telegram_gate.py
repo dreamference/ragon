@@ -387,7 +387,7 @@ def test_the_release_step_stops_on_every_result_but_a_green_one(receipt, tmp_pat
 
 
 def test_every_workflow_that_publishes_a_release_asks_the_gate():
-    """The 0.9.12 promotion is older than the rule; the same file for another version is not."""
+    """Both stable publication entry points need a messenger receipt check."""
     publishes = re.compile(r"gh release (?:create|edit)(?![^\n]*--draft(?:\s|$))[^\n]*")
     open_paths = []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
@@ -401,10 +401,35 @@ def test_every_workflow_that_publishes_a_release_asks_the_gate():
             ]
             asked = [i for i, run in enumerate(runs) if "messenger_release_gate.py" in run]
             if publishing and not (asked and asked[0] < publishing[0]):
-                text = "".join(runs)
-                versions = set(re.findall(r"candidate-(\d+\.\d+\.\d+)-", text))
-                open_paths.append((path.name, name, versions))
-    assert open_paths == [("release-promote.yml", "publish", {"0.9.12"})]
+                if "candidate-0.9.12-" not in "".join(runs):
+                    open_paths.append((path.name, name))
+    assert open_paths == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the promotion job's shell")
+def test_new_candidate_publication_needs_a_green_messenger_result(receipt, tmp_path):
+    steps = _workflow("release-promote.yml")["jobs"]["publish"]["steps"]
+    publish = next(
+        i for i, step in enumerate(steps) if step.get("name") == "Publish the verified draft"
+    )
+    gate = steps[publish - 1]
+    assert gate["name"] == GATE_STEP
+    assert (
+        gate["if"]
+        == "${{ steps.receipt.outputs.phase != 'published' && !(inputs.version == '0.9.12') }}"
+    )
+    assert gate["env"]["MESSENGER_LIVE_RECEIPT"] == "${{ vars.MESSENGER_LIVE_RECEIPT }}"
+    assert "continue-on-error" not in gate
+
+    shutil.copytree(ROOT / "scripts", tmp_path / "scripts")
+    env = {
+        "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        "CANDIDATE_SHA": COMMIT,
+    }
+    green = _handed(receipt(*GREEN).read_text())
+    assert _bash(gate["run"], tmp_path, **env, MESSENGER_LIVE_RECEIPT=green).returncode == 0
+    for value in ("", green.replace(COMMIT, "b" * 40)):
+        assert _bash(gate["run"], tmp_path, **env, MESSENGER_LIVE_RECEIPT=value).returncode == 1
 
 
 def _e2e_step() -> dict:
