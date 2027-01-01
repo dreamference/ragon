@@ -1230,6 +1230,13 @@ def _install_universal_index_builder(tmp_path, monkeypatch):
     monkeypatch.setenv("RAGON_CODE_TOOLS_DIR", str(code_tools))
 
 
+def _place_codex_home_and_results(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    # The harness nests its report folders below the results: a short root keeps them within the
+    # path limit of a Windows machine without long paths.
+    monkeypatch.setattr(swe_bench_settings, "RESULTS_DIR", Path(os.environ["HOME"], "results"))
+
+
 @pytest.fixture
 def bench(tmp_path, monkeypatch, _bench_clock):
     """A machine after `setup`: dataset snapshot, image tags, runtime, and the stand-ins."""
@@ -1318,10 +1325,7 @@ def bench(tmp_path, monkeypatch, _bench_clock):
         "disk_usage",
         lambda path: types.SimpleNamespace(total=4 << 40, used=2 << 40, free=2 << 40),
     )
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
-    # The harness nests its report folders below the results: a short root keeps them within the
-    # path limit of a Windows machine without long paths.
-    monkeypatch.setattr(swe_bench_settings, "RESULTS_DIR", Path(os.environ["HOME"], "results"))
+    _place_codex_home_and_results(tmp_path, monkeypatch)
     assert str(swe_bench_settings.CACHE_DIR).startswith(os.environ["HOME"]), (
         "the suite must not see the real cache"
     )
