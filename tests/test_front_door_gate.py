@@ -1488,7 +1488,9 @@ def test_messages_counters_record_a_routed_disconnect(messages):
     front.until(lambda: any(peer.engine.left for peer in peers))
     served = next(peer for peer in peers if peer.engine.left)
     for machine in (front, served):
-        machine.until(lambda machine=machine: benchmark_counts(machine)["requests_failed_total"] == 1)
+        machine.until(
+            lambda machine=machine: benchmark_counts(machine)["requests_failed_total"] == 1
+        )
         counters = benchmark_counts(machine)
         assert counters["requests_started_total"] == 1
         assert counters["requests_succeeded_total"] == 0
