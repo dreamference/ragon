@@ -2418,6 +2418,96 @@ mod tests {
         command(&fixture.home(), &fixture.repo(), &format!("discard {}", session.id), false)
     }
 
+    /// A finished session with `staged` in the index and `work` in the file; the index alone has the staged text.
+    fn session_with_staged(fixture: &Fixture, staged: &str, work: Option<&str>) -> Session {
+        let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        let file = session.checkout.join("auth.py");
+        let before = std::fs::read(&file).unwrap();
+        std::fs::write(&file, staged).unwrap();
+        run_git(&session.checkout, &["add", "auth.py"]);
+        std::fs::write(&file, work.map_or(before, |work| work.as_bytes().to_vec())).unwrap();
+        assert_eq!(run_git(&session.checkout, &["show", ":auth.py"]), staged.trim_end());
+        session
+    }
+
+    fn assert_staged_stays(fixture: &Fixture, session: &Session, lines: &[String]) {
+        assert!(session.checkout.is_dir(), "the worktree is gone: {lines:?}");
+        assert_eq!(run_git(&session.checkout, &["show", ":auth.py"]), "staged", "{lines:?}");
+        assert_eq!(run_git(&fixture.repo(), &["for-each-ref", SNAPSHOTS]), "", "nothing was written: {lines:?}");
+        let text = lines.join("\n");
+        assert!(text.contains("Only the index has the staged version of \"auth.py\""), "says why: {text}");
+    }
+
+    /// Committing the staged version, as the message says, frees the session and keeps the version.
+    fn commit_frees(fixture: &Fixture, session: &Session) {
+        run_git(&session.checkout, &["commit", "-qm", "the staged version"]);
+        let commit = run_git(&session.checkout, &["rev-parse", "HEAD"]);
+        let (lines, code) = discard_by_id(fixture, session);
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!session.home.exists());
+        let kept = run_git(&fixture.repo(), &["for-each-ref", "--format=%(objectname)", SNAPSHOTS]);
+        assert!(kept.lines().any(|kept| kept == commit), "{lines:?}");
+    }
+
+    #[test]
+    #[ignore = "bug #5949"]
+    fn discard_is_refused_while_only_the_index_has_a_staged_version() {
+        for (name, work) in [("staged-only", None), ("staged-then-edited", Some("edited\n"))] {
+            let fixture = Fixture::new(name);
+            let session = session_with_staged(&fixture, "staged\n", work);
+            assert_eq!(has_changes(&session), work.is_some());
+            let (lines, code) = discard_by_id(&fixture, &session);
+            assert_staged_stays(&fixture, &session, &lines);
+            assert_eq!(code, 1, "{lines:?}");
+            commit_frees(&fixture, &session);
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #5949"]
+    fn discard_from_inside_is_refused_while_only_the_index_has_a_staged_version() {
+        for (name, work) in [("inside-staged-only", None), ("inside-staged-then-edited", Some("edited\n"))] {
+            let fixture = Fixture::new(name);
+            let session = session_with_staged(&fixture, "staged\n", work);
+            let (lines, code) = command(&fixture.home(), &session.checkout, "discard", true);
+            assert_staged_stays(&fixture, &session, &lines);
+            assert_eq!(code, 1, "{lines:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #5949"]
+    fn the_next_start_keeps_a_session_while_only_the_index_has_a_staged_version() {
+        let fixture = Fixture::new("start-staged-only");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let session = session_with_staged(&fixture, "staged\n", None);
+        assert!(!has_changes(&session), "the work tree alone shows no change");
+        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo).unwrap();
+        assert_staged_stays(&fixture, &session, &prepared.lines);
+        let (listed, _) = command(&home, &repo, "list", false);
+        assert_staged_stays(&fixture, &session, &listed);
+        commit_frees(&fixture, &session);
+    }
+
+    /// A staged version that the work tree or a commit has too is kept by the discard itself.
+    #[test]
+    fn discard_goes_on_when_the_staged_version_is_kept_elsewhere() {
+        let fixture = Fixture::new("staged-and-kept");
+        let session = session_with_staged(&fixture, "staged\n", Some("staged\n"));
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(run_git(&fixture.repo(), &["show", &format!("{SNAPSHOTS}/{}:auth.py", session.id)]), "staged");
+
+        // Committed, then edited further without staging.
+        let session = session_with_staged(&fixture, "staged\n", Some("edited\n"));
+        run_git(&session.checkout, &["commit", "-qm", "the staged version"]);
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!session.home.exists());
+    }
+
     /// A session whose only work is a draft in the folder of a submodule that was never checked out,
     /// under a name that is not UTF-8. Linux only: the file systems of macOS and Windows have no such name.
     #[cfg(target_os = "linux")]
