@@ -32,8 +32,11 @@ input[type="search"]::-webkit-search-cancel-button { appearance: none; width: 14
 .menu-row { display: flex; align-items: center; gap: 2px; border-radius: 15px; }
 .menu-row:hover { background: var(--hover); }
 .menu-row > button:first-child { flex: 1; font-size: 13px; display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; white-space: nowrap; }
-.menu-row .pin-space { opacity: 0.55; }
-.menu-row .pin-space[aria-pressed="true"] { opacity: 1; color: var(--accent-text); }
+.menu-row .row-end { margin-left: auto; display: inline-flex; color: var(--faint); }
+.menu-row .pin-space { opacity: 0; width: 0; padding: 0; overflow: hidden; }
+.menu-row:hover .pin-space, .menu-row:focus-within .pin-space { opacity: 0.55; width: auto; padding: revert; }
+.menu-row .pin-space[aria-pressed="true"] { color: var(--accent-text); }
+.menu-row:hover .pin-space[aria-pressed="true"], .menu-row:focus-within .pin-space[aria-pressed="true"] { opacity: 1; }
 .menu .menu-key { margin-left: auto; padding-left: 16px; color: var(--faint); font-size: 13px; }
 .menu > button, .menu .menu-anchor > button { display: flex; align-items: center; gap: 8px; width: 100%; }
 .menu .menu-anchor > button { border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; border-radius: 15px; font-size: 13px; font-weight: 400; transition: none; }

@@ -564,3 +564,15 @@ V175	settings-profile	.profile-empty	paddingTop	40px
 L040	work-status-menu	.meter	h	6.4
 L040	work-status-menu	.meter	borderTopLeftRadius	9999px
 L040	work-status-menu	.status-line strong	fontSize	13px
+V102	account-menu	.avatar-menu .menu-key	text	Ctrl+,
+V102	account-menu	.avatar-menu .menu-key @2	text	Ctrl+/
+L010	more-menu	.rail-menu .row-end .icon-chevronRight	count	2
+L010	more-menu	.rail-menu .pin-space	opacity	0
+V076	work-thread-done	.subagents .subagent-state	count	0
+V076	work-thread-done	.subagents .subagent .agent-mark	count	2
+V074	work-thread-done	.turns .subagents	count	1
+V009	ask-home	.rail .rail-line	count	1
+V009	ask-home	.rail [aria-label="Code review"]	count	1
+V034	ask-home	.permission-chip	count	1	0; Ask edits nothing
+V153	settings-personalization	[aria-label="Custom instructions"] [aria-haspopup]	count	1	0; Ragon keeps one instructions set
+V115	settings-general	.settings-nav .icon-externalLink	count	>=1	0; none of the rows opens an outside web page

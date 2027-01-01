@@ -51,10 +51,11 @@ button.steer { border-radius: var(--radius-pill); padding: 0 14px; font-size: 13
 .subagents .link-button.danger { color: var(--muted); }
 .subagents > header { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .subagent { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
-/* One marker, one size, one colour: a dot while it works, a tick when it is done. */
-.subagent-state { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 14px; color: var(--muted); }
-.subagent-state .running { margin: 0; background: var(--muted); }
+/* One mark per row: the subagent's own, in its own colour; it pulses while the subagent works. */
 .subagent-name { font-weight: 500; }
+.agent-mark.working { animation: agent-pulse 1.4s ease-in-out infinite; }
+@keyframes agent-pulse { 50% { opacity: 0.4; } }
+@media (prefers-reduced-motion: reduce) { .agent-mark.working { animation: none; } }
 .checklist { max-width: calc(var(--column) + 32px); width: calc(100% - 32px); margin: 0 auto 6px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); font-size: 13px; }
 .checklist.live { max-height: 30vh; overflow: auto; }
 .checklist.live header { display: flex; gap: 8px; align-items: baseline; margin-bottom: 4px; }

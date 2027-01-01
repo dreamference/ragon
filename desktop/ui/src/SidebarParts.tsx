@@ -3,7 +3,7 @@
 // that takes the sidebar's body, the search palette, and the sidebar foot (node status, air-gapped
 // mark). Drawn here, wired in App.tsx.
 
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { useDesktopText } from "./i18n/desktop";
@@ -19,6 +19,8 @@ export interface Space {
   icon: IconName;
   open: () => void;
   badge?: number;
+  /** The More menu's group: places of the app first, then "code"; a line separates groups. */
+  group?: "code";
 }
 
 /** What the Show menu of the activity view lists (C102): each section is on or off. */
@@ -48,7 +50,7 @@ export function useDismiss(open: boolean, close: () => void, escape: () => void 
   return ref;
 }
 
-export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id: string) => void; onHome: () => void; onScheduled: () => void; onCustomize: () => void; scheduledBadge: number; avatar: ReactNode; homeActive: boolean; scheduledActive?: boolean; customizeActive?: boolean }) {
+export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id: string) => void; onHome: () => void; onScheduled: () => void; onCustomize: () => void; onReview?: () => void; reviewActive?: boolean; scheduledBadge: number; avatar: ReactNode; homeActive: boolean; scheduledActive?: boolean; customizeActive?: boolean }) {
   const { text, shared } = useDesktopText();
   const [more, setMore] = useState(false);
   const ref = useDismiss(more, () => setMore(false));
@@ -70,20 +72,25 @@ export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id
         {more ? (
           <span className="menu rail-menu" role="menu" aria-label={shared("admin.dashboard.dashboardText.more")}>
             <span className="menu-label" role="presentation">{text("spaces")}</span>
-            {props.spaces.map((space) => {
+            {props.spaces.map((space, index) => {
               const pinned = props.pinned.includes(space.id);
               return (
-                <span key={space.id} className="menu-row" role="presentation">
-                  <button role="menuitem" onClick={() => { setMore(false); space.open(); }}><Icon name={space.icon} size={14} />{space.label}{space.badge ? <span className="count">{space.badge}</span> : null}</button>
-                  <button className="icon pin-space" aria-label={text(pinned ? "unpin" : "pin")} aria-pressed={pinned} title={pinned ? `Unpin ${space.label} from the rail` : `Pin ${space.label} to the rail`}
-                    onClick={() => props.onPin(space.id)}><Icon name={pinned ? "check" : "pin"} size={16} /></button>
-                </span>
+                <Fragment key={space.id}>
+                  {index > 0 && props.spaces[index - 1].group !== space.group ? <hr className="chat-menu-sep" /> : null}
+                  <span className="menu-row" role="presentation">
+                    <button role="menuitem" onClick={() => { setMore(false); space.open(); }}><Icon name={space.icon} size={14} />{space.label}{space.badge ? <span className="count">{space.badge}</span> : null}
+                      <span className="row-end" aria-hidden="true"><Icon name={pinned ? "check" : "chevronRight"} size={16} /></span></button>
+                    <button className="icon pin-space" aria-label={text(pinned ? "unpin" : "pin")} aria-pressed={pinned} title={pinned ? `Unpin ${space.label} from the rail` : `Pin ${space.label} to the rail`}
+                      onClick={() => props.onPin(space.id)}><Icon name="pin" size={16} /></button>
+                  </span>
+                </Fragment>
               );
             })}
           </span>
         ) : null}
       </span>
-      {onRail.length ? <span className="rail-line" role="separator" /> : null}
+      <span className="rail-line" role="separator" />
+      {props.onReview ? button("Code review", "fileDiff", props.onReview, { active: props.reviewActive }) : null}
       {onRail.map((space) => button(space.label, space.icon, space.open, { badge: space.badge }))}
       <span className="rail-spacer" />
       {props.avatar}
@@ -177,7 +184,7 @@ export function AvatarMenu(props: {
           {props.onToggleTheme ? <button role="menuitem" onClick={done(props.onToggleTheme)}><Icon name={props.shownTheme === "dark" ? "sun" : "moon"} size={16} />{props.shownTheme === "dark" ? text("lightTheme") : text("darkTheme")}</button> : null}
           <hr className="chat-menu-sep" />
           <span className="menu-anchor" role="presentation">
-            <button ref={helpTrigger} role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => help ? closeHelp() : setHelp(true)}><Icon name="info" size={16} />{text("menuHelp")}<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>
+            <button ref={helpTrigger} role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => help ? closeHelp() : setHelp(true)}><Icon name="info" size={16} />{text("menuHelp")}<span className="menu-key">{props.shortcutsKey}<Icon name="chevronRight" size={12} /></span></button>
             {help ? (
               <span ref={submenu} className="menu submenu" role="menu" aria-label={text("menuHelp")}>
                 <button role="menuitem" onClick={done(props.onWhatsNew)}><Icon name="bell" size={16} />{menuText("whatsNew", "What's new")}</button>
@@ -187,7 +194,7 @@ export function AvatarMenu(props: {
             ) : null}
           </span>
           {props.onElsewhere ? <button role="menuitem" onClick={done(props.onElsewhere.open)}><Icon name="globe" size={16} />{props.onElsewhere.label}</button> : null}
-          {props.onLogOut ? <button role="menuitem" disabled={props.busy} onClick={done(props.onLogOut)}><Icon name="logOut" size={16} />{menuText("logOut", "Log out")}</button> : null}
+          {props.onLogOut ? <button role="menuitem" disabled={props.busy} onClick={done(props.onLogOut)}><Icon name="logOut" size={16} />{menuText("logOut", "Log out")}{props.line ? <span className="menu-key">{props.line}</span> : null}</button> : null}
         </span>
       ) : null}
     </span>

@@ -19,7 +19,7 @@ test("B21: each subagent has one mark, the same in the panel and on the sidebar 
     await expect(panel).toContainText("1 of 2 working");
     const marks = panel.locator(".subagent .agent-mark");
     await expect(marks).toHaveCount(2);
-    const working = panel.locator(".subagent", { has: page.locator(".running") }).locator(".agent-mark");
+    const working = panel.locator(".subagent .agent-mark.working");
     const glyph = await working.textContent();
     const colour = await working.evaluate((element) => getComputedStyle(element).color);
     // The sidebar row of the thread shows its working subagent's mark, the same glyph and colour.

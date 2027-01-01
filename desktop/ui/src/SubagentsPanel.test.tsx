@@ -77,9 +77,12 @@ describe("SubagentsPanel", () => {
     expect(rows.map((r) => r.querySelector(".agent-mark")?.textContent)).toEqual(
       agents.map((a) => agentMark(a.id).glyph),
     );
-    expect(rows[0]?.querySelector('.running[aria-label="working"]')).not.toBeNull();
+    // One mark per row (#2217 V076): the subagent's own coloured mark, which also says whether it works.
+    expect(rows.every((r) => r.querySelectorAll(".agent-mark").length === 1)).toBe(true);
+    expect(rows.every((r) => r.querySelector(".subagent-state, .running, svg.icon-check") === null)).toBe(true);
+    expect(rows.map((r) => r.querySelector(".agent-mark")?.classList.contains("working"))).toEqual([true, false, true, false]);
+    expect(rows.map((r) => r.querySelector('.agent-mark[role="img"]')?.getAttribute("aria-label"))).toEqual(["working", "idle", "working", "idle"]);
     expect(rows[0]?.querySelector(".planned-note")?.textContent).toBe("explorer");
-    expect(rows[1]?.querySelector("svg.icon-check")).not.toBeNull();
     expect(rows[1]?.querySelector(".planned-note")).toBeNull();
     expect(rows[1]?.querySelector("button.danger")).toBeNull();
   });

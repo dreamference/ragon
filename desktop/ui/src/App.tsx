@@ -910,6 +910,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       .catch(() => {});
   };
   const openFileRef = useRef<(path: string) => void>(() => {});
+  /** Shows the review pane, or closes it when it is on screen: one action for the rail, the command, its keys and the header. */
+  const toggleReviewRef = useRef<() => void>(() => {});
   openFileRef.current = (path: string) => openFile(path);
   /** The pull-request tab (Phase 3 item 9), in front. */
   const openPullRequests = () => {
@@ -3290,7 +3292,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   const reopenSurface = () => {
     const surface = closedSurfaces.reopen();
-    if (surface === "review") setReviewOpen(true);
+    if (surface === "review") openReview();
     else if (surface === "bottomPanel") updatePrefs({ bottomPanel: true });
     else if (surface?.startsWith("file:")) openFile(surface.slice(5));
     else if (surface?.startsWith("preview:")) openPreview(surface.slice(8));
@@ -3415,10 +3417,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     viewWork: () => showView(destination.asks(), "work"),
     modelPicker: () => setPicker((open) => (open === "closed" ? "open" : "closed")),
     recentModels: () => setPicker("recent"),
-    reviewTab: () => {
-      if (reviewOpen && prefsRef.current.layout === "chat") updatePrefs({ layout: "split" });
-      else setReviewOpen((open) => !open);
-    },
+    reviewTab: () => toggleReviewRef.current(),
     cycleLayout: () => {
       if (!reviewOpen) setReviewOpen(true);
       const order = ["split", "tabs", "chat"] as const;
@@ -4153,6 +4152,26 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const detailsOpen = plainWork && deskDetails === selected?.thread.id;
   const showWorkspaceTabs = tabsShown && (!plainWork || detailsOpen);
   const showDeskWorkspace = plainWork && !showWorkspaceTabs;
+  const reviewShown = view === "work" && showWorkspaceTabs && paneActive?.kind === "review"
+    && (POPOUT || (!scheduledOpen && extensions === null));
+  const openReview = () => {
+    if (view !== "work") {
+      // A pop-out holds one chat: it does not leave a question for Work.
+      if (POPOUT) return;
+      showView(destination.asks(), "work");
+    }
+    setScheduledOpen(false);
+    setExtensions(null);
+    setScheduledRun(null);
+    setPluginFocus(null);
+    if (plainWork && selected) setDeskDetails(selected.thread.id);
+    if (prefsRef.current.layout === "chat") updatePrefs({ layout: "split" });
+    setReviewOpen(true);
+  };
+  toggleReviewRef.current = () => {
+    if (reviewShown) setReviewOpen(false);
+    else openReview();
+  };
 
   const createBranch = (name: string) => {
     if (!selectedLink) return;
@@ -4888,7 +4907,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (environment?.actions[0]) runAction(environment.actions[0]);
     } else if (matches(event, keyAction("reviewTab"))) {
       event.preventDefault();
-      setReviewOpen((open) => !open);
+      toggleReviewRef.current();
     } else if (matches(event, keyAction("settings"))) {
       event.preventDefault();
       setSettingsPage("general");
@@ -5288,8 +5307,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     ...(!POPOUT ? [{ id: "explore", label: desktopText("explore"), icon: "search" as const, open: openExplore }] : []),
     ...(!POPOUT && board.on && HOST === "electron" ? [{ id: "board", label: desktopText("messageBoard"), icon: "messageSquare" as const, open: () => setBoardOpen(true) }] : []),
     ...(!POPOUT && synced.status ? [{ id: "synced", label: "Other devices", icon: "monitor" as const, open: () => setSyncedOpen(true), badge: synced.count }] : []),
-    ...(HOST === "web" ? [{ id: "repos", label: "Repositories", icon: "gitFork" as const, open: () => openRepos(destination.asks(), selectedRepo) }] : []),
-    ...(forge ? [{ id: "forge", label: "Code", icon: "code" as const, open: () => { window.location.href = "/forge/"; } }] : []),
+    ...(HOST === "web" ? [{ id: "repos", label: "Repositories", icon: "gitFork" as const, group: "code" as const, open: () => openRepos(destination.asks(), selectedRepo) }] : []),
+    ...(forge ? [{ id: "forge", label: "Code", icon: "code" as const, group: "code" as const, open: () => { window.location.href = "/forge/"; } }] : []),
   ].map((space) => ({ ...space, open: () => { setSettingsOpen(false); space.open(); } }));
   const newTab: NewTabChoices = { terminal: view === "work" ? () => openTerminal("Terminal", null, "tabs") : null, preview: bridge.preview.available() ? () => openPreview("") : null };
   const nodeLine = (() => {
@@ -5345,7 +5364,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       bridge.contextMenu(event.clientX, event.clientY, editable, window.getSelection()?.toString() ?? "").catch(() => {});
     }}>
       <aside className="sidebar" ref={chatsDrawer} tabIndex={-1} aria-label={desktopText("chats")}>
-        {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!settingsOpen && !scheduledOpen && extensions === null && !activityOpen} scheduledActive={!settingsOpen && scheduledOpen} customizeActive={!settingsOpen && !scheduledOpen && extensions !== null && extensions !== "explore"}
+        {IN_EDITOR ? null : <SpaceRail spaces={spaces} onReview={!POPOUT && HOST === "electron" ? () => { setSettingsOpen(false); toggleReviewRef.current(); } : undefined} reviewActive={reviewShown && !settingsOpen} pinned={prefs.pinnedSpaces} homeActive={!settingsOpen && !scheduledOpen && extensions === null && !activityOpen} scheduledActive={!settingsOpen && scheduledOpen} customizeActive={!settingsOpen && !scheduledOpen && extensions !== null && extensions !== "explore"}
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
           onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={scheduledUnread}
           avatar={POPOUT ? null : (
@@ -5590,7 +5609,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               },
             })} />
           ) : null}
-          {view === "work" && !plainWork ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`${desktopText("reviewHint")} (${shortcutLabel("reviewTab")})`} aria-label={desktopText("review")} aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
+          {view === "work" && !plainWork ? <button className={`icon bar-action${reviewShown ? " active" : ""}`} title={`${desktopText("reviewHint")} (${shortcutLabel("reviewTab")})`} aria-label={desktopText("review")} aria-pressed={reviewShown} onClick={() => toggleReviewRef.current()}><Icon name="fileDiff" size={16} /></button> : null}
           {!selected && canCompose && !incognitoShown && !showWorkspaceTabs && !POPOUT && !IN_EDITOR ? <NewTabMenu {...newTab} iconSize={16} /> : null}
         </header>
         {HOST === "web" && view === "work" && selectedChatRepoThread && chatRepoState ? (
@@ -5672,10 +5691,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           },
           cwd: selected?.thread.cwd ?? null,
           ask: false,
-          viewChanges: () => {
-            if (plainWork && selected) setDeskDetails(selected.thread.id);
-            setReviewOpen(true);
-          },
+          viewChanges: openReview,
           ...(HOST !== "web" ? {
             browserModes: selected ? threadBrowserModes(selected.turns, airgap?.level === "on") : new Map<string, BrowserModeState>(),
             airgappedOn: airgap?.level === "on",
@@ -5778,6 +5794,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <NightCards key={selected.thread.id} ids={tasksOf(prefs.nightThreads, selected.thread.id)} cwd={workFolder} notice={notice}
               onOpenResult={(id) => { setScheduledRun(id); setScheduledOpen(true); }} />
           ) : null}
+          {selected && !agentsHidden ? (
+            <SubagentsPanel agents={subagents(state, selected.thread.id)} working={(id) => isWorking(state, id)}
+              onOpen={(id) => void openThread(id, destination.asks())} onStop={(id) => void stopSubagent(id)}
+              onClose={() => setAgentsHidden(true)} />
+          ) : null}
           <PauseLine view={selected ?? undefined} />
           {otherRequests > 0 ? <div className="notice">{otherRequests} other chat(s) are waiting for an answer.</div> : null}
         </div>
@@ -5818,11 +5839,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           ) : newChoice.mode === "cloud" ? (
             <NewThreadOptions hideMode choice={newChoice} onChange={pickChoice} branches={newBranches} environments={newEnvs} cloudEnvironments={cloudEnvs} />
           ) : null
-        ) : null}
-        {selected && !agentsHidden ? (
-          <SubagentsPanel agents={subagents(state, selected.thread.id)} working={(id) => isWorking(state, id)}
-            onOpen={(id) => void openThread(id, destination.asks())} onStop={(id) => void stopSubagent(id)}
-            onClose={() => setAgentsHidden(true)} />
         ) : null}
         {(() => {
           const live = selected?.activeTurnId ? selected.turns.find((turn) => turn.id === selected.activeTurnId)?.checklist : null;

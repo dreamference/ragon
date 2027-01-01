@@ -44,13 +44,12 @@ const menuLabels = (app: Awaited<ReturnType<typeof open>>["app"], name: string) 
     return (top?.submenu?.items ?? []).filter((item) => item.type !== "separator").map((item) => `${item.label}|${item.accelerator ?? ""}`);
   }, name);
 
-test("R11: the rail holds Home, Scheduled, Customize, More, then the avatar; More lists Activity with a Pin that puts it on the rail", async () => {
+test("R11: the rail holds Home, Scheduled, Customize, More, Code review, then the avatar; More lists Activity with a Pin that puts it on the rail", async () => {
   const { page, shoot, close } = await open();
   try {
     const rail = page.getByRole("navigation", { name: "Spaces" });
     const names = await rail.getByRole("button").evaluateAll((list) => list.map((button) => button.getAttribute("aria-label") ?? ""));
-    expect(names).toEqual(["Home", "Scheduled", "Customize", "More", "Account"]);
-    await expect(rail.getByRole("button", { name: "Code review" })).toHaveCount(0);
+    expect(names).toEqual(["Home", "Scheduled", "Customize", "More", "Code review", "Account"]);
     await rail.getByRole("button", { name: "More" }).click();
     const menu = page.getByRole("menu", { name: "More" });
     await expect(menu.getByRole("menuitem", { name: "Activity" })).toBeVisible();
@@ -158,7 +157,8 @@ test("R26: the avatar menu holds the account line, Settings, Help and Log out; H
     await page.getByRole("button", { name: "Account" }).click();
     const menu = page.getByRole("menu", { name: "Account" });
     const items = await menu.getByRole("menuitem").allTextContents();
-    expect([items[0], items[2]]).toEqual([process.platform === "darwin" ? "SettingsCmd+," : "SettingsCtrl+,", "Help"]);
+    const mac = process.platform === "darwin";
+    expect([items[0], items[2]]).toEqual(mac ? ["SettingsCmd+,", "HelpCmd+/"] : ["SettingsCtrl+,", "HelpCtrl+/"]);
     await menu.getByRole("menuitem", { name: "Help" }).click();
     const help = page.getByRole("menu", { name: "Help" });
     await expect(help.getByRole("menuitem", { name: "What's new" })).toBeVisible();

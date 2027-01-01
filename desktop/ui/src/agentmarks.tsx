@@ -23,10 +23,12 @@ export function agentMark(id: string): { glyph: string; hue: number } {
   return { glyph: GLYPHS[value % GLYPHS.length], hue: HUES[Math.floor(value / GLYPHS.length) % HUES.length] };
 }
 
-export function AgentMark({ id, label }: { id: string; label?: string }) {
+/** The mark; `working` (when given) is the row's one state sign: the mark pulses while its subagent works. */
+export function AgentMark({ id, label, working }: { id: string; label?: string; working?: boolean }) {
   const mark = agentMark(id);
+  const name = label ?? (working === undefined ? undefined : working ? "working" : "idle");
   return (
-    <span className="agent-mark" style={{ color: `hsl(${mark.hue} 70% 52%)` }} title={label} aria-hidden={label ? undefined : true} aria-label={label} role={label ? "img" : undefined}>
+    <span className={`agent-mark${working ? " working" : ""}`} style={{ color: `hsl(${mark.hue} 70% 52%)` }} title={label} aria-hidden={name ? undefined : true} aria-label={name} role={name ? "img" : undefined}>
       {mark.glyph}
     </span>
   );

@@ -140,3 +140,99 @@ def test_every_line_of_the_table_is_readable_and_names_a_measured_surface() -> N
         assert surface.split("-", 1)[1] in names, surface
         assert control and what and wanted
         assert not kept or "; " in kept
+
+
+def test_settled_keep_rows_and_five_look_rows_match_table(tmp_path: Path) -> None:
+    """Owner ruling of 2026-12-26 (#2217): five rows follow the reference, three keep Ragon's own."""
+    table = look.read_table()
+    settled = {
+        ("V102", "light-account-menu", "text", "Ctrl+,", ""),
+        ("V102", "light-account-menu", "text", "Ctrl+/", ""),
+        ("L010", "light-more-menu", "count", "2", ""),
+        ("L010", "light-more-menu", "opacity", "0", ""),
+        ("V076", "light-work-thread-done", "count", "0", ""),
+        ("V076", "light-work-thread-done", "count", "2", ""),
+        ("V074", "light-work-thread-done", "count", "1", ""),
+        ("V009", "light-ask-home", "count", "1", ""),
+        ("V034", "light-ask-home", "count", "1", "0; Ask edits nothing"),
+        (
+            "V153",
+            "light-settings-personalization",
+            "count",
+            "1",
+            "0; Ragon keeps one instructions set",
+        ),
+        (
+            "V115",
+            "light-settings-general",
+            "count",
+            ">=1",
+            "0; none of the rows opens an outside web page",
+        ),
+    }
+    assert settled <= {(row, line[1], *line[3:]) for line in table for row in line[0]}
+    rows = {row for row, *_ in settled}
+    lines = [
+        line for line in table if rows & set(line[0]) and line[3] in ("count", "text", "opacity")
+    ]
+    assert len(lines) == 12
+
+    def unmet(**surfaces: list[dict[str, Any]]) -> list[str]:
+        for name, els in surfaces.items():
+            file = tmp_path / f"light-{name.replace('_', '-')}.json"
+            file.write_text(json.dumps({"els": els, "vars": {}, "rules": []}), encoding="utf-8")
+        return [
+            f"{result['rows'][0]} {result['control']}"
+            for result in look.compare(tmp_path, lines)
+            if not result["met"]
+        ]
+
+    box = [0.0, 0.0, 16.0, 16.0]
+    rail = element("nav", "rail", -1, box)
+    line = element("span", "rail-line", 0, box)
+    review = element("button", "rail-button", 0, box, **{"aria-label": "Code review"})
+    menu = element("div", "rail-menu", -1, box)
+    pin = element("button", "icon pin-space", 0, box)
+    hidden = {**pin, "s": {**pin["s"], "opacity": "0"}}
+    ends = [
+        element("span", "row-end", 0, box),
+        element("svg", "icon-svg icon-chevronRight", 1, box),
+        element("span", "row-end", 0, box),
+        element("svg", "icon-svg icon-chevronRight", 3, box),
+    ]
+    keys = [
+        element("div", "avatar-menu", -1, box),
+        element("span", "menu-key", 0, box, "Ctrl+,"),
+        element("span", "menu-key", 0, box, "Ctrl+/"),
+    ]
+    card = [
+        element("div", "turns", -1, box),
+        element("div", "subagents", 0, box),
+        element("div", "subagent", 1, box),
+        element("span", "agent-mark working", 2, box),
+        element("div", "subagent", 1, box),
+        element("span", "agent-mark", 4, box),
+    ]
+    page = [element("main", "settings-page", -1, box)]
+    now = {
+        "account_menu": keys,
+        "more_menu": [menu, *ends, hidden],
+        "work_thread_done": card,
+        "ask_home": [rail, line, review],
+        "settings_personalization": page,
+        "settings_general": page,
+    }
+    assert unmet(**now) == []
+    # The look before the ruling: each of the five rows is missed.
+    before = unmet(
+        account_menu=keys[:2],
+        more_menu=[menu, {**pin, "s": {**pin["s"], "opacity": "0.55"}}],
+        work_thread_done=[
+            element("footer", "composer", -1, box),
+            *card[1:],
+            element("span", "subagent-state", 2, box),
+        ],
+        ask_home=[rail],
+    )
+    assert {miss.split()[0] for miss in before} == {"V102", "L010", "V076", "V074", "V009"}
+    assert len(before) == 7

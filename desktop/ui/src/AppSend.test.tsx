@@ -1476,6 +1476,13 @@ describe("slash commands typed into the composer", () => {
     await vi.waitFor(() => expect(requests.find((request) => request.method === "thread/read" && request.params.threadId === "thread-2")?.params).toEqual({ threadId: "thread-2", includeTurns: true }));
   });
 
+  it("the subagent card follows the chat's last turn inside the scrolling stream, not the message box (#2217 V074)", async () => {
+    await openWorkChat({ "thread/list": { data: [CHAT, SUBAGENT], nextCursor: null } });
+    await vi.waitFor(() => expect(host.querySelector('.subagents[aria-label="Subagents"]')).not.toBeNull());
+    const card = host.querySelector<HTMLElement>('.subagents[aria-label="Subagents"]')!;
+    expect(card.closest(".turns")).not.toBeNull();
+  });
+
   it("/agents stops a working subagent from the panel it reopens (#3338)", async () => {
     const { requests } = await openWorkChat({ "thread/list": { data: [CHAT, SUBAGENT], nextCursor: null } });
     const findPanel = () => host.querySelector<HTMLElement>('.subagents[aria-label="Subagents"]');

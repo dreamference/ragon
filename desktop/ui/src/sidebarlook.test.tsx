@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => { window.ragonWindowType = "electron"; });
 
 import { App } from "./App";
+import type { Turn } from "./protocol/v2/Turn";
 import { AvatarMenu, FirstSteps, PREVIEW_DELAY, RowPreview, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
 import { StatusButton, statusLines } from "./StatusButton";
 
@@ -37,24 +38,26 @@ afterEach(() => {
 const show = (element: ReactElement) => act(async () => root.render(element));
 const noop = () => undefined;
 
-const thread = (id: string, name: string, cwd: string) => ({ id, name, preview: name, cwd, updatedAt: Math.floor(Date.now() / 1000) - 3600, createdAt: 1, ephemeral: false, turns: [], status: { type: "idle" }, source: "vscode" });
+const thread = (id: string, name: string, cwd: string, turns: Turn[] = []) => ({ id, name, preview: name, cwd, updatedAt: Math.floor(Date.now() / 1000) - 3600, createdAt: 1, ephemeral: false, turns, status: { type: "idle" }, source: "vscode" });
 
-/** The desktop app's main process; `list` answers the read of the chats. `stored` is what it keeps of the window's preferences (prefs.ts): a start reads it, a write adds to it. */
-function desktop(list: Promise<unknown>, stored: Record<string, unknown> | null = null): void {
+/** The desktop app's main process; `list` answers the read of the chats. `stored` is what it keeps of the window's preferences (prefs.ts): a start reads it, a write adds to it. `front` is the chat the window starts with. */
+function desktop(list: Promise<unknown>, stored: Record<string, unknown> | null = null, front: ReturnType<typeof thread> | null = null): void {
   const answers: Record<string, unknown> = {
     "thread/list": list, "permissionProfile/list": { data: [] }, "model/list": { data: [] }, "config/read": { config: {} },
     "configRequirements/read": { requirements: null }, "collaborationMode/list": { data: [] }, "fs/readDirectory": { entries: [] },
+    ...(front ? { "thread/resume": { thread: front } } : {}),
   };
   window.ragonWindowType = "electron";
   window.electronBridge = {
     sendMessageFromView: async (message: Sent) => {
       if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
-      if (message.type === "work/target") return { cwd: null };
+      if (message.type === "work/target") return { cwd: null, thread: front?.id ?? null };
       if (message.type === "prefs/read") return stored ? { ...stored } : null;
       if (message.type === "prefs/write") return stored && Object.assign(stored, message.values);
+      if (message.type === "env/list") return { found: [], problems: [] };
       if (message.type === "night/list") return { tasks: [], reports: [] };
-      if (message.type === "night/every-list" || message.type === "mcpb/list") return [];
+      if (message.type === "night/every-list" || message.type === "mcpb/list" || message.type === "git/repos" || message.type === "editors/list") return [];
       const request = message.message;
       if (message.type === "work/send" && request?.method && request.id !== undefined) {
         void Promise.resolve(answers[request.method] ?? {}).then((result) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: { id: request.id, result } } })));
@@ -82,16 +85,20 @@ describe("the rail", () => {
     const pin = () => host.querySelector<HTMLButtonElement>(".rail-menu .pin-space")!;
     const pinShows = () => [pin().getAttribute("aria-label"), pin().getAttribute("aria-pressed"), pin().getAttribute("title"), pin().querySelector("svg")!.getAttribute("class")];
     await show(rail([]));
-    expect(host.querySelector(".rail-line")).toBeNull();
+    // The line and the code-review entry are there before anything is pinned (#2217 V009).
+    expect(host.querySelector(".rail-line")).not.toBeNull();
     await act(async () => host.querySelector<HTMLElement>(".rail-more > button")!.click());
     expect(pinShows()).toEqual(["Pin", "false", "Pin Activity to the rail", "icon-svg icon-pin"]);
+    // Each row ends in a chevron, or a check once it is on the rail (#2217 L010).
+    expect(host.querySelector(".rail-menu .menu-row .row-end svg")!.getAttribute("class")).toBe("icon-svg icon-chevronRight");
     await act(async () => pin().click());
     expect(onPin.mock.calls).toEqual([["activity"]]);
     // The pin only pins: it does not open the place, and the menu stays for the next one.
     expect(openSpace).not.toHaveBeenCalled();
     expect(host.querySelector(".rail-menu")).not.toBeNull();
     await show(rail(["activity"]));
-    expect(pinShows()).toEqual(["Unpin", "true", "Unpin Activity from the rail", "icon-svg icon-check"]);
+    expect(pinShows()).toEqual(["Unpin", "true", "Unpin Activity from the rail", "icon-svg icon-pin"]);
+    expect(host.querySelector(".rail-menu .menu-row .row-end svg")!.getAttribute("class")).toBe("icon-svg icon-check");
     expect(host.querySelector(".rail-line")).not.toBeNull();
     expect(host.querySelector('.rail-button[aria-label="Activity"]')).not.toBeNull();
     await act(async () => pin().click());
@@ -120,12 +127,207 @@ describe("the rail", () => {
     expect(document.activeElement).toBe(account);
   });
 
+  it("has the code-review entry on the rail after the line, before anything is pinned (#2217 V009)", async () => {
+    const onReview = vi.fn();
+    await show(<SpaceRail spaces={[]} pinned={[]} onPin={noop} onHome={noop} onScheduled={noop} onCustomize={noop} onReview={onReview} scheduledBadge={0} avatar={null} homeActive />);
+    const entry = host.querySelector<HTMLButtonElement>('.rail-button[aria-label="Code review"]')!;
+    expect(host.querySelector(".rail-line")!.nextElementSibling).toBe(entry);
+    await act(async () => entry.click());
+    expect(onReview).toHaveBeenCalledTimes(1);
+  });
+
+  it("separates the groups of the More menu with a line (#2217 L010)", async () => {
+    const spaces: Space[] = [
+      { id: "activity", label: "Activity", icon: "activity", open: noop },
+      { id: "forge", label: "Code", icon: "code", open: noop, group: "code" },
+    ];
+    await show(<SpaceRail spaces={spaces} pinned={[]} onPin={noop} onHome={noop} onScheduled={noop} onCustomize={noop} scheduledBadge={0} avatar={null} homeActive />);
+    await act(async () => host.querySelector<HTMLElement>(".rail-more > button")!.click());
+    expect([...host.querySelector(".rail-menu")!.children].map((child) => (child.tagName === "HR" ? "-" : child.className.includes("menu-row") ? "row" : "label"))).toEqual(["label", "row", "-", "row"]);
+  });
+
+  it("shows a grey value on three rows of the account menu (#2217 V102)", async () => {
+    await show(<AvatarMenu initial="R" name="Example account" line="Signed in with a key" label="Account" settingsKey="Ctrl+," shortcutsKey="Ctrl+/" onSettings={noop} onShortcuts={noop} onWhatsNew={noop} onGuide={noop} onLogOut={noop} shownTheme="light" onToggleTheme={noop} />);
+    await act(async () => host.querySelector<HTMLElement>(".avatar-button")!.click());
+    const values = [...host.querySelectorAll(".avatar-menu .menu-key")].map((key) => [key.closest("button")!.firstElementChild!.nextSibling!.textContent, key.textContent]);
+    expect(values).toEqual([["Settings", "Ctrl+,"], ["Help", "Ctrl+/"], ["Log out", "Signed in with a key"]]);
+  });
+
   it("groups the account menu: who, then Settings and the theme, then Help and Log out", async () => {
     await show(<AvatarMenu initial="R" name="Sam" line={null} label="Account" settingsKey="Ctrl+," shortcutsKey="" onSettings={noop} onShortcuts={noop} onWhatsNew={noop} onGuide={noop} onLogOut={noop} shownTheme="light" onToggleTheme={noop} />);
     await act(async () => host.querySelector<HTMLElement>(".avatar-button")!.click());
     const menu = host.querySelector(".avatar-menu")!;
     expect([...menu.children].map((child) => (child.tagName === "HR" ? "-" : child.textContent))).toEqual(["RSam", "SettingsCtrl+,", "Dark theme", "-", "Help", "Log out"]);
     expect([...menu.querySelectorAll('[role="menuitem"]')].every((item) => item.querySelector(".icon-svg"))).toBe(true);
+  });
+});
+
+describe("the Code review button of the rail, and the actions that share its pane (#2217 V009)", () => {
+  const CHAT = thread("t1", "Tidy the parser", "/scratch/fetcher");
+  const railButton = () => host.querySelector<HTMLButtonElement>('.rail-button[aria-label="Code review"]')!;
+  const headerButton = () => host.querySelector<HTMLButtonElement>('button.bar-action[aria-label="Review"]')!;
+  const pane = () => host.querySelector(".review-pane");
+  const active = () => railButton().classList.contains("active");
+  const click = (button: HTMLElement) => act(async () => button.click());
+  const press = (keys: KeyboardEventInit) => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { ...keys, bubbles: true, cancelable: true })); });
+
+  /** The window in Work with a chat in front and `stored` applied; the review tab has never been opened. */
+  async function work(stored: Record<string, unknown>, front: typeof CHAT | null = CHAT) {
+    window.location.hash = "#work";
+    desktop(Promise.resolve({ data: [CHAT], nextCursor: null }), stored, front);
+    await show(<App />);
+    await vi.waitFor(() => {
+      expect(railButton()).not.toBeNull();
+      expect(host.querySelector(".composer textarea")).not.toBeNull();
+      if (front) expect(host.querySelector(".worktree-header, .desk-view-switch")).not.toBeNull();
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(pane()).toBeNull();
+    expect(active()).toBe(false);
+  }
+
+  it("shows the pane on the first click when the kept layout is the chat alone, and closes it on the next", async () => {
+    const stored: Record<string, unknown> = { layout: "chat" };
+    await work(stored);
+    await click(railButton());
+    expect(pane()).not.toBeNull();
+    expect(active()).toBe(true);
+    expect(stored.layout).toBe("split");
+    await click(railButton());
+    expect(pane()).toBeNull();
+    expect(active()).toBe(false);
+  });
+
+  it("goes from Ask to Work with the pane, and is active only while the pane is on screen", async () => {
+    await work({});
+    await click(railButton());
+    expect(pane()).not.toBeNull();
+    await click(host.querySelector<HTMLElement>('.mode-button')!);
+    await click(host.querySelector<HTMLElement>('.mode-switch [role="menuitemradio"]')!);
+    expect(pane()).toBeNull();
+    expect(active()).toBe(false);
+    await click(railButton());
+    expect(window.location.hash).toBe("#work");
+    expect(pane()).not.toBeNull();
+    expect(active()).toBe(true);
+  });
+
+  it("opens the pane over a folder's file view whose details are closed", async () => {
+    await work({ folderViews: { [CHAT.cwd]: "files" } });
+    await click(railButton());
+    expect(pane()).not.toBeNull();
+    expect(active()).toBe(true);
+    await click([...host.querySelectorAll<HTMLElement>("button")].find((button) => button.textContent === "Hide details")!);
+    expect(pane()).toBeNull();
+    expect(active()).toBe(false);
+    await click(railButton());
+    expect(pane()).not.toBeNull();
+  });
+
+  const editedChat = thread(CHAT.id, CHAT.name, CHAT.cwd, [{
+    id: "edit-turn",
+    status: "completed",
+    itemsView: "full",
+    startedAt: null,
+    completedAt: null,
+    durationMs: null,
+    error: null,
+    items: [{
+      type: "fileChange",
+      id: "edit-item",
+      status: "completed",
+      changes: [{ path: "parser.ts", kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-old\n+new\n" }],
+    }],
+  }]);
+  const reviewTab = () => host.querySelector<HTMLElement>('[role="tab"][title="Review"]');
+  const reviewBody = () => host.querySelector<HTMLElement>('[role="tabpanel"][aria-label="Review"]');
+  const viewChanges = () => host.querySelector<HTMLButtonElement>('button[title="Open the review pane"]')!;
+  const openEditedFile = () => click(host.querySelector<HTMLButtonElement>('button[aria-label="Open parser.ts in a tab"]')!);
+
+  it("brings a background Review tab to the front and closes it only when selected", async () => {
+    await work({}, editedChat);
+    await click(railButton());
+    await openEditedFile();
+    expect(reviewBody()?.hidden).toBe(true);
+    expect.soft(active()).toBe(false);
+    expect.soft(headerButton().getAttribute("aria-pressed")).toBe("false");
+
+    await click(railButton());
+    expect(reviewBody()?.hidden).toBe(false);
+    expect(active()).toBe(true);
+    expect(headerButton().getAttribute("aria-pressed")).toBe("true");
+    await click(railButton());
+    expect(reviewTab()).toBeNull();
+    expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe("parser.ts");
+  });
+
+  it.each([
+    ["Scheduled", ".scheduled-page", false],
+    ["Scheduled", ".scheduled-page", true],
+    ["Customize", ".extensions-page", false],
+    ["Customize", ".extensions-page", true],
+  ] as const)("shows Review from %s (%s, existing Review: %s)", async (label, page, previouslyOpen) => {
+    await work({}, editedChat);
+    if (previouslyOpen) await click(railButton());
+    await click(host.querySelector<HTMLButtonElement>(`.rail-button[aria-label="${label}"]`)!);
+    expect(host.querySelector(page)).not.toBeNull();
+    expect.soft(active()).toBe(false);
+
+    await click(railButton());
+    expect(host.querySelector(page)).toBeNull();
+    expect(reviewBody()?.hidden).toBe(false);
+    expect(active()).toBe(true);
+  });
+
+  it("View changes reveals Review from the chat-only layout and keeps it open on repeat", async () => {
+    const stored = { layout: "chat" };
+    await work(stored, editedChat);
+    await click(viewChanges());
+    expect(reviewBody()?.hidden).toBe(false);
+    expect(stored.layout).toBe("split");
+    await click(viewChanges());
+    expect(reviewBody()?.hidden).toBe(false);
+  });
+
+  it("reopens the last closed Review tab from the chat-only layout", async () => {
+    const stored = { layout: "split" };
+    await work(stored, editedChat);
+    await openEditedFile();
+    await click(railButton());
+    await click(host.querySelector<HTMLButtonElement>('button[aria-label="Close the Review tab"]')!);
+    expect(reviewTab()).toBeNull();
+    await click([...host.querySelectorAll<HTMLButtonElement>('.layout-switch button')].find((button) => button.textContent === "Hide")!);
+    expect(stored.layout).toBe("chat");
+    expect(pane()).toBeNull();
+
+    await press({ key: "T", ctrlKey: true, shiftKey: true });
+    expect(reviewBody()?.hidden).toBe(false);
+    expect(stored.layout).toBe("split");
+  });
+
+  const ways: [string, () => Promise<void>][] = [
+    ["the command", async () => {
+      await press({ key: "k", ctrlKey: true });
+      const query = host.querySelector<HTMLInputElement>(".command-menu input")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(query, "Open the review");
+        query.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(host.querySelector(".command-menu .selected .command-label")?.textContent).toBe("Open the review");
+      await act(async () => { query.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    }],
+    ["the keys", () => press({ key: "G", ctrlKey: true, shiftKey: true })],
+    ["the header's button", () => click(headerButton())],
+  ];
+  it.each(ways)("%s shows the pane at the first use when the kept layout is the chat alone", async (_name, use) => {
+    await work({ layout: "chat" });
+    expect(headerButton().getAttribute("aria-pressed")).toBe("false");
+    await use();
+    expect(pane()).not.toBeNull();
+    expect(headerButton().getAttribute("aria-pressed")).toBe("true");
+    await use();
+    expect(pane()).toBeNull();
+    expect(headerButton().getAttribute("aria-pressed")).toBe("false");
   });
 });
 
