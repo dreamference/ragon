@@ -3029,8 +3029,9 @@ fn check_terminal_entry_does_not_fan_out(legacy: bool) {
         stale[0]["run_id"] = serde_json::Value::Null;
         std::fs::write(runs.join(format!("run-{}-00000a.json", due + 20_000)), b"{ cut o").unwrap();
     } else {
-        let id = stale[0]["run_id"].as_str().unwrap();
+        let id = "run-terminal";
         let record = RunRecord::missed(id.to_owned(), "watch", due, due + 20_000, Some("box-a".to_owned()));
+        stale[0]["run_id"] = serde_json::json!(id);
         stale[0]["ending"] = serde_json::to_value(record).unwrap();
     }
     std::fs::write(rig.queue_file(), stale.to_string()).unwrap();
@@ -3072,9 +3073,10 @@ fn a_due_queue_entry_with_unknown_record_metadata_waits() {
     rig.machine.running = 1;
     let due = T0 + HOUR;
     rig.tick(due + 10_000);
-    let stale = std::fs::read(rig.queue_file()).unwrap();
-    let queued: serde_json::Value = serde_json::from_slice(&stale).unwrap();
-    let id = queued[0]["run_id"].as_str().unwrap();
+    let mut queued: serde_json::Value = serde_json::from_slice(&std::fs::read(rig.queue_file()).unwrap()).unwrap();
+    let id = "run-queued";
+    queued[0]["run_id"] = serde_json::json!(id);
+    std::fs::write(rig.queue_file(), queued.to_string()).unwrap();
     let record = rig.store.run_record_path("watch", id);
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&record, &record).unwrap();
