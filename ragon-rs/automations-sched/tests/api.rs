@@ -2967,7 +2967,6 @@ fn run_requests_at_the_same_moment_are_admitted_once() {
 
 // Tracker #2661: a scheduler that was stopped runs nothing more, so its API takes no "run now" any more.
 #[tokio::test]
-#[ignore = "bug #2661"]
 async fn a_run_now_is_refused_after_the_scheduler_has_stopped() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().to_path_buf();

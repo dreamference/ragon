@@ -40,16 +40,28 @@ impl Handle {
 /// Starts the loop on the current tokio runtime.
 pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> Handle {
     let handle = Handle::default();
-    spawn_with_handle(codex_home, settings, machine, handle.clone());
+    spawn_with_handle(codex_home, settings, machine, handle.clone(), None);
     handle
 }
 
-fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle) -> tokio::task::JoinHandle<()> {
+/// Makes `api` refuse every "run now" once the loop that holds this has ended, however it ends.
+struct ClosedAtTheEnd(Arc<crate::api::Api>);
+
+impl Drop for ClosedAtTheEnd {
+    fn drop(&mut self) {
+        self.0.set_dispatch_available(false);
+    }
+}
+
+fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle, api: Option<Arc<crate::api::Api>>) -> tokio::task::JoinHandle<()> {
     let store = AutomationStore::new(codex_home);
     let lock_path = store.sidecars_root().join(".scheduler.lock");
     let inner = Arc::new(Mutex::new((Scheduler::new(store.clone(), settings), machine)));
     let task = handle;
+    // Before the task, which moves it: dropped with the task, also one that never ran or that panicked.
+    let closed = api.map(ClosedAtTheEnd);
     tokio::spawn(async move {
+        let _closed = closed;
         // Held for the life of the loop; a second loop on the same store waits for it.
         let mut instance_lock: Option<std::fs::File> = None;
         let mut shown: Option<std::fs::File> = None;
@@ -148,8 +160,9 @@ impl PreparedScheduler {
     }
 
     fn start(self, machine: HostMachine) -> Handle {
-        spawn_with_handle(self.codex_home, self.settings, machine, self.handle.clone());
+        // A request is saved, so whichever loop holds the lock of this store takes it up, also before this one does.
         self.api.set_dispatch_available(true);
+        spawn_with_handle(self.codex_home, self.settings, machine, self.handle.clone(), Some(self.api));
         self.handle
     }
 }
@@ -214,7 +227,7 @@ async fn run_machine_until_stopped(
     let settings = Settings::load(&codex_home, crate::host::machine_name(home), crate::host::local_timezone());
     machine.require_executable_runner()?;
     let handle = Handle::default();
-    let task = spawn_with_handle(codex_home, settings, machine, handle.clone());
+    let task = spawn_with_handle(codex_home, settings, machine, handle.clone(), None);
     let result = stop.await;
     handle.stop();
     task.await.map_err(std::io::Error::other)?;
