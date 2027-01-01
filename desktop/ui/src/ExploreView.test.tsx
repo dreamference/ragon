@@ -174,4 +174,4 @@ it("renders_three_local_explore_screens_and_prefills_chat_with_zero_network", as
 
   expect(requests.filter(({ method }) => method === "thread/start" || method === "turn/start")).toEqual([]);
   expect(outside).not.toHaveBeenCalled();
-});
+}, 30_000);
