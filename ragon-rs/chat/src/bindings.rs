@@ -622,7 +622,15 @@ impl PrimaryWrite {
     /// # Errors
     /// The replacement could not be installed.
     pub fn commit(self) -> std::io::Result<()> {
-        let Self { dir, primary, ca, other, _guard } = self;
+        self.commit_and_hold().map(drop)
+    }
+
+    /// Install the setup and retain the write lock until the caller finishes its other destination.
+    ///
+    /// # Errors
+    /// The replacement could not be installed.
+    pub fn commit_and_hold(self) -> std::io::Result<std::fs::File> {
+        let Self { dir, primary, ca, other, _guard: guard } = self;
         let former_ca = match ca {
             Some((ca, former)) => {
                 keep_ca_with_setup(&dir, former.as_deref())?;
@@ -651,7 +659,7 @@ impl PrimaryWrite {
             return Err(err);
         }
         // The new primary is active. A failed cleanup can be retried under the same lock.
-        Ok(())
+        Ok(guard)
     }
 }
 
