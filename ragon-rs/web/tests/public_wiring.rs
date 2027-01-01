@@ -1202,6 +1202,11 @@ async fn service_on(answer: fn(&str, &str) -> (u16, String)) -> (String, Calls) 
     (addr, calls)
 }
 
+/// Whether a request carries `name: value`; the name of a header has no case.
+fn has_header(head: &str, name: &str, value: &str) -> bool {
+    head.lines().filter_map(|line| line.split_once(':')).any(|(n, v)| n.eq_ignore_ascii_case(name) && v.trim() == value)
+}
+
 /// The accounts service as the page's sign-in and its Apps need it: the one account `ann`.
 fn accounts_answer(head: &str, _body: &str) -> (u16, String) {
     let ok = |body: &str| (200, body.to_string());
@@ -1210,8 +1215,8 @@ fn accounts_answer(head: &str, _body: &str) -> (u16, String) {
         ["GET", "/oauth/userinfo" | "/ragon/v1/users/me"] => ok(r#"{"user_id":"u1","username":"ann","role":"user"}"#),
         ["POST", "/oauth/revoke"] => ok("{}"),
         // `/ragon/v1/apps/session` as the accounts service answers it: to this node only, for a bearer.
-        ["POST", "/ragon/v1/apps/session"] if !head.contains("\r\nx-ragon-local: 1") => (403, r#"{"error":"not_on_this_node"}"#.to_string()),
-        ["POST", "/ragon/v1/apps/session"] if head.contains("\r\nAuthorization: Bearer ann-access") => ok(r#"{"credential":"ann.apps-1","expires_in":120}"#),
+        ["POST", "/ragon/v1/apps/session"] if !has_header(head, "x-ragon-local", "1") => (403, r#"{"error":"not_on_this_node"}"#.to_string()),
+        ["POST", "/ragon/v1/apps/session"] if has_header(head, "authorization", "Bearer ann-access") => ok(r#"{"credential":"ann.apps-1","expires_in":120}"#),
         _ => (404, "{}".to_string()),
     }
 }
@@ -1250,7 +1255,7 @@ fn accounts_without_apps(head: &str, body: &str) -> (u16, String) {
 /// credential in its header. It starts `state-gmail`/`state-drive` and completes what carries one.
 fn google_answer(head: &str, body: &str) -> (u16, String) {
     let lower = head.to_ascii_lowercase();
-    if !lower.contains("\r\nhost: 127.0.0.1:") || lower.contains("\r\norigin:") || !head.contains("\r\nX-Ragon-Gmail-Token: ann.apps-1") {
+    if !lower.contains("\r\nhost: 127.0.0.1:") || lower.contains("\r\norigin:") || !has_header(head, "x-ragon-gmail-token", "ann.apps-1") {
         return (403, "{}".to_string());
     }
     let line = head.lines().next().unwrap_or_default();
