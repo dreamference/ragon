@@ -138,29 +138,32 @@ pub(crate) fn section_names(header: &str, files: &mut HashSet<String>) {
         if let Some(name) = debug_path(label) {
             files.insert(name);
         }
-    } else if let Some(pair) = header.strip_prefix("diff --git ") {
-        let middle = pair.len() / 2;
-        if let Some((old, new)) = pair.split_at_checked(middle)
-            .and_then(|(old, rest)| rest.strip_prefix(' ').map(|new| (old, new))) {
-            // Preserve the line's diff.noprefix and mnemonic-prefix settings, including in its hashes.
-            let name = if old == new {
-                Some(old)
-            } else {
-                old.trim_start_matches('"').split_once('/').and_then(|(_, path)| {
-                    new.trim_start_matches('"').split_once('/').filter(|(_, other)| *other == path).map(|_| path)
-                })
-            };
-            if let Some(name) = name {
-                if old.starts_with('"') {
-                    if let Some((decoded, len)) = unescaped(name.strip_prefix('"').unwrap_or(name)) {
-                        files.insert(decoded);
-                        files.insert(name.strip_prefix('"').unwrap_or(name)[..len].to_owned());
-                    }
-                } else {
-                    files.insert(name.to_owned());
-                }
-            }
+        return;
+    }
+    let Some(pair) = header.strip_prefix("diff --git ") else {
+        diff_names(header, files);
+        return;
+    };
+    // Without renames the two paths have equal encoded lengths, even with spaces in the name.
+    let Some((old, rest)) = pair.split_at_checked(pair.len() / 2) else { return };
+    let Some(new) = rest.strip_prefix(' ') else { return };
+    let quoted = old.starts_with('"');
+    let old = old.strip_prefix('"').unwrap_or(old);
+    let new = new.strip_prefix('"').unwrap_or(new);
+    let name = if old == new {
+        old // diff.noprefix
+    } else {
+        let Some((_, name)) = old.split_once('/') else { return };
+        if new.split_once('/').map(|(_, path)| path) != Some(name) { return; }
+        name
+    };
+    if quoted {
+        if let Some((decoded, len)) = unescaped(name) {
+            files.insert(decoded);
+            files.insert(name[..len].to_owned());
         }
+    } else {
+        files.insert(name.to_owned());
     }
 }
 

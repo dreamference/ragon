@@ -632,12 +632,13 @@ fn collect_sections(input: impl Read, before: Option<&BTreeMap<String, String>>)
     let mut key = Vec::new();
     sections.next_chunk(&mut key)?;
     while !key.is_empty() {
-        let header = String::from_utf8_lossy(&key).trim_end().to_owned();
+        let line_header = String::from_utf8_lossy(&key);
+        let header = line_header.trim_end().to_owned();
         let mut line = Vec::new();
         let section = capture_diff(key.as_slice().chain(SectionBody { sections: &mut sections, line: &mut line, next: 0 }))?;
         if before.and_then(|before| before.get(&header)) != Some(&section.hash) || section.submodule {
             text.push(&section.text);
-            section_names(&header, &mut result.shown_files);
+            section_names(line_header.trim_end_matches('\n'), &mut result.shown_files);
         }
         result.submodule |= section.submodule;
         result.files.insert(header, section.hash);
@@ -1243,9 +1244,9 @@ mod tests {
     fn a_cut_diff_names_each_file_and_no_line_of_a_file_does() {
         let text = "+diff --git a/quoted b/quoted\n".repeat(packet::DIFF_CAP_CHARS / 20);
         let part = |name: &str| format!("diff --git a/{name} b/{name}\nindex 1..2\n\n{text}");
-        let captured = collect_sections([part("first"), part("middle"), part("last")].concat().as_bytes(), None).unwrap();
+        let captured = collect_sections([part("first"), part("middle "), part("last")].concat().as_bytes(), None).unwrap();
         assert!(!captured.text.contains("a/middle"));
-        assert_eq!(captured.shown_files, ["first", "middle", "last"].map(str::to_owned).into());
+        assert_eq!(captured.shown_files, ["first", "middle ", "last"].map(str::to_owned).into());
     }
 
     #[test]
