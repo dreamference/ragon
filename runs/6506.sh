@@ -17,6 +17,10 @@ run() { # target, test
 }
 # A whole session start with a read-only file, then the same start with the file writable.
 run "--test launcher_entry" a_session_starts_with_a_read_only_config
+# A profile's and a trusted project's own settings win over the launcher's defaults, as with a writable file.
+run "--test launcher_entry" a_profile_wins_over_the_defaults_of_a_read_only_config
+run "--test launcher_entry" a_trusted_project_wins_over_the_defaults_of_a_read_only_config
+run "--test launcher_entry" a_read_only_config_names_what_it_keeps_switched_off
 run --lib tests::a_run_of_an_unsaved_config_is_given_nothing_that_opens_the_sandbox
 run --lib tests::startup_explains_how_to_use_a_read_only_config
 finish_run

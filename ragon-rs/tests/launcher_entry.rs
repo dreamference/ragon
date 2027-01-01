@@ -35,6 +35,7 @@ fn ragon_child() {
         .subcommand(clap::Command::new("apply").alias("a").arg(clap::Arg::new("task").required(true)))
         .arg(clap::Arg::new("approval_policy").long("ask-for-approval").value_parser(["on-request", "never"]))
         .arg(clap::Arg::new("model").short('m').long("model"))
+        .arg(clap::Arg::new("config_profile_v2").short('p').long("profile").global(true))
         .arg(clap::Arg::new("auto_review").long("approve-for-me").action(clap::ArgAction::SetTrue).conflicts_with("approval_policy"))
         .arg(clap::Arg::new("config").short('c').long("config").action(clap::ArgAction::Append).global(true))
         .arg(clap::Arg::new("prompt"));
@@ -903,16 +904,28 @@ fn a_session_start_shuts_the_vendor_s_channels() {
 
 /// What Codex would run with: the settings of the command line over the files of the home folder.
 fn effective_config(run: &Run) -> toml::Value {
+    effective_config_in(run, None, None)
+}
+
+/// The same for a session in `folder`, whose `.codex/config.toml` counts when the folder is trusted, with
+/// the settings of `profile` (`NAME.config.toml` in the home folder).
+fn effective_config_in(run: &Run, folder: Option<&Path>, profile: Option<&str>) -> toml::Value {
     use codex_config::{LoaderOverrides, NoopThreadConfigLoader, loader::load_config_layers_state};
+    use codex_utils_absolute_path::AbsolutePathBuf;
     run.args();
     let args: Vec<&str> = run.out.split(ARG).skip(1).map(|arg| arg.strip_suffix('\n').unwrap_or(arg)).collect();
     let given = args.windows(2).filter(|pair| pair[0] == "-c").map(|pair| pair[1].to_string());
     let settings = codex_utils_cli::CliConfigOverrides { raw_overrides: given.collect() }.parse_overrides().unwrap();
     let home = home().join(".ragon");
-    let loader = LoaderOverrides::without_managed_config_for_tests();
+    let mut loader = LoaderOverrides::without_managed_config_for_tests();
+    if let Some(name) = profile {
+        loader.user_config_path = Some(AbsolutePathBuf::from_absolute_path(home.join(format!("{name}.config.toml"))).unwrap());
+        loader.user_config_profile = Some(name.parse().unwrap());
+    }
+    let folder = folder.map(|folder| AbsolutePathBuf::from_absolute_path(folder).unwrap());
     let files = codex_exec_server::LOCAL_FS.as_ref();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let stack = runtime.block_on(load_config_layers_state(files, &home, None, &settings, loader, &NoopThreadConfigLoader));
+    let stack = runtime.block_on(load_config_layers_state(files, &home, folder, &settings, loader, &NoopThreadConfigLoader));
     stack.unwrap().effective_config()
 }
 
@@ -966,6 +979,86 @@ fn a_session_starts_with_a_read_only_config() {
         config.retain(|_, value| value.as_table().is_none_or(|table| !table.is_empty()));
     }
     assert_eq!(got, wanted);
+}
+
+/// A start with `text` as a config file that may not be written, then the same start with the file
+/// writable: what Codex would run with in each, and what the first start said.
+fn unsaved_and_saved(project: &Path, text: &str, words: &[&str], profile: Option<&str>) -> (toml::Value, toml::Value, String) {
+    let (config, settings) = (home().join(".ragon/config.toml"), home().join("settings"));
+    let target = settings.join("config.toml");
+    write(&target, text);
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&config);
+    std::os::unix::fs::symlink(&target, &config).unwrap();
+    let writable = std::fs::metadata(&settings).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&settings, read_only).unwrap();
+    let run = ragon(project, words);
+    std::fs::set_permissions(&settings, writable).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    assert!(run.err.contains("cannot be written"), "{}", run.err);
+    let unsaved = effective_config_in(&run, Some(project), profile);
+    let saved = ragon(project, words);
+    assert_ne!(std::fs::read_to_string(&target).unwrap(), text, "a writable file is brought up to date");
+    (unsaved, effective_config_in(&saved, Some(project), profile), run.err)
+}
+
+const OTHER_CHOICES: &str = "[features]\ncode_mode = false\nguardian_approval = true\nenable_mcp_apps = true\n";
+
+/// What `config` says of the three settings in [`OTHER_CHOICES`].
+fn choices(config: &toml::Value) -> [Option<bool>; 3] {
+    ["code_mode", "guardian_approval", "enable_mcp_apps"].map(|name| config["features"].get(name).and_then(toml::Value::as_bool))
+}
+
+/// Tracker #6506: a default stays one. The selected profile's own settings win over what the launcher
+/// adds for a config file it may not write, as they do over the same lines in the file.
+#[test]
+fn a_profile_wins_over_the_defaults_of_a_read_only_config() {
+    let project = machine().canonicalize().unwrap();
+    let profile = format!("{OTHER_CHOICES}[model_providers.ragon]\nstream_idle_timeout_ms = 4321\n");
+    write(&home().join(".ragon/work.config.toml"), &profile);
+    let words = ["-p", "work", "exec", "hi"];
+    let (unsaved, saved, _) = unsaved_and_saved(&project, "# User settings\n", &words, Some("work"));
+    assert_eq!(choices(&saved), [Some(false), Some(true), Some(true)], "the file writable");
+    assert_eq!(choices(&unsaved), [Some(false), Some(true), Some(true)], "the file read-only");
+    assert_eq!(unsaved["model_providers"]["ragon"]["stream_idle_timeout_ms"].as_integer(), Some(4321));
+    for table in ["features", "model_providers", "mcp_servers"] {
+        assert_eq!(unsaved[table], saved[table], "{table}");
+    }
+}
+
+/// The same for the project's `.codex/config.toml`, but only in a folder the user trusts.
+#[test]
+fn a_trusted_project_wins_over_the_defaults_of_a_read_only_config() {
+    let project = machine().canonicalize().unwrap();
+    write(&project.join(".codex/config.toml"), OTHER_CHOICES);
+    for (trust, expected) in [
+        ("trusted", [Some(false), Some(true), Some(true)]),
+        ("untrusted", [Some(true), Some(false), Some(false)]),
+    ] {
+        let text = format!("[projects.'{}']\ntrust_level = \"{trust}\"\n", project.display());
+        let (unsaved, saved, _) = unsaved_and_saved(&project, &text, &["exec", "hi"], None);
+        assert_eq!(choices(&saved), expected, "{trust}, the file writable");
+        assert_eq!(choices(&unsaved), expected, "{trust}, the file read-only");
+        for table in ["features", "model_providers", "mcp_servers"] {
+            assert_eq!(unsaved[table], saved[table], "{trust}: {table}");
+        }
+    }
+}
+
+/// A refusal an earlier launcher wrote is lifted from a file that can be written. In one that cannot, it
+/// stays in force, and the start names it.
+#[test]
+fn a_read_only_config_names_what_it_keeps_switched_off() {
+    let project = machine().canonicalize().unwrap();
+    let text = "[features]\nremote_plugin = false\n# set by the launcher: the served model takes no images\nview_image = false\n";
+    let (unsaved, saved, said) = unsaved_and_saved(&project, text, &["exec", "hi"], None);
+    for name in ["remote_plugin", "view_image"] {
+        assert_eq!(unsaved["features"][name].as_bool(), Some(false), "{name}");
+        assert_eq!(saved["features"].get(name), None, "{name} is lifted from a writable file");
+    }
+    assert!(said.contains("Still off, as the file says: features.remote_plugin, features.view_image."), "{said}");
 }
 
 const REMOVED_RUNNER: &str = "runner was removed in Ragon 0.9.13";
