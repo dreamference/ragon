@@ -11845,12 +11845,18 @@ mod tests {
         NoHandshake,
         /// Refuses `thread/resume`.
         ResumeError,
+        /// Never answers `thread/resume`.
+        ResumeSilent,
         /// Refuses `thread/turns/list`; the thread is loaded.
         ListError,
         /// Refuses `thread/turns/list`; the thread is not loaded.
         ListErrorNotLoaded,
         /// Refuses `thread/turns/list` and `thread/loaded/list`.
         ListsError,
+        /// Refuses the turn list and never answers the loaded-thread list.
+        LoadedListSilent,
+        /// Refuses the turn list and returns a first page without the watched thread.
+        LoadedListFirstPage,
         /// Never answers `thread/turns/list`.
         ListSilent,
         /// Lists the turn before this one: the running one is not stored yet.
@@ -11929,10 +11935,14 @@ mod tests {
                             let method = request["method"].as_str().unwrap_or("");
                             let refused = match fault {
                                 Some(Fault::LosesInterrupt) if method == "turn/interrupt" => return,
+                                Some(Fault::ResumeSilent) if method == "thread/resume" => continue,
+                                Some(Fault::LoadedListSilent) if method == "thread/loaded/list" => continue,
                                 Some(Fault::ListSilent) if method == "thread/turns/list" => continue,
                                 Some(Fault::ListsError) => matches!(method, "thread/turns/list" | "thread/loaded/list"),
                                 Some(Fault::ResumeError) => method == "thread/resume",
-                                Some(Fault::ListError | Fault::ListErrorNotLoaded) => method == "thread/turns/list",
+                                Some(Fault::ListError | Fault::ListErrorNotLoaded | Fault::LoadedListSilent | Fault::LoadedListFirstPage) => {
+                                    method == "thread/turns/list"
+                                }
                                 _ => false,
                             };
                             if refused {
@@ -11941,6 +11951,14 @@ mod tests {
                                 continue;
                             }
                             let (result, then) = match method {
+                                "thread/loaded/list" if fault == Some(Fault::LoadedListFirstPage) => {
+                                    let result = if request["params"]["cursor"] == "later" {
+                                        json!({ "data": ["thr-r1"], "nextCursor": null })
+                                    } else {
+                                        json!({ "data": ["another-thread"], "nextCursor": "later" })
+                                    };
+                                    (result, Vec::new())
+                                }
                                 "thread/loaded/list" => {
                                     let loaded = if fault == Some(Fault::ListErrorNotLoaded) { json!([]) } else { json!(["thr-r1"]) };
                                     (json!({ "data": loaded, "nextCursor": null }), Vec::new())
@@ -12265,6 +12283,27 @@ mod tests {
     async fn a_turn_list_never_answered_still_holds_the_bounds() {
         let mut o = Orphan::start("orphan-list-silent", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
         o.is_held_to_its_bounds_under(Fault::ListSilent).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "bug #6675"]
+    async fn an_unanswered_loaded_thread_list_still_holds_the_bounds() {
+        let mut o = Orphan::start("orphan-loaded-silent", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.is_held_to_its_bounds_under(Fault::LoadedListSilent).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "bug #6675"]
+    async fn a_thread_missing_from_an_incomplete_loaded_page_keeps_its_bounds() {
+        let mut o = Orphan::start("orphan-loaded-next", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.is_held_to_its_bounds_under(Fault::LoadedListFirstPage).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "bug #6675"]
+    async fn an_unanswered_resume_still_holds_the_bounds() {
+        let mut o = Orphan::start("orphan-resume-silent", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.is_held_to_its_bounds_under(Fault::ResumeSilent).await;
     }
 
     /// Bug #6675: with the turn list refused, the tool calls of the resume and of the notifications after it count.
