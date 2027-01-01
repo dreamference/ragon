@@ -13,8 +13,11 @@ printf "RUN-RESULT issue=5092 result=%s platform=%s head=%s needs=none\n" "$resu
 [[ $result == PASS ]]' EXIT
 fixture=$(mktemp -d) || exit 1
 mkdir "$fixture/tmp" || exit 1
-export TMPDIR=$fixture/tmp
 name=tests::an_ordinary_session_is_open_where_every_file_has_a_name
+# Built before TMPDIR is set: a compiler cache that starts here would keep a folder that goes away.
+cargo test --manifest-path "$repo/ragon-rs/airgapped/Cargo.toml" --lib --no-run \
+    -j "${CARGO_BUILD_JOBS:-4}" || exit 1
+export TMPDIR=$fixture/tmp
 run() {
     local log=$fixture/run.log
     cargo test --manifest-path "$repo/ragon-rs/airgapped/Cargo.toml" --lib \
