@@ -1,0 +1,73 @@
+diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manager.rs
+--- a/codex-rs/login/src/auth/manager.rs
++++ b/codex-rs/login/src/auth/manager.rs
+@@ -204,2 +204,3 @@ const TOKEN_REFRESH_INTERVAL: i64 = 8;
+ const CHATGPT_ACCESS_TOKEN_REFRESH_WINDOW_MINUTES: i64 = 5;
++const PROACTIVE_RENEWAL_INTERVAL: Duration = Duration::from_secs(60);
+
+@@ -2060,2 +2061,3 @@ pub struct AuthManager {
+     refresh_lock: Semaphore,
++    last_renewal: Mutex<Option<Instant>>,
+     agent_identity_lock: Semaphore,
+@@ -2220,2 +2222,3 @@ impl AuthManager {
+             refresh_lock: Semaphore::new(/*permits*/ 1),
++            last_renewal: Mutex::default(),
+             agent_identity_lock: Semaphore::new(/*permits*/ 1),
+@@ -2256,2 +2259,3 @@ impl AuthManager {
+             refresh_lock: Semaphore::new(/*permits*/ 1),
++            last_renewal: Mutex::default(),
+             agent_identity_lock: Semaphore::new(/*permits*/ 1),
+@@ -2286,2 +2290,3 @@ impl AuthManager {
+             refresh_lock: Semaphore::new(/*permits*/ 1),
++            last_renewal: Mutex::default(),
+             agent_identity_lock: Semaphore::new(/*permits*/ 1),
+@@ -2324,2 +2329,3 @@ impl AuthManager {
+             refresh_lock: Semaphore::new(/*permits*/ 1),
++            last_renewal: Mutex::default(),
+             agent_identity_lock: Semaphore::new(/*permits*/ 1),
+@@ -2352,2 +2358,3 @@ impl AuthManager {
+             refresh_lock: Semaphore::new(/*permits*/ 1),
++            last_renewal: Mutex::default(),
+             agent_identity_lock: Semaphore::new(/*permits*/ 1),
+@@ -2404,3 +2411,3 @@ impl AuthManager {
+         if Self::should_refresh_proactively(&auth)
+-            && let Err(err) = self.refresh_token().await
++            && let Err(err) = self.renew_token(/*proactive*/ true).await
+         {
+@@ -2852,2 +2859,6 @@ impl AuthManager {
+     pub async fn refresh_token(&self) -> Result<(), RefreshTokenError> {
++        self.renew_token(/*proactive*/ false).await
++    }
++
++    async fn renew_token(&self, proactive: bool) -> Result<(), RefreshTokenError> {
+         let _refresh_guard = self.refresh_lock.acquire().await.map_err(|_| {
+@@ -2858,2 +2869,10 @@ impl AuthManager {
+         })?;
++        // With a wrong clock a new token looks expired too. A 401 still renews at once.
++        if proactive
++            && self.last_renewal.lock().is_ok_and(|last| {
++                last.is_some_and(|last| last.elapsed() < PROACTIVE_RENEWAL_INTERVAL)
++            })
++        {
++            return Ok(());
++        }
+         let auth_before_reload = self.auth_cached();
+@@ -2875,2 +2894,3 @@ impl AuthManager {
+                 tracing::info!("Skipping token refresh because auth changed after guarded reload.");
++                self.record_renewal();
+                 Ok(())
+@@ -2942,2 +2962,5 @@ impl AuthManager {
+         }
++        if result.is_ok() {
++            self.record_renewal();
++        }
+         result
+@@ -2945,2 +2968,8 @@ impl AuthManager {
+
++    fn record_renewal(&self) {
++        if let Ok(mut last) = self.last_renewal.lock() {
++            *last = Some(Instant::now());
++        }
++    }
++
+     /// Log out by deleting the on‑disk auth.json (if present). Returns Ok(true)
