@@ -1,0 +1,254 @@
+"""`node provision` and `server start` stop a secondary's phone bridges and say so (tracker #6980).
+
+Spec: specs/DREAMFERENCE_RAGON_BRIDGES_ON_PRIMARY.md, section 6. The node's own `ragon-admin server
+migrate-secondary-bridges` runs in a process of its own, with the stand-ins of
+tests/test_update_secondary_bridges.py for the service manager, Docker and Tailscale.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from tests.test_fleet_provision import FakeSession, StandIn, fleet  # noqa: F401
+from tests.test_node_role_provisioner import RoleSession, provision, role_fleet  # noqa: F401
+from tests.test_update_secondary_bridges import (
+    CHAT,
+    MATRIX,
+    MATRIX_STOPPED,
+    MOVED_TO,
+    SECONDARY,
+    SIGNAL,
+    Node,
+)
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the units are systemd's")
+
+ROOT: Final = Path(__file__).resolve().parents[1]
+MIGRATE: Final = ["server", "migrate-secondary-bridges"]
+SIGNAL_STOPPED: Final = f"The Signal bridge was stopped: {MOVED_TO}"
+CLI: Final = (
+    "import sys; from dreamference.cli.dreamference_cli_controller import "
+    "DreamferenceCLIController as C; C.run_cli(sys.argv[1:])"
+)
+START: Final = (
+    "from dreamference.chat.secondary_bridge_migration import migrate_secondary_bridges as m; m()"
+)
+DOCKER: Final = """#!/bin/sh
+state='{state}'
+[ ! -e "$state/docker-silent" ] || exit 1
+case "$1" in
+  stop) [ ! -e "$state/admin-fails" ] || {{ echo refused >&2; exit 1; }}; rm -f "$state/container" ;;
+  inspect) [ -e "$state/container" ] || exit 1; echo true ;;
+  *) [ ! -e "$state/container" ] || echo dreamference-matrix ;;
+esac
+"""
+TAILSCALE: Final = """#!/bin/sh
+state='{state}'
+echo "$*" >>"$state/tailscale"
+case "$*" in
+  *off*) [ -e "$state/serve-stuck" ] || rm -f "$state/served" ;;
+  *) [ ! -e "$state/served" ] || echo '{{"Proxy": "http://127.0.0.1:6167"}}' ;;
+esac
+"""
+# A login without a user manager: only the system's units can be asked for.
+NO_USER_MANAGER: Final = """#!/bin/sh
+case "$*" in
+  *--user*) echo "Failed to connect to bus" >&2; exit 1 ;;
+  *list-units*) [ ! -e '{state}/signal' ] || echo "{signal} loaded active running Ragon" ;;
+esac
+"""
+
+
+class Secondary(Node):
+    """A secondary whose own `ragon-admin` is the one of this checkout."""
+
+    def __init__(self, folder: Path) -> None:
+        super().__init__(folder, SECONDARY)
+        self._program(folder / "tools/docker", DOCKER.format(state=self.state))
+        self._program(folder / "tools/tailscale", TAILSCALE.format(state=self.state))
+
+    def without_user_manager(self) -> None:
+        text = NO_USER_MANAGER.format(state=self.state, signal=SIGNAL)
+        self._program(self.state.parent / "tools/systemctl", text)
+
+    def run(self, program: str, *arguments: str) -> subprocess.CompletedProcess[str]:
+        environment = {
+            **{name: value for name, value in os.environ.items() if name != "CODEX_HOME"},
+            "HOME": str(self.home),
+            "PATH": self.path,
+            "PYTHONPATH": str(ROOT),
+        }
+        return subprocess.run(
+            [sys.executable, "-c", program, *arguments],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+    def start(self) -> str:
+        """What `server start` does once the model server is up."""
+        done = self.run(START)
+        assert done.returncode == 0, done.stderr
+        return done.stdout + done.stderr
+
+
+@pytest.fixture
+def node(tmp_path: Path) -> Secondary:
+    return Secondary(tmp_path / "secondary")
+
+
+@pytest.fixture
+def provisioned(role_fleet, monkeypatch: pytest.MonkeyPatch, node: Secondary) -> StandIn:  # noqa: F811
+    """The machine of `provision()`, whose bridge commands run on `node`."""
+    machine = FakeSession.machines["new-node"] = StandIn()
+    run_admin, sudo = RoleSession.run_admin, RoleSession.sudo
+
+    def remote(session, arguments, **options):
+        answer = run_admin(session, arguments, **options)
+        if arguments[:2] != MIGRATE:
+            return answer
+        if len(arguments) > 2 and (node.state / "connection-lost").exists():
+            return subprocess.CompletedProcess(arguments, 255, "", "")
+        return node.run(CLI, *arguments)
+
+    def root(session, line, password):
+        answer = sudo(session, line, password)
+        if line.startswith("systemctl disable --now"):
+            if (node.state / "signal-stuck").exists():
+                return subprocess.CompletedProcess(line, 1, "", "refused")
+            (node.state / "signal").unlink()
+        return answer
+
+    monkeypatch.setattr(RoleSession, "run_admin", remote)
+    monkeypatch.setattr(RoleSession, "sudo", root)
+    return machine
+
+
+def test_provisioning_says_and_keeps_where_signal_runs_now(provisioned, node, capsys) -> None:
+    """Also where an update or a server start wrote before that the service is still on."""
+    node.mark("signal")
+    other = "The Signal bridge has to be stopped by you: run `ragon signal stop --name home` first."
+    node.moved.parent.mkdir(parents=True)
+    node.moved.write_text(
+        "The Signal bridge has to be stopped by you: run `ragon signal stop --name work` first.\n"
+        f"The Signal bridge ({SIGNAL}) is still on: run `ragon signal stop --name work`.\n{other}\n"
+    )
+    assert provision() == 0
+    assert f"sudo systemctl disable --now -- {SIGNAL}" in provisioned.commands
+    for text in (capsys.readouterr().out, node.kept()):
+        assert text.count(SIGNAL_STOPPED) == 1
+        assert "`ragon signal setup --name work` and scan the new code" in text
+        assert 'remove the old "ragon" device in Signal' in text
+        assert f"The Telegram bridge was stopped: {MOVED_TO}" in text
+    assert "ragon signal stop --name work" not in node.kept()
+    assert other in node.kept()
+
+    kept = node.kept()
+    assert provision() == 0
+    assert MOVED_TO not in capsys.readouterr().out
+    assert node.kept() == kept
+
+
+def test_provisioning_does_not_call_signal_stopped_when_it_is_not(
+    provisioned, node, capsys
+) -> None:
+    node.mark("signal")
+    node.mark("signal-stuck")
+    assert provision() != 0
+    assert "systemctl disable --now" in capsys.readouterr().out
+    assert "The Signal bridge was stopped" not in node.kept()
+
+
+def test_provisioning_names_the_command_when_the_signal_notice_was_not_written(
+    provisioned, node, capsys
+) -> None:
+    """The service is off then, so the next run finds nothing to say."""
+    node.mark("signal")
+    node.mark("connection-lost")
+    assert provision() != 0
+    assert f"server migrate-secondary-bridges --signal-stopped {SIGNAL}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("fault", "said"),
+    [
+        ("stuck", f"`systemctl --user disable --now {CHAT}`"),
+        ("admin-fails", "Run `ragon-admin matrix stop`"),
+        ("serve-stuck", "Run `ragon-admin matrix stop`"),
+        ("docker-silent", "Run `ragon-admin matrix stop`"),
+        ("no-user-manager", f"`systemctl --user disable --now {CHAT}`"),
+    ],
+)
+def test_provisioning_fails_and_says_so_when_a_bridge_was_not_stopped(
+    provisioned, node, capsys, fault, said
+) -> None:
+    """Signal is stopped all the same."""
+    node.mark("signal")
+    node.mark(fault)
+    if fault == "no-user-manager":
+        node.without_user_manager()
+    assert provision() != 0
+    out = capsys.readouterr().out
+    assert said in out
+    assert "check secondary phone bridges" in out
+    for text in (out, node.kept()):
+        assert "The Matrix bridge was stopped" not in text
+        assert SIGNAL_STOPPED in text
+
+
+def test_a_telegram_token_in_the_homes_secrets_names_telegram(node) -> None:
+    (node.home / ".ragon/chat/telegram.json").unlink()
+    secret = node.home / ".config/dreamference/secrets/telegram-bot-token"
+    secret.parent.mkdir()
+    secret.write_text("123456:fixture-fixture-fixture-fixture-fix")
+    said = node.start()
+    for text in (said, node.kept()):
+        assert f"The Telegram bridge was stopped: {MOVED_TO}" in text
+        assert "The chat bridge was stopped" not in text
+
+
+@pytest.mark.parametrize("left", ["container", "served"])
+def test_what_is_left_of_a_homeserver_is_stopped_when_its_socket_is_off(node, left) -> None:
+    for gone in (node.state / "on" / MATRIX, node.state / "container", node.state / "served"):
+        gone.unlink()
+    node.mark(left)
+    said = node.start()
+    assert not (node.state / left).exists(), said
+    for text in (said, node.kept()):
+        assert MATRIX_STOPPED in text
+
+
+def test_a_homeserver_docker_says_nothing_of_is_looked_at_when_its_socket_is_off(node) -> None:
+    (node.state / "on" / MATRIX).unlink()
+    node.mark("docker-silent")
+    said = node.start()
+    assert "Run `ragon-admin matrix stop`" in said
+    assert "The Matrix bridge was stopped" not in said + node.kept()
+
+
+def test_a_start_without_a_user_manager_names_the_commands(node) -> None:
+    node.without_user_manager()
+    said = node.start()
+    for unit in (CHAT, MATRIX):
+        assert f"`systemctl --user disable --now {unit}`" in said
+    assert "was stopped" not in said
+
+
+def test_a_secondary_that_never_had_matrix_is_told_nothing_of_it(node) -> None:
+    """Stopping it would also take down what else Tailscale offers on port 443."""
+    for gone in (node.home / ".config/systemd/user" / MATRIX, node.state / "on" / MATRIX):
+        gone.unlink()
+    node.mark("docker-silent")
+    said = node.start()
+    assert "The Telegram bridge was stopped" in said
+    assert "Matrix" not in said
+    asked = node.state / "tailscale"
+    assert not asked.exists() or "off" not in asked.read_text()
