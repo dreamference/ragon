@@ -315,6 +315,7 @@ export type ForView =
   | { channel: "view"; payload: "ask" | "work" }
   /** Who owns which thread's composer (windows.ts), sent to each window whenever it changes. */
   | { channel: "windows"; payload: WindowsState }
+  | { channel: "handoff/dismissed"; payload: string }
   /** Every terminal tab (terminal-mirror.ts), whenever the list changes. */
   | { channel: "terminals"; payload: TerminalSession[] }
   /** The menu bar's commands for the page in front (shell.ts MenuCommand): File's New Thread, Open Folder… and Settings… (DESKTOP §16 B20), View, Go. */

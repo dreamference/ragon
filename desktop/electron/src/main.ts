@@ -1388,7 +1388,12 @@ export function createMessageHandler({
         if (!home || startupAudit) return message.type === "handoff/interrupted" ? [] : undefined;
         // The folder of a handoff that still runs looks like one that was cut off: answered once it ended.
         while (handoffInProgress) await handoffInProgress;
-        return message.type === "handoff/interrupted" ? handoff.interrupted(home) : handoff.dismiss(home, message.id);
+        if (message.type === "handoff/interrupted") return handoff.interrupted(home);
+        await handoff.dismiss(home, message.id);
+        for (const { win } of appWindows.values()) {
+          if (!win.isDestroyed()) send(win, { channel: "handoff/dismissed", payload: message.id });
+        }
+        return;
       }
       case "handoff/send":
       case "handoff/receive": {

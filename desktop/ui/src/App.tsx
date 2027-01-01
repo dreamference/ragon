@@ -3756,8 +3756,24 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [cutOffHandoffs, setCutOffHandoffs] = useState<bridge.CutOffHandoff[]>([]);
   useEffect(() => {
     if (state.server !== "ready" || HOST !== "electron") return;
+    let active = true;
+    const dismissed = new Set<string>();
+    const receive = (event: MessageEvent) => {
+      if (event.origin !== "ragon-desktop" || event.data?.channel !== "handoff/dismissed") return;
+      const id: unknown = event.data.payload;
+      if (typeof id !== "string") return;
+      dismissed.add(id);
+      setCutOffHandoffs((known) => known.filter((each) => each.id !== id));
+    };
+    window.addEventListener("message", receive);
     void bridge.chatHandoff.enabled().then(setRemoteHandoff);
-    bridge.chatHandoff.interrupted().then((told) => { if (told) setCutOffHandoffs(told); }).catch(notice);
+    bridge.chatHandoff.interrupted().then((told) => {
+      if (active && told) setCutOffHandoffs(told.filter((each) => !dismissed.has(each.id)));
+    }).catch(notice);
+    return () => {
+      active = false;
+      window.removeEventListener("message", receive);
+    };
   }, [state.server, notice]);
   const transferChat = async (direction: "send" | "receive") => {
     const refused = refusal.current();
@@ -5472,8 +5488,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         ) : null}
         <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })}
           kept={cutOffHandoffs} onDismissKept={(id) => {
-            setCutOffHandoffs((known) => known.filter((each) => each.id !== id));
-            bridge.chatHandoff.dismiss(id).catch(notice);
+            bridge.chatHandoff.dismiss(id)
+              .then(() => setCutOffHandoffs((known) => known.filter((each) => each.id !== id)))
+              .catch(notice);
           }} />
         {state.protocolErrors.length > 0 ? <div className="notice">The agent's server wrote something that is not a protocol message: {state.protocolErrors[state.protocolErrors.length - 1]}</div> : null}
 

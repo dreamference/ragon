@@ -124,7 +124,7 @@ it("shows each again in a window that is opened again, until it is dismissed", a
   }
 });
 
-it.fails("keeps a notice on dismissal failure and removes it on confirmation from another window (#4518)", async () => {
+it("keeps a notice on dismissal failure and removes it on confirmation from another window (#4518)", async () => {
   const first = { id: "handoff-first", text: "First interrupted handoff" };
   const second = { id: "handoff-second", text: "Second interrupted handoff" };
   const shown = () => [...host.querySelectorAll(".toast.kept span")].map((line) => line.textContent);

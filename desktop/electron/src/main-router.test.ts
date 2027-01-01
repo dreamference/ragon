@@ -1794,7 +1794,7 @@ it("tells of a cut-off handoff in every window that is opened, until it is dismi
   expect(await told()).toEqual({});
 });
 
-it.fails("broadcasts a persisted handoff dismissal to open windows (#4518)", async () => {
+it("broadcasts a persisted handoff dismissal to open windows (#4518)", async () => {
   const { agent, appWindows, handle, own, send, target } = fixture();
   const other = { ...own, webContents: { id: 2, isDestroyed: () => false } } as BrowserWindow;
   const closed = { ...own, isDestroyed: () => true } as BrowserWindow;
