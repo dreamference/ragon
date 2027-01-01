@@ -108,13 +108,11 @@ UNREADABLE = [
     pytest.param(
         b'{"time": 1, "account": "\xff"}\n',
         id="not-utf-8",
-        marks=pytest.mark.xfail(strict=True, reason="bug #5400: shown with another name"),
     ),
     pytest.param(b'{"time":\n', id="not-json"),
     pytest.param(
         b"x" * LONGEST_ROW,
         id="tail-longer-than-a-row",
-        marks=pytest.mark.xfail(strict=True, reason="bug #5400: left out in silence"),
     ),
 ]
 
@@ -148,7 +146,6 @@ def test_log_reads_rows_past_its_first_read_and_a_tail_just_short_of_a_row(capsy
 
 
 @NEEDS_PAGE
-@pytest.mark.xfail(strict=True, reason="bug #5400: refusals have no file of their own")
 @pytest.mark.parametrize(("active", "count"), [(0, 9), (1, 10)])
 def test_log_and_status_read_the_count_in_force(capsys, active: int, count: int) -> None:
     now = int(time.time())
@@ -162,7 +159,6 @@ def test_log_and_status_read_the_count_in_force(capsys, active: int, count: int)
 
 
 @NEEDS_PAGE
-@pytest.mark.xfail(strict=True, reason="bug #5400: a count has no two places")
 @pytest.mark.parametrize("slots", [[1, 2, 2], [1, 2, -1], [1, 2], ["1", 2, 0]])
 def test_log_reports_a_count_it_cannot_read(capsys, slots: list[object]) -> None:
     path = access_log(0)

@@ -3,6 +3,7 @@
 import collections
 import contextlib
 import heapq
+import io
 import itertools
 import json
 import operator
@@ -36,11 +37,13 @@ LOGIN_ROUTE: Final = "/auth/login"
 ERROR_STATUS: Final = 400
 REFUSAL_SUMMARY: Final = "RefusedSummary"
 LOG_NAME: Final = re.compile(
-    r"access-(0|[1-9][0-9]{0,11})(?:\.failed|(?:\.counts-(?:[01][0-9]|2[0-3]))?\.(?:older|recent))?\.jsonl"
+    r"access-(0|[1-9][0-9]{0,11})"
+    r"(?:\.failed|(?:\.refused|\.counts-(?:[01][0-9]|2[0-3]))?\.(?:older|recent))?\.jsonl"
 )
 POSIX: Final = "posix"
-# A row that a crash cut can end inside a character; it is left out, so it may be read as it is.
-CUT_TEXT: Final = "replace"
+# No row is as long (`public_log::MAX_ROW_BYTES`), and how much is read at once.
+ROW_LIMIT: Final = 8192
+READ_BYTES: Final = 8 * ROW_LIMIT
 
 
 class PublicWebAdmin:
@@ -76,8 +79,8 @@ class PublicWebAdmin:
 
         flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
         log = os.open(name, flags, dir_fd=root)
-        with os.fdopen(log, encoding="utf-8", errors=CUT_TEXT) as lines:
-            metadata = os.fstat(lines.fileno())
+        with os.fdopen(log, "rb", buffering=0) as rows:
+            metadata = os.fstat(rows.fileno())
             if (
                 not stat.S_ISREG(metadata.st_mode)
                 or metadata.st_mode & 0o077
@@ -85,21 +88,16 @@ class PublicWebAdmin:
                 or metadata.st_uid != os.geteuid()
             ):
                 raise OSError("the access log is not a private regular file")
-            while True:
-                fcntl.flock(lines, fcntl.LOCK_SH)
+
+            @contextlib.contextmanager
+            def unchanged() -> Iterator[None]:
+                fcntl.flock(rows, fcntl.LOCK_SH)
                 try:
-                    line = lines.readline()
+                    yield
                 finally:
-                    fcntl.flock(lines, fcntl.LOCK_UN)
-                if not line.endswith("\n"):
-                    return
-                event = json.loads(line)
-                if (
-                    isinstance(event, dict)
-                    and isinstance(event.get("time"), int)
-                    and event["time"] >= since
-                ):
-                    yield event
+                    fcntl.flock(rows, fcntl.LOCK_UN)
+
+            yield from PublicWebAdmin._dated_events(rows, since, unchanged)
 
     @staticmethod
     def _log_days(root: int | Path, since: int) -> list[tuple[int, str]]:
@@ -127,8 +125,8 @@ class PublicWebAdmin:
 
         def read(name: str) -> Iterator[dict[str, Any]]:
             path = folder / name
-            with path.open(encoding="utf-8", errors=CUT_TEXT) as lines:
-                info = os.fstat(lines.fileno())
+            with path.open("rb", buffering=0) as rows:
+                info = os.fstat(rows.fileno())
                 if (
                     not stat.S_ISREG(info.st_mode)
                     or info.st_nlink != 1
@@ -136,22 +134,47 @@ class PublicWebAdmin:
                     or not is_private_path(path)
                 ):
                     raise OSError("the access log is not a private regular file")
-                yield from cls._dated_events(lines, since)
+                yield from cls._dated_events(rows, since, contextlib.nullcontext)
 
         yield from cls._ordered_events(folder, since, read)
 
-    @staticmethod
-    def _dated_events(lines: Iterator[str], since: int) -> Iterator[dict[str, Any]]:
-        for line in lines:
-            if not line.endswith("\n"):
+    @classmethod
+    def _dated_events(
+        cls,
+        rows: io.FileIO,
+        since: int,
+        unchanged: Callable[[], contextlib.AbstractContextManager[None]],
+    ) -> Iterator[dict[str, Any]]:
+        """The whole rows, each read at once while `unchanged` holds; a cut last one is left out."""
+        start = 0
+        while True:
+            with unchanged():
+                rows.seek(start)
+                part = rows.read(READ_BYTES)
+            whole = part.rfind(b"\n") + 1
+            if not whole:
+                if len(part) >= ROW_LIMIT:
+                    raise ValueError("the end of a file is longer than any of its rows")
                 return
-            event = json.loads(line)
-            if (
-                isinstance(event, dict)
-                and isinstance(event.get("time"), int)
-                and event["time"] >= since
-            ):
-                yield event
+            start += whole
+            for row in part[: whole - 1].split(b"\n"):
+                event = json.loads(row.decode("utf-8"))
+                if (
+                    isinstance(event, dict)
+                    and isinstance(event.get("time"), int)
+                    and event["time"] >= since
+                ):
+                    yield cls._with_count(event)
+
+    @staticmethod
+    def _with_count(event: dict[str, Any]) -> dict[str, Any]:
+        """The event with its count as a number: a merged row has two places, and which is in force."""
+        match event.get("count", 1):
+            case int():
+                return event
+            case [int(count), int(), 0] | [int(), int(count), 1]:
+                return {**event, "count": count}
+        raise ValueError("a row has no readable count")
 
     @staticmethod
     @contextlib.contextmanager

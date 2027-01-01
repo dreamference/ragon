@@ -233,13 +233,16 @@ impl Counts {
                 }
                 let mut rows = io::BufReader::new(file);
                 let mut line = Vec::new();
-                // A row without its end was cut by a crash: it never was a whole record.
                 while rows.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
                     let row: Event = serde_json::from_slice(&line)?;
                     line.clear();
                     if row.time >= now.saturating_sub(86400) {
                         snapshot.add(row.time, row.failures(), row.lockout);
                     }
+                }
+                // A row without its end was cut by a crash: it never was a whole record.
+                if line.len() as u64 >= MAX_ROW_BYTES {
+                    return Err(damaged_tail());
                 }
             }
         }
@@ -260,7 +263,7 @@ struct Event {
     lockout: bool,
     burst: bool,
     action: Option<String>,
-    #[serde(default = "one", skip_serializing_if = "single")]
+    #[serde(default = "one", skip_serializing_if = "single", deserialize_with = "count_in_force")]
     count: u64,
 }
 fn one() -> u64 {
@@ -268,6 +271,19 @@ fn one() -> u64 {
 }
 fn single(count: &u64) -> bool {
     *count == 1
+}
+/// A plain number, or the two places and the choice that [`raise_count`] keeps.
+fn count_in_force<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u64, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Count {
+        Plain(u64),
+        Places(u64, u64, u8),
+    }
+    match serde::Deserialize::deserialize(from)? {
+        Count::Plain(count) | Count::Places(count, _, 0) | Count::Places(_, count, 1) => Ok(count),
+        Count::Places(..) => Err(serde::de::Error::custom("no such place of a count")),
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Retention {
@@ -324,10 +340,12 @@ const SEGMENT_BYTES: u64 = 8 * 1024 * 1024;
 // Only fixed fields and bounded account names enter a row. Leave one row of headroom
 // so the primary file seals monotonically, even with multiple writers.
 const MAX_ROW_BYTES: u64 = 8192;
+// What the count of a merged row adds to it, at most.
+const COUNT_ROOM: u64 = 64;
 // Two bounded summary segments per hour. A reader can enumerate every possible name.
 const COUNT_SEGMENT_BYTES: u64 = 64 * 1024;
 fn segment_suffixes() -> impl Iterator<Item = String> {
-    ["", ".older", ".recent", ".failed"]
+    ["", ".older", ".recent", ".failed", ".refused.older", ".refused.recent"]
         .into_iter()
         .map(str::to_owned)
         .chain(
@@ -339,7 +357,7 @@ fn segment_suffixes() -> impl Iterator<Item = String> {
 
 /// Where the next row of `file` (locked by the caller) starts, which is where the file stands then.
 /// What a crash left of a row behind the last whole one is removed, so that the next row does not
-/// continue it. A tail longer than any row is no cut row and stays.
+/// continue it. A tail longer than any row is no cut row: it stays, and nothing is written behind it.
 fn end_of_rows(mut file: &fs::File) -> io::Result<u64> {
     let end = file.seek(SeekFrom::End(0))?;
     let mut last = [0];
@@ -357,13 +375,80 @@ fn end_of_rows(mut file: &fs::File) -> io::Result<u64> {
     file.take(MAX_ROW_BYTES).read_to_end(&mut tail)?;
     let start = match tail.iter().rposition(|&byte| byte == b'\n') {
         Some(newline) => from + newline as u64 + 1,
-        None if from == 0 => 0,
-        None => end,
+        None if end < MAX_ROW_BYTES => 0,
+        None => return Err(damaged_tail()),
     };
-    if start < end {
-        file.set_len(start)?;
-    }
+    file.set_len(start)?;
     file.seek(SeekFrom::Start(start))
+}
+
+fn damaged_tail() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "the access log is damaged: its end is longer than any of its rows",
+    )
+}
+
+/// The row of `event` up to its count, the last field.
+fn up_to_count(event: &Event) -> io::Result<Vec<u8>> {
+    let mut row = serde_json::to_vec(event)?;
+    row.pop();
+    row.extend_from_slice(b",\"count\":");
+    Ok(row)
+}
+
+const PLACE: usize = 20;
+/// The rest of a merged row, counted once: two places for the number and which one is in force.
+fn first_count() -> String {
+    format!("[{:PLACE$},{:PLACE$},0]}}\n", 1, 0)
+}
+
+/// Counts once more in the row at `at` of `file`, if that row still begins with `row`. The new number
+/// goes to the place that is not in force; the one byte that puts it in force is written last. So an
+/// interruption leaves the old number or the new one.
+fn raise_count(mut file: &fs::File, at: u64, row: &[u8]) -> io::Result<bool> {
+    let mut found = Vec::new();
+    let whole = row.len() + first_count().len();
+    file.seek(SeekFrom::Start(at))?;
+    file.take(whole as u64).read_to_end(&mut found)?;
+    let Some(count) = found.strip_prefix(row).and_then(|rest| rest.strip_suffix(b"}\n")) else {
+        return Ok(false);
+    };
+    // A count of another version of this program is a plain number.
+    let Ok(places @ [_, _, now @ (0 | 1)]) = serde_json::from_slice::<[u64; 3]>(count) else {
+        return Ok(false);
+    };
+    let next = 1 - now as usize;
+    let number = format!("{:PLACE$}", places[now as usize].saturating_add(1));
+    let count_at = at + row.len() as u64;
+    file.seek(SeekFrom::Start(count_at + 1 + (next * (PLACE + 1)) as u64))?;
+    file.write_all(number.as_bytes())?;
+    file.seek(SeekFrom::Start(count_at + 1 + 2 * (PLACE as u64 + 1)))?;
+    file.write_all(if next == 0 { b"0" } else { b"1" })?;
+    Ok(true)
+}
+
+/// Where the merged rows of the current second start, by [`up_to_count`]. That names the file too; a
+/// file that took its place since does not have the row there.
+#[derive(Default)]
+struct Merged(std::collections::HashMap<Vec<u8>, u64>);
+
+impl Merged {
+    /// Counts `row` in `file`, which stands at its end: in the row it has there, or in a new one.
+    fn count(&mut self, mut file: &fs::File, row: Vec<u8>) -> io::Result<()> {
+        let end = file.stream_position()?;
+        if let Some(&at) = self.0.get(&row)
+            && raise_count(file, at, &row)?
+        {
+            return Ok(());
+        }
+        file.seek(SeekFrom::Start(end))?;
+        file.write_all(&[&row, first_count().as_bytes()].concat())?;
+        if self.0.len() < 2048 {
+            self.0.insert(row, end);
+        }
+        Ok(())
+    }
 }
 
 struct AccessFile {
@@ -371,8 +456,7 @@ struct AccessFile {
     directory: LogDirectory,
     file: fs::File,
     second: u64,
-    // The row key determines its file. Neither indexed file rotates during the day.
-    repeated: std::collections::HashMap<Vec<u8>, (u64, u64)>,
+    repeated: Merged,
 }
 
 struct Writer {
@@ -553,20 +637,21 @@ impl AccessFile {
         })
     }
 
-    // The primary file's lock serializes segment selection across every listener. Routine
-    // traffic cannot rotate critical history. The primary inode never moves while in use.
-    fn append_critical_segment(&self, bytes: &[u8]) -> io::Result<()> {
-        let current = format!("access-{}.recent.jsonl", self.day);
+    /// A segment for what comes after the primary file is full, locked, with room for a row of `bytes`,
+    /// and standing at its end. The primary file's lock serializes segment selection across every
+    /// listener. The primary inode never moves while in use.
+    fn segment(&self, name: &str, bytes: usize, limit: u64) -> io::Result<fs::File> {
+        let current = format!("access-{}{name}.recent.jsonl", self.day);
         let mut file = self.directory.file(&current)?;
         file.lock()?;
-        if end_of_rows(&file)?.saturating_add(bytes.len() as u64) > SEGMENT_BYTES {
+        if end_of_rows(&file)?.saturating_add(bytes as u64) > limit {
             drop(file);
             self.directory
-                .rotate(&current, &format!("access-{}.older.jsonl", self.day))?;
+                .rotate(&current, &format!("access-{}{name}.older.jsonl", self.day))?;
             file = self.directory.file(&current)?;
             file.lock()?;
         }
-        file.write_all(bytes)
+        Ok(file)
     }
 
     fn append(&mut self, event: &Event) -> io::Result<()> {
@@ -579,7 +664,7 @@ impl AccessFile {
     fn write_locked(&mut self, event: &Event) -> io::Result<()> {
         if self.second != event.time {
             self.second = event.time;
-            self.repeated.clear();
+            self.repeated.0.clear();
         }
         let class = event.retention();
         let detailed_failures;
@@ -594,49 +679,38 @@ impl AccessFile {
             Retention::Routine => (&self.file, ROUTINE_DAY_BYTES),
             Retention::Protected => (&self.file, SEGMENT_BYTES),
         };
-        let start = file.seek(SeekFrom::End(0))?;
         let mut row = serde_json::to_vec(event)?;
-        if row.len() as u64 + 32 > MAX_ROW_BYTES {
+        if row.len() as u64 + COUNT_ROOM > MAX_ROW_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "access event exceeds its field limits",
             ));
         }
+        row.push(b'\n');
+        // Each thing that was done keeps its own row; only refusals repeat without end.
+        let merges = (class != Retention::Protected || (event.status >= 400 && !event.lockout))
+            && !event.burst;
         // Once the detail allowance seals, every further failed sign-in is anonymous.
-        if start >= limit - MAX_ROW_BYTES {
+        if file.metadata()?.len() >= limit - MAX_ROW_BYTES {
             return match class {
-                Retention::Protected => {
-                    row.push(b'\n');
-                    self.append_critical_segment(&row)
+                // Refusals have segments of their own: no flood of them displaces the other records.
+                Retention::Protected if merges => {
+                    let row = up_to_count(event)?;
+                    let bytes = row.len() + first_count().len();
+                    let file = self.segment(".refused", bytes, ROUTINE_DAY_BYTES)?;
+                    self.repeated.count(&file, row)
                 }
+                Retention::Protected => self.segment("", row.len(), SEGMENT_BYTES)?.write_all(&row),
                 Retention::FailedSignin => self.count_refusal(event),
                 Retention::Routine => Ok(()),
             };
         }
-        let start = end_of_rows(file)?;
-        // Each thing that was done keeps its own row; only refusals repeat without end.
-        let merges = class != Retention::Protected || (event.status >= 400 && !event.lockout);
-        if merges && !event.burst {
-            if let Some((offset, count)) = self.repeated.get_mut(&row) {
-                file.seek(SeekFrom::Start(*offset))?;
-                let next = count.saturating_add(1);
-                file.write_all(format!("{next:20}").as_bytes())?;
-                *count = next;
-                return Ok(());
-            }
-            if self.repeated.len() < 2048 {
-                let key = row.clone();
-                row.pop();
-                row.extend_from_slice(b",\"count\":");
-                let offset = start + row.len() as u64;
-                row.extend_from_slice(b"                   1}\n");
-                file.write_all(&row)?;
-                self.repeated.insert(key, (offset, 1));
-                return Ok(());
-            }
+        end_of_rows(file)?;
+        if merges {
+            self.repeated.count(file, up_to_count(event)?)
+        } else {
+            file.write_all(&row)
         }
-        row.push(b'\n');
-        file.write_all(&row)
     }
 
     fn count_refusal(&self, event: &Event) -> io::Result<()> {
@@ -654,9 +728,7 @@ impl AccessFile {
             action: None,
             count: 1,
         };
-        let mut prefix = serde_json::to_vec(&summary)?;
-        prefix.pop();
-        prefix.extend_from_slice(b",\"count\":");
+        let mut row = up_to_count(&summary)?;
         let stem = format!("access-{}.counts-{:02}", self.day, minute / 3600 % 24);
         let recent = format!("{stem}.recent.jsonl");
         let older = format!("{stem}.older.jsonl");
@@ -665,49 +737,42 @@ impl AccessFile {
         let mut current = self.directory.file(&recent)?;
         current.lock()?;
         end_of_rows(&current)?;
-        if increment_summary(&mut current, &prefix)? {
+        if increment_summary(&mut current, &row)? {
             return Ok(());
         }
         let mut previous = self.directory.file(&older)?;
         previous.lock()?;
         end_of_rows(&previous)?;
-        if increment_summary(&mut previous, &prefix)? {
+        if increment_summary(&mut previous, &row)? {
             return Ok(());
         }
         drop(previous);
-        prefix.extend_from_slice(b"                   1}\n");
-        if current.metadata()?.len() + prefix.len() as u64 > COUNT_SEGMENT_BYTES {
+        row.extend_from_slice(first_count().as_bytes());
+        if current.metadata()?.len() + row.len() as u64 > COUNT_SEGMENT_BYTES {
             drop(current);
             self.directory.rotate(&recent, &older)?;
             current = self.directory.file(&recent)?;
             current.lock()?;
         }
         current.seek(SeekFrom::End(0))?;
-        current.write_all(&prefix)
+        current.write_all(&row)
     }
 }
 
-// Rows have a fixed-width count. Updating it preserves all other offsets and never grows
-// the file. Only the matching row needs to be deserialized.
-fn increment_summary(file: &mut fs::File, prefix: &[u8]) -> io::Result<bool> {
+// Rows have a fixed-width count. Updating it preserves all other offsets and never grows the file.
+fn increment_summary(file: &mut fs::File, row: &[u8]) -> io::Result<bool> {
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(0))?;
     file.take(COUNT_SEGMENT_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > COUNT_SEGMENT_BYTES {
         return Err(io::Error::other("oversized access count segment"));
     }
-    let mut offset = 0;
+    let mut at = 0;
     for line in bytes.split_inclusive(|&byte| byte == b'\n') {
-        if line.starts_with(prefix) {
-            if line.len() != prefix.len() + 22 || !line.ends_with(b"}\n") {
-                return Err(io::Error::other("invalid access count slot"));
-            }
-            let row: Event = serde_json::from_slice(line)?;
-            file.seek(SeekFrom::Start((offset + prefix.len()) as u64))?;
-            file.write_all(format!("{:20}", row.count.saturating_add(1)).as_bytes())?;
+        if line.starts_with(row) && raise_count(file, at, row)? {
             return Ok(true);
         }
-        offset += line.len();
+        at += line.len() as u64;
     }
     Ok(false)
 }
@@ -1003,7 +1068,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5400: a tail longer than any row is passed over in silence"]
     fn a_tail_longer_than_any_row_is_reported_and_nothing_is_appended() {
         let home = private_home();
         let day = home.path().join("access-42.jsonl");
@@ -1032,7 +1096,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5400: refusals take a row each once the day's first file is full"]
     fn refusals_after_the_first_file_is_full_share_a_row_and_leave_the_marks() {
         let home = private_home();
         let mut log = AccessFile::open(home.path(), 42).unwrap();
@@ -1081,7 +1144,6 @@ mod tests {
     /// Cuts the tenth count of a row at every byte of it, as a crash can, and reads the file again.
     /// The limit holds for a whole process, so this runs in one of its own.
     #[test]
-    #[ignore = "bug #5400: an interrupted count leaves a wrong number"]
     fn an_interrupted_count_leaves_the_old_or_the_new_number() {
         const ALONE: &str = "RAGON_TEST_INTERRUPTED_COUNT";
         if std::env::var_os(ALONE).is_none() {
