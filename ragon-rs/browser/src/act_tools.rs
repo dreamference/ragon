@@ -6362,7 +6362,11 @@ pub(crate) mod tests {
                     server_write,
                     Some(channel),
                     Duration::from_secs(5),
-                    move |name, args, call| act.dispatch_act_tool(&rd, name, args, call).unwrap(),
+                    move |name, args, call| {
+                        rd.dispatch_read_tool(name, args, call)
+                            .or_else(|| act.dispatch_act_tool(&rd, name, args, call))
+                            .unwrap()
+                    },
                 )
                 .unwrap();
             });
@@ -6524,6 +6528,34 @@ pub(crate) mod tests {
         let go = handoff.read();
         handoff.answer(&go, "cancel");
         handoff.finish();
+    }
+
+    #[test]
+    fn browser_calls_wait_for_user_control_to_end() {
+        let (mut handoff, done) = Handoff::start("GET", "http://127.0.0.1:8080/dashboard");
+        assert!(handoff.told("Fetch.continueRequest"));
+
+        // An ordinary call with incomplete arguments must be refused before dispatch.
+        handoff.call(11, "browser_click", json!({}));
+        let click = handoff.read();
+        assert_eq!(click["id"], 11, "{click}");
+        handoff.call(12, "browser_console", json!({}));
+        let console = handoff.read();
+        assert_eq!(console["id"], 12, "{console}");
+
+        handoff.answer(&done, "done");
+        let finished = handoff.read();
+        assert_eq!(finished["id"], 10, "{finished}");
+        assert_eq!(finished["result"]["isError"], false, "{finished}");
+        handoff.call(13, "browser_click", json!({}));
+        let after = handoff.read();
+        assert_eq!(after["id"], 13, "{after}");
+        assert!(error_text(&after).contains("requires non-empty string argument"));
+        drop(handoff.client_write.take());
+        handoff.server.take().unwrap().join().unwrap();
+
+        assert!(error_text(&click).contains("the user has control"), "{click}");
+        assert!(error_text(&console).contains("the user has control"), "{console}");
     }
 
     #[test]
