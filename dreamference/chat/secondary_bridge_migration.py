@@ -1,23 +1,30 @@
 """Stop legacy user bridge units on a secondary without deleting their state."""
 
+import contextlib
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Final
 
 from dreamference.chat.matrix_homeserver import (
+    MATRIX_CONTAINER,
     PROXY_SERVICE_UNIT,
     PROXY_SOCKET_UNIT,
+    PROXY_URL,
     TLS_SERVICE_UNIT,
     MatrixHomeserver,
 )
+from dreamference.chat.telegram_bridge_sidecar import TelegramBridgeSidecar
 from dreamference.node.node_settings import ROLE_SECONDARY, NodeSettings
 
 BRIDGE_MIGRATION_COMMAND: Final = "migrate-secondary-bridges"
 SIGNAL_UNIT_PREFIX: Final = "SIGNAL-UNIT "
 SIGNAL_UNIT: Final = re.compile(r"ragon-signal(?:@([a-z][a-z0-9-]{0,11}))?\.service")
+SIGNAL_STOPPED_OPTION: Final = "--signal-stopped"
 _CHAT_UNIT: Final = "ragon-chat.service"
 
 
@@ -29,10 +36,16 @@ def _systemctl(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(command, 1, "", "")
 
 
-def _signal_units() -> list[str]:
-    """Find running and enabled Signal services, including named instances."""
+def _signal_units() -> list[str] | None:
+    """Find running and enabled Signal services, with named instances; None when systemd is silent.
+
+    A service that was stopped and ended with an error is listed as failed: it is not on.
+    """
     patterns = ("ragon-signal.service", "ragon-signal@*.service")
-    running = _systemctl("list-units", "--plain", "--no-legend", "--full", *patterns)
+    states = "--state=active,activating,reloading,deactivating"
+    running = _systemctl("list-units", states, "--plain", "--no-legend", "--full", *patterns)
+    if running.returncode != 0:
+        return None
     enabled = _systemctl(
         "list-unit-files", "--state=enabled,enabled-runtime", "--no-legend", *patterns
     )
@@ -44,11 +57,17 @@ def _signal_units() -> list[str]:
     return sorted({unit for unit in units if SIGNAL_UNIT.fullmatch(unit)})
 
 
-def _on(unit: str) -> bool:
-    enabled = _systemctl("--user", "is-enabled", unit)
-    return enabled.stdout.strip().startswith("enabled") or (
-        _systemctl("--user", "is-active", unit).returncode == 0
-    )
+def _unit_file(home: Path, unit: str) -> Path:
+    return home / ".config/systemd/user" / unit
+
+
+def _on(home: Path, unit: str) -> bool:
+    """Whether a user unit is on; one set up here that the service manager is silent on counts."""
+    if _systemctl("--user", "is-enabled", unit).stdout.strip().startswith("enabled"):
+        return True
+    active = _systemctl("--user", "is-active", unit)
+    off = active.stdout.strip() in {"inactive", "failed", "unknown"}
+    return active.returncode == 0 or (not off and _unit_file(home, unit).exists())
 
 
 def _disable(unit: str) -> bool:
@@ -58,41 +77,87 @@ def _disable(unit: str) -> bool:
     return False
 
 
-def _stop_user_bridges(home: Path) -> list[tuple[str, str]]:
-    moved = []
-    if _on(_CHAT_UNIT) and _disable(_CHAT_UNIT):
-        chat = home / ".ragon/chat"
-        for name in ("Telegram", "Discord"):
-            if (chat / f"{name.lower()}.json").is_file():
-                moved.append(
-                    (
-                        name,
-                        f"run `ragon chat {name.lower()} setup` with the same bot token, "
-                        "then `ragon chat start`. Your pairings are kept; threads start fresh.",
-                    )
-                )
-        if not moved:
-            moved.append(
-                ("chat", "set up its messenger with `ragon chat`, then run `ragon chat start`.")
-            )
-
-    matrix_units = [
-        unit for unit in (PROXY_SOCKET_UNIT, TLS_SERVICE_UNIT, PROXY_SERVICE_UNIT) if _on(unit)
-    ]
+def _messengers(home: Path) -> list[str]:
+    """The messengers with a token where `ragon chat start` looks for it."""
+    chat = home / ".ragon/chat"
+    found = []
+    if TelegramBridgeSidecar.has_configured_token(chat, (home,), allow_legacy_json=True):
+        found.append("Telegram")
     try:
-        if matrix_units or MatrixHomeserver.container_running():
-            disabled = [_disable(unit) for unit in matrix_units]
-            if MatrixHomeserver.stop() == 0 and all(disabled):
-                moved.append(
-                    (
-                        "Matrix",
-                        "run `ragon-admin matrix start`, then `ragon-admin matrix add-user` "
-                        "for each user. The old rooms stay on this node.",
-                    )
-                )
+        discord = json.loads((chat / "discord.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        discord = None
+    if isinstance(discord, dict) and discord.get("token"):
+        found.append("Discord")
+    return found
+
+
+def _answer(*command: str) -> str | None:
+    """What a program says; None where it fails, is missing or takes too long."""
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.SubprocessError):
-        sys.stderr.write("⚠️  Could not stop Matrix. Run `ragon-admin matrix stop`.\n")
-    return moved
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _homeserver_is_on(home: Path) -> bool:
+    """Whether the homeserver runs or Tailscale offers it, whatever its units say.
+
+    Where it was set up and Docker does not answer, it counts as running.
+    """
+    set_up = _unit_file(home, PROXY_SOCKET_UNIT).exists()
+    if shutil.which("docker"):
+        found = _answer("docker", "ps", "--quiet", "--filter", f"name=^{MATRIX_CONTAINER}$")
+        if set_up if found is None else found.strip():
+            return True
+    served = _answer("tailscale", "serve", "status", "--json") if set_up else None
+    return PROXY_URL.removeprefix("http://") in (served or "")
+
+
+def _stop_matrix(home: Path) -> bool | None:
+    """Stops what is on of the Matrix bridge: None when nothing was, else whether all is off."""
+    matrix_units = (PROXY_SOCKET_UNIT, TLS_SERVICE_UNIT, PROXY_SERVICE_UNIT)
+    units = [unit for unit in matrix_units if _on(home, unit)]
+    if not units and not _homeserver_is_on(home):
+        return None
+    disabled = [_disable(unit) for unit in units]
+    # It says itself what it did; what counts is what runs afterwards.
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        MatrixHomeserver.stop()
+    left = _homeserver_is_on(home)
+    if left:
+        sys.stderr.write(
+            "⚠️  The Matrix homeserver may still run here. Run `ragon-admin matrix stop`.\n"
+        )
+    return all(disabled) and not left
+
+
+def _stop_user_bridges(home: Path) -> tuple[list[tuple[str, str]], bool]:
+    """Stops the user's bridges: how each stopped one goes on, and whether none was left on."""
+    moved = []
+    chat_on = _on(home, _CHAT_UNIT)
+    chat_stopped = chat_on and _disable(_CHAT_UNIT)
+    if chat_stopped:
+        moved = [
+            (
+                name,
+                f"run `ragon chat {name.lower()} setup` with the same bot token, "
+                "then `ragon chat start`. Your pairings are kept; threads start fresh.",
+            )
+            for name in _messengers(home)
+        ] or [("chat", "set up its messenger with `ragon chat`, then run `ragon chat start`.")]
+
+    matrix_stopped = _stop_matrix(home)
+    if matrix_stopped:
+        moved.append(
+            (
+                "Matrix",
+                "run `ragon-admin matrix start`, then `ragon-admin matrix add-user` "
+                "for each user. The old rooms stay on this node.",
+            )
+        )
+    return moved, chat_stopped == chat_on and matrix_stopped is not False
 
 
 def _record_notices(path: Path, lines: list[str]) -> None:
@@ -108,37 +173,105 @@ def _record_notices(path: Path, lines: list[str]) -> None:
         sys.stdout.write(f"👉 {line}\n")
 
 
-def _migrate(home: Path, notices: Path, *, for_provision: bool) -> None:
-    moved = _stop_user_bridges(home)
+def _where() -> str:
+    primary = NodeSettings.primary_name()
+    return f"phone bridges now run only on the primary node, {primary}. On {primary},"
+
+
+def _name_option(unit: str) -> str:
+    match = SIGNAL_UNIT.fullmatch(unit)
+    instance = match.group(1) if match else None
+    return f" --name {instance}" if instance else ""
+
+
+def _forget_signal_is_on(path: Path, options: list[str]) -> None:
+    """Drops the kept lines that ask the user to stop a Signal service which is off now."""
+    asks = [f"`ragon signal stop{option}`" for option in options]
+    try:
+        kept = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        valid = [
+            line
+            for line in kept
+            if not (line.startswith("The Signal bridge") and any(ask in line for ask in asks))
+        ]
+        if valid != kept:
+            staging = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+            staging.write_text("".join(f"{line}\n" for line in valid), encoding="utf-8")
+            staging.replace(path)
+    except (OSError, UnicodeError) as error:
+        sys.stderr.write(f"⚠️  Could not write bridges-moved.txt: {error}\n")
+
+
+def _say_signal_stopped(notices: Path, units: list[str]) -> bool:
+    """Says and keeps where Signal runs now, for each of `units` that is off; whether all are."""
+    left = _signal_units()
+    if left is None:
+        sys.stderr.write("⚠️  Could not ask systemd whether Signal is off here.\n")
+        return False
+    options = [_name_option(unit) for unit in units if unit not in left]
+    if options:
+        _forget_signal_is_on(notices, options)
+        where = _where()
+        _record_notices(
+            notices,
+            [
+                f"The Signal bridge was stopped: {where} run `ragon signal setup{option}` and scan "
+                'the new code, then remove the old "ragon" device in Signal under Settings, '
+                "Linked devices."
+                for option in options
+            ],
+        )
+    return len(options) == len(units)
+
+
+def _migrate(home: Path, notices: Path, *, for_provision: bool) -> bool:
+    moved, all_off = _stop_user_bridges(home)
     signals = _signal_units()
     if for_provision:
-        for unit in signals:
+        if signals is None:
+            sys.stderr.write("⚠️  Could not ask systemd whether Signal is on here.\n")
+            all_off = False
+        for unit in signals or []:
             sys.stdout.write(f"{SIGNAL_UNIT_PREFIX}{unit}\n")
     if not moved and (for_provision or not signals):
-        return
-    primary = NodeSettings.primary_name()
-    where = f"phone bridges now run only on the primary node, {primary}. On {primary},"
+        return all_off
+    where = _where()
     lines = [f"The {name} bridge was stopped: {where} {steps}" for name, steps in moved]
     if not for_provision:
-        for unit in signals:
-            match = SIGNAL_UNIT.fullmatch(unit)
-            instance = match.group(1) if match else None
-            option = f" --name {instance}" if instance else ""
+        for unit in signals or []:
+            option = _name_option(unit)
             lines.append(
                 f"The Signal bridge ({unit}) is still on: {where} run `ragon signal setup{option}`. "
                 f"Here, run `ragon signal stop{option}` (asks for your password) or provision from the primary."
             )
     _record_notices(notices, lines)
+    return all_off
 
 
-def migrate_secondary_bridges(*, for_provision: bool = False) -> None:
-    """Stop misplaced user bridges and report any Signal units that still need root."""
+def migrate_secondary_bridges(
+    *, for_provision: bool = False, signal_stopped: list[str] | None = None
+) -> bool:
+    """Stop misplaced user bridges and report any Signal units that still need root.
+
+    Args:
+        for_provision: Name the Signal units for the provisioner, which has root, to stop.
+        signal_stopped: The units it stopped: only say and keep where those run now.
+
+    Returns:
+        bool: False when a bridge that had to stop may still be on.
+    """
     if not sys.platform.startswith("linux") or NodeSettings.role() != ROLE_SECONDARY:
-        return
+        return True
     import fcntl
 
     home = Path.home()
     notices = home / ".local/share/dreamference/bridges-moved.txt"
+
+    def work() -> bool:
+        if signal_stopped:
+            return _say_signal_stopped(notices, signal_stopped)
+        return _migrate(home, notices, for_provision=for_provision)
+
     # The update hook locks the same directory while it moves and records bridges.
     try:
         notices.parent.mkdir(parents=True, exist_ok=True)
@@ -149,9 +282,8 @@ def migrate_secondary_bridges(*, for_provision: bool = False) -> None:
             os.close(folder)
             raise
     except OSError:
-        _migrate(home, notices, for_provision=for_provision)
-        return
+        return work()
     try:
-        _migrate(home, notices, for_provision=for_provision)
+        return work()
     finally:
         os.close(folder)

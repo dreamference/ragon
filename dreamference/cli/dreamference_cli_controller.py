@@ -2673,9 +2673,14 @@ class DreamferenceCLIController:
             help=diffusion_help("Port of the diffusion sidecar to remove"),
         )
 
-        from dreamference.chat.secondary_bridge_migration import BRIDGE_MIGRATION_COMMAND
+        from dreamference.chat.secondary_bridge_migration import (
+            BRIDGE_MIGRATION_COMMAND,
+            SIGNAL_STOPPED_OPTION,
+        )
 
-        server_subparsers.add_parser(BRIDGE_MIGRATION_COMMAND)
+        server_subparsers.add_parser(BRIDGE_MIGRATION_COMMAND).add_argument(
+            SIGNAL_STOPPED_OPTION, nargs="+", metavar="UNIT"
+        )
 
         # Command: ragon-admin server guard
         server_subparsers.add_parser(
@@ -6618,7 +6623,10 @@ class DreamferenceCLIController:
             from dreamference.cli.first_run import FirstRun
 
             if args.server_command == BRIDGE_MIGRATION_COMMAND:
-                migrate_secondary_bridges(for_provision=True)
+                if not migrate_secondary_bridges(
+                    for_provision=True, signal_stopped=args.signal_stopped
+                ):
+                    sys.exit(1)
                 return
             if hasattr(args, "port"):
                 args.port = FirstRun.local_server_port(config, args.port)

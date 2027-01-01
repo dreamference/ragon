@@ -30,6 +30,7 @@ import secrets
 import shlex
 import shutil
 import socket
+import subprocess
 import sys
 import time
 import urllib.error
@@ -851,26 +852,50 @@ class NodeProvisioner:
     def _stop_secondary_bridges(self, host: str, session: FleetSession) -> bool:
         from dreamference.chat.secondary_bridge_migration import (
             BRIDGE_MIGRATION_COMMAND,
+            SIGNAL_STOPPED_OPTION,
             SIGNAL_UNIT,
             SIGNAL_UNIT_PREFIX,
         )
 
-        answer = session.run_admin(["server", BRIDGE_MIGRATION_COMMAND], timeout=900, docker=True)
-        if answer.returncode != 0:
-            return self._fail(host, "check secondary phone bridges", "bridge migration failed", "")
-        units = []
-        for line in answer.stdout.splitlines():
-            unit = line.removeprefix(SIGNAL_UNIT_PREFIX)
-            if unit != line and SIGNAL_UNIT.fullmatch(unit):
-                units.append(unit)
-            elif line.startswith("👉 "):
-                _say(line)
+        migrate = ["server", BRIDGE_MIGRATION_COMMAND]
+
+        def ask(*options: str) -> subprocess.CompletedProcess:
+            """Runs the node's own step, and passes on what it says to the user."""
+            answer = session.run_admin([*migrate, *options], timeout=900, docker=True)
+            for line in (answer.stdout + answer.stderr).splitlines():
+                if line.startswith(("👉 ", "⚠️ ", "❌ ")):
+                    _say(line)
+            return answer
+
+        answer = ask()
+        named = (
+            line.removeprefix(SIGNAL_UNIT_PREFIX)
+            for line in answer.stdout.splitlines()
+            if line.startswith(SIGNAL_UNIT_PREFIX)
+        )
+        units = [unit for unit in named if SIGNAL_UNIT.fullmatch(unit)]
         if units:
             disable = shlex.join(["systemctl", "disable", "--now", "--", *units])
             stopped = session.sudo(disable, self.passwords.get(session.host))
+            # Also after a failure: the node looks which of them are off, and says so of those only.
+            said = ask(SIGNAL_STOPPED_OPTION, *units)
             if stopped.returncode != 0:
-                return self._fail(host, "stop secondary Signal bridges", "systemctl disable failed", disable)
+                return self._fail(
+                    host, "stop secondary Signal bridges", "systemctl disable failed", disable
+                )
+            if said.returncode != 0:
+                again = shlex.join(["ragon-admin", *migrate, SIGNAL_STOPPED_OPTION, *units])
+                return self._fail(
+                    host,
+                    "stop secondary Signal bridges",
+                    f"the node did not confirm that they are off; run `{again}` there",
+                    again,
+                )
             self._done(host, "disabled Signal on the secondary; its linked devices were kept")
+        if answer.returncode != 0:
+            return self._fail(
+                host, "check secondary phone bridges", "a phone bridge may still be on", ""
+            )
         return True
 
     def _changed_meanwhile(self, host: str) -> bool:

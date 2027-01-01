@@ -163,7 +163,7 @@ def test_provisioning_does_not_call_signal_stopped_when_it_is_not(
     node.mark("signal")
     node.mark("signal-stuck")
     assert provision() != 0
-    assert "systemctl disable --now" in capsys.readouterr().out
+    assert "stop secondary Signal bridges" in capsys.readouterr().out
     assert "The Signal bridge was stopped" not in node.kept()
 
 
