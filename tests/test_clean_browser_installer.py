@@ -247,9 +247,11 @@ def test_online_install_verifies_sha256_strips_setuid_and_preserves_macos_symlin
     assert "--no-sandbox" not in out.out + out.err
 
 
-@pytest.mark.parametrize(("macos", "major"), [("12.3", "150"), ("11.7.10", "138")])
+@pytest.mark.parametrize(
+    ("macos", "build"), [("12.3", "150.0.7871.250"), ("11.7.10", "138.0.7204.251")]
+)
 def test_macos_too_old_for_the_newest_browser_gets_the_newest_one_it_can_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, macos: str, major: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, macos: str, build: str
 ) -> None:
     top_dir = "chrome-mac-arm64"
     relative = f"{top_dir}/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
@@ -278,7 +280,7 @@ def test_macos_too_old_for_the_newest_browser_gets_the_newest_one_it_can_run(
     newest = install_on("13.0")
     assert newest == installer_mod.CHROME_FOR_TESTING_VERSION
     # The build left by an older Ragon cannot start here: it is replaced, not called installed.
-    assert install_on(macos).split(".")[0] == major
+    assert install_on(macos) == build
     assert len(downloads) == 2
     link = CleanBrowserInstaller.link_path(codex_home)
     assert link.resolve() == (CleanBrowserInstaller.bin_dir(codex_home) / relative).resolve()
