@@ -139,28 +139,28 @@ describe("a state file is on the disk before it takes its name, and then its nam
 });
 
 describe("a folder made for a state file is on the disk with it (#6353)", () => {
-  it.fails("preferences", () => {
+  it("preferences", () => {
     const file = path.join(folder(), "new", "home", "prefs.json");
     const watch = recordFlushes();
     new Prefs(path.dirname(file)).write({ followUp: "queue" });
     watch.expectFoldersDurable(written(path.dirname(file), ".json")[0]);
   });
 
-  it.fails("the personal instructions", () => {
+  it("the personal instructions", () => {
     const home = path.join(folder(), "new", "home");
     const watch = recordFlushes();
     personal(home, "Answer in British English.\n");
     watch.expectFoldersDurable(path.join(home, "AGENTS.md"));
   });
 
-  it.fails("a project's environment", async () => {
+  it("a project's environment", async () => {
     const project = folder();
     const watch = recordFlushes();
     await writeEnvironment(project, { name: "Default", setup: "true" });
     watch.expectFoldersDurable(written(project, ".toml")[0]);
   });
 
-  it.fails.each(["automation.toml", "ragon.toml"])("an automation's %s", (name) => {
+  it.each(["automation.toml", "ragon.toml"])("an automation's %s", (name) => {
     const home = folder();
     const codexHome = path.join(home, ".ragon");
     fs.mkdirSync(codexHome);
@@ -170,7 +170,7 @@ describe("a folder made for a state file is on the disk with it (#6353)", () => 
     watch.expectFoldersDurable(written(codexHome, name)[0]);
   });
 
-  it.fails.each(["SKILL.md", `${THREAD}.md`])("the kept questions' %s", (name) => {
+  it.each(["SKILL.md", `${THREAD}.md`])("the kept questions' %s", (name) => {
     const home = folder();
     const watch = recordFlushes();
     enableRecall(home);
@@ -178,14 +178,14 @@ describe("a folder made for a state file is on the disk with it (#6353)", () => 
     watch.expectFoldersDurable(written(home, name)[0]);
   });
 
-  it.fails("where a window was", () => {
+  it("where a window was", () => {
     const file = path.join(folder(), "new", "window.json");
     const watch = recordFlushes();
     moveWindow(file);
     watch.expectFoldersDurable(file);
   });
 
-  it.fails("the kind of install", () => {
+  it("the kind of install", () => {
     const home = folder();
     const watch = recordFlushes();
     saveInstallKind(home, "join");

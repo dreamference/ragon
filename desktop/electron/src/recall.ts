@@ -11,7 +11,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import { validThreadId } from "./ask";
-import { STAGING, replaceFileSync } from "./durable";
+import { abandoned, makeFolderSync, replaceFileSync } from "./durable";
 
 /** The folder of the copies, under `$CODEX_HOME`. */
 export const HISTORY_DIR = "ask-history";
@@ -62,11 +62,11 @@ export function enableRecall(home: string): void {
   const dir = historyDir(home);
   const file = skillFile(home);
   if (fs.lstatSync(file, { throwIfNoEntry: false })) {
-    if (recallOn(home)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (recallOn(home)) makeFolderSync(dir, 0o700);
     return;
   }
-  fs.mkdirSync(skillDir(home), { recursive: true });
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  makeFolderSync(skillDir(home));
+  makeFolderSync(dir, 0o700);
   // A skill that came there meanwhile is not Ragon's.
   replaceFileSync(file, skillText(dir), { mode: 0o600, fresh: true });
 }
@@ -119,11 +119,15 @@ export function pruneRecall(home: string, keep: unknown): number {
   const index = recallIndex(home);
   let dropped = 0;
   for (const name of fs.readdirSync(historyDir(home))) {
-    // What a killed app left of a copy it was writing.
-    if (name.startsWith(STAGING)) fs.rmSync(path.join(historyDir(home), name), { force: true });
+    const file = path.join(historyDir(home), name);
+    try {
+      if (abandoned(file)) fs.rmSync(file, { force: true });
+    } catch {
+      // The next clean-up tries again; the questions to drop must still go.
+    }
     const id = name.endsWith(".md") ? name.slice(0, -3) : null;
     if (!id || !validThreadId(id) || kept.has(id)) continue;
-    fs.rmSync(path.join(historyDir(home), name), { force: true });
+    fs.rmSync(file, { force: true });
     delete index[id];
     dropped++;
   }

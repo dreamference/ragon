@@ -11,7 +11,7 @@ import path from "node:path";
 
 import { stringify } from "smol-toml";
 
-import { replaceFile } from "./durable";
+import { replaceFile, syncFolder } from "./durable";
 import * as userFs from "./userfs";
 import { parseToml } from "./toml";
 
@@ -207,6 +207,8 @@ export async function writeEnvironment(project: string, edit: unknown): Promise<
   }
   updateActions(document, edit.actions, platform);
   await userFs.mkdir(path.dirname(target));
+  // The project's own folder holds the first name that may be new.
+  for (let folder = path.dirname(file); folder !== "."; folder = path.dirname(folder)) await syncFolder(path.join(project, path.dirname(folder)));
   const header = "# Ragon's local environment for this project (setup when a worktree is made; actions in the\n# app's top bar). Read by the Ragon desktop app; .codex/ environments are read too.\n";
   await replaceFile(target, header + stringify(document) + "\n");
   return file;

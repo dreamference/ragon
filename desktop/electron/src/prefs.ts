@@ -12,7 +12,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import schemaFile from "../../ui/src/prefs.json";
-import { replaceFileSync } from "./durable";
+import { makeFolderSync, replaceFileSync } from "./durable";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -169,7 +169,7 @@ export class Prefs {
     if (typeof stored?.recallQuestions !== "boolean" && !Object.hasOwn(values, "recallQuestions")) delete saved.recallQuestions;
     const text = JSON.stringify(saved, null, 2);
     if (text.length > MAX_BYTES) throw new Error("the preferences would be too large");
-    fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+    makeFolderSync(path.dirname(this.file), 0o700);
     if (damaged) {
       // A routine save may recover the file with defaults. The old pins are still unknown to this app.
       this.recoveredDamagedPrefs = true;

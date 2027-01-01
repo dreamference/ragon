@@ -248,7 +248,7 @@ describe("cross-computer chat handoff", () => {
     }
   });
 
-  it.fails("has the folders of a received chat's day on the disk too (#6353)", async () => {
+  it("has the folders of a received chat's day on the disk too (#6353)", async () => {
     const { root, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
     const destination = appServer(root, "home-b", subB);
@@ -264,7 +264,7 @@ describe("cross-computer chat handoff", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32").fails("publishes no chat whose name the disk did not take (#6353)", async () => {
+  it.skipIf(process.platform === "win32")("publishes no chat whose name the disk did not take (#6353)", async () => {
     const { root, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
     const destination = appServer(root, "home-b", subB);

@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { systemProgram } from "../../shared/programs";
-import { replaceFileSync } from "./durable";
+import { makeFolderSync, replaceFileSync } from "./durable";
 import { command } from "./platform";
 import { execTimed, ONLY_READS, resultLost, runProgram } from "../../shared/server";
 
@@ -286,6 +286,6 @@ export async function installQuestion(machine: Machine): Promise<InstallQuestion
 export function saveInstallKind(home: string, kind: unknown): void {
   if (kind !== "first" && kind !== "join") throw new Error("unknown kind of install");
   const file = installKindFile(home);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  makeFolderSync(path.dirname(file));
   replaceFileSync(file, `${kind}\n`, { through: true });
 }

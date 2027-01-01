@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { screen, type BrowserWindow, type Rectangle } from "electron";
 
-import { replaceFileSync } from "./durable";
+import { makeFolderSync, replaceFileSync } from "./durable";
 
 export interface WindowState {
   bounds?: Rectangle;
@@ -62,7 +62,7 @@ export function follow(window: BrowserWindow, changed: (state: WindowState) => v
 
 function write(file: string, value: unknown): void {
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    makeFolderSync(path.dirname(file));
     replaceFileSync(file, JSON.stringify(value), { through: true });
   } catch {
     // Not worth a dialog.

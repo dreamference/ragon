@@ -90,9 +90,7 @@ export function recordFlushes() {
       const target = real(file);
       const at = events.map((event) => event.named).lastIndexOf(target);
       const content = at >= 0 && events.slice(0, at).some((event) => event.synced === events[at].from);
-      // Windows has no sync of a folder.
-      const name = process.platform === "win32" ||
-        (at >= 0 && events.slice(at).some((event) => event.synced === path.dirname(target)));
+      const name = at >= 0 && events.slice(at).some((event) => event.synced === path.dirname(target));
       expect({ replaced: at >= 0, content, name }, `${path.basename(file)} is on the disk`).toEqual({ replaced: true, content: true, name: true });
     },
   };

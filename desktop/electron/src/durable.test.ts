@@ -67,8 +67,9 @@ describe("replacing a file (#6353)", () => {
     const home = folder();
     const sync = fs.fsyncSync.bind(fs);
     let theirs = "";
-    vi.spyOn(fs, "fsyncSync").mockImplementationOnce((descriptor) => {
+    vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor) => {
       sync(descriptor);
+      if (theirs || !fs.fstatSync(descriptor).isFile()) return;
       theirs = path.join(home, (fs.readdirSync(home, { recursive: true }) as string[]).find((name) => name.endsWith(".tmp"))!, "..", "SKILL.md");
       fs.writeFileSync(theirs, "the user's");
     });
@@ -135,7 +136,7 @@ describe("replacing a file (#6353)", () => {
     expect(fs.readFileSync(file, "utf8")).toBe("old");
   });
 
-  it.fails.each(["replaceFileSync", "replaceFile"])("%s: is not done when the disk fails under the folder", async (which) => {
+  it.each(["replaceFileSync", "replaceFile"])("%s: is not done when the disk fails under the folder", async (which) => {
     const file = path.join(folder(), "state.json");
     const fault = () => Object.assign(new Error("i/o error"), { code: "EIO" });
     const sync = fs.fsyncSync.bind(fs);
@@ -163,7 +164,7 @@ describe("replacing a file (#6353)", () => {
   });
 
   // Windows flushes only what was opened for writing. Elsewhere a folder cannot be, so this opens it for reading.
-  onUnix.fails("on Windows the folder is opened for writing and synced after the file has its name", async () => {
+  onUnix("on Windows the folder is opened for writing and synced after the file has its name", async () => {
     const dir = folder();
     const events: string[] = [];
     const open = fs.openSync.bind(fs);
@@ -220,7 +221,7 @@ describe("cleaning up the kept questions while another app writes one (#6353)", 
     return { child, ended, file, staged: path.join(kept, staged), go: () => fs.writeFileSync(go, "") };
   }
 
-  it.fails("leaves the copy it is writing, however long that takes", async () => {
+  it("leaves the copy it is writing, however long that takes", async () => {
     const home = folder();
     enableRecall(home);
     const other = await writer(home);
@@ -235,7 +236,7 @@ describe("cleaning up the kept questions while another app writes one (#6353)", 
     }
   });
 
-  it.fails("removes what a killed app left, once no app on another computer can be writing it either", async () => {
+  it("removes what a killed app left, once no app on another computer can be writing it either", async () => {
     const home = folder();
     enableRecall(home);
     const other = await writer(home);
@@ -248,7 +249,7 @@ describe("cleaning up the kept questions while another app writes one (#6353)", 
     expect(fs.readdirSync(path.join(home, HISTORY_DIR))).toEqual(["index.json"]);
   });
 
-  it.fails("drops an archived question also when a staging file cannot be removed", () => {
+  it("drops an archived question also when a staging file cannot be removed", () => {
     const home = folder();
     enableRecall(home);
     writeRecall(home, THREAD, 1, "archived");

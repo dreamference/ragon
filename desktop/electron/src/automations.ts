@@ -16,7 +16,7 @@ import type { TLSSocket } from "node:tls";
 import { stringify as stringifyToml } from "smol-toml";
 import { execTimed, ONLY_READS } from "../../shared/server";
 import { requirementsFileFault } from "./ask";
-import { replaceFileSync } from "./durable";
+import { makeFolderSync, replaceFileSync } from "./durable";
 import { command } from "./platform";
 import { parseToml } from "./toml";
 
@@ -319,7 +319,7 @@ function filterExtraTable(rawExtra: unknown): JsonObject {
 }
 
 function privateDir(dir: string): void {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  makeFolderSync(dir, 0o700);
 }
 
 function atomicWrite(target: string, text: string): void {

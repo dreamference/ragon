@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
-import { replaceFile, stage, syncFolder } from "./durable";
+import { makeFolder, replaceFile, stage, syncFolder } from "./durable";
 import { GitError, INTERNAL_IDENTITY, git, present, printedPath, unfinished } from "./git";
 import { parseToml } from "./toml";
 
@@ -283,14 +283,19 @@ async function install(home: string, encoded: string, cwd: string): Promise<{ id
   meta.payload.cwd = cwd;
   if (meta.payload.runtime_workspace_roots) meta.payload.runtime_workspace_roots = [cwd];
   const folder = path.join(home, "sessions", time.slice(0, 4), time.slice(5, 7), time.slice(8, 10));
-  await fs.mkdir(folder, { recursive: true });
+  await makeFolder(folder);
   const file = path.join(folder, "rollout-" + time + "-" + id + ".jsonl");
   const staging = await fs.mkdtemp(path.join(folder, ".ragon-import-"));
   const temporary = path.join(staging, "history");
   try {
     await stage(temporary, JSON.stringify(meta) + text.slice(first), 0o600);
     await fs.link(temporary, file);
-    await syncFolder(folder);
+    try {
+      await syncFolder(folder);
+    } catch (error) {
+      await fs.rm(file, { force: true });
+      throw error;
+    }
   } finally {
     await fs.rm(staging, { recursive: true, force: true });
   }

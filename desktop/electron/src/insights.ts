@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { replaceFileSync } from "./durable";
+import { makeFolderSync, replaceFileSync } from "./durable";
 import { versionOf } from "./memoryfiles";
 
 export interface Insights {
@@ -155,7 +155,7 @@ export function writePersonal(codexHome: string, text: unknown, version: string)
   if (held?.isSymbolicLink()) {
     throw new Error("Personal instructions are a symbolic link. Edit the linked file directly.");
   }
-  fs.mkdirSync(codexHome, { recursive: true });
+  makeFolderSync(codexHome);
   const saved = replaceFileSync(file, text, {
     mode: held ? held.mode & 0o777 : 0o600,
     unless: () => readPersonal(codexHome).version !== version,
