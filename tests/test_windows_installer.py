@@ -153,10 +153,9 @@ def test_install_ps1_checks_the_installer_then_runs_it_silently_with_no_mark_of_
     )
     assert placed < text.index("} finally {\n    $Held | ") < cleaned and run < cleaned
     assert "[switch]$NoApp" in text and "if (-not $NoApp)" in text
-    # The same switch, run silently, as windows.yml's own install checks it.
-    assert (
-        'Start-Process -FilePath $setup.FullName -ArgumentList "/S" -PassThru -Wait'
-        in WINDOWS_YML.read_text(encoding="utf-8")
+    # windows.yml installs the shipped app through this script, so its own install runs the line above.
+    assert '-File "$kit\\keys\\install.ps1" -Source "$kit\\assets"' in WINDOWS_YML.read_text(
+        encoding="utf-8"
     )
 
 
