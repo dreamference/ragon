@@ -89,6 +89,19 @@ class ProcessTreeTest {
         assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(20))
     }
 
+    @Test fun anUnstoppedTreeIsStillScannedAfterTheLastRetry() {
+        if (windows) return
+        var scans = 0
+        val left = leaves(8) { root, listed ->
+            endTree(root, { false }) {
+                scans += 1
+                listed()
+            }
+        }
+        assertTrue(scans >= 8, "an unstopped process could still start children after scan $scans")
+        assertEquals(emptyList(), left)
+    }
+
     /** The processes that do not end share one limit: a long list takes no longer than one of them. */
     @Test fun theWaitForManyProcessesHasOneLimit() {
         val sleeper = if (windows) listOf("ping.exe", "-n", "600", "127.0.0.1") else listOf("sleep", "600")
