@@ -112,10 +112,10 @@ def test_a_telegram_chat_paired_with_a_local_code_gets_the_models_answer(claim, 
 
         asked = len(node.server.requests)
         telegram.say(code[0], user=STRANGER)
-        telegram.wait_for("code", user=STRANGER)
+        telegram.wait_for("That code is not valid.", user=STRANGER)
         refused = node.question()
         telegram.say(refused, user=STRANGER)
-        telegram.wait_for("", user=STRANGER)  # any word of the bridge
+        telegram.wait_for("This is a private Ragon. Ask its owner to pair you.", user=STRANGER)
         question = node.question()
         telegram.say(question)
         telegram.wait_for(node.reply_to(question))
