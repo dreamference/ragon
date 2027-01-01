@@ -593,12 +593,12 @@ def test_the_interface_is_opened_prompted_and_quit_on_a_pseudo_terminal(
     assert result["destinations"] == {"127.0.0.1:8000": 3, "127.0.0.1:8767": 1}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5212: fixture deadline expires before the composer opens")
 def test_an_interface_that_never_answers_is_stopped_and_is_not_a_pass(
     tmp_path, monkeypatch, capsys
 ):
     calls = interface_stand_in(tmp_path, monkeypatch, answers=False, startup_delay=1.25)
-    monkeypatch.setattr("dreamference.audit.egress_audit.SESSION_TIMEOUT_S", 1)
+    # The session budget includes opening the composer and typing the prompt.
+    monkeypatch.setattr("dreamference.audit.egress_audit.SESSION_TIMEOUT_S", 10)
     assert EgressAudit.run(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000", tui=True) == 2
     out = capsys.readouterr().out
     assert "Egress audit: trace failed" in out and "The interface opened and took the prompt" in out
