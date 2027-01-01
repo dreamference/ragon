@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
+import { retriedTests } from "../../desktop/shared/retried.testkit";
 
 export default defineConfig({
   resolve: {
@@ -8,5 +9,12 @@ export default defineConfig({
       vscode: fileURLToPath(new URL("./test/mocks/vscode.ts", import.meta.url)),
     },
   },
-  test: { environment: "node", include: ["src/**/*.test.ts", "test/**/*.test.ts"], testTimeout: 5_000 },
+  test: {
+    environment: "node",
+    include: ["src/**/*.test.ts", "test/**/*.test.ts"],
+    // The import allowlist test reads every source twice: 4,990 and 5,486 ms on GitHub's machines, over 5 s (#5868).
+    testTimeout: 30_000,
+    retry: 2,
+    reporters: [...configDefaults.reporters, retriedTests],
+  },
 });

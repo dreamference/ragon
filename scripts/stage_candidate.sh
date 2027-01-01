@@ -28,13 +28,16 @@ fi
 )
 previous=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
 gh release view "$previous" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(. != "SHA256SUMS" and . != "SHA256SUMS.sig")' > previous-assets
+# 0.9.12 has no desktop app for Windows on Arm; its other Windows on Arm files are still needed.
+grep -Fxv "Ragon-Setup-${previous#v}-arm64.exe" previous-assets > without-arm
+mv without-arm previous-assets
 flags=(--require ragon-rescue-aarch64-unknown-linux-gnu.gz --require ragon-rescue-x86_64-unknown-linux-gnu.gz)
 for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; do
   flags+=(--require "ragon-rescue-$target.gz" --require "ragon-telemetry-export-$target.gz")
 done
 python3 scripts/release_asset_check.py --previous-assets previous-assets --previous-version "${previous#v}" --version 0.9.12 --files payload "${flags[@]}" \
   --require ragon-sidecars-0.9.12-windows-x86_64.zip --require plugins-mirror.tar.zst \
-  --require ragon-desktop-0.9.12-windows-arm64.files --require ragon-desktop-0.9.12-windows-x64.files
+  --require ragon-desktop-0.9.12-windows-x64.files
 jq -e '.model.engines.ragon | {engine_commit, images}' ragon-rs/vectors/model-registry.json > payload/engine-images.json
 python3 scripts/promotion_checksums.py write payload SHA256SUMS
 tag="candidate-0.9.12-${GITHUB_SHA:0:12}"

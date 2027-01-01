@@ -3,8 +3,10 @@ on: workflow_dispatch
 permissions:
   contents: read
   actions: read
+# By run, not by commit: two runs of one commit may build side by side, and the first green one is
+# published. scripts/stage_candidate.sh refuses a second draft of the same commit.
 concurrency:
-  group: candidate-0.9.12-${{ github.sha }}
+  group: candidate-0.9.12-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -55,6 +57,10 @@ jobs:
 
   stage:
     needs: [build, suites]
+    # One commit has one draft: the second run's stage waits for the first, then finds its draft and stops.
+    concurrency:
+      group: stage-candidate-0.9.12-${{ github.sha }}
+      cancel-in-progress: false
     permissions:
       contents: write
       actions: read

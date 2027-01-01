@@ -28,14 +28,14 @@ beforeAll(() => {
   process.env.CODEX_HOME = path.join(scratchHome, "codex");
   process.env.GIT_CONFIG_GLOBAL = path.join(scratchHome, ".gitconfig");
   process.env.GIT_CONFIG_NOSYSTEM = "1";
-  fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n");
+  fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
 });
 afterAll(() => {
   for (const [key, value] of Object.entries(saved)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  fs.rmSync(scratchHome, { recursive: true, force: true });
+  fs.rmSync(scratchHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: realGit.gitEnv() });
@@ -104,14 +104,14 @@ beforeEach(async () => {
 }, 60_000);
 afterEach(async () => {
   act(() => root.unmount());
-  await settled();
+  await settled(90_000); // a checkout may still be going: 22.1 and 46.4 s on a slow Windows machine (#6978)
   host.remove();
   delete window.electronBridge;
   delete window.ragonWindowType;
   sent.length = 0;
   vi.unstubAllGlobals();
-  fs.rmSync(dir, { recursive: true, force: true });
-}, 60_000); // `settled` alone may wait 20 s, more than the default for a hook.
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}, 120_000);
 
 /** What the main process knows of the turns that run: it sees every message before a window does. */
 let busy = new BusyTracker();
@@ -257,7 +257,8 @@ function type(textarea: HTMLTextAreaElement, text: string): void {
   setter.call(textarea, text);
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
 }
-const until = (check: () => unknown, what: string) => vi.waitFor(() => expect(check(), `${what}: ${JSON.stringify([entries(), grown(), started])}`).toBeTruthy(), { timeout: 20_000 });
+// A slow Windows machine needed 22.1 and 46.4 s to remove one checkout (#6978).
+const until = (check: () => unknown, what: string) => vi.waitFor(() => expect(check(), `${what}: ${JSON.stringify([entries(), grown(), started])}`).toBeTruthy(), { timeout: 90_000 });
 /** Where the next chat works: the location chip's menu row. */
 const placeIs = async (row: "Local" | "Worktree") => {
   await click(host.querySelector(".location-chip"));
@@ -303,7 +304,10 @@ const deleted = async (threadId: string) => {
 };
 const longAgo = (folder: string, year: number) => fs.utimesSync(folder, new Date(Date.UTC(year, 0, 1)), new Date(Date.UTC(year, 0, 1)));
 
-describe("worktrees", { timeout: 120_000 }, () => {
+// Above every wait of the longest case together, so that the wait that ran out is what a red run names: the permanent
+// worktree's case opens the page (10 s), waits five times itself (90 s each), starts three chats (20 + 1 + 90 s each)
+// and archives two (1 + 90 s each), 975 s in all, and Git's own time comes on top. A wait that fails ends its case at once.
+describe("worktrees", { timeout: 1_200_000 }, () => {
   it("names the conflicting path and keeps the chat in its older worktree (#5973)", async () => {
     await open(4);
     const checkout = await chat("Worktree", "prepare a change", repo);
@@ -4915,12 +4919,23 @@ describe("worktrees", { timeout: 120_000 }, () => {
     longAgo(own, 2020);
     const plain = await chat("Worktree", "two", repo);
     longAgo(plain, 2021);
+    // The notice leaves by itself within 15 s, and the next removal alone took 22.1 and 46.4 s on a slow Windows machine
+    // (#6978): it is noted when it comes, not looked for afterwards.
+    const shows = () => Boolean(host.textContent?.includes("lib is a git repository of its own"));
+    let said = false;
+    const watch = new MutationObserver(() => { said ||= shows(); });
+    watch.observe(host, { childList: true, subtree: true, characterData: true });
     const shown = await chat("Worktree", "three", repo);
     longAgo(shown, 2022);
+    // The third checkout's clean-up is refused the same way: its notice has to be gone before the fourth's can count.
+    await until(() => said, "the window says so at the third checkout");
+    await until(() => !shows(), "the third checkout's notice has gone");
+    said = false;
     // Four checkouts and two to keep: the two oldest are to go, and the first of them is refused.
     const last = await chat("Worktree", "four", repo);
     await until(() => !fs.existsSync(path.join(plain, "a.txt")), "the next oldest checkout is removed");
-    await until(() => host.textContent?.includes("lib is a git repository of its own"), "the window says why the oldest stays");
+    await until(() => said, "the window says why the oldest stays");
+    watch.disconnect();
     expect(fs.readFileSync(path.join(lib, "work.py"), "utf8")).toBe("print(1)\n");
     for (const kept of [shown, last]) expect(fs.existsSync(path.join(kept, "a.txt"))).toBe(true);
   });
@@ -4997,9 +5012,10 @@ describe("worktrees", { timeout: 120_000 }, () => {
       try {
         await once(git, "spawn");
         setTimeout(() => git.stdin.end(), 50);
-        await settled();
+        await settled(90_000);
         expect(git.exitCode, "source Git request must close before removing its cwd").toBe(0);
-        fs.rmSync(repo, { recursive: true, force: true });
+        fs.rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+        expect(fs.existsSync(repo), "the source folder is gone").toBe(false);
       } finally {
         git.stdin.end();
         await reply;

@@ -385,22 +385,39 @@ mod tests {
                 }
             })
         };
+        // The silent pair holds its call for the whole limit: at 100 ms a busy Mac gave the worker 4 turns of
+        // the 5 asked for, so a limit of twenty times that.
+        let silent = Duration::from_secs(2);
+        // The worker's own start is not part of what is counted.
+        let started = Instant::now();
+        while done.load(Ordering::SeqCst) == 0 {
+            assert!(started.elapsed() < Duration::from_secs(10), "the worker never ran");
+            std::thread::yield_now();
+        }
         let mut c = client(&[Act::DieMidAnswer, Act::Silent, Act::DropLink, Act::DropLink]);
         let before = done.load(Ordering::SeqCst);
         let t = Instant::now();
         let mut results = Vec::new();
         for _ in 0..6 {
-            results.push(c.ask("q", Duration::from_millis(100)));
+            results.push(c.ask("q", silent));
         }
         let during = done.load(Ordering::SeqCst) - before;
         assert!(results.iter().all(|r| r.is_err()));
         assert_eq!(c.state(), State::Stopped);
         assert!(during >= 5, "Ragon's loop progressed while the pair failed: {during} steps");
         // ADV-T1's bound: no call waits past its limit plus slack, and the stopped pair is instant.
-        assert!(t.elapsed() < Duration::from_secs(3));
-        let t = Instant::now();
-        assert_eq!(c.ask("q", Duration::from_secs(30)), Err(AskError::Stopped));
-        assert!(t.elapsed() < Duration::from_millis(50));
+        assert!(t.elapsed() < silent + Duration::from_millis(2_900));
+        // A refusal does not wait for its 30 s limit: each of three is far under it, and the quickest, which a
+        // busy machine did not hold up, is instant.
+        let refusals: Vec<Duration> = (0..3)
+            .map(|_| {
+                let t = Instant::now();
+                assert_eq!(c.ask("q", Duration::from_secs(30)), Err(AskError::Stopped));
+                t.elapsed()
+            })
+            .collect();
+        assert!(refusals.iter().all(|took| *took < Duration::from_secs(2)), "{refusals:?}");
+        assert!(refusals.iter().any(|took| *took < Duration::from_millis(50)), "{refusals:?}");
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
     }

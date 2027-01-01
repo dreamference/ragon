@@ -131,6 +131,18 @@ def test_the_plan_names_every_file_the_last_release_published():
     assert _published_0_9_11() - plan.planned_assets(ROOT, VERSION, INPUTS) == set()
 
 
+def test_only_0_9_12_has_no_desktop_app_for_windows_on_arm():
+    def arm_app(version: str) -> set[str]:
+        app = {f"Ragon-Setup-{version}-arm64.exe", f"ragon-desktop-{version}-windows-arm64.files"}
+        planned = plan.planned_assets(ROOT, version, INPUTS)
+        assert {name.replace("arm64", "x64") for name in app} <= planned
+        assert f"ragon-aarch64-{WIN}.gz" in planned
+        return app & planned
+
+    assert arm_app("0.9.12") == set()
+    assert len(arm_app("0.9.13")) == 2
+
+
 def _new_since_0_9_11() -> set[str]:
     """The files a release of this line carries and v0.9.11 did not, one by one."""
     names = {SIDECARS, "ragon-sidecars-windows-x86_64.sha256sums"}

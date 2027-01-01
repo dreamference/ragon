@@ -25,7 +25,8 @@ beforeAll(() => {
 });
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-describe("findPython", () => {
+// No second try: the cases share one folder, and a second one would find the .venv that the first made.
+describe("findPython", { retry: 0 }, () => {
   it("returns undefined when absent unless RAGON_REQUIRE_REAL=1 demands a failure", () => {
     const empty = path.join(root, "empty");
     fs.mkdirSync(empty, { recursive: true });

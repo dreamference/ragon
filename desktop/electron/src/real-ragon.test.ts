@@ -15,7 +15,7 @@ import { accountState, runRagon, signOut } from "./account";
 import { takePrimary } from "./primary";
 import { type DocsCollection, docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { knowledgeCollection, knowledgeFolder } from "./knowledge";
-import { docsIndexes, realRagonDocs, requireRealDocs, withCleanDocsHome } from "./real-ragon";
+import { docsIndexes, realRagonDocs, removeHome, requireRealDocs, withCleanDocsHome, withCleanHome } from "./real-ragon";
 import { binName, readConfigFromRealAppServer, writeBin } from "../e2e/node-bin";
 
 const RAGON = process.env.RAGON_REAL_BIN ?? "";
@@ -223,6 +223,52 @@ withDocs("project knowledge and cited documents, through the real ragon docs", (
       expect(fs.readFileSync(kAlpha, "utf8")).toBe(alphaText);
     });
   }, 120_000);
+});
+
+describe("the clean-up of a scratch home", () => {
+  /** A program that, like a late `ragon desk look-hook`, makes the look folder and its lock again and again for `ms`. */
+  async function lateWriter(home: string, ms: number) {
+    const script = `const fs = require("fs"), desk = process.argv[1], end = Date.now() + ${ms};
+      (function again() {
+        try { fs.mkdirSync(desk + "/look", { recursive: true }); fs.writeFileSync(desk + "/look.lock", ""); } catch {}
+        if (Date.now() < end) setTimeout(again, 5); else process.exit(0);
+      })();
+      console.log("writing");`;
+    const child = spawn(process.execPath, ["-e", script, path.join(home, ".ragon", "desk")], { stdio: ["ignore", "pipe", "inherit"] });
+    const ended = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    await new Promise<void>((resolve) => child.stdout.once("data", () => resolve()));
+    return { child, ended };
+  }
+
+  it("outlasts a program that still writes into it after the body ended (#4708)", async () => {
+    let home = "";
+    let ended = Promise.resolve();
+    await withCleanHome(async (scratch) => {
+      home = scratch;
+      ({ ended } = await lateWriter(scratch, 1_500));
+    });
+    expect(fs.existsSync(home)).toBe(false);
+    await ended;
+    expect(fs.existsSync(home), "nothing made it again").toBe(false);
+  }, 60_000); // Above the 30 s that `removeHome` may take.
+
+  it("fails when the home does not stay away within the limit (#4708)", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-real-"));
+    const { child, ended } = await lateWriter(home, 60_000);
+    try {
+      await expect(removeHome(home, { limitMs: 1_000 })).rejects.toThrow("could not be removed in 1000 ms");
+    } finally {
+      child.kill("SIGKILL");
+      await ended;
+      await removeHome(home);
+    }
+  }, 60_000); // Above the 30 s that `removeHome` may take in the end.
+
+  it("fails when the limit comes before the home has stayed away long enough", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-real-"));
+    await expect(removeHome(home, { quietMs: 2_000, limitMs: 200 })).rejects.toThrow("could not be removed in 200 ms");
+    expect(fs.existsSync(home)).toBe(false);
+  });
 });
 
 describe("readConfigFromRealAppServer isolation and failure reporting", () => {

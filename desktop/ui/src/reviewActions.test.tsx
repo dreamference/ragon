@@ -38,14 +38,14 @@ beforeAll(() => {
   process.env.HOME = scratchHome;
   process.env.GIT_CONFIG_GLOBAL = path.join(scratchHome, ".gitconfig");
   process.env.GIT_CONFIG_NOSYSTEM = "1";
-  fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n");
+  fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
 });
 afterAll(() => {
   for (const [key, value] of Object.entries(saved)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  fs.rmSync(scratchHome, { recursive: true, force: true });
+  fs.rmSync(scratchHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: realGit.gitEnv() });
@@ -94,7 +94,7 @@ afterEach(async () => {
   Reflect.deleteProperty(window, "ragonWindowType");
   Reflect.deleteProperty(window, "electronBridge");
   sent.length = 0;
-  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 /** Polls `ready` (no fixed wait) until it holds, a moment at a time, for at most 20 s. */
@@ -448,7 +448,7 @@ it("#5880 offers only file actions for an omitted large-file preview", async () 
   expect(buttons("Revert hunk", card)).toHaveLength(0);
   await press(buttons("Accept", card)[0]);
   expect(await realGit.git(dir, ["show", `:${file}`])).toBe(original);
-});
+}, 60_000); // As the cases above, which run Git too: 5,266 ms on GitHub's Windows machine for Arm (#6978).
 
 it("#5883 unstages both paths of a recognized rename", async () => {
   const dir = scratch(repo());
