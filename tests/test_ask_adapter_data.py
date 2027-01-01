@@ -1,9 +1,15 @@
 """Ask adapter training data observes the admin reply, catalogue and evidence contracts."""
 
 import json
+import os
+import subprocess
+import sys
 from collections import defaultdict
 
+import pytest
+
 from dreamference.admin.catalogue import load_catalogue, vet_action_inputs
+from scripts.adapters import ask_data
 from scripts.adapters.ask_data import ROOT, WEB, generate
 
 
@@ -61,3 +67,53 @@ def test_generated_conversations_match_the_product(tmp_path):
             assert kinds[split, locale] == {"answer", "propose", "clarify"}
     assert groups["train"].isdisjoint(groups["validation"])
     assert len(unique_prompts) >= 3000
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4985: an evaluation question is written into the training data")
+@pytest.mark.parametrize("turn", ["question", "history"])
+@pytest.mark.parametrize("variant", ["{}", "  {}!!", "Please help: {} Thanks."])
+def test_an_evaluation_question_blocks_the_corpus(tmp_path, monkeypatch, turn, variant):
+    case = json.loads((ROOT / "tests/data/ask_conformance/cases.json").read_text(encoding="utf-8"))["cases"][0]
+    leaked = variant.format(case["words"].upper())
+    product = ask_data.examples
+
+    def with_a_leak(phrases, *rest):
+        yield from product(phrases, *rest)
+        if phrases["locale"] == "en":
+            history = [(leaked, "An answer.")] if turn == "history" else []
+            scene = ask_data.Scene(page="dashboard", history=history)
+            question = leaked if turn == "question" else "And now?"
+            yield ask_data.conversation("en", "leak", "answer", question, ask_data.reply("An answer."), scene)
+
+    monkeypatch.setattr(ask_data, "examples", with_a_leak)
+    with pytest.raises(ValueError, match=f"evaluation case {case['id']}"):
+        generate(tmp_path / "corpus")
+    assert not (tmp_path / "corpus").exists()
+
+
+def test_the_corpus_reads_only_files_of_the_repository(tmp_path):
+    """No conversation, log or node state of a user: whatever the generator opens is a tracked file of this checkout."""
+    program = """
+import os, sys
+opened = []
+sys.addaudithook(lambda event, args: opened.append((args[0], args[1])) if event == "open" else None)
+from pathlib import Path
+from scripts.adapters import ask_data
+opened.clear()
+ask_data.generate(Path(sys.argv[1]))
+for path, mode in opened:
+    if isinstance(path, (str, bytes)) and not set(mode or "r") & set("wax"):
+        print(os.path.realpath(os.fsdecode(path)))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(tmp_path / "corpus")],
+        cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, encoding="utf-8",
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    library = (os.path.realpath(sys.prefix), os.path.realpath(sys.base_prefix))
+    read = {p for p in result.stdout.splitlines()[:-1] if not p.startswith(library)}
+    root = os.path.realpath(ROOT)
+    names = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+    tracked = {os.path.join(root, *name.split("/")) for name in names.decode().split("\0") if name}
+    assert os.path.join(root, "scripts", "adapters", "ask_phrases.tsv") in read
+    assert read - tracked == set()
