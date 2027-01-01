@@ -191,6 +191,5 @@ test("the advisor line leaves room for the sidebar Status button (#5217)", async
     const footerBox = element.closest(".sidebar-foot")!.getBoundingClientRect();
     return { buttonRight: buttonBox.right, footerRight: footerBox.right };
   });
-  test.fail(true, "bug #5217: the advisor label pushes the Status button past the footer edge");
   expect(bounds.buttonRight).toBeLessThanOrEqual(bounds.footerRight);
 });
