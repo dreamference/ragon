@@ -1,16 +1,19 @@
 """Exercise reversible host setup through the CLI against an isolated filesystem."""
 
 import io
+import json
 import os
 from pathlib import Path
 
 import pytest
 
 from dreamference.cli import DreamferenceCLIController
-from dreamference.vllm_server import host_safety_setup
+from dreamference.vllm_server import host_safety_setup, host_setup_sysctl
 
 CURRENT = "10\n"
 PROPOSED = "125\n"
+BOOT_ID = "00000000-0000-4000-8000-000000000001"
+NEXT_BOOT_ID = "00000000-0000-4000-8000-000000000002"
 COMMAND = ["host", "setup", "--reversible"]
 
 
@@ -24,6 +27,9 @@ def host(tmp_path, monkeypatch):
     knob = proc / "vm" / "watermark_scale_factor"
     knob.parent.mkdir(parents=True)
     knob.write_text(CURRENT)
+    boot_id = proc / "kernel" / "random" / "boot_id"
+    boot_id.parent.mkdir(parents=True)
+    boot_id.write_text(f"{BOOT_ID}\n")
     dropins = tmp_path / "sysctl.d"
     dropins.mkdir(mode=0o700)
     state = tmp_path / "setup"
@@ -141,6 +147,66 @@ def test_setup_retries_after_write_and_restores_the_original_value(host, monkeyp
     assert knob.read_text() == CURRENT
     assert list(dropins.iterdir()) == []
     assert setup("--restore", "--yes") == 0
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        pytest.param(
+            "reboot",
+            0,
+            marks=pytest.mark.xfail(strict=True, reason="bug #6200: reboot resets live sysctl"),
+        ),
+        ("same-boot", 1),
+        ("legacy-journal", 1),
+        ("independent-live-value", 1),
+        ("independent-drop-in", 0),
+    ],
+)
+def test_setup_recovers_unwritten_dropin_only_after_a_reboot(
+    host, monkeypatch, capsys, scenario, expected
+):
+    knob, dropins, state = host
+    dropin = dropins / f"99-ragon-node-vm.{knob.name}.conf"
+
+    def fail_dropin(path, text, mode):
+        assert path == dropin
+        raise OSError("test failure writing drop-in")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host_setup_sysctl, "replace_text", fail_dropin)
+        assert setup("--yes") == 1
+    assert "test failure writing drop-in" in capsys.readouterr().out
+    assert knob.read_text() == PROPOSED
+    assert not dropin.exists()
+
+    if scenario != "same-boot":
+        boot_id = knob.parent.parent / "kernel" / "random" / "boot_id"
+        boot_id.write_text(f"{NEXT_BOOT_ID}\n")
+    if scenario == "legacy-journal":
+        journal = state / "journal.json"
+        saved = json.loads(journal.read_text())
+        for action in saved["actions"]:
+            action.pop("boot_id", None)
+        journal.write_text(json.dumps(saved))
+    if scenario == "independent-drop-in":
+        dropin.write_text(f"vm.{knob.name}=77\n")
+    live = "77\n" if scenario == "independent-live-value" else CURRENT
+    knob.write_text(live)
+
+    assert setup("--yes") == expected
+    if scenario == "reboot":
+        assert knob.read_text() == PROPOSED
+        assert dropin.read_text() == f"vm.{knob.name}={PROPOSED}"
+        assert setup("--restore", "--yes") == 0
+        assert knob.read_text() == CURRENT
+        assert not dropin.exists()
+    else:
+        assert knob.read_text() == live
+        if scenario == "independent-drop-in":
+            assert dropin.read_text() == f"vm.{knob.name}=77\n"
+        else:
+            assert not dropin.exists()
 
 
 def test_restore_preserves_independent_changes_and_refuses_a_corrupt_record(host, capsys):
