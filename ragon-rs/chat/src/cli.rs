@@ -588,12 +588,12 @@ pub async fn run_cli_with_browse_supervised(
         eprintln!("{USAGE}");
         return 2;
     }
-    if requires_messenger_groups(args) && !messenger_groups_enabled(&dirs.user_config_for(&environment)) {
-        eprintln!("Enable messenger_groups under [features] to use WeCom or the shared KakaoTalk relay.");
-        return 2;
-    }
     if let Err(refusal) = check_primary_role(args, &environment.home, browse) {
         eprintln!("{refusal}");
+        return 2;
+    }
+    if requires_messenger_groups(args) && !messenger_groups_enabled(&dirs.user_config_for(&environment)) {
+        eprintln!("Enable messenger_groups under [features] to use WeCom or the shared KakaoTalk relay.");
         return 2;
     }
     let environment = match environment.for_command(args) {

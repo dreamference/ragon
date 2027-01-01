@@ -40,7 +40,6 @@ fn tree(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[tokio::test]
-#[ignore = "bug #6871: without messenger_groups, WeCom and the KakaoTalk relay name the setting instead of the primary"]
 async fn every_messenger_setup_is_refused_with_the_primarys_name() {
     if let (Ok(home), Ok(words)) = (std::env::var(HOME), std::env::var(WORDS)) {
         let home = PathBuf::from(home);
