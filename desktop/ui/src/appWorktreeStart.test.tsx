@@ -9,6 +9,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { Tasks } from "../../electron/src/tasks";
 import * as realGit from "../../electron/src/git";
 import { Prefs } from "../../electron/src/prefs";
 import { bindThread, owner } from "../../electron/src/worktree";
@@ -33,6 +34,9 @@ let starting: "answers" | "fails" | "hangs";
 /** The message of the page that is never answered: the app is closed while it waits. */
 let heldBack: string | null;
 let startedIn: string[];
+let withSetup: boolean;
+const setupFile = ".ragon/environments/default.toml";
+const setupScript = "echo setup>>setup.log";
 
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: realGit.gitEnv() });
 const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
@@ -64,6 +68,7 @@ beforeEach(() => {
   starting = "answers";
   heldBack = null;
   startedIn = [];
+  withSetup = false;
   host = document.body.appendChild(document.createElement("div"));
 }, 60_000);
 
@@ -115,13 +120,21 @@ function answers({ method, params }: Request): unknown {
 
 /** The app is started: a new main process and a new window. */
 async function open(beforeBind?: (checkout: string) => Promise<void>): Promise<void> {
+  const tasks = new Tasks(() => {}, process.platform === "win32" ? null : "/bin/sh");
   installMain(checkouts, async (message) => {
     if (message.type === "prefs/read") return prefsStore.read();
     if (message.type === "prefs/write") return prefsStore.write(message.values);
     if (message.type === "worktree/cleanup") return { removed: [], errors: [] };
     if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: path.join(dir, "ask") };
     if (message.type === "work/target") return { cwd: repo };
-    if (message.type === "env/list") return { found: [], problems: [] };
+    if (message.type === "env/list") return {
+      found: withSetup ? [{ file: setupFile, name: "Fixture", setup: setupScript, actions: [] }] : [],
+      problems: [],
+    };
+    if (message.type === "task/run") {
+      expect(message).toMatchObject({ project: repo, file: setupFile, action: "setup" });
+      return tasks.run("Setup", setupScript, message.cwd);
+    }
     if (message.type === "app/home") return path.join(dir, "elsewhere");
     if (message.type === "folder/check") return fs.existsSync(String(message.dir));
     if (message.type === "project/knowledge-list") return [];
@@ -218,6 +231,59 @@ describe("a new chat in a new worktree that is cut off before its link is saved"
     await open();
     await click(await recover());
     await linked("chat-2", startedIn[0]);
+  });
+
+  it.fails("#7263: Recover finds a cut-off start after the worktree root changes", async () => {
+    starting = "hangs";
+    await open();
+    await firstMessage();
+    const [checkout] = startedIn;
+    await quit();
+    checkouts = path.join(dir, "new-checkouts");
+    fs.mkdirSync(checkouts);
+    starting = "answers";
+    await open();
+    await click(await recover());
+    await linked("chat-2", checkout);
+  });
+
+  it.fails("#7263: Recover offers to run the selected setup once", async () => {
+    withSetup = true;
+    starting = "hangs";
+    await open();
+    const environment = await vi.waitFor(() => {
+      const select = host.querySelector<HTMLSelectElement>('select[aria-label="Local environment"]');
+      expect(select?.options.length).toBe(2);
+      return select!;
+    });
+    await act(async () => {
+      environment.value = setupFile;
+      environment.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await firstMessage();
+    const [checkout] = startedIn;
+    const output = path.join(checkout, "setup.log");
+    await quit();
+
+    starting = "answers";
+    await open();
+    await click(await recover());
+    await linked("chat-2", checkout);
+    expect(fs.existsSync(output)).toBe(false);
+    const setup = await vi.waitFor(() => {
+      const button = [...host.querySelectorAll("button")].find((item) => item.textContent?.includes("Run setup"));
+      expect(button, "a Run setup action after recovery").toBeTruthy();
+      return button!;
+    }, { timeout: 5_000 });
+    expect(host.textContent).toContain("Setup has not run");
+    await click(setup);
+    await vi.waitFor(() => expect(fs.readFileSync(output, "utf8").trim()).toBe("setup"));
+    await vi.waitFor(() => expect(host.textContent).not.toContain("Run setup"));
+    await quit();
+    await open();
+    await vi.waitFor(() => expect(sent.filter(({ type }) => type === "task/run")).toHaveLength(1));
+    expect(host.textContent).not.toContain("Run setup");
+    expect(fs.readFileSync(output, "utf8").trim()).toBe("setup");
   });
 
   it("#6463: a quit after the chat is made restores its link at the next start", async () => {
