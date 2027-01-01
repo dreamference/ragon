@@ -51,6 +51,7 @@ function trackBridgeTraffic(page) {
   const receivedEvents = [];
   let deltaCount = 0;
   let initialized = false;
+  let completedTurn = null;
 
   page.on("websocket", (ws) => {
     ws.on("framesent", (frame) => {
@@ -81,6 +82,9 @@ function trackBridgeTraffic(page) {
         if (payload.method === "item/agentMessage/delta") {
           deltaCount += 1;
         }
+        if (payload.method === "turn/completed") {
+          completedTurn = { threadId: payload.params.threadId, turnId: payload.params.turn.id };
+        }
       } else if ("id" in payload && payload.result && payload.result.userAgent) {
         initialized = true;
       }
@@ -95,6 +99,9 @@ function trackBridgeTraffic(page) {
     },
     get initialized() {
       return initialized;
+    },
+    get completedTurn() {
+      return completedTurn;
     },
     resetDeltas() {
       deltaCount = 0;
@@ -194,11 +201,15 @@ try {
     const all = await answer.allInnerTexts();
     if (all.length !== 1 || all[0].trim() !== text) throw new Error("the completed turn has an unexpected answer");
   };
-  const send = async (question, text) => {
+  const ask = async (question) => {
     await composer.fill(question);
     await page.locator('.composer button.send[aria-label="Send"]').click();
+  };
+  const send = async (question, text) => {
+    await ask(question);
     await expectAnswer(question, text);
   };
+  const askReply = (question, timeoutMs) => waitAgentText(page, ASK_EXPECTED_REPLY, timeoutMs);
 
   // 2. Send a streaming Ask turn that holds after chunk 1, verify live partial text + Stop button,
   // and click Stop (`a-web-03`, `a-ask-13`).
@@ -224,6 +235,9 @@ try {
     Boolean(partialText) && stopVisible && stoppedCleanly && sawInterrupt,
     `partial=${Boolean(partialText)} stop_visible=${stopVisible} stopped=${stoppedCleanly} interrupt_rpc=${sawInterrupt}`,
   );
+  const stoppedTurn = page.locator(".turn.turn-interrupted", { has: page.getByText(HOLD_PROMPT, { exact: true }) });
+  await stoppedTurn.locator(".item.agent", { hasText: HOLD_CHUNK }).waitFor({ state: "visible" });
+  check("6895 a stopped turn is not a completed answer", await completedAskAnswer(page, HOLD_PROMPT).count() === 0);
 
   // 3. Start a fresh Ask question via the real composer and stream a multi-chunk answer to completion.
   const newQuestionBtn = page.locator("button.nav-row.new-question");
@@ -237,7 +251,7 @@ try {
 
   await composer.fill(ASK_PROMPT_TEXT);
   await page.locator('.composer button.send[aria-label="Send"]').click();
-  const fullReply = await waitAgentText(page, ASK_EXPECTED_REPLY, 20_000);
+  const fullReply = await askReply(ASK_PROMPT_TEXT, 20_000);
   let sendReturned = false;
   if (fullReply) {
     await page
@@ -299,7 +313,7 @@ try {
     const rowBtn = page.locator(`.thread-row[data-thread-id="${threadId}"] button.thread`);
     await rowBtn.waitFor({ state: "visible", timeout: 10_000 });
     await rowBtn.click();
-    const reopenedInSession = await waitAgentText(page, ASK_EXPECTED_REPLY, 15_000);
+    const reopenedInSession = await askReply(ASK_PROMPT_TEXT, 15_000);
     const bodyInSession = await page.locator("body").innerText().catch(() => "");
     check(
       "63 streamed answer survives switching to a new question and reopening the thread",
@@ -316,7 +330,7 @@ try {
     const persistedRowBtn = page.locator(`.thread-row[data-thread-id="${threadId}"] button.thread`);
     await persistedRowBtn.waitFor({ state: "visible", timeout: T });
     await persistedRowBtn.click();
-    const reopenedAfterRestart = await waitAgentText(page, ASK_EXPECTED_REPLY, 20_000);
+    const reopenedAfterRestart = await askReply(ASK_PROMPT_TEXT, 20_000);
     const bodyAfterRestart = await page.locator("body").innerText().catch(() => "");
     const sawThreadRead = traffic.sentMethods.includes("thread/read") || traffic.sentMethods.includes("thread/resume");
     check(
@@ -339,6 +353,41 @@ try {
     check("6895 a refusal and a stale success do not answer the current Ask turn",
       previous.length === 1 && previous[0].trim() === ASK_EXPECTED_REPLY
       && current.length === 1 && current[0].trim() !== ASK_EXPECTED_REPLY);
+
+    // The model streams the exact words and then fails. The page keeps the words in a failed turn.
+    const errored = "ERRORED_ASK_6895";
+    await ask(errored);
+    const turnOf = (question) => page.locator(".turn", {
+      has: page.locator(".item.user").and(page.getByText(question, { exact: true })),
+    });
+    await turnOf(errored).locator(".turn-error").waitFor({ state: "visible" });
+    const erroredText = await turnOf(errored).locator(".item.agent").allInnerTexts();
+    check("6895 a failed turn that shows the exact words is not an answer",
+      erroredText.length === 1 && erroredText[0].trim() === ASK_EXPECTED_REPLY
+      && await completedAskAnswer(page, errored).count() === 0,
+      `shown=${JSON.stringify(erroredText)}`);
+
+    // An error that names a turn after it completed: the turn keeps its status and shows the error.
+    const lateError = "LATE_ERROR_ASK_6895";
+    await send(lateError, ASK_EXPECTED_REPLY);
+    await page.evaluate((params) => window.dispatchEvent(new MessageEvent("message", {
+      origin: "ragon-web",
+      data: { channel: "work://message", payload: { method: "error", params } },
+    })), {
+      ...traffic.completedTurn,
+      willRetry: false,
+      error: { message: "a late error", codexErrorInfo: null, additionalDetails: null },
+    });
+    await turnOf(lateError).and(page.locator(".turn-completed")).locator(".turn-error").waitFor({ state: "visible" });
+    check("6895 a completed turn with an error is not an answer",
+      await completedAskAnswer(page, lateError).count() === 0);
+
+    const taken = [];
+    for (const question of [rejected, errored, lateError]) {
+      if (await askReply(question, 1_500)) taken.push(question);
+    }
+    check("6895 the answer waits accept only their own question's exact answer",
+      taken.length === 0 && Boolean(await askReply(ASK_PROMPT_TEXT, 1_500)), `taken=${taken.join(",") || "none"}`);
   } else {
     check(
       "63 real app-server asked mock model with Ask prompt and created per-question ask folder",

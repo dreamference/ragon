@@ -7,6 +7,8 @@ when the release check sets the variables below; without them they skip.
   composer sends a message and shows the streamed answer, which survives a reload.
 * Candidate Ask: RAGON_ASK_ENGINE_PORT, RAGON_E2E_RAGON and RAGON_E2E_PLAYWRIGHT_DIR
   start a fresh packaged web process with real accounts and the resident loopback engine.
+* The same driver against a scripted model (RAGON_E2E_RAGON and RAGON_E2E_PLAYWRIGHT_DIR, no
+  engine): a refusal and a failed turn that show the word are no answer.
 * Row 64, RAGON_ASK_CONF_ARGS: the arguments of `scripts/ask_conformance_run.py` (the seeded
   node, its values, log and model proxy), run against the built release in a browser; the
   observations are then judged by `scripts/ask_conformance.py` and every `linux:browser` row
@@ -17,11 +19,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import socket
 import subprocess
 import sys
+import threading
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -42,7 +47,7 @@ def _node() -> str:
 
 
 def _chat(
-    url: str, login: str, modules: str, *, user: tuple[str, str] | None = None
+    url: str, login: str, modules: str, *extra: str, user: tuple[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     credentials = ["--password-stdin"] if user else ["--login", login]
     return subprocess.run(
@@ -54,6 +59,7 @@ def _chat(
             "--modules",
             modules,
             *credentials,
+            *extra,
         ],
         input=json.dumps(user) if user else None,
         capture_output=True,
@@ -92,6 +98,98 @@ def test_the_web_composer_sends_and_shows_an_ask_turn_that_survives_a_reload(
         run = _chat(url, login, modules)
     assert run.returncode == 0, run.stdout[-600:] + run.stderr[-600:]
     assert "answer survives a reload" in run.stdout
+
+
+class _AskPeer(BaseHTTPRequestHandler):
+    """A model that answers the chat driver's question as `server.outcome` says."""
+
+    def log_message(self, *_args: object) -> None:
+        pass
+
+    def _send(self, kind: str, body: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body.encode())))
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def do_GET(self) -> None:
+        model = {
+            "id": "stub-ask-model",
+            "object": "model",
+            "owned_by": "ci",
+            "max_model_len": 32768,
+        }
+        self._send("application/json", json.dumps({"object": "list", "data": [model]}))
+
+    def do_POST(self) -> None:
+        sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        users = [item for item in sent.get("input", []) if item.get("role") == "user"]
+        asked = re.search(r"the single word (\w+) and nothing else", json.dumps(users[-1:]))
+        word = asked[1] if asked else "none"
+        outcome = self.server.outcome
+        text = f"I cannot answer with {word}" if outcome == "refusal" else word
+        message = {"type": "message", "role": "assistant", "id": "msg-1"}
+        done = {"type": "output_text", "text": text}
+        events = [
+            {"type": "response.created", "response": {"id": "resp-1"}},
+            {
+                "type": "response.output_item.added",
+                "item": {**message, "content": [{"type": "output_text", "text": ""}]},
+            },
+            {"type": "response.output_text.delta", "delta": text},
+        ]
+        if outcome == "error":
+            # `invalid_prompt` ends the turn at once; other codes are retried.
+            error = {"code": "invalid_prompt", "message": "the model failed after its text"}
+            events.append({"type": "response.failed", "response": {"id": "resp-1", "error": error}})
+        else:
+            usage = {"input_tokens": 12, "output_tokens": 6, "total_tokens": 18}
+            events += [
+                {"type": "response.output_item.done", "item": {**message, "content": [done]}},
+                {"type": "response.completed", "response": {"id": "resp-1", "usage": usage}},
+            ]
+        self._send(
+            "text/event-stream",
+            "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events),
+        )
+        if asked:
+            self.server.answered.append(text)
+
+
+@pytest.mark.installed_binary
+@pytest.mark.parametrize("outcome", ["exact", "refusal", "error"])
+def test_the_chat_driver_accepts_only_a_completed_exact_answer(
+    outcome: str, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row 63 driver against the packaged web server and a scripted model.
+
+    The word in a refusal, or in a turn that failed, is on the page and is no answer.
+    """
+    modules = os.environ.get("RAGON_E2E_PLAYWRIGHT_DIR", "")
+    if not (os.environ.get("RAGON_E2E_RAGON") and modules):
+        if os.environ.get("RAGON_E2E_REQUIRE") == "1":
+            pytest.fail("RAGON_E2E_REQUIRE=1 needs RAGON_E2E_RAGON and RAGON_E2E_PLAYWRIGHT_DIR")
+        pytest.skip("needs RAGON_E2E_RAGON and RAGON_E2E_PLAYWRIGHT_DIR")
+    peer = ThreadingHTTPServer(("127.0.0.1", 0), _AskPeer)
+    peer.outcome, peer.answered = outcome, []
+    threading.Thread(target=peer.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", f"http://127.0.0.1:{peer.server_address[1]}")
+        stack = request.getfixturevalue("accounts_stack")
+        limit = () if outcome == "exact" else ("--answer-timeout", "20")
+        run = _chat(stack["base"], "", modules, *limit, user=("alice", PASSWORD))
+    finally:
+        peer.shutdown()
+        peer.server_close()
+    said = run.stdout[-600:] + run.stderr[-600:]
+    assert peer.answered, f"the model was never asked the driver's question: {said}"
+    if outcome == "exact":
+        assert run.returncode == 0, said
+        assert "answer survives a reload" in run.stdout
+    else:
+        assert run.returncode == 1, said
+        assert "did not complete with the exact answer" in run.stdout, said
 
 
 @pytest.mark.installed_binary

@@ -4,7 +4,7 @@
 // sign-in link, types into the composer and reads what the page shows.
 //
 //   node scripts/qa/web_ask_chat_drive.mjs --url URL --modules DIR --login "COMMAND printing a
-//        one-time sign-in link" [--word WORD]
+//        one-time sign-in link" [--word WORD] [--answer-timeout SECONDS]
 //   exit 0 and a final {"ok": true} line when the answer appears and survives the reload; exit 1
 //   with the first failed step otherwise. The prompt asks the model to answer with WORD.
 import { randomBytes } from "node:crypto";
@@ -16,9 +16,10 @@ import { resolve } from "node:path";
 
 const arg = name => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
 const url = arg("--url"), modules = arg("--modules"), login = arg("--login"), word = arg("--word") || randomBytes(8).toString("hex").toUpperCase();
+const answerTimeout = Number(arg("--answer-timeout") || 180) * 1000;
 const passwordStdin = process.argv.includes("--password-stdin");
-if (!url || !modules || (!login && !passwordStdin)) {
-  console.error("usage: --url URL --modules DIR (--login COMMAND or --password-stdin) [--word WORD]");
+if (!url || !modules || !(answerTimeout > 0) || (!login && !passwordStdin)) {
+  console.error("usage: --url URL --modules DIR (--login COMMAND or --password-stdin) [--word WORD] [--answer-timeout SECONDS]");
   process.exit(2);
 }
 const { chromium } = createRequire(resolve(modules, "package.json"))("playwright");
@@ -60,7 +61,7 @@ try {
   };
   await composer.fill(question);
   await page.locator(".composer button.send").click();
-  if (!(await exactAnswer(180_000))) throw ours("the submitted Ask turn did not complete with the exact answer");
+  if (!(await exactAnswer(answerTimeout))) throw ours("the submitted Ask turn did not complete with the exact answer");
   say({ step: "answer streamed" });
   const selected = page.locator(".thread-row.selected");
   const thread = await selected.getAttribute("data-thread-id");
