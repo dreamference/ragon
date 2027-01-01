@@ -983,7 +983,8 @@ pub fn exact_run(
             let (launcher, java_home) = tools.scip_java.clone()?;
             // Gradle and Maven write their output into the project, which is read-only here: the
             // build runs in a copy of the tracked sources in scratch (as §6.2 does for codex/).
-            let copy = scratch.join("src");
+            let staging = scratch.join("src");
+            let (source, copy) = build_copy_paths(repo, target, &root_dir, &staging)?;
             let m2 = home.join(".m2/repository");
             let gradle_caches = home.join(".gradle/caches");
             let maven = root_dir.join("pom.xml").is_file()
@@ -1014,7 +1015,7 @@ pub fn exact_run(
             );
             let command = format!(
                 "{copy_sources} && cd {copy} && {wrappers} && {launcher} index --output {out}{build_args} {convert}",
-                copy_sources = copy_sources(repo, &root_dir, &copy),
+                copy_sources = copy_sources(repo, &source, &staging),
                 copy = sh_quote(&copy.to_string_lossy()),
                 launcher = sh_quote(&launcher.to_string_lossy()),
                 out = sh_quote(&raw_file.to_string_lossy()),
@@ -1069,7 +1070,7 @@ pub fn exact_run(
                     .into_iter()
                     .filter(|p| p.is_dir()),
             );
-            read_only.extend(git_dirs(&root_dir));
+            read_only.extend(git_dirs(&source));
             (
                 command,
                 env,
@@ -1080,7 +1081,8 @@ pub fn exact_run(
         }
         "scip-dotnet" => {
             let (dotnet_root, dll) = tools.scip_dotnet.clone()?;
-            let copy = scratch.join("src");
+            let staging = scratch.join("src");
+            let (source, copy) = build_copy_paths(repo, target, &root_dir, &staging)?;
             let packages = home.join(".nuget/packages");
             // Restore only from the user's package folder, read-only, into a folder in scratch:
             // no feed on the network is configured, so nothing can be fetched.
@@ -1104,7 +1106,7 @@ pub fn exact_run(
                 "{copy_sources} && printf '%s' {config} > {nuget_config} && cd {copy} \
                  && ( {dotnet} restore {file} --configfile {nuget_config} || {dotnet} restore {file} /p:EnableWindowsTargeting=true --configfile {nuget_config} ) \
                  && {dotnet} {dll} index {file} --working-directory {copy} --output {out} --skip-dotnet-restore --exclude '**/obj/**' --exclude '**/bin/**' {convert}",
-                copy_sources = copy_sources(repo, &root_dir, &copy),
+                copy_sources = copy_sources(repo, &source, &staging),
                 config = sh_quote(&config),
                 nuget_config = sh_quote(&nuget_config.to_string_lossy()),
                 copy = sh_quote(&copy.to_string_lossy()),
@@ -1148,7 +1150,7 @@ pub fn exact_run(
                 this.parent().unwrap().to_path_buf(),
             ];
             read_only.extend(Some(packages).filter(|p| p.is_dir()));
-            read_only.extend(git_dirs(&root_dir));
+            read_only.extend(git_dirs(&source));
             (
                 command,
                 env,
@@ -1211,6 +1213,28 @@ pub fn exact_run(
 /// run is recorded `failed: offline`.
 const WRAPPER_DIST: &str = r#"wrapper_dist() { name=$(sed -n 's#^distributionUrl=.*/\([^/]*\)\.zip[[:space:]]*$#\1#p' "$1" 2>/dev/null | head -n 1); [ -n "$name" ] || return 0; for n in "$name" "${name%-bin}"; do if [ -d "$2/$n" ]; then [ -f "$3/$n/.copied" ] || { rm -rf "$3/$n" && mkdir -p "$3" && cp -a "$2/$n" "$3/$n" && : > "$3/$n/.copied"; }; return 0; fi; done; if command -v "$5" >/dev/null 2>&1; then rm -f "$4"; fi; return 0; }"#;
 
+/// Stage the trusted Git tree so relative build inputs can reach sibling modules. Build from
+/// the selected module within that tree, keeping index paths relative to the module.
+fn build_copy_paths(
+    repo: &Repo,
+    target: &Target,
+    root_dir: &Path,
+    staging: &Path,
+) -> Option<(PathBuf, PathBuf)> {
+    let source = if repo.is_git {
+        repo.root.join(&target.submodule)
+    } else {
+        root_dir.to_path_buf()
+    };
+    let module = root_dir.strip_prefix(&source).ok()?;
+    let workdir = if module.as_os_str().is_empty() {
+        staging.to_path_buf()
+    } else {
+        staging.join(module)
+    };
+    Some((source, workdir))
+}
+
 /// The shell step that copies a root's sources into `copy` for an indexer that builds the project
 /// and so writes into it: the files git tracks (no build output, no secrets the user left
 /// untracked), or, outside git, everything but the usual build and dependency directories.
@@ -1223,7 +1247,9 @@ fn copy_sources(repo: &Repo, root_dir: &Path, copy: &Path) -> String {
         sh_quote(&copy.to_string_lossy()),
     );
     let list = if repo.is_git {
-        format!("git -C {root} ls-files -z > {files} && tar -C {root} --null -T {files} -cf -")
+        // A gitlink names a directory. Only copy the listed paths, without descending into
+        // a different checkout.
+        format!("git -C {root} ls-files -z > {files} && tar -C {root} --no-recursion --null -T {files} -cf -")
     } else {
         format!("tar -C {root} --exclude=./target --exclude=./build --exclude=./bin --exclude=./obj --exclude=./node_modules --exclude=./.gradle -cf - .")
     };
@@ -1985,7 +2011,7 @@ mod tests {
         assert!(
             script.contains(&format!(
                 "cd {}",
-                sh_quote(&java.spec.scratch.join("src").to_string_lossy())
+                sh_quote(&java.spec.scratch.join("src/jvm").to_string_lossy())
             )),
             "{script}"
         );
@@ -2052,7 +2078,7 @@ mod tests {
         );
         assert!(
             script.contains(&sh_quote(
-                &dotnet.spec.scratch.join("src/App.csproj").to_string_lossy()
+                &dotnet.spec.scratch.join("src/net/App.csproj").to_string_lossy()
             )),
             "{script}"
         );
@@ -2067,7 +2093,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #7057: the scratch copy omits tracked sibling build inputs"]
     fn nested_java_and_dotnet_plans_keep_in_repo_siblings() {
         let (dir, repo) = make_repo(&[
             ("parent/pom.xml", "<project/>"),
