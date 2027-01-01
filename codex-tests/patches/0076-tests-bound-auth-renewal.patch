@@ -1,7 +1,7 @@
 diff --git a/codex-rs/exec/tests/suite/auth_env.rs b/codex-rs/exec/tests/suite/auth_env.rs
 --- a/codex-rs/exec/tests/suite/auth_env.rs
 +++ b/codex-rs/exec/tests/suite/auth_env.rs
-@@ -195 +195,84 @@ async fn exec_bootstrap_rejects_redirected_oauth_and_cloud_policy() -> anyhow::R
+@@ -195 +195,83 @@ async fn exec_bootstrap_rejects_redirected_oauth_and_cloud_policy() -> anyhow::R
  }
 +
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -76,10 +76,9 @@ diff --git a/codex-rs/exec/tests/suite/auth_env.rs b/codex-rs/exec/tests/suite/a
 +        .filter(|request| request.url.path() == "/oauth/token")
 +        .count();
 +    let questions = question.requests().len();
-+    // Startup makes four sign-in managers (one in exec, three in the in-process app server), and
-+    // each may renew once.
++    // Startup makes four sign-in managers, one in exec and three in the in-process app server.
 +    assert!(
-+        (1..=4).contains(&renewals) && questions == 1 && output.status.success(),
++        renewals == 1 && questions == 1 && output.status.success(),
 +        "renewals: {renewals}, questions sent: {questions}, {}: {}",
 +        output.status,
 +        String::from_utf8_lossy(&output.stderr)
@@ -89,7 +88,7 @@ diff --git a/codex-rs/exec/tests/suite/auth_env.rs b/codex-rs/exec/tests/suite/a
 diff --git a/codex-rs/login/tests/suite/auth_refresh.rs b/codex-rs/login/tests/suite/auth_refresh.rs
 --- a/codex-rs/login/tests/suite/auth_refresh.rs
 +++ b/codex-rs/login/tests/suite/auth_refresh.rs
-@@ -390,2 +390,72 @@ async fn auth_refreshes_when_access_token_is_near_expiry() -> Result<()> {
+@@ -390,2 +390,132 @@ async fn auth_refreshes_when_access_token_is_near_expiry() -> Result<()> {
 
 +#[serial_test::serial(auth_env)]
 +#[tokio::test]
@@ -158,6 +157,66 @@ diff --git a/codex-rs/login/tests/suite/auth_refresh.rs b/codex-rs/login/tests/s
 +    // A refused token is renewed at once.
 +    ctx.auth_manager.refresh_token().await?;
 +    assert_eq!(server.received_requests().await.unwrap().len(), 2);
++    Ok(())
++}
++
++#[serial_test::serial(auth_env)]
++#[tokio::test]
++async fn a_manager_made_after_a_renewal_does_not_renew_again() -> Result<()> {
++    skip_if_no_network!(Ok(()));
++
++    // (age of the last renewal in seconds, renewals by a new manager). A negative age is what a
++    // clock that was set back sees.
++    for (age, renewals) in [(5, 0), (120, 1), (-3600, 1)] {
++        let server = MockServer::start().await;
++        Mock::given(method("POST"))
++            .and(path("/oauth/token"))
++            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
++                "access_token": access_token_with_expiration(Utc::now() + Duration::seconds(3)),
++                "refresh_token": "new-refresh-token",
++            })))
++            .mount(&server)
++            .await;
++        let ctx = RefreshTokenTestContext::new(&server).await?;
++        let expiring = access_token_with_expiration(Utc::now() + Duration::seconds(1));
++        ctx.write_auth(&AuthDotJson {
++            auth_mode: Some(AuthMode::Chatgpt),
++            openai_api_key: None,
++            tokens: Some(build_tokens(&expiring, INITIAL_REFRESH_TOKEN)),
++            last_refresh: Some(Utc::now() - Duration::seconds(age)),
++            agent_identity: None,
++            personal_access_token: None,
++            bedrock_api_key: None,
++            bedrock_access_keys: None,
++        })
++        .await?;
++        let later = AuthManager::shared(
++            ctx.codex_home.path().to_path_buf(),
++            /*enable_codex_api_key_env*/ false,
++            AuthCredentialsStoreMode::File,
++            /*forced_chatgpt_workspace_id*/ None,
++            /*chatgpt_base_url*/ None,
++            AuthKeyringBackendKind::default(),
++            codex_login::test_support::transport_default_auth_route_config(),
++        )
++        .await;
++
++        for _ in 0..3 {
++            later.auth().await;
++        }
++        assert_eq!(
++            server.received_requests().await.unwrap().len(),
++            renewals,
++            "last renewal {age} seconds ago"
++        );
++
++        // A refused token is renewed at once.
++        later.refresh_token().await?;
++        assert_eq!(
++            server.received_requests().await.unwrap().len(),
++            renewals + 1
++        );
++    }
 +    Ok(())
 +}
 +
