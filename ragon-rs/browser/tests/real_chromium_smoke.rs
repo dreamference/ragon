@@ -463,19 +463,44 @@ fn look_up_browser() -> Option<PathBuf> {
         let path = PathBuf::from(explicit);
         return path.is_file().then_some(path);
     }
+    find_system_browser(Path::new("/"))
+}
+
+fn find_system_browser(root: &Path) -> Option<PathBuf> {
     [
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-        "/snap/bin/chromium",
-        "/usr/bin/google-chrome-stable",
-        "/usr/bin/google-chrome",
-        "/usr/bin/brave-browser",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "usr/bin/chromium",
+        "usr/bin/chromium-browser",
+        "snap/bin/chromium",
+        "usr/bin/google-chrome-stable",
+        "usr/bin/google-chrome",
+        "usr/bin/brave-browser",
+        "Applications/Chromium.app/Contents/MacOS/Chromium",
+        "Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     ]
     .iter()
-    .map(PathBuf::from)
+    .map(|name| root.join(name))
     .find(|p| p.is_file())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "bug #5151: the smoke tests select the confined Snap launcher"]
+fn a_snap_launcher_is_not_a_smoke_test_browser() {
+    let root = tempfile::tempdir().unwrap();
+    let snap = root.path().join("snap/bin/chromium");
+    std::fs::create_dir_all(snap.parent().unwrap()).unwrap();
+    std::fs::write(&snap, "#!/bin/sh\nexec /usr/bin/snap run chromium\n").unwrap();
+    assert_eq!(find_system_browser(root.path()), None);
+
+    let wrapper = root.path().join("usr/bin/chromium-browser");
+    std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+    std::fs::write(&wrapper, "#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n").unwrap();
+    assert_eq!(find_system_browser(root.path()), None);
+
+    let browser = root.path().join("snap/chromium/current/usr/lib/chromium-browser/chrome");
+    std::fs::create_dir_all(browser.parent().unwrap()).unwrap();
+    std::fs::write(&browser, b"\x7fELF").unwrap();
+    assert_eq!(find_system_browser(root.path()), Some(browser));
 }
 
 /// A script that runs `real` with `outside.test` and `control.test` mapped to the loopback (no hosts-file change).
