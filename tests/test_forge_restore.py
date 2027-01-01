@@ -287,6 +287,7 @@ def test_turning_the_forge_on_is_refused_while_the_old_first_node_answers(
     assert finished_setup["hooks"] == []
 
 
+@pytest.mark.xfail(strict=True, raises=OSError, reason="bug #6919: restore fixture reaches host Docker")
 def test_the_paired_node_that_holds_the_backup_restores_and_stays_the_forge(
     machine,
     person,
@@ -301,6 +302,12 @@ def test_the_paired_node_that_holds_the_backup_restores_and_stays_the_forge(
     assert ForgeSettings.role() == "record" and ForgeSettings.enabled()
     assert ForgeSettings.state()["previous_record"] == OLD
     machine["systemctl"].clear()
+
+    def host_docker(cls, arguments, timeout):
+        assert arguments[:3] == ["inspect", "--type", "container"]
+        return subprocess.CompletedProcess(arguments, 0, "host-container\ntrue\n/foreign/data\n", "")
+
+    monkeypatch.setattr(ForgeContainer, "docker", classmethod(host_docker))
     ForgeService.rebind()
     ForgeService.start_units()
     assert not any("disable" in call for call in machine["systemctl"]), "it is not retired again"
