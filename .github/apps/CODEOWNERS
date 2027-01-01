@@ -3649,3 +3649,4 @@
 /runs/6908.sh @dreamference/desktop
 
 /tests/test_test_times.py @dreamference/release
+/scripts/test_times.py @dreamference/release
