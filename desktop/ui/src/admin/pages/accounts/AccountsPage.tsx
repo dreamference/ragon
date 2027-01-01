@@ -33,10 +33,14 @@ import {
   roleRequest,
   stopKeyRequest,
   stopTargetRequest,
+  limitsDraft,
+  savedLimits,
+  unsavedLimitEdits,
   userLimitsRequest,
   type AccountEntry,
   type AccountsSnapshot,
   type GroupEdits,
+  type LimitEdits,
   type OpenInviteEntry,
   type RegularKeyEntry,
 } from "./accounts";
@@ -369,20 +373,8 @@ export function AccountsPage({
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const initialSelectedEntry = initialSelectedUser && initialSnapshot
-    ? initialSnapshot.users.find(u => u.username === initialSelectedUser)
-    : undefined;
   const [resetChannel, setResetChannel] = useState("");
-  const [limitsSessions, setLimitsSessions] = useState(
-    initialSelectedEntry?.limits.sessions !== null && initialSelectedEntry?.limits.sessions !== undefined
-      ? String(initialSelectedEntry.limits.sessions)
-      : "",
-  );
-  const [limitsTokens, setLimitsTokens] = useState(
-    initialSelectedEntry?.limits.tokensPerDay !== null && initialSelectedEntry?.limits.tokensPerDay !== undefined
-      ? String(initialSelectedEntry.limits.tokensPerDay)
-      : "",
-  );
+  const [limitEdits, setLimitEdits] = useState<LimitEdits>({ username: initialSelectedUser ?? "" });
   const [groupName, setGroupName] = useState("");
   const [groupEdits, setGroupEdits] = useState<GroupEdits>({ ticks: {} });
   const [stopKind, setStopKind] = useState<"device" | "session">("device");
@@ -394,26 +386,12 @@ export function AccountsPage({
 
   const [links, setLinks] = useState<LinkEntry[]>([]);
   const linksListed = catalogue.some(entry => entry.id === "node.sso.links");
-  function syncPersonLimits(entry: AccountEntry | undefined) {
-    setLimitsSessions(
-      entry?.limits.sessions !== null && entry?.limits.sessions !== undefined
-        ? String(entry.limits.sessions)
-        : "",
-    );
-    setLimitsTokens(
-      entry?.limits.tokensPerDay !== null && entry?.limits.tokensPerDay !== undefined
-        ? String(entry.limits.tokensPerDay)
-        : "",
-    );
-  }
-
-  function selectPerson(username: string | null, source: AccountsSnapshot | undefined | null = snapshot) {
+  function selectPerson(username: string | null) {
     setSelectedUser(username);
     setResetChannel("");
     setStopTarget("");
     setStopKind("device");
-    const entry = username && source ? source.users.find(u => u.username === username) : undefined;
-    syncPersonLimits(entry);
+    setLimitEdits({ username: username ?? "" });
   }
 
   const refresh = useCallback(() => run(async () => {
@@ -442,6 +420,18 @@ export function AccountsPage({
   useLayoutEffect(() => drawOnReach("accounts", "node.user.limits", (_, row) => drawLimits.current(row)), []);
   const checkStatus = <CheckStatus id="accounts" check={check} retry={refresh} failure={text.unreadable} pending={text.loading} stale />;
 
+  /** A save counts as saved even if the list cannot be read after it, so the next save does not send it again. */
+  function acknowledgeLimits(sent: Request["inputs"]) {
+    const account = snapshot?.users.find(u => u.username === sent.name);
+    if (!account) return;
+    const saved = savedLimits(account.limits, sent);
+    setSnapshot(prev => prev && {
+      ...prev,
+      users: prev.users.map(u => (u.username === account.username ? { ...u, limits: savedLimits(u.limits, sent) } : u)),
+    });
+    setLimitEdits(prev => unsavedLimitEdits(prev, account.username, saved));
+  }
+
   async function execute(item: Pending, proof?: string) {
     const asked = required;
     const currentSelected = selectedUser;
@@ -469,6 +459,7 @@ export function AccountsPage({
           setMessage(summary);
           setProblem("");
           if (item.request.action === "node.group.set") setGroupEdits({ ticks: {} });
+          if (item.request.action === "node.user.limits") acknowledgeLimits(item.request.inputs);
           if (clearSelectedUser) {
             selectPerson(null);
           }
@@ -487,12 +478,7 @@ export function AccountsPage({
               .catch(() => setLinks([]));
           }
           if (activeSelectedUser) {
-            const updated = next.users.find(u => u.username === activeSelectedUser);
-            if (!updated) {
-              selectPerson(null, next);
-            } else {
-              syncPersonLimits(updated);
-            }
+            if (!next.users.some(u => u.username === activeSelectedUser)) selectPerson(null);
           }
         },
         onRefreshFailed() {
@@ -607,6 +593,7 @@ export function AccountsPage({
       const effTok = selectedAccount.effectiveLimits.tokensPerDay === null
         ? text.unlimited
         : String(selectedAccount.effectiveLimits.tokensPerDay);
+      const limits = limitsDraft(selectedAccount.limits, limitEdits);
       const chats = selectedAccount.channels.map(ch => ch.kind).join(", ") || text.noneValue;
       const hasDevicesOrSessions = selectedAccount.devices.length > 0 || selectedAccount.sessions.length > 0;
       const targetOptions = stopKind === "device"
@@ -659,18 +646,18 @@ export function AccountsPage({
           <form onSubmit={event => {
             event.preventDefault();
             try {
-              const req = userLimitsRequest(node.id, selectedAccount.username, usernames, selectedAccount.limits, limitsSessions, limitsTokens);
+              const req = userLimitsRequest(node.id, selectedAccount.username, usernames, selectedAccount.limits, limits.sessions, limits.tokensPerDay);
               dispatch(find("node.user.limits"), req);
             } catch {
               setProblem(text.failed);
             }
           }}>
-            <label>{text.maxSessions} <input {...askAnchor("accounts", "node.user.limits.sessions")} type="number" min={0} max={64} value={limitsSessions}
+            <label>{text.maxSessions} <input {...askAnchor("accounts", "node.user.limits.sessions")} type="number" min={0} max={64} value={limits.sessions}
               data-admin-control="accounts.person-max-sessions"
-              onChange={e => setLimitsSessions(e.target.value)} /></label>
-            <label>{text.maxTokens} <input {...askAnchor("accounts", "node.user.limits.tokensPerDay")} type="number" min={0} max={100_000_000} value={limitsTokens}
+              onChange={e => { const sessions = e.target.value; setLimitEdits(prev => ({ ...prev, sessions })); }} /></label>
+            <label>{text.maxTokens} <input {...askAnchor("accounts", "node.user.limits.tokensPerDay")} type="number" min={0} max={100_000_000} value={limits.tokensPerDay}
               data-admin-control="accounts.person-max-tokens"
-              onChange={e => setLimitsTokens(e.target.value)} /></label>
+              onChange={e => { const tokensPerDay = e.target.value; setLimitEdits(prev => ({ ...prev, tokensPerDay })); }} /></label>
             <button disabled={busy} data-admin-control="accounts.person-save-limits">{text.saveLimits}</button>
           </form>
         </section>}

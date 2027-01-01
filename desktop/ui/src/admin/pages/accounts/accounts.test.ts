@@ -15,7 +15,9 @@ import {
   parseAccountsSnapshot,
   removedUserRequest,
   resetRequest,
+  savedLimits,
   stopKeyRequest,
+  unsavedLimitEdits,
   userLimitsRequest,
 } from "./accounts";
 
@@ -192,6 +194,17 @@ describe("A32 + A53 Accounts page and production bindings", () => {
     expect(() => groupSetRequest(MEMBER, "Bad Group", undefined, { ticks: { ana: true } }, ["ana"])).toThrow();
     expect(() => userLimitsRequest(MEMBER, "ana", ["ana"], { sessions: null, tokensPerDay: null }, "99", "")).toThrow();
     expect(() => removedUserRequest(MEMBER, "node.user.purge", "missing", [])).toThrow();
+  });
+
+  it("a save takes only the limits it sent out of the person's unsaved edits (bug #6916)", () => {
+    const saved = savedLimits({ sessions: 3, tokensPerDay: 5000 }, { name: "bob", sessions: 4 });
+    expect(saved).toEqual({ sessions: 4, tokensPerDay: 5000 });
+    expect(savedLimits(saved, { name: "bob", tokensPerDay: null })).toEqual({ sessions: 4, tokensPerDay: null });
+    expect(unsavedLimitEdits({ username: "bob", sessions: "4", tokensPerDay: "6000" }, "bob", saved)).toEqual({ username: "bob", tokensPerDay: "6000" });
+    // Typed again while the save ran, emptied while it ran, or typed for somebody else.
+    expect(unsavedLimitEdits({ username: "bob", sessions: "3" }, "bob", saved)).toEqual({ username: "bob", sessions: "3" });
+    expect(unsavedLimitEdits({ username: "bob", sessions: "" }, "bob", saved)).toEqual({ username: "bob", sessions: "" });
+    expect(unsavedLimitEdits({ username: "ana", sessions: "4" }, "bob", saved)).toEqual({ username: "ana", sessions: "4" });
   });
 
   it("F12 + F14: renders Invite with two-role explanation above People table, shared toolbar with paging, person detail view, and named sections preserving #639 removal controls", async () => {

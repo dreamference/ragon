@@ -237,7 +237,7 @@ describe("Admin Accounts page buttons", () => {
   const alerts = () => Array.from(host.querySelectorAll("[role=alert]")).map(el => el.textContent).join(" ");
   const bobLimits = (state: State) => state.people.find(p => p.username === "bob")!.limits;
 
-  it.fails("does not send a saved limit again when the list could not be read after the save (bug #6916)", async () => {
+  it("does not send a saved limit again when the list could not be read after the save (bug #6916)", async () => {
     const state = bobWithLimits();
     const n = await open(state);
     await select("bob");
@@ -261,7 +261,7 @@ describe("Admin Accounts page buttons", () => {
     expect(n.received[2]).toEqual({ action: "node.user.limits", inputs: { name: "bob", sessions: 3 } });
   });
 
-  it.fails("keeps an unsaved limit, and only that one, when another action reads the list again (bug #6916)", async () => {
+  it("keeps an unsaved limit, and only that one, when another action reads the list again (bug #6916)", async () => {
     const state = { ...bobWithLimits(), invites: [{ id: "inv1", role: "user" as const }] };
     const n = await open(state);
     await select("bob");

@@ -342,6 +342,30 @@ function parseOptionalInt(raw: string, max: number): number | undefined {
   return n;
 }
 
+/** What the person form changed: the limits typed in for this person and not saved yet. */
+export interface LimitEdits { username: string; sessions?: string; tokensPerDay?: string }
+
+/** The limits the person form shows: the saved ones, with the edits on top. */
+export function limitsDraft(saved: LimitPair, edits: LimitEdits) {
+  return {
+    sessions: edits.sessions ?? String(saved.sessions ?? ""),
+    tokensPerDay: edits.tokensPerDay ?? String(saved.tokensPerDay ?? ""),
+  };
+}
+
+/** A person's limits after the node accepted a save: the sent ones, and the others as last read. */
+export function savedLimits(before: LimitPair, sent: Inputs): LimitPair {
+  return { ...before, ...Object.fromEntries(["sessions", "tokensPerDay"].filter(key => key in sent).map(key => [key, sent[key]])) };
+}
+
+/** The edits a save leaves: those typed for somebody else, or changed again while it ran. */
+export function unsavedLimitEdits(edits: LimitEdits, username: string, saved: LimitPair): LimitEdits {
+  if (edits.username !== username) return edits;
+  const left = (raw: string | undefined, value: number | null) =>
+    (raw !== undefined && (raw.trim() ? Number(raw) : null) === value ? undefined : raw);
+  return { username, sessions: left(edits.sessions, saved.sessions), tokensPerDay: left(edits.tokensPerDay, saved.tokensPerDay) };
+}
+
 /** Sends only the limits that were changed: one left out stays as it is, null clears it. */
 export function userLimitsRequest(
   node: string,
