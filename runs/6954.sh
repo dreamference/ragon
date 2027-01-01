@@ -10,6 +10,8 @@ if [[ -z ${RUN_CODEX_WORKSPACE:-} ]]; then
     RUN_CODEX_WORKSPACE=$fixture/src/codex-rs
 fi
 cmp "$RUN_REPO/ragon-rs/browser/src/ext_broker.rs" "$RUN_CODEX_WORKSPACE/ragon/browser/src/ext_broker.rs"
+contract=contracts/ragon-rs-automations/v1/browser-denial-result.json
+cmp "$RUN_REPO/$contract" "$RUN_CODEX_WORKSPACE/$contract"
 test_name=ext_broker::tests::a_dead_socket_inherited_across_a_fork_is_still_stale_and_replaced
 cargo test --manifest-path "$RUN_CODEX_WORKSPACE/Cargo.toml" --jobs "${CARGO_BUILD_JOBS:-4}" \
     --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" -p ragon-browser --lib "$test_name" -- --exact \
