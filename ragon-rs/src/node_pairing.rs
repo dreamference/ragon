@@ -1418,11 +1418,12 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     // Linux or Mac node answers through its `ragon-admin`; a Windows node (no ragon-admin) through
     // its own `ragon node`. Each is tried in turn; the one that reported the id also authorises.
     let mut found: Option<(String, String, &'static str)> = None;
+    let mut ssh_error = None;
     for (id_command, authorize_command) in PAIR_REMOTE_COMMANDS {
         let ask_id = |own_connection: &[&str]| {
             let mut login = ragon_safegit::programs::start("ssh");
             login.args(own_connection).args(login_options(&known, PENDING_ALIAS, port, "accept-new"));
-            login.arg("-n").arg(target).arg(id_command).stderr(Stdio::null()).output()
+            login.arg("-n").arg(target).arg(id_command).output()
         };
         let Ok(mut out) = ask_id(&[]) else { return 1 };
         if crate::node_pair_ends::broken_off() {
@@ -1437,6 +1438,12 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
             }
             out = again;
         }
+        if out.status.code() == Some(crate::night_send::SSH_FAILED) {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if let Some(line) = stderr.lines().rev().map(str::trim).find(|line| !line.is_empty()) {
+                ssh_error = Some(line.chars().filter(|ch| !ch.is_control()).collect::<String>());
+            }
+        }
         if let Some((id, name)) = parse_node_answer(&String::from_utf8_lossy(&out.stdout)) {
             if out.status.success() {
                 found = Some((id, name, authorize_command));
@@ -1445,7 +1452,10 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
         }
     }
     let Some((id, name, authorize_command)) = found else {
-        eprintln!("{host} did not report a node id (is Ragon installed there?).");
+        match ssh_error {
+            Some(error) => eprintln!("{error}"),
+            None => eprintln!("{host} did not report a node id (is Ragon installed there?)."),
+        }
         return 1;
     };
     let (id, name) = (id.as_str(), name.as_str());

@@ -40,7 +40,6 @@ fn node_help_lists_request_only_when_enabled() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #5323: node pair discards the SSH connection error"]
 fn node_pair_reports_ssh_failure() {
     use std::os::unix::fs::PermissionsExt;
 
