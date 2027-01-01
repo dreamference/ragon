@@ -769,7 +769,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6125: losing the runner leaves the command tree alive"]
     fn killing_parent_runner_terminates_contained_child_tree() {
         use std::io::ErrorKind;
         use std::net::{TcpListener, TcpStream};

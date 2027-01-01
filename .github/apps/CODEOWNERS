@@ -131,6 +131,8 @@
 /runs/6159.sh @dreamference/agent
 /runs/6618.sh @dreamference/nodes
 /runs/4694.sh @dreamference/agent
+/runs/6125.ps1 @dreamference/agent
+/runs/6125.sh @dreamference/agent
 /runs/6771.sh @dreamference/release
 /runs/6762.sh @dreamference/web
 /runs/6763.sh @dreamference/nodes

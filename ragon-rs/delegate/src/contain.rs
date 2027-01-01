@@ -1,17 +1,20 @@
 //! A command and everything it started, ended together.
 //!
 //! A program that ends may leave others running, in a session of their own too. [`Contained`] ends
-//! them and says so only when none is left:
+//! them and says so only when none is left. They end too when this process ends first, killed or not:
 //!
 //! - Linux: a small supervisor stands between this process and the command. It adopts whatever
 //!   loses its parent (`PR_SET_CHILD_SUBREAPER`), so when it has no child any more, nothing is left.
-//! - Windows: the command starts inside a Job Object, before its first instruction.
+//!   The kernel tells it when this process ends (`PR_SET_PDEATHSIG`).
+//! - Windows: the command starts inside a Job Object, before its first instruction. The system ends
+//!   what is in the job when its last handle closes, and only this process has one.
 //! - macOS: the kernel numbers processes in the order they start, never uses a number again, and
 //!   keeps with each the number of the one that started it, also when that one has ended
 //!   (`p_puniqueid`, "set on fork/spawn, doesn't change if reparented"). [`family`] looks at every
 //!   process there is: the run is over when each one younger than the command is shown to come from
 //!   another. One whose origin is lost is an error. One that cannot be read counts as young, unless
-//!   it was there before the command, with the same start.
+//!   it was there before the command, with the same start. A [`guard`] ends the family when this
+//!   process ends first.
 //! - Other systems give no such proof: nothing is started there.
 //!
 //! What a service of the system starts when asked (systemd, a container engine) is no child of the
@@ -37,6 +40,9 @@ pub struct Contained {
     job: job::Job,
     #[cfg(target_os = "macos")]
     family: family::Family,
+    /// Stops when this is dropped.
+    #[cfg(target_os = "macos")]
+    _guard: guard::Guard,
 }
 
 impl Contained {
@@ -71,11 +77,12 @@ impl Contained {
         // Both ends close at an exec, so the command never holds one.
         let (quiet, says) = io::pipe()?;
         let fd = says.as_raw_fd();
+        let runner = std::process::id() as libc::pid_t;
         cmd.configure(|cmd| {
             cmd.process_group(0);
             // SAFETY: `supervise` only makes system calls, which is what a forked child may do.
             unsafe {
-                cmd.pre_exec(move || supervisor::supervise(fd));
+                cmd.pre_exec(move || supervisor::supervise(fd, runner));
             }
         });
         let child = cmd.spawn()?;
@@ -119,7 +126,7 @@ mod supervisor {
     ///
     /// # Safety
     /// Only for `pre_exec`: one thread, no allocation, system calls alone.
-    pub unsafe fn supervise(quiet: c_int) -> io::Result<()> {
+    pub unsafe fn supervise(quiet: c_int, runner: libc::pid_t) -> io::Result<()> {
         unsafe {
             let mut wake: libc::sigset_t = std::mem::zeroed();
             let mut before: libc::sigset_t = std::mem::zeroed();
@@ -127,10 +134,16 @@ mod supervisor {
             libc::sigaddset(&mut wake, libc::SIGTERM);
             libc::sigaddset(&mut wake, libc::SIGCHLD);
             let own = libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+            let term = libc::signal(libc::SIGTERM, libc::SIG_DFL);
             if libc::sigprocmask(libc::SIG_BLOCK, &wake, &mut before) != 0
+                || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) != 0
                 || libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0
             {
                 return Err(io::Error::last_os_error());
+            }
+            // It may have ended before the signal was asked for.
+            if libc::getppid() != runner {
+                return Err(io::Error::from_raw_os_error(libc::EPIPE));
             }
             let command = libc::fork();
             if command < 0 {
@@ -138,6 +151,7 @@ mod supervisor {
             }
             if command == 0 {
                 libc::signal(libc::SIGCHLD, own);
+                libc::signal(libc::SIGTERM, term);
                 libc::sigprocmask(libc::SIG_SETMASK, &before, null_mut());
                 return Ok(());
             }
@@ -262,8 +276,10 @@ impl Contained {
         });
         let before = family::Before::now()?;
         let mut child = cmd.spawn()?;
-        match family::Family::of(child.id() as i32, before) {
-            Ok(family) => Ok(Self { child, family }),
+        let held = family::Family::of(child.id() as i32, before)
+            .and_then(|family| Ok((guard::Guard::of(&family)?, family)));
+        match held {
+            Ok((_guard, family)) => Ok(Self { child, family, _guard }),
             Err(e) => {
                 // SAFETY: the group is the one this command was started in.
                 unsafe {
@@ -319,6 +335,107 @@ impl Contained {
     }
 }
 
+/// Ends a command's family when this process ends first, on macOS, which has no signal for that and
+/// no job: a forked child that only waits for it.
+#[cfg(target_os = "macos")]
+mod guard {
+    use std::ffi::c_int;
+    use std::io;
+    use std::ptr::null_mut;
+
+    use super::family::{Family, unique};
+
+    /// Processes looked at in one pass, and processes of the family kept in mind.
+    const PROCESSES: usize = 16 * 1024;
+
+    pub struct Guard(libc::pid_t);
+
+    impl Guard {
+        pub fn of(family: &Family) -> io::Result<Self> {
+            // The child must not allocate: it is forked from a process with other threads.
+            let mut pids = vec![0i32; PROCESSES];
+            let mut ours = vec![0u64; PROCESSES];
+            ours[0] = family.own;
+            let runner = std::process::id() as libc::pid_t;
+            // SAFETY: the child makes system calls only, then `_exit`.
+            match unsafe { libc::fork() } {
+                -1 => Err(io::Error::last_os_error()),
+                0 => unsafe { wait_and_end(runner, &mut pids, &mut ours) },
+                guard => Ok(Self(guard)),
+            }
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            // SAFETY: this process's own child, waited for only here.
+            unsafe {
+                libc::kill(self.0, libc::SIGKILL);
+                while libc::waitpid(self.0, null_mut(), 0) < 0
+                    && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+                {}
+            }
+        }
+    }
+
+    /// # Safety
+    /// Only in a freshly forked child: system calls alone.
+    unsafe fn wait_and_end(runner: libc::pid_t, pids: &mut [i32], ours: &mut [u64]) -> ! {
+        let pause = |milliseconds: i64| {
+            let time = libc::timespec { tv_sec: 0, tv_nsec: milliseconds * 1_000_000 };
+            // SAFETY: a plain system call.
+            unsafe { libc::nanosleep(&time, null_mut()) };
+        };
+        unsafe {
+            // What ends the runner's terminal or its group leaves this process alone.
+            libc::setsid();
+            // It holds no pipe open: others wait for their ends.
+            for fd in 0..65536 {
+                libc::close(fd);
+            }
+            while libc::getppid() == runner {
+                pause(50);
+            }
+            let mut known = 1;
+            // What a process starts while it is killed is met in the next pass: the system keeps
+            // who started it.
+            for _ in 0..super::ENDS.as_millis() / 5 {
+                if !end_known(pids, ours, &mut known) {
+                    break;
+                }
+                pause(5);
+            }
+            libc::_exit(0)
+        }
+    }
+
+    /// Kills each process that is in `ours` or was started by one that is; `false` when there was none.
+    unsafe fn end_known(pids: &mut [i32], ours: &mut [u64], known: &mut usize) -> bool {
+        let bytes = size_of_val(pids) as c_int;
+        // SAFETY: the buffer is as long as said.
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        let mut met = false;
+        for pid in pids.iter().take(usize::try_from(n).unwrap_or(0)) {
+            if *pid <= 0 {
+                continue;
+            }
+            let Some(found) = unique(*pid) else { continue };
+            let is_known = ours[..*known].contains(&found.id);
+            if !is_known && !ours[..*known].contains(&found.parent) {
+                continue;
+            }
+            if !is_known && *known < ours.len() {
+                ours[*known] = found.id;
+                *known += 1;
+            }
+            met = true;
+            // SAFETY: a signal to one process, just seen to be of the family.
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
+        met
+    }
+}
+
 /// The processes a command started, on macOS.
 #[cfg(target_os = "macos")]
 mod family {
@@ -330,10 +447,10 @@ mod family {
     /// `struct proc_uniqidentifierinfo`.
     #[repr(C)]
     #[derive(Default)]
-    struct Unique {
+    pub struct Unique {
         program: [u8; 16],
-        id: u64,
-        parent: u64,
+        pub id: u64,
+        pub parent: u64,
         versions: [i32; 2],
         reserved: [u64; 2],
     }
@@ -353,7 +470,7 @@ mod family {
 
     pub struct Family {
         /// The number of the command.
-        own: u64,
+        pub own: u64,
         before: Before,
         /// Who started whom, of the processes seen that are younger than the command.
         parents: HashMap<u64, u64>,
@@ -361,7 +478,7 @@ mod family {
 
     /// The number of the process `pid` and of the one that started it. One that has ended and was
     /// not waited for has them too.
-    fn unique(pid: i32) -> Option<Unique> {
+    pub fn unique(pid: i32) -> Option<Unique> {
         const PROC_PIDUNIQIDENTIFIERINFO: i32 = 17;
         const ENDED_TOO: u64 = 1;
         let mut found = Unique::default();
@@ -569,6 +686,12 @@ mod job {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            job: *mut c_void,
+            class: i32,
+            info: *const c_void,
+            size: u32,
+        ) -> i32;
         fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
         fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
         fn QueryInformationJobObject(
@@ -596,6 +719,22 @@ mod job {
         terminated: u32,
     }
 
+    /// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Limits {
+        times: [i64; 2],
+        flags: u32,
+        working_set: [usize; 2],
+        active_processes: u32,
+        affinity: usize,
+        classes: [u32; 2],
+        io: [u64; 6],
+        memory: [usize; 4],
+    }
+    #[cfg(target_pointer_width = "64")]
+    const _: () = assert!(size_of::<Limits>() == 144);
+
     pub struct Job(*mut c_void);
 
     impl Job {
@@ -609,6 +748,15 @@ mod job {
                     return Err(io::Error::last_os_error());
                 }
                 let job = Self(handle);
+                // This process has the only handle: when it ends, the system ends the job.
+                const EXTENDED_LIMITS: i32 = 9;
+                const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+                let limits = Limits { flags: KILL_ON_JOB_CLOSE, ..Limits::default() };
+                let size = size_of::<Limits>() as u32;
+                let info = (&raw const limits).cast();
+                if SetInformationJobObject(handle, EXTENDED_LIMITS, info, size) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
                 if AssignProcessToJobObject(handle, process) == 0 {
                     return Err(io::Error::last_os_error());
                 }
