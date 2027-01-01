@@ -145,7 +145,9 @@ test("the packaged Work chat shows the browser result and honors both decisions 
       await opened.getByText(/^Page snapshot/).click({ timeout: 60_000 });
       await expect(opened.locator(".browser-page-text").filter({ hasText: fact })).toBeVisible();
       const outputs = () => node!.requests.slice(requestStart).map(lastCallOutput);
-      expect(outputs().some((result) => result.includes(fact))).toBe(true);
+      await expect.poll(() => outputs().some((result) => result.includes(fact)), {
+        timeout: 60_000,
+      }).toBe(true);
 
       const approval = page.locator(".browser-approval");
       await expect(approval).toBeVisible({ timeout: 60_000 });
