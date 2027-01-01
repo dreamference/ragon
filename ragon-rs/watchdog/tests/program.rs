@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -277,6 +277,7 @@ fn the_program_alerts_and_serves_its_page_with_no_other_service() {
     node.switch(true, "off");
     wait_for("the test alert", || !node.sent().is_empty());
     page_says("administrators reached: 1");
+    println!("watchdog test page is ready");
     let sent = node.sent();
     assert_eq!(sent.len(), 1);
     assert!(sent[0].starts_with("PUT /_matrix/client/v3/rooms/%21ada%3Anode/send/m.room.message/"));
@@ -325,6 +326,40 @@ fn the_program_alerts_and_serves_its_page_with_no_other_service() {
     );
     wait_for("the waiting alert", || node.sent().len() == 2);
     assert!(node.sent()[1].contains("/rooms/%21bea%3Anode/"));
+}
+
+/// Reproduce two independent program test runs on the same host.
+#[test]
+#[ignore = "bug #5143: concurrent test runs share the status port"]
+fn two_program_test_runs_can_share_a_host() {
+    fn program_test() -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args([
+            "--exact",
+            "the_program_alerts_and_serves_its_page_with_no_other_service",
+            "--nocapture",
+        ]);
+        command
+    }
+
+    let mut first = Running(program_test().stdout(Stdio::piped()).spawn().unwrap());
+    let mut stdout = BufReader::new(first.0.stdout.take().unwrap());
+    assert!(
+        (&mut stdout)
+            .lines()
+            .any(|line| line.unwrap().contains("watchdog test page is ready")),
+        "the first watchdog never served its page"
+    );
+    let second = program_test().output().unwrap();
+    let mut remaining = String::new();
+    stdout.read_to_string(&mut remaining).unwrap();
+    assert!(first.0.wait().unwrap().success(), "{remaining}");
+    assert!(
+        second.status.success(),
+        "second program test:\n{}\n{}",
+        String::from_utf8_lossy(&second.stdout),
+        String::from_utf8_lossy(&second.stderr)
+    );
 }
 
 /// What is checked is the record itself, and another file could be put behind a link.
