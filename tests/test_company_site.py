@@ -71,8 +71,7 @@ def test_subnets_are_routed_and_the_firewall_logs_what_it_drops() -> None:
         drop("forward", at["node"], at["staff-1"], 22),
         drop("router", at["staff-1"], at["staff-1"].rsplit(".", 1)[0] + ".1", 22),
     ]
-    tcp = [line for line in seen["drops"] if line["protocol"] == "tcp"]
-    assert sorted(tcp, key=str) == sorted(expected, key=str)
+    assert sorted(seen["drops"], key=str) == sorted(expected, key=str)
 
 
 def test_multicast_does_not_pass_between_two_computers_of_one_subnet() -> None:

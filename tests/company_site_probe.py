@@ -64,13 +64,13 @@ def connect(address: str, port: int) -> None:
         print("null")
 
 
-def drops(enough: int) -> list[dict[str, Any]]:
-    """The firewall's log, once it has `enough` different drops or five seconds have passed."""
+def drops(enough: int, protocol: str = "tcp") -> list[dict[str, Any]]:
+    """The protocol's different drops in the log, once there are `enough` or five seconds have passed."""
     end = time.monotonic() + 5
     while True:
         lines = Path(site.DROPS).read_text().splitlines()
         unique = sorted({tuple(json.loads(line).items()) for line in lines}, key=str)
-        seen = [dict(pairs) for pairs in unique]
+        seen = [drop for drop in map(dict, unique) if drop["protocol"] == protocol]
         if len(seen) >= enough or time.monotonic() > end:
             return seen
         time.sleep(0.1)
@@ -129,7 +129,7 @@ def multicast() -> dict[str, Any]:
     for address, text in ((MDNS[0], "to the group"), (ADDRESS["staff-2"], "to the computer")):
         subprocess.run(inside("staff-1", "say", address, text), check=True)
     heard, _ = listener.communicate(timeout=30)
-    return {"address": ADDRESS, "heard": heard.splitlines(), "drops": drops(3)}
+    return {"address": ADDRESS, "heard": heard.splitlines(), "drops": drops(1, "udp")}
 
 
 def fetch(host: str, authority: str) -> None:
