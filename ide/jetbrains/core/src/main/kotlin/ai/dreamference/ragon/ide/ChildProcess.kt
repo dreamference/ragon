@@ -210,21 +210,11 @@ class ChildProcess(
     }
 
     /**
-     * Ends the child and everything it started, found by their parent relation from its process id, never by a name. A
-     * configured `ragon` may be a script (`.cmd` on Windows): ending only its shell would leave what the shell started.
+     * Ends the child and everything it started. A configured `ragon` may be a script (`.cmd` on Windows): ending only
+     * its shell would leave what the shell started.
      */
-    private fun end(child: Process) {
-        // Listed before the child goes: afterwards what it started has another parent, or none that can be followed.
-        val started = child.toHandle().descendants().toList()
-        child.destroyForcibly()
-        for (handle in started) {
-            val more = handle.descendants().toList()
-            handle.destroyForcibly()
-            more.forEach { it.destroyForcibly() }
-        }
-    }
+    private fun end(child: Process) = endTree(child.toHandle())
 }
-
 
 /** Deliver whole frames only. Bytes after an oversized fragment cannot become a separate message. */
 internal fun readFrames(input: InputStream, limit: Int, deliver: (String) -> Unit): Boolean {
