@@ -658,6 +658,8 @@ fn check_staged_versions(session: &Session, tree: &str) -> Result<(), String> {
     // A branch without a commit has no HEAD to compare with.
     let head = git_text(&session.checkout, &["rev-parse", "--verify", "--quiet", "HEAD"]);
     let staged = changed(head.as_deref().unwrap_or(&session.base))?;
+    #[cfg(test)]
+    tests::reached("first read");
     if staged.is_empty() {
         return Ok(());
     }
@@ -788,6 +790,8 @@ fn remove_locked(session: &Session) -> Result<Option<String>, String> {
 /// Leaves other contents of the session folder in place. Git worktree prune would affect
 /// every missing worktree in the repository, so remove only this checkout.
 fn remove_unregistered(session: &Session) -> Option<String> {
+    #[cfg(test)]
+    tests::reached("destroy");
     unpin_receipts(session);
     let checkout = session.checkout.to_string_lossy();
     // Asked while the checkout is there: it is what tells where a moved repository is.
@@ -1366,6 +1370,8 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
         Err(err) => return (vec![format!("Not discarded: {err}.")], 1),
     }
     if in_place {
+        #[cfg(test)]
+        tests::reached("destroy");
         // Not `reset --hard`: that would move whatever branch is checked out. The session's own
         // branch, whose commits are kept above, is the one that goes back to the base.
         let reset = git(&session.checkout, &["checkout", "-q", "-f", "-B", &session.branch, &session.base], None)
@@ -3164,6 +3170,101 @@ mod tests {
         let (listed, _) = command(&home, &repo, "list", false);
         assert_staged_stays(&fixture, &session, &listed);
         commit_frees(&fixture, &session);
+    }
+
+    thread_local! {
+        /// What a test does when this thread reaches a named point of the code above, once.
+        static AT: std::cell::RefCell<Option<(&'static str, Box<dyn FnOnce()>)>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn reached(point: &str) {
+        let due = AT.with_borrow_mut(|at| at.take_if(|(wanted, _)| *wanted == point));
+        if let Some((_, act)) = due {
+            act();
+        }
+    }
+
+    type Answer = std::rc::Rc<std::cell::RefCell<Option<Output>>>;
+
+    /// Another git process that stages `late.py` at `point`, a file the work tree never has; its answer.
+    fn stage_late_at(point: &'static str, fixture: &Fixture, session: &Session) -> Answer {
+        let text = fixture.home().join("late.txt");
+        std::fs::write(&text, "late\n").unwrap();
+        let blob = run_git(&fixture.repo(), &["hash-object", "-w", &text.to_string_lossy()]);
+        let entry = format!("100644,{blob},late.py");
+        let checkout = session.checkout.clone();
+        let answer = Answer::default();
+        let told = answer.clone();
+        let act = move || {
+            let output = std::process::Command::new("git").current_dir(&checkout).args(["update-index", "--add", "--cacheinfo", &entry]).output();
+            *told.borrow_mut() = Some(output.unwrap());
+        };
+        AT.set(Some((point, Box::new(act))));
+        answer
+    }
+
+    /// What the other process staged is not lost: git refused it there, or the checkout's index still has it.
+    fn assert_late_not_lost(session: &Session, answer: &Answer, case: &str) {
+        let answer = answer.borrow_mut().take().unwrap_or_else(|| panic!("{case}: the point was not reached"));
+        if answer.status.success() {
+            let kept = session.checkout.is_dir() && run_git(&session.checkout, &["ls-files", "late.py"]) == "late.py";
+            assert!(kept, "{case}: a version that was staged without an error is gone");
+        } else {
+            let why = String::from_utf8_lossy(&answer.stderr);
+            assert!(why.contains("index.lock"), "{case}: {why}");
+        }
+    }
+
+    const POINTS: [&str; 2] = ["first read", "destroy"];
+
+    #[test]
+    #[ignore = "bug #5949"]
+    fn discard_loses_nothing_that_another_process_stages_meanwhile() {
+        for point in POINTS {
+            for first in [None, Some("staged\n")] {
+                let fixture = Fixture::new("late-discard");
+                let session = session_with_staged(&fixture, first.unwrap_or("def login():\n    return False\n"), first);
+                let answer = stage_late_at(point, &fixture, &session);
+                let (lines, code) = discard_by_id(&fixture, &session);
+                assert_late_not_lost(&session, &answer, &format!("{point}, {first:?}: {lines:?}"));
+                assert_eq!((code, session.home.exists()), (0, false), "{lines:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #5949"]
+    fn discard_from_inside_loses_nothing_that_another_process_stages_meanwhile() {
+        for point in POINTS {
+            for first in [None, Some("staged\n")] {
+                let fixture = Fixture::new("late-inside");
+                let session = session_with_staged(&fixture, first.unwrap_or("def login():\n    return False\n"), first);
+                std::fs::write(session.checkout.join("new.py"), "new\n").unwrap();
+                let answer = stage_late_at(point, &fixture, &session);
+                let (lines, code) = command(&fixture.home(), &session.checkout, "discard", true);
+                assert_late_not_lost(&session, &answer, &format!("{point}, {first:?}: {lines:?}"));
+                assert_eq!(code, 0, "{lines:?}");
+                // Back at the base, and the index is free again.
+                assert_eq!(run_git(&session.checkout, &["status", "--porcelain"]), "");
+                std::fs::write(session.checkout.join("new.py"), "new\n").unwrap();
+                run_git(&session.checkout, &["add", "new.py"]);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #5949"]
+    fn the_next_start_loses_nothing_that_another_process_stages_meanwhile() {
+        for point in POINTS {
+            let fixture = Fixture::new("late-start");
+            let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+            session.pid = u32::MAX - 1;
+            session.write().unwrap();
+            let answer = stage_late_at(point, &fixture, &session);
+            clean_up(&fixture.home(), &fixture.repo());
+            assert_late_not_lost(&session, &answer, point);
+            assert!(!session.home.exists(), "{point}");
+        }
     }
 
     /// A staged version that the work tree or a commit has too is kept by the discard itself.
