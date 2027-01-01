@@ -4,7 +4,7 @@ use ragon_advise::setup::{self, Setup};
 use ragon_advise::stub::{Mode, Stub};
 use serde_json::json;
 use ragon_advise::{Env, Event, run_hook};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ragon-advise-setup-{}-{name}", std::process::id()));
@@ -13,7 +13,7 @@ fn dir(name: &str) -> PathBuf {
     dir
 }
 
-fn state(dir: &PathBuf, json: &str) {
+fn state(dir: &Path, json: &str) {
     std::fs::write(dir.join("state.json"), json).unwrap();
 }
 
@@ -21,7 +21,7 @@ const PEER_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPEER\n";
 
 /// What `ragon-admin advisor setup` leaves: the pairing's key files, the CA file and `link.bind`.
 /// Returns the CA path (empty when `ca` is false).
-fn pairing(dir: &PathBuf, peer: &str, url: &str, ca: bool) -> String {
+fn pairing(dir: &Path, peer: &str, url: &str, ca: bool) -> String {
     let ca_file = if ca { dir.join("ca.pem").to_string_lossy().to_string() } else { String::new() };
     if ca {
         std::fs::write(&ca_file, "CA-PEM").unwrap();
@@ -35,12 +35,12 @@ fn pairing(dir: &PathBuf, peer: &str, url: &str, ca: bool) -> String {
 }
 
 /// The state of a finished setup; the CA is a native path, so on Windows it holds backslashes.
-fn installed(dir: &PathBuf, peer: &str, url: &str, ca_file: &str) {
+fn installed(dir: &Path, peer: &str, url: &str, ca_file: &str) {
     let recorded = json!({"installed": true, "half": 0, "peer": peer, "link": "1 ms", "url": url, "ca_file": ca_file});
     state(dir, &recorded.to_string());
 }
 
-fn install(dir: &PathBuf, url: &str, ca: bool) -> String {
+fn install(dir: &Path, url: &str, ca: bool) -> String {
     let ca_file = pairing(dir, "b", url, ca);
     installed(dir, "b", url, &ca_file);
     ca_file
