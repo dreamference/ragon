@@ -101,6 +101,7 @@ windows-sys = { version = "0.52", features = [
 ] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 ragon-telemetry-store = { path = "../telemetry-store" }
 # The bridge's own way to ask on the answers-only link (tests/answers_real.rs).
 ragon-signal = { path = "../signal" }
