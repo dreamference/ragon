@@ -147,3 +147,15 @@ describe("an old heartbeat with a filtered minutely rule (#6788)", () => {
     ]);
   });
 });
+
+it.fails("bug #7049: previews the next January slot after March", () => {
+  const result = previewRrule({
+    rrule: "FREQ=MINUTELY;BYMONTH=1",
+    timezone: "UTC",
+    createdAtMs: Date.parse("2025-01-01T00:00:00Z"),
+    afterMs: Date.parse("2026-03-01T00:00:00Z"),
+    limit: 1,
+  });
+
+  expect(result.occurrencesUtc).toEqual(["2027-01-01T00:00:00Z"]);
+});
