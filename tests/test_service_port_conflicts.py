@@ -767,6 +767,68 @@ def test_a_failed_start_stops_shared_units_only_as_the_last_gate(
     assert events == (["stop_accounts", "stop_web"] if stopped else [])
 
 
+class SharedUnitsStoppedError(AssertionError):
+    """Ending a gate took down services that should still be available."""
+
+
+_shared_units_xfail = pytest.mark.xfail(
+    strict=True, raises=SharedUnitsStoppedError, reason="bug #7062"
+)
+
+
+@pytest.mark.parametrize("operation", ["stop", "remove"])
+@pytest.mark.parametrize(
+    "docker_state",
+    [
+        pytest.param("another-gate", marks=_shared_units_xfail),
+        pytest.param("unknown", marks=_shared_units_xfail),
+        "last-gate",
+    ],
+)
+def test_explicit_gate_teardown_preserves_shared_units(monkeypatch, operation, docker_state):
+    """Stop or remove the requested gate and keep shared services while another may be running."""
+    from dreamference.accounts.accounts_service import AccountsService
+    from dreamference.node.gate_web_service import GateWebService
+    from dreamference.vllm_server.model_gate import ModelGate
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    port = 18001
+    engine = f"dreamference-vllm-{port}"
+    gate = ModelGate.container_name(port)
+    other_gate = ModelGate.container_name(8000)
+    other_containers = {other_gate} if docker_state == "another-gate" else set()
+    containers = {engine, gate} | other_containers
+    stopped = []
+    manager = VLLMServerManager()
+    monkeypatch.setattr(manager, "_disarm", lambda name: None)
+
+    for service in (AccountsService, GateWebService):
+        monkeypatch.setattr(service, "stop", classmethod(lambda cls: stopped.append(cls) or True))
+
+    def docker(command, **_):
+        if command[:2] == ["docker", "stop"] or command[:3] == ["docker", "rm", "-f"]:
+            containers.remove(command[-1])
+            return subprocess.CompletedProcess(command, 0, "", "")
+        assert command == ["docker", "ps", "--format", "{{.Names}}"]
+        if docker_state == "unknown":
+            return subprocess.CompletedProcess(command, 1, "", "daemon unavailable")
+        return subprocess.CompletedProcess(command, 0, "\n".join(sorted(containers)), "")
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    if operation == "stop":
+        assert manager.stop_server(port) is True
+    else:
+        manager.remove_server(port)
+
+    assert containers == other_containers
+    if docker_state == "last-gate":
+        assert stopped == [AccountsService, GateWebService]
+    elif stopped:
+        raise SharedUnitsStoppedError(
+            f"{docker_state}: stopped {[service.__name__ for service in stopped]}"
+        )
+
+
 @pytest.mark.skipif(sys.platform != "linux" or not socket.has_ipv6, reason="Linux IPv6 listeners")
 def test_gate_restart_allows_disjoint_v6only_listener():
     """Only the gate owns a listener that overlaps its IPv4 bind."""
