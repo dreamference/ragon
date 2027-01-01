@@ -191,6 +191,7 @@ def test_setup_recovers_unwritten_dropin_only_after_a_reboot(
         journal.write_text(json.dumps(saved))
     if scenario == "independent-drop-in":
         dropin.write_text(f"vm.{knob.name}=77\n")
+        dropin.chmod(0o644)
     live = "77\n" if scenario == "independent-live-value" else CURRENT
     knob.write_text(live)
 
