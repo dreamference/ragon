@@ -3576,5 +3576,5 @@
 /runs/6634.sh @dreamference/desktop
 /runs/5898.sh @dreamference/desktop
 /codex-patches/0104-ide-context-workspace-sockets.patch @dreamference/desktop
-/runs/4709.sh @dreamference/messengers
+/runs/4709.ps1 @dreamference/messengers
 /runs/4545.sh @dreamference/web
