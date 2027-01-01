@@ -3,6 +3,11 @@
 // every tab uses (through the primary the router lists every node's sessions); the cloud task is
 // one POST. Text is only ever put in with textContent.
 (function () {
+  if (new URLSearchParams(location.search).get("phone_retry") === "1") {
+    const clean = new URL(location.href);
+    clean.searchParams.delete("phone_retry");
+    history.replaceState(history.state, "", clean.href);
+  }
   const $ = (id) => document.getElementById(id);
   const APPROVALS = ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"];
   // The agent's other questions: this page has no form for them, so it says that the session waits.

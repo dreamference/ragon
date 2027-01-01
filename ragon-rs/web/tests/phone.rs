@@ -239,7 +239,6 @@ async fn remote_sessions_switch_gates_notifications_without_disabling_the_phone_
 const ROUTES: [&str; 3] = ["lan", "overlay", "internet"];
 
 #[tokio::test]
-#[ignore = "bug #5285: a phone opened cross-site never retries its Strict session cookie"]
 async fn a_cross_site_phone_document_retries_once_under_the_same_sign_in_guard() {
     let scratch = scratch("same-site-retry");
     let server = Server::new(config(&scratch.0, 3100)).unwrap();

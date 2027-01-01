@@ -1371,6 +1371,16 @@ if (state && sessionStorage.getItem('ragon-forge-return') !== state) {
             ));
             return secured(response);
         }
+        if path == "/phone" && request.method() == Method::GET
+            && matches!(header_str(headers, header::HeaderName::from_static("sec-fetch-site")), Some("cross-site" | "none"))
+            && header_str(headers, header::HeaderName::from_static("sec-fetch-mode")) == Some("navigate")
+            && header_str(headers, header::HeaderName::from_static("sec-fetch-dest")) == Some("document")
+            && !request.uri().query().is_some_and(|query| {
+                query.split('&').any(|item| item == "phone_retry=1")
+            })
+        {
+            return phone_signin_retry();
+        }
         // A browser paired before sign-in replaced pairing carries a device cookie that opens
         // nothing now: the sign-in page says why, once, and the cookie is cleared.
         let paired_before = auth::cookie(header_str(headers, header::COOKIE), auth::DEVICE_COOKIE).is_some()
@@ -1750,6 +1760,26 @@ fn phone_check(server: &Server, path: &str, headers: &HeaderMap, from_public: bo
         secured(json_response(StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::FORBIDDEN), json!({ "error": refusal.sentence() })))
     })?;
     Ok(route)
+}
+
+/// A committed document at the phone origin makes one same-site navigation. The second request
+/// still passes the ordinary sign-in and phone checks. Its query marker prevents another retry.
+fn phone_signin_retry() -> Response {
+    const PAGE: &str = r"<!doctype html>
+<meta charset=utf-8>
+<title>Sign in to Ragon</title>
+<p>Sign in to Ragon to open the phone page.</p>
+<script>
+const retry = new URL(location.href);
+retry.searchParams.set('phone_retry', '1');
+location.replace(retry.href);
+</script>";
+    const POLICY: &str = "default-src 'none'; script-src 'sha256-sz/SqMr0yiBIIuju0rr2r64EoEPTyxUy4u7X46Fl2bA='; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+    let mut response = html(StatusCode::UNAUTHORIZED, PAGE);
+    let policy = HeaderValue::from_static(POLICY);
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, policy.clone());
+    response.extensions_mut().insert(UiDocumentPolicy(policy));
+    secured(response)
 }
 
 async fn phone_page(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
