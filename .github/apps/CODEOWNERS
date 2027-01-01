@@ -3100,6 +3100,7 @@
 /runs/6854.sh @dreamference/quality
 
 /tests/test_migrated_rollout_paths.py             @dreamference/quality
+/tests/test_migrated_rollout_snapshot.py @dreamference/quality
 /ragon-rs/src/migrated_rollouts.rs                @dreamference/agent
 /runs/6358.sh                                     @dreamference/agent
 /runs/5950.sh @dreamference/desktop
