@@ -148,7 +148,6 @@ def test_a_node_restore_on_a_full_disk_puts_the_files_back(
     assert names(live) == ["node.toml", "primary.key"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6831: the seal leaves the copies beside the files")
 def test_a_sealed_move_leaves_no_copy_behind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

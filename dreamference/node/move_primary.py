@@ -1706,10 +1706,10 @@ class MovePrimary:
         """
         from dreamference.node.node_leave import NodeLeave
 
-        folder = cls.copy_dir(inputs)
+        cls.copy_dir(inputs)  # a bad move id is refused before anything changes
         NodeLeave.end_for_primary(cls.paths()["primaryKey"])
         pending = cls.switch_role()
-        shutil.rmtree(folder, ignore_errors=True)
+        cls.node_forget(inputs)
         return {"ok": True, "pending": pending}
 
     @staticmethod
