@@ -19,8 +19,9 @@ head=${RUN_HEAD:-$(git -C "$repo" rev-parse HEAD)}
 log=$(mktemp)
 cd "$repo/ragon-docs-rs"
 if cargo test --release --locked -j "${CARGO_BUILD_JOBS:-6}" --test index -- \
-    add_and_reindex_do_not_report_an_index_that_never_starts --exact >"$log" 2>&1 &&
-    grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored' "$log"; then
+    add_and_reindex_do_not_report_an_index_that_never_starts \
+    a_run_that_waited_for_the_lock_does_not_index_a_removed_collection --exact >"$log" 2>&1 &&
+    grep -q '^test result: ok\. 2 passed; 0 failed; 0 ignored' "$log"; then
     tail -n 6 "$log"
 else
     tail -n 30 "$log"

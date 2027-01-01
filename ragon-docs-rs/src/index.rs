@@ -258,6 +258,14 @@ pub fn run_with_lock_wait(
     if host::flock(&lock, wait_for_lock).is_err() {
         bail!("another ragon-docs index run is in progress");
     }
+    // `remove` takes no index lock: a collection removed during the wait must stay removed.
+    let reloaded;
+    let docs = if wait_for_lock {
+        reloaded = crate::collections::DocsToml::load()?;
+        &reloaded
+    } else {
+        docs
+    };
     let mut out = Vec::new();
     for collection in docs.enabled().filter(|c| only.is_none_or(|n| n == c.name)) {
         if let Some(reason) = quiet_hours::refusal_with_clock(&env.user_home, || env.host.utc_now())
