@@ -2912,7 +2912,7 @@
   {
    "id": "logs",
    "cli": "ragon-admin logs",
-   "help": "Tail the model server Docker container logs",
+   "help": "Tail server logs, inspect MCP logs or prune closed log archives",
    "route": {
     "operationId": "logs",
     "method": "GET",
@@ -16172,15 +16172,16 @@
   },
   {
    "path": "logs",
-   "help": "Tail the model server Docker container logs",
+   "help": "Tail server logs, inspect MCP logs or prune closed log archives",
    "options": [
     {
      "name": "target",
      "dest": "target",
-     "help": "server: model server container logs. mcp: the agent's MCP server lifecycle, read from ~/.ragon/logs_2.sqlite, or $CODEX_HOME (the TUI logs there, not to a file)",
+     "help": "server: model server container logs. mcp: the agent's MCP server lifecycle, read from ~/.ragon/logs_2.sqlite, or $CODEX_HOME. prune: enforce the diagnostics budget",
      "choices": [
       "server",
-      "mcp"
+      "mcp",
+      "prune"
      ]
     },
     {
