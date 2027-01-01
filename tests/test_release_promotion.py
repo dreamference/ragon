@@ -565,3 +565,166 @@ def test_prerelease_of_the_promoted_version_fails_with_a_message(tmp_path):
     assert "pre-release" in combined.lower() or "full version" in combined.lower()
     for forbidden in ("promote", "build", "release"):
         assert outcomes[forbidden] == "skipped"
+
+
+SERVED = [
+    "0.9.12",
+    pytest.param(
+        "0.9.13",
+        marks=pytest.mark.xfail(
+            strict=True, reason="bug #6786: the release files name one fixed version"
+        ),
+    ),
+]
+linux_only = pytest.mark.skipif(sys.platform == "win32", reason="bash release steps, run on Linux")
+
+
+def program(folder, name, body):
+    path = folder / name
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+
+
+def bash(command, cwd, version, **env):
+    return subprocess.run(
+        ["bash", *command],
+        cwd=cwd,
+        env={
+            **os.environ,
+            "PATH": f"{cwd}:{os.environ['PATH']}",
+            "GH_REPO": "dreamference/ragon",
+            "RELEASE_VERSION": version,
+            "CANDIDATE_SHA": "b" * 40,
+            "GITHUB_SHA": "b" * 40,
+            "GITHUB_OUTPUT": str(cwd / "outputs"),
+            **env,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def step_text(workflow, job, name):
+    [found] = [step for step in jobs(workflow)[job]["steps"] if step.get("name") == name]
+    return found["run"]
+
+
+@linux_only
+@pytest.mark.parametrize("version", SERVED)
+@pytest.mark.parametrize("phase", ["draft", "published"])
+def test_the_same_verifier_serves_a_version(tmp_path, version, phase):
+    """#6786: a second version needs no other copy of the release files."""
+    tag = f"v{version}" if phase == "published" else f"candidate-{version}-{'b' * 12}"
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "cli.gz").write_bytes(b"packaged")
+    manifest = f"{hashlib.sha256(b'packaged').hexdigest()}  cli.gz\n".encode()
+    (assets / "SHA256SUMS").write_bytes(manifest)
+    if phase == "published":
+        (assets / "SHA256SUMS.sig").write_bytes(b"detached")
+    draft = phase == "draft"
+    listing = {
+        "tag_name": tag,
+        "draft": draft,
+        "target_commitish": "b" * 40,
+        "assets": [{"name": f.name} for f in assets.iterdir()],
+    }
+    program(
+        tmp_path,
+        "gh",
+        'case "$*" in\n'
+        "  *matching-refs*) ;;\n"
+        f"  *commits/v{version}*) echo $CANDIDATE_SHA;;\n"
+        '  api*) echo "$LISTING";;\n'
+        f'  "release view {tag} "*) echo "$METADATA";;\n'
+        f'  "release download {tag} "*) cp assets/* "$7/";;\n'
+        "  *) exit 99;;\nesac\n",
+    )
+    done = bash(
+        [ROOT / "scripts/verify_promotion.sh", "resume", "download"],
+        tmp_path,
+        version,
+        PROVEN_SUMS=hashlib.sha256(manifest).hexdigest(),
+        LISTING=json.dumps([[listing]]),
+        METADATA=json.dumps({"targetCommitish": "b" * 40, "tagName": tag, "isDraft": draft}),
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "outputs").read_text() == f"phase={phase}\n"
+
+
+@linux_only
+@pytest.mark.parametrize("version", SERVED)
+def test_the_same_publish_step_names_a_version(tmp_path, version):
+    program(tmp_path, "gh", 'echo "$*" > published-as\n')
+    text = step_text("release-promote.yml", "publish", "Publish the verified draft")
+    done = bash(["-euo", "pipefail", "-c", text], tmp_path, version)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "published-as").read_text() == (
+        f"release edit candidate-{version}-{'b' * 12} --tag v{version} --target {'b' * 40} "
+        f"--title Ragon v{version} --draft=false --latest\n"
+    )
+
+
+@linux_only
+@pytest.mark.parametrize("version", SERVED)
+def test_the_same_engine_step_tags_a_version(tmp_path, version):
+    registry = ROOT / "ragon-rs/vectors/model-registry.json"
+    engine = json.loads(registry.read_text())["model"]["engines"]["ragon"]
+    (tmp_path / "ragon-rs/vectors").mkdir(parents=True)
+    (tmp_path / "ragon-rs/vectors/model-registry.json").write_bytes(registry.read_bytes())
+    (tmp_path / "published/assets").mkdir(parents=True)
+    # The script's own jq filter writes the file it compares with.
+    with (tmp_path / "published/assets/engine-images.json").open("w") as out:
+        query = ".model.engines.ragon | {engine_commit, images}"
+        subprocess.run(["jq", query, registry], stdout=out, check=True)
+    hip = engine["images"]["strix-halo-linux"].split("@")[1]
+    plain = engine["images"]["gb10"].split("@")[1]
+    program(
+        tmp_path,
+        "skopeo",
+        'case "$1" in\n'
+        '  copy) echo "$7" >> copied;;\n'
+        f'  inspect) case "$*" in *ragon-serve-hip:*) echo {hip};; *) echo {plain};; esac;;\n'
+        "  manifest-digest) cat;;\nesac\n",
+    )
+    done = bash(
+        [ROOT / "scripts/promote_engine_tags.sh", "publish"],
+        tmp_path,
+        version,
+        GH_TOKEN="none",
+        GITHUB_ACTOR="nobody",
+        RUNNER_TEMP=str(tmp_path),
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "copied").read_text().split() == [
+        f"docker://ghcr.io/dreamference/ragon-serve:{version}",
+        f"docker://ghcr.io/dreamference/ragon-serve-hip:{version}",
+    ]
+
+
+@linux_only
+@pytest.mark.parametrize("version", SERVED)
+def test_the_same_candidate_workflow_identifies_a_version(tmp_path, version):
+    """The identity step in a repository whose engine pins are of that version."""
+    engine = "c" * 40
+    (tmp_path / ".github").mkdir()
+    for name in ("macos", "windows"):
+        pin = {"version": version, "engine_commit": engine}
+        (tmp_path / f".github/release-engine-{name}.json").write_text(json.dumps(pin))
+    (tmp_path / ".github/release-advisor-spark.json").write_text(
+        json.dumps({"engine_commit": engine})
+    )
+    (tmp_path / "ragon-rs/vectors").mkdir(parents=True)
+    (tmp_path / "ragon-rs/vectors/model-registry.json").write_text(
+        json.dumps({"model": {"engines": {"ragon": {"engine_commit": engine}}}})
+    )
+    program(tmp_path, "git", f"echo '160000 commit {engine}\tragon-engine'\n")
+    program(tmp_path, "python3", 'echo "$*" > notes-of\n')
+    text = step_text(
+        "release-candidate.yml", "identity", "Require final engine pins and release notes"
+    )
+    done = bash(["-euo", "pipefail", "-c", text], tmp_path, version)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "outputs").read_text() == f"display={version}+g{'b' * 12}\n"
+    assert (tmp_path / "notes-of").read_text() == f"scripts/release_notes.py --version {version}\n"

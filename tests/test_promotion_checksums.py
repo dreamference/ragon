@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -166,18 +167,28 @@ def python3_on_windows(folder: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("absent", "stages"),
+    ("version", "absent", "stages"),
     [
-        (None, True),
-        (INTEL_APP, False),
-        ("Ragon-0.9.12-arm64-preview.dmg", False),
-        ("ragon-x86_64-apple-darwin.gz", False),
-        ("Ragon-Setup-0.9.12-x64.exe", False),
-        ("ragon-desktop-0.9.12-windows-x64.files", False),
-        ("ragon-aarch64-pc-windows-msvc.gz", False),
+        ("0.9.12", None, True),
+        ("0.9.12", INTEL_APP, False),
+        ("0.9.12", "Ragon-0.9.12-arm64-preview.dmg", False),
+        ("0.9.12", "ragon-x86_64-apple-darwin.gz", False),
+        ("0.9.12", "Ragon-Setup-0.9.12-x64.exe", False),
+        ("0.9.12", "ragon-desktop-0.9.12-windows-x64.files", False),
+        ("0.9.12", "ragon-aarch64-pc-windows-msvc.gz", False),
+        pytest.param(
+            "0.9.13",
+            None,
+            True,
+            marks=pytest.mark.xfail(
+                strict=True, reason="bug #6786: the release files name one fixed version"
+            ),
+        ),
     ],
 )
-def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, monkeypatch, absent, stages):
+def test_the_stage_step_misses_no_file_of_the_last_release(
+    tmp_path, monkeypatch, version, absent, stages
+):
     """scripts/stage_candidate.sh itself, GitHub replaced by the file names of v0.9.11.1.
 
     The switch that let 0.9.12 go out without its Intel Mac app is set, and changes nothing now.
@@ -191,14 +202,17 @@ def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, monkeypatch
     monkeypatch.setattr(Path, "write_text", write_with_windows_default)
     fixture = ROOT / "tests/fixtures/SHA256SUMS-v0.9.11.1"
     old = [row.split()[1] for row in fixture.read_text().splitlines()]
-    names = {name.replace("0.9.11.1", "0.9.12") for name in old}
+    names = {name.replace("0.9.11.1", version) for name in old}
     names |= {f"ragon-rescue-{arch}-unknown-linux-gnu.gz" for arch in ("aarch64", "x86_64")}
     for target in ("aarch64-apple-darwin", "x86_64-apple-darwin", TARGET):
         names |= {f"ragon-rescue-{target}.gz", f"ragon-telemetry-export-{target}.gz"}
-    names.add("ragon-desktop-0.9.12-windows-x64.files")
-    # 0.9.12 has no desktop app for Windows on Arm; v0.9.11.1 had one.
-    names.remove("Ragon-Setup-0.9.12-arm64.exe")
-    names |= {"ragon-sidecars-0.9.12-windows-x86_64.zip", "plugins-mirror.tar.zst"}
+    names.add(f"ragon-desktop-{version}-windows-x64.files")
+    if version == "0.9.12":
+        # The 0.9.12 candidate omits the Windows Arm desktop app.
+        names.remove(f"Ragon-Setup-{version}-arm64.exe")
+    else:
+        names.add(f"ragon-desktop-{version}-windows-arm64.files")
+    names |= {f"ragon-sidecars-{version}-windows-x86_64.zip", "plugins-mirror.tar.zst"}
     advisor = "ragon-glm53-pair-aarch64-unknown-linux-gnu.gz"
     assert absent is None or absent in names
     builds = tmp_path / "builds"
@@ -215,8 +229,12 @@ def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, monkeypatch
         for sums in builds.glob("*.sha256sums"):
             rows = sums.read_text().splitlines(keepends=True)
             sums.write_text("".join(row for row in rows if row.split()[1] != absent), newline="\n")
-    for folder in ("scripts", "ragon-rs"):
-        (tmp_path / folder).symlink_to(ROOT / folder)
+    (tmp_path / "ragon-rs").symlink_to(ROOT / "ragon-rs")
+    # A copy, so that the notes step reads the specs folder here: every version has notes in it.
+    shutil.copytree(ROOT / "scripts", tmp_path / "scripts")
+    (tmp_path / "specs").mkdir()
+    notes = ROOT / "specs/DREAMFERENCE_RELEASE_0.9.12.md"
+    shutil.copy(notes, tmp_path / f"specs/DREAMFERENCE_RELEASE_{version}.md")
     (tmp_path / "old-names").write_text("\n".join(old) + "\n", newline="\n")
     gh = tmp_path / "bin/gh"
     gh.parent.mkdir()
@@ -241,6 +259,7 @@ def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, monkeypatch
             **{k: v for k, v in os.environ.items() if k.upper() == "SYSTEMROOT"},
             "GITHUB_REPOSITORY": "example/project",
             "GITHUB_SHA": "a" * 40,
+            "RELEASE_VERSION": version,
             "WITHOUT_INTEL_APP": "true",
         },
         capture_output=True,
@@ -252,6 +271,9 @@ def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, monkeypatch
     assert (done.returncode == 0) == stages, done.stdout + done.stderr
     assert (tmp_path / "created").exists() == stages
     if stages:
-        assert (INTEL_APP in (tmp_path / "created").read_text()) == (absent is None)
+        created = (tmp_path / "created").read_text()
+        assert created.startswith(f"release create candidate-{version}-{'a' * 12} ")
+        assert f"--title Ragon {version}+g{'a' * 12} " in created
+        assert INTEL_APP.replace("0.9.12", version) in created
     else:
         assert f"Missing against v0.9.11.1: {absent}." in done.stdout
