@@ -882,6 +882,43 @@ fn persist(dir: &Path, primary: &Primary, kind: &str, identity: &str, chat: &str
 mod tests {
     use super::*;
 
+    /// Two `ragon pair` at once write the address and the authority of two primaries: whatever the
+    /// order, the bridge takes both from one of them. Here the other's authority lands last.
+    #[test]
+    fn a_primary_is_never_read_with_the_authority_of_another_pairing() {
+        let home = tempfile::tempdir().unwrap();
+        let (dir, keys) = (home.path().join("chat"), home.path().join(".config/dreamference"));
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("service-key"), "key").unwrap();
+        let authority = |pem| Some(Authority { pem, node_id: None });
+        write_primary(&dir, "https://a.test:8000", "a", authority(b"authority a")).unwrap();
+        write_primary(&dir, "https://b.test:8000", "b", authority(b"authority b")).unwrap();
+        std::fs::write(dir.join("primary-ca.pem"), "authority a").unwrap();
+        for primary in [Primary::load(&dir, home.path()), Primary::for_kakao(&dir, home.path())] {
+            let primary = primary.unwrap();
+            assert_eq!((primary.gate.as_str(), primary.ca_pem.as_deref()), ("https://b.test:8000", Some(&b"authority b"[..])));
+        }
+    }
+
+    /// A pairing that cannot write the new authority leaves the former setup whole, its bindings too.
+    #[test]
+    fn a_pairing_cut_short_leaves_the_former_primary_whole() {
+        let home = tempfile::tempdir().unwrap();
+        let (dir, ca) = (home.path().join("chat"), home.path().join("chat/primary-ca.pem"));
+        write_primary(&dir, "https://a.test:8000", "a", Some(Authority { pem: b"authority a", node_id: Some("a") })).unwrap();
+        std::fs::write(dir.join("bindings.json"), "{}").unwrap();
+        // A folder in the place of the file: no platform and no account can replace it.
+        std::fs::remove_file(&ca).unwrap();
+        std::fs::create_dir_all(ca.join("full")).unwrap();
+        write_primary(&dir, "https://b.test:8000", "b", Some(Authority { pem: b"authority b", node_id: Some("b") })).unwrap_err();
+        let primary = Primary::load(&dir, home.path()).unwrap();
+        assert_eq!(
+            (primary.gate.as_str(), primary.node_id.as_deref(), primary.ca_pem.as_deref()),
+            ("https://a.test:8000", Some("a"), Some(&b"authority a"[..]))
+        );
+        assert!(dir.join("bindings.json").exists());
+    }
+
     #[test]
     fn write_private_replaces_the_file_atomically() {
         let dir = tempfile::tempdir().unwrap();
