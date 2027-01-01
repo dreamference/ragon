@@ -138,7 +138,7 @@ fn history(args: Vec<String>) -> i32 {
     }
     let mut series = Vec::new();
     if let Some(db) = db.or_else(default_db).filter(|p| p.exists())
-        && let Ok(store) = Store::open(&db)
+        && let Ok(store) = Store::open_read_only(&db)
     {
         let to = now() + 1;
         for (name, points) in store.series(to - hours * 3600, to, hours * 30) {
@@ -172,7 +172,7 @@ fn metrics_history(args: Vec<String>) -> i32 {
         println!("{empty}");
         return 0;
     };
-    match Store::open(&db).and_then(|store| metrics::document(store.conn(), now(), days)) {
+    match Store::open_read_only(&db).and_then(|store| metrics::document(store.conn(), now(), days)) {
         Ok(doc) => {
             println!("{doc}");
             0
@@ -204,7 +204,7 @@ fn instrument_charts(args: Vec<String>) -> i32 {
         println!("{{}}");
         return 0;
     };
-    match Store::open(&db).and_then(|store| instruments::document(store.conn(), now(), days)) {
+    match Store::open_read_only(&db).and_then(|store| instruments::document(store.conn(), now(), days)) {
         Ok(doc) => {
             println!("{doc}");
             0
@@ -600,7 +600,7 @@ fn run_history(args: Vec<String>) -> i32 {
         eprintln!("no history at {}", db.display());
         return 1;
     }
-    let store = match Store::open(&db) {
+    let store = match Store::open_read_only(&db) {
         Ok(store) => store,
         Err(e) => {
             eprintln!("cannot open {}: {e}", db.display());

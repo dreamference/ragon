@@ -20,7 +20,6 @@ fn hold_rollback_journal_reader(db: &Path) -> Connection {
 }
 
 #[test]
-#[ignore = "bug #6952: the history commands try switching the database to WAL"]
 fn history_commands_read_without_switching_the_database_to_wal() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("monitor.sqlite");

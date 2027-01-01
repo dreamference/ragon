@@ -9,11 +9,11 @@ use crate::{
 };
 use crate::health_rules::Health;
 use crate::health_state::{FRESH_SECS, NodeState};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, params};
 use serde::Serialize;
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The database path relative to the node user's home.
 pub const DB_PATH: &str = ".local/share/dreamference/monitor/node/monitor.sqlite";
@@ -263,14 +263,40 @@ impl Store {
         Store::init(conn)
     }
 
+    /// Opens an existing database for queries without initializing it or changing its settings.
+    pub fn open_read_only(path: &Path) -> io::Result<Store> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(err)?;
+        Ok(Store {
+            conn,
+            cap_bytes: CAP_BYTES,
+        })
+    }
+
     /// An in-memory database, for tests.
     pub fn in_memory() -> io::Result<Store> {
         Store::init(Connection::open_in_memory().map_err(err)?)
     }
 
     fn init(conn: Connection) -> io::Result<Store> {
+        // SQLite can report BUSY immediately when changing journal modes, even with a busy timeout.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match conn.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL;") {
+                Ok(()) => break,
+                Err(e)
+                    if matches!(
+                        e.sqlite_error_code(),
+                        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+                    ) && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => return Err(err(e)),
+            }
+        }
         conn.execute_batch(
-            "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+            "PRAGMA synchronous=NORMAL;
              CREATE TABLE IF NOT EXISTS samples(ts INTEGER NOT NULL, item TEXT NOT NULL,
                  state TEXT NOT NULL, rank INTEGER NOT NULL, detail TEXT NOT NULL, vals TEXT NOT NULL);
              CREATE INDEX IF NOT EXISTS samples_item_ts ON samples(item, ts);
@@ -906,7 +932,6 @@ mod tests {
     use crate::fleet_alerts::{Class, Clock, Config, GROUP_SECS, Obs, Recipient, Timing};
 
     #[test]
-    #[ignore = "bug #6952: startup fails when SQLite returns BUSY during the journal switch"]
     fn startup_waits_for_a_reader_before_switching_to_wal() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("monitor.sqlite");
