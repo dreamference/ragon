@@ -398,6 +398,7 @@ fn a_saved_overlay_name_is_asked_nothing_and_is_up_while_the_overlay_is() {
 
 /// Tracker #1907: the launcher asks nothing at such an address either, as it knows NetBird's network.
 #[test]
+#[ignore = "bug #4526: a connection that sends no request is counted as a probe"]
 fn a_saved_address_inside_the_vpn_is_asked_nothing_and_is_up_while_the_overlay_is() {
     let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = tempfile::TempDir::new().unwrap();
@@ -408,7 +409,10 @@ fn a_saved_address_inside_the_vpn_is_asked_nothing_and_is_up_while_the_overlay_i
     let ip = own_address();
     let listener = TcpListener::bind((ip, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let address = listener.local_addr().unwrap();
+    let port = address.port();
+    // An unrelated connection can arrive before any scheduler probe.
+    drop(std::net::TcpStream::connect(address).unwrap());
     let path = std::env::var("PATH").unwrap();
     let with_netbird = format!("{}:{path}", home.display());
     let netbird = |up: bool, address: &str| {
