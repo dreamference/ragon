@@ -438,6 +438,62 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "bug #7054: deadline drops the socket without interrupting the turn"]
+    async fn ask_deadline_interrupts_its_turn() {
+        let state = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bridge = async {
+            let (mut login, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(login.read_u8().await.unwrap());
+            }
+            assert!(request.starts_with(b"GET /login?code="));
+            login.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: fixture=ok\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+            drop(login);
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for (method, result) in [
+                ("work/start", Value::Null),
+                ("initialize", json!({})),
+                ("initialized", Value::Null),
+                ("thread/start", json!({"thread": {"id": "test-thread"}})),
+                ("turn/start", json!({"turn": {"id": "test-turn"}})),
+            ] {
+                let frame = ws.next().await.unwrap().unwrap();
+                let sent: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                let payload = &sent["message"]["message"];
+                let actual = if method == "work/start" { &sent["message"]["type"] } else { &payload["method"] };
+                assert_eq!(actual, method);
+                let ack = json!({"answer": sent["call"]});
+                ws.send(Message::Text(ack.to_string().into())).await.unwrap();
+                if !payload["id"].is_null() {
+                    let reply = json!({"event": {"channel": "work://message", "payload": {"id": payload["id"], "result": result}}});
+                    ws.send(Message::Text(reply.to_string().into())).await.unwrap();
+                }
+            }
+            // Leave this turn pending. The client must send the interrupt before closing.
+            if let Some(Ok(Message::Text(frame))) = ws.next().await {
+                let sent: Value = serde_json::from_str(frame.as_str()).unwrap();
+                let ack = json!({"answer": sent["call"]});
+                ws.send(Message::Text(ack.to_string().into())).await.unwrap();
+                Some(sent["message"]["message"].clone())
+            } else {
+                None
+            }
+        };
+        let (interrupt, result) = tokio::time::timeout(
+            Duration::from_secs(8),
+            async { tokio::join!(bridge, ask(state.path(), port, "A question", Duration::from_secs(2))) },
+        ).await.expect("the fixture must finish");
+        assert_eq!(result, Err("no answer in time".into()));
+        let interrupt = interrupt.expect("deadline must send turn/interrupt");
+        assert_eq!(interrupt["method"], "turn/interrupt");
+        assert_eq!(interrupt["params"], json!({"threadId": "test-thread", "turnId": "test-turn"}));
+    }
+
     #[test]
     fn saved_from_reads_every_field() {
         let saved = saved_from(r#"{"path":"a/b.png","text":"hello","vision":true}"#).unwrap();
