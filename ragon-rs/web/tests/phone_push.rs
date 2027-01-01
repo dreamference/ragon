@@ -75,7 +75,10 @@ impl App {
                 let said = |kind: &str| json!({ "type": kind, "id": kind, "text": "é".repeat(1 << 20), "content": [{ "type": "text", "text": "é".repeat(1 << 20) }] });
                 json!({ "data": [{ "id": "u0", "items": [said("userMessage"), said("agentMessage")] }], "nextCursor": "c1" })
             }
-            Some("thread/turns/list") => json!({ "data": [{ "status": if thread == "stopped" { "interrupted" } else { "completed" } }] }),
+            Some("thread/turns/list") => json!({ "data": [{
+                "id": format!("turn-of-{thread}"),
+                "status": match thread.as_str() { "stopped" => "interrupted", "again" => "inProgress", _ => "completed" },
+            }] }),
             _ => json!({}),
         };
         let answer = message.get("id").filter(|_| message.get("method").is_some()).map(|id| json!({ "id": id, "result": result }));
@@ -417,10 +420,14 @@ async fn an_event_on_a_linked_host_is_pushed_with_its_host_and_its_thread() {
     assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "approval" }));
     host.status("t1", "active", &[]);
     host.status("t1", "idle", &[]);
-    assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "turn" }));
+    assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "turn", "turn": "turn-of-t1" }), "the page tells two turns apart by the id");
     // A turn that ran before the node listened.
     host.status("running", "idle", &[]);
-    assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "running", "kind": "turn" }));
+    assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "running", "kind": "turn", "turn": "turn-of-running" }));
+    // The newest turn is already the next one: it is not the one that ended.
+    host.status("again", "active", &[]);
+    host.status("again", "idle", &[]);
+    assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "again", "kind": "turn" }));
     local.asks_approval("t1");
     assert_eq!(node.pushed().await, json!({ "v": 1, "host": null, "thread": "t1", "kind": "approval" }));
     // A sub-agent's thread, and a turn the person stopped.
