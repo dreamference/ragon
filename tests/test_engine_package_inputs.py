@@ -69,3 +69,50 @@ def test_spark_image_stages_linked_xgrammar_notices(
         "COPY licenses/xgrammar/ /usr/share/doc/ragon-serve/xgrammar/"
         in (context / "Dockerfile").read_text()
     )
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #5502: proxygen HEAD is unpinned"
+)
+def test_spark_source_build_refuses_a_proxygen_checkout_at_another_commit(
+    image_environment: dict[str, str],
+) -> None:
+    prox = Path(image_environment["DEPS"]) / "src" / "proxygen"
+    prox.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", prox], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            prox,
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture",
+            "commit",
+            "-qm",
+            "fixture",
+            "--allow-empty",
+        ],
+        check=True,
+    )
+    actual = subprocess.check_output(["git", "-C", prox, "rev-parse", "HEAD"], text=True).strip()
+    engine_commit = "a" * 40
+    source = Path(image_environment["WORK"]) / "src"
+    source.mkdir(parents=True)
+    (source / ".engine-commit").write_text(f"{engine_commit}\n")
+
+    result = subprocess.run(
+        ["bash", IMAGE_SCRIPT, engine_commit],
+        env=image_environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 1:
+        raise RuntimeError(f"image recipe did not refuse the source build: {result.stderr}")
+
+    assert f"proxygen checkout is {actual}, expected ef29c6c7f438e60e660e76fafc675c3ce8a4adf8" in (
+        result.stderr
+    )
+    assert "no XGrammar at" not in result.stderr
