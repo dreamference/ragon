@@ -24,12 +24,14 @@ fi
 export RAGON_E2E_RAGON RAGON_E2E_PLAYWRIGHT_DIR RAGON_E2E_REQUIRE=1
 cd "$RUN_REPO"
 # Chromium and the test node communicate over loopback. A synthetic subscription can never reach a provider.
+# Give the isolated app-server a loopback-only localhost mapping.
+printf '127.0.0.1 localhost\n::1 localhost\n' > "$fixture/hosts"
 export fixture RUN_PYTHON RUN_EVIDENCE
 export -f run_pytest
-bwrap --unshare-net --bind / / --dev /dev --proc /proc bash -c \
+bwrap --unshare-net --bind / / --dev /dev --proc /proc --ro-bind "$fixture/hosts" /etc/hosts bash -c \
     'run_pytest 3 tests/test_phone_page_browser.py::test_notify_registers_the_real_phone_worker \
         tests/test_phone_page_browser.py::test_a_remembered_phone_subscription_registers_again_after_web_restarts'
-bwrap --unshare-net --bind / / --dev /dev --proc /proc "$RUN_PYTHON" -m pytest -q -rx \
+bwrap --unshare-net --bind / / --dev /dev --proc /proc --ro-bind "$fixture/hosts" /etc/hosts "$RUN_PYTHON" -m pytest -q -rx \
     tests/test_phone_page_browser.py::test_notification_status_updates_when_the_open_phone_is_signed_out \
     2>&1 | tee "$RUN_EVIDENCE/expired-signin.log"
 grep -Eq '(^| )1 xfailed( |,|$)' "$RUN_EVIDENCE/expired-signin.log"
