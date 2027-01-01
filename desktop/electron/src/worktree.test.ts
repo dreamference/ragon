@@ -1081,6 +1081,45 @@ describe("managed worktrees", () => {
   it("keeps the staged version when the worktree file was restored to HEAD (bug #5949)", () => keepStagedVersion("print('hello')\n"), 45_000);
   it("keeps the staged version when the worktree file was changed again (bug #5949)", () => keepStagedVersion("print('new work')\n"), 45_000);
 
+  /** Another git process stages a file the work tree never has, after the check's first read or as the files go. */
+  async function stageMeanwhile(moment: "first read" | "destroy") {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const admin = run(checkout, "rev-parse", "--absolute-git-dir");
+    const text = path.join(path.dirname(source), "late.txt");
+    fs.writeFileSync(text, "late\n");
+    const blob = run(source, "hash-object", "-w", text);
+    const others: { status: number | null; stderr: string }[] = [];
+    const stage = () => {
+      // By its Git directory: the checkout may be off its path by now.
+      if (!others.length) others.push(spawnSync("git", ["--git-dir", admin, "--work-tree", source, "update-index", "--add", "--cacheinfo", `100644,${blob},late.py`], { encoding: "utf8", env: gitEnv() }));
+    };
+    const realGit = gitModule.git;
+    const realPatch = gitModule.gitPatch;
+    const reads = vi.spyOn(gitModule, "gitPatch").mockImplementation(async (...args) => {
+      const result = await realPatch(...args);
+      if (moment === "first read" && args[1].includes("--cached")) stage();
+      return result;
+    });
+    const calls = vi.spyOn(gitModule, "git").mockImplementation(async (...args) => {
+      if (moment === "destroy" && args[1][0] === "worktree" && args[1][1] === "remove") stage();
+      return realGit(...args);
+    });
+    try {
+      await worktree.remove(source, checkout, root, "late-thread", agentHome);
+    } finally {
+      reads.mockRestore();
+      calls.mockRestore();
+    }
+    // Git refused the other process, so nothing that it staged went with the checkout.
+    expect(others).toHaveLength(1);
+    expect({ staged: others[0].status === 0, checkout: fs.existsSync(admin) }).toEqual({ staged: false, checkout: false });
+    expect(others[0].stderr).toContain("index.lock");
+  }
+
+  it.fails("loses nothing that another process stages after the first read (bug #5949)", () => stageMeanwhile("first read"), 45_000);
+  it.fails("loses nothing that another process stages as the files are deleted (bug #5949)", () => stageMeanwhile("destroy"), 45_000);
+
   describe("with another git repository inside (#4773)", () => {
     /** A worktree of `app`, with the submodule `lib` checked out by `git submodule update --init` when `submodule` says which of its commits `app` names. */
     async function nested(submodule: "tip" | "older" | "tagged" | null, ...update: string[]): Promise<{ source: string; root: string; checkout: string; lib: string }> {
