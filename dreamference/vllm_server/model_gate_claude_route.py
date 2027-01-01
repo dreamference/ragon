@@ -18,7 +18,7 @@ import platform
 import sys
 import urllib.parse
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -490,6 +490,7 @@ class ModelGateClaudeRoute:
         asked = nodes.asked_by_gate(wire, (call.subject, call.peer), call.headers)
         if asked is None:
             return 0, b""
+        asked = replace(asked, forward=replace(asked.forward, count_in=self.tokenizer_count))
         try:
             async with nodes.opened(asked) as reader:
                 status, headers = await self.read_head(reader)

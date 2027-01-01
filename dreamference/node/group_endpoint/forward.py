@@ -59,6 +59,7 @@ REFUSED_STATUSES: Final[tuple[int, ...]] = (
     401,
     403,
 )  # the link's; the client's own were checked here
+HTTP_OK: Final[int] = 200
 NOT_FOUND: Final[int] = 404
 FIRST_NODE_ERROR: Final[int] = 500
 ANSWER_HEADERS: Final[tuple[str, ...]] = (
@@ -201,11 +202,13 @@ class Forwarder:
                 request.path == TOKENIZE_PATH and status == NOT_FOUND
             ):  # an older node has no such path
                 raise NodeFailedError(NODE_ERROR, await self._said(link, (status, passed)))
-            if headers.get("content-type", "").startswith("text/event-stream"):
+            if request.count_in is None and headers.get("content-type", "").startswith(
+                "text/event-stream"
+            ):
                 events = ForwardEvents(request.path)
                 await ForwardStream(link, client, events, (status, passed), until).run()
             else:
-                await self._whole(link, client, (status, passed))
+                await self._whole(link, client, (status, passed), request.count_in)
         finally:
             link.drop()
             for watch in watches:
@@ -213,10 +216,18 @@ class Forwarder:
 
     @staticmethod
     async def _whole(
-        link: NodeLink, client: ForwardClient, head: tuple[int, list[tuple[str, str]]]
+        link: NodeLink,
+        client: ForwardClient,
+        head: tuple[int, list[tuple[str, str]]],
+        count_in: Callable[[int, bytes], int | None] | None,
     ) -> None:
-        """Pass on an answer that is not a stream once all of it is here."""
-        await Forwarder._give(client, (*head, await Forwarder._read(link, WHOLE_LIMIT)))
+        """Pass on a whole answer, retrying a successful reply without a usable count."""
+        status, _ = head
+        body = await Forwarder._read(link, WHOLE_LIMIT)
+        answer = (*head, body)
+        if count_in is not None and status == HTTP_OK and count_in(status, body) is None:
+            raise NodeFailedError(NO_COUNT, answer)
+        await Forwarder._give(client, answer)
 
     @staticmethod
     async def _said(link: NodeLink, head: tuple[int, list[tuple[str, str]]]) -> NodeAnswer | None:

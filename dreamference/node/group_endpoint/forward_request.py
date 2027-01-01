@@ -11,7 +11,7 @@ cached prefixes from another.
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Final, Self
 
@@ -74,6 +74,7 @@ class ForwardRequest:
         stream: Whether the client asked for a stream.
         left_out: The names of the body's fields that stayed here, for the log.
         method: The HTTP method; `POST` for every request a client sends to a model.
+        count_in: For token counts, reads a usable count from the response, if present.
     """
 
     path: str
@@ -82,6 +83,7 @@ class ForwardRequest:
     stream: bool
     left_out: tuple[str, ...]
     method: str = "POST"
+    count_in: Callable[[int, bytes], int | None] | None = None
 
     @classmethod
     def build(
