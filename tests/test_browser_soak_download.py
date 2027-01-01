@@ -14,9 +14,6 @@ _DOWNLOAD = Path(__file__).resolve().parents[1] / "runs" / "2574-chromium.bash"
 @pytest.mark.skipif(
     not shutil.which("curl") or not shutil.which("bash"), reason="requires curl and bash"
 )
-@pytest.mark.xfail(
-    strict=True, reason="bug #5398: the Chromium soak gives up on a transient timeout"
-)
 def test_chromium_download_retries_a_transient_timeout(tmp_path: Path) -> None:
     """Retry a timed-out partial download and replace it with a complete archive."""
     requests: list[str] = []

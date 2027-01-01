@@ -92,7 +92,7 @@ chrome_sha=45f92ad28ccc648dac6589405d2bb9d2f5a22bc0054f82693a58dd1694f1721a
 chrome_zip="$fixture/chrome.zip"
 chrome_url="https://storage.googleapis.com/chrome-for-testing-public/$chrome_version/mac-arm64/chrome-mac-arm64.zip"
 source "$RUN_REPO/runs/2574-chromium.bash" || exit 1
-download_chromium "$chrome_url" "$chrome_zip" 180 || exit 1
+download_chromium "$chrome_url" "$chrome_zip" 600 || exit 1
 printf '%s  %s\n' "$chrome_sha" "$chrome_zip" | shasum -a 256 -c > "$RUN_EVIDENCE/chromium.sha256" || exit 1
 ditto -x -k "$chrome_zip" "$fixture" || exit 1
 browser="$fixture/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
