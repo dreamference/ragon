@@ -138,8 +138,7 @@ class ForgeMove:
                 if still:
                     ForgeService.systemctl("start", UNIT)
                     return None, f"{still}; nothing was changed"
-                with ForgeBackup.settings_kept():
-                    manifest = cls._install_as_record(folder, previous)
+                manifest = cls._install_or_undo(folder, previous)
         except ForgeStateError as error:
             return None, str(error)
         except OSError as error:
@@ -156,6 +155,19 @@ class ForgeMove:
         return manifest, ""
 
     @classmethod
+    def _install_or_undo(cls, folder: Path, previous: str | None) -> dict[str, Any] | None:
+        """As `_install_as_record`, with the settings and the data of before back when it fails."""
+        # Outside the `try`: what it undoes is this restore's swap, never an earlier one's.
+        ForgeBackup.settle_swap()
+        try:
+            with ForgeBackup.settings_kept():
+                return cls._install_as_record(folder, previous)
+        except BaseException:
+            # After the settings: cut off here, the next start finishes it.
+            ForgeBackup.undo_swap()
+            raise
+
+    @classmethod
     def _install_as_record(cls, folder: Path, previous: str | None) -> dict[str, Any] | None:
         """Install a set's data and write the record's role, or leave the data of before.
 
@@ -167,7 +179,7 @@ class ForgeMove:
             dict[str, Any] | None: The set's manifest, or None when the set does not restore.
 
         Raises:
-            OSError: A file could not be written; the data of before is back.
+            OSError: A file could not be written; `ForgeBackup.undo_swap` brings the data back.
         """
         from dreamference.forge.forge_service import COPY_STOPPED_TOLD, RESTORED_UNDER
         from dreamference.node.node_primary_only import NodePrimaryOnly
@@ -175,26 +187,23 @@ class ForgeMove:
         manifest, aside = ForgeBackup.install_data(folder)
         if manifest is None:
             return None
-        try:
-            cls.freeze(False)
-            primary = NodePrimaryOnly.primary()
-            ForgeSettings.update_state(
-                role=ROLE_RECORD,
-                record_node=None,
-                record_name=None,
-                previous_record=previous,
-                record_address_at_start=None,
-                became_record_at=int(time.time()),
-                replaced_data=str(aside) if aside else None,
-                told_record=None,
-                # A damaged key names no primary; the set's node is the one it was paired with.
-                **{RESTORED_UNDER: primary if primary is None else primary or previous or ""},
-            )
-            ForgeSettings.set_enabled(True)
-            ForgeSettings.secret_path(COPY_STOPPED_TOLD).unlink(missing_ok=True)
-        except BaseException:
-            ForgeBackup.put_data_back(aside)
-            raise
+        cls.freeze(False)
+        primary = NodePrimaryOnly.primary()
+        ForgeSettings.update_state(
+            role=ROLE_RECORD,
+            record_node=None,
+            record_name=None,
+            previous_record=previous,
+            record_address_at_start=None,
+            became_record_at=int(time.time()),
+            replaced_data=str(aside) if aside else None,
+            told_record=None,
+            # A damaged key names no primary; the set's node is the one it was paired with.
+            **{RESTORED_UNDER: primary if primary is None else primary or previous or ""},
+        )
+        ForgeSettings.set_enabled(True)
+        ForgeSettings.secret_path(COPY_STOPPED_TOLD).unlink(missing_ok=True)
+        ForgeBackup.finish_swap()
         return manifest
 
     @classmethod

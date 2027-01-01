@@ -632,7 +632,6 @@ def test_a_rollback_works_on_a_full_disk(broken_off, monkeypatch, fills_at):
 
 @pytest.mark.parametrize("fault", [errno.ENOSPC, errno.EIO])
 @pytest.mark.parametrize("fills_at", ["write_secret", "update_state"])
-@pytest.mark.xfail(strict=True, reason="bug #6760: a rollback that cannot write leaves no record")
 def test_a_rollback_that_cannot_write_and_is_cut_off_is_finished(
     broken_off, monkeypatch, fills_at, fault
 ):
