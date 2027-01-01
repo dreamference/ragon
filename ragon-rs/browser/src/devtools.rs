@@ -37,6 +37,9 @@ pub struct DevToolsPipe {
     /// Dismissals the browser has not answered yet: command id to the tab's session, the
     /// dialog's kind and whether the dialog has been reported closed since.
     dialogs: HashMap<u64, (String, Value, bool)>,
+    /// While the user has the tabs (a hand-off): their open dialogs, session to kind. They are
+    /// left to the user until [`DevToolsPipe::end_user_control`].
+    user_dialogs: Option<HashMap<String, Value>>,
 }
 
 /// The event [`DevToolsPipe::receive`] makes of the browser's answer to a dismissal.
@@ -103,6 +106,7 @@ impl DevToolsPipe {
                 failed: false,
                 scope: TargetScope::new(false),
                 dialogs: HashMap::new(),
+                user_dialogs: None,
             },
         ))
     }
@@ -118,6 +122,7 @@ impl DevToolsPipe {
             failed: false,
             scope: TargetScope::new(false),
             dialogs: HashMap::new(),
+            user_dialogs: None,
         })
     }
 
@@ -144,6 +149,7 @@ impl DevToolsPipe {
             failed: false,
             scope: TargetScope::new(true),
             dialogs: HashMap::new(),
+            user_dialogs: None,
         }
     }
 
@@ -294,6 +300,16 @@ impl DevToolsPipe {
                             *closed |= message["sessionId"] == session.as_str();
                         }
                     }
+                    if let Some(open) = self.user_dialogs.as_mut() {
+                        let gone = match message["method"].as_str() {
+                            Some("Page.javascriptDialogClosed") => message["sessionId"].as_str(),
+                            Some("Target.detachedFromTarget") => message["params"]["sessionId"].as_str(),
+                            _ => None,
+                        };
+                        if let Some(session) = gone {
+                            open.remove(session);
+                        }
+                    }
                     return Ok(self.dismiss_dialog(&message, deadline).unwrap_or(message));
                 }
                 Verdict::Drop => {}
@@ -318,16 +334,37 @@ impl DevToolsPipe {
         open.map(|(session, kind, _)| (session.as_str(), kind))
     }
 
+    /// The user takes over the tabs: the dialogs of their pages are theirs to answer.
+    pub(crate) fn begin_user_control(&mut self) {
+        self.user_dialogs.get_or_insert_default();
+    }
+
+    /// The user gave the tabs back: a dialog they left open is dismissed, as any later one is.
+    pub(crate) fn end_user_control(&mut self, deadline: Instant) {
+        for (session, kind) in self.user_dialogs.take().unwrap_or_default() {
+            // A command that cannot be written has broken the connection, which the next one reports.
+            let _ = self.dismiss(&session, kind, deadline);
+        }
+    }
+
     /// A page's dialog holds its tab until it is answered. In a browser the server owns it is
-    /// dismissed at once, never accepted; in the person's browser it is theirs to answer. What
-    /// came of it is passed on when the browser answers; a command that cannot be written is
-    /// reported in place of the opening.
+    /// dismissed at once, never accepted; in the person's browser, and while the user has the
+    /// tabs, it is theirs to answer. What came of it is passed on when the browser answers; a
+    /// command that cannot be written is reported in place of the opening.
     fn dismiss_dialog(&mut self, message: &Value, deadline: Instant) -> Option<Value> {
         if self.scope.is_attached() || message["method"] != "Page.javascriptDialogOpening" {
             return None;
         }
         let session = message["sessionId"].as_str()?;
         let kind = message["params"]["type"].clone();
+        if let Some(open) = self.user_dialogs.as_mut() {
+            open.insert(session.to_owned(), kind);
+            return None;
+        }
+        self.dismiss(session, kind, deadline)
+    }
+
+    fn dismiss(&mut self, session: &str, kind: Value, deadline: Instant) -> Option<Value> {
         match self.write_command(
             "Page.handleJavaScriptDialog",
             json!({"accept": false}),
@@ -577,6 +614,7 @@ mod tests {
                 failed: false,
                 scope: TargetScope::open_for_framing_tests(),
                 dialogs: HashMap::new(),
+                user_dialogs: None,
             },
             browser_read,
             browser_write,
@@ -1259,6 +1297,49 @@ mod tests {
                 assert_eq!(written[0]["params"], json!({"accept": false}));
                 assert_eq!(written[0]["sessionId"], "S1");
             }
+        }
+    }
+
+    #[test]
+    fn a_dialog_is_the_users_while_they_have_the_tabs() {
+        let event = |method: &str, session: &str| {
+            json!({"method": method, "sessionId": session, "params": {"type": "confirm"}})
+        };
+        for attached in [false, true] {
+            let (mut pipe, mut browser_read, mut browser_write) = scoped(attached);
+            for (session, target) in [("S1", "T1"), ("S2", "T2"), ("S3", "T3")] {
+                pipe.scope_session_for_test(session, target);
+            }
+            pipe.begin_user_control();
+            for message in [
+                event("Page.javascriptDialogOpening", "S1"),
+                event("Page.javascriptDialogOpening", "S2"),
+                event("Page.javascriptDialogOpening", "S3"),
+                // The user answers the second one and closes the third one's tab.
+                event("Page.javascriptDialogClosed", "S2"),
+                json!({"method": "Target.detachedFromTarget", "params": {"sessionId": "S3"}}),
+            ] {
+                reply(&mut browser_write, message.clone());
+                assert_eq!(pipe.receive(deadline()).unwrap()["method"], message["method"]);
+            }
+            assert_eq!(pipe.next_id, 1, "answered under the user's hands");
+            pipe.end_user_control(deadline());
+            // Nothing is left to dismiss a second time; a later dialog is dismissed at once.
+            pipe.end_user_control(deadline());
+            reply(&mut browser_write, event("Page.javascriptDialogOpening", "S2"));
+            pipe.receive(deadline()).unwrap();
+            drop(pipe);
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut browser_read, &mut bytes).unwrap();
+            let dismissed: Vec<Value> = bytes
+                .split(|byte| *byte == 0)
+                .filter(|frame| !frame.is_empty())
+                .map(|frame| serde_json::from_slice(frame).unwrap())
+                .collect();
+            let sessions: Vec<_> = dismissed.iter().map(|sent| sent["sessionId"].as_str().unwrap()).collect();
+            // The person's own browser: no dialog is ever answered for them.
+            assert_eq!(sessions, if attached { vec![] } else { vec!["S1", "S2"] });
+            assert!(dismissed.iter().all(|sent| sent["params"] == json!({"accept": false})), "{dismissed:?}");
         }
     }
 

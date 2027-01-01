@@ -1030,6 +1030,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         };
         let done =
             call.elicit_handoff_serving(&origin, reason, HandoffStep::Done, Some(&mut serve));
+        read_dispatcher.session().lock().unwrap().end_user_dialogs();
         let refused = match done {
             HandoffOutcome::Proceed => self.check_active(call).err(),
             HandoffOutcome::Cancelled(deny_reason) => {

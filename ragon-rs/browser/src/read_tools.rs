@@ -644,6 +644,8 @@ pub struct BrowserSession {
     /// The user has the tabs (a hand-off, §6.3): their unsafe page loads wait for the gates as in
     /// an action window, while the page's own background requests stay untouched.
     user_control: bool,
+    /// An embedded frame of the page the user loaded last already asked its question.
+    user_embedded_asked: bool,
     /// Set while held requests are being resolved, so they are not held again.
     resolving: bool,
     /// Requests held paused inside the action window until the gates answer.
@@ -749,6 +751,7 @@ impl BrowserSession {
             command_timeout: COMMAND_TIMEOUT,
             window: None,
             user_control: false,
+            user_embedded_asked: false,
             held: Vec::new(),
             resolving: false,
             approved_downloads: Vec::new(),
@@ -858,6 +861,7 @@ impl BrowserSession {
             command_timeout: COMMAND_TIMEOUT,
             window: None,
             user_control: false,
+            user_embedded_asked: false,
             held: Vec::new(),
             resolving: false,
             approved_downloads: Vec::new(),
@@ -1559,6 +1563,10 @@ impl BrowserSession {
             && tab_main_frame
                 .as_deref()
                 .is_none_or(|mf| frame_id == Some(mf));
+        if is_main_frame && self.user_control {
+            // The user's next page load: its embedded frames may ask once again.
+            ctx.embedded_asked = false;
+        }
 
         let decision: Result<(), ToolOutput> = match validate_navigation_url(raw_url) {
             Err(err) => Err(if is_redirect {
@@ -1811,6 +1819,21 @@ impl BrowserSession {
     /// The user takes over the tabs until [`Self::finish_request_window`]. Interception stays on.
     pub fn begin_user_control(&mut self) {
         self.user_control = true;
+        self.user_embedded_asked = false;
+        if let Some(runtime) = self.runtime.as_mut() {
+            runtime.devtools().begin_user_control();
+        }
+    }
+
+    /// The user gave the tabs back: their open dialogs are dismissed, so that none holds a tab.
+    /// Their last requests stay held until [`Self::finish_request_window`].
+    pub fn end_user_dialogs(&mut self) {
+        // A dialog the user has just answered is not dismissed again.
+        self.drain_pending_events();
+        let deadline = self.deadline();
+        if let Some(runtime) = self.runtime.as_mut() {
+            runtime.devtools().end_user_control(deadline);
+        }
     }
 
     /// Answer what the browser paused since the last call while the user has the tabs: a page load
@@ -1831,12 +1854,13 @@ impl BrowserSession {
             current_permitted_origin: permitted.take(),
             initial_file_url: None,
             main_frame_denied: None,
-            embedded_asked: false,
+            embedded_asked: self.user_embedded_asked,
         };
         let mut denied = None;
         self.drain_pending_events_inner(&mut Some(&mut intercept));
         self.resolve_held(&mut intercept, mutation, &mut denied);
         *permitted = intercept.current_permitted_origin.take();
+        self.user_embedded_asked = intercept.embedded_asked;
         if let Some(refused) = denied.or(intercept.main_frame_denied.take()) {
             self.note(format!(
                 "a page the user opened during the hand-off was not loaded: {}",

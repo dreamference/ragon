@@ -531,8 +531,8 @@ impl ApprovalPrompt {
     }
 }
 
-/// A terminal shows one question at a time, so a question about the user's own form waits behind Done.
-const HANDOFF_DONE_HINT: &str = ". Before a form is sent, Ragon asks you about it. \
+/// A terminal shows one question at a time, so a question about the user's own page load waits behind Done.
+const HANDOFF_DONE_HINT: &str = ". Before a form is sent or a new site opens, Ragon may ask you. \
     If the page keeps waiting and you see no such question, answer Done: it comes next.";
 
 /// How often an open question lets its caller serve the browser.
