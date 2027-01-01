@@ -3,11 +3,12 @@
 import json
 import re
 import subprocess
-from collections.abc import Iterable
-from contextlib import closing, suppress
+from collections.abc import Iterable, Iterator
+from contextlib import closing, contextmanager, suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from itertools import chain
+from typing import Any
 
 from dreamference.advisor.generation_error import GenerationError
 from dreamference.advisor.http_constants import (
@@ -124,6 +125,20 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         why = "" if error.reason else self._refusal()
         return {"error": why} if why else error.body()
 
+    @contextmanager
+    def _consult(self) -> Iterator[Any]:
+        """The generator, which names the consult of this request while it answers it."""
+        generator = self.server.generator  # type: ignore[attr-defined]
+        consult = self.headers.get(CONSULT_HEADER, "")
+        if not (re.fullmatch(r"[a-f0-9]{16}", consult) and hasattr(generator, "consult")):
+            yield generator
+            return
+        generator.consult = (consult,)
+        try:
+            yield generator
+        finally:
+            generator.consult = None
+
     def do_POST(self) -> None:
         """`/v1/chat/completions`: one completion through the stage program; one at a time."""
         if self.path != CHAT_PATH:
@@ -140,29 +155,23 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         told: tuple = (GenerationError, OSError, subprocess.SubprocessError)
         if self.server.refusal:  # type: ignore[attr-defined]
             told += (ValueError, OverflowError)  # then also a record that is none
-        generator = self.server.generator  # type: ignore[attr-defined]
-        consult = self.headers.get(CONSULT_HEADER, "")
-        scoped = re.fullmatch(r"[a-f0-9]{16}", consult) and hasattr(generator, "consult")
         refusal = None
         try:
-            if scoped:
-                generator.consult = (consult,)
-            known = self.server.known  # type: ignore[attr-defined]
-            if why := known() if known else self._refusal():
-                raise GenerationError(why)  # before any stage starts and any header is sent
-            messages, max_tokens, streaming = parsed
-            if streaming:
-                self._stream(messages, max_tokens)
-                return
-            text = generator.complete(messages, max_tokens, self.connection)
+            with self._consult() as generator:
+                known = self.server.known  # type: ignore[attr-defined]
+                if why := known() if known else self._refusal():
+                    raise GenerationError(why)  # before any stage starts and any header is sent
+                messages, max_tokens, streaming = parsed
+                if streaming:
+                    self._stream(messages, max_tokens)
+                    return
+                text = generator.complete(messages, max_tokens, self.connection)
         except told as error:
             try:
                 refusal = self._why(error)
             except OSError:
                 return
         finally:
-            if scoped:
-                generator.consult = None
             busy.release()
         if refusal is not None:
             with suppress(OSError):  # the client may have left, and so ended it
