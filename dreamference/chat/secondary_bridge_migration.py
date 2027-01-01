@@ -13,6 +13,7 @@ from dreamference.chat.matrix_homeserver import (
     MATRIX_CONTAINER,
     PROXY_SERVICE_UNIT,
     PROXY_SOCKET_UNIT,
+    PROXY_URL,
     TLS_SERVICE_UNIT,
     MatrixHomeserver,
 )
@@ -131,7 +132,13 @@ def _homeserver_is_on(home: Path, *, known: bool) -> bool | None:
         served = _answer("tailscale", "serve", "status", "--json")
         try:
             offered = (
-                None if served is None else bool(MatrixHomeserver.tailscale_matrix_handlers(served))
+                None
+                if served is None
+                else any(
+                    PROXY_URL.removeprefix("http://") in str(handler.get("Proxy", ""))
+                    for _, handlers in MatrixHomeserver.tailscale_web_handlers(served)
+                    for handler in handlers.values()
+                )
             )
         except ValueError:
             offered = None
