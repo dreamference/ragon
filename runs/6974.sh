@@ -9,6 +9,7 @@ copy_source ragon-rs
 cat >"$fixture/source/ragon-rs/Cargo.toml" <<'TOML'
 [workspace]
 members = ["chat"]
+exclude = ["airgapped", "automations", "automations-sched", "safegit"]
 resolver = "3"
 [workspace.package]
 version = "0.1.0"
