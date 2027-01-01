@@ -220,6 +220,10 @@ mod tests {
         // As `ragon-admin browser install` leaves it: a link outside the bundle.
         let link = root.path().join("chromium");
         std::os::unix::fs::symlink("browser.app/Contents/MacOS/browser", &link).unwrap();
+        assert_eq!(
+            policy_domain(&link).as_deref(),
+            Some("com.google.chrome.for.testing")
+        );
         let forced = require_unforced(&link, |domain| domain == "com.google.chrome.for.testing");
         assert_eq!(forced.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         require_unforced(&link, |_| false).unwrap();
@@ -239,6 +243,9 @@ mod tests {
         let bare = root.path().join("wrapper.sh");
         for script in [&bundled, &bare] {
             fs::write(script, "#!/bin/sh\nexec /the/browser \"$@\"\n").unwrap();
+            if script == &bundled {
+                assert_eq!(policy_domain(script).as_deref(), Some("org.example.wrapper"));
+            }
             for forced in [
                 "com.google.Chrome",
                 "com.google.chrome.for.testing",
