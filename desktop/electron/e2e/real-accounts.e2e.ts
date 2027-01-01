@@ -79,7 +79,7 @@ const journey = (kind: "admin" | "user") => async (): Promise<void> => {
   await page.keyboard.press("Enter");
   await expect(page.getByText("pong").first()).toBeVisible({ timeout: 120_000 });
   await page.getByRole("button", { name: "Account", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Log out", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Log out/ }).click();
   // The sign-out forgot the primary with the account: the window asks about it again.
   await answerFirstPrimary(page);
 };

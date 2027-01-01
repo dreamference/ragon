@@ -79,7 +79,7 @@ test("W19: the packaged app signs in, sees the Windows node serving, and signs o
     });
     await step("sign out", async () => {
       await page.getByRole("button", { name: "Account", exact: true }).click();
-      await page.getByRole("menuitem", { name: "Log out", exact: true }).click();
+      await page.getByRole("menuitem", { name: /^Log out/ }).click();
       await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 60_000 });
     });
   } finally {

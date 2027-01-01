@@ -3379,9 +3379,11 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
       await act(async () => say({ method: "account/updated", params: { authMode: null, planType: null } }));
       await settle();
     };
+    /** The entry also names the account it signs out, so its text is more than its label. */
+    const logOutEntry = () => [...host.querySelectorAll(".avatar-menu button")].find((item) => item.textContent?.startsWith("Log out"));
     const logOut = async () => {
       await click(host.querySelector(".avatar-button"), "the account menu");
-      await click(button("Log out"), "Log out");
+      await click(logOutEntry(), "Log out");
       await until(() => host.querySelector(".account-gate"), "the sign-in is shown");
       await settle();
     };
@@ -4133,7 +4135,7 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
           await click(host.querySelector(".avatar-button"));
           expect(host.querySelector(".avatar-menu .account-name")?.textContent).toBe(user);
           expect(host.querySelector(".avatar-button .avatar")?.textContent).toBe("T");
-          const logout = () => [...host.querySelectorAll(".avatar-menu button")].find((item) => item.textContent === "Log out");
+          const logout = () => [...host.querySelectorAll(".avatar-menu button")].find((item) => item.textContent?.startsWith("Log out"));
           expect(logout()).toBeDefined();
           await click([...host.querySelectorAll(".avatar-menu button")].find((item) => item.textContent?.startsWith("Settings")));
           await click([...host.querySelectorAll(".settings-nav button")].find((item) => item.textContent === "Profile"));
