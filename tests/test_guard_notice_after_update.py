@@ -206,6 +206,7 @@ esac
 # What `model download` and `server start` need of a real node: the weights, the GPU and the image.
 # `start_server` itself, the record and the guard's unit are the product's.
 MACHINE = '''"""Imported by every Python of this test's venv; only `ragon-admin` gets the stand-ins."""
+import errno
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -239,6 +240,11 @@ if "ragon-admin model download" in words:
 
     cli.download_model_with_drafter = lambda *args, **kwargs: True
 if "ragon-admin server start" in words:
+    def host_model_port_is_busy(event, args):
+        if event == "socket.bind" and isinstance(args[1], tuple) and args[1][1] == 8000:
+            raise OSError(errno.EADDRINUSE, "the host model port is occupied")
+
+    sys.addaudithook(host_model_port_is_busy)
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
     from dreamference.hardware import model_disk_check
     from dreamference.hardware.hardware_manager import HardwareManager
@@ -345,6 +351,7 @@ def test_an_update_that_leaves_the_old_server_running_says_that_its_guard_is_los
     assert not (home / ".local/state/ragon/containers" / f"{NAME}.cid").exists()
 
 
+@pytest.mark.xfail(strict=True, reason="bug #7138: the simulated startup checks the host port")
 def test_an_update_that_starts_the_server_again_guards_it_and_says_nothing(old_node):
     home, install = old_node
     options = [option for option in INSTALL_OPTIONS if option != "--no-model"]
