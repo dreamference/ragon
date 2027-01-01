@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Final
 
-from dreamference.forge.forge_backup import SECRET_FILES, SET_NAME, ForgeBackup
+from dreamference.forge.forge_backup import SECRET_FILES, SET_NAME, TAKE_FAULTS, ForgeBackup
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_settings import (
     ROLE_MIRROR,
@@ -420,6 +420,23 @@ class ForgeMove:
         return target
 
     @classmethod
+    def take_frozen(cls) -> Path | None:
+        """Take the set of a move, and unfreeze pushes when there is none.
+
+        Returns:
+            Path | None: The set, or None when it was not taken or would not restore.
+        """
+        try:
+            folder = ForgeBackup.take()
+        except TAKE_FAULTS as fault:
+            # Standard output is the set's own stream in a hand-over.
+            sys.stderr.write(f"❌ No set was taken: {fault}\n")
+            folder = None
+        if folder is None:
+            cls.freeze(False)
+        return folder
+
+    @classmethod
     def send_set(cls, target: dict[str, Any], target_name: str) -> Path | None:
         """Take a fresh set and send it to the target and one more paired node.
 
@@ -434,9 +451,8 @@ class ForgeMove:
         """
         from dreamference.node.node_pairing import NodePairing
 
-        folder = ForgeBackup.take()
+        folder = cls.take_frozen()
         if folder is None:
-            cls.freeze(False)
             return None
         others = [record for record in NodePairing.paired() if record["node"] != target["node"]]
         if not ForgeBackup.send(folder, target):
@@ -588,9 +604,8 @@ class ForgeMove:
             sys.stderr.write("this node is not the forge of record\n")
             return 1
         cls.freeze(True)
-        folder = ForgeBackup.take()
+        folder = cls.take_frozen()
         if folder is None:
-            cls.freeze(False)
             return 1
         sys.stdout.flush()
         packed = subprocess.run(
