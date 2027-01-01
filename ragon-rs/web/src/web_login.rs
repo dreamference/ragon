@@ -21,8 +21,6 @@ use std::time::Instant;
 
 use serde_json::Value;
 use serde_json::json;
-use tokio::io::AsyncReadExt;
-use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
@@ -316,9 +314,8 @@ pub fn form_encode(fields: &[(&str, &str)]) -> String {
 
 /// One HTTP request to the service at `addr`; the status and the JSON body (Null when empty).
 pub async fn call(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>) -> Result<(u16, Value), String> {
-    let raw = exchange(addr, method, path, headers, body).await?;
-    let (status, body) = crate::sidecars::parse_response(&raw)?;
-    Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+    let (status, body, _) = exchange(addr, method, path, headers, body).await?;
+    Ok((status, body))
 }
 
 /// Delivers a counts-only observation to the node's local accounts service.
@@ -338,50 +335,76 @@ pub(crate) async fn report_sessions(addr: &str, service_key: &str, refresh: &str
 /// The `Retry-After` of a raw answer: the seconds a sign-in limit asks the caller to wait.
 pub fn retry_after(raw: &[u8]) -> Option<String> {
     let head = String::from_utf8_lossy(raw.windows(4).position(|window| window == b"\r\n\r\n").map_or(raw, |end| &raw[..end])).into_owned();
-    head.lines().filter_map(|line| line.split_once(':')).find(|(name, _)| name.trim().eq_ignore_ascii_case("retry-after")).map(|(_, value)| value.trim().to_string()).filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+    head.lines().filter_map(|line| line.split_once(':')).find(|(name, _)| name.trim().eq_ignore_ascii_case("retry-after")).and_then(|(_, value)| retry_seconds(value))
 }
 
-/// Whether `raw` is an answer with every byte of the length that it names itself.
-fn is_whole(raw: &[u8]) -> bool {
-    let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") else { return false };
-    let head = String::from_utf8_lossy(&raw[..end]);
-    let length = head.lines().filter_map(|line| line.split_once(':')).find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"));
-    length.and_then(|(_, value)| value.trim().parse::<usize>().ok()).is_some_and(|length| raw.len() - (end + 4) >= length)
+fn retry_seconds(value: &str) -> Option<String> {
+    let seconds = value.trim();
+    (!seconds.is_empty() && seconds.bytes().all(|byte| byte.is_ascii_digit())).then(|| seconds.to_owned())
 }
 
-/// One request to the service; the answer as it came.
-async fn exchange(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>) -> Result<Vec<u8>, String> {
+/// One request to the service, with a bounded HTTP response and any retry delay.
+async fn exchange(
+    addr: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<(&str, &str)>,
+) -> Result<(u16, Value, Option<String>), String> {
+    use axum::body::Body;
+    use axum::http::{Request, header};
+    use hyper_util::rt::TokioIo;
+
     if addr == ACCOUNTS_OFF {
         return Err("the accounts service is not reachable".to_string());
     }
-    let mut stream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+    let stream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
         Ok(Ok(stream)) => stream,
         _ => return Err("the accounts service is not reachable".to_string()),
     };
-    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: application/json\r\n");
-    for (name, value) in headers {
-        if value.contains(['\r', '\n']) {
-            return Err("bad header".to_string());
-        }
-        head.push_str(&format!("{name}: {value}\r\n"));
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, addr)
+        .header(header::ACCEPT, "application/json")
+        .header(header::CONNECTION, "close");
+    for &(name, value) in headers {
+        request = request.header(name, value);
     }
-    let payload = body.map(|(_, text)| text).unwrap_or("");
-    if let Some((content_type, _)) = body {
-        head.push_str(&format!("Content-Type: {content_type}\r\n"));
-    }
-    head.push_str(&format!("Content-Length: {}\r\n\r\n", payload.len()));
+    let payload = if let Some((content_type, text)) = body {
+        request = request.header(header::CONTENT_TYPE, content_type);
+        text
+    } else {
+        ""
+    };
+    let request = request
+        .header(header::CONTENT_LENGTH, payload.len())
+        .body(Body::from(payload.to_owned()))
+        .map_err(|_| "bad header")?;
     let sent = async {
-        stream.write_all(head.as_bytes()).await?;
-        stream.write_all(payload.as_bytes()).await?;
-        let mut raw = Vec::new();
-        match (&mut stream).take(MAX_ANSWER_BYTES).read_to_end(&mut raw).await {
-            // The close may come as a reset. An answer that is there to its end stays an answer.
-            Err(error) if !is_whole(&raw) => Err(error),
-            _ => Ok(raw),
-        }
+        use tokio::io::AsyncReadExt;
+
+        let (read, write) = stream.into_split();
+        let bounded = tokio::io::join(read.take(MAX_ANSWER_BYTES), write);
+        let (mut client, connection) = hyper::client::conn::http1::Builder::new()
+            .max_buf_size(32 * 1024)
+            .title_case_headers(true)
+            .handshake(TokioIo::new(bounded))
+            .await
+            .ok()?;
+        let mut driver = tokio::task::JoinSet::new();
+        driver.spawn(connection);
+        let response = client.send_request(request).await.ok()?;
+        let (parts, body) = response.into_parts();
+        let body = axum::body::to_bytes(Body::new(body), MAX_ANSWER_BYTES as usize).await.ok()?;
+        let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let retry = parts.headers.get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(retry_seconds);
+        Some((parts.status.as_u16(), body, retry))
     };
     match tokio::time::timeout(ANSWER_TIMEOUT, sent).await {
-        Ok(Ok(raw)) => Ok(raw),
+        Ok(Some(reply)) => Ok(reply),
         _ => Err("the accounts service did not answer".to_string()),
     }
 }
@@ -458,17 +481,13 @@ impl Login {
     /// answered with the `Retry-After` of a limit.
     pub async fn invite(&self, step: &str, body: &Value, peer: &str) -> Result<(u16, Value, Option<String>), String> {
         let path = format!("/internal/invite/{step}");
-        let raw = exchange(&self.addr, "POST", &path, &[(crate::account::RELAY_HEADER, peer)], Some(("application/json", &body.to_string()))).await?;
-        let (status, body) = crate::sidecars::parse_response(&raw)?;
-        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null), retry_after(&raw)))
+        exchange(&self.addr, "POST", &path, &[(crate::account::RELAY_HEADER, peer)], Some(("application/json", &body.to_string()))).await
     }
 
     /// A browser's own grant: the service counts wrong passwords by `peer`, the browser's
     /// address (`X-Ragon-Peer`), and a limited answer comes back with its `Retry-After`.
     pub async fn token_from(&self, peer: &str, fields: &[(&str, &str)]) -> Result<(u16, Value, Option<String>), String> {
-        let raw = exchange(&self.addr, "POST", "/oauth/token", &[(crate::account::RELAY_HEADER, peer)], Some(("application/x-www-form-urlencoded", &form_encode(fields)))).await?;
-        let (status, body) = crate::sidecars::parse_response(&raw)?;
-        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null), retry_after(&raw)))
+        exchange(&self.addr, "POST", "/oauth/token", &[(crate::account::RELAY_HEADER, peer)], Some(("application/x-www-form-urlencoded", &form_encode(fields)))).await
     }
 
     /// `as_user` for a browser's device code: counted by `peer` (`X-Ragon-Peer`), answered with
@@ -477,9 +496,7 @@ impl Login {
         let bearer = format!("Bearer {token}");
         let text = body.map(Value::to_string);
         let headers = [("Authorization", bearer.as_str()), (crate::account::RELAY_HEADER, peer)];
-        let raw = exchange(&self.addr, method, path, &headers, text.as_deref().map(|text| ("application/json", text))).await?;
-        let (status, body) = crate::sidecars::parse_response(&raw)?;
-        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null), retry_after(&raw)))
+        exchange(&self.addr, method, path, &headers, text.as_deref().map(|text| ("application/json", text))).await
     }
 
     /// A call to the service on behalf of the signed-in user.
