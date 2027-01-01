@@ -925,7 +925,7 @@ def main():
                 fixture.close()
         print("cleanup: containers, network and temporary files removed by fixture", flush=True)
         print(f"ANSWER issue=7206 {'YES' if result else 'NO'}", flush=True)
-        return 0
+        return 0 if result else 1
     except ProofError as error:
         print(f"proof incomplete: {error}", file=sys.stderr)
     except Exception as error:  # noqa: BLE001
