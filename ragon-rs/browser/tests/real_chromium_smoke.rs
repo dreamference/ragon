@@ -479,18 +479,27 @@ fn look_up_browser() -> Option<PathBuf> {
 }
 
 /// A script that runs `real` with `outside.test` and `control.test` mapped to the loopback (no hosts-file change).
-fn wrapper_for(real: &Path, dir: &Path) -> PathBuf {
+fn wrapper_for(real: &Path, dir: &Path, keychain_arg: &str) -> PathBuf {
     let script = dir.join("chrome-wrapper.sh");
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\nexec '{}' '--host-resolver-rules=MAP outside.test 127.0.0.1, MAP control.test 127.0.0.1' \"$@\"\n",
+            "#!/bin/sh\nexec '{}' '--host-resolver-rules=MAP outside.test 127.0.0.1, MAP control.test 127.0.0.1'{keychain_arg} \"$@\"\n",
             real.display()
         ),
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     script
+}
+
+// On macOS these fixtures give Chromium an empty HOME with no login keychain.
+fn mock_keychain_arg() -> &'static str {
+    if cfg!(target_os = "macos") {
+        " --use-mock-keychain"
+    } else {
+        ""
+    }
 }
 
 fn settle() {
@@ -509,7 +518,6 @@ fn downloads(home: &Path) -> Vec<PathBuf> {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-#[cfg_attr(target_os = "macos", ignore = "bug #5013: empty HOME stalls Chromium without a mock keychain")]
 fn real_chromium_gates_hold_over_the_devtools_pipe() {
     let Some(real) = find_browser() else {
         if std::env::var("RAGON_REQUIRE_CHROME").as_deref() == Ok("1") {
@@ -541,7 +549,10 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
         // A desktop session's bus can stall a headless Chrome's network requests for good
         // when its portal is unresponsive (seen on a QA box); a clean browser needs no bus.
         std::env::remove_var("DBUS_SESSION_BUS_ADDRESS");
-        std::env::set_var("RAGON_BROWSER_EXECUTABLE", wrapper_for(&real, root.path()));
+        std::env::set_var(
+            "RAGON_BROWSER_EXECUTABLE",
+            wrapper_for(&real, root.path(), mock_keychain_arg()),
+        );
     }
 
     // A new site is read without a question by default (#1438). Step 2 is about a denied origin
@@ -1055,7 +1066,7 @@ fn a_real_chromium_starts_with_its_background_traffic_off() {
         "[features]\nbrowser_airgap_layers = true\n",
     )
     .unwrap();
-    let wrapper = wrapper_for(&real, root.path());
+    let wrapper = wrapper_for(&real, root.path(), "");
     let profile = layers_home.join("browser/profile-background-off");
     for launch in ["new", "reused"] {
         CleanBrowser::launch(&wrapper, &layers_home, Mode::Headless)
@@ -1231,9 +1242,10 @@ impl AirGapSession {
         // Every start of the browser leaves its process ID, which is also its process group.
         let starts = root.path().join("starts");
         let script = root.path().join("chrome-counted.sh");
+        let keychain_arg = mock_keychain_arg();
         std::fs::write(
             &script,
-            format!("#!/bin/sh\necho $$ >> '{}'\nexec '{}' \"$@\"\n", starts.display(), real.display()),
+            format!("#!/bin/sh\necho $$ >> '{}'\nexec '{}'{keychain_arg} \"$@\"\n", starts.display(), real.display()),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1310,7 +1322,6 @@ impl AirGapSession {
 }
 
 #[test]
-#[cfg_attr(target_os = "macos", ignore = "bug #5013: empty HOME stalls Chromium without a mock keychain")]
 fn the_air_gap_ends_a_real_chromium_that_no_call_is_using() {
     let Some(real) = find_browser() else {
         assert_ne!(std::env::var("RAGON_REQUIRE_CHROME").as_deref(), Ok("1"), "no browser found");
