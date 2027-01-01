@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connectAdmin } from "../../production";
 import type { AdminTransport, NodeInfo, Session } from "../../transport";
+import { sendOnV1 } from "../../v1Send";
 import { confirmDialog, fakeNode, PRIMARY, settled, typeInto, type Outcome, type Risk } from "../fakeNode.testkit";
 import { AccountsPage } from "./AccountsPage";
 
@@ -28,9 +29,16 @@ interface State {
   invites: Array<{ id: string; role: "user" | "admin" }>; groups: Array<{ name: string; members: string[] } & Limits>;
   /** The node does not answer reads; it refuses changes; it answers a save of limits or a group only after this. */
   unread?: boolean; refuses?: boolean; held?: Promise<void>;
-  /** The answer to a save of limits or a group is lost, after the node wrote it or before the save reached it. */
-  lost?: "written" | "unwritten";
+  /** The next read of the accounts waits for this. */
+  reading?: Promise<void>;
+  /** The answer to a save of limits or a group is lost, after the node wrote it or before the save reached it; or the
+   * node wrote it and its web server says, on v1 or on the old route, that its runner gave no answer. */
+  lost?: "written" | "unwritten" | Unconfirmed;
 }
+type Unconfirmed = "unconfirmed on v1" | "unconfirmed on the old route";
+const UNCONFIRMED: readonly Unconfirmed[] = ["unconfirmed on v1", "unconfirmed on the old route"];
+/** What the web server answers then, byte for byte as ragon-rs/web/tests/admin_jobs.rs asserts it. */
+const noAnswer = { code: "outcome_unconfirmed", message: "The node did not confirm the action's result." };
 const person = (username: string, role: "user" | "admin" = "user"): Person => ({ username, role, limits: { sessions: null, tokensPerDay: null } });
 
 function server(state: State) {
@@ -93,11 +101,17 @@ afterEach(() => { act(() => root.unmount()); host.remove(); });
 async function open(state: State) {
   const node_ = server(state);
   const send: typeof node_.send = async message => {
-    const action = (message as Record<string, unknown>).action;
+    const fields = message as Record<string, unknown>;
+    const { action } = fields;
+    if (action === "node.user.list") await state.reading;
     if (action !== "node.user.limits" && action !== "node.group.set") return node_.send(message);
     await state.held;
     if (state.lost !== "unwritten") {
       const reply = await node_.send(message);
+      if (state.lost === "unconfirmed on v1") return (await sendOnV1("admin/run", Object.fromEntries(Object.entries(fields).filter(([key]) => key !== "type")), async () => ({ status: 409, body: { error: noAnswer } })))!;
+      if (state.lost === "unconfirmed on the old route") {
+        return { status: 200, body: { ok: false, risk: "change", result: { ok: false, refused: noAnswer.code, summary: noAnswer.message } } };
+      }
       return state.lost ? { status: 0, body: null, lost: true } : reply;
     }
     return { status: 0, body: null, lost: true };
@@ -393,6 +407,25 @@ describe("Admin Accounts page buttons", () => {
     expect(n.received[2]).toEqual({ action: "node.user.limits", inputs: { name: "bob", sessions: 3 } });
   });
 
+  it.fails.each(UNCONFIRMED)("keeps a limit typed back while its save is running when the save is %s (bug #6916)", async lost => {
+    const { state, answer } = holding({ ...bobWithLimits(), lost });
+    const n = await open(state);
+    await select("bob");
+    await typeInto(limitInput("sessions"), "4");
+    await press(control("accounts.person-save-limits"));
+    await typeInto(limitInput("sessions"), "3");
+    answer();
+    await alerted();
+    state.lost = undefined;
+    const said = alerts();
+    expect(bobLimits(state)).toEqual({ sessions: 4, tokensPerDay: 5000 });
+    await pressAndSettle(n, control("accounts.revoke-invite.inv1"));
+    expect(limitInputs()).toEqual(["3", "5000"]);
+    await pressAndSettle(n, control("accounts.person-save-limits"));
+    expect(n.received[2]).toEqual({ action: "node.user.limits", inputs: { name: "bob", sessions: 3 } });
+    expect(said).toContain("The action may have run.");
+  });
+
   it("sends a limit typed back after the answer to its save was lost, before the list is read (bug #6916)", async () => {
     const state: State = { ...bobWithLimits(), lost: "written" };
     const n = await open(state);
@@ -596,6 +629,100 @@ describe("Admin Accounts page buttons", () => {
     await pressAndSettle(n, form.save);
     expect(n.received[1]).toEqual({ action: "node.group.set", inputs: { group: "crew", ...sent } });
     expect(form.shown()).toEqual(shown);
+  });
+
+  it.fails.each(UNCONFIRMED.flatMap(lost => putBack.map(([field, ...rest]) => [field, lost, ...rest] as const)))(
+    "keeps a group %s put back while its save is running when the save is %s (bug #6998)", async (_, lost, edit, back, sent, shown) => {
+      const { state, answer } = holding({ ...fresh(), groups: [crew], lost });
+      const n = await open(state);
+      const form = await crewForm();
+      await edit(form);
+      await press(form.save);
+      await back(form);
+      answer();
+      await alerted();
+      state.lost = undefined;
+      const said = alerts();
+      expect(state.groups[0]).not.toMatchObject(crew);
+      await pressAndSettle(n, control("accounts.revoke-invite.inv1"));
+      expect(form.shown()).toEqual(shown);
+      await pressAndSettle(n, form.save);
+      expect(n.received[2]).toEqual({ action: "node.group.set", inputs: { group: "crew", ...sent } });
+      expect(state.groups[0]).toMatchObject(crew);
+      expect(said).toContain("The action may have run.");
+    });
+
+  /** ana is ticked and saved, the answer is lost, and then another administrator adds bob to what the node has. */
+  async function lostTickThenBob(lost: "written" | "unwritten") {
+    const state: State = { ...fresh(), groups: [crew], lost };
+    const n = await open(state);
+    const form = await crewForm();
+    await press(form.ana);
+    await press(form.save);
+    await alerted();
+    state.lost = undefined;
+    const members = [...state.groups[0].members, "bob"].sort();
+    expect(members).toEqual(lost === "written" ? ["ana", "bob", "root"] : ["bob", "root"]);
+    state.groups = [{ ...crew, members }];
+    return { state, n, form, sent: () => n.received.filter(r => r.action === "node.group.set").at(-1)!.inputs };
+  }
+
+  it.fails.each([
+    ["unwritten", { sessions: 4 }],
+    ["written", { members: ["root", "bob"], sessions: 4 }],
+  ] as const)("keeps another administrator's member when a tick of a lost save (%s) is undone and the group saved (bug #6998)", async (lost, changes) => {
+    const { state, n, form, sent } = await lostTickThenBob(lost);
+    await press(form.ana);
+    await typeInto(form.sessions, "4");
+    await pressAndSettle(n, form.save);
+    expect(sent()).toEqual({ group: "crew", ...changes });
+    expect(state.groups).toEqual([{ ...crew, members: ["bob", "root"], sessions: 4 }]);
+  });
+
+  it.fails("keeps another administrator's member when a lost tick is saved again (bug #6998)", async () => {
+    const { state, n, form, sent } = await lostTickThenBob("unwritten");
+    await pressAndSettle(n, form.save);
+    expect(sent()).toEqual({ group: "crew", members: ["root", "ana", "bob"] });
+    expect(state.groups[0].members).toEqual(["ana", "bob", "root"]);
+  });
+
+  it.fails("sends no member list while the list cannot be read after a lost tick, and keeps the edits (bug #6998)", async () => {
+    const { state, n, form, sent } = await lostTickThenBob("written");
+    await press(form.ana);
+    await typeInto(form.sessions, "4");
+    const before = n.received.length;
+    state.unread = true;
+    await press(form.save);
+    for (let turn = 0; turn < 400 && form.save!.disabled; turn++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    expect(alerts()).toContain("The primary accounts store is unavailable.");
+    expect(n.received).toHaveLength(before);
+    expect(form.shown()).toEqual(["4", false]);
+    state.unread = false;
+    await pressAndSettle(n, form.save);
+    expect(sent()).toEqual({ group: "crew", members: ["root", "bob"], sessions: 4 });
+  });
+
+  it.fails("takes no group edit while the list is read before a save, and goes on from that list (bug #6998)", async () => {
+    const { state, n, form, sent } = await lostTickThenBob("unwritten");
+    let read = () => {};
+    let answer = () => {};
+    state.reading = new Promise(resolve => { read = resolve; });
+    state.held = new Promise(resolve => { answer = resolve; });
+    await press(form.save);
+    expect([form.name, form.sessions, form.ana].map(field => field.disabled)).toEqual([true, true, true]);
+    read();
+    for (let turn = 0; turn < 400 && form.ana.disabled; turn++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    // The save is running now. The list after it cannot be read, so the page goes on from what it read and sent.
+    await typeInto(form.sessions, "4");
+    state.unread = true;
+    answer();
+    await alerted();
+    for (let turn = 0; turn < 400 && form.save!.disabled; turn++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    expect(groupRow("crew")?.[1]).toBe("root, ana, bob");
+    state.unread = false;
+    await press(form.ana);
+    await pressAndSettle(n, form.save);
+    expect(sent()).toEqual({ group: "crew", members: ["root", "bob"], sessions: 4 });
   });
 
   it("sends a group limit emptied again after the answer to its save was lost (bug #6998)", async () => {

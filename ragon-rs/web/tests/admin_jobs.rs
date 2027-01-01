@@ -2482,6 +2482,64 @@ sys.exit(2)
     assert_ne!(jw["result"]["summary"], j1["result"]["summary"]);
 }
 
+/// Bugs #6998 and #6916: a change whose runner wrote and then gave no answer is not a refusal. Both routes say so
+/// with one code, also to a retry, which does not run it again; a runner's own refusal keeps `command_refused`.
+/// The page reads these bodies in desktop/ui/src/admin/pages/accounts/AccountsPage.test.tsx.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "bug #6998"]
+async fn a_change_whose_runner_gives_no_answer_is_answered_as_unconfirmed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = env("unconfirmed-change", true, &[]).await;
+    let home = env._dir.0.join("node-home");
+    let config = home.join(".config/dreamference");
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(config.join("node-id"), N1).unwrap();
+    std::fs::write(config.join("node-advertise.json"), r#"{"name":"studio","auth":"primary"}"#).unwrap();
+    let writes = home.join("writes");
+    let admin_bin = bin.join("ragon-admin");
+    let script = r#"#!/usr/bin/env python3
+import json, sys
+req = json.loads(sys.stdin.read())
+if req.get("op") == "job.receipt":
+    print(json.dumps({"ok": True, "node": req["node"], "job": None}))
+elif req["inputs"]["group"] == "refused":
+    print(json.dumps({"ok": False, "summary": "No such group."}))
+else:
+    with open(WRITES, "a") as log:
+        log.write(req["inputs"]["group"] + "\n")
+"#;
+    std::fs::write(&admin_bin, script.replace("WRITES", &json!(writes).to_string())).unwrap();
+    std::fs::set_permissions(&admin_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    ragon_web_server::admin::runtime::install(&env.server, &home);
+
+    let summary = "The node did not confirm the action's result.";
+    let on_v1 = |group: &str, id: u32| {
+        let mut save = Spec::post(&format!("v1/nodes/{N1}/account-groups:set"), json!({ "group": group, "sessions": 4 }));
+        save.headers.push(("idempotency-key", uuid(id).leak()));
+        save
+    };
+    for _ in 0..2 {
+        let (status, body) = send(&env, &on_v1("crew", 51)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let error = &json_of(&body)["error"];
+        assert_eq!((&error["code"], &error["message"]), (&json!("outcome_unconfirmed"), &json!(summary)), "{body}");
+    }
+    for _ in 0..2 {
+        let (status, body) = send(&env, &Spec::post("run", run_body(N1, "node.group.set", json!({ "group": "ops", "sessions": 4 }), 52))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let answer = json_of(&body);
+        assert_eq!((&answer["ok"], &answer["result"]), (&json!(false), &json!({ "ok": false, "refused": "outcome_unconfirmed", "summary": summary })), "{body}");
+    }
+    assert_eq!(std::fs::read_to_string(&writes).unwrap(), "crew\nops\n");
+
+    let (status, body) = send(&env, &on_v1("refused", 53)).await;
+    assert_eq!((status, &json_of(&body)["error"]["code"]), (StatusCode::BAD_REQUEST, &json!("command_refused")), "{body}");
+}
+
 /// Tracker #1913 and #2537: the records are what the node's `job.status` answers, with `changed` inside `fields`.
 #[tokio::test]
 async fn a_failed_update_says_whether_the_version_changed() {
