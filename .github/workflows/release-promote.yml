@@ -164,6 +164,12 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: subjects
+      # The 0.9.12 candidate predates the live messenger gate.
+      - name: Require a green messenger result for this commit
+        if: ${{ steps.receipt.outputs.phase != 'published' && !(inputs.version == '0.9.12') }}
+        env:
+          MESSENGER_LIVE_RECEIPT: ${{ vars.MESSENGER_LIVE_RECEIPT }}
+        run: python3 scripts/messenger_release_gate.py --commit "$CANDIDATE_SHA"
       - name: Publish the verified draft
         if: steps.receipt.outputs.phase != 'published'
         env:
