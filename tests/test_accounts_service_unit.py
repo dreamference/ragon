@@ -42,22 +42,24 @@ def seen():
     with ExitStack() as stack:
         folder = short_folder(stack)
         session = [sys.executable, "-m", "tests.accounts_unit_session", str(folder)]
-        done = subprocess.run(
-            [*scope, *apart, "--bind", str(folder), str(folder), *session],
-            cwd=REPO,
-            env={
-                **os.environ,
-                "XDG_RUNTIME_DIR": runtime,
-                "PYTHONPATH": f"{REPO}:{REPO / 'tests'}",
-            },
-            capture_output=True,
-            text=True,
-            timeout=240,
-        )
-        # The manager keeps a folder nobody may open there, which would keep the rest from going.
-        closed = folder / "run" / "systemd" / "inaccessible" / "dir"
-        if closed.is_dir():
-            closed.chmod(0o700)
+        try:
+            done = subprocess.run(
+                [*scope, *apart, "--bind", str(folder), str(folder), *session],
+                cwd=REPO,
+                env={
+                    **os.environ,
+                    "XDG_RUNTIME_DIR": runtime,
+                    "PYTHONPATH": f"{REPO}:{REPO / 'tests'}",
+                },
+                capture_output=True,
+                text=True,
+                timeout=240,
+            )
+        finally:
+            # The manager keeps a folder nobody may open there, which would keep the rest from going.
+            closed = folder / "run" / "systemd" / "inaccessible" / "dir"
+            if closed.is_dir():
+                closed.chmod(0o700)
     assert done.returncode == 0, done.stderr[-3000:]
     return json.loads(done.stdout.strip().splitlines()[-1])
 
