@@ -463,7 +463,7 @@ def test_bots_cannot_commit_or_publish_the_owner_dependency_approval_ledger(
         git(repo, "commit", "-qm", "Fixture ledger")
         git(repo, "rm", "-q", str(ledger))
         git(repo, "commit", "-qm", "Remove fixture ledger")
-    with pytest.raises(as_team.Refusal, match="owner.*dependency-count-approvals"):
+    with pytest.raises(as_team.Refusal, match=r"owner.*dependency-count-approvals"):
         if operation == "commit":
             publisher.commit("security", "Fixture ledger")
         else:

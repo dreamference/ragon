@@ -16,7 +16,8 @@ def test_documented_ide_gate_packages_the_panel() -> None:
     (command,) = (
         line
         for line in guide.splitlines()
-        if line.startswith("(") and "cd ide/vscode && npm ci --ignore-scripts && npm run package" in line
+        if line.startswith("(")
+        and "cd ide/vscode && npm ci --ignore-scripts && npm run package" in line
     )
     result = subprocess.run(
         ["bash", "-ec", command],
