@@ -1,6 +1,6 @@
 id = "C-15"
 name = "Subdomain name service"
 ends = true
-renewed_by = "Operator replacement pending Q-11"
+renewed_by = "Operator replacement; automatic renewal via the Q-11 provider is owed"
 source = "The operator supplies the certificate and key."
 owed = "step 14"

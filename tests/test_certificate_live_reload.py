@@ -114,15 +114,27 @@ class Listener:
             PATH=os.pathsep.join((str(self.path), env["PATH"])),
             NAMES_LEGO_CALLED=str(self.path / "lego-called"),
         )
-        with self.log.open("ab") as log, subprocess.Popen(
-            [
-                BINARY, "--listen", f"localhost:{self.port}", "--zone", "names.test",
-                "--data", str(self.data), "--tls-cert", str(self.chain), "--tls-key", str(self.key),
-            ],
-            env=env,
-            stdout=log,
-            stderr=log,
-        ) as child:
+        with (
+            self.log.open("ab") as log,
+            subprocess.Popen(
+                [
+                    BINARY,
+                    "--listen",
+                    f"localhost:{self.port}",
+                    "--zone",
+                    "names.test",
+                    "--data",
+                    str(self.data),
+                    "--tls-cert",
+                    str(self.chain),
+                    "--tls-key",
+                    str(self.key),
+                ],
+                env=env,
+                stdout=log,
+                stderr=log,
+            ) as child,
+        ):
             try:
                 eventually(self.ready, bool)
                 yield
@@ -169,7 +181,9 @@ def listener(tmp_path: Path, certificate_clock: CertificateClock) -> Listener:  
 
 def test_ct5_names_serves_new_serial_and_keeps_open_stream(listener: Listener) -> None:
     with listener.running(), listener.connect() as stream:
-        assert x509.load_der_x509_certificate(stream.getpeercert(binary_form=True)).serial_number == 2
+        assert (
+            x509.load_der_x509_certificate(stream.getpeercert(binary_form=True)).serial_number == 2
+        )
         stream.sendall(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n")
         listener.replace()
         eventually(lambda: listener.peer().serial_number, lambda serial: serial == 3)
@@ -187,7 +201,10 @@ def test_ct5_names_keeps_last_pair_on_bad_files(listener: Listener, damage: str)
         elif damage == "missing":
             listener.key.unlink()
         elif damage == "truncated-chain":
-            install(listener.chain, listener.chain_for(listener.old[0]) + b"-----BEGIN CERTIFICATE-----\n")
+            install(
+                listener.chain,
+                listener.chain_for(listener.old[0]) + b"-----BEGIN CERTIFICATE-----\n",
+            )
         else:
             install(listener.key, b"damaged")
         state = eventually(listener.state, lambda state: bool(state.get("reload_error")))
@@ -196,7 +213,9 @@ def test_ct5_names_keeps_last_pair_on_bad_files(listener: Listener, damage: str)
         assert listener.peer().serial_number == 2
         listener.replace()
         eventually(lambda: listener.peer().serial_number, lambda serial: serial == 3)
-        eventually(listener.state, lambda state: state.get("serial") == "03" and not state["reload_error"])
+        eventually(
+            listener.state, lambda state: state.get("serial") == "03" and not state["reload_error"]
+        )
 
 
 def test_ct5_names_warns_through_expiry_until_replacement_is_served(listener: Listener) -> None:
