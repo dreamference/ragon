@@ -384,7 +384,7 @@ fn consult(
     let (tx, rx) = mpsc::channel();
     let queue_wait = env.queue_wait;
     let short_context = env.short_context;
-    let work = move || {
+    let mut work = move || {
         let poll = (queue_wait / 10).clamp(Duration::from_millis(10), Duration::from_secs(1));
         let queue_deadline = Instant::now() + queue_wait;
         let mut retry = false;
