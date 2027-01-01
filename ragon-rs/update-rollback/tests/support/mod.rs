@@ -134,7 +134,7 @@ impl Machine {
 
     pub fn adopt(&mut self, enabled: bool) -> Result<Outcome> {
         let launch = self.launch(N);
-        let layout = self.layout.clone();
+        let (layout, reads) = (self.layout.clone(), self.reads.clone());
         Engine {
             layout: &layout,
             host: self,
@@ -144,7 +144,7 @@ impl Machine {
             id: N,
             version: N,
             launch,
-            stores: self.reads.clone(),
+            stores: reads,
             asked_by: "test",
         })
     }
