@@ -875,6 +875,41 @@ def test_stop_reports_an_overlay_disable_error(overlay, capsys):
     assert "The Matrix homeserver is stopped" not in out
 
 
+@pytest.mark.parametrize(
+    ("show_code", "show_output", "expected"),
+    [
+        (0, "LoadState=not-found\nActiveState=inactive\n", 0),
+        (0, "LoadState=loaded\nActiveState=active\n", 1),
+        (1, "", 1),
+    ],
+    ids=["confirmed-absent", "still-active", "manager-unavailable"],
+)
+def test_stop_succeeds_where_the_overlay_unit_was_never_written(
+    overlay, capsys, show_code, show_output, expected
+):
+    assert MatrixHomeserver.start() == 0
+    capsys.readouterr()
+    (overlay.units / mh.TLS_SERVICE_UNIT).unlink()
+    inner = overlay.run
+
+    def run(argv, timeout=120, env=None):
+        if argv == ["systemctl", "--user", "disable", "--now", mh.TLS_SERVICE_UNIT]:
+            return subprocess.CompletedProcess(argv, 1, "", "unit file does not exist")
+        if argv == [
+            "systemctl",
+            "--user",
+            "show",
+            "--property=LoadState,ActiveState",
+            mh.TLS_SERVICE_UNIT,
+        ]:
+            return subprocess.CompletedProcess(argv, show_code, show_output, "")
+        return inner(argv, timeout, env)
+
+    overlay.run = run
+    assert MatrixHomeserver.stop() == expected
+    assert ("The Matrix homeserver is stopped" in capsys.readouterr().out) == (expected == 0)
+
+
 def test_add_user_and_status_name_the_overlay_address(overlay, capsys):
     assert MatrixHomeserver.start() == 0
     capsys.readouterr()
