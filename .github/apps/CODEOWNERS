@@ -1805,6 +1805,13 @@
 /tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
 /tests/test_first_sign_in_terminal.py @dreamference/security
 /tests/test_first_sign_in_by_address.py @dreamference/security
+/tests/live_node.py @dreamference/security
+/tests/ask_page_driver.js @dreamference/security
+/tests/accounts_unit_session.py @dreamference/security
+/tests/test_accounts_restart_and_outage.py @dreamference/security
+/tests/test_accounts_service_unit.py @dreamference/security
+/tests/test_accounts_open_faults.py @dreamference/security
+/tests/test_node_without_accounts.py @dreamference/security
 /tests/test_account_invite_page.py  @dreamference/nodes @dreamference/security
 /tests/test_invite_page_browser.py  @dreamference/nodes @dreamference/security
 /tests/invite_page_driver.js  @dreamference/nodes @dreamference/security
@@ -2254,6 +2261,8 @@
 /runs/5660.py                                   @dreamference/security
 /runs/5886.py @dreamference/security
 /runs/6888.sh @dreamference/security
+/runs/6890.sh @dreamference/security
+/runs/6892.sh @dreamference/security
 /ragon-rs/primary-store/                         @dreamference/security
 /ragon-rs/src/auth/login.rs                     @dreamference/security
 /ragon-rs/src/auth/prove.rs                     @dreamference/security

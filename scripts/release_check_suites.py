@@ -144,6 +144,17 @@ SUITES: tuple[Suite, ...] = (
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
+    # A node that stops, loses its primary or has no accounts (specs/DREAMFERENCE_AUTH.md section 9).
+    Suite(
+        "node-restart-and-outage",
+        (
+            "tests/test_accounts_restart_and_outage.py",
+            "tests/test_accounts_service_unit.py",
+            "tests/test_node_without_accounts.py",
+        ),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
     Suite(
         "web-user-service",
         ("tests/test_web_user_service.py",),
@@ -242,7 +253,9 @@ SUITES: tuple[Suite, ...] = (
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
-    Suite("windows-installer", ("tests/test_windows_installer.py",), needs=("RAGON_TEST_MAKENSIS",)),
+    Suite(
+        "windows-installer", ("tests/test_windows_installer.py",), needs=("RAGON_TEST_MAKENSIS",)
+    ),
     Suite(
         "web-signin",
         ("tests/test_web_signin_real.py",),
@@ -277,6 +290,7 @@ def unfetched(suite: Suite, root: Path) -> list[str]:
     """The submodules the suite reads that this checkout does not hold (an empty folder, or none)."""
     return [name for name in suite.submodules if not any(root.glob(f"{name}/*"))]
 
+
 def junit_counts(path: Path, allowed: tuple[str, ...] = ()) -> tuple[int, int, int]:
     """(tests, skipped, failed+errors) of a pytest junit file; skips whose message contains an `allowed` text are not counted."""
     root = ET.parse(path).getroot()
@@ -301,7 +315,9 @@ def skipped_with(path: Path, text: str) -> list[str]:
     ]
 
 
-def verdict(suite: Suite, missing: list[str], counts: tuple[int, int, int] | None, rc: int | None) -> str | None:
+def verdict(
+    suite: Suite, missing: list[str], counts: tuple[int, int, int] | None, rc: int | None
+) -> str | None:
     """None when the suite passed; else the reason it did not."""
     if missing:
         return f"not armed: {', '.join(missing)} not set on this node"
@@ -362,11 +378,23 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "junit.xml"
         files = sorted(
-            str(p) for t in suite.targets for p in ([Path(t)] if Path(t).is_absolute() else ROOT.glob(t))
+            str(p)
+            for t in suite.targets
+            for p in ([Path(t)] if Path(t).is_absolute() else ROOT.glob(t))
         )
         if not files:
             return "no test files matched"
-        cmd = [sys.executable, "-m", "pytest", *files, "-q", "-rs", "-p", "no:cacheprovider", f"--junitxml={report}"]
+        cmd = [
+            sys.executable,
+            "-m",
+            "pytest",
+            *files,
+            "-q",
+            "-rs",
+            "-p",
+            "no:cacheprovider",
+            f"--junitxml={report}",
+        ]
         proc = subprocess.run(cmd, cwd=ROOT, env={**environ, **suite.sets}, check=False)
         if not report.is_file():
             return f"pytest wrote no report (exit {proc.returncode})"
@@ -383,7 +411,9 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--only", nargs="*", default=[], help="suite names to run (default: node suites)")
+    parser.add_argument(
+        "--only", nargs="*", default=[], help="suite names to run (default: node suites)"
+    )
     parser.add_argument("--list", action="store_true", help="print the suites and their switches")
     args = parser.parse_args(argv)
     if args.list:
@@ -392,15 +422,19 @@ def main(argv: list[str]) -> int:
         return 0
     unknown = [n for n in args.only if n not in {s.name for s in SUITES}]
     if unknown:
-        print(f"unknown suite name(s): {' '.join(unknown)}; known: {' '.join(s.name for s in SUITES)}", file=sys.stderr)
+        print(
+            f"unknown suite name(s): {' '.join(unknown)}; known: {' '.join(s.name for s in SUITES)}",
+            file=sys.stderr,
+        )
         return 2
-    chosen = [
-        s for s in SUITES if (s.name in args.only if args.only else not s.explicit_only)
-    ]
+    chosen = [s for s in SUITES if (s.name in args.only if args.only else not s.explicit_only)]
     failed = 0
     for suite in chosen:
         reason = run(suite, dict(os.environ))
-        print(f"RELEASE_CHECK_SUITE {suite.name}: {'PASS' if reason is None else 'FAIL (' + reason + ')'}", flush=True)
+        print(
+            f"RELEASE_CHECK_SUITE {suite.name}: {'PASS' if reason is None else 'FAIL (' + reason + ')'}",
+            flush=True,
+        )
         failed += reason is not None
     return 1 if failed or not chosen else 0
 

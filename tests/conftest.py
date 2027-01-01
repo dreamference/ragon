@@ -3102,7 +3102,7 @@ def _changes_systemd(argv) -> bool:
     return bool(verbs) and verbs[0] not in READ_ONLY_SYSTEMCTL
 
 
-# The one systemd command a test may run: tests/test_web_user_service.py starts a user manager of its
+# The two systemd commands a test may run. tests/test_web_user_service.py starts a user manager of its
 # own, in a scope that ends with it. The words name no unit of the machine's, and the manager's
 # runtime folder is one the test made.
 USER_MANAGER_SCOPE: tuple = (
@@ -3110,16 +3110,28 @@ USER_MANAGER_SCOPE: tuple = (
     *(r"XDG_RUNTIME_DIR=/tmp/rws-[A-Za-z0-9_]+", r"SYSTEMD_UNIT_PATH=/[^:]+/home/[^:]+:/[^:]+"),
     *("/usr/lib/systemd/systemd", "--user", "--unit=basic.target", "--log-target=console"),
 )
+# tests/test_accounts_service_unit.py starts its manager behind bubblewrap: no network but its own, no
+# process but its own, and an empty /run/user, where the sockets of this machine's managers would be.
+APART_MANAGER_SCOPE: tuple = (
+    *("systemd-run", "--user", "--scope", "--quiet", "--property=Delegate=yes"),
+    *("/usr/bin/bwrap", "--dev-bind", "/", "/", "--unshare-net", "--unshare-pid"),
+    *("--die-with-parent", "--proc", "/proc", "--tmpfs", "/run/user"),
+    *(r"/\S+", "-m", r"tests\.accounts_unit_session", r"/\S+"),
+)
+USER_MANAGERS: dict = {
+    "test_web_user_service.py": USER_MANAGER_SCOPE,
+    "test_accounts_service_unit.py": APART_MANAGER_SCOPE,
+}
 
 
 def _throwaway_user_manager(request, argv) -> bool:
     import re
 
-    if request.node.path.name != "test_web_user_service.py" or not isinstance(argv, (list, tuple)):
+    allowed = USER_MANAGERS.get(request.node.path.name)
+    if allowed is None or not isinstance(argv, (list, tuple)):
         return False
-    return len(argv) == len(USER_MANAGER_SCOPE) and all(
-        re.fullmatch(pattern, str(word))
-        for pattern, word in zip(USER_MANAGER_SCOPE, argv, strict=True)
+    return len(argv) == len(allowed) and all(
+        re.fullmatch(pattern, str(word)) for pattern, word in zip(allowed, argv, strict=True)
     )
 
 
