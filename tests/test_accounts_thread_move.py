@@ -241,6 +241,21 @@ def test_prepare_root_refuses_redirected_sessions_before_chmod(tmp_path):
     assert not (root / "web").exists()
 
 
+@pytest.mark.parametrize("name", ["web", "ask"])
+def test_prepare_root_refuses_a_redirected_account_directory_before_chmod(tmp_path, name):
+    """Validate each account directory before setting permissions."""
+    root = tmp_path / "root"
+    root.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    (root / name).symlink_to(other, target_is_directory=True)
+    with (
+        patch.object(Path, "chmod", side_effect=AssertionError("chmod started")),
+        pytest.raises(AccountsError, match="account directory"),
+    ):
+        AccountsThreadMove.prepare_root(tmp_path / "home", root, "7")
+
+
 def test_move_refuses_redirected_destination_before_backup(tmp_path):
     """Check the account's destination before any backup or move writes."""
     home = _home(tmp_path)
