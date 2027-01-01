@@ -7,14 +7,23 @@
 # Runs the named tests of the advisor's hook crate for one issue, without names all of the crate's; each must pass.
 # Usage: runs/advisor-crate.sh ISSUE [TEST...]   (called by runs/6172.sh, runs/6174.sh and runs/6178.sh)
 # Needs python 3.11, cargo, git and the pinned codex checkout, or CODEX_MANIFEST naming its codex-rs/Cargo.toml.
-set -u
-issue=${1:?Usage: runs/advisor-crate.sh ISSUE [TEST...]}
+set -uo pipefail
+issue=${1:-unknown} head=unknown fixture='' result=FAIL
+# Every end has a receipt, also one before the tests; only tests that all passed make it a PASS.
+finish() {
+    trap - EXIT
+    if [[ -n $fixture ]]; then rm -rf -- "$fixture" || result=FAIL; fi
+    printf 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none\n' "$issue" "$result" "${RUN_PLATFORM:-linux}" "$head"
+    # Without a number, exit in a trap repeats the status from before it.
+    if [[ $result == PASS ]]; then exit 0; fi
+    exit 1
+}
+trap finish EXIT
+[[ $# -ge 1 ]] || { echo "Usage: runs/advisor-crate.sh ISSUE [TEST...]" >&2; exit 1; }
 shift
 cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD) || exit 1
-fixture=$(mktemp -d) || exit 1
-trap 'rm -rf -- "$fixture"' EXIT
-result=FAIL
+head=$(git rev-parse HEAD) || { head=unknown; exit 1; }
+fixture=$(mktemp -d) || { fixture=''; exit 1; }
 
 crate_part() {
     local log=$fixture/rust.log crates=$fixture/tree/ragon-rs name
@@ -47,5 +56,3 @@ PY
 }
 
 if crate_part "$@"; then result=PASS; fi
-printf 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none\n' "$issue" "$result" "${RUN_PLATFORM:-linux}" "$head"
-[[ $result == PASS ]]
