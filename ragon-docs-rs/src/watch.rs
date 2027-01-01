@@ -310,6 +310,63 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #7069"]
+    fn a_new_tree_in_a_knowledge_folder_is_watched_whole() {
+        // Give the watcher its normal configuration in a separate process, so the other
+        // tests do not share this fixture's agent home.
+        let Some(home) = std::env::var_os("RAGON_TEST_KNOWLEDGE_WATCH_HOME") else {
+            let fixture = tempfile::tempdir().unwrap();
+            let home = fixture.path().canonicalize().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "watch::tests::a_new_tree_in_a_knowledge_folder_is_watched_whole",
+                    "--exact",
+                    "--include-ignored",
+                    "--nocapture",
+                ])
+                .env("RAGON_TEST_KNOWLEDGE_WATCH_HOME", &home)
+                .env("CODEX_HOME", home.join(".ragon"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        let home = PathBuf::from(home);
+        let root = home.join(".ragon/projects/project-id/knowledge");
+        std::fs::create_dir_all(&root).unwrap();
+        let source = home.join("incoming");
+        std::fs::create_dir_all(source.join("nested")).unwrap();
+        std::fs::create_dir_all(source.join("node_modules")).unwrap();
+        let mut watcher = Watcher::new(100).expect("inotify is available");
+        watcher.watch(&[Collection::new("knowledge", root.clone())], &home);
+
+        let moved = root.join("incoming");
+        std::fs::rename(source, &moved).unwrap();
+        watcher.poll(&home);
+        let quiet_at = Instant::now() - QUIET;
+        *watcher.dirty.get_mut("knowledge").unwrap() = (quiet_at, quiet_at);
+        assert_eq!(watcher.poll(&home), ["knowledge"]);
+
+        std::fs::write(moved.join("node_modules/excluded.md"), b"excluded").unwrap();
+        watcher.poll(&home);
+        assert!(watcher.dirty.is_empty());
+
+        std::fs::write(moved.join("nested/note.md"), b"new note").unwrap();
+        watcher.poll(&home);
+        let change = watcher
+            .dirty
+            .get_mut("knowledge")
+            .expect("editing a nested document after the move requests another scan");
+        *change = (quiet_at, quiet_at);
+        assert_eq!(watcher.poll(&home), ["knowledge"]);
+    }
+
+    #[test]
     fn the_budget_bounds_the_watches() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap();
