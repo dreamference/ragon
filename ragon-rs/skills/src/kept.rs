@@ -43,23 +43,34 @@ impl Kept {
             return crate::write_atomically(&self.target, contents);
         }
         let (staging, file) = crate::open_staging(&self.target, 0o600)?;
-        replace_keeping_access(&self.target, &staging, file, contents).inspect_err(|_| {
-            let _ = std::fs::remove_file(&staging);
-        })
+        replace_keeping_access(&self.target, &staging, file, contents)
     }
 }
 
 #[cfg(unix)]
 fn replace_keeping_access(target: &Path, staging: &Path, mut new: std::fs::File, contents: &[u8]) -> io::Result<()> {
-    let old = std::fs::File::open(target)?;
-    keep_access(&old, &new)?;
-    new.write_all(contents)?;
-    std::fs::rename(staging, target)
+    let result = (|| {
+        let old = std::fs::File::open(target)?;
+        keep_access(&old, &new)?;
+        new.write_all(contents)?;
+        std::fs::rename(staging, target)
+    })();
+    result.inspect_err(|_| {
+        let _ = std::fs::remove_file(staging);
+    })
+}
+
+#[cfg(windows)]
+fn replace_keeping_access(target: &Path, staging: &Path, mut new: std::fs::File, contents: &[u8]) -> io::Result<()> {
+    let backup = staging.with_extension("old");
+    let written = new.write_all(contents);
+    drop(new);
+    written.and_then(|()| replace_file(target, staging)).map_err(|error| after_failure(target, staging, &backup, error))
 }
 
 /// `ReplaceFileW` gives the new file the replaced one's access list and attributes.
 #[cfg(windows)]
-fn replace_keeping_access(target: &Path, staging: &Path, mut new: std::fs::File, contents: &[u8]) -> io::Result<()> {
+fn replace_file(target: &Path, staging: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     // Declared here: one call does not warrant another dependency.
     #[link(name = "kernel32")]
@@ -73,8 +84,6 @@ fn replace_keeping_access(target: &Path, staging: &Path, mut new: std::fs::File,
             reserved: *const std::ffi::c_void,
         ) -> i32;
     }
-    new.write_all(contents)?;
-    drop(new);
     let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
     let (replaced, replacement) = (wide(target), wide(staging));
     // SAFETY: both names end in a zero and live through the call; the other pointers may be null.
@@ -82,6 +91,13 @@ fn replace_keeping_access(target: &Path, staging: &Path, mut new: std::fs::File,
         ReplaceFileW(replaced.as_ptr(), replacement.as_ptr(), std::ptr::null(), 0, std::ptr::null(), std::ptr::null())
     };
     if done == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// Clears up after a replacement that failed.
+#[cfg(any(windows, test))]
+fn after_failure(_target: &Path, staging: &Path, _backup: &Path, error: io::Error) -> io::Error {
+    let _ = std::fs::remove_file(staging);
+    error
 }
 
 /// Owner, mode, then every attribute, the access list among them.
@@ -287,5 +303,118 @@ mod tests {
         kept.write(format!("{read}added = 1\n").as_bytes()).unwrap();
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "other = 1\n");
         assert!(std::fs::read_to_string(&target).unwrap().ends_with("added = 1\n"));
+    }
+}
+
+/// #6204: `ReplaceFileW` can fail with the old file moved to the backup name and the new one not yet
+/// in its place (its error 1177).
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use crate::testing::scratch;
+
+    fn half_replaced(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = scratch(name);
+        let (staging, backup) = (dir.join(".mine.toml.1.0.tmp"), dir.join(".mine.toml.1.0.old"));
+        std::fs::write(&staging, "new").unwrap();
+        std::fs::write(&backup, "old").unwrap();
+        (dir.join("mine.toml"), staging, backup)
+    }
+
+    fn failure() -> io::Error {
+        io::Error::other("the replacement failed")
+    }
+
+    #[test]
+    #[ignore = "bug #6204"]
+    fn a_half_done_replacement_puts_the_old_file_back() {
+        let (target, staging, backup) = half_replaced("kept-half-done");
+        let error = after_failure(&target, &staging, &backup, failure());
+        assert_eq!(std::fs::read_to_string(&target).ok().as_deref(), Some("old"), "the old file is gone");
+        assert!(!staging.exists() && !backup.exists());
+        assert_eq!(error.to_string(), "the replacement failed");
+    }
+
+    #[test]
+    #[ignore = "bug #6204"]
+    fn a_half_done_replacement_keeps_both_when_another_file_took_the_name() {
+        let (target, staging, backup) = half_replaced("kept-name-taken");
+        std::fs::write(&target, "another writer").unwrap();
+        let error = after_failure(&target, &staging, &backup, failure()).to_string();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "another writer");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&staging).ok().as_deref(), Some("new"), "the new text is gone");
+        for path in [&staging, &backup] {
+            assert!(error.contains(&*path.to_string_lossy()), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_replacement_that_moved_nothing_leaves_only_the_old_file() {
+        let (target, staging, backup) = half_replaced("kept-nothing-moved");
+        std::fs::rename(&backup, &target).unwrap();
+        after_failure(&target, &staging, &backup, failure());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+        assert!(!staging.exists());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::testing::scratch;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// As `find` gives it for a link. Making the link itself would need a privilege.
+    fn linked(target: &Path) -> Kept {
+        Kept { target: target.to_path_buf(), linked: true }
+    }
+
+    /// #6204: another program takes the file's name in the moment it is free, so `ReplaceFileW` fails
+    /// half done. The old text must still be somewhere.
+    #[test]
+    #[ignore = "bug #6204"]
+    fn a_name_taken_halfway_loses_no_text() {
+        let dir = scratch("kept-taken-halfway");
+        let target = dir.join("mine.toml");
+        std::fs::write(&target, "turn = 0\n").unwrap();
+        let (stop, taken) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (old, new, error) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Acquire) {
+                    // Nobody else may open or replace the file while this one is open.
+                    let file = std::fs::OpenOptions::new().write(true).create_new(true).share_mode(0).open(&target);
+                    if file.is_ok() {
+                        taken.store(true, Ordering::Release);
+                        while !stop.load(Ordering::Acquire) {
+                            std::thread::yield_now();
+                        }
+                    }
+                }
+            });
+            let end = Instant::now() + Duration::from_secs(60);
+            let (mut old, mut turn, mut failed) = ("turn = 0\n".to_string(), 0u64, None);
+            while failed.is_none() && Instant::now() < end {
+                turn += 1;
+                let new = format!("turn = {turn}\n");
+                match linked(&target).write(new.as_bytes()) {
+                    Ok(()) => old = new,
+                    Err(error) if taken.load(Ordering::Acquire) => failed = Some((new, error.to_string())),
+                    Err(_) => {}
+                }
+            }
+            // Before any panic, or the thread would never end.
+            stop.store(true, Ordering::Release);
+            let (new, error) = failed.expect("the name was never taken halfway, so nothing was shown");
+            (old, new, error)
+        });
+        let files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path()).collect();
+        for text in [&old, &new] {
+            let kept = files.iter().find(|path| std::fs::read_to_string(path).is_ok_and(|read| read == *text));
+            let kept = kept.unwrap_or_else(|| panic!("{text:?} is in none of {files:?}: {error}"));
+            assert!(error.contains(&*kept.to_string_lossy()), "{error}");
+        }
     }
 }
