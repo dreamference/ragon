@@ -1,6 +1,6 @@
 //! Supervisor entry point. The only listener exposes health on loopback.
 use std::net::Ipv4Addr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
@@ -8,39 +8,43 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use crate::serve::{Stop, serve_inner};
+use crate::serve::{RoleCheck, Stop, serve_inner};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Phase {
     AwaitingSetup,
     Starting,
     Running,
+    /// The bridge waits without a connection, for this reason: its node is paired with a primary, or
+    /// its role is not known yet. Healthy, for a restart would change neither.
+    Waiting(String),
 }
 
 async fn health(State(phase): State<watch::Receiver<Phase>>) -> StatusCode {
     match *phase.borrow() {
         Phase::Starting => StatusCode::SERVICE_UNAVAILABLE,
-        Phase::AwaitingSetup | Phase::Running => StatusCode::OK,
+        Phase::AwaitingSetup | Phase::Running | Phase::Waiting(_) => StatusCode::OK,
     }
 }
 
 async fn status(State(phase): State<watch::Receiver<Phase>>) -> Json<Value> {
-    let detail = match *phase.borrow() {
-        Phase::AwaitingSetup => "awaiting setup",
-        Phase::Starting => "starting",
-        Phase::Running => "running",
+    let detail = match &*phase.borrow() {
+        Phase::AwaitingSetup => "awaiting setup".to_string(),
+        Phase::Starting => "starting".to_string(),
+        Phase::Running => "running".to_string(),
+        Phase::Waiting(why) => why.clone(),
     };
     Json(json!({ "detail": detail }))
 }
 
-pub(crate) async fn run(state: &Path, port: u16) -> Result<(), Stop> {
+pub(crate) async fn run(state: &Path, port: u16, homes: &[PathBuf]) -> Result<(), Stop> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|err| Stop::Failed(format!("cannot bind Signal health port {port}: {err}. If the port is in use, stop the program that holds it or choose another with --port.")))?;
-    run_on(state, listener).await
+    run_on(state, listener, homes).await
 }
 
-async fn run_on(state: &Path, listener: TcpListener) -> Result<(), Stop> {
+async fn run_on(state: &Path, listener: TcpListener, homes: &[PathBuf]) -> Result<(), Stop> {
     let config = state.join("bridge.json");
     let configured = || {
         config
@@ -64,7 +68,7 @@ async fn run_on(state: &Path, listener: TcpListener) -> Result<(), Stop> {
         tx.send_replace(Phase::Starting);
         #[cfg(windows)]
         crate::native_link::private_directory(state).map_err(Stop::Failed)?;
-        serve_inner(state, None, Some(&tx)).await
+        serve_inner(state, None, Some(&tx), RoleCheck::of(homes)).await
     };
     tokio::select! {
         result = daemon => result,
@@ -87,7 +91,7 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let dir = state.clone();
-        let server = tokio::spawn(async move { run_on(&dir, listener).await });
+        let server = tokio::spawn(async move { run_on(&dir, listener, &[]).await });
         for (path, expected) in [
             ("/healthz", ""),
             ("/status", r#"{"detail":"awaiting setup"}"#),
@@ -118,12 +122,59 @@ mod tests {
         std::fs::remove_dir_all(state).unwrap();
     }
 
+    /// On Windows this answer ends the line that `ragon-signal status` prints, so it says why the
+    /// bridge is off. The supervisor leaves a healthy sidecar alone.
+    #[tokio::test]
+    async fn the_status_of_a_bridge_that_waits_for_its_role_says_why() {
+        let dir = std::env::temp_dir().join(format!("signal-sidecar-role-{}", rand::random::<u64>()));
+        let (home, state) = (dir.join("home"), dir.join("state"));
+        std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        // Nothing listens there.
+        let web = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap().port();
+        let config = json!({
+            "mode": "dedicated", "account": "+15550000", "ownUuid": "bridge", "port": web, "node": "test-node",
+            "signalCli": "signal-cli", "signalCliArgs": [], "signalCliVersion": "0.14.9",
+        });
+        crate::state::Config::from_json(&config).unwrap().save(&state).unwrap();
+        crate::state::save_cookie(&state, "ragon_device=test").unwrap();
+        let mut told = Vec::new();
+        for role in [r#"{"primary":"7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}"#, "{}"] {
+            std::fs::write(home.join(".config/dreamference/node-advertise.json"), role).unwrap();
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (state, homes) = (state.clone(), [home.clone()]);
+            let server = tokio::spawn(async move { run_on(&state, listener, &homes).await });
+            let mut answers = [String::new(), String::new()];
+            for _ in 0..100 {
+                for (answer, path) in answers.iter_mut().zip(["/healthz", "/status"]) {
+                    answer.clear();
+                    let mut socket = TcpStream::connect(addr).await.unwrap();
+                    socket.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                    socket.read_to_string(answer).await.unwrap();
+                }
+                if !answers[1].contains("starting") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            server.abort();
+            let [health, status] = answers;
+            let body: Value = serde_json::from_str(status.split_once("\r\n\r\n").unwrap().1).unwrap();
+            told.push((health.starts_with("HTTP/1.1 200 "), body["detail"].as_str().unwrap().to_string()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(told[0], (true, "Phone bridges run only on the primary node, node-7c1e0c7a; run `ragon signal setup` there.".to_string()));
+        assert!(told[1].0 && told[1].1.starts_with(&format!("ragon web is not answering on port {web}")), "{told:?}");
+    }
+
     #[tokio::test]
     async fn health_is_unavailable_only_while_starting_and_status_names_each_phase() {
         for (phase, code, detail) in [
             (Phase::AwaitingSetup, StatusCode::OK, "awaiting setup"),
             (Phase::Starting, StatusCode::SERVICE_UNAVAILABLE, "starting"),
             (Phase::Running, StatusCode::OK, "running"),
+            (Phase::Waiting("why it waits".to_string()), StatusCode::OK, "why it waits"),
         ] {
             let (_tx, rx) = watch::channel(phase);
             assert_eq!(health(State(rx.clone())).await, code, "{detail}");

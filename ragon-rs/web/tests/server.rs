@@ -193,6 +193,7 @@ const PROTECTED: &[(&str, &str)] = &[
     ("GET", "/api/apps"),
     ("GET", "/api/airgapped"),
     ("GET", "/api/chat/settings"),
+    ("GET", "/api/node/role"),
     ("GET", "/api/ask/files?thread=t"),
     ("GET", "/api/night/repos"),
     ("POST", "/api/night/add"),

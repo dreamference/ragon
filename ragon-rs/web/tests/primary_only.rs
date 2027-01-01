@@ -814,6 +814,82 @@ const CALLS: [(&str, &str); 12] = [
     ("GET", "/bridge.js"),
 ];
 
+/// BRIDGES_ON_PRIMARY §2.1: the Signal bridge, whose account cannot read the home, asks here whether this
+/// node is paired with a primary. Accounts are on the primary, so a paired node answers its own machine
+/// without a sign-in, and another machine as before.
+#[tokio::test]
+async fn the_bridge_on_this_machine_is_told_the_nodes_role() {
+    let dir = scratch("role");
+    let home = dir.join("home");
+    let settings = home.join(".config/dreamference");
+    std::fs::create_dir_all(&settings).unwrap();
+    let server = Server::new(Config::for_test(&dir, home.join(".ragon"), 3100)).unwrap();
+    server.primary.follow(&home);
+    let session = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
+    let ask = async |peer: &str, more: &[(&str, &str)]| {
+        let mut request = Request::builder().uri("/api/node/role").header(header::HOST, "127.0.0.1:3100");
+        for (name, value) in more {
+            request = request.header(*name, *value);
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        request.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(format!("{peer}:40000").parse().unwrap()));
+        let answer = server::router(server.clone()).oneshot(request).await.unwrap();
+        let status = answer.status();
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default())
+    };
+    let signed_in = [("cookie", session.as_str())];
+    for (text, role) in [("{}", "single"), (r#"{"auth": "primary"}"#, "primary")] {
+        std::fs::write(settings.join("node-advertise.json"), text).unwrap();
+        assert_eq!(ask("127.0.0.1", &signed_in).await, (StatusCode::OK, serde_json::json!({ "role": role })));
+        assert_eq!(ask("127.0.0.1", &[]).await.0, StatusCode::UNAUTHORIZED, "{role}: as every other call");
+    }
+    let paired = (StatusCode::OK, serde_json::json!({ "role": "secondary", "primary_id": "node-7c1e0c7a" }));
+    std::fs::write(settings.join("node-advertise.json"), format!(r#"{{"primary": "{PRIMARY_ID}"}}"#)).unwrap();
+    for closed in [false, true] {
+        if closed {
+            pair(&home);
+        }
+        assert_eq!(ask("127.0.0.1", &[]).await, paired, "closed: {closed}");
+        for (peer, more) in [("192.0.2.9", &signed_in[..]), ("192.0.2.9", &[][..]), ("127.0.0.1", &[("x-forwarded-for", "192.0.2.9")][..])] {
+            assert_ne!(ask(peer, more).await.0, StatusCode::OK, "closed: {closed}, {peer} {more:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// BRIDGES_ON_PRIMARY §2.1 and §2.2: with the role comes the name the primary advertises, when it is
+/// found; never one that is no plain name, such as a host's.
+#[tokio::test]
+async fn the_bridge_is_told_the_primarys_advertised_name() {
+    const NAMED: &str = "11111111-58a4-4b0c-9a7e-0d7a54f6b001";
+    const A_HOST: &str = "22222222-58a4-4b0c-9a7e-0d7a54f6b001";
+    primary_only::set_namer(Arc::new(|id: &str| match id {
+        NAMED => Some("Kitchen box".to_string()),
+        A_HOST => Some("box.example".to_string()),
+        _ => None,
+    }));
+    let dir = scratch("role-name");
+    let home = dir.join("home");
+    let settings = home.join(".config/dreamference");
+    std::fs::create_dir_all(&settings).unwrap();
+    let server = Server::new(Config::for_test(&dir, home.join(".ragon"), 3100)).unwrap();
+    server.primary.follow(&home);
+    for (id, answer) in [
+        (NAMED, serde_json::json!({ "role": "secondary", "primary_id": "node-11111111", "primary_name": "Kitchen box" })),
+        (A_HOST, serde_json::json!({ "role": "secondary", "primary_id": "node-22222222" })),
+        (PRIMARY_ID, serde_json::json!({ "role": "secondary", "primary_id": "node-7c1e0c7a" })),
+    ] {
+        std::fs::write(settings.join("node-advertise.json"), format!(r#"{{"primary": "{id}"}}"#)).unwrap();
+        let mut request = Request::builder().uri("/api/node/role").header(header::HOST, "127.0.0.1:3100").body(Body::empty()).unwrap();
+        request.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("127.0.0.1:40000".parse().unwrap()));
+        let response = server::router(server.clone()).oneshot(request).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), answer);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The pairing closes a server that is already running, without a restart, to everybody but this
 /// machine's own automations; leaving the cluster opens it again.
 #[tokio::test]

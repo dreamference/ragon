@@ -1145,6 +1145,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/airgapped", get(airgapped))
         .route("/api/chat/settings", get(chat_settings))
+        .route("/api/node/role", get(node_role))
         .route("/api/bridge/conversation", get(bridge_conversation_get).post(bridge_conversation_put))
         .route("/api/ask/files", get(ask_files))
         .route("/api/night/repos", get(night_repos))
@@ -1261,8 +1262,9 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // The bridge's other calls (the air-gap level, its chat settings, Night Shift from the phone,
     // the sync notices) open to a binding key only, never to a person's JWT.
     let bridge_call = bridge_only_path(path) || bridge_automations_route(request.method(), path);
-    // The air-gap level stays readable: without it a bridge may not even say that it stopped.
-    let stopped = || path != "/api/airgapped" && crate::bound_sign_in::elsewhere(&server);
+    // The air-gap level and the node's role stay readable: without the one a bridge may not even say that
+    // it stopped, and without the other it does not connect to say it.
+    let stopped = || !matches!(path, "/api/airgapped" | crate::primary_only::NODE_ROLE) && crate::bound_sign_in::elsewhere(&server);
     if server.bridge_device(headers).is_some() && !server.owner_session(headers) && stopped() {
         return secured(bridge_stopped());
     }
@@ -1278,8 +1280,8 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         && let Some(identity) = server.login.verify(token).await
     {
         let served = served_if_known(&server.config.state_dir, &server.config.codex_home);
-        // Another account's bridge learns the level and nothing else: it needs it to say that it stopped.
-        let level = path == "/api/airgapped" && request.uri().query().is_none();
+        // Another account's bridge learns the level and the role and nothing else: it needs both to say that it stopped.
+        let level = matches!(path, "/api/airgapped" | crate::primary_only::NODE_ROLE) && request.uri().query().is_none();
         match served {
             Ok(served) if served.as_ref() == Some(&identity.user_id) || level && identity.is_binding() => {
                 if identity.is_binding() && stopped() {
@@ -1478,7 +1480,7 @@ pub(crate) const SESSION_CHANGED: &str = "The session changed while it was hande
 /// Signal and chat bridges ask `ragon web` besides their turns (signal/src/agent.rs,
 /// signal/src/serve.rs, chat/src/hub.rs). Run actions (`/api/automations/runs/…`) stay closed.
 pub fn bridge_only_path(path: &str) -> bool {
-    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION | BRIDGE_REPO_PATHS_CURRENT | BRIDGE_REPO_PATHS_STATE | BRIDGE_REPO_PATHS_PUSH | BRIDGE_REPO_PATHS_MERGE)
+    matches!(path, "/api/airgapped" | "/api/chat/settings" | crate::primary_only::NODE_ROLE | "/api/sync/notices" | BRIDGE_CONVERSATION | BRIDGE_REPO_PATHS_CURRENT | BRIDGE_REPO_PATHS_STATE | BRIDGE_REPO_PATHS_PUSH | BRIDGE_REPO_PATHS_MERGE)
         || path.starts_with("/api/night/")
 }
 
@@ -2454,6 +2456,11 @@ async fn airgapped(State(server): State<Arc<Server>>, Query(query): Query<HashMa
     let folder = ask::folder_of(&server.ask_root(), thread).or_else(|| crate::chat_repos::repo_thread_cwd(&server.config.codex_home, thread).map(PathBuf::from));
     let on = thread_airgapped_on(Some(thread), folder.as_deref()) || user_airgap_level().level == ragon_airgapped::Level::On;
     json_response(StatusCode::OK, json!({ "level": if on { "on" } else { "off" }, "thread": thread }))
+}
+
+/// This node's role. A secondary answers before the guard (`primary_only::before_routes`).
+async fn node_role(State(server): State<Arc<Server>>) -> Response {
+    server.primary.told_role().await
 }
 
 /// How the phone bridges behave, from the `[chat]` table of the user's configuration
