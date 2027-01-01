@@ -1533,6 +1533,46 @@ def test_a_move_cut_off_at_any_write_can_be_undone_or_run_again(tmp_path, wal):
     assert seen == {False, True}
 
 
+@pytest.mark.xfail(
+    strict=True, reason="bug #6753: a new database deletes files named like its stage"
+)
+@pytest.mark.parametrize("error", [_Cut, sqlite3.OperationalError])
+def test_a_first_move_keeps_files_named_like_its_new_database(tmp_path, error):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    names = [name + end for name in DATABASES for end in (".tmp", ".tmp-journal", ".tmp-wal")]
+    for name in names:
+        (root / name).write_bytes(b"not the move's: " + name.encode())
+    before, made = AccountsThreadMove.manifest(home), []
+
+    class Connection(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.startswith("CREATE"):
+                made.append(sql)
+                if len(made) == 2:  # the schema is half made
+                    raise error
+            return super().execute(sql, *args)
+
+    def kept():
+        found = {name: (root / name).read_bytes() for name in names if (root / name).exists()}
+        return found == {name: b"not the move's: " + name.encode() for name in names}
+
+    with (
+        patch.object(sqlite3, "connect", partial(sqlite3.connect, factory=Connection)),
+        pytest.raises((_Cut, AccountsError)),
+    ):
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    assert len(made) == 2
+    assert kept()
+    assert {p.name for p in root.iterdir() if "sqlite" in p.name} == set(names)
+    assert AccountsThreadMove.manifest(home) == before
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk2")
+    assert AccountsThreadMove._row(root, THEIR_SIGNAL)
+    assert kept()
+    assert AccountsThreadMove.restore(record) == before
+    assert kept()
+
+
 @pytest.mark.parametrize("wal", [False, True])
 def test_a_restore_cut_off_at_any_write_can_be_run_again(tmp_path, wal):
     for number in itertools.count(1):
