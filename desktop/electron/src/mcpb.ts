@@ -375,12 +375,28 @@ export function fetchingCommand(command: string): string | null {
 /** The folder bundles are unpacked into. */
 export const bundlesFolder = (codexHome: string) => path.join(codexHome, "mcpb");
 
-/** Whether something is there; a place that cannot be looked at is an error, not an absence. */
-async function exists(place: string): Promise<boolean> {
-  return fs.lstat(place).then(() => true, (error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return false;
+/** An inaccessible entry is an error, not an absence. */
+function entryStats(place: string) {
+  return fs.lstat(place, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
     throw error;
   });
+}
+
+async function exists(place: string): Promise<boolean> {
+  return (await entryStats(place)) !== null;
+}
+
+async function sameEntry(first: string, second: string): Promise<boolean> {
+  const [a, b] = await Promise.all([entryStats(first), entryStats(second)]);
+  return a !== null && b !== null && a.dev === b.dev && a.ino === b.ino;
+}
+
+/** Tests the actual store using a different spelling of an entry already there. */
+function ignoresCase(root: string, name: string): Promise<boolean> {
+  const alternate = name.replace(/[A-Za-z]/, (letter) =>
+    letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase());
+  return alternate === name ? Promise.resolve(false) : sameEntry(path.join(root, name), path.join(root, alternate));
 }
 
 /** Reads a bundle and says what it is: the manifest, the command, the settings, signed or not. */
@@ -459,7 +475,6 @@ export function settingValues(settings: BundleSetting[], given: Record<string, u
 
 type Installed = { name: string; dir: string; server: BundleServer };
 const installing = new Set<string>();
-const lockKey = (dir: string): string => (process.platform === "linux" ? dir : dir.toLowerCase());
 
 /** The folders `installBundle` works in: `.<name>.<uuid>.partial` and `.<name>.<uuid>.old`. */
 const LEFTOVER = /^\.([A-Za-z0-9_-]{1,64})\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(partial|old)$/;
@@ -539,7 +554,13 @@ async function sweepLeftovers(root: string, needed?: string): Promise<void> {
       if (match[2] === "old" && !(await exists(dir))) await fs.rename(left, dir);
       else await fs.rm(left, { recursive: true, force: true });
     } catch (error) {
-      if (match[2] === "old" && needed && lockKey(match[1]!) === lockKey(needed)) throw new Error(`an earlier install of ${needed} left ${left}, which cannot be cleared: ${error}`, { cause: error });
+      const name = match[1]!;
+      if (match[2] === "old" && needed && name.toLowerCase() === needed.toLowerCase()) {
+        const alias = path.join(root, `.${needed}${entry.name.slice(name.length + 1)}`);
+        if (name === needed || await sameEntry(left, alias)) {
+          throw new Error(`an earlier install of ${needed} left ${left}, which cannot be cleared: ${error}`, { cause: error });
+        }
+      }
     }
   }
 }
@@ -554,7 +575,7 @@ export async function installBundle(file: string, codexHome: string, places: Pla
   replace: boolean;
   platform?: NodeJS.Platform;
   fetching?: (command: string) => Promise<void>;
-  saveConfig?: (installed: Installed) => Promise<void>;
+  saveConfig?: (installed: Installed, caseAliases: boolean) => Promise<void>;
   waitMs?: number;
 }): Promise<Installed> {
   const platform = options.platform ?? process.platform;
@@ -564,13 +585,12 @@ export async function installBundle(file: string, codexHome: string, places: Pla
   const values = settingValues(summary.settings, options.values);
   const root = bundlesFolder(codexHome);
   const dir = path.join(root, summary.name);
-  const lock = lockKey(dir);
-  if (installing.has(lock)) throw new Error(`a bundle named ${summary.name} is being installed already`);
-  installing.add(lock);
+  if (installing.has(dir)) throw new Error(`a bundle named ${summary.name} is being installed already`);
+  installing.add(dir);
 
   const partial = path.join(root, `.${summary.name}.${randomUUID()}.partial`);
   let store: DatabaseSync | undefined;
-  let backup: string | undefined;
+  let backup: { place: string; original: string } | undefined;
   let swapped = false;
   try {
     await fs.mkdir(codexHome, { recursive: true });
@@ -591,21 +611,26 @@ export async function installBundle(file: string, codexHome: string, places: Pla
       if (stats?.isFile()) await fs.chmod(command, (stats.mode & 0o777) | 0o755);
     }
     if (await exists(dir)) {
-      const old = path.join(root, `.${summary.name}.${randomUUID()}.old`);
-      await fs.rename(dir, old);
-      backup = old;
+      // Keep the previous spelling in case configuration fails or recovery has to restore it.
+      const names = await fs.readdir(root);
+      const previous = names.includes(summary.name) ? summary.name
+        : names.find((name) => name.toLowerCase() === summary.name.toLowerCase()) ?? summary.name;
+      const original = path.join(root, previous);
+      const place = path.join(root, `.${previous}.${randomUUID()}.old`);
+      await fs.rename(original, place);
+      backup = { place, original };
     }
     await fs.rename(partial, dir);
     swapped = true;
     const installed = { name: summary.name, dir, server };
-    await options.saveConfig?.(installed);
+    await options.saveConfig?.(installed, backup !== undefined && await ignoresCase(root, summary.name));
     // Once config was saved, a backup cleanup failure must leave the new install usable.
-    if (backup) await fs.rm(backup, { recursive: true, force: true }).catch(() => null);
+    if (backup) await fs.rm(backup.place, { recursive: true, force: true }).catch(() => null);
     return installed;
   } catch (error) {
     try {
       if (swapped) await fs.rename(dir, partial);
-      if (backup) await fs.rename(backup, dir);
+      if (backup) await fs.rename(backup.place, backup.original);
     } catch (restoreError) {
       throw new Error(`bundle installation failed and the previous folder could not be restored: ${restoreError}`, { cause: error });
     }
@@ -613,7 +638,7 @@ export async function installBundle(file: string, codexHome: string, places: Pla
   } finally {
     await fs.rm(partial, { recursive: true, force: true }).catch(() => null);
     store?.close();
-    installing.delete(lock);
+    installing.delete(dir);
   }
 }
 
@@ -647,7 +672,7 @@ export async function unpack(file: string, archive: Archive, into: string): Prom
  * out of the configuration, under the same lock as an install's `saveConfig`: the two always agree on
  * which came last. It runs once the folder can go, and also when the folder is gone already.
  */
-export async function removeBundle(codexHome: string, name: string, waitMs = STORE_WAIT_MS, removeConfig?: () => Promise<void>): Promise<void> {
+export async function removeBundle(codexHome: string, name: string, waitMs = STORE_WAIT_MS, removeConfig?: (caseAliases: boolean) => Promise<void>): Promise<void> {
   if (!BUNDLE_NAME.test(name)) throw new Error(`not a bundle name: ${name}`);
   const root = bundlesFolder(codexHome);
   if (!(await exists(root)) && !removeConfig) return;
@@ -656,12 +681,9 @@ export async function removeBundle(codexHome: string, name: string, waitMs = STO
     // First, or a folder left aside would later bring the removed bundle back.
     if (await exists(root)) await sweepLeftovers(root, name);
     const dir = path.join(root, name);
-    const stats = await fs.lstat(dir).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
+    const stats = await entryStats(dir);
     if (stats && !stats.isDirectory()) throw new Error(`${dir} is not a bundle's folder`);
-    await removeConfig?.();
+    await removeConfig?.(stats !== null && await ignoresCase(root, name));
     if (stats) await fs.rm(dir, { recursive: true, force: true });
   } finally {
     store.close();

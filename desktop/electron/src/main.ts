@@ -1645,9 +1645,29 @@ export function createMessageHandler({
         if (!home) throw new Error("ragon's home folder is unknown: HOME is not set");
         const places = { home: app.getPath("home"), desktop: knownFolder("desktop"), documents: knownFolder("documents"), downloads: knownFolder("downloads") };
         if (message.type === "mcpb/list") return mcpb.listBundles(home);
-        const writeServer = async (name: string, value: mcpb.BundleServer | null) => {
+        // The bundle store lock covers the config read and the batch edit. On a
+        // case-insensitive store, earlier installs may have registered the same
+        // folder under several TOML keys.
+        const writeServer = async (name: string, value: mcpb.BundleServer | null, caseAliases: boolean) => {
+          const edit = (key: string, next: mcpb.BundleServer | null) =>
+            ({ keyPath: `mcp_servers.${key}`, value: next, mergeStrategy: "replace" });
+          const edits = [edit(name, value)];
+          if (caseAliases) {
+            const read = await server.request("config/read", {}) as {
+              result?: { config?: { mcp_servers?: Record<string, unknown> } };
+              error?: { message?: string };
+            };
+            if (read.error || !read.result?.config) {
+              throw new Error(read.error?.message ?? "could not read the bundle's server configuration");
+            }
+            for (const key of Object.keys(read.result.config.mcp_servers ?? {})) {
+              if (key !== name && key.toLowerCase() === name.toLowerCase() && mcpb.BUNDLE_NAME.test(key)) {
+                edits.push(edit(key, null));
+              }
+            }
+          }
           const reply = await server.request("config/batchWrite", {
-            edits: [{ keyPath: `mcp_servers.${name}`, value, mergeStrategy: "replace" }],
+            edits,
             filePath: null, expectedVersion: null, reloadUserConfig: true,
           }) as { result?: unknown; error?: { message?: string } };
           if (reply.error || reply.result === undefined) {
@@ -1656,7 +1676,7 @@ export function createMessageHandler({
         };
         if (message.type === "mcpb/remove") {
           const name = String(message.name);
-          await mcpb.removeBundle(home, name, undefined, () => writeServer(name, null));
+          await mcpb.removeBundle(home, name, undefined, (caseAliases) => writeServer(name, null, caseAliases));
           return null;
         }
         if (message.type === "mcpb/pick") {
@@ -1674,9 +1694,9 @@ export function createMessageHandler({
         const values = typeof message.values === "object" && message.values !== null && !Array.isArray(message.values) ? message.values : {};
         // Checked on the command installBundle fills in from the file as it reads it then, not on an earlier read.
         const fetching = (command: string) => offline(null, `this bundle's command, ${command},`);
-        const saveConfig = (installed: { name: string; server: mcpb.BundleServer }) => writeServer(installed.name, installed.server);
         const installed = await mcpb.installBundle(picked.file, home, places, {
-          expected: picked.name, values, replace: message.replace === true, fetching, saveConfig,
+          expected: picked.name, values, replace: message.replace === true, fetching,
+          saveConfig: (bundle, caseAliases) => writeServer(bundle.name, bundle.server, caseAliases),
         });
         pickedBundles.delete(String(message.token));
         return installed;

@@ -1294,7 +1294,8 @@ const cases = {
   },
   "mcpb/remove": async (f) => {
     await seedInstalledBundle(f);
-    const save = vi.spyOn(f.server, "request").mockResolvedValueOnce({ result: {} });
+    const save = vi.spyOn(f.server, "request").mockImplementation(async (method) =>
+      method === "config/read" ? { result: { config: {} } } : { result: {} });
     return [{ name: bundleName }, value(null, () => {
       expect(save).toHaveBeenLastCalledWith("config/batchWrite", {
         edits: [{ keyPath: `mcp_servers.${bundleName}`, value: null, mergeStrategy: "replace" }],
@@ -2182,6 +2183,7 @@ it("#6791 a Remove that waits for a replacement takes out the server the replace
   const reached = new Promise<void>((resolve) => (saving = resolve));
   const held = new Promise<void>((resolve) => (save = resolve));
   vi.spyOn(f.server, "request").mockImplementation(async (method, params) => {
+    if (method === "config/read") return { result: { config: {} } };
     expect(method).toBe("config/batchWrite");
     const [edit] = (params as { edits: { keyPath: string; value: unknown }[] }).edits;
     if (edit.value !== null) {
