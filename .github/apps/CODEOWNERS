@@ -98,6 +98,7 @@
 /runs/7115.sh @dreamference/web
 /runs/7116.sh @dreamference/nodes
 /runs/7184.sh @dreamference/nodes
+/runs/5568.sh @dreamference/benchmarks
 /runs/6919.sh @dreamference/quality
 /runs/6701.sh @dreamference/quality
 /runs/6700.sh @dreamference/nodes
@@ -1146,6 +1147,7 @@
 
 # Benchmarks
 /dreamference/swe_bench/                        @dreamference/benchmarks
+/dreamference/swe_bench/benchmark_snapshots.py  @dreamference/benchmarks
 /scripts/swe_bench_*                            @dreamference/benchmarks
 /scripts/ask_benchmark/                           @dreamference/benchmarks
 /scripts/developer_load/                        @dreamference/benchmarks
@@ -1502,6 +1504,7 @@
 /ragon-rs/model-transfer/src/tests_stream.rs     @dreamference/nodes
 /ragon-rs/model-transfer/src/tests_hub_install.rs @dreamference/nodes
 /dreamference/vllm_server/model_gate*.py        @dreamference/nodes @dreamference/models
+/dreamference/vllm_server/model_gate_metrics.py  @dreamference/models @dreamference/nodes
 /dreamference/vllm_server/model_gate_raw_usage.py @dreamference/nodes @dreamference/models
 /dreamference/vllm_server/model_gate_unframed.py @dreamference/nodes @dreamference/models
 /tests/fixtures/gate_ca0/                        @dreamference/nodes @dreamference/docs
