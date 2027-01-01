@@ -1098,7 +1098,7 @@ def test_the_windows_tests_still_refuse_another_start_of_the_setup(
 
 
 def test_every_windows_powershell_test_is_invoked_in_ci():
-    workflows = (ROOT / ".github" / "workflows").glob("*.yml")
+    workflows = (ROOT / ".github" / "workflows").glob("*.y*ml")
     commands = [
         step.get("run", "")
         for workflow in workflows
