@@ -1071,7 +1071,7 @@ class ModelGateService:
 
     @classmethod
     async def drained(cls, sink: asyncio.StreamWriter, tap: dict[str, Any] | None) -> None:
-        """Waits until the client took what was written, and notes when it is gone instead."""
+        """Wait for delivery and settle a fully framed answer without waiting for socket close."""
         try:
             await sink.drain()
         except OSError:
@@ -1082,8 +1082,9 @@ class ModelGateService:
             tap is not None
             and (framing := tap.get("benchmark_framing")) is not None
             and framing.complete
+            and (finish := tap.pop("benchmark_finish", None)) is not None
         ):
-            tap["benchmark_delivered"] = True
+            finish(cls.successful_status(tap["status"]))
 
     @classmethod
     def unframed(cls, head: bytes) -> Any:  # noqa: ANN401 - a `ModelGateUnframed`
@@ -1146,7 +1147,7 @@ class ModelGateService:
                 note(code)
             if tap is not None:
                 tap["status"] = code
-                if tap.get("benchmark"):
+                if tap.get("benchmark_finish") is not None:
                     tap["benchmark_framing"] = cls.unframed(head)
                 if tap.get("along"):
                     tap["wire"] = cls.unframed(head)
@@ -1848,7 +1849,7 @@ class ModelGateService:
         framing = tap.get("benchmark_framing")
         if not cls.successful_status(tap.get("status", 0)) or framing is None:
             return False
-        return bool(tap.get("benchmark_delivered")) or (
+        return (
             task.done() and not task.cancelled() and task.exception() is None and not framing.short
         )
 
@@ -1941,7 +1942,7 @@ class ModelGateService:
         self, counted: bool, tasks: list[asyncio.Task[None]], tap: dict[str, Any] | None
     ) -> None:
         """Close the accounting for an admitted generation request, even on cancellation."""
-        if counted:
+        if counted and (tap is None or tap.get("benchmark_finish") is not None):
             self.benchmark_finish(bool(tasks and tap and self.benchmark_succeeded(tasks[1], tap)))
 
     def direct_answer_tap(
@@ -1953,7 +1954,7 @@ class ModelGateService:
             tap["user"] = user
         if counted:
             tap = {} if tap is None else tap
-            tap["benchmark"] = True
+            tap["benchmark_finish"] = self.benchmark_finish
         return tap
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

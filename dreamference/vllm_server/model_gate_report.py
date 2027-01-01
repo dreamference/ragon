@@ -255,7 +255,7 @@ class ModelGateReport:
         engine = None
         tasks = []
         succeeded = False
-        tap = {"benchmark": True}
+        tap = {"benchmark_finish": gate.benchmark_finish}
         try:
             try:
                 async with asyncio.timeout(REQUEST_S):
@@ -272,7 +272,8 @@ class ModelGateReport:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             succeeded = gate.benchmark_succeeded(tasks[1], tap)
         finally:
-            gate.benchmark_finish(succeeded)
+            if finish := tap.pop("benchmark_finish", None):
+                finish(succeeded)
             await gate.close_connection(tasks, (engine,))
 
     async def for_this_model(self, body: bytes) -> bytes:
