@@ -14,12 +14,14 @@ cleanup_run() { [[ -z $own_evidence ]] || rm -rf -- "$own_evidence"; }
 start_run 6615 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 cd "$RUN_REPO"
 prepare_run_python || exit 1
-run_pytest 7 \
+run_pytest 11 \
     tests/test_forge_three_nodes.py::test_a_forge_that_0_9_12_moved_is_handed_over_by_the_commands_every_refusal_names \
     tests/test_forge_three_nodes.py::test_the_hand_over_restores_the_set_of_the_node_the_forge_was_moved_to \
     tests/test_forge_three_nodes.py::test_no_other_paired_machine_is_told_to_hand_its_forge_over \
     tests/test_forge_three_nodes.py::test_the_hand_over_uses_the_ssh_port_that_the_node_is_paired_on \
     tests/test_forge_three_nodes.py::test_the_node_the_forge_was_moved_to_says_where_another_ssh_port_is_named \
     tests/test_forge_three_nodes.py::test_the_hand_over_says_what_access_it_needs_and_that_forge_on_is_not_part_of_it \
+    tests/test_forge_three_nodes.py::test_the_hand_over_stops_at_the_step_that_fails \
+    tests/test_forge_three_nodes.py::test_a_node_that_answers_on_its_paired_ssh_port_alone_is_not_off \
     tests/test_forge_three_nodes.py::test_a_set_that_is_still_being_copied_is_not_restored
 finish_run
