@@ -48,7 +48,7 @@ fn event(payload: Value) -> Message {
 /// Records what the bridge asked for on `seen`. `airgap` is the level asked of the user and of each
 /// thread, `elsewhere`: every `/ws` is refused with 403, or `sealed`: the user's level is `off` and every thread's `on`. `strangers` and
 /// `strangers sealed` are `off` and `sealed` with `[features] messenger_groups` on. What came on
-/// `/ws/answers` is recorded as `{"answers": <message>}`.
+/// `/ws/answers` is recorded as `{"answers": <message>}`. `secondary`: the node is paired with a primary.
 async fn fake_ragon_web(seen: tokio::sync::mpsc::UnboundedSender<Value>, airgap: &'static str) -> u16 {
     fake_ragon_web_with(seen, airgap, false, None).await
 }
@@ -182,6 +182,16 @@ async fn fake_ragon_web_keeping(
                     let _ = stream.write_all(reply.as_bytes()).await;
                     return;
                 }
+                if peek[..read].starts_with(b"GET /api/node/role") {
+                    use tokio::io::AsyncWriteExt;
+                    let mut stream = stream;
+                    let mut request = vec![0u8; 4096];
+                    let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut request).await;
+                    let body = if airgap == "secondary" { r#"{"role":"secondary","primary_id":"node-7c1e0c7a"}"# } else { r#"{"role":"single"}"# };
+                    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    return;
+                }
                 if peek[..read].starts_with(b"GET /api/chat/settings") {
                     use tokio::io::AsyncWriteExt;
                     let mut stream = stream;
@@ -296,6 +306,38 @@ async fn fake_ragon_web_keeping(
         }
     });
     port
+}
+
+/// BRIDGES_ON_PRIMARY §2.2: on a node paired with a primary the daemon stays up, opens no connection
+/// to Signal and says in its status file where phone bridges run.
+#[tokio::test]
+#[ignore = "bug #6932"]
+async fn a_bridge_left_on_a_secondary_node_does_not_connect_to_signal() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-secondary-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let (state, runtime, log) = (dir.0.join("state"), dir.0.join("run"), dir.0.join("signal-cli.log"));
+    std::fs::create_dir_all(&state).unwrap();
+    let (seen_tx, _seen) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen_tx, "secondary").await;
+    linked_config(port, &log, &[]).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    let daemon = {
+        let (state, runtime) = (state.clone(), runtime.clone());
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, Some(&runtime)).await })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let status: Value = loop {
+        if let Ok(text) = std::fs::read_to_string(runtime.join("status.json")) {
+            break serde_json::from_str(&text).unwrap();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the daemon writes no status");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(status["running"], false, "the secondary connected to Signal: {status}");
+    assert_eq!(status["lastError"], "Phone bridges run only on the primary node, node-7c1e0c7a; run `ragon signal setup` there.");
+    assert!(!log.exists(), "signal-cli was started");
+    assert!(!daemon.is_finished(), "it waits, so its unit does not start it again and again");
+    daemon.abort();
 }
 
 /// §11: a thread at `/airgapped on` gets nothing from the phone. The new thread's level is asked
