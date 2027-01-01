@@ -414,7 +414,7 @@ describe("Admin Accounts page buttons", () => {
     ["tokensPerDay", 5000, 6000, 7000],
     ["sessions", null, 4, 5],
   ] as const) {
-    it.fails(`forgets a group limit put back to the saved one (${field}, ${initial}) (bug #6998)`, async () => {
+    it(`forgets a group limit put back to the saved one (${field}, ${initial}) (bug #6998)`, async () => {
       const group = { name: "crew", members: ["root"], sessions: 3, tokensPerDay: 5000, [field]: initial };
       const state: State = { ...fresh(), groups: [group], invites: [{ id: "inv1", role: "user" }] };
       const n = await open(state);
@@ -441,7 +441,7 @@ describe("Admin Accounts page buttons", () => {
     });
   }
 
-  it.fails("forgets a group member tick put back to the saved one (bug #6998)", async () => {
+  it("forgets a group member tick put back to the saved one (bug #6998)", async () => {
     const group = { name: "crew", members: ["root"], sessions: 3, tokensPerDay: 5000 };
     const state: State = { ...fresh(), groups: [group], invites: [{ id: "inv1", role: "user" }] };
     const n = await open(state);
@@ -462,7 +462,7 @@ describe("Admin Accounts page buttons", () => {
     });
   });
 
-  it.fails("keeps a group limit typed back while its save is running (bug #6998)", async () => {
+  it("keeps a group limit typed back while its save is running (bug #6998)", async () => {
     let answer = () => {};
     const group = { name: "crew", members: ["root"], sessions: 3, tokensPerDay: 5000 };
     const state: State = { ...fresh(), groups: [group], held: new Promise(resolve => { answer = resolve; }) };

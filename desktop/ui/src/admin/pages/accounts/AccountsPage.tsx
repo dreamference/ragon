@@ -36,6 +36,8 @@ import {
   limitsDraft,
   savedLimits,
   typeLimit,
+  unsavedGroupEdits,
+  unsavedLimit,
   unsavedLimitEdits,
   userLimitsRequest,
   type AccountEntry,
@@ -380,6 +382,7 @@ export function AccountsPage({
   const savingLimits = useRef<Request["inputs"]>(undefined);
   const [groupName, setGroupName] = useState("");
   const [groupEdits, setGroupEdits] = useState<GroupEdits>({ ticks: {} });
+  const savingGroup = useRef<Request["inputs"]>(undefined);
   const [stopKind, setStopKind] = useState<"device" | "session">("device");
   const [stopTarget, setStopTarget] = useState("");
 
@@ -449,6 +452,9 @@ export function AccountsPage({
     setRefused(undefined);
     setBusy(true);
     if (item.request.action === "node.user.limits") savingLimits.current = item.request.inputs;
+    const groupSave = item.request.action === "node.group.set" ? item.request.inputs : undefined;
+    const groupBeforeSave = groupSave && snapshot?.groups.find(g => g.name === groupSave.group);
+    savingGroup.current = groupSave;
     try {
       await runAccountsMutation(transport, node.id, item, proof, {
         wasRequired: asked,
@@ -468,7 +474,27 @@ export function AccountsPage({
         onCommitted({ summary, once: oncePayload, job, clearSelectedUser }) {
           setMessage(summary);
           setProblem("");
-          if (item.request.action === "node.group.set") setGroupEdits({ ticks: {} });
+          if (groupSave) {
+            const saved = {
+              name: String(groupSave.group),
+              members: Array.isArray(groupSave.members) ? groupSave.members : groupBeforeSave?.members ?? [],
+              ...savedLimits({
+                sessions: groupBeforeSave?.sessions ?? null,
+                tokensPerDay: groupBeforeSave?.tokensPerDay ?? null,
+              }, groupSave),
+            };
+            // Use the accepted values even if the following read fails.
+            setSnapshot(prev => prev && {
+              ...prev,
+              groups: groupBeforeSave
+                ? prev.groups.map(g => g.name === saved.name ? saved : g)
+                : [...prev.groups, saved],
+            });
+            if (savingGroup.current === groupSave) {
+              setGroupEdits(prev => unsavedGroupEdits(prev, saved));
+              savingGroup.current = undefined;
+            }
+          }
           if (item.request.action === "node.user.limits") {
             savingLimits.current = undefined;
             acknowledgeLimits(item.request.inputs);
@@ -502,6 +528,10 @@ export function AccountsPage({
         },
       });
     } finally {
+      if (groupSave && savingGroup.current === groupSave) {
+        setGroupEdits(prev => unsavedGroupEdits(prev, groupBeforeSave));
+        savingGroup.current = undefined;
+      }
       if (savingLimits.current) forgetUnchangedLimits(savingLimits.current.name);
       savingLimits.current = undefined;
       setBusy(false);
@@ -525,6 +555,13 @@ export function AccountsPage({
   const groupNames = snapshot.groups.map(g => g.name);
   const savedGroup = snapshot.groups.find(g => g.name === groupName.trim());
   const group = groupDraft(savedGroup, groupEdits, usernames);
+  function changeGroupLimit(field: "sessions" | "tokensPerDay", raw: string) {
+    const key = field === "sessions" ? "sessions" : "tokens";
+    const value = savingGroup.current && field in savingGroup.current
+      ? raw
+      : unsavedLimit(raw, savedGroup?.[field] ?? null);
+    setGroupEdits(prev => ({ ...prev, [key]: value }));
+  }
   const openInviteIds = snapshot.invites.map(i => i.id);
   const selectedAccount = selectedUser ? snapshot.users.find(u => u.username === selectedUser) : undefined;
   const fleetSessions = snapshot.fleetLimits.sessions === null ? text.unlimited : String(snapshot.fleetLimits.sessions);
@@ -876,6 +913,7 @@ export function AccountsPage({
       }}>
         <label>{text.groupName} <input {...askAnchor("accounts", "node.group.set.group")} value={groupName} required onChange={e => {
           const next = e.target.value;
+          if (savingGroup.current && next.trim() !== savingGroup.current.group) savingGroup.current = undefined;
           // Edits belong to the saved group they were made on; another one shows as it was saved.
           if (snapshot.groups.find(g => g.name === next.trim()) !== savedGroup) setGroupEdits({ ticks: {} });
           setGroupName(next);
@@ -884,15 +922,21 @@ export function AccountsPage({
           {usernames.map(name => <label key={name}>
             <input data-ask-part="node.group.set.members" type="checkbox" checked={group.members.includes(name)} onChange={e => {
               const { checked } = e.target;
-              setGroupEdits(prev => ({ ...prev, ticks: { ...prev.ticks, [name]: checked } }));
+              const keep = Array.isArray(savingGroup.current?.members)
+                || checked !== (savedGroup?.members.includes(name) ?? false);
+              setGroupEdits(prev => {
+                const ticks = { ...prev.ticks, [name]: checked };
+                if (!keep) delete ticks[name];
+                return { ...prev, ticks };
+              });
             }} />
             {name}
           </label>)}
         </fieldset>
         <label>{text.groupSessions} <input {...askAnchor("accounts", "node.group.set.sessions")} type="number" min={0} max={64} value={group.sessions}
-          onChange={e => { const sessions = e.target.value; setGroupEdits(prev => ({ ...prev, sessions })); }} /></label>
+          onChange={e => changeGroupLimit("sessions", e.target.value)} /></label>
         <label>{text.groupTokens} <input {...askAnchor("accounts", "node.group.set.tokensPerDay")} type="number" min={0} max={100_000_000} value={group.tokens}
-          onChange={e => { const tokens = e.target.value; setGroupEdits(prev => ({ ...prev, tokens })); }} /></label>
+          onChange={e => changeGroupLimit("tokensPerDay", e.target.value)} /></label>
         <button {...askAnchor("accounts", "node.group.set")} disabled={busy || !groupName.trim()}>{text.saveGroup}</button>
       </form>}
     </section>

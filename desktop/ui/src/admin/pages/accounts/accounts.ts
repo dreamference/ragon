@@ -358,12 +358,15 @@ export function savedLimits(before: LimitPair, sent: Inputs): LimitPair {
   return { ...before, ...Object.fromEntries(["sessions", "tokensPerDay"].filter(key => key in sent).map(key => [key, sent[key]])) };
 }
 
+/** A limit put back to its saved value follows the next read. */
+export function unsavedLimit(raw: string | undefined, saved: number | null): string | undefined {
+  return raw !== undefined && (raw.trim() ? Number(raw) : null) === saved ? undefined : raw;
+}
+
 /** The edits a save leaves: those typed for somebody else, or changed again while it ran. */
 export function unsavedLimitEdits(edits: LimitEdits, username: string, saved: LimitPair): LimitEdits {
   if (edits.username !== username) return edits;
-  const left = (raw: string | undefined, value: number | null) =>
-    (raw !== undefined && (raw.trim() ? Number(raw) : null) === value ? undefined : raw);
-  return { username, sessions: left(edits.sessions, saved.sessions), tokensPerDay: left(edits.tokensPerDay, saved.tokensPerDay) };
+  return { username, sessions: unsavedLimit(edits.sessions, saved.sessions), tokensPerDay: unsavedLimit(edits.tokensPerDay, saved.tokensPerDay) };
 }
 
 /**
@@ -396,6 +399,16 @@ export function userLimitsRequest(
 
 /** What the group form changed: ticked and unticked names, and the limits typed in; anything else was left alone. */
 export interface GroupEdits { ticks: Readonly<Record<string, boolean>>; sessions?: string; tokens?: string }
+
+/** Keep only changes that the group save left unsaved. */
+export function unsavedGroupEdits(edits: GroupEdits, saved: GroupEntry | undefined): GroupEdits {
+  return {
+    ticks: Object.fromEntries(Object.entries(edits.ticks)
+      .filter(([name, checked]) => checked !== (saved?.members.includes(name) ?? false))),
+    sessions: unsavedLimit(edits.sessions, saved?.sessions ?? null),
+    tokens: unsavedLimit(edits.tokens, saved?.tokensPerDay ?? null),
+  };
+}
 
 /** The members and limits the group form shows: the saved group's, with the edits on top. */
 export function groupDraft(saved: GroupEntry | undefined, edits: GroupEdits, users: readonly string[]) {
