@@ -5,12 +5,15 @@ import hashlib
 import ipaddress
 import json
 import os
+import subprocess
 import tempfile
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlsplit
 
+from dreamference.vllm_server.container_record import FULL_CONTAINER_ID, ContainerRecord
 from dreamference.vllm_server.model_gate_adapters import ModelGateAdapters
 from dreamference.vllm_server.model_gate_metrics import (
     COUNTERS_PATH,
@@ -31,6 +34,7 @@ ENGINE: Final = "engine"
 SOURCES: Final = (SERVICE, ENGINE)
 HTTP: Final = "http"
 HTTP_OK: Final = 200
+DOCKER_RUNNING: Final = "true"
 LOCALHOST: Final = "localhost"
 GENERATION_LIMIT: Final = 128
 SCHEMA: Final = 1
@@ -298,6 +302,49 @@ class BenchmarkSnapshots:
                 raise ValueError(f"Benchmark {source} counter decreased")
 
 
+def _container_generation(port: int) -> str | None:
+    """Identify a running managed engine, including a restart of the same container."""
+    for target in ContainerRecord.targets(f"dreamference-vllm-{port}"):
+        try:
+            inspected = subprocess.run(
+                [
+                    "docker",
+                    "inspect",
+                    "--format",
+                    "{{.State.Running}} {{.Id}} {{.State.StartedAt}}",
+                    target,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=SNAPSHOT_TIMEOUT,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        running, _, identity = inspected.stdout.strip().partition(" ")
+        container, _, started = identity.partition(" ")
+        if (
+            inspected.returncode == 0
+            and running == DOCKER_RUNNING
+            and FULL_CONTAINER_ID.fullmatch(container)
+            and started
+            and not started.startswith("0001-")
+        ):
+            return identity
+    return None
+
+
+def _managed_engine_probe(service: str, engine: str) -> Callable[[], str | None] | None:
+    """Use the service's engine container when the supplied ports match the managed layout."""
+    from dreamference.vllm_server.model_gate import ModelGate
+
+    port = urlsplit(service).port or 80
+    engine_port = urlsplit(engine).port or 80
+    return (
+        partial(_container_generation, port) if ModelGate.engine_port(port) == engine_port else None
+    )
+
+
 def main() -> int:
     """Let a kit capture outside its timer and check the stored artifacts before output."""
     import argparse
@@ -328,6 +375,9 @@ def main() -> int:
             speculative=args.speculative,
             penalty=args.penalty,
             receiving=tuple(args.receiving),
+            engine_generation=(
+                None if args.phase == CHECK else _managed_engine_probe(args.service, args.engine)
+            ),
         )
         if args.phase == CHECK:
             pair.validate()

@@ -7,5 +7,9 @@ if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, rich, pydantic' >/dev/null
     prepare_run_python
 fi
 cd "$RUN_REPO"
-run_pytest 14 tests/test_benchmark_counters.py
+run_pytest 27 tests/test_benchmark_counters.py \
+    tests/test_model_gate_claude.py::test_messages_counters_record_the_local_outcome \
+    tests/test_model_gate_claude_stream.py::test_a_client_that_leaves_a_stream_ends_the_engines_request \
+    tests/test_front_door_gate.py::test_messages_counters_record_the_routed_outcome \
+    tests/test_front_door_gate.py::test_messages_counters_record_a_routed_disconnect
 finish_run
