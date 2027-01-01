@@ -509,6 +509,7 @@ fn downloads(home: &Path) -> Vec<PathBuf> {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "bug #5013: empty HOME stalls Chromium without a mock keychain")]
 fn real_chromium_gates_hold_over_the_devtools_pipe() {
     let Some(real) = find_browser() else {
         if std::env::var("RAGON_REQUIRE_CHROME").as_deref() == Ok("1") {
@@ -1309,6 +1310,7 @@ impl AirGapSession {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "bug #5013: empty HOME stalls Chromium without a mock keychain")]
 fn the_air_gap_ends_a_real_chromium_that_no_call_is_using() {
     let Some(real) = find_browser() else {
         assert_ne!(std::env::var("RAGON_REQUIRE_CHROME").as_deref(), Ok("1"), "no browser found");
