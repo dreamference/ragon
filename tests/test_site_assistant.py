@@ -1196,7 +1196,8 @@ def test_a_chosen_passage_that_misses_the_question_is_not_shown(
 
 
 # All the ways to write that the passage of the check answers the question; ``#`` is its number.
-YES = ("yes [#]", "Yes [#]", "yes [#].", "Yes [#].")
+YES_WITHOUT_BRACKETS = ("yes #", "Yes #", "yes #.", "Yes #.")
+YES = ("yes [#]", "Yes [#]", "yes [#].", "Yes [#].", *YES_WITHOUT_BRACKETS)
 NOT_YES = (
     # tracker #4220: doubt, in words that no list of such words will ever hold all of.
     "Answer: I am not sure.",
@@ -1219,7 +1220,18 @@ NOT_YES = (
     "yes [#]\nyes [#]",
     "yes [\u0662]",
     "yes [\uff12]",
-    "yes #",
+    "yes 1",
+    "yes 0",
+    "yes 0#",
+    "yes #?",
+    "maybe yes #",
+    "not yes #",
+    "yes #, but I am not sure",
+    "yes # #",
+    "yes #\nyes #",
+    "yes [#",
+    "yes #]",
+    "YES #",
     "yes (#)",
     "[#]",
     # In other letters.
@@ -1306,8 +1318,7 @@ def _second(tmp_path: Path, reply: str) -> list[dict[str, Any]]:
     return events
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5125: the check requires brackets")
-@pytest.mark.parametrize("reply", ["yes 2", "Yes 2", "yes 2.", "Yes 2."])
+@pytest.mark.parametrize("reply", [form.replace("#", "2") for form in YES_WITHOUT_BRACKETS])
 def test_a_yes_without_brackets_shows_the_checked_passage(reply: str, tmp_path: Path) -> None:
     events = _second(tmp_path, reply)
     assert _text(events)
@@ -1349,7 +1360,9 @@ def test_a_yes_with_anything_in_it_out_of_place_is_no_yes(form: str, tmp_path: P
     # Space and line ends around a reply are no text.
     broken = {one.replace("#", "2") for one in broken}
     broken = {one for one in broken if one.strip(" \n") not in forms}
-    assert len(broken) > 800
+    # Shorter unbracketed replies generate fewer distinct mutations.
+    minimum_mutations = 600 if form in YES_WITHOUT_BRACKETS else 800
+    assert len(broken) > minimum_mutations
     for reply in sorted(broken):
         events = _second(tmp_path, reply)
         assert _text(events) == "" and _done(events) == UNSURE, repr(reply)
