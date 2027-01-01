@@ -118,7 +118,6 @@ pub struct FileSink {
     component: String,
     rotation: Rotation,
     file: Option<(File, (u64, u128))>,
-    rotation_delayed: bool,
     last_check_ms: u64,
     retry_at_ms: u64,
     dropped: u64,
@@ -132,7 +131,6 @@ impl FileSink {
             component: component.to_string(),
             rotation,
             file: None,
-            rotation_delayed: false,
             last_check_ms: 0,
             retry_at_ms: 0,
             dropped: 0,
@@ -179,10 +177,8 @@ impl FileSink {
             self.open()?;
         }
         let len = self.file.as_ref().map(|(f, _)| f.metadata().map(|m| m.len())).transpose()?.unwrap_or(0);
-        self.rotation_delayed = false;
         if len >= self.rotation.max_bytes || self.pending_archive().try_exists()? {
-            self.rotation_delayed = !self.rotate()?;
-            if !self.rotation_delayed {
+            if self.rotate()? {
                 self.open()?;
             }
         }
@@ -239,6 +235,12 @@ impl FileSink {
             if fs::metadata(&current).map_or(true, |m| m.len() < self.rotation.max_bytes) {
                 return Ok(true);
             }
+            // Asked before the previous log is compressed: a handle that keeps the live one in place can
+            // stay open for long (tracker #6601).
+            #[cfg(windows)]
+            if held_in_place(&current) {
+                return Ok(false);
+            }
             let plain = self.numbered(1, false);
             let has_plain = plain.try_exists()?;
             if has_plain {
@@ -250,14 +252,8 @@ impl FileSink {
                     fs::remove_file(&pending)?;
                 }
                 #[cfg(windows)]
-                {
-                    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
-                    if matches!(
-                        error.raw_os_error().map(|code| code as u32),
-                        Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED)
-                    ) {
-                        return Ok(false);
-                    }
+                if refused(&error) {
+                    return Ok(false);
                 }
                 return Err(error);
             }
@@ -293,6 +289,21 @@ impl FileSink {
     }
 }
 
+/// Whether Windows refuses an operation because of another handle.
+#[cfg(windows)]
+fn refused(error: &io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+    matches!(error.raw_os_error().map(|code| code as u32), Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED))
+}
+
+/// Whether another handle keeps `file` from being renamed: a rename opens it for the same access.
+#[cfg(windows)]
+fn held_in_place(file: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::DELETE;
+    OpenOptions::new().access_mode(DELETE).open(file).is_err_and(|error| refused(&error))
+}
+
 fn make_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -317,7 +328,7 @@ impl Sink for FileSink {
             return false;
         }
         let attempt = (|| {
-            if self.file.is_none() || self.rotation_delayed || now_ms >= self.last_check_ms + 1000 {
+            if self.file.is_none() || now_ms >= self.last_check_ms + 1000 {
                 self.last_check_ms = now_ms;
                 self.check()?;
             }

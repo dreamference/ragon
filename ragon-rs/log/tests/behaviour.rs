@@ -155,7 +155,7 @@ fn windows_rotation_blocked_rename_keeps_writing() {
     assert!(sink.write(Level::Info, "second while blocked", 2_001));
 
     drop(reader);
-    assert!(sink.write(Level::Info, "after release", 2_002));
+    assert!(sink.write(Level::Info, "after release", 3_000));
     assert_eq!(
         fs::read_to_string(previous).unwrap(),
         "over the limit\nfirst while blocked\nsecond while blocked\n"
@@ -168,7 +168,6 @@ fn windows_rotation_blocked_rename_keeps_writing() {
 /// rotation is tried once a second, not at every line (tracker #6601).
 #[cfg(windows)]
 #[test]
-#[ignore = "bug #6601"]
 fn windows_rotation_blocked_rename_does_not_recompress_previous_log() {
     use std::{fs, os::windows::fs::OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
