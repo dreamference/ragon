@@ -2078,7 +2078,6 @@ async fn a_retry_archives_only_the_family_it_verified() {
     assert!(writer.state.kept.contains_key(THREAD), "the changed family is kept: {:?}", report.errors);
 #[cfg(target_os = "linux")]
 #[tokio::test]
-#[ignore = "bug #7061: discovery rehashes the whole archived family during its grace period"]
 async fn unchanged_pending_archives_do_not_read_the_whole_family_each_cycle() {
     use std::io::{Seek, SeekFrom, Write};
 

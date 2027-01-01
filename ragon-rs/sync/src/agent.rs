@@ -163,6 +163,8 @@ pub struct Agent {
     pub device: DeviceFile,
     pub settings: Settings,
     pub state: State,
+    /// Inventories already verified in this process, usable only during the grace period.
+    archive_observations: BTreeMap<String, Vec<Local>>,
     clock: Clock,
     /// The state as last written, so an idle cycle writes nothing.
     saved: String,
@@ -293,7 +295,7 @@ impl Agent {
         }
         let saved = serde_json::to_string(&State { clock: String::new(), ..state.clone() }).unwrap_or_default();
         let status_written = (String::new(), std::time::Instant::now());
-        Some(Agent { codex_home: codex_home.to_path_buf(), ragon: ragon.to_path_buf(), device, settings, state, clock, saved, status_written })
+        Some(Agent { codex_home: codex_home.to_path_buf(), ragon: ragon.to_path_buf(), device, settings, state, archive_observations: BTreeMap::new(), clock, saved, status_written })
     }
 
     /// Keeps the state, when a cycle changed it: an idle agent writes nothing.
@@ -695,18 +697,18 @@ impl Agent {
         Err(format!("the files of {thread} keep changing; sync will retry"))
     }
 
-    /// Archives what is still live of a recorded family. True when every file was then seen archived
-    /// and unchanged; false when a file changed, appeared, went, or did not move.
-    async fn archive_family(&self, thread: &str) -> Result<bool, String> {
+    /// Archives what is still live of a recorded family. The files when every one was then seen archived
+    /// and unchanged; `None` when a file changed, appeared, went, or did not move.
+    async fn archive_family(&self, thread: &str) -> Result<Option<Vec<Local>>, String> {
         let mut asked = BTreeSet::new();
         loop {
             // Before every command: Codex archives spawned descendants along with a member, and a
             // turn may have been written while the last command ran.
             let verified = self.verified_family(thread).map_err(|err| format!("could not verify archive {thread}: {err}"))?;
-            let Some((family, locals)) = verified else { return Ok(false) };
+            let Some((family, locals)) = verified else { return Ok(None) };
             let live = |member: &str| locals.iter().any(|local| local.thread == member && !local.archived);
             let next = std::iter::once(thread).chain(family.iter().map(String::as_str)).find(|member| live(member) && !asked.contains(*member));
-            let Some(member) = next else { return Ok(locals.iter().all(|local| local.archived)) };
+            let Some(member) = next else { return Ok(locals.iter().all(|local| local.archived).then_some(locals)) };
             self.codex(&["archive", member]).await.map_err(|err| format!("could not archive {member} here: {err}"))?;
             asked.insert(member.to_owned());
         }
@@ -742,12 +744,13 @@ impl Agent {
     async fn finish_archive(&mut self, thread: &str, now: &impl Fn() -> u64, report: &mut Report) -> Result<(), String> {
         // No file moves before the intent is on disk; an earlier save may have failed.
         self.save().map_err(|err| format!("could not record archive intent for {thread}: {err}"))?;
-        let unchanged = self.archive_family(thread).await?;
+        let archived = self.archive_family(thread).await?;
         // The seven days start here, with the family seen archived, not when a command returned.
         let now = now();
         let family = self.family_files(thread).map(|(family, _)| family).unwrap_or_default();
         self.suppress_family(thread, &family);
-        if unchanged {
+        if let Some(locals) = archived {
+            self.remember_archive(thread, locals);
             self.state.archives.get_mut(thread).expect("recorded archive intent").archived_at = Some(now);
             report.applied.push(format!("archived {thread}"));
         } else {
@@ -783,6 +786,7 @@ impl Agent {
     }
 
     async fn check_archive(&mut self, thread: &str, now: &impl Fn() -> u64, report: &mut Report) {
+        let previous = self.archive_observations.remove(thread);
         let archive = &self.state.archives[thread];
         let Some(start) = archive.archived_at else {
             if let Err(err) = self.finish_archive(thread, now, report).await {
@@ -790,9 +794,20 @@ impl Agent {
             }
             return;
         };
-        match self.family_files(thread).and_then(|(_, locals)| self.archive_matches(&locals, archive, false)) {
-            Ok(true) if now().saturating_sub(start) < REMOTE_DELETE_GRACE_SECONDS => return,
-            Ok(true) => match self.codex(&["delete", "--force", thread]).await {
+        let in_grace = now().saturating_sub(start) < REMOTE_DELETE_GRACE_SECONDS;
+        let checked = self.family_files(thread).and_then(|(_, locals)| {
+            // Validate the full inventory on every check. At the deadline, always hash its bytes.
+            if in_grace && previous.as_ref() == Some(&locals) {
+                return Ok(Some(locals));
+            }
+            self.archive_matches(&locals, archive, false).map(|matches| matches.then_some(locals))
+        });
+        match checked {
+            Ok(Some(locals)) if in_grace => {
+                self.remember_archive(thread, locals);
+                return;
+            }
+            Ok(Some(_)) => match self.codex(&["delete", "--force", thread]).await {
                 Ok(()) => report.applied.push(format!("deleted {thread}")),
                 Err(err) => {
                     report.errors.push(format!("could not delete {thread} here: {err}"));
@@ -803,9 +818,15 @@ impl Agent {
                 report.errors.push(format!("could not verify archive {thread}: {err}"));
                 return;
             }
-            Ok(false) => self.keep(thread, "its archive changed", report),
+            Ok(None) => self.keep(thread, "its archive changed", report),
         }
         self.state.archives.remove(thread);
+    }
+
+    fn remember_archive(&mut self, thread: &str, locals: Vec<Local>) {
+        if locals.iter().all(|local| local.stamp.1 != 0) {
+            self.archive_observations.insert(thread.to_owned(), locals);
+        }
     }
 
     /// What other devices decided about this device's threads.
