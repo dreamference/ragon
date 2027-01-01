@@ -1009,6 +1009,7 @@ function Test-InstallKind {
             $Slow = $Control.Clone()
             $Slow.RunAs = { param($Name, $Password, $Program, $Words) Invoke-NodeWindow $Program "$Words & exit 0" $null }
             $Slow.RunAsAsked = { param($Name, $Line) Start-Process -FilePath $Request -WindowStyle Hidden; 0 }.GetNewClosure()
+            $Slow.Enabled = { $true }
             $Slow.Paired = { Test-Path -LiteralPath $Pin }.GetNewClosure()
             [IO.File]::WriteAllText($Joining, "join")
             & $Reply @()
