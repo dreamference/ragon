@@ -153,7 +153,7 @@ impl Settings {
         toml::from_str::<toml::Table>(&text).map_err(|err| format!("{} is not valid TOML: {err}", config.display()))?;
         let mut settings = Settings::parse(&text, home);
         // A thread records the folder a link leads to; the entry as written counts too.
-        let real: Vec<_> = settings.exclude.iter().map(|folder| resolved(folder)).filter(|real| !settings.exclude.contains(real)).collect();
+        let real: Vec<_> = settings.exclude.iter().flat_map(|folder| resolved(folder)).filter(|real| !settings.exclude.contains(real)).collect();
         settings.exclude.extend(real);
         Ok(settings)
     }
@@ -210,17 +210,21 @@ fn expand_for(path: &str, home: Option<&Path>, windows: bool) -> Option<PathBuf>
     path.is_absolute().then_some(path)
 }
 
-/// `folder` with its links followed, as far as it exists, without the `\\?\` Windows puts before it.
-fn resolved(folder: &Path) -> PathBuf {
+/// `folder` with its links followed, as far as it exists.
+fn resolved(folder: &Path) -> Vec<PathBuf> {
     for part in folder.ancestors() {
         let (Ok(real), Ok(rest)) = (part.canonicalize(), folder.strip_prefix(part)) else { continue };
-        let real = match real.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
-            Some(plain) => PathBuf::from(plain.strip_prefix(r"UNC\").map_or(plain.to_string(), |share| format!(r"\\{share}"))),
-            None => real,
-        };
-        return real.join(rest);
+        return spellings(real).into_iter().map(|real| real.join(rest)).collect();
     }
-    folder.to_path_buf()
+    vec![folder.to_path_buf()]
+}
+
+/// The ways a thread may have recorded the folder that `canonicalize` calls `real`.
+fn spellings(real: PathBuf) -> Vec<PathBuf> {
+    match real.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(plain) => vec![PathBuf::from(plain.strip_prefix(r"UNC\").map_or(plain.to_string(), |share| format!(r"\\{share}")))],
+        None => vec![real],
+    }
 }
 
 /// `ragon sync exclude <folder>`: adds the folder to `[sync] exclude` in the user's configuration,
@@ -268,7 +272,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ragon-sync-config-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        resolved(&dir)
+        resolved(&dir).pop().unwrap()
     }
 
     #[test]
@@ -363,6 +367,35 @@ mod tests {
         assert!(settings.excluded(&text_of(&real.join("gone"))), "a folder that is not there any more");
         assert!(settings.excluded(&text_of(&dir.join("alias/secret"))), "the entry as written");
         assert!(!settings.excluded(&text_of(&real)) && !settings.excluded(&text_of(&real.join("secretive"))));
+    }
+
+    /// #6821: Windows calls a canonical path `\\?\C:\x`, and a thread may have recorded either spelling.
+    #[test]
+    fn a_canonical_windows_folder_counts_in_both_spellings() {
+        let of = |real: &str| spellings(PathBuf::from(real)).iter().map(|path| text_of(path)).collect::<Vec<_>>();
+        assert_eq!(of(r"\\?\C:\real\secret"), [r"\\?\C:\real\secret", r"C:\real\secret"]);
+        assert_eq!(of(r"\\?\UNC\srv\share\x"), [r"\\?\UNC\srv\share\x", r"\\srv\share\x"]);
+        let volume = r"\\?\Volume{01501d9e-35a4-7942-99ae-c3151dc137cc}\x";
+        assert_eq!(of(volume), [volume], "without its prefix it is a relative path");
+        assert_eq!(of("/real/secret"), ["/real/secret"]);
+    }
+
+    /// #6821: a junction needs no privilege, unlike a symbolic link.
+    #[cfg(windows)]
+    #[test]
+    fn an_excluded_folder_behind_a_junction_counts_in_both_spellings() {
+        let dir = scratch("junction");
+        std::fs::create_dir_all(dir.join("real").join("secret")).unwrap();
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(dir.join("alias")).arg(dir.join("real")).status().unwrap();
+        assert!(made.success());
+        let config = dir.join("config.toml");
+        std::fs::write(&config, "[sync]\nexclude = [\"~/alias/secret\", \"~/alias/gone/sub\"]\n").unwrap();
+        let settings = Settings::read(&config, Some(&dir)).unwrap();
+        for real in [dir.join("real").canonicalize().unwrap(), dir.join("real")] {
+            assert!(settings.excluded(&text_of(&real.join("secret").join("app"))), "{real:?}");
+            assert!(settings.excluded(&text_of(&real.join("gone").join("sub"))), "{real:?}");
+            assert!(!settings.excluded(&text_of(&real)) && !settings.excluded(&text_of(&real.join("secretive"))), "{real:?}");
+        }
     }
 
     #[test]
