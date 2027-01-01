@@ -42,25 +42,24 @@ def _systemctl(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(command, 1, "", "")
 
 
-def _signal_units() -> list[str] | None:
-    """Find running and enabled Signal services, with named instances; None when systemd is silent.
+def _signal_units() -> tuple[list[str], bool]:
+    """Find running and enabled Signal services, with named instances, and whether that is all.
 
-    A service that was stopped and ended with an error is listed as failed: it is not on.
+    A service that was stopped and ended with an error is listed as failed: it is not on. The
+    enabled ones are those that the boot target wants, as their unit file says: `list-unit-files`
+    names only the template of an instance, and fails where it finds none.
+
+    Returns:
+        tuple[list[str], bool]: The units; False when systemd did not answer, so more may be on.
     """
     patterns = ("ragon-signal.service", "ragon-signal@*.service")
     states = "--state=active,activating,reloading,deactivating"
     running = _systemctl("list-units", states, "--plain", "--no-legend", "--full", *patterns)
-    if running.returncode != 0:
-        return None
-    enabled = _systemctl(
-        "list-unit-files", "--state=enabled,enabled-runtime", "--no-legend", *patterns
-    )
-    units = (
-        line.split()[0]
-        for line in (running.stdout + "\n" + enabled.stdout).splitlines()
-        if line.strip()
-    )
-    return sorted({unit for unit in units if SIGNAL_UNIT.fullmatch(unit)})
+    enabled = _systemctl("show", "--property=Wants", "--value", "multi-user.target")
+    units = [line.split()[0] for line in running.stdout.splitlines() if line.strip()]
+    units += enabled.stdout.split()
+    complete = running.returncode == 0 and enabled.returncode == 0
+    return sorted({unit for unit in units if SIGNAL_UNIT.fullmatch(unit)}), complete
 
 
 def _unit_file(home: Path, unit: str) -> Path:
@@ -107,15 +106,16 @@ def _answer(*command: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
-def _homeserver_is_on(home: Path) -> bool | None:
+def _homeserver_is_on(home: Path, *, known: bool) -> bool | None:
     """Whether the homeserver runs or Tailscale offers it, whatever its units say.
 
     None where Docker or Tailscale does not answer and the other one names nothing: then it may be
-    on. Ragon's own files say that it was set up here; without them no silence counts, and an offer
-    on that port is not Ragon's.
+    on. Ragon's own files say that it was set up here, and so does `known`: it was seen on before.
+    Without either no silence counts, and an offer on that port is not Ragon's.
     """
     set_up = (
-        _unit_file(home, PROXY_SOCKET_UNIT).exists()
+        known
+        or _unit_file(home, PROXY_SOCKET_UNIT).exists()
         or (home / ".ragon/chat/matrix-admin.json").exists()
     )
 
@@ -145,7 +145,7 @@ def _stop_matrix(home: Path) -> bool | None:
     unfinished = home / MATRIX_UNFINISHED
     matrix_units = (PROXY_SOCKET_UNIT, TLS_SERVICE_UNIT, PROXY_SERVICE_UNIT)
     units = [unit for unit in matrix_units if _on(home, unit)]
-    on = _homeserver_is_on(home)
+    on = _homeserver_is_on(home, known=bool(units) or unfinished.exists())
     if not units and not on and not unfinished.exists():
         if on is None:
             sys.stderr.write(_MATRIX_UNSURE)
@@ -160,7 +160,7 @@ def _stop_matrix(home: Path) -> bool | None:
         # It says itself what it did; what counts is what runs afterwards.
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             MatrixHomeserver.stop()
-    left = _homeserver_is_on(home)
+    left = _homeserver_is_on(home, known=True)
     if left is None:
         sys.stderr.write(_MATRIX_UNSURE)
     elif left:
@@ -201,7 +201,9 @@ def _stop_user_bridges(home: Path) -> tuple[list[tuple[str, str]], bool]:
     return moved, chat_stopped == chat_on and matrix_stopped is not False
 
 
-def _record_notices(path: Path, lines: list[str]) -> None:
+def _record_notices(path: Path, lines: list[str]) -> bool:
+    """Says the lines and keeps them in the file; whether they are kept."""
+    kept = True
     try:
         previous = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
         fresh = [line for line in lines if line not in previous]
@@ -209,9 +211,11 @@ def _record_notices(path: Path, lines: list[str]) -> None:
             with path.open("a", encoding="utf-8") as stream:
                 stream.writelines(f"{line}\n" for line in fresh)
     except (OSError, UnicodeError) as error:
+        kept = False
         sys.stderr.write(f"⚠️  Could not write bridges-moved.txt: {error}\n")
     for line in lines:
         sys.stdout.write(f"👉 {line}\n")
+    return kept
 
 
 def _where() -> str:
@@ -225,8 +229,8 @@ def _name_option(unit: str) -> str:
     return f" --name {instance}" if instance else ""
 
 
-def _forget_signal_is_on(path: Path, options: list[str]) -> None:
-    """Drops the kept lines that ask the user to stop a Signal service which is off now."""
+def _forget_signal_is_on(path: Path, options: list[str]) -> bool:
+    """Drops the kept lines that ask to stop a Signal service which is off now; whether it could."""
     asks = [f"`ragon signal stop{option}`" for option in options]
     try:
         kept = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
@@ -241,19 +245,22 @@ def _forget_signal_is_on(path: Path, options: list[str]) -> None:
             staging.replace(path)
     except (OSError, UnicodeError) as error:
         sys.stderr.write(f"⚠️  Could not write bridges-moved.txt: {error}\n")
+        return False
+    return True
 
 
 def _say_signal_stopped(notices: Path, units: list[str]) -> bool:
-    """Says and keeps where Signal runs now, for each of `units` that is off; whether all are."""
-    left = _signal_units()
-    if left is None:
+    """Says and keeps where Signal runs now, for each of `units`; whether all are off and it is kept."""
+    left, complete = _signal_units()
+    if not complete:
         sys.stderr.write("⚠️  Could not ask systemd whether Signal is off here.\n")
         return False
     options = [_name_option(unit) for unit in units if unit not in left]
+    kept = True
     if options:
-        _forget_signal_is_on(notices, options)
+        kept = _forget_signal_is_on(notices, options)
         where = _where()
-        _record_notices(
+        recorded = _record_notices(
             notices,
             [
                 f"The Signal bridge was stopped: {where} run `ragon signal setup{option}` and scan "
@@ -262,31 +269,31 @@ def _say_signal_stopped(notices: Path, units: list[str]) -> bool:
                 for option in options
             ],
         )
-    return len(options) == len(units)
+        kept = kept and recorded
+    return kept and len(options) == len(units)
 
 
 def _migrate(home: Path, notices: Path, *, for_provision: bool) -> bool:
     moved, all_off = _stop_user_bridges(home)
-    signals = _signal_units()
+    signals, complete = _signal_units()
+    if not complete:
+        sys.stderr.write("⚠️  Could not ask systemd whether Signal is on here.\n")
+        all_off = False
     if for_provision:
-        if signals is None:
-            sys.stderr.write("⚠️  Could not ask systemd whether Signal is on here.\n")
-            all_off = False
-        for unit in signals or []:
+        for unit in signals:
             sys.stdout.write(f"{SIGNAL_UNIT_PREFIX}{unit}\n")
     if not moved and (for_provision or not signals):
         return all_off
     where = _where()
     lines = [f"The {name} bridge was stopped: {where} {steps}" for name, steps in moved]
     if not for_provision:
-        for unit in signals or []:
+        for unit in signals:
             option = _name_option(unit)
             lines.append(
                 f"The Signal bridge ({unit}) is still on: {where} run `ragon signal setup{option}`. "
                 f"Here, run `ragon signal stop{option}` (asks for your password) or provision from the primary."
             )
-    _record_notices(notices, lines)
-    return all_off
+    return _record_notices(notices, lines) and all_off
 
 
 def migrate_secondary_bridges(
@@ -299,7 +306,7 @@ def migrate_secondary_bridges(
         signal_stopped: The units it stopped: only say and keep where those run now.
 
     Returns:
-        bool: False when a bridge that had to stop may still be on.
+        bool: False when a bridge that had to stop may still be on, or its notice was not kept.
     """
     if not sys.platform.startswith("linux") or NodeSettings.role() != ROLE_SECONDARY:
         return True
