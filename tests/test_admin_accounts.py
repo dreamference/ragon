@@ -290,6 +290,20 @@ def test_damaged_groups_hide_only_the_group_picker(primary_env: PrimaryAccountsE
     assert stopped["ok"] is True
 
 
+def _account_rows(env: PrimaryAccountsEnv) -> list[str]:
+    """What is left of ana: the account row (active or removed) and the kept record."""
+    store = env.open_store()
+    try:
+        users = store.db.execute("SELECT removed FROM users WHERE username_lower = 'ana'")
+        rows = ["active" if row[0] is None else "removed" for row in users]
+        kept = store.db.execute(
+            "SELECT 1 FROM lifecycle_removed WHERE user_id = ?", (env.ana_id,)
+        ).fetchall()
+    finally:
+        store.db.close()
+    return rows + ["kept"] * len(kept)
+
+
 @pytest.mark.parametrize("purge_too", [False, True], ids=["remove", "purge"])
 def test_remove_and_purge_succeed_and_say_so_with_damaged_groups(
     primary_env: PrimaryAccountsEnv, purge_too: bool
@@ -309,14 +323,35 @@ def test_remove_and_purge_succeed_and_say_so_with_damaged_groups(
     assert "later account called ana" in answer["summary"]
     # The damaged file is left for the admin; nothing is guessed from it.
     assert groups.read_text(encoding="utf-8") == "{"
-    store = primary_env.open_store()
-    try:
-        left = store.db.execute(
-            "SELECT 1 FROM users WHERE username_lower = 'ana' AND removed IS NULL"
-        ).fetchone()
-    finally:
-        store.db.close()
-    assert left is None
+    assert _account_rows(primary_env) == ([] if purge_too else ["removed", "kept"])
+
+
+@pytest.mark.parametrize("purge_too", [False, True], ids=["remove", "purge"])
+def test_remove_and_purge_succeed_and_say_so_when_groups_cannot_be_looked_up(
+    primary_env: PrimaryAccountsEnv, monkeypatch: pytest.MonkeyPatch, purge_too: bool
+) -> None:
+    """A metadata error of the groups file does not fail a finished remove or purge."""
+    assert primary_env.run("node.group.set", {"group": "research", "members": ["ana"]})["ok"]
+    if purge_too:
+        assert primary_env.run("node.user.remove", {"name": "ana"}, step_up=True)["ok"]
+    groups = AdminAccounts(primary_env.home).groups_path
+    before = groups.read_bytes()
+    real_stat = Path.stat
+
+    def refused(self: Path, **options: Any) -> Any:
+        if self == groups:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_stat(self, **options)
+
+    monkeypatch.setattr(Path, "stat", refused)
+    action = "node.user.purge" if purge_too else "node.user.remove"
+    answer = primary_env.run(action, {"name": "ana"}, step_up=True)
+
+    assert answer["ok"] is True, answer
+    assert "groups.json" in answer["summary"]
+    assert "later account called ana" in answer["summary"]
+    assert groups.read_bytes() == before
+    assert _account_rows(primary_env) == ([] if purge_too else ["removed", "kept"])
 
 
 def test_invites_reset_groups_limits_stop_and_lifecycle(
