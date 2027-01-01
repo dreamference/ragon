@@ -16,6 +16,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -135,6 +136,9 @@ FRONT_DOOR_SOURCES: Final[tuple[Path, ...]] = (
 )
 # What this start serves, for the report (`model_gate_report.SERVED_FILE`).
 SERVED_FILE: Final[str] = "served.json"
+# Which version the gate runs, for the same readers. A file of its own: a model start writes the
+# other one whole, maybe at the same moment.
+GATE_VERSION_FILE: Final[str] = "gate-version.json"
 
 # The gate's spans and their way to the writer (`[features] telemetry`), copied too.
 TELEMETRY_SOURCES: Final[tuple[Path, ...]] = (
@@ -646,18 +650,28 @@ class ModelGate:
         cls.write_node_info()
         cls.write_remote_session_features()
         cls.prepare_usage_budgets()
-        cls.remove(port)
-        if cls.app_server_launcher() is not None:
-            cls.prepare_app_server_dirs()
-        result = subprocess.run(
-            HostMountSources.ensure(cls.run_command(port, docker_image, adapters)),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        if result is None or result.returncode != 0:
-            detail = (getattr(result, "stderr", "") or "").strip()[:300]
-            return False, f"The model gate did not start{': ' + detail if detail else ''}"
+        with tempfile.TemporaryDirectory(dir=GATE_DIR) as staging:
+            version = Path(staging) / GATE_VERSION_FILE
+            cls.write_gate_version(version)  # Check the write while the old gate still serves.
+            if cls.remove(port):
+                cls.forget_gate_version()
+            if cls.app_server_launcher() is not None:
+                cls.prepare_app_server_dirs()
+            result = subprocess.run(
+                HostMountSources.ensure(cls.run_command(port, docker_image, adapters)),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if result is None or result.returncode != 0:
+                detail = (getattr(result, "stderr", "") or "").strip()[:300]
+                return False, f"The model gate did not start{': ' + detail if detail else ''}"
+            try:
+                version.replace(GATE_DIR / GATE_VERSION_FILE)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    cls.remove(port)
+                raise
         # A container that started is not a gate that answers (the port may be held, the copy
         # unreadable): one that crash-looped would leave the engine, on loopback, unreachable.
         deadline = time.time() + START_WAIT_S
@@ -673,7 +687,8 @@ class ModelGate:
         detail = " ".join(
             ((getattr(logs, "stdout", "") or "") + (getattr(logs, "stderr", "") or "")).split()
         )[-300:]
-        cls.remove(port)
+        if cls.remove(port):
+            cls.forget_gate_version()
         return (
             False,
             f"The model gate started but did not answer on port {port}{': ' + detail if detail else ''}",
@@ -1217,6 +1232,24 @@ class ModelGate:
         cls._write(GATE_DIR / SERVED_FILE, served)
 
     @classmethod
+    def write_gate_version(cls, target: Path | None = None) -> None:
+        """Writes the version of this gate beside what the last model start wrote.
+
+        A gate that is replaced alone (`update.restart`) is newer than that start, and the node
+        reports the version that runs. Pass a staging target until Docker starts the new gate.
+        """
+        from dreamference import __version__
+
+        path = target if target is not None else GATE_DIR / GATE_VERSION_FILE
+        cls._write(path, {"version": __version__})
+
+    @staticmethod
+    def forget_gate_version() -> None:
+        """Takes the version back when no gate runs."""
+        with contextlib.suppress(OSError):
+            (GATE_DIR / GATE_VERSION_FILE).unlink()
+
+    @classmethod
     def prepare_usage_budgets(cls) -> None:
         """Stage primary usage settings. A damaged policy must never prevent serving."""
         from dreamference.accounts.accounts_error import AccountsError
@@ -1302,13 +1335,14 @@ class ModelGate:
         )
 
     @classmethod
-    def remove(cls, port: int) -> None:
-        """Removes the gate's container, if any."""
-        subprocess.run(
+    def remove(cls, port: int) -> bool:
+        """Remove the gate container and report whether Docker confirmed removal."""
+        result = subprocess.run(
             ["docker", "rm", "-f", cls.container_name(port)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        return result is not None and result.returncode == 0
 
     # -- what the gate is doing ----------------------------------------------------------------
 

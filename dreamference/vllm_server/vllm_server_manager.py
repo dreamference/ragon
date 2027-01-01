@@ -3079,31 +3079,32 @@ class VLLMServerManager:
             finally:
                 AdapterServing.suspend(self.adapter_start)
 
+        changes_gate = bool(cmd) and cmd[0] == DOCKER_BINARY
         if not background:
-            with self._admitted(gate):
+            with self._admitted(changes_gate):
                 return launched()
-        with PortTransition.locked(port) as transition, self._admitted(gate):
+        with PortTransition.locked(port) as transition, self._admitted(changes_gate):
             self._require_fallback_origin(port, transition.generation())
             self._require_current_start(transition.generation())
             self.launch_generation = transition.advance()
             return launched()
 
     @contextlib.contextmanager
-    def _admitted(self, gate: bool) -> Iterator[None]:
+    def _admitted(self, changes_gate: bool) -> Iterator[None]:
         """Keep advisor setups out of a launch, and other changes of a gate until it has its own.
 
         The end of another gate waits only a moment for the lock of a setup, so this never waits
         for the lock of the gates while it holds that one.
 
         Args:
-            gate: Whether the launch puts a gate on its port.
+            changes_gate: Whether the Docker launch may replace or remove a gate.
         """
         from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.vllm_server.model_gate import ModelGate
 
         while True:
             with AdvisorServeOnly.admission(), contextlib.ExitStack() as self.gate_change:
-                own = ModelGate.changing(0.0) if gate else contextlib.nullcontext()
+                own = ModelGate.changing(0.0) if changes_gate else contextlib.nullcontext()
                 try:
                     self.gate_change.enter_context(own)
                 except BlockingIOError:
@@ -3374,7 +3375,9 @@ class VLLMServerManager:
             cmd = self.build_launch_command(**launch, gate=False)
         if local_start:
             self._startup_credential = launch["api_key"]
-        ModelGate.remove(port)
+        with ModelGate.changing():
+            if ModelGate.remove(port):
+                ModelGate.forget_gate_version()
         self._end_shared_units(accounts=False, wait_s=0.0)  # One left from a launch with the gate.
         return cmd
 
@@ -3636,7 +3639,9 @@ class VLLMServerManager:
                 return
         except SystemExit as unreadable:
             refusal = unreadable
-        ModelGate.remove(port)
+        with ModelGate.changing():
+            if ModelGate.remove(port):
+                ModelGate.forget_gate_version()
         raise refusal
 
     def _abandon_launch(self, port: int) -> None:

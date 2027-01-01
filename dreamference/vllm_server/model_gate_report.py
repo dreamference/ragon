@@ -66,6 +66,8 @@ SEEN_HEADER: Final[bytes] = b"ragon-histories-seen"
 KEYS_HEADER: Final[bytes] = b"ragon-thinking-keys"
 # What this node serves, written by `ModelGate.write_served` when the model server starts.
 SERVED_FILE: Final[str] = "served.json"
+# The version of this gate, which can be newer than that start (`ModelGate.write_gate_version`).
+GATE_VERSION_FILE: Final[str] = "gate-version.json"
 NODE_FILE: Final[str] = "node.json"
 RUN_FILE: Final[str] = "run.json"
 CLOSED: Final[str] = "closed"
@@ -309,6 +311,10 @@ class ModelGateReport:
         now = time.time()
         node = self.gate.read_json(self.state_dir / NODE_FILE) or {}
         served = self.gate.read_json(self.state_dir / SERVED_FILE) or {}
+        gate = self.gate.read_json(self.state_dir / GATE_VERSION_FILE) or {}
+        version = gate.get("version")
+        if not isinstance(version, str) or not version:
+            version = served.get("version")
         counts: dict[str, int] = {}
         for name, value in METRIC.findall(metrics or ""):
             with contextlib.suppress(ValueError, OverflowError):
@@ -338,7 +344,7 @@ class ModelGateReport:
             "engine": base[0].get("owned_by") if base else None,
             "max_context": base[0].get("max_model_len") if base else None,
             "node_id": node.get("node_id"),
-            "version": served.get("version"),
+            "version": version if isinstance(version, str) and version else None,
             "build": served.get("build"),
             # No engine promises it yet. ragon-serve stops its marks at the first token, and is then
             # silent while it writes a tool call (tracker #1170).
