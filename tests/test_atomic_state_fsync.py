@@ -47,20 +47,7 @@ def synced(monkeypatch):
     return seen
 
 
-@pytest.mark.parametrize(
-    "writer",
-    [
-        pytest.param(
-            writer,
-            marks=pytest.mark.xfail(
-                strict=True, raises=AssertionError, reason="bug #6101: primary move publishes before sync"
-            ),
-        )
-        if writer == "move_primary"
-        else writer
-        for writer in WRITERS
-    ],
-)
+@pytest.mark.parametrize("writer", WRITERS)
 def test_state_writers_fsync_before_replace_or_link(writer, tmp_path, monkeypatch, synced):
     published = []
 

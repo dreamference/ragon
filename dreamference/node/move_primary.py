@@ -1761,6 +1761,8 @@ class MovePrimary:
                 if mode & 0o077 == 0 if private is None else private:
                     set_windows_acl(Path(staging), private=True)  # before any secret byte
                 handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
             Path(staging).replace(path)
         except BaseException:
             Path(staging).unlink(missing_ok=True)
