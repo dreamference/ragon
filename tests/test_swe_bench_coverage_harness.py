@@ -2,6 +2,8 @@
 
 import subprocess
 
+import pytest
+
 from dreamference.swe_bench import swe_bench_harness as module
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
 from dreamference.swe_bench.swe_bench_harness import SweBenchHarness
@@ -112,3 +114,18 @@ def test_swe_bench_harness_download_dataset_reports_a_failed_dump_and_returns_no
     )
     assert SweBenchHarness.download_dataset("lite", force=True) is None
     assert "Could not download lite: no network" in capsys.readouterr().out
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6910: failed updates mark containers as capped")
+def test_a_failed_memory_update_is_retried_until_it_succeeds(monkeypatch):
+    updates = []
+
+    def fake_run(cls, args, **kwargs):
+        if args[0] == "ps":
+            return done(out="sweb.eval.a.run1\n")
+        updates.append(args)
+        return done(124 if len(updates) == 1 else 0)
+
+    monkeypatch.setattr(SweBenchDocker, "run", classmethod(fake_run))
+    SweBenchHarness._cap_containers("run1", "8g", StopAfter(3))
+    assert updates == [["update", "--memory", "8g", "--memory-swap", "8g", "sweb.eval.a.run1"]] * 2
