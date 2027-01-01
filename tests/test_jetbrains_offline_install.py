@@ -565,6 +565,28 @@ def test_windows_uses_its_own_process_list(installer, monkeypatch):
     assert run.call_args.args[0][0] == "powershell"
 
 
+@pytest.mark.parametrize(
+    ("platform", "command"),
+    [
+        ("nt", r'python.exe "C:\IDE tools\JetBrains_Offline_Install.PY" plugin.zip'),
+        ("posix", "python3 scripts/JETBRAINS_OFFLINE_INSTALL.py plugin.zip"),
+    ],
+    ids=["windows", "posix"],
+)
+def test_a_live_legacy_installer_with_a_case_variant_keeps_its_marker(
+    installer, bundle, monkeypatch, platform, command
+):
+    _, _, _, plugins = bundle
+    marker = old_marker(plugins)
+    monkeypatch.setattr(installer, "WINDOWS", os.name if platform == "nt" else "nt")
+    installer.subprocess.run.return_value = process_list(f"{os.getpid() + 1} 1 {command}")
+
+    with pytest.raises(installer.PackagingError, match="an older installer may still be running"):
+        installer.remove_old_marker(marker)
+
+    assert marker.is_dir()
+
+
 def test_windows_does_not_take_its_own_process_check_for_an_installer(
     installer, bundle, monkeypatch
 ):
