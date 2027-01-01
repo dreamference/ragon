@@ -5075,6 +5075,52 @@ args = ["apps", "serve", "gmail"]
     }
 
     #[test]
+    #[ignore = "bug #6506: startup gives no remediation when config cannot be replaced"]
+    fn startup_explains_how_to_use_a_read_only_config() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        let text = "# User settings\nmodel_reasoning_effort = \"low\"\n";
+        // On Unix a directory without write permission prevents the same atomic replacement
+        // that Windows refuses when the destination itself has its read-only attribute set.
+        #[cfg(unix)]
+        let (target, permission_path) = {
+            let settings = home.path().join("settings");
+            std::fs::create_dir(&settings).unwrap();
+            let target = settings.join("config.toml");
+            std::os::unix::fs::symlink(&target, &config).unwrap();
+            (target, settings)
+        };
+        #[cfg(windows)]
+        let (target, permission_path) = (config.clone(), config.clone());
+
+        std::fs::write(&target, text).unwrap();
+        let original = std::fs::metadata(&permission_path).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&permission_path, read_only).unwrap();
+
+        let model = ServedModel { id: "m".into(), max_model_len: 1024, owned_by: String::new() };
+        let configure = || {
+            configure_codex_home(
+                home.path(), DEFAULT_VLLM_HOST, &model, &[], &prompt::Parts::default(),
+                &prompt::Prompt::default_prompt(), true,
+            )
+        };
+        let result = configure();
+        let stayed_read_only = std::fs::metadata(&permission_path).unwrap().permissions().readonly();
+        std::fs::set_permissions(&permission_path, original).unwrap();
+
+        assert!(stayed_read_only);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+        let error = result.expect_err("the required configuration update should fail closed");
+        assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::PermissionDenied);
+        configure().expect("the same config starts when the fixture is writable");
+        let message = error.to_string();
+        assert!(message.contains(&config.display().to_string()), "{error:#}");
+        assert!(message.contains("writable copy") && message.contains("CODEX_HOME"), "{error:#}");
+    }
+
+    #[test]
     fn startup_preserves_an_unreadable_config() {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join("config.toml");
