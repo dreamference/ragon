@@ -114,9 +114,30 @@ def sign_in(phone, base, url):
     assert phone.get(url, timeout=5).status_code == 200
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32", strict=True, reason="bug #7032: sync exited with status 2"
-)
+@pytest.mark.installed_binary
+@pytest.mark.skipif(sys.platform != "win32", reason="ragon sync runs here")
+def test_sync_cli_is_refused_on_windows(tmp_path):
+    binary = os.environ.get("RAGON_E2E_RAGON")
+    if not binary:
+        pytest.skip("set RAGON_E2E_RAGON to the release candidate")
+    done = subprocess.run(
+        [binary, "sync", "enable", "--no-unit"],
+        env=environment(tmp_path),
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=60,
+        check=False,
+        text=True,
+    )
+    assert done.returncode == 2
+    assert (
+        "`ragon sync` is not available on Windows yet: the hub is part of `ragon web`."
+        in done.stderr
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="ragon sync is not available on Windows yet")
 @pytest.mark.installed_binary
 def test_sync_cli_applies_hub_actions_to_saved_session(claim, tmp_path):
     binary = os.environ.get("RAGON_E2E_RAGON")

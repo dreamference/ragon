@@ -3525,3 +3525,4 @@
 /tests/test_run_1350_ps1.py @dreamference/quality
 /runs/6941.sh @dreamference/release
 /runs/7019.sh @dreamference/quality
+/runs/7032.ps1 @dreamference/quality
