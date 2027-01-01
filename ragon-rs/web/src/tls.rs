@@ -89,18 +89,13 @@ fn load_with_leaf(dir: &Path) -> io::Result<Option<(Arc<rustls::ServerConfig>, C
         return Ok(None);
     }
     let invalid = |err: &dyn std::fmt::Display| io::Error::new(io::ErrorKind::InvalidData, err.to_string());
-    // Stamped before it is read: a replacement in between is then seen as a change.
-    let seen = NodeCertificate::stamps(dir);
-    let pair = NodeCertificate::read(dir)?;
-    let leaf = pair.cert[0].clone();
+    let certificate = NodeCertificate::open(dir)?;
+    let leaf = certificate.current().cert[0].clone();
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(|err| invalid(&err))?
         .with_no_client_auth()
-        .with_cert_resolver(Arc::new(NodeCertificate {
-            dir: dir.to_owned(),
-            served: Mutex::new(Served { pair: Arc::new(pair), seen, looked: Instant::now() }),
-        }));
+        .with_cert_resolver(Arc::new(certificate));
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Some((Arc::new(config), leaf)))
 }
@@ -122,6 +117,13 @@ struct Served {
 }
 
 impl NodeCertificate {
+    fn open(dir: &Path) -> io::Result<Self> {
+        // Stamped before it is read: a replacement in between is then seen as a change.
+        let seen = Self::stamps(dir);
+        let pair = Arc::new(Self::read(dir)?);
+        Ok(Self { dir: dir.to_owned(), served: Mutex::new(Served { pair, seen, looked: Instant::now() }) })
+    }
+
     fn stamps(dir: &Path) -> Option<[Stamp; 2]> {
         let of = |name| std::fs::metadata(dir.join(name)).and_then(|meta| stamp(&meta)).ok();
         Some([of(SERVER_CERT)?, of(SERVER_KEY)?])
@@ -146,6 +148,13 @@ impl NodeCertificate {
     /// two renames finds a pair that does not match: it, like a leaf outside its dates, is left
     /// alone, the old pair stays and the next look tries again.
     fn current(&self) -> Arc<rustls::sign::CertifiedKey> {
+        self.current_with(Self::read)
+    }
+
+    fn current_with(
+        &self,
+        read: impl FnOnce(&Path) -> io::Result<rustls::sign::CertifiedKey>,
+    ) -> Arc<rustls::sign::CertifiedKey> {
         use x509_parser::prelude::{FromDer, X509Certificate};
 
         let mut served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
@@ -156,7 +165,7 @@ impl NodeCertificate {
                 let valid = |pair: &rustls::sign::CertifiedKey| {
                     X509Certificate::from_der(&pair.cert[0]).is_ok_and(|(_, leaf)| leaf.validity().is_valid())
                 };
-                if let Some(pair) = Self::read(&self.dir).ok().filter(valid) {
+                if let Some(pair) = read(&self.dir).ok().filter(valid) {
                     served.pair = Arc::new(pair);
                     served.seen = seen;
                 }
@@ -488,6 +497,147 @@ mod tests {
         }).await;
         service.abort();
         assert_eq!(replacement.expect("the live LAN listener did not offer the replacement leaf"), expected);
+    }
+
+    /// A folder with the node's certificate for `first.local`, and its leaf.
+    fn node_folder() -> (tempfile::TempDir, CertificateDer<'static>) {
+        let fixture = tempfile::tempdir().unwrap();
+        crate::node_tls::ensure(fixture.path(), "first", &["first.local".to_owned()]).unwrap();
+        let leaf = CertificateDer::from_pem_file(fixture.path().join(SERVER_CERT)).unwrap();
+        (fixture, leaf)
+    }
+
+    /// Until the next handshake looks at the files again.
+    fn until_the_next_look() {
+        std::thread::sleep(CERTIFICATE_LOOK + Duration::from_millis(100));
+    }
+
+    /// The leaf a handshake would get now; None when it is still waiting after five seconds.
+    fn leaf_in_time(certificate: &Arc<NodeCertificate>) -> Option<CertificateDer<'static>> {
+        let (send, answer) = std::sync::mpsc::channel();
+        let certificate = certificate.clone();
+        std::thread::spawn(move || send.send(certificate.current().cert[0].clone()));
+        answer.recv_timeout(Duration::from_secs(5)).ok()
+    }
+
+    #[test]
+    #[ignore = "bug #5807: a look at the replaced files holds up or breaks the working listener"]
+    fn the_old_leaf_is_served_while_another_handshake_reads_the_new_files() {
+        let (fixture, old) = node_folder();
+        let certificate = Arc::new(NodeCertificate::open(fixture.path()).unwrap());
+        let names = ["first.local".to_owned(), "second.local".to_owned()];
+        assert!(crate::node_tls::ensure(fixture.path(), "first", &names).unwrap());
+        let new = CertificateDer::from_pem_file(fixture.path().join(SERVER_CERT)).unwrap();
+        until_the_next_look();
+
+        let (reading, started) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let slow = certificate.clone();
+        let reader = std::thread::spawn(move || {
+            slow.current_with(|files| {
+                reading.send(()).unwrap();
+                let _ = wait.recv();
+                NodeCertificate::read(files)
+            })
+        });
+        started.recv_timeout(Duration::from_secs(5)).expect("nobody reads the replaced files");
+        let meanwhile = leaf_in_time(&certificate);
+        drop(release);
+        assert_eq!(reader.join().unwrap().cert[0], new);
+        assert_eq!(meanwhile.expect("a handshake waited for the other one's read"), old);
+        assert_eq!(certificate.current().cert[0], new);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #5807: a look at the replaced files holds up or breaks the working listener"]
+    fn a_pipe_or_a_link_in_place_of_the_leaf_keeps_the_old_leaf() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let (fixture, old) = node_folder();
+        let certificate = Arc::new(NodeCertificate::open(fixture.path()).unwrap());
+        let cert = fixture.path().join(SERVER_CERT);
+        let pipe = std::ffi::CString::new(cert.as_os_str().as_bytes()).unwrap();
+        std::fs::remove_file(&cert).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        until_the_next_look();
+        let with_pipe = leaf_in_time(&certificate);
+        // Lets a reader that did open the pipe go, so a failure ends the test instead of hanging it.
+        let writer = std::fs::OpenOptions::new().read(true).write(true).open(&cert).unwrap();
+
+        std::fs::remove_file(&cert).unwrap();
+        let names = ["first.local".to_owned(), "second.local".to_owned()];
+        assert!(crate::node_tls::ensure(fixture.path(), "first", &names).unwrap());
+        let new = CertificateDer::from_pem_file(&cert).unwrap();
+        let elsewhere = fixture.path().join("elsewhere.pem");
+        std::fs::rename(&cert, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &cert).unwrap();
+        drop(writer);
+        until_the_next_look();
+        let with_link = leaf_in_time(&certificate);
+
+        std::fs::rename(&elsewhere, &cert).unwrap();
+        until_the_next_look();
+        assert_eq!(with_pipe.expect("a pipe held up the handshake"), old);
+        assert_eq!(with_link.expect("a link held up the handshake"), old);
+        assert_eq!(leaf_in_time(&certificate).unwrap(), new, "the plain file is taken again");
+    }
+
+    #[test]
+    #[ignore = "bug #5807: a look at the replaced files holds up or breaks the working listener"]
+    fn files_past_the_size_limit_keep_the_old_leaf() {
+        for name in [SERVER_CERT, SERVER_KEY] {
+            let (fixture, old) = node_folder();
+            let certificate = Arc::new(NodeCertificate::open(fixture.path()).unwrap());
+            let names = ["first.local".to_owned(), "second.local".to_owned()];
+            assert!(crate::node_tls::ensure(fixture.path(), "first", &names).unwrap());
+            let good = std::fs::read(fixture.path().join(name)).unwrap();
+            let mut long = good.clone();
+            long.resize(good.len() + 300 * 1024, b'\n');
+            std::fs::write(fixture.path().join(name), long).unwrap();
+            until_the_next_look();
+            assert_eq!(leaf_in_time(&certificate).unwrap(), old, "{name}");
+            std::fs::write(fixture.path().join(name), good).unwrap();
+            until_the_next_look();
+            assert_ne!(leaf_in_time(&certificate).unwrap(), old, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "bug #5807: a look at the replaced files holds up or breaks the working listener"]
+    async fn a_replaced_leaf_without_the_advertised_names_is_not_taken() {
+        let (fixture, old) = node_folder();
+        let dir = fixture.path();
+        let (config, covered) = load_lan(dir, &["first.local".to_owned()]).unwrap();
+        assert!(covered.contains(&"first.local".to_owned()));
+        let generic = NodeCertificate::open(dir).unwrap();
+        let tcp = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = tcp.local_addr().unwrap();
+        let mut listener = SniffingListener::with_lan_policy(tcp, config, true).unwrap();
+        let service = tokio::spawn(async move {
+            loop {
+                drop(listener.accept().await);
+            }
+        });
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_file(dir.join(crate::node_tls::CA_CERT)).unwrap()).unwrap();
+        let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions().unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client.resumption = rustls::client::Resumption::disabled();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+
+        // A sound pair of the same authority, for another name only.
+        assert!(crate::node_tls::ensure(dir, "other", &["other.local".to_owned()]).unwrap());
+        let other = CertificateDer::from_pem_file(dir.join(SERVER_CERT)).unwrap();
+        tokio::time::sleep(CERTIFICATE_LOOK + Duration::from_millis(100)).await;
+        let stream = TcpStream::connect(address).await.unwrap();
+        let served = connector.connect("first.local".try_into().unwrap(), stream).await
+            .map(|stream| stream.get_ref().1.peer_certificates().unwrap()[0].clone());
+        service.abort();
+        assert_eq!(generic.current().cert[0], other, "a listener that advertises no names takes any sound pair");
+        assert_eq!(served.expect("the advertised name is no longer covered"), old);
     }
 
     #[test]
