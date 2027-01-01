@@ -1271,11 +1271,11 @@ class AdminBackups:
         enable_attempted = False
         earlier = {timer_path: prior_timer, service_path: prior_service, self._state_path: None}
         kept = KeptCopy.of(
-            {p: None if text is None else text.encode() for p, text in earlier.items()}
+            {p: None if text is None else text.encode() for p, text in earlier.items()}, sync=True
         )
         try:
-            timer_path.write_text(timer, encoding="utf-8")
-            service_path.write_text(service, encoding="utf-8")
+            self._write_private(timer_path, timer.encode("utf-8"))
+            self._write_private(service_path, service.encode("utf-8"))
             if self.systemctl(["daemon-reload"]) != 0:
                 raise BackupError(MESSAGES["backup.timer_failed"])
             reloaded = True

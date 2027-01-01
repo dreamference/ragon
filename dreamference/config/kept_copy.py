@@ -16,8 +16,11 @@ class KeptCopy:
     A copy whose put-back failed may be the only earlier content: do not `drop` it.
     """
 
-    def __init__(self, path: Path, otherwise: bytes | None = None) -> None:
-        """Keeps the file at `path`, or `otherwise` where there is none; nothing without both."""
+    def __init__(self, path: Path, otherwise: bytes | None = None, *, sync: bool = False) -> None:
+        """Keeps the file at `path`, or `otherwise` where there is none.
+
+        With `sync`, the bytes are on disk before a rollback can publish the copy.
+        """
         self._target = path.resolve()
         self._kept: Path | None = None
         self._there = self._target.is_file()
@@ -31,6 +34,9 @@ class KeptCopy:
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
+                if sync:
+                    handle.flush()
+                    os.fsync(handle.fileno())
             if self._there:
                 shutil.copymode(self._target, self._kept)
         except BaseException:
@@ -38,12 +44,14 @@ class KeptCopy:
             raise
 
     @classmethod
-    def of(cls, wanted: Mapping[Path, bytes | None]) -> dict[Path, "KeptCopy"]:
-        """A copy for each path (its bytes when there is no file), all made or none."""
+    def of(
+        cls, wanted: Mapping[Path, bytes | None], *, sync: bool = False
+    ) -> dict[Path, "KeptCopy"]:
+        """Keep a copy per path, using fallback bytes for missing files and optionally syncing."""
         made: dict[Path, KeptCopy] = {}
         try:
             for path, otherwise in wanted.items():
-                made[path] = cls(path, otherwise)
+                made[path] = cls(path, otherwise, sync=sync)
         except BaseException:
             cls.drop_all(made.values())
             raise

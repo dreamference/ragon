@@ -71,7 +71,6 @@ def test_state_writers_fsync_before_replace_or_link(writer, tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("roll_back", [False, True], ids=["save", "rollback"])
-@pytest.mark.xfail(strict=True, reason="bug #7260: backup units are published without fsync")
 def test_backup_schedule_syncs_timer_and_service_before_rename(
     roll_back: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, synced: set[tuple[int, int]]
 ) -> None:
