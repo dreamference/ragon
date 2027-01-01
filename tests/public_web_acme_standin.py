@@ -3,7 +3,9 @@
 It speaks the protocol the client speaks, in process: it checks every JWS (signature, nonce used
 once, URL, account), lets the test decide what HTTP-01 validation fetches (the real route's
 answer, a wrong answer or none), and signs the certificate with a CA of its own. Knobs make it
-misbehave in the ways a client must refuse. No socket is opened.
+misbehave in the ways a client must refuse. Every key gets its own account; with `caa` set, the
+authority reads the name's CAA records there and refuses an order they do not let in. No socket is
+opened.
 """
 
 import base64
@@ -20,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.x509.oid import NameOID
 
 from dreamference.remote.remote_public_acme_response import AcmeResponse
+from dreamference.remote.remote_public_web_caa import CaaRecord
 
 BASE = "https://ca.test"
 DAY = datetime.timedelta(days=1)
@@ -71,6 +74,7 @@ class StandInAuthority:
         self.csrs: list[x509.CertificateSigningRequest] = []
         self.pems: dict[str, bytes] = {}
         self.bad_nonce_pending = False
+        self.caa: Callable[[str], list[CaaRecord]] | None = None
 
     # -- transport --------------------------------------------------------------------------------
 
@@ -164,11 +168,13 @@ class StandInAuthority:
         if url.endswith("/newAccount"):
             if self.knobs.redirect_account:
                 return 302, {}, {"location": "https://evil.test/acct"}
-            kid = f"{BASE}/acct/1"
-            self.accounts[kid] = {"x": self.jwk["x"], "y": self.jwk["y"]}
+            account = {"x": self.jwk["x"], "y": self.jwk["y"]}
+            known = [kid for kid, kept in self.accounts.items() if kept == account]
+            kid = known[0] if known else f"{BASE}/acct/{len(self.accounts) + 1}"
+            self.accounts[kid] = account
             return 201, {"status": "valid"}, {"location": kid}
         if url.endswith("/newOrder"):
-            return self._new_order(payload)
+            return self._new_order(payload, who)
         if "/authz/" in url:
             return 200, self.authz[url], {}
         if "/chall/" in url:
@@ -182,11 +188,27 @@ class StandInAuthority:
             return 200, self.pems[url], {}
         raise AssertionError(url)
 
-    def _new_order(self, payload: dict[str, Any]) -> tuple[int, Any, dict[str, str]]:
+    def _permits(self, name: str, account: str) -> bool:
+        """Whether the name's `issue` records let `account` in (RFC 8659, RFC 8657)."""
+        values = [record.value for record in self.caa(name) if record.tag == "issue"]
+        for value in values:
+            issuer, *rest = (part.strip() for part in value.split(";"))
+            rules = dict(part.split("=", 1) for part in rest)
+            if (
+                issuer == "letsencrypt.org"
+                and rules.get("accounturi", account) == account
+                and "http-01" in rules.get("validationmethods", "http-01").split(",")
+            ):
+                return True
+        return not values
+
+    def _new_order(self, payload: dict[str, Any], who: str) -> tuple[int, Any, dict[str, str]]:
         if self.knobs.fail_new_order:
             return 403, {"type": "urn:ietf:params:acme:error:rateLimited"}, {}
         (identifier,) = payload["identifiers"]
         name = identifier["value"]
+        if self.caa is not None and not self._permits(name, who):
+            return 403, {"type": "urn:ietf:params:acme:error:caa"}, {}
         number = len(self.orders) + 1
         order_url = f"{BASE}/order/{number}"
         authz_url = f"{BASE}/authz/{number}"

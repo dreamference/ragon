@@ -22,8 +22,10 @@ from dreamference.remote import remote_public_web_service as service_module
 from dreamference.remote.remote_public_acme_error import AcmeError
 from dreamference.remote.remote_public_record import RemotePublicRecord
 from dreamference.remote.remote_public_route import RemotePublicRoute
+from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_route_record import PublicRouteRecord
 from dreamference.remote.remote_public_web_accounts import PublicWebAccounts
+from dreamference.remote.remote_public_web_caa import wanted
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
 from dreamference.remote.remote_public_web_enable import PublicWebEnable
 from dreamference.remote.remote_public_web_first_notice import (
@@ -37,6 +39,7 @@ from dreamference.remote.remote_public_web_launchd import (
     TUNNEL_LABEL,
     PublicWebLaunchd,
 )
+from dreamference.remote.remote_public_web_notice import PublicWebNotice
 from dreamference.remote.remote_public_web_service import PublicWebService
 from dreamference.remote.remote_public_web_store import PublicWebStore
 from dreamference.remote.remote_public_web_tunnel import PublicWebTunnel
@@ -330,6 +333,57 @@ def test_enable_refuses_a_name_without_the_nodes_caa_record(page: Page, capsys, 
         assert "The page that is on stays on." in said and page.settings.read() == (NAME, True)
     else:
         assert page.untouched()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: enable refuses without the notice")
+def test_a_refused_enable_of_a_page_that_is_on_sends_the_notice_once(page: Page, capsys) -> None:
+    sent: list[str] = []
+    stored = [False, True]
+
+    def send(self: PublicWebNotice, text: str) -> bool:
+        sent.append(text)
+        return stored.pop(0)
+
+    assert page.enable() == 0
+    page.monkeypatch.setattr(PublicWebNotice, "send", send)
+    authority = StandInAuthority(lambda name, token: None, time.time)
+    page.certificate = PublicWebCertificate(
+        page.store, authority, airgapped=lambda: "off", directory=f"{BASE}/directory"
+    )
+    page.certificate.read_caa = lambda name: [[]]
+    capsys.readouterr()
+    assert page.enable() == 1  # the outbox does not take it: said, and tried again
+    assert "could not be stored" in capsys.readouterr().out
+    assert (page.enable(), page.enable()) == (1, 1)
+    assert len(sent) == 2 and "missing or different" in sent[1]
+    assert page.settings.read() == (NAME, True)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: enable asks the name servers twice")
+def test_enable_uses_the_answer_it_checked(page: Page) -> None:
+    """The name servers answer once; the page that was on is not closed over the second question."""
+    assert page.enable() == 0
+    later = time.time() + 70 * 86400
+    challenges = page.store.challenge_folder()
+    authority = StandInAuthority(lambda name, token: (challenges / token).read_text(), lambda: later)
+    page.certificate = PublicWebCertificate(
+        page.store,
+        authority,
+        airgapped=lambda: "off",
+        clock=lambda: later,
+        sleep=lambda seconds: None,
+        directory=f"{BASE}/directory",
+    )
+    answers = [[wanted(f"{BASE}/acct/1")]]
+
+    def once(name: str) -> list:
+        if not answers:
+            raise PublicRouteError("no name server answered")
+        return answers.pop()
+
+    page.certificate.read_caa = once
+    assert page.enable() == 0
+    assert len(authority.issued) == 1 and page.settings.read() == (NAME, True)
 
 
 def test_enable_opens_the_route_first_and_then_gets_the_certificate(page: Page, capsys) -> None:

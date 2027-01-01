@@ -107,8 +107,10 @@ def test_no_record_and_no_such_name_are_an_empty_answer(flags: int) -> None:
         assert dns.caa(NAME) == [[]]
 
 
-def test_an_alias_is_named_as_one() -> None:
-    with serving(zone([(CNAME, packed("box.example.test"))], servers=1)) as dns:
+@pytest.mark.parametrize("flags", [AUTHORITY, AUTHORITY | 3])
+def test_an_alias_is_named_as_one(flags: int) -> None:
+    """Also when the name it leads to does not exist (RFC 6604)."""
+    with serving(zone([(CNAME, packed("box.example.test"))], flags, servers=1)) as dns:
         assert [record.tag for record in dns.caa(NAME)[0]] == [ALIAS]
 
 
@@ -144,5 +146,53 @@ def _loop(query: bytes, name: str, kind: int) -> bytes:
     ],
 )
 def test_an_answer_that_cannot_be_used_is_never_no_record(answer) -> None:
+    with serving(answer) as dns, pytest.raises(PublicRouteError, match="cannot be read"):
+        dns.caa(NAME)
+
+
+HOLDS_BOTH = zone([caa(record) for record in RIGHT], servers=1)
+
+
+def _counted(at: int) -> Callable[[bytes, str, int], bytes]:
+    """Both records, and a section (its count lies at `at`) that is announced but not there."""
+
+    def answer(query: bytes, name: str, kind: int) -> bytes:
+        whole = HOLDS_BOTH(query, name, kind)
+        return whole if kind == NS else whole[:at] + b"\0\1" + whole[at + 2 :]
+
+    return answer
+
+
+def _one_label(query: bytes, name: str, kind: int) -> bytes:
+    """Both records for a name whose first label is `chat.node`, with the dot inside."""
+    whole = HOLDS_BOTH(query, name, kind)
+    return whole if kind == NS else whole.replace(b"\4chat\4node", b"\x09chat.node", 1)
+
+
+def _name_servers(*data: bytes) -> Callable[[bytes, str, int], bytes]:
+    def answer(query: bytes, name: str, kind: int) -> bytes:
+        if kind == NS and name == DOMAIN:
+            return reply(query, ANSWER, [(NS, one) for one in data])
+        return HOLDS_BOTH(query, name, kind)
+
+    return answer
+
+
+# Each of them carries both right records, and none is an answer to go by.
+UNSOUND = {
+    "no such name, with records": zone([caa(record) for record in RIGHT], AUTHORITY | 3),
+    "not a query's answer": zone([caa(record) for record in RIGHT], AUTHORITY | 0x2000),
+    "no authority section": _counted(8),
+    "no additional section": _counted(10),
+    "bytes after the end": lambda query, name, kind: HOLDS_BOTH(query, name, kind) + b"\0",
+    "a dot inside a label": _one_label,
+    "a name server's name past its record": _name_servers(b"\3ns0", packed(f"ns1.{DOMAIN}")),
+    "a name server's name short of its record": _name_servers(packed(f"ns0.{DOMAIN}") + b"\0"),
+}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: an unsound answer counts as the records")
+@pytest.mark.parametrize("answer", UNSOUND.values(), ids=UNSOUND.keys())
+def test_an_unsound_answer_with_the_right_records_is_refused(answer) -> None:
     with serving(answer) as dns, pytest.raises(PublicRouteError, match="cannot be read"):
         dns.caa(NAME)

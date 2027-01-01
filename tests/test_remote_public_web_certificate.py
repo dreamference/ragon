@@ -8,6 +8,7 @@ import json
 import re
 import stat
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -28,6 +29,8 @@ from dreamference.remote.remote_public_web_rules import DAY_S
 from dreamference.remote.remote_public_web_store import STATE_FIELDS, TOKEN, PublicWebStore
 from dreamference.remote.remote_settings import ACME_PRODUCTION, ACME_STAGING
 from tests.public_web_acme_standin import BASE, StandInAuthority
+from tests.test_remote_public_web_dns import NAME as HOST
+from tests.test_remote_public_web_dns import UNSOUND, caa, serving, zone
 
 GOLDEN = Path(__file__).parent.parent / "ragon-rs" / "web" / "vectors" / "public-web-cert"
 NAME = "alice.example.org"
@@ -75,6 +78,11 @@ def rig(tmp_path_factory: pytest.TempPathFactory) -> Rig:
 def pending(rig: Rig) -> list[Path]:
     folder = rig.store.challenge_folder()
     return list(folder.iterdir()) if folder.exists() else []
+
+
+def orders(rig: Rig) -> int:
+    """How many orders the authority was asked for, granted or not."""
+    return sum(url.endswith("/newOrder") for _, url in rig.authority.log)
 
 
 def mode(path: Path) -> int:
@@ -315,10 +323,10 @@ def test_an_unreadable_or_unknown_level_counts_as_on(rig: Rig, answer: object) -
 def test_a_certificate_is_kept_until_a_third_of_its_life_remains(rig: Rig) -> None:
     rig.certificate.obtain(NAME)
     before = rig.store.serving(NAME, staging=False)
-    orders = len(rig.authority.csrs)
+    asked = orders(rig)
     rig.now += 59 * DAY_S
     assert rig.certificate.renew_if_due(NAME) == "kept"
-    assert len(rig.authority.csrs) == orders  # only the account is asked, for the CAA records
+    assert orders(rig) == asked  # only the account is asked, for the CAA records
     rig.now += 2 * DAY_S  # 61 days of 90: less than a third remains
     assert rig.certificate.renew_if_due(NAME) == "renewed"
     after = rig.store.serving(NAME, staging=False)
@@ -500,10 +508,10 @@ def test_a_renewal_is_refused_while_the_caa_records_are_missing(rig: Rig) -> Non
     rig.certificate.obtain(NAME)
     kept = rig.store.serving(NAME, staging=False)
     rig.now += 70 * DAY_S
-    orders = len(rig.authority.csrs)
+    asked = orders(rig)
     rig.caa = [[]]
     assert rig.certificate.renew_if_due(NAME) == "failed"
-    assert len(rig.authority.csrs) == orders
+    assert orders(rig) == asked
     assert rig.store.serving(NAME, staging=False) == kept
 
 
@@ -536,11 +544,11 @@ def test_one_name_server_with_other_records_refuses_the_order(rig: Rig, change, 
     with pytest.raises(PublicRouteError, match=re.escape(said)) as refused:
         rig.certificate.obtain(NAME)
     assert f'{NAME}. CAA 0 issuewild ";"' in str(refused.value)
-    assert rig.authority.csrs == [] and rig.store.serving(NAME, staging=False) is None
+    assert orders(rig) == 0 and rig.store.serving(NAME, staging=False) is None
 
 
 def test_spaces_and_the_order_of_parameters_do_not_matter(rig: Rig) -> None:
-    value = f"LetsEncrypt.org ;accounturi = {BASE}/acct/1;  validationmethods=http-01;"
+    value = f"LetsEncrypt.org ;accounturi = {BASE}/acct/1;  validationmethods=http-01 "
     rig.caa = [[CaaRecord(0, "issuewild", ";"), CaaRecord(0, "issue", value)]]
     assert rig.certificate.obtain(NAME)
 
@@ -669,3 +677,141 @@ def test_status_looks_at_the_caa_records_itself(rig: Rig, capsys) -> None:
     assert (admin.status(), admin.status()) == (0, 0)
     assert capsys.readouterr().out.count("does not have the two CAA records yet") == 2
     assert len(sent) == 1 and "missing or different" in sent[0]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: a malformed value counts as the right one")
+@pytest.mark.parametrize(
+    ("issue", "wild"),
+    [
+        ("\xa0{}", ";"),  # not a space of the CAA syntax
+        ("{}\n", ";"),
+        ("{};", ";"),  # a parameter is announced and missing
+        ("{}", ";;"),
+        ("{}", "; ;"),
+    ],
+)
+def test_a_malformed_caa_value_is_not_the_right_one(rig: Rig, issue: str, wild: str) -> None:
+    right = wanted(f"{BASE}/acct/1")[0].value
+    rig.caa = [[CaaRecord(0, "issue", issue.format(right)), CaaRecord(0, "issuewild", wild)]]
+    with pytest.raises(PublicRouteError, match="has other CAA records"):
+        rig.certificate.obtain(NAME)
+    assert orders(rig) == 0
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: an unsound answer moves the good time")
+@pytest.mark.parametrize("answer", UNSOUND.values(), ids=UNSOUND.keys())
+def test_an_unsound_answer_does_not_move_the_good_time(rig: Rig, answer) -> None:
+    rig.name, rig.caa = HOST, [wanted(f"{BASE}/acct/1")]
+    rig.certificate.obtain(HOST)
+    good = int(rig.now)
+    rig.now += DAY_S
+    with serving(answer) as dns:
+        rig.certificate.read_caa = dns.caa
+        assert rig.certificate.renew_if_due(HOST) == "kept"
+    record = rig.store.state(HOST, staging=False) or {}
+    assert record["caa_ok"] == good and "cannot be read" in record["caa_unread"]
+
+
+@pytest.mark.parametrize("policy", [True, False])
+def test_the_caa_records_are_what_stops_the_boxs_own_account(rig, tmp_path, policy) -> None:
+    """T-4: the authority reads the node's zone; the box answers for the name on port 80."""
+    rig.name = HOST
+    records = [caa(record) for record in wanted(f"{BASE}/acct/1")] if policy else []
+    with serving(zone(records, servers=1)) as dns:
+        rig.certificate.read_caa = dns.caa
+        rig.authority.caa = lambda name: dns.caa(name)[0]
+        if policy:
+            assert rig.certificate.obtain(HOST)
+        else:
+            with pytest.raises(PublicRouteError, match="does not have the two CAA records"):
+                rig.certificate.obtain(HOST)
+        box = PublicWebStore(tmp_path / "box")
+        box.prepare(HOST, staging=False)
+        rig.authority.fetch = lambda name, token: (box.challenge_folder() / token).read_text()
+        client = AcmeClient(
+            DIRECTORY,
+            rig.authority,
+            load_account_key(box, staging=False),
+            rig.slept.append,
+            lambda: rig.now,
+        )
+        assert client.register() == f"{BASE}/acct/2"
+        issued = len(rig.authority.issued)
+        if policy:
+            with pytest.raises(AcmeError, match="caa"):
+                client.obtain(HOST, box)
+            assert len(rig.authority.issued) == issued == 1
+        else:
+            assert client.obtain(HOST, box)
+            assert len(rig.authority.issued) == 1
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: a renewal asks the name servers twice")
+def test_a_renewal_uses_the_answer_it_checked(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    rig.now += 70 * DAY_S
+    answers = [rig.caa]
+
+    def once(name: str) -> list[list[CaaRecord]]:
+        if not answers:
+            raise PublicRouteError("no name server answered")
+        return answers.pop()
+
+    rig.certificate.read_caa = once
+    assert rig.certificate.renew_if_due(NAME) == "renewed"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: an interrupted check counts as a good one")
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
+def test_an_interrupted_check_does_not_move_the_good_time(rig: Rig, error) -> None:
+    rig.certificate.obtain(NAME)
+    good = int(rig.now)
+    rig.now += DAY_S
+
+    def interrupted(name: str) -> None:
+        raise error
+
+    rig.certificate.read_caa = interrupted
+    with pytest.raises(error):
+        rig.certificate.check_caa(NAME)
+    assert (rig.store.state(NAME, staging=False) or {})["caa_ok"] == good
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: two writers of the record lose one's change")
+def test_a_check_beside_a_sent_notice_keeps_both(rig: Rig, monkeypatch) -> None:
+    rig.certificate.obtain(NAME)
+    rig.caa = [[]]
+    status = threading.Thread(target=rig.certificate.look_at_caa, args=(NAME,))
+    read = rig.store.state
+
+    def state(name: str, *, staging: bool) -> dict | None:
+        """The other command runs just after the first one has read the record."""
+        record = read(name, staging=staging)
+        if threading.current_thread() is not status and status.ident is None:
+            status.start()
+            status.join(0.5)
+        return record
+
+    monkeypatch.setattr(rig.store, "state", state)
+    rig.certificate.notice_sent(NAME)
+    status.join()
+    record = read(NAME, staging=False) or {}
+    assert record["last_notice"] == int(rig.now) and record["caa_fault"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: a renewal wipes a fault found beside it")
+def test_a_fault_found_while_a_renewal_runs_is_kept(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    rig.now += 70 * DAY_S
+    fetch = rig.authority.fetch
+
+    def beside(name: str, token: str) -> str | None:
+        rig.caa = [[]]
+        rig.certificate.look_at_caa(NAME)
+        return fetch(name, token)
+
+    rig.authority.fetch = beside
+    assert rig.certificate.renew_if_due(NAME) == "renewed"
+    report = rig.certificate.report(NAME)
+    assert report is not None and report.caa_notice
+    assert "does not have the two CAA records yet" in "\n".join(report.lines)
