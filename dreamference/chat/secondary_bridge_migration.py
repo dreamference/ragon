@@ -1,6 +1,5 @@
 """Stop legacy user bridge units on a secondary without deleting their state."""
 
-import contextlib
 import json
 import os
 import re
@@ -14,7 +13,6 @@ from dreamference.chat.matrix_homeserver import (
     MATRIX_CONTAINER,
     PROXY_SERVICE_UNIT,
     PROXY_SOCKET_UNIT,
-    PROXY_URL,
     TLS_SERVICE_UNIT,
     MatrixHomeserver,
 )
@@ -26,6 +24,7 @@ SIGNAL_UNIT_PREFIX: Final = "SIGNAL-UNIT "
 SIGNAL_UNIT: Final = re.compile(r"ragon-signal(?:@([a-z][a-z0-9-]{0,11}))?\.service")
 SIGNAL_STOPPED_OPTION: Final = "--signal-stopped"
 _CHAT_UNIT: Final = "ragon-chat.service"
+_CHAT_UNFINISHED: Final = "chat-stop-unfinished"
 # Under the home; `ragon update` keeps the same file (ragon-rs/src/update_bridges.rs).
 MATRIX_UNFINISHED: Final = ".local/share/dreamference/matrix-stop-unfinished"
 _MATRIX_UNSURE: Final = (
@@ -116,22 +115,26 @@ def _homeserver_is_on(home: Path, *, known: bool) -> bool | None:
     set_up = (
         known
         or _unit_file(home, PROXY_SOCKET_UNIT).exists()
-        or (home / ".ragon/chat/matrix-admin.json").exists()
+        or (Path(MatrixHomeserver.chat_dir()) / "matrix-admin.json").exists()
     )
 
-    def names(wanted: str, *command: str) -> bool | None:
-        if not shutil.which(command[0]):
-            return False
-        said = _answer(*command)
-        return None if said is None else wanted in said
-
-    runs = names(
-        MATRIX_CONTAINER,
-        *("docker", "ps", "--format", "{{.Names}}", "--filter", f"name=^{MATRIX_CONTAINER}$"),
-    )
+    runs = False
+    if shutil.which("docker"):
+        said = _answer(
+            "docker", "ps", "--format", "{{.Names}}", "--filter", f"name=^{MATRIX_CONTAINER}$"
+        )
+        runs = None if said is None else MATRIX_CONTAINER in said.splitlines()
     if not set_up:
         return runs is True
-    offered = names(PROXY_URL.removeprefix("http://"), "tailscale", "serve", "status", "--json")
+    offered = False
+    if shutil.which("tailscale"):
+        served = _answer("tailscale", "serve", "status", "--json")
+        try:
+            offered = (
+                None if served is None else bool(MatrixHomeserver.tailscale_matrix_handlers(served))
+            )
+        except ValueError:
+            offered = None
     if runs or offered:
         return True
     return None if None in (runs, offered) else False
@@ -149,17 +152,19 @@ def _stop_matrix(home: Path) -> bool | None:
     if not units and not on and not unfinished.exists():
         if on is None:
             sys.stderr.write(_MATRIX_UNSURE)
+            return False
         return None
-    try:
-        unfinished.touch()
-    except OSError as error:
-        sys.stderr.write(f"⚠️  Could not write {unfinished.name}: {error}\n")
+    if not _keep_pending(unfinished):
+        return False
     disabled = [_disable(unit) for unit in units]
-    # What an earlier run began may be off by now, and port 443 offered for something else.
-    if units or on is not False:
-        # It says itself what it did; what counts is what runs afterwards.
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            MatrixHomeserver.stop()
+    try:
+        stopped = MatrixHomeserver.stop() == 0
+    except (OSError, subprocess.SubprocessError):
+        stopped = False
+    if not stopped:
+        sys.stderr.write(
+            "⚠️  Could not stop the Matrix homeserver. Run `ragon-admin matrix stop`.\n"
+        )
     left = _homeserver_is_on(home, known=True)
     if left is None:
         sys.stderr.write(_MATRIX_UNSURE)
@@ -167,19 +172,31 @@ def _stop_matrix(home: Path) -> bool | None:
         sys.stderr.write(
             "⚠️  The Matrix homeserver may still run here. Run `ragon-admin matrix stop`.\n"
         )
-    if left is not False or not all(disabled):
+    return stopped and left is False and all(disabled)
+
+
+def _keep_pending(path: Path) -> bool:
+    """Record the migration before disabling a bridge."""
+    try:
+        path.touch()
+    except OSError as error:
+        sys.stderr.write(f"⚠️  Could not write {path.name}: {error}\n")
         return False
-    with contextlib.suppress(OSError):
-        unfinished.unlink()
     return True
 
 
-def _stop_user_bridges(home: Path) -> tuple[list[tuple[str, str]], bool]:
-    """Stops the user's bridges: how each stopped one goes on, and whether none was left on."""
+def _stop_user_bridges(home: Path, notices: Path) -> tuple[list[tuple[str, str]], list[Path], bool]:
+    """Stop user bridges and return notices with their pending markers."""
     moved = []
+    pending = []
+    chat_marker = notices.with_name(_CHAT_UNFINISHED)
     chat_on = _on(home, _CHAT_UNIT)
-    chat_stopped = chat_on and _disable(_CHAT_UNIT)
+    chat_pending = chat_marker.exists() or chat_on
+    chat_stopped = chat_pending and _keep_pending(chat_marker)
+    if chat_stopped and chat_on:
+        chat_stopped = _disable(_CHAT_UNIT)
     if chat_stopped:
+        pending.append(chat_marker)
         moved = [
             (
                 name,
@@ -191,6 +208,7 @@ def _stop_user_bridges(home: Path) -> tuple[list[tuple[str, str]], bool]:
 
     matrix_stopped = _stop_matrix(home)
     if matrix_stopped:
+        pending.append(home / MATRIX_UNFINISHED)
         moved.append(
             (
                 "Matrix",
@@ -198,7 +216,7 @@ def _stop_user_bridges(home: Path) -> tuple[list[tuple[str, str]], bool]:
                 "for each user. The old rooms stay on this node.",
             )
         )
-    return moved, chat_stopped == chat_on and matrix_stopped is not False
+    return moved, pending, (chat_stopped or not chat_pending) and matrix_stopped is not False
 
 
 def _record_notices(path: Path, lines: list[str]) -> bool:
@@ -274,7 +292,7 @@ def _say_signal_stopped(notices: Path, units: list[str]) -> bool:
 
 
 def _migrate(home: Path, notices: Path, *, for_provision: bool) -> bool:
-    moved, all_off = _stop_user_bridges(home)
+    moved, pending, all_off = _stop_user_bridges(home, notices)
     signals, complete = _signal_units()
     if not complete:
         sys.stderr.write("⚠️  Could not ask systemd whether Signal is on here.\n")
@@ -293,7 +311,15 @@ def _migrate(home: Path, notices: Path, *, for_provision: bool) -> bool:
                 f"The Signal bridge ({unit}) is still on: {where} run `ragon signal setup{option}`. "
                 f"Here, run `ragon signal stop{option}` (asks for your password) or provision from the primary."
             )
-    return _record_notices(notices, lines) and all_off
+    if not _record_notices(notices, lines):
+        return False
+    for marker in pending:
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError as error:
+            sys.stderr.write(f"⚠️  Could not clear {marker.name}: {error}\n")
+            all_off = False
+    return all_off
 
 
 def migrate_secondary_bridges(
@@ -329,8 +355,9 @@ def migrate_secondary_bridges(
         except OSError:
             os.close(folder)
             raise
-    except OSError:
-        return work()
+    except OSError as error:
+        sys.stderr.write(f"⚠️  Could not lock secondary bridge migration: {error}\n")
+        return False
     try:
         return work()
     finally:

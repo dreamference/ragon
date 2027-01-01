@@ -7,8 +7,10 @@ start_run 6980 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 require_linux
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 28 --runxfail \
+run_pytest 42 --runxfail \
     tests/test_secondary_bridge_migration.py \
+    tests/test_matrix_homeserver.py::test_stop_and_remove_say_when_tailscale_does_not_confirm \
+    tests/test_matrix_homeserver.py::test_stop_reports_an_overlay_disable_error \
     tests/test_cli_controller_server_start.py::test_a_started_secondary_keeps_no_phone_bridge \
     tests/test_node_role_provisioner.py::test_a_provisioned_secondary_keeps_no_signal_bridge
 finish_run
