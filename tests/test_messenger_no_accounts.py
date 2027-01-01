@@ -53,7 +53,12 @@ for line in sys.stdin:
         requests.write(line)
     call = json.loads(line)
     result = [] if call["method"] == "listIdentities" else {{"timestamp": time.time_ns() // 1000000}}
-    print(json.dumps({{"jsonrpc": "2.0", "id": call["id"], "result": result}}), flush=True)
+    reply = {{"jsonrpc": "2.0", "id": call["id"], "result": result}}
+    if call["method"] == "send" and (home / "refuses").exists():
+        # It may quote the whole call: the number, the message, and more.
+        words = "refused: " + json.dumps(call["params"]) + " Bearer sk-ragon-hunter2hunter2hunter2"
+        reply = {{"jsonrpc": "2.0", "id": call["id"], "error": {{"code": -1, "message": words}}}}
+    print(json.dumps(reply), flush=True)
 """
 
 

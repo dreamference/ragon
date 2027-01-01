@@ -1784,6 +1784,26 @@ mod tests {
         assert_eq!(err("Bad Request: TOPIC_CLOSED").to_string(), "Bad Request: TOPIC_CLOSED");
     }
 
+    /// Telegram's description may quote the message or name the chat, in any wording and case: the log
+    /// has the kind of a refusal and nothing of the description (tracker #6864).
+    #[test]
+    fn the_log_has_only_the_kind_of_a_refusal() {
+        let refused = |description: &str, retry_after, missing_method| ApiError { description: description.to_string(), retry_after, missing_method }.for_log();
+        for description in [
+            "Bad Request: can't parse entities: unexpected end of \"my divorce papers\"",
+            "Bad Request: CAN'T PARSE entities in \"my divorce papers\"",
+            "Bad Request: cannot parse \"my divorce papers\"",
+            "Forbidden: bot was blocked by 7007007007",
+            "Bad Request: the server is draining my divorce papers",
+        ] {
+            let line = refused(description, None, false);
+            assert!(["[refused]", "[unreadable format]"].contains(&line.as_str()), "{line}");
+        }
+        assert_eq!(refused("Too Many Requests: my divorce papers", Some(3), false), "[rate limit]");
+        assert_eq!(refused("Not Found: my divorce papers", None, true), "[unknown method]");
+        assert_eq!(refused("Bad Request: message thread not found: my divorce papers", None, false), "[topic gone]");
+    }
+
     #[test]
     fn a_key_that_names_no_telegram_chat_has_no_target() {
         assert_eq!(target("telegram:-5/-6"), Some((-5, Some(-6))));

@@ -11,5 +11,5 @@ RAGON_MESSENGER_BIN=$(linux_launcher) || exit 1
 export RAGON_MESSENGER_BIN RAGON_RELEASE_GATE=1
 prepare_run_python || exit 1
 cd "$RUN_REPO"
-run_pytest 10 tests/test_messenger_failures.py || exit 1
+run_pytest 12 tests/test_messenger_failures.py || exit 1
 finish_run

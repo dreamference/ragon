@@ -13,7 +13,7 @@ import messenger_node
 import pytest
 from messenger_faults import FailingModel, FaultTap, FaultyTelegram, VanishingModel
 from messenger_node import FINISHED, NodeEndpoint, TelegramApi, rendered, until
-from test_messenger_no_accounts import NoteToSelf, node_without_accounts
+from test_messenger_no_accounts import NUMBER, NoteToSelf, node_without_accounts
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 
@@ -22,6 +22,7 @@ pytestmark = pytest.mark.installed_binary
 PHONE = 7007007007
 SECRET = FaultyTelegram.SECRET
 REASON = "the app-server is draining"
+FILE = "divorce papers.pdf"  # a refusal may name what the person works on
 
 
 def pair(node, telegram):
@@ -64,6 +65,7 @@ def check_log(node, line, question):
     keys = re.findall(r'"key":\s*"([^"]+)"', (node.chat / "bindings.json").read_text())
     assert keys, "no binding key to look for"
     private = [question, "capital of France", str(PHONE), TelegramApi.TOKEN, SECRET, *keys]
+    private += [FILE, FaultyTelegram.REASON, FailingModel.REASON, node.reply_to(question)]
     assert not [each for each in private if each in log], "the log has private words"
     assert log.count(line) == 1, f"the log does not have {line!r} once"
     (whole,) = [each for each in log.splitlines() if line in each]
@@ -88,12 +90,12 @@ def test_a_request_the_app_server_refuses(claim, tmp_path, method, notice, logge
             bridge.close()
             telegram.forget_polls()
             node.start_telegram(telegram, claim())
-        node.tap.refused[method] = f"{REASON}\nAuthorization: Bearer sk-ragon-{SECRET}"
+        node.tap.refused[method] = f"{REASON}: {FILE}\nAuthorization: Bearer sk-ragon-{SECRET}"
         question = fail(node, telegram, notice)
         assert not node.model_read(question)
         node.tap.refused.clear()
         ask(node, telegram)
-        check_log(node, f"ragon chat: telegram: {logged}: {REASON}", question)
+        check_log(node, f"ragon chat: telegram: {logged}: the server is draining", question)
 
 
 @pytest.mark.parametrize("model", [FailingModel, VanishingModel])
@@ -124,7 +126,7 @@ def test_a_failure_telegram_does_not_deliver(claim, tmp_path):
         ask(node, telegram)
         assert len(tried(telegram, notice)) == 1, "the refused notice was tried again"
         assert notice not in words(telegram), "a refused notice was delivered"
-        check_log(node, f"Telegram refused a notice: [refused] {telegram.REASON}", question)
+        check_log(node, "Telegram refused a notice: [refused]", question)
 
 
 def test_an_answer_telegram_does_not_deliver(claim, tmp_path):
@@ -135,7 +137,7 @@ def test_an_answer_telegram_does_not_deliver(claim, tmp_path):
         telegram.refuses = set(FINISHED)
         question = node.question()
         telegram.say(question, user=PHONE)
-        line = f"Telegram refused an answer: [refused] {telegram.REASON}"
+        line = "Telegram refused an answer: [refused]"
         node.wait_for_log("Telegram refused an answer: ")
         assert tried(telegram, node.reply_to(question)), "the bridge did not try the answer"
         telegram.refuses = set()
@@ -157,7 +159,7 @@ def test_commands_and_menu_telegram_does_not_take(claim, tmp_path):
         telegram.wait_for(node.reply_to(question), user=PHONE)
         assert {method for method, _ in telegram.refused} == telegram.refuses
         for what in ("commands", "menu button"):
-            check_log(node, f"Telegram refused the {what}: [refused] {telegram.REASON}", question)
+            check_log(node, f"Telegram refused the {what}: [refused]", question)
 
 
 def test_a_signal_status_that_cannot_be_written(claim, tmp_path):
@@ -182,6 +184,58 @@ def test_a_signal_status_that_cannot_be_written(claim, tmp_path):
         assert asked not in log and str(node.home) not in told[0]
         status.rmdir()
         until(status.is_file, 30, "the status was not written once it could be")
+
+
+def test_an_answer_signal_does_not_deliver(claim, tmp_path):
+    with node_without_accounts(claim, tmp_path) as node:
+        signal = NoteToSelf(node, tmp_path / "signal")
+        signal.set_up()
+        signal.start()
+        asked = signal.ask()
+        refuses = signal.folder / "refuses"
+        refuses.touch()  # signal-cli refuses every message from here on, and quotes it
+        question = node.question()
+        signal.say(question)
+        answer = node.reply_to(question)
+        until(lambda: any(answer in each for each in signal.sent()), 60, "no answer was tried")
+        status = signal.folder / "status.json"
+        told = "could not send to Signal: "
+        until(lambda: told in status.read_text(), 30, "the status does not have the refusal")
+        log = (node.home / "serve.log").read_text()
+        assert told in log, "the refused answer is not in the log"
+        for where, text in (("log", log), ("status", status.read_text())):
+            private = [question, answer, NUMBER, "capital of France", SECRET]
+            assert not [each for each in private if each in text], f"the {where} has private words"
+        refuses.unlink()
+        signal.ask([asked])
+
+
+def test_an_old_signal_status_does_not_read_as_running(claim, tmp_path):
+    with node_without_accounts(claim, tmp_path) as node:
+        signal = NoteToSelf(node, tmp_path / "signal")
+        signal.set_up()
+        # The service runs, says systemd; what the bridge does in it only its status tells.
+        systemctl = tmp_path / "bin" / "systemctl"
+        systemctl.parent.mkdir()
+        systemctl.write_text("#!/bin/sh\nexit 0\n")
+        systemctl.chmod(0o755)
+        node.env["PATH"] = f"{systemctl.parent}:{node.env['PATH']}"
+        bridge = signal.start()
+        status = signal.folder / "status.json"
+        until(status.is_file, 30, "the bridge wrote no status")
+
+        def shown():
+            return signal.bridge.ragon("status", "--runtime", str(signal.folder)).splitlines()[0]
+
+        assert shown() == "Ragon over Signal: running"
+        bridge.close()
+        old = json.loads(status.read_text())
+        old |= {"running": True, "updatedMs": int(time.time() * 1000) - 10 * 60_000}
+        status.write_text(json.dumps(old))
+        assert "running" not in shown(), (
+            "a status of ten minutes ago is shown as the bridge's own now"
+        )
+        assert "10 min" in shown(), "how old the status is, is not shown"
 
 
 def test_a_chat_of_an_account_that_does_not_run_here(claim, tmp_path):

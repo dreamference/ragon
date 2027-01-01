@@ -2195,13 +2195,29 @@ mod tests {
     #[test]
     fn the_status_line_names_no_account() {
         let work = Instance::parse("work").unwrap();
-        let status = serde_json::json!({"running": true, "mode": "linked", "instance": "work", "user": "owner", "lastOwnerMessageMs": 1_000});
+        let status = serde_json::json!({"running": true, "mode": "linked", "instance": "work", "user": "owner", "lastOwnerMessageMs": 1_000, "updatedMs": 5 * 60_000});
         let line = status_line(&work, Some(&status), true, false, 1_000 + 5 * 60_000);
         assert!(line.starts_with("work") && line.contains("linked") && line.contains("owner") && line.contains("running") && line.contains("5 min ago"), "{line}");
         let line = status_line(&work, None, false, false, 0);
         assert!(line.contains("not running") && line.contains("no message yet"), "{line}");
         let line = status_line(&work, None, false, true, 0);
         assert!(line.contains("needs link") && !line.contains("not running"), "{line}");
+    }
+
+    /// The bridge writes its status every 5 s. What an old file says of a bridge is not shown as if it
+    /// were so now (tracker #6864).
+    #[test]
+    fn an_old_status_does_not_read_as_running() {
+        let work = Instance::parse("work").unwrap();
+        let line = |updated: serde_json::Value, active: bool| {
+            let status = serde_json::json!({"running": true, "mode": "linked", "updatedMs": updated});
+            status_line(&work, Some(&status), active, false, 10 * 60_000)
+        };
+        assert!(line((10 * 60_000 - 6_000).into(), true).contains(" running"));
+        for old in [line(60_000.into(), true), line(serde_json::Value::Null, true)] {
+            assert!(!old.contains("running") && old.contains("old status"), "{old}");
+        }
+        assert!(line(60_000.into(), false).contains("not running"));
     }
 
     #[test]

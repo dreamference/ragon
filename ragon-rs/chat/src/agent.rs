@@ -652,8 +652,7 @@ mod tests {
     fn the_line_of_a_refused_message_is_short_and_holds_no_credential() {
         let error = format!("the thread is closed\nAuthorization: Bearer sk-ragon-hunter2hunter2hunter2\n{}", "and more ".repeat(200));
         let line = refused_message(&error);
-        assert!(line.starts_with("ragon chat: ragon web refused a message: the thread is closed "), "{line}");
-        assert!(!line.contains("hunter2") && !line.contains('\n') && line.len() < 450, "{line}");
+        assert_eq!(line, "ragon chat: ragon web refused a message: another reason, which this log leaves out");
     }
 
     #[test]

@@ -111,7 +111,7 @@ class FaultyTelegram(TelegramApi):
     SECRET = "hunter2hunter2hunter2"
     REASON = "Bad Request: refused by the fixture"
     # What a server may put behind its reason: a credential on a line of its own, and too much of it.
-    DESCRIPTION = f"{REASON}\nAuthorization: Bearer sk-ragon-{SECRET}\n{'and more ' * 200}"
+    DESCRIPTION = f"\nAuthorization: Bearer sk-ragon-{SECRET}\n{'and more ' * 200}"
 
     def __init__(self):
         super().__init__()
@@ -131,7 +131,8 @@ class FaultyTelegramHandler(TelegramHandler):
             return
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         self.server.refused.append((method, body))
-        why = self.server.DESCRIPTION
+        # Telegram may quote the call it refuses: the chat and the message itself.
+        why = f"{self.server.REASON}: {json.dumps(body)}{self.server.DESCRIPTION}"
         self.reply(400, {"ok": False, "error_code": 400, "description": why})
 
     def poll(self, offset):

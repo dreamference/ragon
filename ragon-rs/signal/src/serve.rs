@@ -3292,12 +3292,43 @@ done
         assert_eq!(daemon.last_error, None);
         daemon.on_incoming(ended(json!({ "status": "failed", "error": { "message": "the model server is down\nAuthorization: Bearer sk-ragon-hunter2hunter2hunter2" } }))).await;
         let failed = daemon.last_error.take().expect("the failed answer is not in the log");
-        assert!(failed.starts_with("the answer failed: the model server is down"), "{failed}");
-        assert!(!failed.contains("hunter2") && !failed.contains('\n'), "{failed}");
+        assert_eq!(failed, "the answer failed: another reason, which this log leaves out");
         daemon.translator.expect(&json!(1), Pending::StartTurn { thread: "t1".to_string() });
         daemon.on_incoming(Incoming::Message(json!({ "id": 1, "error": { "code": -32600, "message": "the server is draining" } }))).await;
         assert_eq!(daemon.last_error.take().as_deref(), Some("the answer failed: the server is draining"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What `ragon web`, a server behind it and signal-cli say when they refuse may quote the message:
+    /// neither the log nor the status has it, for the owner's chat and a group's (tracker #6864).
+    #[tokio::test]
+    async fn no_service_writes_its_own_words_into_the_log_or_the_status() {
+        let dir = std::env::temp_dir().join(format!("signal-echo-{:032x}", rand::random::<u128>()));
+        let mut config = fake_daemon(&dir, 1).config.clone();
+        // A signal-cli that refuses every message and quotes it.
+        let refuses = "import json, sys\nfor line in sys.stdin:\n    call = json.loads(line)\n    print(json.dumps({'jsonrpc': '2.0', 'id': call['id'], 'error': {'code': -1, 'message': 'refused: ' + json.dumps(call['params'])}}), flush=True)\n";
+        config.signal_cli_args = vec!["-c".into(), refuses.into()];
+        let mut daemon = daemon_of(&dir.join("state"), config);
+        daemon.runtime_dir = Some(dir.join("run"));
+        let words = "my divorce papers";
+        let mut said = vec![];
+        daemon.on_incoming(Incoming::Answer { call: 7, error: Some(format!("not allowed: {words}")) }).await;
+        said.push(daemon.last_error.clone().unwrap());
+        daemon.send_text(&Styled::plain(words)).await;
+        said.push(daemon.last_error.clone().unwrap());
+        daemon.write_status(true);
+        let status = std::fs::read_to_string(dir.join("run/status.json")).unwrap();
+        daemon.send_group_part("g1", &Styled::plain(words), None).await;
+        said.push(daemon.last_error.clone().unwrap());
+        daemon.on_answered(Ok(Answered { group: "g1".to_string(), result: Err(agent::NoAnswer::Failed(words.to_string())) })).await;
+        said.push(daemon.last_error.clone().unwrap());
+        daemon.signal.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        for (line, what) in said.iter().zip(["ragon web refused a message", "could not send to Signal", "could not send to a Signal group", "a question in a Signal group got no answer"]) {
+            assert!(line.starts_with(&format!("{what}: ")), "{line}");
+            assert!(!line.contains("divorce"), "{line}");
+        }
+        assert!(status.contains("could not send to Signal") && !status.contains("divorce"), "{status}");
     }
 
     #[tokio::test]
