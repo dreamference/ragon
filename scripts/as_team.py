@@ -1722,16 +1722,13 @@ def run_whoami(run: Run) -> None:
 
 def run_commit(run: Run) -> None:
     """Commit what is staged, as the bot."""
-    print(
-        f"✅ {
-            run.publisher().commit(
-                run.team,
-                run.args.message,
-                made_with=run.args.made_with,
-                ragon_tokens=run.args.ragon_tokens,
-            )
-        }"
+    commit = run.publisher().commit(
+        run.team,
+        run.args.message,
+        made_with=run.args.made_with,
+        ragon_tokens=run.args.ragon_tokens,
     )
+    print(f"✅ {commit}")
 
 
 def run_publish(run: Run) -> None:
