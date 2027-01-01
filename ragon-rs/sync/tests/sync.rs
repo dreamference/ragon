@@ -2076,6 +2076,48 @@ async fn a_retry_archives_only_the_family_it_verified() {
     );
     assert!(late.is_file(), "{:?}", report.errors);
     assert!(writer.state.kept.contains_key(THREAD), "the changed family is kept: {:?}", report.errors);
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "bug #7061: discovery rehashes the whole archived family during its grace period"]
+async fn unchanged_pending_archives_do_not_read_the_whole_family_each_cycle() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    // Only count reads on this test's runtime thread, independent of other tests in the process.
+    let bytes_read = || -> u64 {
+        std::fs::read_to_string("/proc/thread-self/io").unwrap().lines()
+            .find_map(|line| line.strip_prefix("rchar: "))
+            .unwrap().parse().unwrap()
+    };
+    let scratch = scratch("archive-read-budget");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let body = meta_line(THREAD, "cli", "/w") + &said("UserMessage", &"x".repeat(8192)).repeat(512);
+    write(&rollout_path(&home, THREAD), &body);
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let report = writer.cycle_with_clock(&client, || DAY).await;
+    assert!(report.errors.is_empty(), "{report:?}");
+    deleted_elsewhere(&hub, THREAD).await;
+    let report = writer.cycle_with_clock(&client, || DAY).await;
+    assert!(report.errors.is_empty(), "{report:?}");
+    let archive = archived_path(&home);
+    let metadata = archive.metadata().unwrap();
+
+    let before = bytes_read();
+    let report = writer.cycle_with_clock(&client, || 2 * DAY).await;
+    assert!(report.errors.is_empty(), "{report:?}");
+    let read = bytes_read() - before;
+
+    // Preserving the size and time is insufficient to pass the final deletion check.
+    let mut file = std::fs::OpenOptions::new().write(true).open(&archive).unwrap();
+    file.seek(SeekFrom::End(-2)).unwrap();
+    file.write_all(b" ").unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(metadata.modified().unwrap())).unwrap();
+    drop(file);
+    writer.cycle_with_clock(&client, || 8 * DAY).await;
+    assert!(writer.state.kept.contains_key(THREAD));
+    assert!(archive.is_file(), "the deadline must revalidate the archive's bytes");
+    assert!(read < metadata.len(), "unchanged deferred archive was read in full ({read} bytes)");
 }
 
 #[cfg(unix)]
