@@ -93,6 +93,7 @@ RETRY_S: Final[int] = 5
 FOLLOW_S: Final[float] = 5.0
 HEAD_LIMIT: Final[int] = 16 * 1024
 HTTP_OK: Final[int] = 200
+HTTP_FORBIDDEN: Final[int] = 403
 HTTP_NOT_FOUND: Final[int] = 404
 HTTP_TOO_LARGE: Final[int] = 413
 HTTP_UNAVAILABLE: Final[int] = 503
@@ -199,10 +200,8 @@ class ModelGateReport:
                 await self.run_model(reader, writer, head, self.gate.framing(request[2]))
                 return
             async with asyncio.timeout(REQUEST_S):
-                if request is not None and request[1].partition("?")[0].rstrip("/") == (
-                    "/ragon/benchmark-counters"
-                ):
-                    await self.gate.respond_empty(writer, (403, "Forbidden"))
+                if request is not None and self.gate.is_benchmark_route(request[1]):
+                    await self.gate.respond_empty(writer, (HTTP_FORBIDDEN, "Forbidden"))
                     return
                 if request is None or request[:2] != ("GET", REPORT_PATH):
                     error = {"error": {"message": "Not found.", "code": "not_found"}}

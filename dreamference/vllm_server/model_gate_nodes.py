@@ -429,10 +429,9 @@ class ModelGateNodes:
         succeeded = False
         try:
             result = await self.front.run(asked, client, gone, tap)
-            succeeded = (
-                result.outcome == self.module("forward_result").FINISHED
-                and 200 <= result.status < 300
-            )
+            succeeded = result.outcome == self.module(
+                "forward_result"
+            ).FINISHED and self.gate.successful_status(result.status)
             return result
         finally:
             self.gate.benchmark_finish(succeeded)

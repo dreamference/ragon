@@ -213,6 +213,8 @@ REQUEST_LINE_PARTS: Final[int] = 3
 HTTP_CONTINUE: Final[int] = 100
 HTTP_SWITCHING_PROTOCOLS: Final[int] = 101
 HTTP_OK_FLOOR: Final[int] = 200
+HTTP_REDIRECT_FLOOR: Final[int] = 300
+USAGE_CARRY: Final[str] = "carry"
 HTTP_BAD_REQUEST: Final[int] = 400
 # How often the gate takes the results of the cloud tasks this machine ran.
 CLOUD_REPORTS_EVERY_S: Final[float] = 5.0
@@ -499,11 +501,7 @@ class ModelGateService:
         self.cluster_dir: Path | None = None  # this node's cluster certificate (`--cluster-tls`)
         self.nodes: Any = None  # the way to the cluster's nodes (`model_gate_nodes.py`)
         self.adapters = GateAdapters(state_dir, upstream)
-        self.benchmark_generation = uuid.uuid4().hex
-        self.benchmark_totals = dict.fromkeys(gate_metrics.REQUEST_TOTALS, 0)
-        self.benchmark_active = 0
-        self.benchmark_quiet_at: float | None = None
-        self.benchmark_engine_generation: str | None = None
+        self.init_benchmark_status()
         self.tls_context = GateTls.server_context(tls_dir) if tls_dir else None
         self.ca_pem: bytes | None = None
         if self.tls_context is not None and tls_dir:
@@ -1104,7 +1102,7 @@ class ModelGateService:
             except ValueError:
                 tap["benchmark_framing"] = None
         if tap.get("meter") is None:
-            if "carry" in tap:
+            if USAGE_CARRY in tap:
                 cls.feed_usage(tap, data)
         elif (body := tap.get("wire")) is not None:
             try:
@@ -1813,6 +1811,19 @@ class ModelGateService:
         except (TimeoutError, OSError):
             return None
 
+    def init_benchmark_status(self) -> None:
+        """Initialize this service generation and the node's idle clock."""
+        self.benchmark_generation = uuid.uuid4().hex
+        self.benchmark_totals = dict.fromkeys(gate_metrics.REQUEST_TOTALS, 0)
+        self.benchmark_active = 0
+        self.benchmark_quiet_at: float | None = None
+        self.benchmark_engine_generation: str | None = None
+
+    @staticmethod
+    def successful_status(status: int) -> bool:
+        """Whether the service sent an HTTP success."""
+        return HTTP_OK_FLOOR <= status < HTTP_REDIRECT_FLOOR
+
     def benchmark_start(self) -> None:
         """Record admission and keep the idle gauge at zero until completion."""
         self.benchmark_active += 1
@@ -1825,15 +1836,15 @@ class ModelGateService:
         self.benchmark_active -= 1
         self.benchmark_quiet_at = time.monotonic()
 
-    @staticmethod
-    def benchmark_succeeded(task: asyncio.Task[None], tap: dict[str, Any]) -> bool:
+    @classmethod
+    def benchmark_succeeded(cls, task: asyncio.Task[None], tap: dict[str, Any]) -> bool:
         """Whether the response copy completed with a successful HTTP status."""
         framing = tap.get("benchmark_framing")
         return (
             task.done()
             and not task.cancelled()
             and task.exception() is None
-            and 200 <= tap.get("status", 0) < 300
+            and cls.successful_status(tap.get("status", 0))
             and framing is not None
             and not framing.short
         )
@@ -1843,7 +1854,7 @@ class ModelGateService:
     ) -> bool:
         """Serve the counter route only for an unforwarded loopback socket."""
         method, target, headers = request
-        if target.partition("?")[0].rstrip("/") != gate_metrics.COUNTERS_PATH:
+        if not self.is_benchmark_route(target):
             return False
         peer = writer.get_extra_info("peername")
         own = writer.get_extra_info("sockname")
@@ -1906,6 +1917,37 @@ class ModelGateService:
             self.benchmark_quiet_at = None
         return {**gauges, "idle_seconds": idle}
 
+    @staticmethod
+    def is_benchmark_route(target: str) -> bool:
+        """Whether this request names the local benchmark counters."""
+        return target.partition("?")[0].rstrip("/") == gate_metrics.COUNTERS_PATH
+
+    def start_direct_benchmark(self, method: str, path: str) -> bool:
+        """Count a generation request admitted to the local engine."""
+        counted = method == POST and path in METERED_PATHS
+        if counted:
+            self.benchmark_start()
+        return counted
+
+    def finish_direct_benchmark(
+        self, counted: bool, tasks: list[asyncio.Task[None]], tap: dict[str, Any] | None
+    ) -> None:
+        """Close the accounting for an admitted generation request, even on cancellation."""
+        if counted:
+            self.benchmark_finish(bool(tasks and tap and self.benchmark_succeeded(tasks[1], tap)))
+
+    def direct_answer_tap(
+        self, request: tuple[str, str, list[tuple[bytes, bytes]]], user: str, counted: bool
+    ) -> dict[str, Any] | None:
+        """Track HTTP completion, and record usage for the callers that have a usage tap."""
+        tap = self.answer_tap(*request)
+        if tap is not None and user not in ("", NO_USER):
+            tap["user"] = user
+        if counted:
+            tap = {} if tap is None else tap
+            tap["benchmark"] = True
+        return tap
+
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Serves one connection: one request, decided, then refused or streamed through."""
         upstream_writer: asyncio.StreamWriter | None = None
@@ -1914,14 +1956,10 @@ class ModelGateService:
         trace: Any = None  # the request's spans, while telemetry is on
         seat = contextlib.ExitStack()  # of a request that goes past the cluster's door
         counted = False
-        succeeded = False
         try:
             peer = writer.get_extra_info("peername")
             peer_address = str(peer[0]) if peer else ""
-            try:
-                head = await reader.readuntil(b"\r\n\r\n")
-            except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError):
-                return
+            head = await reader.readuntil(b"\r\n\r\n")
             request = self.parse_head(head)
             if request is None:
                 await self.respond_bad_request(writer)
@@ -1949,9 +1987,7 @@ class ModelGateService:
             if admitted is None or engine_head is None:
                 return
             user, _, forward = admitted
-            if method == POST and path in METERED_PATHS:
-                self.benchmark_start()
-                counted = True
+            counted = self.start_direct_benchmark(method, path)
             opened = await self.open_engine(seat, method, path)
             if opened is None:
                 self.note(trace, "unreachable")
@@ -1960,12 +1996,7 @@ class ModelGateService:
             upstream_reader, upstream_writer = opened
             upstream_writer.write(engine_head + (forward[1] or b""))
             await upstream_writer.drain()
-            tap = self.answer_tap(*request)
-            benchmark_tap = tap if tap is not None else {}
-            if counted:
-                benchmark_tap["benchmark"] = True
-            if tap is not None and user not in ("", NO_USER):
-                tap["user"] = user
+            tap = self.direct_answer_tap(request, user, counted)
             tasks = [
                 asyncio.ensure_future(
                     self.client_side(
@@ -1977,7 +2008,7 @@ class ModelGateService:
                         self.openai_reader(upstream_reader),
                         writer,
                         forward[2],
-                        benchmark_tap if counted else tap,
+                        tap,
                         self.answer_headers(method, path, headers),
                         trace.answered if trace else None,
                     )
@@ -1986,8 +2017,6 @@ class ModelGateService:
             # The answer is over when the engine closes (it was asked to) or the client leaves,
             # which also tells the engine to stop generating.
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            if counted:
-                succeeded = self.benchmark_succeeded(tasks[1], benchmark_tap)
             self.note(trace, "copied", tasks[1])
         except (
             ConnectionError,
@@ -1999,16 +2028,16 @@ class ModelGateService:
             pass
         finally:
             left = bool(tasks) and not tasks[1].done()
+            self.finish_direct_benchmark(counted, tasks, tap)
             await self.close_connection(tasks, (upstream_writer, writer))
             seat.close()
-            if counted:
-                self.benchmark_finish(succeeded)
             await self.finish_direct_answer(tap, left=left or bool(tap and tap.get("left")))
             self.note(trace, "finish")
 
     async def finish_direct_answer(self, tap: dict[str, Any] | None, *, left: bool) -> None:
         """Count a direct answer once both connections are closed, and see the rows to the disk."""
-        self.end_tap(tap, left=left)
+        if tap is not None and USAGE_CARRY in tap:
+            self.end_tap(tap, left=left)
         if self.usage_rows is not None:
             await self.usage_rows.flush()
 

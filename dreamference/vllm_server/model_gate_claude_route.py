@@ -58,6 +58,7 @@ ClaudeWeb = claude_web.ModelGateClaudeWeb
 
 MODEL_INFO_PATH: Final[str] = "/model_info"
 SEES_IMAGES: Final[str] = "has_image_understanding"
+GET: Final[str] = "GET"
 CHAT_PATH: Final[str] = "/v1/chat/completions"
 # ragon-serve's route that counts a chat request's prompt without running it. A build that has it
 # also keeps to a thinking budget and continues a started answer.
@@ -342,7 +343,7 @@ class ModelGateClaudeRoute:
                 for key, entry in entries.items()
             ]
             page = Claude.model_page(rows, query)
-            if call.method == "GET":
+            if call.method == GET:
                 page["ragon_node_status"] = await self.gate.benchmark_node_status()
             return page
         target = Claude.served_model(name, {key: key for key in entries})

@@ -687,12 +687,10 @@ class ModelGateAdapters:
                 if limit is None:
                     answer = await reader.read()
                 else:
-                    try:
-                        answer = await reader.readexactly(limit + 1)
-                    except asyncio.IncompleteReadError as ended:
-                        answer = ended.partial
-                    else:
-                        return 0, b""
+                    await reader.readexactly(limit + 1)
+                    return 0, b""
+        except asyncio.IncompleteReadError as ended:
+            answer = ended.partial
         except (TimeoutError, OSError):
             return 0, b""
         finally:
