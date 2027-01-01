@@ -27,6 +27,9 @@ mod telemetry_store;
 #[path = "../test_home.rs"]
 mod launcher_test_home;
 #[cfg(test)]
+#[path = "../airgapped/tests/support/quiet_folder.rs"]
+mod quiet_folder;
+#[cfg(test)]
 #[path = "../tests/support/tls_gate.rs"]
 mod test_tls_gate;
 #[cfg(test)]

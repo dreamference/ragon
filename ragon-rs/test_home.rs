@@ -32,9 +32,17 @@ pub(super) fn in_child(name: &str) -> bool {
         return true;
     }
 
+    start(name, &env::temp_dir(), CASE_LIMIT, false);
+    false
+}
+
+/// Runs the case `name` in a process and a new home of its own in `base`, for at most `limit`, and in that
+/// home with `at_home`. Fails as the case does.
+#[allow(dead_code)]
+pub(super) fn start(name: &str, base: &Path, limit: Duration, at_home: bool) {
     let home = tempfile::Builder::new()
         .prefix("rt-")
-        .tempdir()
+        .tempdir_in(base)
         .expect("create test home");
     let root = home.path();
     let case = root.join("test-case");
@@ -105,16 +113,18 @@ pub(super) fn in_child(name: &str) -> bool {
             "RAGON_TEST_CONFIG_FILE",
             root.join(".config/dreamference/config.toml"),
         );
-    let (status, said) = run(&mut child, CASE_LIMIT, root);
+    if at_home {
+        child.current_dir(root);
+    }
+    let (status, said) = run(&mut child, limit, root);
     let ended = status.map_or_else(
-        || format!("stopped, it did not end in {} s", CASE_LIMIT.as_secs()),
+        || format!("stopped, it did not end in {} s", limit.as_secs()),
         |status| status.to_string(),
     );
     assert!(
         status.is_some_and(|status| status.success()) && root.join("entered").exists(),
         "{name}: {ended}\n{said}"
     );
-    false
 }
 
 /// Runs `child` for at most `limit` and returns its status, `None` when it was stopped at the

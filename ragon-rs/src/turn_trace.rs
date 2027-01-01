@@ -565,6 +565,21 @@ mod tests {
         assert!(!marked(n + 4), "nobody said where it works");
     }
 
+    /// #6560: whatever other programs do in the temporary folder, and without a pause.
+    #[test]
+    fn a_busy_temporary_folder_keeps_no_open_turn_from_its_mark() {
+        let temporary = std::env::temp_dir();
+        crate::quiet_folder::beside_a_busy_program(&temporary, || {
+            for case in [
+                "only_a_turn_whose_folder_was_never_air_gapped_says_that_it_may_leave",
+                "a_user_level_air_gap_that_came_and_went_in_a_turn_keeps_the_turn_local",
+            ] {
+                let name = format!("turn_trace::tests::{case}");
+                crate::launcher_test_home::start(&name, &temporary, Duration::from_secs(120), false);
+            }
+        });
+    }
+
     /// #1703. Each test here has a home folder of its own (`test_home.rs`), with no user-level file.
     #[test]
     fn a_user_level_air_gap_that_came_and_went_in_a_turn_keeps_the_turn_local() {
