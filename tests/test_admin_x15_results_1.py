@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -119,6 +120,25 @@ def test_node_status_returns_structured_local_items(
         DreamferenceCLIController.run_cli(args=parser.parse_args(["node", "status"]))
     assert stop.value.code == 0
     assert "Node id:" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not run the search container")
+@pytest.mark.xfail(strict=True, reason="bug #7256: node.status raises without a Docker client")
+def test_node_status_reports_unknown_search_without_docker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The local report still returns when Docker is absent from PATH."""
+    _home, node_id = _seed_home(monkeypatch, tmp_path)
+    empty_path = tmp_path / "bin"
+    empty_path.mkdir()
+    monkeypatch.setenv("PATH", str(empty_path))
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda _cls: []))
+
+    report = AdminRunner.node_status_report({})
+
+    assert report["fields"]["nodeId"] == node_id
+    assert report["fields"]["searxngAddress"] == "unknown (no Docker client)"
+    assert report["fields"]["items"][0]["searxngAddress"] == report["fields"]["searxngAddress"]
 
 
 def test_node_status_decodes_paired_api_reply(monkeypatch: pytest.MonkeyPatch) -> None:
