@@ -132,6 +132,14 @@ def test_both_authorities_write_certificates_that_strict_verification_asks_for(
     assert names.critical and not list(server.subject)
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5515: the connection outside stays open")
+def test_the_proxy_leaves_no_connection_outside_when_the_client_fails() -> None:
+    seen = probe("cleanup")
+
+    # Neither client sent a request, so the web server outside still waits for one.
+    assert seen == {"log": [], "certificate_refused": 0, "left_without_request": 0}
+
+
 def test_an_incomplete_packet_is_logged_and_the_log_goes_on() -> None:
     seen = probe("incomplete")
     at = seen["address"]
