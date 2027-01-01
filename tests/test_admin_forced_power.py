@@ -462,11 +462,6 @@ def test_undone_update_reports_a_service_that_did_not_restart(
     assert "systemctl --user restart ragon-web.service" in answer["summary"]
 
 
-NOT_SETTLED = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #7000: a restarted unit is looked at only once"
-)
-
-
 class RestartedUnits:
     """A systemd whose units are real processes: `runs` is the first unit's program after the restart.
 
@@ -535,9 +530,9 @@ class RestartedUnits:
     [
         pytest.param("ragon", "", False, id="healthy"),
         pytest.param("other", "", True, id="another-program"),
-        pytest.param("ragon", "dies", True, id="dies-later", marks=NOT_SETTLED),
-        pytest.param("ragon", "starts-again", True, id="another-process-later", marks=NOT_SETTLED),
-        pytest.param("sh", "execs", False, id="not-yet-executed", marks=NOT_SETTLED),
+        pytest.param("ragon", "dies", True, id="dies-later"),
+        pytest.param("ragon", "starts-again", True, id="another-process-later"),
+        pytest.param("sh", "execs", False, id="not-yet-executed"),
     ],
 )
 def test_a_restarted_service_counts_only_when_the_same_process_stays_up(

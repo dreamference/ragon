@@ -150,6 +150,8 @@ UNIT_STARTED: Final[str] = "ExecMainStartTimestampMonotonic"
 UNIT_ACTIVE: Final[str] = "active"
 UNIT_INACTIVE: Final[str] = "inactive"
 UNIT_NOT_FOUND: Final[str] = "not-found"
+# systemd calls a simple service started at its fork: it is up when the same process still runs then.
+UNIT_SETTLE_S: Final[float] = 3.0
 LINUX: Final[str] = "linux"
 MICROSECONDS: Final[int] = 1_000_000
 
@@ -650,7 +652,7 @@ class AdminUpdatePowerActions:
             return [unit for unit in units if not cls.SERVICE_RESTART(unit)[0]]
         if sys.platform != LINUX:
             return []
-        outstanding = []
+        restarted: dict[str, str] = {}
         for unit in units:
             try:
                 before = cls._program_unit_state(unit)
@@ -666,23 +668,32 @@ class AdminUpdatePowerActions:
                     timeout=30,
                     check=False,
                 )
-                after = cls._program_unit_state(unit)
-                pid = after.get("MainPID", "")
-                program = launcher
-                if unit in ("ragon-automations.service", "ragon-node-monitor.service"):
-                    program = launcher.with_name(unit.removesuffix(".service"))
-                if (
-                    after.get("ActiveState") == UNIT_ACTIVE
-                    and pid.isascii()
-                    and pid.isdecimal()
-                    and int(pid) > 0
-                    and filecmp.cmp(f"/proc/{pid}/exe", program, shallow=False)
-                ):
-                    continue
+                restarted[unit] = cls._program_unit_state(unit).get("MainPID", "")
             except (OSError, subprocess.SubprocessError):
-                pass
-            outstanding.append(unit)
-        return outstanding
+                restarted[unit] = ""
+        if any(restarted.values()):
+            time.sleep(UNIT_SETTLE_S)
+        return [
+            unit for unit, pid in restarted.items() if not cls._unit_stays_up(unit, pid, launcher)
+        ]
+
+    @classmethod
+    def _unit_stays_up(cls, unit: str, pid: str, launcher: Path) -> bool:
+        """Whether the unit is still active as that process, and the process runs its program."""
+        if not (pid.isascii() and pid.isdecimal() and int(pid) > 0):
+            return False
+        program = launcher
+        if unit in ("ragon-automations.service", "ragon-node-monitor.service"):
+            program = launcher.with_name(unit.removesuffix(".service"))
+        try:
+            state = cls._program_unit_state(unit)
+            return (
+                state.get("ActiveState") == UNIT_ACTIVE
+                and state.get("MainPID") == pid
+                and filecmp.cmp(f"/proc/{pid}/exe", program, shallow=False)
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     @classmethod
     def _invoke_ragon_update(cls, binary: str, lock: int | None = None) -> tuple[bool, str]:
