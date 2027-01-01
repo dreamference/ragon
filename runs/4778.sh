@@ -51,6 +51,7 @@ check() {
     local file=$1 test=$2 log="$fixture/$2.log"
     if cargo test -j "${CARGO_BUILD_JOBS:-4}" -p ragon-advise --test "$file" "$test" -- --exact > "$log" 2>&1 &&
         grep -Fq '1 passed; 0 failed' "$log"; then
+        grep -Fx "test $test ... ok" "$log" || return 1
         grep -F 'test result:' "$log"
         return 0
     fi
@@ -58,6 +59,7 @@ check() {
     return 1
 }
 
+check hooks shell_created_files_are_reviewed_and_private_inputs_stay_out_of_the_diff || exit 1
 check hooks an_offline_advisor_is_searched_for_again_after_the_miss_expires || exit 1
 check stream_stages a_failed_whole_answer_is_logged_without_retrying || exit 1
 check stream_stages a_failed_streamed_answer_is_logged_without_retrying || exit 1
