@@ -1039,8 +1039,18 @@ fn lifecycle_lock(host: &Host, dry_run: bool) -> Result<Option<std::fs::File>, i
     if dry_run {
         return Ok(None);
     }
-    let file = std::fs::File::open(host.path("/var/lib")).map_err(|err| {
-        eprintln!("❌ Could not open the Signal state parent: {err}");
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(host.path("/var/lib"));
+    // The alternate-root CLI exercises this path on Windows, where File::open
+    // cannot open a directory. Keep one lock file for all lifecycle operations.
+    #[cfg(windows)]
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(host.path("/var/lib/.ragon-signal-lifecycle.lock"));
+    let file = file.map_err(|err| {
+        eprintln!("❌ Could not open the Signal lifecycle lock: {err}");
         1
     })?;
     file.try_lock().map_err(|err| {
@@ -2151,7 +2161,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, should_panic(expected = "the first operation can lock the state parent"))] // bug #7259
     fn lifecycle_operations_share_a_lock_until_the_holder_releases_it() {
         let node = Node::new("lifecycle-lock");
         let host = node.host();

@@ -2928,8 +2928,9 @@ done
                             }
                         }
                         if count == 3 {
-                            // The end of the connection reaches the daemon late, as on a loaded machine.
+                            // Give the daemon a late disconnect without depending on TCP teardown.
                             tokio::time::sleep(Duration::from_millis(600)).await;
+                            socket.close(None).await.unwrap();
                             return;
                         }
                     }
@@ -2981,7 +2982,6 @@ done
     }
 
     #[tokio::test]
-    #[should_panic(expected = "the third turn received no WebSocket close frame")] // bug #7259
     async fn the_trace_fixture_closes_the_websocket_after_the_third_turn() {
         use futures::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
