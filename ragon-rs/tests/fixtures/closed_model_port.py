@@ -202,7 +202,9 @@ def fixture(case, command, directory):
                    LD_PRELOAD=str(Path("network.so").resolve()), RAGON_TEST_DOOR_CASE=case,
                    RAGON_TEST_DOOR_PORT=str(door_port), RAGON_TEST_MODEL_PORT=str(port),
                    SSL_CERT_FILE=str(Path("stranger.pem").resolve()), SSL_CERT_DIR=str(Path("no-store").resolve()))
-        subprocess.run(command, env=env, check=True, timeout=120)
+        # The replacement matrix repeatedly writes and syncs trust state on disk.
+        timeout = 900 if case == "another" else 120
+        subprocess.run(command, env=env, check=True, timeout=timeout)
     # Nothing but public documents is asked here and never with a key; nor without TLS, but for the
     # list of models at an open model port, which the search asks for before it knows of a gate.
     # What the former primary may be asked is who it is and its authority, before it proved anything.

@@ -20,13 +20,7 @@ pytestmark = pytest.mark.skipif(
     ("case", "expected_timeout"),
     [
         ("open-again", 120),
-        pytest.param(
-            "another",
-            900,
-            marks=pytest.mark.xfail(
-                strict=True, raises=AssertionError, reason="bug #7224: replacement matrix times out"
-            ),
-        ),
+        ("another", 900),
     ],
 )
 def test_closed_model_port_child_deadline(case, expected_timeout, monkeypatch, tmp_path):
