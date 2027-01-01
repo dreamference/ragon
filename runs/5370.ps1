@@ -1,4 +1,4 @@
-# est_minutes=6 needs=none platform=windows scope=platform-specific kit=none tools=powershell,pwsh,python,ssh-keygen,pytest
+# est_minutes=12 needs=none platform=windows scope=platform-specific kit=none tools=powershell,pwsh,python,ssh-keygen,pytest
 # covers: install.ps1 checks a SHA256SUMS well over 8192 bytes by its signed digest, in Windows PowerShell 5.1 and in
 # PowerShell 7: the list passes, the same list changed at its end does not, an older release without the digest is
 # checked or refused but never waited for, and a signed release installs.

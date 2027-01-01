@@ -3,7 +3,7 @@
 # the `release` environment, which only main and release/* can use.
 #
 # What it changes on the release: dreamference-<version>.tar.gz, dreamference-<version>-py3-none-any.whl,
-# SHA256SUMS (only those two lines) and SHA256SUMS.sig. Every other asset (the binaries, their
+# SHA256SUMS (only those two lines), its digest and their two signatures. Every other asset (the binaries, their
 # per-target .sha256sums, install.sh, install.ps1, the installers) is left as published, and the
 # run fails if any of them no longer matches the release's current, verified SHA256SUMS.
 #
