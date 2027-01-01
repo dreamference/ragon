@@ -2073,6 +2073,64 @@ fn another_running_ragon_app_does_not_stop_the_app_update_tests() {
     assert_eq!(recorded_version(root.path()), format!("v{NEW}"));
 }
 
+/// #6908: an app that is open and a probe that failed (Windows refuses `tasklist` over ssh) both leave
+/// the app as it is, and `ragon update` says which of the two it was.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "bug #6908"]
+fn an_update_tells_a_failed_look_for_the_app_from_an_open_app() {
+    const TEST: &str = "update::e2e::an_update_tells_a_failed_look_for_the_app_from_an_open_app";
+    const CHILD: &str = "RAGON_UPDATE_APP_PROBE_CHILD";
+    const NEW: &str = "0.9.11";
+    const SECOND: &str = "-- the probe that failed --";
+    // The update's own words, read from a run of this same test: `println!` is captured in a test.
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture", "--include-ignored"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{said}\n{}", String::from_utf8_lossy(&output.stderr));
+        assert!(said.contains("1 passed;"), "the child ran no test: {said}");
+        let (open, failed) = said.split_once(SECOND).expect("both updates ran");
+        let warning = |said: &str| {
+            let lines: Vec<&str> = said.lines().filter(|line| line.contains("The desktop app")).collect();
+            assert_eq!(lines.len(), 1, "one line about the app: {said}");
+            // The mark by which Ragon Admin keeps a warning of the update.
+            assert!(lines[0].starts_with("⚠️"), "{}", lines[0]);
+            assert!(lines[0].contains("not updated"), "{}", lines[0]);
+            lines[0].to_string()
+        };
+        let (open, failed) = (warning(open), warning(failed));
+        assert!(open.contains("is running"), "{open}");
+        assert!(!open.contains("could not be looked for"), "an open app is named as such: {open}");
+        assert!(failed.contains("could not be looked for"), "{failed}");
+        assert!(!failed.contains("is running"), "a failed look is not an open app: {failed}");
+        return;
+    }
+
+    let arch = if cfg!(target_arch = "x86_64") { "amd64" } else { "arm64" };
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let deb = (format!("ragon_{NEW}_{arch}.deb"), b"never installed".to_vec());
+    let release = serve_with(&format!("v{NEW}"), false, &key, None, Some(deb));
+    let update_beside_app = |app_running| {
+        let (root, bin) = installed_old();
+        let app = root.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("Ragon"), program(&format!("Ragon {OLD}"))).unwrap();
+        let record = format_app_record(&AppRecord { path: app.clone(), version: format!("v{OLD}") });
+        std::fs::write(root.path().join(APP_RECORD), &record).unwrap();
+        update_with_probe(&release, &bin, &key, false, None, app_running).expect("ragon updates while its app stays");
+        assert_eq!(version_of(&bin), NEW);
+        assert_eq!(std::fs::read(app.join("Ragon")).unwrap(), program(&format!("Ragon {OLD}")));
+        assert_eq!(std::fs::read_to_string(root.path().join(APP_RECORD)).unwrap(), record);
+    };
+    update_beside_app(|| said_running(true, Some((true, "Ragon.exe   4242 Console   1   90,000 K".into()))));
+    println!("{SECOND}");
+    update_beside_app(|| said_running(true, Some((false, String::new()))));
+}
+
 /// The desktop app of a Mac client: a real disk image, mounted and copied by the system's own tools.
 #[cfg(target_os = "macos")]
 mod mac_app {
