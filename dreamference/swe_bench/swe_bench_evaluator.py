@@ -303,6 +303,12 @@ class SweBenchEvaluator:
             grader["patch"] = "test files dropped"
         return grader
 
+    @staticmethod
+    def _same_image(image: str | None, digest: str | None) -> bool:
+        """Whether the image here is the one of `digest`; an image that is not here counts as it."""
+        current = SweBenchDocker.image_digest(image) if image else None
+        return current is None or current == digest
+
     @classmethod
     def grading_number(
         cls, store: SweBenchRunStore, grader: dict[str, Any], variant: str | None = None
@@ -401,12 +407,13 @@ class SweBenchEvaluator:
                     )
                     continue
                 plain_timeout = plain_timeouts.get(instance_id, {})
-                if not dropped[instance_id] and plain_timeout.get("seconds") == timeout_s:
-                    image = images.get(instance_id)
-                    current = SweBenchDocker.image_digest(image) if image else None
-                    if current is None or current == plain_timeout.get("digest"):
-                        timeouts[instance_id] = plain_timeout
-                        continue
+                if (
+                    not dropped[instance_id]
+                    and plain_timeout.get("seconds") == timeout_s
+                    and cls._same_image(images.get(instance_id), plain_timeout.get("digest"))
+                ):
+                    timeouts[instance_id] = plain_timeout
+                    continue
             if not prediction["model_patch"].strip():
                 # The harness starts no container for an empty patch; it is unresolved by definition.
                 record["results"][instance_id] = {"resolved": False, "empty": True}
