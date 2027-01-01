@@ -625,6 +625,13 @@ const USAGE: &str = "Usage: ragon node [list [--json]]\n       \
                      ragon node pair <user@host> [port]   (on a client without ragon-admin: pair with a node over SSH)\n       \
                      ragon node unpair <node> [--local-only]   (end such a pairing; --local-only does not ask the node)";
 
+fn print_usage() {
+    println!("{USAGE}");
+    if crate::auth::user_feature("node_pairing_v2") {
+        println!("       ragon node request   (ask a primary to pair with this node)");
+    }
+}
+
 /// What a node advertises: where it is, and the records that are not kept in `node.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Advert {
@@ -2283,7 +2290,7 @@ pub fn is_pairing_words(args: &[&str]) -> bool {
 /// Runs `ragon node …` and returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
     if crate::help::requested(args) {
-        println!("{USAGE}");
+        print_usage();
         return 0;
     }
     if let Some(result) = crate::node_model_transfer::command(args) { return result; }
@@ -2301,7 +2308,7 @@ pub async fn run_cli(args: &[String]) -> i32 {
             }
             // Switched off it is no command here, as on Linux.
             [cmd, flags @ ..] if cmd == "request" => crate::node_request::run(flags).unwrap_or_else(|| {
-                println!("{USAGE}");
+                print_usage();
                 2
             }),
             _ => crate::node_pairing::run_node_side(&rest),
@@ -2324,7 +2331,7 @@ pub async fn run_cli(args: &[String]) -> i32 {
             0
         }
         Request::Usage => {
-            println!("{USAGE}");
+            print_usage();
             2
         }
         Request::List | Request::ListJson => {

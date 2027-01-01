@@ -22,7 +22,6 @@ fn node_cli_child() {
 }
 
 #[test]
-#[ignore = "bug #5256: node help omits the request command"]
 fn node_help_lists_request_only_when_enabled() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join(".config/dreamference/config.toml");
