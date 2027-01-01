@@ -552,6 +552,35 @@ def test_an_admin_account_made_but_never_kept_still_gets_its_token(monkeypatch):
     assert [c[2] for c in calls][:2] == ["create", "generate-access-token"]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5971: setup cannot recover an existing owner")
+def test_retry_recovers_an_owner_created_before_its_password_was_kept(monkeypatch):
+    ForgeSettings.write_secret("admin-token", TOKEN)
+    calls = forgejo_replies(monkeypatch, password=None)
+    changed = []
+
+    def api(cls, method, path, token, body=None, timeout=30):
+        if token != TOKEN:
+            return 403, None
+        if method == "GET" and path == "/users/owner":
+            return 200, {"email": "owner@forge.invalid", "is_admin": False, "source_id": 0}
+        if method == "PATCH" and path == "/admin/users/owner":
+            assert body["must_change_password"] is False
+            changed.append(body["password"])
+            return 200, {}
+        return 404, None
+
+    monkeypatch.setattr(ForgeContainer, "api", classmethod(api))
+
+    ready, password = ForgeAccounts.ensure()
+    assert ready
+    assert len(changed) == 1
+    assert password is not None and len(password) == 24
+    assert password == changed[0] == ForgeSettings.read_secret("owner-password")
+    assert ForgeAccounts.ensure() == (True, None)
+    assert [call[2] for call in calls] == ["create"]
+    assert len(changed) == 1
+
+
 def test_an_admin_whose_password_is_kept_is_not_made_again(monkeypatch):
     ForgeSettings.write_secret("admin-password", "kept")
     calls = forgejo_replies(monkeypatch)
