@@ -240,6 +240,7 @@
 /website/                                       @dreamference/docs
 /images/                                        @dreamference/docs
 /README.md                                      @dreamference/docs
+/runs/7096.sh @dreamference/docs
 /CHANGELOG.md                                   @dreamference/release
 /scratch/discord-phase0/                          @dreamference/messengers
 /scratch/mac-probes/                            @dreamference/quality

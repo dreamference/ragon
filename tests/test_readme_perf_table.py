@@ -36,7 +36,6 @@ def test_readme_links_the_pages_site_from_mkdocs_site_url() -> None:
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7096: the README gives only the paged measurement")
 def test_dgx_spark_conversations_match_the_default_launch(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(PLATFORM_ENV, PLATFORM_GB10)
     recipe = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)

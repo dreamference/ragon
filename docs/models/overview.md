@@ -42,8 +42,9 @@ you can switch to SGLang instead (see [Going back to SGLang](#going-back-to-sgla
 
 What it gives you:
 
-- **Three conversations at once** on a DGX Spark, each up to 196,608 tokens of context (`DREAMFERENCE_RAGON_PAGING=1`
-  enables ten paged conversations sharing one pool of memory for one start; Linux on AMD Ryzen AI Max runs ten paged conversations by default).
+- **3 conversations at once by default** on a DGX Spark, each up to 196,608 tokens of context.
+  The measurement with 10 paged conversations used `DREAMFERENCE_RAGON_PAGING=1` for that server
+  start, with all conversations sharing one memory pool. Linux on AMD Ryzen AI Max runs ten paged conversations by default.
 - **Cheap branching**: a copy of a conversation reuses what the server has already read.
 - **Fair turns**: a long prompt being read does not stall the other answers.
 - **Small download**: the server's container image is under 1 GB, against about 15 GB to download (49 GB on disk) for SGLang.
