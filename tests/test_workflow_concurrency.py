@@ -15,7 +15,8 @@ WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
 LANDING = ("amd-linux-platform-push", "engine-ctest", "engine-flags", "google-service-container",
            "matrix-homeserver")  # fmt: skip
 # Their push runs only on main or a hand-pushed branch, and each run keeps its own group on purpose.
-PER_RUN = {"desk-macos", "launcher-macos", "rust-lint", "search-service-conformance"}
+PER_RUN = {"desk-macos", "launcher-macos", "messengers-e2e", "rust-lint",
+           "search-service-conformance"}  # fmt: skip
 
 
 def load(name: str) -> dict:
@@ -143,6 +144,13 @@ def test_a_newer_push_to_a_pull_request_replaces_its_messengers_run_only() -> No
     newer, cancel = run("messengers-e2e", "pull_request", "refs/pull/7/merge", 2, pull=7)
     other, _ = run("messengers-e2e", "pull_request", "refs/pull/8/merge", 3, pull=8)
     assert cancel is True and older == newer != other
+
+
+def test_no_push_replaces_a_waiting_messengers_run() -> None:
+    """GitHub keeps one waiting run for each group: of three pushes in one, the second never runs."""
+    runs = [run("messengers-e2e", "push", "refs/heads/main", number) for number in (1, 2, 3)]
+    assert len({group for group, _ in runs}) == 3
+    assert [cancel for _, cancel in runs] == [False] * 3
 
 
 def test_the_shared_selector_has_no_group_because_one_run_calls_it_several_times() -> None:
