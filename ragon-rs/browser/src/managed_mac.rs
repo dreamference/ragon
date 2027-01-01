@@ -64,8 +64,11 @@ impl Drop for Owned {
 /// Where Chromium looks for its policies: its bundle's identifier, and one name for every channel
 /// of Google Chrome. `None` for a program outside a bundle, which has no policies.
 fn policy_domain(executable: &Path) -> Option<String> {
-    let bundle = executable
+    // The installed browser is a link from outside its bundle.
+    let resolved = executable.canonicalize().unwrap_or_default();
+    let bundle = resolved
         .ancestors()
+        .chain(executable.ancestors())
         .find(|path| path.extension().is_some_and(|extension| extension == "app"))?;
     let path = bundle.as_os_str().as_bytes();
     let mut name = [0 as c_char; 256];
@@ -167,7 +170,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5393"]
     fn a_forced_profile_folder_is_found_through_a_link_to_the_browser() {
         let root = tempfile::tempdir().unwrap();
         let contents = root.path().join("browser.app/Contents");
