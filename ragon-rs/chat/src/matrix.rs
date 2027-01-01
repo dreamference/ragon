@@ -340,43 +340,92 @@ impl MatrixApi {
     }
 
     pub async fn sync(&self, since: Option<&str>) -> Result<Value, MatrixError> {
-        self.sync_part(since, &["m.room.member", "m.room.encryption"], TIMELINE_LIMIT).await
+        self.sync_part(since, &["m.room.member", "m.room.encryption"], TIMELINE_LIMIT, None).await
     }
 
-    /// One sync with these kinds of room state and at most `limit` events of each room's timeline.
-    async fn sync_part(&self, since: Option<&str>, state: &[&str], limit: usize) -> Result<Value, MatrixError> {
-        let filter = json!({
+    /// One sync with these kinds of room state and at most `limit` events of each room's timeline, of
+    /// every room or of `rooms` alone.
+    async fn sync_part(&self, since: Option<&str>, state: &[&str], limit: usize, rooms: Option<&[&str]>) -> Result<Value, MatrixError> {
+        let types = if limit == 0 { &[][..] } else { &TIMELINE[..] };
+        let mut filter = json!({
             "presence": { "not_types": ["*"] },
             "account_data": { "not_types": ["*"] },
             "room": {
-                "timeline": { "types": TIMELINE, "limit": limit },
+                "timeline": { "types": types, "limit": limit },
                 "state": { "types": state },
                 "ephemeral": { "not_types": ["*"] },
                 "account_data": { "not_types": ["*"] },
             },
         });
+        if let Some(rooms) = rooms {
+            filter["room"]["rooms"] = json!(rooms);
+        }
         let mut path = format!("/_matrix/client/v3/sync?timeout={SYNC_TIMEOUT_MS}&filter={}", encode(&filter.to_string()));
+        if rooms.is_some() {
+            // Answered at once, also when these rooms have nothing new.
+            path.push_str("&full_state=true");
+        }
         if let Some(since) = since {
             path.push_str(&format!("&since={}", encode(since)));
         }
         self.request(reqwest::Method::GET, &path, None, Duration::from_millis(SYNC_TIMEOUT_MS + 30_000)).await
     }
 
-    /// The newest events of `room` after the sync `since` and before `before`, oldest first.
-    async fn missed(&self, room: &str, since: &str, before: &str) -> Result<Vec<Value>, MatrixError> {
+    /// One page of the events of `room` after the sync `since` and before the token `from`, newest
+    /// first, and the token for the page before it. An answer without a list of events is an error.
+    async fn missed(&self, room: &str, since: &str, from: &str, limit: usize) -> Result<(Vec<Value>, Option<String>), MatrixError> {
         let filter = encode(&json!({ "types": TIMELINE }).to_string());
-        let path = format!(
-            "/_matrix/client/v3/rooms/{}/messages?dir=b&from={}&to={}&limit={}&filter={filter}",
-            encode(room),
-            encode(before),
-            encode(since),
-            TIMELINE_LIMIT - 1
-        );
+        let path = format!("/_matrix/client/v3/rooms/{}/messages?dir=b&from={}&to={}&limit={limit}&filter={filter}", encode(room), encode(from), encode(since));
         let mut answer = self.request(reqwest::Method::GET, &path, None, Self::short()).await?;
-        let mut events = answer.get_mut("chunk").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
-        events.reverse();
-        Ok(events)
+        let Some(chunk) = answer.get_mut("chunk").and_then(Value::as_array_mut).map(std::mem::take) else {
+            return Err(MatrixError { errcode: "M_UNKNOWN".to_string(), error: "the homeserver's page of messages is not whole".to_string() });
+        };
+        Ok((chunk, answer.get("end").and_then(Value::as_str).map(str::to_string)))
     }
+
+    async fn joined_rooms(&self) -> Result<Vec<String>, MatrixError> {
+        let answer = self.request(reqwest::Method::GET, "/_matrix/client/v3/joined_rooms", None, Self::short()).await?;
+        let rooms = answer.get("joined_rooms").and_then(Value::as_array);
+        let rooms = rooms.ok_or_else(|| MatrixError { errcode: "M_UNKNOWN".to_string(), error: "the homeserver did not name the bot's rooms".to_string() })?;
+        Ok(rooms.iter().filter_map(Value::as_str).map(str::to_string).collect())
+    }
+}
+
+/// Asks again a few times when the failure may pass; `wait` is the next pause, and grows.
+async fn insist<T, F: Future<Output = Result<T, MatrixError>>>(wait: &mut Duration, ask: impl Fn() -> F) -> Result<T, MatrixError> {
+    loop {
+        match ask().await {
+            Err(err) if matches!(err.errcode.as_str(), "M_UNREACHABLE" | "M_UNKNOWN" | "M_LIMIT_EXCEEDED") && err != oversized() && *wait <= Duration::from_secs(8) => {
+                tokio::time::sleep(*wait).await;
+                *wait *= 2;
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Takes the events named in `taken` out of a sync's timelines.
+fn leave_out(body: &mut Value, taken: &BTreeSet<String>) {
+    let Some(joined) = body.pointer_mut("/rooms/join").and_then(Value::as_object_mut).filter(|_| !taken.is_empty()) else { return };
+    for data in joined.values_mut() {
+        if let Some(events) = data.pointer_mut("/timeline/events").and_then(Value::as_array_mut) {
+            events.retain(|event| event["event_id"].as_str().is_none_or(|id| !taken.contains(id)));
+        }
+    }
+}
+
+/// Marks a room whose timeline leaves events out: somebody may have come in with them. The mark is an
+/// event not the bot's own, so `handle` asks the homeserver who can read the room.
+fn mark_unseen(data: &mut Value) {
+    let unseen = json!({ "type": "m.room.member" });
+    match data.pointer_mut("/state/events").and_then(Value::as_array_mut) {
+        Some(events) => events.push(unseen),
+        None => data["state"] = json!({ "events": [unseen] }),
+    }
+}
+
+fn is_limited(data: &Value) -> bool {
+    data.pointer("/timeline/limited") == Some(&Value::Bool(true))
 }
 
 /// The room setting that says who may read messages from before they came.
@@ -718,20 +767,27 @@ impl Syncer {
     /// Syncs until Matrix is turned off (`matrix.json` gone).
     pub async fn run(self) {
         let mut backoff = Duration::from_secs(1);
+        // What was handled and may come again: it is later than the cursor, or the cursor did not move.
+        let mut taken = BTreeSet::new();
         loop {
             let Some(config) = MatrixConfig::load(&self.dir) else { return };
             let mut state = MatrixState::load(&self.dir);
             self.ensure_rooms(&config, &mut state).await;
             let since = state.next_batch.as_deref();
             let mut synced = self.api.sync(since).await;
+            let whole = synced.is_ok();
             if synced.as_ref().is_err_and(|err| *err == oversized()) {
-                synced = self.sync_smaller(&config, since).await;
+                synced = self.sync_smaller(&config, since, &mut taken).await;
             }
             match synced {
-                Ok(body) => {
+                Ok(mut body) => {
                     backoff = Duration::from_secs(1);
+                    leave_out(&mut body, &taken);
                     self.handle(&config, &body, since.is_none()).await;
                     if let Some(next) = body.get("next_batch").and_then(Value::as_str) {
+                        if whole {
+                            taken.clear();
+                        }
                         let _ = MatrixState::update(&self.dir, |state| {
                             state.next_batch = Some(next.to_string());
                             true
@@ -749,25 +805,23 @@ impl Syncer {
 
     /// The batch after `since` when the whole of it is larger than the bridge reads: without the
     /// member state, and if that is too large as well, with one event a room. Then each room's other
-    /// events are asked for and handled room by room, so never more than one reply is held.
-    async fn sync_smaller(&self, config: &MatrixConfig, since: Option<&str>) -> Result<Value, MatrixError> {
+    /// events are asked for and handled room by room, so never more than one reply is held. Still too
+    /// large, every room is synced by itself ([`Syncer::sync_each`]). Events in `taken` were handled.
+    async fn sync_smaller(&self, config: &MatrixConfig, since: Option<&str>, taken: &mut BTreeSet<String>) -> Result<Value, MatrixError> {
         let state = ["m.room.encryption"];
-        let mut synced = self.api.sync_part(since, &state, TIMELINE_LIMIT).await;
+        let mut synced = self.api.sync_part(since, &state, TIMELINE_LIMIT, None).await;
         let short = synced.as_ref().is_err_and(|err| *err == oversized());
         if short {
-            synced = self.api.sync_part(since, &state, 1).await;
+            synced = self.api.sync_part(since, &state, 1, None).await;
+            if synced.as_ref().is_err_and(|err| *err == oversized()) {
+                return self.sync_each(config, since, taken).await;
+            }
         }
         let mut body = synced?;
         // On a first sync nothing old is answered, and who is in a room is not read from its state.
         let (Some(since), Some(joined)) = (since, body.pointer_mut("/rooms/join").and_then(Value::as_object_mut)) else { return Ok(body) };
-        for (room, data) in joined.iter_mut().filter(|(_, data)| data.pointer("/timeline/limited") == Some(&Value::Bool(true))) {
-            // Somebody may have come in with the events left out. This stands for them: an event not
-            // the bot's own, so `handle` asks the homeserver who can read the room.
-            let unseen = json!({ "type": "m.room.member" });
-            match data.pointer_mut("/state/events").and_then(Value::as_array_mut) {
-                Some(events) => events.push(unseen),
-                None => data["state"] = json!({ "events": [unseen] }),
-            }
+        for (room, data) in joined.iter_mut().filter(|(_, data)| is_limited(data)) {
+            mark_unseen(data);
             let Some(before) = data.pointer("/timeline/prev_batch").and_then(Value::as_str).filter(|_| short).map(str::to_string) else { continue };
             let mut events = self.missed_events(room, since, &before).await;
             if let Some(newest) = data.pointer_mut("/timeline/events").and_then(Value::as_array_mut) {
@@ -775,30 +829,90 @@ impl Syncer {
             }
             let mut data = data.take();
             data["timeline"] = json!({ "events": events });
-            self.handle(config, &json!({ "rooms": { "join": { room.as_str(): data } } }), false).await;
+            let mut part = json!({ "rooms": { "join": { room.as_str(): data } } });
+            leave_out(&mut part, taken);
+            self.handle(config, &part, false).await;
         }
         // The rooms handled above are null now.
         joined.retain(|_, data| !data.is_null());
         Ok(body)
     }
 
-    /// [`MatrixApi::missed`], asked again a few times when the failure may pass. One room that cannot
-    /// be read does not hold up the others: its missed events are given up, and the log says so.
-    async fn missed_events(&self, room: &str, since: &str, before: &str) -> Vec<Value> {
-        let mut wait = Duration::from_secs(1);
-        loop {
-            match self.api.missed(room, since, before).await {
-                Ok(events) => return events,
-                Err(err) if matches!(err.errcode.as_str(), "M_UNREACHABLE" | "M_UNKNOWN" | "M_LIMIT_EXCEEDED") && err != oversized() && wait <= Duration::from_secs(8) => {
-                    tokio::time::sleep(wait).await;
-                    wait *= 2;
-                }
-                Err(err) => {
-                    eprintln!("ragon chat: Matrix: the older new messages of {room} could not be read and are skipped: {err}");
-                    return Vec::new();
-                }
-            }
+    /// The batch after `since` one room at a time. A sync without any events gives the cursor and the
+    /// invites first. Each room's own sync is later than that cursor, so the events it gave go
+    /// into `taken`: neither the next batch nor another try of this one handles them again.
+    async fn sync_each(&self, config: &MatrixConfig, since: Option<&str>, taken: &mut BTreeSet<String>) -> Result<Value, MatrixError> {
+        let mut bare = self.api.sync_part(since, &[], 0, None).await;
+        if bare.as_ref().is_err_and(|err| *err == oversized()) {
+            eprintln!("ragon chat: Matrix: the new invites are larger than the bridge reads and are skipped");
+            bare = self.api.sync_part(since, &[], 0, Some(&[])).await;
         }
+        let mut body = bare?;
+        // Asked for after the cursor: a room joined later comes with the next batch.
+        let rooms = self.api.joined_rooms().await?;
+        for room in &rooms {
+            let only = [room.as_str()];
+            let ask = || async {
+                let part = self.api.sync_part(since, &["m.room.encryption"], TIMELINE_LIMIT, Some(&only)).await?;
+                let broken = || MatrixError { errcode: "M_UNKNOWN".to_string(), error: "the homeserver's reply is not whole".to_string() };
+                if part["next_batch"].is_string() { Ok(part) } else { Err(broken()) }
+            };
+            let synced = insist(&mut Duration::from_secs(1), ask).await;
+            let mut part = match synced {
+                Ok(part) => part,
+                // The homeserver is away or refuses the bot: the whole batch is asked for again.
+                Err(err) if err.errcode != "M_UNKNOWN" => return Err(err),
+                Err(err) => {
+                    eprintln!("ragon chat: Matrix: the new messages of {room} could not be read and are skipped: {err}");
+                    continue;
+                }
+            };
+            let Some(mut data) = part.pointer_mut("/rooms/join").and_then(|joined| joined.get_mut(room)).map(Value::take) else { continue };
+            let events = data.pointer("/timeline/events").and_then(Value::as_array).into_iter().flatten();
+            // On a first sync nothing is answered, so nothing counts as handled.
+            let ids: Vec<String> = events.filter(|_| since.is_some()).filter_map(|event| event["event_id"].as_str()).map(str::to_string).collect();
+            if since.is_some() && is_limited(&data) {
+                mark_unseen(&mut data);
+            }
+            let mut part = json!({ "rooms": { "join": { room.as_str(): data } } });
+            leave_out(&mut part, taken);
+            self.handle(config, &part, since.is_none()).await;
+            taken.extend(ids);
+        }
+        if let Some(rooms) = body.get_mut("rooms").and_then(Value::as_object_mut) {
+            rooms.remove("join");
+        }
+        Ok(body)
+    }
+
+    /// The newest events of `room` after the sync `since` and before `before`, oldest first: page by
+    /// page, until there are as many as one sync brings, the homeserver has no more, or its tokens
+    /// lead nowhere. One room that cannot be read does not hold up the others: what was not read of
+    /// it is given up, and the log says so.
+    async fn missed_events(&self, room: &str, since: &str, before: &str) -> Vec<Value> {
+        let skipped = |why: &str| eprintln!("ragon chat: Matrix: the older new messages of {room} could not be read and are skipped: {why}");
+        let wanted = TIMELINE_LIMIT - 1;
+        let mut events = Vec::new();
+        let mut asked = BTreeSet::new();
+        let mut next = Some(before.to_string());
+        let mut wait = Duration::from_secs(1);
+        while let Some(from) = next.take().filter(|from| from != since && events.len() < wanted) {
+            if asked.len() == TIMELINE_LIMIT || asked.contains(&from) {
+                skipped("the homeserver's pages do not come to an end");
+                break;
+            }
+            match insist(&mut wait, || self.api.missed(room, since, &from, wanted - events.len())).await {
+                Ok((page, end)) => {
+                    events.extend(page);
+                    next = end;
+                }
+                Err(err) => skipped(&err.to_string()),
+            }
+            asked.insert(from);
+        }
+        events.truncate(wanted);
+        events.reverse();
+        events
     }
 
     /// One `/sync` answer. On the first sync, old messages are not answered.
