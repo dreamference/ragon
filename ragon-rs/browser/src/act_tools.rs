@@ -4146,6 +4146,9 @@ pub(crate) mod tests {
         /// Continuing `requestId` commits the page at the URL after the delay, from another thread.
         late_commit: HashMap<String, (std::time::Duration, String)>,
         commit_due: Option<(std::time::Duration, String)>,
+        /// The document request (method, url) the user starts once the tab is brought forward.
+        user_request: Option<(String, String)>,
+        user_due: Option<(String, String)>,
         /// Pop-ups a click opens: (target id, session id, method, url of its first request).
         click_popups: HashMap<u32, Vec<(String, String, String, String)>>,
         /// First request of an attached pop-up, paused when it is resumed: session -> (method, url).
@@ -4192,6 +4195,8 @@ pub(crate) mod tests {
                 redirect_delay: None,
                 late_commit: HashMap::new(),
                 commit_due: None,
+                user_request: None,
+                user_due: None,
                 click_popups: HashMap::new(),
                 popup_requests: HashMap::new(),
                 refuse_auto_attach: HashSet::new(),
@@ -4246,11 +4251,31 @@ pub(crate) mod tests {
                 let reply =
                     guard.handle_cmd(id, &method, session_id.as_deref(), &params, &mut writer);
                 let commit_due = guard.commit_due.take();
+                let user_due = guard.user_due.take();
                 // The reply goes out under the lock, so a late commit cannot write into it.
                 if write!(writer, "{reply}\0").is_err() {
                     break;
                 }
                 drop(guard);
+                if let Some((method, url)) = user_due {
+                    let state = Arc::clone(&state);
+                    let mut writer = writer.try_clone().unwrap();
+                    std::thread::spawn(move || {
+                        // A person is slower than the reply to `Target.activateTarget`.
+                        std::thread::sleep(Duration::from_millis(300));
+                        let guard = state.lock().unwrap();
+                        let request = json!({"url": url, "method": method});
+                        for event in [
+                            json!({"method": "Network.requestWillBeSent", "sessionId": guard.session_id,
+                                "params": {"requestId": "user-navigation", "type": "Document", "request": request}}),
+                            json!({"method": "Fetch.requestPaused", "sessionId": guard.session_id,
+                                "params": {"requestId": "user-req", "frameId": "main-frame",
+                                    "resourceType": "Document", "request": request}}),
+                        ] {
+                            let _ = write!(writer, "{event}\0");
+                        }
+                    });
+                }
                 if let Some((delay, url)) = commit_due {
                     let state = Arc::clone(&state);
                     let mut writer = writer.try_clone().unwrap();
@@ -4350,6 +4375,9 @@ pub(crate) mod tests {
                     json!({"id": id, "result": {"sessionId": self.session_id}})
                 }
                 (None, "Target.activateTarget" | "Target.closeTarget") => {
+                    if method == "Target.activateTarget" {
+                        self.user_due = self.user_request.take();
+                    }
                     json!({"id": id, "result": {"success": true}})
                 }
                 (None, "Target.autoAttachRelated") => {
@@ -6175,6 +6203,192 @@ pub(crate) mod tests {
         assert_eq!(aria_ok["result"]["isError"], false);
 
         assert_no_forbidden_cdp_methods(&recorded);
+    }
+
+    /// One `browser_handoff` against the production mutation gate, with the client's side of the
+    /// stream in the test's hands.
+    struct Handoff {
+        client_write: Option<UnixStream>,
+        reader: BufReader<UnixStream>,
+        server: Option<std::thread::JoinHandle<()>>,
+        recorded: RecordedCalls,
+        _dir: tempfile::TempDir,
+        _turn: FakeTurnOwner,
+    }
+
+    impl Handoff {
+        /// The sign-in page is open, the user answered Go and then starts `method` `url` in the tab.
+        /// Returns the open Done question too.
+        fn start(method: &str, url: &str) -> (Self, Value) {
+            let page = |url: &str, heading: &str| {
+                let mut root = ax_root(heading);
+                root["childIds"] = json!(["10"]);
+                MockPage {
+                    url: url.to_owned(),
+                    title: heading.to_owned(),
+                    loader_id: "l1".to_owned(),
+                    ax_nodes: vec![root, ax_labeled(10, "heading", heading, false, &[])],
+                    dom_root: dom_doc(vec![]),
+                    focused_id: None,
+                    field_values: HashMap::new(),
+                    checked_ids: HashSet::new(),
+                    selected_options: HashMap::new(),
+                    click_navigations: HashMap::new(),
+                    click_labels: HashMap::new(),
+                    zero_box_ids: HashSet::new(),
+                }
+            };
+            let pages = [
+                page("http://127.0.0.1:8080/signin", "Please sign in"),
+                page("http://127.0.0.1:8080/dashboard", "Welcome back"),
+            ]
+            .into_iter()
+            .map(|page| (page.url.clone(), page))
+            .collect();
+            let dir = tempfile::tempdir().unwrap();
+            let (rd, _, state, recorded, dir, channel, turn) =
+                open_mutation_fixture(dir, pages, "http://127.0.0.1:8080/signin", false);
+            {
+                let mut state = state.lock().unwrap();
+                state.user_request = Some((method.to_owned(), url.to_owned()));
+                state.late_commit.insert(
+                    "user-req".to_owned(),
+                    (Duration::from_millis(50), "http://127.0.0.1:8080/dashboard".to_owned()),
+                );
+            }
+            let mut handoff = Self::serve(rd, recorded, dir, channel, turn);
+            handoff.call(10, "browser_handoff", json!({"reason": "enter the password"}));
+            let go = handoff.read();
+            handoff.answer(&go, "go");
+            let done = handoff.read();
+            assert_eq!(
+                done["params"]["requestedSchema"]["properties"]["decision"]["enum"],
+                json!(["cancel", "done"])
+            );
+            (handoff, done)
+        }
+
+        /// A server with a display on the pages `rd` has open.
+        fn serve(
+            rd: Arc<BrowserDispatcher<ConfigNavigationGate>>,
+            recorded: RecordedCalls,
+            dir: tempfile::TempDir,
+            channel: String,
+            turn: FakeTurnOwner,
+        ) -> Self {
+            let act = ActDispatcher::with_action_gate_and_display(
+                crate::mutations::MutationGate::with_origin_gate_and_airgap_reader(
+                    dir.path().to_path_buf(),
+                    dir.path().join("req.toml"),
+                    rd.shared_origin_gate(),
+                    |_| ragon_airgapped::Level::Off,
+                ),
+                || true,
+            );
+            let (client_write, server_read) = UnixStream::pair().unwrap();
+            let (server_write, client_read) = UnixStream::pair().unwrap();
+            client_read.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            let server = std::thread::spawn(move || {
+                run_with_elicitor(
+                    BufReader::new(server_read),
+                    server_write,
+                    Some(channel),
+                    Duration::from_secs(5),
+                    move |name, args, call| act.dispatch_act_tool(&rd, name, args, call).unwrap(),
+                )
+                .unwrap();
+            });
+            Self {
+                client_write: Some(client_write),
+                reader: BufReader::new(client_read),
+                server: Some(server),
+                recorded,
+                _dir: dir,
+                _turn: turn,
+            }
+        }
+
+        fn call(&mut self, id: u64, tool: &str, arguments: Value) {
+            self.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+                "name": tool, "arguments": arguments,
+                "_meta": {"threadId": "thr-act",
+                    "x-codex-turn-metadata": {"thread_id": "thr-act", "turn_id": "turn-1"}}}}));
+        }
+
+        fn send(&mut self, message: Value) {
+            writeln!(self.client_write.as_mut().unwrap(), "{message}").unwrap();
+        }
+
+        fn read(&mut self) -> Value {
+            let mut line = String::new();
+            self.reader.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+
+        fn answer(&mut self, question: &Value, decision: &str) {
+            self.send(json!({"jsonrpc": "2.0", "id": question["id"],
+                "result": {"action": "accept", "content": {"decision": decision}}}));
+        }
+
+        /// Whether the browser was told `method` for the user's request within three seconds.
+        fn told(&self, method: &str) -> bool {
+            let until = std::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                if calls(&self.recorded, method).iter().any(|p| p["requestId"] == "user-req") {
+                    return true;
+                }
+                if std::time::Instant::now() >= until {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// The tool's result; the server has ended when this returns.
+        fn finish(mut self) -> (Value, RecordedCalls) {
+            let reply = self.read();
+            assert_eq!(reply["id"], 10, "{reply}");
+            drop(self.client_write.take());
+            self.server.take().unwrap().join().unwrap();
+            (reply["result"].clone(), self.recorded)
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #6137: the user's link did not load while the hand-off waited")]
+    fn a_link_the_user_follows_during_a_handoff_loads_before_done() {
+        let (mut handoff, done) = Handoff::start("GET", "http://127.0.0.1:8080/dashboard");
+        assert!(
+            handoff.told("Fetch.continueRequest"),
+            "bug #6137: the user's link did not load while the hand-off waited"
+        );
+        handoff.answer(&done, "done");
+        let (result, recorded) = handoff.finish();
+        assert_eq!(result["isError"], false, "{result}");
+        assert!(result["content"][0]["text"].as_str().unwrap().contains("Welcome back"), "{result}");
+        assert!(calls(&recorded, "Fetch.failRequest").is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #6137: the user's form was not asked about while the hand-off waited")]
+    fn a_form_the_user_sends_during_a_handoff_is_asked_about_and_sent_before_done() {
+        let (mut handoff, done) = Handoff::start("POST", "http://127.0.0.1:8080/session");
+        let question = handoff.read();
+        assert!(
+            question["method"] == "elicitation/create"
+                && question["params"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("POST http://127.0.0.1:8080/session")),
+            "bug #6137: the user's form was not asked about while the hand-off waited: {question}"
+        );
+        assert!(calls(&handoff.recorded, "Fetch.continueRequest").is_empty(), "sent before the answer");
+        handoff.answer(&question, "once");
+        assert!(handoff.told("Fetch.continueRequest"), "the approved form was not sent before Done");
+        handoff.answer(&done, "done");
+        let (result, recorded) = handoff.finish();
+        assert_eq!(result["isError"], false, "{result}");
+        assert!(result["content"][0]["text"].as_str().unwrap().contains("Welcome back"), "{result}");
+        assert!(calls(&recorded, "Fetch.failRequest").is_empty());
     }
 
     #[test]
