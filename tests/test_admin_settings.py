@@ -92,6 +92,54 @@ def test_settings_runner_applies_safe_values_and_reads_redacted_file(tmp_path, m
     assert "fixture-secret-value" not in str(answer)
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5837: wrong draft depth policy")
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [("", None), ('num_speculative_tokens = "8"\n', 8)],
+    ids=["recipe-default", "legacy-string"],
+)
+def test_legacy_draft_depth_and_off_match_effective_launch(tmp_path, stored, shown):
+    from dreamference.config import DreamferenceConfig
+
+    path = tmp_path / "config.toml"
+    path.write_text(stored, encoding="utf-8")
+    fields = {f["name"]: f for f in AdminSettings.get("server", path)["fields"]}
+    if stored:
+        assert DreamferenceConfig(config_file=path).num_speculative_tokens == shown
+    assert fields["numSpeculativeTokens"]["value"] == shown
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5837: zero leaves drafting on")
+@pytest.mark.parametrize(
+    ("model", "engine", "draft_model", "draft_flag"),
+    [
+        ("qwen3.8-27b-nvfp4-dflash2", "ragon", None, "--draft"),
+        ("qwen3.8-27b-nvfp4-dflash2", "sglang", None, "--speculative-algorithm"),
+        ("test-vllm-dflash", "vllm", "test-vllm-dflash-draft", "--speculative-config"),
+    ],
+    ids=["ragon", "sglang", "vllm-external-draft"],
+)
+@pytest.mark.usefixtures("airgap_off", "vllm_recipes")
+def test_saved_zero_does_not_launch_a_recipe_drafter(
+    tmp_path, monkeypatch, model, engine, draft_model, draft_flag
+):
+    from dreamference.config import DreamferenceConfig
+    from dreamference.vllm_server import VLLMServerManager
+
+    path = tmp_path / "config.toml"
+    manager = VLLMServerManager()
+    monkeypatch.setattr(manager, "is_docker_available", lambda: True)
+    launch = dict(model=model, engine=engine, draft_model=draft_model)
+    assert draft_flag in manager.build_launch_command(**launch)
+    assert AdminSettings.set("server", {"numSpeculativeTokens": 0}, path)["restart"] is True
+    config = DreamferenceConfig(config_file=path)
+    assert config.num_speculative_tokens == 0
+    command = manager.build_launch_command(
+        **launch, num_speculative_tokens=config.num_speculative_tokens
+    )
+    assert draft_flag not in command
+
+
 def test_the_scheduler_steps_setting_is_refused_because_no_engine_takes_it(tmp_path: Path):
     path = tmp_path / "config.toml"
     answer = AdminSettings.set("server", {"numSchedulerSteps": 4}, path)
