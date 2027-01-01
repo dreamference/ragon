@@ -166,7 +166,9 @@ class TimedTlsSocket(Timed, ssl.SSLSocket):
 class TimedConnection(http.client.HTTPConnection):
     """An HTTP connection on a ``TimedSocket``, or with a context over TLS."""
 
-    def __init__(self, host: str, until: float, context: ssl.SSLContext | None = None, **options: Any) -> None:
+    def __init__(
+        self, host: str, until: float, context: ssl.SSLContext | None = None, **options: Any
+    ) -> None:
         self.default_port = 443 if context else 80
         super().__init__(host, **options)
         self.until = until
@@ -229,7 +231,9 @@ class ModelServer:
         """Return the JSON a request is answered with, all of it read before a moment of the monotonic clock."""
         handler = TimedHandler()
         handler.until = until
-        with urllib.request.build_opener(handler).open(request, timeout=time_left(until)) as response:
+        with urllib.request.build_opener(handler).open(
+            request, timeout=time_left(until)
+        ) as response:
             return json.load(response)
 
     def served(self, until: float) -> str:
