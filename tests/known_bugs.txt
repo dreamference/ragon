@@ -3,10 +3,6 @@
 # Example:                    123 tests/test_example.py::test_the_reported_error
 # The fix removes its line together with the mark. tests/test_known_bugs.py checks both ways.
 355 tests/test_advisor_real.py::test_advisor_effort_reaches_stage
-1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_with_the_time_limit
-1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_without_the_time_limit
-1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_for_a_whole_reply_with_the_time_limit
-1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_for_a_whole_reply_without_the_time_limit
 3846 ragon-rs/monitor/tests/commands.rs::doctor_fails_and_names_a_notify_command_that_does_not_exist
 3966 ragon-code-rs/tests/index.rs::scip_dotnet_restores_and_indexes_offline_in_a_copy
 3966 ragon-code-rs/tests/index.rs::index_exact_gives_exact_dotnet_answers

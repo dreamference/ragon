@@ -209,16 +209,7 @@ pub(crate) fn consult(
                     .build()
                     .map_err(|_| Error::Failed)?;
                 runtime.block_on(async {
-                    let mut builder = reqwest::Client::builder()
-                        .no_proxy()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .https_only(ep.https);
-                    builder = if ep.https {
-                        builder.use_preconfigured_tls(crate::client::pinned(ep).map_err(|_| Error::Failed)?)
-                    } else {
-                        builder.use_rustls_tls().tls_built_in_root_certs(false)
-                    };
-                    let client = builder.build().map_err(|_| Error::Failed)?;
+                    let client = client::async_client(ep).map_err(|_| Error::Failed)?;
                     let scheme = if ep.https { "https" } else { "http" };
                     let host = if ep.host.contains(':') {
                         format!("[{}]", ep.host)

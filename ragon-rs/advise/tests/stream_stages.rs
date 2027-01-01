@@ -269,25 +269,21 @@ fn a_skip_ends_the_question_at_every_stage() {
 }
 
 #[test]
-#[ignore = "bug #1730"]
 fn a_skip_ends_a_silent_probe_with_the_time_limit() {
     skipped(Stage::Probe, true, true);
 }
 
 #[test]
-#[ignore = "bug #1730"]
 fn a_skip_ends_a_silent_probe_without_the_time_limit() {
     skipped(Stage::Probe, false, true);
 }
 
 #[test]
-#[ignore = "bug #1730"]
 fn a_skip_ends_a_silent_probe_for_a_whole_reply_with_the_time_limit() {
     skipped(Stage::Probe, true, false);
 }
 
 #[test]
-#[ignore = "bug #1730"]
 fn a_skip_ends_a_silent_probe_for_a_whole_reply_without_the_time_limit() {
     skipped(Stage::Probe, false, false);
 }
@@ -312,8 +308,7 @@ fn the_time_budget_ends_the_question_at_every_stage() {
         assert!(!output.contains("late") && output.contains("did not answer"), "{stage:?}, limit {limited}, {took:?}: {output}");
         assert_eq!(outcome(home.path()), "timeout", "{stage:?}, limit {limited}");
         let closed = pair.join().unwrap();
-        // The probe keeps its connection until its own limit (#1730).
-        assert!(closed.is_some() || stage == Stage::Probe, "{stage:?}, limit {limited}: the pair is still asked");
+        assert!(closed.is_some(), "{stage:?}, limit {limited}: the pair is still asked");
         drop(held);
     }
 }

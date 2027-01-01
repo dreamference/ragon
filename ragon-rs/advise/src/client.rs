@@ -240,7 +240,81 @@ fn parse_response(raw: &[u8]) -> Result<Response, String> {
 }
 
 pub fn probe(ep: &Endpoint, timeout: Duration) -> Probe {
-    match request(ep, "GET", "/v1/models", None, Some(timeout)) {
+    model_from_reply(request(ep, "GET", "/v1/models", None, Some(timeout)))
+}
+
+/// A probe owned by the consultation. The runtime drops the in-flight response on a skip,
+/// including while the peer has sent no headers. The hook can itself run inside Tokio.
+pub(crate) fn consult_probe(
+    ep: &Endpoint,
+    timeout: Duration,
+    skipped: impl Fn() -> bool + Send,
+) -> Option<Probe> {
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(runtime) => runtime,
+                Err(error) => return Some(Probe::Down(error.to_string())),
+            };
+            runtime.block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = async {
+                        while !skipped() {
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
+                    } => None,
+                    reply = tokio::time::timeout(timeout, model_reply(ep)) => Some(model_from_reply(
+                        reply.unwrap_or_else(|error| Err(error.to_string())),
+                    )),
+                }
+            })
+        }).join().unwrap_or_else(|_| Some(Probe::Down("advisor probe worker ended".into())))
+    })
+}
+
+pub(crate) fn async_client(ep: &Endpoint) -> Result<reqwest::Client, String> {
+    check(ep).map_err(str::to_string)?;
+    let builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(ep.https);
+    let builder = if ep.https {
+        builder.use_preconfigured_tls(pinned(ep)?)
+    } else {
+        builder.use_rustls_tls().tls_built_in_root_certs(false)
+    };
+    builder.build().map_err(|error| error.to_string())
+}
+
+async fn model_reply(ep: &Endpoint) -> Result<Response, String> {
+    let client = async_client(ep)?;
+    let scheme = if ep.https { "https" } else { "http" };
+    let host = if ep.host.contains(':') { format!("[{}]", ep.host) } else { ep.host.clone() };
+    let mut call = client.get(format!("{scheme}://{host}:{}{}/v1/models", ep.port, ep.base));
+    if let Some(token) = &ep.token {
+        call = call.bearer_auth(token);
+    }
+    let mut response = call.send().await.map_err(|error| {
+        primary_trust::refusal(&error).unwrap_or_else(|| error.to_string())
+    })?;
+    let status = response.status().as_u16();
+    if response.content_length().is_some_and(|length| length > MAX_REPLY_BYTES) {
+        return Err(REPLY_TOO_LARGE.into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if (bytes.len() + chunk.len()) as u64 > MAX_REPLY_BYTES {
+            return Err(REPLY_TOO_LARGE.into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    Ok(Response { status, body: String::from_utf8_lossy(body).into_owned() })
+}
+
+fn model_from_reply(reply: Result<Response, String>) -> Probe {
+    match reply {
         Err(e) => Probe::Down(e),
         Ok(r) if r.status != 200 => Probe::Down(format!("status {}", r.status)),
         Ok(r) => {

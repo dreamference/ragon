@@ -318,7 +318,7 @@ fn skipped_by_user() -> Ended {
     Ended { user_skipped: true, ..ended("skipped", "skipped by the user") }
 }
 
-/// Wait for a validated answer or a skip. With the time limit enabled the worker also owns the probe.
+/// Wait for a validated answer or a skip, including during the readiness probe.
 fn consult(
     env: &Env,
     system: &'static str,
@@ -351,32 +351,26 @@ fn consult(
     if env.take_skip() {
         return Err(skipped_by_user());
     }
-    let probe_model = |endpoint: &Endpoint, timeout| match client::probe(endpoint, timeout) {
-        Probe::Ready(model) => Ok(model),
-        Probe::NotReady(state) => Err(ended("skipped", format!("advisor model not ready ({state})"))),
-        Probe::Down(why) => Err(ended("skipped", format!("advisor not answering the probe: {why}"))),
-    };
     let limit = env.deadline;
-    let probe_timeout = env.probe_timeout;
-    let model = if limit.is_none() { Some(probe_model(&endpoint, probe_timeout)?) } else { None };
-    // What the hook collected before took its part of the wait. A by-hand question's wait starts here.
-    let deadline = limit.or(env.collect_by).unwrap_or_else(|| Instant::now() + env.wait);
     let remaining = move || match limit {
         Some(end) => end.checked_duration_since(Instant::now()).filter(|t| !t.is_zero()).map(Some)
             .ok_or_else(|| ended("timeout", "advisor wait limit reached")),
         None => Ok(None),
     };
+    let timeout = env.probe_timeout.min(remaining()?.unwrap_or(env.probe_timeout));
+    let probe = client::consult_probe(&endpoint, timeout, || env.skip_pressed()).ok_or_else(skipped_by_user)?;
+    if env.skip_pressed() {
+        return Err(skipped_by_user());
+    }
+    remaining()?;
+    let model = match probe {
+        Probe::Ready(model) => model,
+        Probe::NotReady(state) => return Err(ended("skipped", format!("advisor model not ready ({state})"))),
+        Probe::Down(why) => return Err(ended("skipped", format!("advisor not answering the probe: {why}"))),
+    };
+    // What the hook collected before took its part of the wait. A by-hand question's wait starts here.
+    let deadline = limit.or(env.collect_by).unwrap_or_else(|| Instant::now() + env.wait);
     if env.stream {
-        let model = match model {
-            Some(model) => model,
-            None => {
-                let timeout = probe_timeout.min(remaining()?.unwrap_or(probe_timeout));
-                let ep = endpoint.clone();
-                let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || { let _ = tx.send(probe_model(&ep, timeout)); });
-                wait_for_answer(deadline, env, Instant::now, |wait| rx.recv_timeout(wait))?
-            }
-        };
         let result = crate::stream::consult(&endpoint, &model, &user_text, effort, env, deadline, display);
         return result.map_err(|error| match error {
             crate::stream::Error::IncompleteReasoning => incomplete_reasoning(),
@@ -391,10 +385,6 @@ fn consult(
     let queue_wait = env.queue_wait;
     let short_context = env.short_context;
     let work = move || {
-        let model = match model {
-            Some(model) => model,
-            None => probe_model(&endpoint, probe_timeout.min(remaining()?.unwrap_or(probe_timeout)))?,
-        };
         let poll = (queue_wait / 10).clamp(Duration::from_millis(10), Duration::from_secs(1));
         let queue_deadline = Instant::now() + queue_wait;
         let mut retry = false;
