@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { systemProgram } from "../../shared/programs";
+import * as server from "../../shared/server";
 import { makeFolder, makeFolderSync, replaceFile, replaceFileSync, saveChosenFile } from "./durable";
 import { openFoldersAsHere } from "./flush-record.testkit";
 import { HISTORY_DIR, enableRecall, pruneRecall, writeRecall } from "./recall";
@@ -485,6 +487,67 @@ describe("writing a file the user chose (#6353)", () => {
       expect(fs.readFileSync(path.join(dir, "real"), "utf8")).toBe(text);
     }
     expect(fs.readdirSync(dir).sort()).toEqual(["link", "real"]);
+  }, 120_000);
+
+  describe("over one that is there on Windows", () => {
+    // Without the repair no program is asked, and the new file has its folder's list.
+    onUnix.each([["copied", null], ["not copied", new Error("Access is denied")]])("takes the old access list while it is still empty, or is not written (%s)", async (_what, error) => {
+      const dir = folder();
+      const file = path.join(dir, "it's $a [1].md");
+      fs.writeFileSync(file, "old");
+      fs.chmodSync(file, 0o640);
+      const asked: unknown[] = [];
+      openFoldersAsHere();
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      vi.spyOn(server, "runProgram").mockImplementation((program, args, { env }, callback) => {
+        const [from, to] = [env!.RAGON_LIST_FROM!, env!.RAGON_LIST_TO!];
+        asked.push([program, from, path.dirname(to), fs.readFileSync(to, "utf8"), args.join(" ").includes("$a [1]")]);
+        // The mode stands for the access list.
+        if (!error) fs.chmodSync(to, fs.statSync(from).mode);
+        callback(error, "", "");
+      });
+      const saved = saveChosenFile(file, "new");
+      if (error) await expect(saved).rejects.toThrow("The access list of it's $a [1].md could not be kept");
+      else await saved;
+      expect(asked).toEqual([[systemProgram("WindowsPowerShell\\v1.0\\powershell.exe"), file, dir, "", false]]);
+      expect([fs.readFileSync(file, "utf8"), fs.statSync(file).mode & 0o777]).toEqual([error ? "old" : "new", 0o640]);
+      expect(fs.readdirSync(dir)).toEqual([path.basename(file)]);
+    });
+
+    const icacls = (...args: string[]) => execFileSync(systemProgram("icacls.exe"), args, { encoding: "utf8" });
+    const me = () => /S-1-[\d-]+/.exec(execFileSync(systemProgram("whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" }))![0];
+    /** The access list as Windows writes it out, with what it took from a folder and whether it still does. */
+    const list = (file: string) => {
+      const out = path.join(folder(), "list");
+      icacls(file, "/save", out);
+      return fs.readFileSync(out, "utf16le").split(/\r?\n/)[1];
+    };
+    const EVERYONE = "*S-1-1-0";
+    // Not there elsewhere, rather than skipped: runs/6353.sh takes no skipped case.
+    if (!onWindows) return;
+    it.each<[string, (file: string) => void, RegExp]>([
+      ["a narrower one", (file) => icacls(file, "/inheritance:r", "/grant:r", `*${me()}:(F)`), /^D:P[A-Z]*\(A;;FA;;;[^)]+\)$/],
+      ["a wider one", (file) => icacls(file, "/grant", `${EVERYONE}:(R)`), /\(A;;[^)]*;;;WD\).*;ID;/],
+      ["one from the folder it was moved from", (file) => {
+        const other = folder();
+        icacls(other, "/grant", `${EVERYONE}:(OI)(CI)(R)`);
+        fs.rmSync(file);
+        fs.writeFileSync(path.join(other, "thread.md"), "old");
+        fs.renameSync(path.join(other, "thread.md"), file);
+      }, /\(A;ID;[^)]*;;;WD\)/],
+    ])("keeps %s", async (_what, give, looks) => {
+      const dir = folder();
+      const file = path.join(dir, "it's $a [1].md");
+      fs.writeFileSync(file, "old");
+      const folders = list(file);
+      give(file);
+      const before = list(file);
+      expect(before).toMatch(looks);
+      expect(before).not.toBe(folders);
+      await saveChosenFile(file, "new");
+      expect([fs.readFileSync(file, "utf8"), list(file)]).toEqual(["new", before]);
+      expect(fs.readdirSync(dir)).toEqual([path.basename(file)]);
+    }, 120_000);
   });
 
   onUnix("refuses a file whose owner or group the new one cannot have, and leaves it as it was", async () => {

@@ -20,5 +20,5 @@ copy_source desktop ragon-rs/web ragon-rs/tests/fixtures ragon-rs/vectors
 cd "$fixture/source/desktop/electron"
 install_js
 npm test -- src/durable.test.ts src/durable-writes.test.ts src/handoff.test.ts src/main-router.test.ts src/remote-sessions.test.ts -t '#6353' --reporter=json --outputFile="$RUN_EVIDENCE/regression.json"
-expect_vitest_passes "$RUN_EVIDENCE/regression.json" 114 '#6353'
+expect_vitest_passes "$RUN_EVIDENCE/regression.json" 116 '#6353'
 finish_run
