@@ -8,7 +8,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { readProgram } from "../../shared/leader";
 import { findRagon } from "../../shared/live-ragon";
 
@@ -17,7 +16,7 @@ const INITIAL_HOME = os.homedir();
 /** Run a disposable client fixture apart from a Mac's installed node service. */
 export function isolatedClientLauncher(ragon: string, scratch: string): string {
   if (process.platform !== "darwin") return ragon;
-  const apart = fileURLToPath(new URL("../../../runs/apart.bash", import.meta.url));
+  const apart = path.resolve(__dirname, "../../../runs/apart.bash");
   const quote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
   const wrapped = path.join(scratch, "ragon");
   fs.writeFileSync(wrapped, [
