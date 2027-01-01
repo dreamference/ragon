@@ -466,7 +466,7 @@ describe("managed worktrees", () => {
       expect(fs.readFileSync(path.join(source, "late.txt"), "utf8")).toBe("new after copying");
     });
 
-    it.fails("keeps both branches and hundreds of files when the target index is locked (#6466)", async () => {
+    it("keeps both branches and hundreds of files when the target index is locked (#6466)", async () => {
       const { source, root } = repo();
       const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
       await worktree.createBranch(created.root, "agent/copy");
@@ -489,7 +489,7 @@ describe("managed worktrees", () => {
       expect(Math.max(...commands.map(args => args.join(" ").length))).toBeLessThan(16000);
       expect(fs.readdirSync(path.join(source, "many"))).toHaveLength(400);
       expect(bytes(created.root)).toEqual(before);
-    });
+    }, 45_000);
 
     it.each(["toLocal", "toWorktree"] as const)("a stop partway through %s leaves all source bytes and its link intact (#6466)", async direction => {
       const { source, root } = repo();
