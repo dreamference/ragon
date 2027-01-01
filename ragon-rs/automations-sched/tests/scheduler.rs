@@ -3004,3 +3004,84 @@ fn a_saved_request_whose_record_is_damaged_does_not_run_again() {
     assert_eq!(rig.machine.started, ["run-asked"]);
     assert!(!request.exists(), "the request is used up");
 }
+
+// #2682: restoring a terminal entry must never manufacture runnable project entries.
+#[test]
+fn a_terminal_legacy_queue_entry_does_not_fan_out() {
+    check_terminal_entry_does_not_fan_out(true);
+}
+
+#[test]
+fn a_terminal_write_retry_does_not_fan_out() {
+    check_terminal_entry_does_not_fan_out(false);
+}
+
+fn check_terminal_entry_does_not_fan_out(legacy: bool) {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.running = 1;
+    let due = T0 + HOUR;
+    rig.tick(due + 10_000);
+    let mut stale: serde_json::Value = serde_json::from_slice(&std::fs::read(rig.queue_file()).unwrap()).unwrap();
+    let runs = rig.store.runs_dir("watch");
+    std::fs::create_dir_all(&runs).unwrap();
+    if legacy {
+        stale[0]["run_id"] = serde_json::Value::Null;
+        std::fs::write(runs.join(format!("run-{}-00000a.json", due + 20_000)), b"{ cut o").unwrap();
+    } else {
+        let id = stale[0]["run_id"].as_str().unwrap();
+        let record = RunRecord::missed(id.to_owned(), "watch", due, due + 20_000, Some("box-a".to_owned()));
+        stale[0]["ending"] = serde_json::to_value(record).unwrap();
+    }
+    std::fs::write(rig.queue_file(), stale.to_string()).unwrap();
+    let projects = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let patch = AutomationPatch {
+        cwds: Some(projects.iter().map(|dir| dir.path().display().to_string()).collect()),
+        ..Default::default()
+    };
+    rig.store.update("watch", &patch, None, T0).unwrap();
+    restart_with_room(&mut rig, due + 30_000);
+    assert!(rig.machine.started.is_empty(), "legacy={legacy}: {:?}", rig.machine.started_projects);
+    assert_eq!(rig.count(RunState::Missed), 1, "legacy={legacy}");
+}
+
+// #2682: the old scheduler ran while its clock was ahead, without saving the queue update.
+#[test]
+fn an_unread_run_from_before_clock_rollback_is_not_replayed() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    let due = T0 + HOUR;
+    let queue = rig.queue_file();
+    let aside = put_aside(&queue);
+    assert!(rig.try_tick(due + 15 * MIN).is_err());
+    put_back(&queue, &aside);
+    assert_eq!(rig.machine.started.len(), 1);
+    let id = rig.machine.started[0].clone();
+    damage(&rig, &id);
+    restart_with_room(&mut rig, due + MIN);
+    assert_eq!(rig.machine.started, [id]);
+    assert_eq!(rig.count(RunState::Missed), 1);
+}
+
+// #2682: a metadata failure leaves a due run queued until its recorded state can be checked.
+#[cfg(unix)]
+#[test]
+fn a_due_queue_entry_with_unknown_record_metadata_waits() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.running = 1;
+    let due = T0 + HOUR;
+    rig.tick(due + 10_000);
+    let stale = std::fs::read(rig.queue_file()).unwrap();
+    let queued: serde_json::Value = serde_json::from_slice(&stale).unwrap();
+    let id = queued[0]["run_id"].as_str().unwrap();
+    let record = rig.store.run_record_path("watch", id);
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&record, &record).unwrap();
+    restart_with_room(&mut rig, due + 20_000);
+    assert!(rig.machine.started.is_empty());
+    assert!(std::fs::read_to_string(rig.queue_file()).unwrap().contains(id));
+    std::fs::remove_file(record).unwrap();
+    rig.tick(due + 90_000);
+    assert_eq!(rig.machine.started, [id]);
+}

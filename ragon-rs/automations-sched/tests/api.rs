@@ -3011,6 +3011,8 @@ async fn a_standby_takes_a_run_now_and_runs_it_after_the_handover() {
     let home = dir.path().to_path_buf();
     let store = AutomationStore::new(&home);
     let holder = ragon_automations_sched::host::acquire_instance_lock(&store.sidecars_root().join(".scheduler.lock")).expect("no other scheduler");
+    let live = std::fs::File::create(store.sidecars_root().join(".scheduler.live")).unwrap();
+    live.lock().unwrap();
     let (prepared, api) = ragon_automations_sched::serve::prepare_on(std::env::consts::OS, home.clone(), home.clone(), Arc::new(|| false));
     let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
     assert_eq!(ask(&api, "POST", "/api/automations", paused("later")).status, 201);
@@ -3022,6 +3024,7 @@ async fn a_standby_takes_a_run_now_and_runs_it_after_the_handover() {
             || std::fs::read_to_string(store.sidecars_root().join("queue.json")).is_ok_and(|queue| queue.contains(&run_id))
     };
     assert!(!taken_up(), "the standby itself runs nothing");
+    drop(live);
     drop(holder);
     let handover = async {
         while !taken_up() {
@@ -3029,5 +3032,31 @@ async fn a_standby_takes_a_run_now_and_runs_it_after_the_handover() {
         }
     };
     tokio::time::timeout(std::time::Duration::from_secs(20), handover).await.expect("the standby takes the run up");
+    handle.stop();
+}
+
+// #2661: an earlier observation of a holder cannot admit a request after the lock is lost.
+#[tokio::test]
+async fn a_standby_refuses_run_now_if_the_lock_becomes_unusable() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let store = AutomationStore::new(&home);
+    let lock = store.sidecars_root().join(".scheduler.lock");
+    let holder = ragon_automations_sched::host::acquire_instance_lock(&lock).unwrap();
+    let live = std::fs::File::create(store.sidecars_root().join(".scheduler.live")).unwrap();
+    live.lock().unwrap();
+    let (prepared, api) = ragon_automations_sched::serve::prepare_on(
+        std::env::consts::OS, home.clone(), home.clone(), Arc::new(|| false),
+    );
+    let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
+    assert_eq!(ask(&api, "POST", "/api/automations", paused("later")).status, 201);
+    drop(live);
+    drop(holder);
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    // The current-thread runtime has given the standby no chance to retry the lock.
+    let response = ask(&api, "POST", "/api/automations/later/run", Value::Null);
+    assert_eq!(response.status, 503, "{:?}", response.body);
+    assert!(!store.sidecars_root().join(".requests").exists());
     handle.stop();
 }
