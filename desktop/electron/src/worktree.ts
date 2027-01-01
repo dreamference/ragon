@@ -20,6 +20,7 @@ import { devNull, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { replaceFile } from "./durable";
 import { GitError, INTERNAL_IDENTITY, git, gitPatch, printedPath, unfinished } from "./git";
 import * as userFs from "./userfs";
 import { turnRunningIn } from "./worktree-use";
@@ -75,19 +76,33 @@ const pendingCreation = (checkout: string) => path.join(path.dirname(checkout), 
 
 export const isIncomplete = async (checkout: string): Promise<boolean> => (await userFs.present(pendingCreation(checkout))) !== false;
 
-/** Beside a checkout made for a new chat, from before Git makes it until the chat's link is saved (worktree-start.ts, tracker #6463). */
+/** Beside a checkout made for a new chat, from before Git makes it until the chat's link is saved and setup has been launched (worktree-start.ts, tracker #6463). */
 export const startRecord = (checkout: string) => path.join(path.dirname(checkout), `.${path.basename(checkout)}.start`);
 
-/** What the checkout was made for; null when no start waits for its link. */
-export async function readStart(checkout: string): Promise<{ cwd: string; source: string; sourceCwd: string } | null> {
+export interface StartRecord {
+  cwd: string;
+  source: string;
+  sourceCwd: string;
+  /** The selected environment file, only while its setup is pending. */
+  setup?: string;
+}
+
+export function writeStart(checkout: string, start: StartRecord): Promise<void> {
+  return replaceFile(startRecord(checkout), JSON.stringify({ version: 1, ...start }));
+}
+
+/** What the checkout was made for, while there is work left to recover. */
+export async function readStart(checkout: string): Promise<StartRecord | null> {
   const text = await userFs.readText(startRecord(checkout)).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
   if (text === null) return null;
   try {
-    const { version, cwd, source, sourceCwd } = JSON.parse(text);
-    if (version === 1 && [cwd, source, sourceCwd].every((place) => typeof place === "string")) return { cwd, source, sourceCwd };
+    const { version, cwd, source, sourceCwd, setup } = JSON.parse(text);
+    if (version === 1 && [cwd, source, sourceCwd].every((place) => typeof place === "string")) {
+      return { cwd, source, sourceCwd, ...(typeof setup === "string" && setup ? { setup } : {}) };
+    }
   } catch {
     // The app was closed while it wrote the record: Git had not made the checkout yet.
   }
@@ -253,7 +268,7 @@ export interface CreateOptions {
   /** A snapshot whose work goes in on top; the checkout is listed as incomplete until it is in. */
   snapshot?: string;
   /** For a new chat in `folder`: recorded beside the checkout, whose place `reserved` is told first. */
-  start?: { folder: string; reserved: (checkout: string) => void };
+  start?: { folder: string; setup?: string; reserved: (checkout: string) => void };
 }
 
 export interface Created extends ManagedWorktree {
@@ -275,7 +290,7 @@ export async function create(options: CreateOptions): Promise<Created> {
   try {
     if (options.start) {
       options.start.reserved(root);
-      await userFs.writeText(startRecord(root), JSON.stringify({ version: 1, cwd: path.join(root, relative), source: sourceRoot, sourceCwd: options.start.folder }));
+      await writeStart(root, { cwd: path.join(root, relative), source: sourceRoot, sourceCwd: options.start.folder, setup: options.start.setup });
     }
     // The marker must exist before Git can register the worktree and outlive an interrupted population.
     await userFs.writeText(pendingCreation(root), "");

@@ -4021,3 +4021,4 @@
 /runs/6895.sh @dreamference/release
 
 /tests/ask_candidate_browser.py @dreamference/quality
+/runs/7263.sh @dreamference/desktop

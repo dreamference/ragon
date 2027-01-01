@@ -483,7 +483,7 @@ export type CutOffStart = import("../../electron/src/worktree-start").CutOffStar
 
 /** Managed worktrees and hand-off (desktop/electron/src/worktree.ts); `root` is the configured worktree root, null for the default. */
 export const worktrees = {
-  create: (sourceCwd: string, base: string | null, withChanges: boolean, root: string | null, permanent = false, start = false) => send<ManagedWorktree>({ type: "worktree/create", sourceCwd, base, withChanges, root, ...(permanent ? { permanent } : {}), ...(start ? { start } : {}) }),
+  create: (sourceCwd: string, base: string | null, withChanges: boolean, root: string | null, permanent = false, start = false, setup?: string) => send<ManagedWorktree>({ type: "worktree/create", sourceCwd, base, withChanges, root, ...(permanent ? { permanent } : {}), ...(start ? { start, setup } : {}) }),
   bind: (checkout: string, thread: string, gone?: string) => send<void>({ type: "worktree/bind", checkout, thread, ...(gone ? { gone } : {}) }),
   /** The checkouts of new chats whose start was cut off before the link was saved (desktop/electron/src/worktree-start.ts). */
   starts: (root: string | null) => send<CutOffStart[] | null>({ type: "worktree/starts", root }),
@@ -542,8 +542,8 @@ export const writeEnvironment = (project: string, environment: EnvironmentEdit) 
  * Runs a project environment's setup or action in the bottom panel, in `cwd` (the project or one of
  * its worktrees); the main process reads the script from the project. Output arrives as task events.
  */
-export const runTask = (project: string, file: string, action: number | "setup", cwd: string, thread: string | null) =>
-  send<string>({ type: "task/run", project, file, action, cwd, thread });
+export const runTask = (project: string, file: string, action: number | "setup", cwd: string, thread: string | null, startCheckout?: string) =>
+  send<string>({ type: "task/run", project, file, action, cwd, thread, ...(startCheckout ? { startCheckout } : {}) });
 export const stopTask = (id: string) => send<null>({ type: "task/stop", id });
 export const openTerminal = (dir: string) => send<null>({ type: "open/terminal", dir });
 export const openFolder = (dir: string) => send<null>({ type: "open/folder", dir });

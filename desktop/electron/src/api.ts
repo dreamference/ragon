@@ -101,7 +101,7 @@ export type FromView =
   | { type: "git/push"; root: string; force: boolean; thread: string | null }
   | { type: "git/pull-request"; root: string; thread: string | null }
   /** Managed worktrees and hand-off (worktree.ts); `root` is the worktree root from the agent's config. */
-  | { type: "worktree/create"; sourceCwd: string; base: string | null; withChanges: boolean; root: string | null; permanent?: boolean; start?: boolean }
+  | { type: "worktree/create"; sourceCwd: string; base: string | null; withChanges: boolean; root: string | null; permanent?: boolean; start?: boolean; setup?: string }
   | { type: "worktree/bind"; checkout: string; thread: string; gone?: string }
   /** New chats in new worktrees (worktree-start.ts): the ones that were cut off, and the one a window takes up or ends. */
   | { type: "worktree/starts"; root: string | null }
@@ -131,7 +131,7 @@ export type FromView =
    * by the environment's file and the action's index; the script is read from the project here,
    * never taken from the page. Refused at /airgapped on.
    */
-  | { type: "task/run"; project: string; file: string; action: number | "setup"; cwd: string; thread: string | null }
+  | { type: "task/run"; project: string; file: string; action: number | "setup"; cwd: string; thread: string | null; startCheckout?: string }
   | { type: "task/stop"; id: string }
   /** The chat header's Open: a terminal or the file manager in the thread's folder. */
   | { type: "open/terminal"; dir: string }

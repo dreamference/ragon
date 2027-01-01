@@ -923,7 +923,7 @@ export function createMessageHandler({
 }: MessageHandlerContext) {
   let editors: Editor[] | null = null;
   const worktreeCleanup = new WorktreeCleanup();
-  const worktreeStarts = new WorktreeStarts();
+  const worktreeStarts = new WorktreeStarts(prefs);
   /** The worktree root the page read from the agent's config, or `$CODEX_HOME/worktrees`. */
   const worktreeRoot = (root: string | null) => {
     if (root) return worktree.checkWorktreeRoot(root);
@@ -1370,7 +1370,7 @@ export function createMessageHandler({
       case "worktree/create": {
         const root = worktreeRoot(message.root);
         const options = { sourceCwd: await folder(message.sourceCwd), base: message.base, withChanges: Boolean(message.withChanges), worktreeRoot: root, permanent: message.permanent === true };
-        return message.start ? worktreeStarts.create(options, message.sourceCwd, own) : worktree.create(options);
+        return message.start ? worktreeStarts.create(options, message.sourceCwd, own, typeof message.setup === "string" ? message.setup : undefined) : worktree.create(options);
       }
       case "worktree/bind":
         return worktree.bindThread(await git.checkRoot(message.checkout), message.thread, message.gone);
@@ -1550,7 +1550,11 @@ export function createMessageHandler({
         }
         await offline(message.thread, "a project's own script (nothing sandboxes it)", cwd);
         const label = message.action === "setup" ? `Setup: ${environment.name}` : environment.actions[Number(message.action)].name;
-        return tasks.run(label, script, cwd);
+        const launch = () => tasks.run(label, script, cwd);
+        if (message.action === "setup" && typeof message.startCheckout === "string") {
+          return worktreeStarts.runSetup(message.startCheckout, own, message.project, message.file, message.cwd, launch);
+        }
+        return launch();
       }
       case "task/stop":
         tasks.stop(message.id);

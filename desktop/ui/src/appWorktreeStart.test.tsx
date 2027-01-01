@@ -136,6 +136,7 @@ async function open(beforeBind?: (checkout: string) => Promise<void>): Promise<v
       return tasks.run("Setup", setupScript, message.cwd);
     }
     if (message.type === "app/home") return path.join(dir, "elsewhere");
+    if (message.type === "terminal/list") return [];
     if (message.type === "folder/check") return fs.existsSync(String(message.dir));
     if (message.type === "project/knowledge-list") return [];
     if (message.type.startsWith("cloud/")) return { enabled: false, environments: [], tasks: [], cursor: null };
@@ -160,7 +161,7 @@ async function open(beforeBind?: (checkout: string) => Promise<void>): Promise<v
     if (message.type === heldBack) return new Promise(() => {});
     if (message.type === "worktree/bind") await beforeBind?.(String(message.checkout));
     return undefined;
-  });
+  }, prefsStore);
   window.location.hash = "#work";
   vi.resetModules();
   const { App } = await import("./App");
@@ -233,7 +234,7 @@ describe("a new chat in a new worktree that is cut off before its link is saved"
     await linked("chat-2", startedIn[0]);
   });
 
-  it.fails("#7263: Recover finds a cut-off start after the worktree root changes", async () => {
+  it("#7263: Recover finds a cut-off start after the worktree root changes", async () => {
     starting = "hangs";
     await open();
     await firstMessage();
@@ -247,7 +248,7 @@ describe("a new chat in a new worktree that is cut off before its link is saved"
     await linked("chat-2", checkout);
   });
 
-  it.fails("#7263: Recover offers to run the selected setup once", async () => {
+  it("#7263: Recover offers to run the selected setup once", async () => {
     withSetup = true;
     starting = "hangs";
     await open();
@@ -280,8 +281,11 @@ describe("a new chat in a new worktree that is cut off before its link is saved"
     await vi.waitFor(() => expect(fs.readFileSync(output, "utf8").trim()).toBe("setup"));
     await vi.waitFor(() => expect(host.textContent).not.toContain("Run setup"));
     await quit();
+    const scans = sent.filter(({ type }) => type === "worktree/starts").length;
     await open();
-    await vi.waitFor(() => expect(sent.filter(({ type }) => type === "task/run")).toHaveLength(1));
+    await vi.waitFor(() => expect(sent.filter(({ type }) => type === "worktree/starts").length).toBeGreaterThan(scans));
+    await settled();
+    expect(sent.filter(({ type }) => type === "task/run")).toHaveLength(1);
     expect(host.textContent).not.toContain("Run setup");
     expect(fs.readFileSync(output, "utf8").trim()).toBe("setup");
   });

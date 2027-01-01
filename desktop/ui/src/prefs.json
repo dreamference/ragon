@@ -41,6 +41,10 @@
         "split"
       ]
     },
+    "worktreeStartRoots": {
+      "default": [],
+      "type": "strings"
+    },
     "worktreeThreads": {
       "default": {},
       "type": "object"

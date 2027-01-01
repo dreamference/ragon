@@ -7,6 +7,7 @@ import path from "node:path";
 
 import * as git from "../../electron/src/git";
 import * as userFs from "../../electron/src/userfs";
+import type { Prefs } from "../../electron/src/prefs";
 import type { SendQueueMessage } from "../../electron/src/send-queue";
 import { WindowHub } from "../../electron/src/windows";
 import * as worktree from "../../electron/src/worktree";
@@ -50,9 +51,9 @@ export let hub: WindowHub;
 export const page = { id: "1", has: null as boolean | null };
 
 /** `worktreeHome`: where `worktree/create` puts checkouts when the page names no root. `first` may answer before the real code. */
-export function installMain(worktreeHome: string | null, other: Other = () => undefined, first: (message: Sent) => unknown = () => undefined): void {
+export function installMain(worktreeHome: string | null, other: Other = () => undefined, first: (message: Sent) => unknown = () => undefined, prefs?: Prefs): void {
   const rootOf = (given: unknown) => (typeof given === "string" && given ? worktree.checkWorktreeRoot(given) : worktree.defaultRoot(worktreeHome ?? ""));
-  const starts = new WorktreeStarts();
+  const starts = new WorktreeStarts(prefs);
   const starter = { isDestroyed: () => false };
   const checked = async (root: unknown) => git.checkRoot(root);
   window.ragonWindowType = "electron";
@@ -104,12 +105,16 @@ export function installMain(worktreeHome: string | null, other: Other = () => un
         case "editors/list": return [];
         case "worktree/create": {
           const options = { sourceCwd: text("sourceCwd"), base: message.base as string | null, withChanges: Boolean(message.withChanges), worktreeRoot: rootOf(message.root), permanent: message.permanent === true };
-          return message.start ? starts.create(options, text("sourceCwd"), starter) : worktree.create(options);
+          return message.start ? starts.create(options, text("sourceCwd"), starter, message.setup as string | undefined) : worktree.create(options);
         }
         case "worktree/bind": return worktree.bindThread(await checked(message.checkout), text("thread"), message.gone as string | undefined);
         case "worktree/starts": return starts.list(rootOf(message.root));
         case "worktree/start":
           return message.operation === "resume" ? starts.resume(text("checkout"), starter) : starts.end(text("checkout"), message.operation === "linked");
+        case "task/run":
+          return typeof message.startCheckout === "string"
+            ? starts.runSetup(message.startCheckout, starter, text("project"), text("file"), text("cwd"), () => other(message))
+            : other(message);
         case "worktree/handoff": return worktree.handOff(message.direction === "toLocal" ? "toLocal" : "toWorktree",
           message.worktree === null ? null : text("worktree"), text("local"), rootOf(message.root), text("thread"), async link => {
             const saved = await answer({ type: "prefs/read" }) as { worktreeThreads?: object } | null;
