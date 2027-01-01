@@ -75,7 +75,6 @@ def test_subnets_are_routed_and_the_firewall_logs_what_it_drops() -> None:
     assert sorted(tcp, key=str) == sorted(expected, key=str)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5515: multicast passes between the site's parts")
 def test_multicast_does_not_pass_between_two_computers_of_one_subnet() -> None:
     seen = probe("multicast")
 

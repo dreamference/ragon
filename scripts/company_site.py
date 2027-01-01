@@ -13,8 +13,9 @@ The site is one router with a subnet on each of its interfaces:
     services  primary             the Ragon primary
     nodes     node                a node of that primary
 
-The router passes only the flows in FLOWS and drops the rest. Each drop is one JSON line in
-/run/site/drops.jsonl: the rule, both addresses, the protocol and the port.
+The router passes only the flows in FLOWS and drops the rest. Multicast does not pass at all, not
+even between two computers of one subnet, so nothing is found by mDNS. Each drop is one JSON line in
+/run/site/drops.jsonl: the rule, both addresses, the protocol and the port. There is no IPv6.
 
 COMMAND itself has no network. It starts a program in a part with `ip netns exec PART PROGRAM`. It
 runs as user 0 of its own user namespace, which is the calling user outside: files it writes stay,
@@ -104,7 +105,7 @@ def add_part(name: str) -> None:
 
 
 def rules() -> str:
-    """The router's rules: what FLOWS names and the answers to it pass, the rest is logged and dropped."""
+    """The rules: what FLOWS names and the answers to it pass; the rest and multicast are logged and dropped."""
     allowed = "\n".join(
         f"ip saddr {f'{SUBNETS[source]}.0/24' if source in SUBNETS else PARTS[source][1]} "
         f"ip daddr {PARTS[target][1]} tcp dport {port} accept"
@@ -121,6 +122,13 @@ table ip site {{
     chain router {{
         type filter hook input priority 0; policy drop;
         log prefix "router" group {LOG_GROUP} queue-threshold 1 drop
+    }}
+}}
+table bridge site {{
+    chain forward {{
+        type filter hook forward priority 0; policy accept;
+        ether type ip meta pkttype multicast log prefix "multicast" group {LOG_GROUP} queue-threshold 1 drop
+        meta pkttype multicast drop
     }}
 }}
 """
