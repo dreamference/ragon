@@ -656,7 +656,6 @@ async fn a_listener_that_ends_is_replaced_soon() {
 
 /// A pending host lookup must not delay replacing a listener whose connection ended.
 #[tokio::test]
-#[ignore = "bug #7201"]
 async fn a_listener_that_ends_during_a_slow_host_lookup_is_replaced_soon() {
     let mut node = Node::settled().await;
     let (release, held) = oneshot::channel();

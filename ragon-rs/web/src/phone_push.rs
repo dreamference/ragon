@@ -487,6 +487,27 @@ where
 /// A running listener; dropped, it stops. The flag says whether its app-server ever answered.
 struct Listening(tokio::task::JoinHandle<()>, Arc<AtomicBool>);
 
+impl Listening {
+    fn start(server: &Arc<Server>, host: &Option<String>, ended: &Arc<tokio::sync::Notify>) -> Self {
+        let (server, host, ended) = (server.clone(), host.clone(), ended.clone());
+        let heard = Arc::new(AtomicBool::new(false));
+        let answered = heard.clone();
+        Self(tokio::spawn(async move {
+            match &host {
+                None => if let Ok(stream) = server.app_server.connect_once().await {
+                    listen_to(server, None, stream, &heard).await;
+                },
+                Some(id) => if let Ok(stream) = phone_hosts::connect(&server, id).await {
+                    listen_to(server, host, stream, &heard).await;
+                },
+            }
+            if heard.load(Ordering::Relaxed) {
+                ended.notify_one();
+            }
+        }), answered)
+    }
+}
+
 impl Drop for Listening {
     fn drop(&mut self) {
         self.0.abort();
@@ -512,7 +533,11 @@ pub(crate) async fn listen(server: Arc<Server>) {
     // When it was switched on, or last lost a connection; when the browsers were last asked about.
     let (mut soon_from, mut checked) = (None::<Instant>, None::<Instant>);
     let mut checking = None::<tokio::task::JoinHandle<()>>;
-    loop {
+    let lost = || async {
+        ended.notified().await;
+        tokio::time::sleep(SOON).await;
+    };
+    'watch: loop {
         let on = wanted();
         if on && !was_on {
             (soon_from, checked) = (Some(Instant::now()), None);
@@ -535,10 +560,25 @@ pub(crate) async fn listen(server: Arc<Server>) {
             // A task of its own, left to finish when its answer is not waited for: it may be renewing
             // this node's sign-in, which cut short would be lost.
             let asking = server.clone();
-            let asked = tokio::spawn(async move { phone_hosts::linked(&asking).await });
-            let linked = tokio::select! {
-                linked = asked => linked.unwrap_or_else(|err| Err(err.to_string())),
-                () = &mut switched => continue,
+            let mut asked = tokio::spawn(async move { phone_hosts::linked(&asking).await });
+            let linked = loop {
+                tokio::select! {
+                    linked = &mut asked => break linked.unwrap_or_else(|err| Err(err.to_string())),
+                    () = &mut switched => continue 'watch,
+                    () = lost() => {
+                        if !wanted() || server.push.devices().is_empty() {
+                            continue 'watch;
+                        }
+                        // A previously connected host can retry while the lookup is pending.
+                        // Connecting still checks that the host is linked now.
+                        for (host, task) in &mut listening {
+                            if task.0.is_finished() && task.1.load(Ordering::Relaxed) {
+                                *task = Listening::start(&server, host, &ended);
+                                soon_from = Some(Instant::now());
+                            }
+                        }
+                    }
+                }
             };
             if !wanted() || server.push.devices().is_empty() {
                 was_on = false;
@@ -561,34 +601,15 @@ pub(crate) async fn listen(server: Arc<Server>) {
                 if listening.contains_key(&host) {
                     continue;
                 }
-                let (server, named, ended) = (server.clone(), host.clone(), ended.clone());
-                let heard = Arc::new(AtomicBool::new(false));
-                let answered = heard.clone();
-                listening.insert(host, Listening(tokio::spawn(async move {
-                    match &named {
-                        None => if let Ok(stream) = server.app_server.connect_once().await {
-                            listen_to(server, None, stream, &heard).await;
-                        },
-                        Some(host) => if let Ok(stream) = phone_hosts::connect(&server, host).await {
-                            listen_to(server, named, stream, &heard).await;
-                        },
-                    }
-                    if heard.load(Ordering::Relaxed) {
-                        ended.notify_one();
-                    }
-                }), answered));
+                listening.insert(host.clone(), Listening::start(&server, &host, &ended));
             }
         } else {
             listening.clear();
         }
         let pace = if soon_from.is_some_and(|at| at.elapsed() < SOON_FOR) { SOON } else { LOOK_EVERY };
-        let lost = async {
-            ended.notified().await;
-            tokio::time::sleep(SOON).await;
-        };
         tokio::select! {
             _ = tokio::time::sleep(pace) => {}
-            () = lost => {}
+            () = lost() => {}
             () = &mut switched => {}
             _ = server.push.changed.notified() => {}
         }
