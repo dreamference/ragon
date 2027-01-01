@@ -396,6 +396,8 @@
 /runs/4875.sh                                   @dreamference/release
 /runs/5137.sh                                    @dreamference/release
 /runs/5356.ps1                                   @dreamference/release
+/runs/5370.ps1                                   @dreamference/release
+/tests/test_install_ps1_signature.py             @dreamference/release
 /runs/4869.sh                                   @dreamference/release
 /install.ps1                                    @dreamference/release
 /tests/windows/install-fit.tests.ps1             @dreamference/release

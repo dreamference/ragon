@@ -21,7 +21,7 @@ $Pieces = @($Tree.EndBlock.Statements | Where-Object {
 Check "install.ps1 has the functions under test" $Pieces.Count 2
 Invoke-Expression ($Pieces -join "`n")
 
-$Keygen = Join-Path $env:SystemRoot "System32\OpenSSH\ssh-keygen.exe"
+$Keygen = if ($env:SystemRoot) { Join-Path $env:SystemRoot "System32\OpenSSH\ssh-keygen.exe" } else { "ssh-keygen" }
 $Held = New-Object System.Collections.ArrayList
 # A user's TEMP may hold spaces and characters cmd.exe reads as its own.
 $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon %OS% signature & (" + [guid]::NewGuid().ToString("N") + ") 5%")
@@ -54,6 +54,17 @@ try {
     Check "a missing signature is refused" (Test-Signature $Keygen $Signers "ragon-release" "$Temp\none.sig" $Sums) $false
     $Written = try { [IO.File]::AppendAllText($Sums, "x"); $true } catch { $false }
     Check "nobody can write the file that was checked" $Written $false
+
+    # The ssh-keygen of Windows never returns for a signed file over 8192 bytes (#5370).
+    $Long = Join-Path $Temp "long"
+    [IO.File]::WriteAllText($Long, (("0" * 64) + "  a-file`n") * 400)
+    $Process = Start-Process -FilePath $Keygen -ArgumentList "-q -Y sign -f `"$Key`" -n ragon-release `"$Long`"" -NoNewWindow -Wait -PassThru
+    Check "a list of $((Get-Item -LiteralPath $Long).Length) bytes is signed" $Process.ExitCode 0
+    $LongChanged = Join-Path $Temp "long-changed"
+    [IO.File]::WriteAllText($LongChanged, [IO.File]::ReadAllText($Long) + "x")
+    foreach ($File in $Long, $LongChanged) { Lock-File $File }
+    Check "the long list passes" (Test-Signature $Keygen $Signers "ragon-release" "$Long.sig" $Long) $true
+    Check "the long list, changed at its end, is refused" (Test-Signature $Keygen $Signers "ragon-release" "$Long.sig" $LongChanged) $false
 } finally {
     foreach ($Stream in $Held) { $Stream.Dispose() }
     Remove-Item -LiteralPath $Temp -Recurse -Force
