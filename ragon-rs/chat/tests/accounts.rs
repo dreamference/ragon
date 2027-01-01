@@ -786,7 +786,6 @@ async fn a_typed_yes_on_discord_never_falls_through_to_an_older_approval() {
 
 /// `/whoami` names the account and the node of a paired chat; a chat nobody paired is told how to pair.
 #[tokio::test]
-#[ignore = "bug #6950: the fixed wait misses replies when primary validation is slow"]
 async fn whoami_names_the_account_and_node_of_the_chat_that_asks() {
     let mut rig = rig("whoami-named", Some("ada"), &BOUND, ok_script(), |_| {});
     // Simulate a slow primary using the same validation request as a normal pairing.
@@ -801,14 +800,6 @@ async fn whoami_names_the_account_and_node_of_the_chat_that_asks() {
     for chat in ["matrix:!a:x", "matrix:!b:x", "matrix:!nobody:x"] {
         rig.inbound.send(text(chat, "/whoami")).unwrap();
     }
-    pause(400).await;
-    let replies: Vec<(String, String)> = all(&mut rig.matrix)
-        .into_iter()
-        .filter_map(|out| match out {
-            Outbound::Notice { chat, text } => Some((chat, text)),
-            _ => None,
-        })
-        .collect();
     let expected = [
         ("matrix:!a:x", "Paired to ada on node-one".to_string()),
         ("matrix:!b:x", "Paired to bob on node-one".to_string()),
@@ -817,6 +808,17 @@ async fn whoami_names_the_account_and_node_of_the_chat_that_asks() {
             "This matrix chat is not paired to a Ragon account. On a machine where you are signed in to Ragon, run `ragon pair matrix`, then send me the code it shows.".to_string(),
         ),
     ];
+    let mut replies = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while replies.len() < expected.len() {
+            let out = rig.matrix.recv().await.expect("Matrix output closed before all /whoami replies");
+            if let Outbound::Notice { chat, text } = out {
+                replies.push((chat, text));
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for the three /whoami replies");
     assert_eq!(replies, expected.map(|(chat, text)| (chat.to_string(), text)));
 }
 
