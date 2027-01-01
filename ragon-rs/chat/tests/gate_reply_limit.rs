@@ -28,7 +28,6 @@ async fn gate(reply: Value, chunked: bool) -> Primary {
 }
 
 #[tokio::test]
-#[ignore = "bug #7029"]
 async fn a_pairing_reply_is_read_up_to_a_limit_for_every_messenger() {
     let mut taken = Vec::new();
     for chunked in [false, true] {
@@ -44,7 +43,6 @@ async fn a_pairing_reply_is_read_up_to_a_limit_for_every_messenger() {
 }
 
 #[tokio::test]
-#[ignore = "bug #7029"]
 async fn the_list_of_bindings_is_read_up_to_a_limit() {
     for chunked in [false, true] {
         let primary = gate(json!({ "bindings": [], "pad": "a".repeat(17 * MIB) }), chunked).await;

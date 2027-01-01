@@ -23,6 +23,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::telegram::{REPLY_LIMIT, read_up_to};
+
 /// The chat kinds a pairing code can be for (the primary checks the same list).
 pub const KINDS: [&str; 6] = ["telegram", "discord", "matrix", "kakao", "wechat", "wecom"];
 
@@ -857,7 +859,7 @@ impl Primary {
             return Err(Refused::Unreachable);
         }
         let body = json!({ "code": code, "chat_kind": kind, "chat_identity": identity });
-        let mut response = self
+        let response = self
             .client_for(kind == crate::kakao::ADAPTER)?
             .post(format!("{}/ragon/v1/bindings/redeem", self.gate))
             .bearer_auth(&self.service_key)
@@ -866,19 +868,8 @@ impl Primary {
             .await
             .map_err(|_| Refused::Unreachable)?;
         let status = response.status();
-        let value: Value = if matches!(kind, "wecom" | "wechat" | crate::kakao::ADAPTER) {
-            if response.content_length().is_some_and(|len| len > MAX_REDEEM_REPLY as u64) {
-                return Err(Refused::Unreachable);
-            }
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(|_| Refused::Unreachable)? {
-                if chunk.len() > MAX_REDEEM_REPLY - bytes.len() { return Err(Refused::Unreachable); }
-                bytes.extend_from_slice(&chunk);
-            }
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        } else {
-            response.json().await.unwrap_or(Value::Null)
-        };
+        let Ok(Some(bytes)) = read_up_to(response, MAX_REDEEM_REPLY as u64).await else { return Err(Refused::Unreachable) };
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         if status.is_success() {
             let field = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
             return match (field("username"), field("key")) {
@@ -931,7 +922,9 @@ impl Primary {
         if !response.status().is_success() {
             return Err(Refused::Unreachable);
         }
-        let value: Value = response.json().await.map_err(|_| Refused::Unreachable)?;
+        // The gate caps no user's bindings: the list has the larger limit.
+        let Ok(Some(bytes)) = read_up_to(response, REPLY_LIMIT).await else { return Err(Refused::Unreachable) };
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| Refused::Unreachable)?;
         let text = |item: &Value, name: &str| item.get(name).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).unwrap_or_default();
         Ok(value
             .get("bindings")
