@@ -148,6 +148,42 @@ def test_a_node_restore_on_a_full_disk_puts_the_files_back(
     assert names(live) == ["node.toml", "primary.key"]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6831: an atomic update can split the snapshot copies")
+def test_a_node_snapshot_keeps_one_revision_for_full_disk_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live = tmp_path / "live"
+    live.mkdir()
+    advertise = live / "node.toml"
+    advertise.write_bytes(b"before the snapshot")
+    advertise.chmod(0o600)
+    pending = live / "pending"
+    pending.write_bytes(b"concurrent update")
+    pending.chmod(0o600)
+    monkeypatch.setattr(MovePrimary, "paths", classmethod(lambda _cls: {"advertise": advertise}))
+    inputs = {"move": "0123456789abcdef", "files": ["advertise"]}
+    snapshot = MovePrimary.copy_dir(inputs) / "advertise"
+    replace = Path.replace
+
+    def replace_and_update(path, target):
+        result = replace(path, target)
+        if target == snapshot:
+            replace(pending, advertise)
+        return result
+
+    with monkeypatch.context() as updating:
+        updating.setattr(Path, "replace", replace_and_update)
+        assert MovePrimary.node_snapshot(inputs)["ok"]
+    assert advertise.read_bytes() == b"concurrent update"
+    advertise.write_bytes(b"changed by the move")
+
+    with monkeypatch.context() as full:
+        fill_the_disk(full)
+        assert MovePrimary.node_restore(inputs)["ok"]
+    assert advertise.read_bytes() == b"before the snapshot"
+    assert advertise.stat().st_mode & 0o777 == 0o600
+
+
 def test_a_sealed_move_leaves_no_copy_behind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
