@@ -2594,6 +2594,38 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "");
     }
 
+    /// A linked home stays refused; the refusal says so and how to go on.
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "bug #6159: the refusal does not say that the home folder is a link")]
+    fn a_linked_home_is_refused_with_the_reason_and_the_setting_that_helps() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap().join("real-home");
+        std::fs::create_dir(&real).unwrap();
+        let home = dir.path().join("home");
+        std::os::unix::fs::symlink(&real, &home).unwrap();
+        let scope = make_scope(Some("thr-link"), Some("turn-1"));
+        let target = validate_navigation_url("http://127.0.0.1:8080/").unwrap();
+        let evaluate = |home: &std::path::Path| {
+            OriginGate::with_airgap_reader(home.to_path_buf(), dir.path().join("requirements.toml"), |_| {
+                ragon_airgapped::Level::Off
+            })
+            .evaluate_with(&target, &scope, || true, |_| unreachable!())
+        };
+
+        let OriginVerdict::Deny { reason: OriginDenyReason::ConfigError, message } = evaluate(&home) else {
+            panic!("a linked home was accepted");
+        };
+        assert!(message.starts_with("could not read saved browser origin policy"), "{message}");
+        assert!(
+            message.contains(&format!("{} is a link", home.display()))
+                && message.contains(&format!("CODEX_HOME to {}", real.display())),
+            "bug #6159: the refusal does not say that the home folder is a link: {message}"
+        );
+        // The way out it names works.
+        assert!(matches!(evaluate(&real), OriginVerdict::Allow(_)));
+    }
+
     // Regression tests lifted from the red-team pass (RT-01, RT-02).
     fn rt_visit(gate: &OriginGate, url: &str) -> (OriginVerdict, bool) {
         let asked = std::cell::Cell::new(false);
