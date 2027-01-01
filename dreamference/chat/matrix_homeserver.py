@@ -349,7 +349,13 @@ class MatrixHomeserver:
         unit = pathlib.Path(cls.unit_dir()) / TLS_SERVICE_UNIT
         if not unit.exists() and not unit.is_symlink():
             state = cls._run(
-                ["systemctl", "--user", "show", "--property=LoadState,ActiveState", TLS_SERVICE_UNIT],
+                [
+                    "systemctl",
+                    "--user",
+                    "show",
+                    "--property=LoadState,ActiveState",
+                    TLS_SERVICE_UNIT,
+                ],
                 timeout=60,
             )
             if state.returncode == 0 and set(state.stdout.splitlines()) == {
