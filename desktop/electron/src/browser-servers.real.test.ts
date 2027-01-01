@@ -62,8 +62,7 @@ class Window {
 
   async close(): Promise<void> {
     if (!this.server.running) return;
-    this.server.stop();
-    await this.end;
+    await this.server.stop();
   }
 
   /** Starts a chat in `cwd` as Work does for a first message that names the browser, and says `text` in it. */
@@ -160,7 +159,7 @@ describe.skipIf(!ragon)("the browser mention with several app-servers in one hom
   }), 180_000);
 
   // bug #4708: the fixture must wait for the real child to close before removing its home.
-  it.fails("waits for the desktop child to close during cleanup", () => inHome(true, async () => {
+  it("waits for the desktop child to close during cleanup", () => inHome(true, async () => {
     const window = await desktop();
     const stop = vi.spyOn(window.server, "stop");
     const closing = window.close();

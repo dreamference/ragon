@@ -3,9 +3,12 @@
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 4708 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
-require_kit
+if [[ -n ${RUN_KIT:-} ]]; then
+    require_kit
+    RAGON_REAL_BIN=$(linux_launcher)
+fi
+test -x "${RAGON_REAL_BIN:?set RUN_KIT or name a real launcher in RAGON_REAL_BIN}"
 export RAGON_REAL_BIN RAGON_BIN RAGON_REQUIRE_REAL=1 RAGON_RELEASE_GATE=1
-RAGON_REAL_BIN=$(linux_launcher)
 RAGON_BIN=$RAGON_REAL_BIN
 copy_source desktop ragon-rs/web contracts website/src/languages.json
 cd "$fixture/source/desktop/electron"
