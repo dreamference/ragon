@@ -34,15 +34,15 @@ def hour(clients, mode, url, device, journal):
                 if load.done():
                     load.result()
                 raise TimeoutError("load did not warm up")
-            start = time.monotonic()
+            start = time.perf_counter()
             for index in range(SECONDS + 1):
-                time.sleep(max(0, start + index - time.monotonic()))
+                time.sleep(max(0, start + index - time.perf_counter()))
                 if load and load.done():
                     load.result()
                     raise ValueError("load ended during sampled hour")
                 with request(url, "/rpc/Switch.GetStatus?id=0", timeout=2) as reply:
                     reading = json.load(reply)
-                at, utc = time.monotonic(), time.time()
+                at, utc = time.perf_counter(), time.time()
                 watts = reading["apower"]
                 if not (
                     reading["output"] is True

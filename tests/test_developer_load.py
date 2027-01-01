@@ -181,7 +181,6 @@ def test_curve_entrypoint_counts_every_turn_and_refuses_retry(endpoint, rig, tmp
         summarize.seats([*rows, rows[0]])
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7176: fast turns can fit in one monotonic tick")
 def test_a_turn_within_one_coarse_clock_tick_has_a_valid_receipt(endpoint, monkeypatch):
     """The replay and receipt validator keep the timing of a real HTTP stream."""
     monkeypatch.syspath_prepend(str(KIT))
