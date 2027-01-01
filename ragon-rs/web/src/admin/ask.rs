@@ -3065,7 +3065,7 @@ mod tests {
         for asked in ["Use the `status` action.", "Use `status`.", "Use the action `status`.", "Use the status action.", "Use the \u{201c}status\u{201d} action.", "Use the **status** action."] {
             assert_eq!(said(asked), "Use the Dashboard page.", "{asked}");
         }
-        assert_eq!(said("Run `logs`."), "Run \u{201c}Tail the model server Docker container logs\u{201d}.");
+        assert_eq!(said("Run `logs`."), "Run \u{201c}Tail server logs, inspect MCP logs or prune closed log archives\u{201d}.");
         let first_run = said("Run the `init` command.");
         assert!(first_run.starts_with("Run \u{201c}First run:") && !first_run.contains("init"), "{first_run}");
         // The same words in prose, in a command line and as another thing's name.
