@@ -250,7 +250,7 @@ def node_addons(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, bytes, b
         source.write_text(
             "#include <node.h>\n"
             f"#define FIXTURE_ABI {version}\n"
-            "static void Init(v8::Local<v8::Object>) {}\n"
+            "static void Init(v8::Local<v8::Object>, v8::Local<v8::Value>, void*) {}\n"
             "static node::node_module fixture = {FIXTURE_ABI, 0, nullptr, __FILE__, "
             'reinterpret_cast<node::addon_register_func>(Init), nullptr, "fixture", nullptr, nullptr};\n'
             "__attribute__((constructor)) static void Register() { node_module_register(&fixture); }\n",
