@@ -3443,20 +3443,51 @@ pub(crate) mod tests {
         assert_eq!(ran_with(&wt, &env, &names), Vec::<String>::new());
     }
 
+    /// Runs what the sandbox would run, and keeps what it prints.
+    struct Inside(RefCell<String>);
+    impl Runner for Inside {
+        fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
+            let mut inner = spec.clone();
+            if spec.argv[0] == "ragon" {
+                let start = spec.argv.iter().position(|a| a == "--").unwrap() + 1;
+                inner.argv.drain(..start);
+            }
+            self.0.borrow_mut().push_str(&format!("run {}\n", inner.argv[0]));
+            let out = crate::exec::SystemRunner.run(&inner)?;
+            self.0.borrow_mut().push_str(&out.output);
+            Ok(out)
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #6128: the findings at HEAD are asked of `sh`"]
+    fn the_findings_at_head_come_without_a_posix_shell() {
+        let (w, env, _) = repository("baseline", &[], |main| {
+            put(main, "src/b.py", "src/b.py:3:1: E501 caf\u{e9}\n");
+        });
+        put(&w.wt, "src/b.py", "src/b.py:3:1: F401 of the edit\n");
+        // In place of `ruff`, what prints the file it is given: its text is a finding. Its first word
+        // is `check`, which a shell takes for the script to run.
+        let ruff = if cfg!(windows) {
+            put(&w.wt, "ruff.cmd", "@echo %*\r\n@findstr \"^\"\r\n");
+            w.wt.join("ruff.cmd").display().to_string().replace(r"\\?\", "")
+        } else {
+            put(&w.wt, "check", "echo \"check $*\"\ncat\n");
+            "/bin/sh".to_string()
+        };
+        let inside = Inside(RefCell::default());
+        let of = |path: &str| ruff_baseline(&inside, &env, &w.wt, &ruff, path).unwrap();
+        let found: Vec<String> = of("src/b.py").into_iter().map(|(key, _)| key).collect();
+        assert_eq!(found, ["src/b.py:E501 caf\u{e9}"]);
+        assert!(inside.0.borrow().contains("check --output-format=concise --stdin-filename src/b.py -"));
+        put(&w.wt, "src/new.py", "src/new.py:1:1: F401 of the edit\n");
+        assert!(of("src/new.py").is_empty());
+        assert!(!inside.0.borrow().contains("run sh\n"), "Windows has no `sh`");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_quote_in_a_file_name_is_part_of_the_name() {
-        /// Runs what the sandbox would run, and keeps what it prints.
-        struct Inside(RefCell<String>);
-        impl Runner for Inside {
-            fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
-                let start = spec.argv.iter().position(|a| a == "--").unwrap() + 1;
-                let argv: Vec<&str> = spec.argv[start..].iter().map(String::as_str).collect();
-                let out = crate::exec::SystemRunner.run(&RunSpec::new(&argv, &spec.cwd, 30))?;
-                self.0.borrow_mut().push_str(&out.output);
-                Ok(out)
-            }
-        }
         let name = "src/it's.py";
         let (w, env, _) = repository("quote", &[name], |_| {});
         let inside = Inside(RefCell::default());

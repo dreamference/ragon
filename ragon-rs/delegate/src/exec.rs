@@ -392,6 +392,10 @@ fn sandbox_prefix(ragon_bin: &str, worktree: &Path) -> Vec<String> {
 /// `argv` wrapped to run in [`sandbox_prefix`]'s sandbox, starting in `dir` (the worktree or a
 /// folder inside it). There is no host fallback: when the sandbox cannot start, the run fails.
 pub fn sandboxed(ragon_bin: &str, worktree: &Path, dir: &Path, argv: &[String]) -> Vec<String> {
+    sandboxed_on(cfg!(windows), ragon_bin, worktree, dir, argv)
+}
+
+fn sandboxed_on(_windows: bool, ragon_bin: &str, worktree: &Path, dir: &Path, argv: &[String]) -> Vec<String> {
     let mut out = sandbox_prefix(ragon_bin, worktree);
     out.extend(["sh", "-c", "cd \"$1\" && shift && exec \"$@\"", "sh"].map(String::from));
     out.push(dir.display().to_string());
@@ -413,12 +417,17 @@ pub fn sandbox_env() -> Vec<(String, String)> {
     ]
 }
 
+/// The words of a command that does nothing and succeeds.
+fn nothing_on(_windows: bool) -> Vec<String> {
+    vec!["true".into()]
+}
+
 /// Checks that the sandbox starts here (`true` inside it). `Err` means nothing may run: a test
 /// that cannot be sandboxed is refused, never run on the host. `bwrap` needs the AppArmor
 /// profile `ragon-admin host setup` installs.
 pub fn sandbox_check(runner: &dyn Runner, ragon_bin: &str, worktree: &Path) -> Result<(), String> {
     let mut argv = sandbox_prefix(ragon_bin, worktree);
-    argv.push("true".into());
+    argv.extend(nothing_on(cfg!(windows)));
     let mut spec = RunSpec::new(&[], worktree, 60);
     spec.argv = argv;
     let refused = |why: String| {
@@ -1029,7 +1038,8 @@ pub(crate) mod tests {
 
     #[test]
     fn sandboxed_commands_start_in_their_folder_inside_the_workspace_sandbox() {
-        let argv = sandboxed("ragon", Path::new("/w"), Path::new("/w/crate"), &["/bin/cargo".into(), "test".into(), "x".into()]);
+        let words = ["/bin/cargo".into(), "test".into(), "x".into()];
+        let argv = sandboxed_on(false, "ragon", Path::new("/w"), Path::new("/w/crate"), &words);
         assert_eq!(
             argv,
             [
@@ -1038,6 +1048,54 @@ pub(crate) mod tests {
             ]
         );
         assert!(sandbox_env().iter().any(|(k, v)| k == "CARGO_NET_OFFLINE" && v == "true"));
+    }
+
+    #[test]
+    #[ignore = "bug #6128: on Windows the sandbox is asked for `true` and `sh`"]
+    fn on_windows_the_sandbox_is_asked_for_windows_own_programs() {
+        let words = [r"C:\it's\cargo.exe".into(), "test".into(), "x y".into()];
+        let (wt, dir) = (Path::new(r"\\?\C:\w"), Path::new("\\\\?\\C:\\w\\R&D it\u{2019}s"));
+        let argv = sandboxed_on(true, "ragon", wt, dir, &words);
+        let (shell, script) = (&argv[8], argv.last().unwrap());
+        assert!(shell.ends_with("powershell.exe"), "{argv:?}");
+        let wanted = "Set-Location -LiteralPath 'C:\\w\\R&D it\u{2019}\u{2019}s'; & 'C:\\it''s\\cargo.exe' 'test' 'x y'; exit $LASTEXITCODE";
+        assert!(script.ends_with(wanted), "{script}");
+        assert!(nothing_on(true)[0].ends_with("cmd.exe"), "{:?}", nothing_on(true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "bug #6128: on Windows the sandbox is asked for `true` and `sh`"]
+    fn a_windows_without_sh_and_true_runs_what_the_sandbox_is_asked_for() {
+        /// Runs what the sandbox would run, with Windows' own programs alone on the search path.
+        struct Inside;
+        impl Runner for Inside {
+            fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
+                let start = spec.argv.iter().position(|a| a == "--").unwrap() + 1;
+                let mut inner = spec.clone();
+                inner.argv.drain(..start);
+                let system = ragon_safegit::programs::system("");
+                inner.env.push(("PATH".into(), system.display().to_string()));
+                SystemRunner.run(&inner)
+            }
+        }
+        let wt = std::env::temp_dir().join(format!("ragon-exec-windows-{}", std::process::id()));
+        let dir = wt.join("R&D it's 100%PATH% \u{2019}here");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (wt, dir) = (wt.canonicalize().unwrap(), dir.canonicalize().unwrap());
+        sandbox_check(&Inside, "ragon", &wt).unwrap();
+        let run = |argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+            let mut spec = RunSpec::new(&[], &wt, 60);
+            spec.argv = sandboxed("ragon", &wt, &dir, &argv);
+            Inside.run(&spec).unwrap()
+        };
+        let cmd = ragon_safegit::programs::system("cmd.exe").display().to_string();
+        let ended = run(&[&cmd, "/d", "/c", "echo x>here & exit 7"]);
+        assert_eq!(ended.exit, Some(7), "{}", ended.output);
+        assert!(dir.join("here").is_file(), "it did not start in its folder");
+        assert_ne!(run(&[r"C:\no\such\program.exe"]).exit, Some(0));
+        let _ = std::fs::remove_dir_all(&wt);
     }
 
     #[test]
