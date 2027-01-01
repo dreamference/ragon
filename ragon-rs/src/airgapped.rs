@@ -1260,7 +1260,6 @@ mod tests {
     /// #1701: after a refused air gap the export stays held, and the terminal says who lifts that. The
     /// harness gives each test a home of its own.
     #[test]
-    #[ignore = "bug #4710: the fixture writer rejects an inherited access list"]
     fn a_default_set_off_says_that_the_export_stays_held() {
         let quiet = command(None::<String>, "default off");
         assert!(quiet.iter().all(|line| line != EXPORT_HELD), "{quiet:?}");
@@ -1273,8 +1272,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        ragon_telemetry_export::settings::replace(&dir, ragon_telemetry_export::settings::NOT_CONFIRMED_FILE, "why")
-            .unwrap();
+        // This fixture contains only a hold marker. The private collector writer is not part
+        // of the launcher command's read path.
+        std::fs::write(dir.join(ragon_telemetry_export::settings::NOT_CONFIRMED_FILE), "why").unwrap();
         let held = command(None::<String>, "default off");
         assert_eq!(held.last().map(String::as_str), Some(EXPORT_HELD), "{held:?}");
     }
