@@ -1113,6 +1113,14 @@ jobs:
           RAGON_TEST_CODE_BINARY="$bin/ragon-code" systemd-run --user --scope --quiet \
             python -m pytest -q -rs tests/test_code_index_scope.py 2>&1 | tee "$RUNNER_TEMP/code-index-scope.log"
           grep -q '^3 passed, 1 skipped in ' "$RUNNER_TEMP/code-index-scope.log" || { echo "::error::not all three code index scope cases passed"; exit 1; }
+      - name: Test code index through packaged launcher and workspace search
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          export RAGON_TEST_CODE_BINARY="$(dirname "$RAGON_BIN")/ragon-code"
+          export RUN_EVIDENCE="$RUNNER_TEMP/code-index-session"
+          bash runs/7161.sh
       # Use the pinned, checksum-verified PDFium from Build ragon. That build can succeed
       # even if the runtime download fails, so verify the install stamp before testing. The
       # model-backed retrieval cases use the release build's pinned model, and the scanned pages its
