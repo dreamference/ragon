@@ -66,6 +66,18 @@ def test_the_adapter_step_is_green_only_without_a_skip(tmp_path: Path) -> None:
     assert _run(tmp_path, *ADAPTERS) != 0
 
 
+@pytest.mark.xfail(strict=True, reason="bug #4551: an unreadable adapter log passes the release step")
+def test_the_adapter_step_refuses_a_log_that_disappears(tmp_path: Path) -> None:
+    (tmp_path / "said").write_text("4 passed in 2.00s\n", encoding="utf-8")
+    tee = tmp_path / "tee"
+    tee.write_text(
+        '#!/bin/sh\nPATH=/usr/bin:/bin tee "$@" && rm -- "$@"\n',
+        encoding="utf-8",
+    )
+    tee.chmod(0o755)
+    assert _run(tmp_path, *ADAPTERS) != 0, "the release step accepted a missing adapter log"
+
+
 def test_a_failed_adapter_test_fails_its_step(tmp_path: Path) -> None:
     """`pytest | tee` ends with tee's answer unless the step sets pipefail (tracker #4312)."""
     (tmp_path / "said").write_text("1 failed, 3 passed in 2.00s\n", encoding="utf-8")
