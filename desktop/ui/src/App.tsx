@@ -4153,7 +4153,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const showWorkspaceTabs = tabsShown && (!plainWork || detailsOpen);
   const showDeskWorkspace = plainWork && !showWorkspaceTabs;
   const reviewShown = view === "work" && showWorkspaceTabs && paneActive?.kind === "review"
-    && (POPOUT !== null || (!scheduledOpen && extensions === null));
+    && (Boolean(POPOUT) || (!scheduledOpen && extensions === null));
   const openReview = () => {
     if (view !== "work") {
       // A pop-out holds one chat: it does not leave a question for Work.
