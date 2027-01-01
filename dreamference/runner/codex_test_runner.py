@@ -738,7 +738,7 @@ class CodexTestRunner:
             "--test-threads",
             str(test_threads),
             "--status-level",
-            "fail",
+            environment.get("NEXTEST_STATUS_LEVEL", "fail"),
             "--final-status-level",
             "fail",
             # A filter (`-E 'package(codex-tui)'`) can leave one of the run's commands with no
