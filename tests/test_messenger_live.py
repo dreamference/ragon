@@ -599,8 +599,7 @@ def test_an_unlinked_signal_device_blocks_the_gate_instead_of_passing(tmp_path):
     """run_all with no bridge device: nothing ran, so exit 3 (the owner must re-link), never 0."""
 
     class _NoDevice:
-        def find_bridge(self):
-            return None
+        bridge_device = None
 
     run = report.Run(started=0)
     from mlive import signal_suite
