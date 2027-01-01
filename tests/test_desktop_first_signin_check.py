@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import socket
 import ssl
 import struct
@@ -13,7 +14,7 @@ import pytest
 from scripts import desktop_first_signin_check as first
 from scripts import desktop_first_signin_network as network
 from scripts import desktop_signin_release_check as signin
-from scripts.desktop_first_signin_secrets import Secrets
+from scripts.desktop_first_signin_secrets import COMPANY_KINDS, Secrets
 
 HOST = "fixture.local"
 
@@ -176,6 +177,24 @@ def test_a_row_that_leaks_fails_and_names_no_secret(leak, tmp_path, monkeypatch,
     assert ("The fixture output holds a secret: password." in said) is (leak != "")
 
 
+@pytest.mark.parametrize("missing", ["", "cookie", "identity token"])
+def test_a_company_row_that_learned_too_little_fails(
+    missing, tmp_path, monkeypatch, capsys
+) -> None:
+    """A search for nothing finds nothing, so what was searched for counts too."""
+
+    async def check(_method, _app, _root, seen):
+        for kind in COMPANY_KINDS - {missing}:
+            seen.add(kind, f"the value of {kind}")
+        return True
+
+    monkeypatch.setattr(first, "check", check)
+    monkeypatch.setattr(first, "WEB_PORT_ON_PRIMARY", 0)
+    assert first.run("company", Path("app"), tmp_path) is (missing == "")
+    assert ("one kind of secret" in capsys.readouterr().err) is (missing != "")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in for node is a shell script")
 @pytest.mark.parametrize("passes", [True, False])
 def test_the_spec_s_outputs_are_cleaned_whatever_the_result(tmp_path, monkeypatch, passes) -> None:
     """Every output goes through `hide`, a passing run's too: a leak there is a leak."""

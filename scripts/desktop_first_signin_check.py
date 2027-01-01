@@ -54,7 +54,7 @@ from dreamference.accounts.accounts_service import LISTEN_HOST
 from dreamference.vllm_server.model_gate_service import NODE_FILE, ModelGateService
 from dreamference.vllm_server.model_gate_tls import LOOPBACK_NAME, ModelGateTls
 from scripts import desktop_first_signin_network as network
-from scripts.desktop_first_signin_secrets import Secrets
+from scripts.desktop_first_signin_secrets import COMPANY_KINDS, Secrets
 from scripts.desktop_signin_release_check import NODE, WINDOWS, FixtureModel, run_spec, serving
 
 SPEC: Final = "gate-first-signin.e2e.ts"
@@ -82,8 +82,8 @@ TLS_FOLDER: Final = Path(".local/share/dreamference/tls")
 class Provider:
     """The company's identity provider on loopback, for one subject that is always signed in there."""
 
-    def __init__(self, root: Path) -> None:
-        """Makes its certificate and its server; `serving` starts it."""
+    def __init__(self, root: Path, seen: Secrets) -> None:
+        """Makes its certificate and its server; `serving` starts it. `seen` learns what it issues."""
         folder = ModelGateTls.ensure(root, [LOOPBACK_NAME])
         self.ca = (folder / "ca.pem").read_text(encoding="ascii")
         self.secret = secrets.token_urlsafe(24)
@@ -99,7 +99,9 @@ class Provider:
                     self.reply(*provider("GET", url, dict(self.headers), None, "", 0.0))
                     return
                 asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
-                answer = urllib.parse.urlencode(provider.authorize(url))
+                back = provider.authorize(url)
+                seen.learn(back)
+                answer = urllib.parse.urlencode(back)
                 self.send_response(302)
                 self.send_header("Location", f"{asked['redirect_uri']}?{answer}")
                 self.end_headers()
@@ -111,6 +113,7 @@ class Provider:
 
             def reply(self, status: int, body: bytes) -> None:
                 """A JSON answer."""
+                seen.learn(json.loads(body))
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -269,7 +272,7 @@ async def run_company(
     seen: Secrets,
 ) -> bool:
     """The company row: its provider, the primary's web page and the browser the app opens."""
-    provider = Provider(root / "provider")
+    provider = Provider(root / "provider", seen)
     seen.add("provider secret", provider.secret)
     with serving(provider.server):
         set_up_company(oauth, provider, oauth.web_root)
@@ -371,7 +374,10 @@ def run(method: str, app: Path, root: Path) -> bool:
     sys.stderr.write(seen.clean("fixture output", said.getvalue()))
     for artifact, kind in sorted(seen.found):
         sys.stderr.write(f"The {artifact} holds a secret: {kind}.\n")
-    return passed and not seen.found
+    unlearned = COMPANY_KINDS - set(seen.known().values()) if method == COMPANY and passed else ()
+    for kind in sorted(unlearned):
+        sys.stderr.write(f"The run was not searched for one kind of secret: {kind}.\n")
+    return passed and not seen.found and not unlearned
 
 
 def main() -> int:

@@ -75,6 +75,11 @@ function appServers(exe: string, home: string): string[] {
   });
 }
 
+/** What the fixture tells this test, taken out of the app's environment: to the app it would name the primary. */
+const UNTOLD: NodeJS.ProcessEnv = Object.fromEntries(
+  ["FIRST_SIGNIN", "PRIMARY", "NODE", "OTHER_NODE", "NODE_ID", "CA", "USER_ID", "APP", "BROWSERS", "SECRETS", "CHANNEL"].map((name) => [`RAGON_GATE_${name}`, undefined]),
+);
+
 /** The lines a fixture file holds so far. */
 const lines = (name: string): string[] => fs.readFileSync(given(name), "utf8").split("\n").filter(Boolean);
 
@@ -97,6 +102,18 @@ function leaks(home: string): string[] {
     return secrets.filter(({ value }) => text.includes(value)).map(({ kind }) => `${path.relative(home, file)}: ${kind}`);
   });
   return [...new Set(found)];
+}
+
+/**
+ * The variables that hold the primary's address or a secret of this run, as the app handed its environment
+ * on to its app-server. Read on Linux; Chromium overwrites what the system shows of the app's own.
+ */
+function told(exe: string, home: string): string[] {
+  if (process.platform !== "linux") return [];
+  const secrets = lines("RAGON_GATE_SECRETS").map((line) => (JSON.parse(line) as { value: string }).value);
+  const telling = [new URL(given("RAGON_GATE_PRIMARY")).host, given("RAGON_GATE_SECRETS"), ...secrets];
+  const entries = appServers(exe, home).flatMap((pid) => fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0"));
+  return entries.filter((entry) => telling.some((text) => entry.includes(text))).map((entry) => entry.split("=")[0]);
 }
 
 /** Whether the home holds a sign-in; never the sign-in itself, which a failed check would print. */
@@ -164,6 +181,9 @@ async function approve(address: string, code: string): Promise<void> {
     // The fixture's authorities are in no browser's store; the app's own trust in them is not touched.
     const page = await browser.newPage({ ignoreHTTPSErrors: true });
     page.setDefaultTimeout(20_000);
+    // As they are set: the page drops some of them again before it is done.
+    const cookies: Promise<string[]>[] = [];
+    page.on("response", (response) => cookies.push(response.headerValues("set-cookie").catch(() => [])));
     await page.goto(address);
     expect(lines("RAGON_GATE_BROWSERS").length, "a real browser is seen at the primary").toBeGreaterThan(before);
     await page.locator("#do-company").click();
@@ -172,8 +192,9 @@ async function approve(address: string, code: string): Promise<void> {
     await expect(page.locator("#request-info")).not.toBeEmpty();
     await page.locator("#do-approve").click();
     await expect(page.locator("#message")).toHaveText("Approved. You can go back to the other device.");
-    const cookies = (await page.context().cookies()).filter(({ value }) => value.length >= 8);
-    fs.appendFileSync(given("RAGON_GATE_SECRETS"), cookies.map(({ value }) => `${JSON.stringify({ kind: "cookie", value })}\n`).join(""));
+    const values = (await Promise.all(cookies)).flat().map((cookie) => cookie.split(";")[0].replace(/^[^=]*=/, "")).filter((value) => value.length >= 8);
+    expect(values.length, "the browser was given cookies").toBeGreaterThan(0);
+    fs.appendFileSync(given("RAGON_GATE_SECRETS"), values.map((value) => `${JSON.stringify({ kind: "cookie", value })}\n`).join(""));
   } finally {
     await browser.close();
   }
@@ -207,7 +228,7 @@ test(`a first sign-in by ${method} from an empty home outlives the app and its a
 
   let app: DrivenApp | null = null;
   try {
-    app = await launchOverCdp(exe, {});
+    app = await launchOverCdp(exe, UNTOLD);
     const { home, page } = app;
     const welcome = page.getByRole("dialog", { name: "Welcome to Ragon" });
     await page.addLocatorHandler(welcome, async () => {
@@ -231,6 +252,7 @@ test(`a first sign-in by ${method} from an empty home outlives the app and its a
     const signedIn = async (now: Page) => {
       await expectSignedInAs(now, user);
       expect(await serverAccount(now), "the running app-server holds the account").toBe(user);
+      expect(told(exe, home), "the app is told of no primary and no secret").toEqual([]);
       const stored = storedSignIn(path.join(home, ".ragon"));
       expect(stored?.primary.id, "the primary on record").toBe(given("RAGON_GATE_NODE_ID"));
       expect(stored?.primary.authority, "the authority on record").toBe(authority);
@@ -241,7 +263,7 @@ test(`a first sign-in by ${method} from an empty home outlives the app and its a
     expect(appServers(exe, home).length, "the app runs its app-server").toBeGreaterThan(0);
     await stopApp(app.child);
     await expect.poll(() => appServers(exe, home), { message: "the app-server ends with the app", timeout: 20_000 }).toEqual([]);
-    app = await restartDriven(app, exe, {});
+    app = await restartDriven(app, exe, UNTOLD);
     const { page: again } = app;
     await expect.poll(() => serverAccount(again), { message: "a cold start keeps the sign-in", timeout: 60_000 }).toBe(user);
     await signedIn(again);

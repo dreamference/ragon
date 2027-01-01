@@ -22,6 +22,17 @@ KINDS: Final = {
     "authorization_code": "authorization code",
     "code_verifier": "code verifier",
 }
+# What a company row issues at least (the specification's list). A row that learned less looked for less.
+COMPANY_KINDS: Final = frozenset(
+    (
+        "access token",
+        "refresh token",
+        "identity token",
+        "sign-in code",
+        "authorization code",
+        "cookie",
+    )
+)
 # Shorter words are error codes ("denied"), never a secret.
 LEAST: Final = 8
 HIDDEN: Final = "[redacted]"
