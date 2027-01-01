@@ -12,10 +12,13 @@ cd "$fixture/source"
 log="$RUN_EVIDENCE/orphan.log"
 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo test --manifest-path ragon-rs/supervisor/Cargo.toml \
     -j "${CARGO_BUILD_JOBS:-4}" --lib --test job_drills -- \
-    a_job_ends_with a_job_whose_runner a_settled_job a_job_settled a_command_is_not_started 2>&1 | tee "$log"
+    a_job_ends_with a_job_whose_runner a_settled_job a_job_settled a_command_is_not_started a_job_that_waits 2>&1 | tee "$log"
 for name in a_job_ends_with_its_killed_runner_and_stays_as_the_next_runner_settled_it \
     a_job_ends_with_its_killed_runner_when_no_stop_file_can_be_written \
     a_job_whose_runner_is_gone_at_its_start_stays_queued \
+    a_job_that_waits_for_git_in_its_setup_ends_with_its_killed_runner \
+    a_job_that_waits_for_git_in_its_commit_ends_with_its_killed_runner \
+    job_exec::tests::a_job_settled_before_its_refusal_stays_as_it_was_settled \
     job_exec::tests::a_settled_job_stays_as_it_was_settled \
     job_exec::tests::a_job_settled_during_its_setup_starts_no_command \
     job_exec::tests::a_command_is_not_started_after_the_stop; do
