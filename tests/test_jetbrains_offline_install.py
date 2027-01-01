@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import stat
 import subprocess
 import zipfile
@@ -53,6 +54,50 @@ def run_install(installer, bundle, *, sha256=None):
             str(plugins),
         ]
     )
+
+
+def old_marker(plugins, *, age=0):
+    """Create the empty directory that installers without a lease file use as their lock."""
+    marker = plugins / ".ragon-install.lock"
+    marker.mkdir()
+    created = marker.stat().st_mtime - age
+    os.utime(marker, (created, created))
+    return marker
+
+
+def use_old_layout(plugins, version):
+    """Keep a backup as "previous" in its stage, like installers without a lease file."""
+    (obsolete,) = (
+        path.parent
+        for path in plugins.glob(".ragon-install-*/**/version.txt")
+        if path.read_text() == version
+    )
+    (stage,) = plugins.glob(".ragon-install-*")
+    obsolete.rename(stage / "previous")
+
+
+def failing_delete(real_rmtree):
+    """Fail to delete anything in the installer's stages, and delete the rest."""
+
+    def rmtree(path, *args, **kwargs):
+        if ".ragon-install-" not in str(path):
+            real_rmtree(path, *args, **kwargs)
+        elif not kwargs.get("ignore_errors"):
+            raise OSError("fixture: the backup cannot be deleted")
+
+    return rmtree
+
+
+def failing_rename(blocked):
+    """Fail the renames that "blocked" names, and do the rest."""
+    real_rename = Path.rename
+
+    def rename(self, target):
+        if blocked(self, Path(target)):
+            raise OSError("fixture: interrupted rename")
+        return real_rename(self, target)
+
+    return rename
 
 
 def install_entries(plugins):
@@ -330,7 +375,7 @@ def test_replacement_restores_previous_version_on_rename_error(installer, bundle
 
 def test_a_lock_left_by_a_killed_run_does_not_block_the_next(installer, bundle):
     _, _, _, plugins = bundle
-    (plugins / ".ragon-install.lock").mkdir()
+    old_marker(plugins, age=2 * 60 * 60)
 
     assert run_install(installer, bundle) == 0
     assert (plugins / "ragon/lib/plugin.jar").is_file()
@@ -386,8 +431,99 @@ def test_restores_a_backup_from_the_old_installer_layout(installer, bundle):
     with zipfile.ZipFile(plugin) as archive:
         archive.extractall(stage)
     (stage / "ragon").rename(stage / "previous")
-    (plugins / ".ragon-install.lock").mkdir()
+    old_marker(plugins, age=2 * 60 * 60)
 
     assert run_install(installer, bundle) == 0
     assert (plugins / "ragon/lib/plugin.jar").is_file()
     assert not (stage / "previous").exists()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6351: review of 77a0a53b34")
+def test_a_live_old_installer_keeps_its_marker(installer, bundle, capsys):
+    _, _, _, plugins = bundle
+    marker = old_marker(plugins)
+
+    assert run_install(installer, bundle) == 1
+    assert "delete '.ragon-install.lock'" in capsys.readouterr().err
+    assert install_entries(plugins) == [marker]
+    marker.rmdir()  # The old installer's own release: its marker must still be there and empty.
+    assert run_install(installer, bundle) == 0
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6351: review of 77a0a53b34")
+def test_an_old_installer_cannot_enter_or_release_a_live_installation(installer, bundle):
+    _, _, _, plugins = bundle
+    marker = plugins / ".ragon-install.lock"
+    with installer.installation_stage(plugins):
+        with pytest.raises(FileExistsError):
+            marker.mkdir()
+        with pytest.raises(OSError):
+            marker.rmdir()
+    assert install_entries(plugins) == []
+
+
+def test_a_marker_of_a_killed_new_installer_is_taken_over_at_once(installer, bundle, monkeypatch):
+    _, _, _, plugins = bundle
+    marker = plugins / ".ragon-install.lock"
+    real_rmdir = Path.rmdir
+
+    def killed(self):
+        if self.name == marker.name:
+            raise OSError("fixture: killed before the release")
+        return real_rmdir(self)
+
+    def killed_unlink(self, missing_ok=False):
+        raise OSError("fixture: killed before the release")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rmdir", killed)
+        patch.setattr(Path, "unlink", killed_unlink)
+        assert run_install(installer, bundle) == 1
+    assert marker.is_dir()
+
+    assert run_install(installer, bundle) == 0
+    assert not marker.exists()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6351: review of 77a0a53b34")
+@pytest.mark.parametrize("delete_always_fails", [False, True])
+@pytest.mark.parametrize("old_layout", [False, True])
+def test_a_second_interruption_restores_the_newest_plugin(
+    installer, bundle, monkeypatch, delete_always_fails, old_layout
+):
+    plugin, _, _, plugins = bundle
+    destination = plugins / "ragon"
+
+    def release(version):
+        make_zip(plugin, version=version, extra={"ragon/version.txt": version})
+
+    fail_delete = failing_delete(installer.shutil.rmtree)
+    interrupt = failing_rename(
+        lambda source, target: target.name == "ragon" and target.parent.name != "rollback"
+    )
+    fail_incoming = failing_rename(lambda source, target: source.parent.name == "incoming")
+
+    release("0.9.11")
+    assert run_install(installer, bundle) == 0
+    release("0.9.12")
+    with monkeypatch.context() as patch:
+        patch.setattr(installer.shutil, "rmtree", fail_delete)
+        assert run_install(installer, bundle) == 1
+    assert (destination / "version.txt").read_text() == "0.9.12"
+    if old_layout:
+        use_old_layout(plugins, "0.9.11")
+
+    release("0.9.13")
+    with monkeypatch.context() as patch:
+        if delete_always_fails:
+            patch.setattr(installer.shutil, "rmtree", fail_delete)
+        patch.setattr(Path, "rename", interrupt)
+        assert run_install(installer, bundle) == 1
+    assert not destination.exists()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", fail_incoming)
+        assert run_install(installer, bundle) == 1
+    assert (destination / "version.txt").read_text() == "0.9.12"
+    assert run_install(installer, bundle) == 0
+    assert (destination / "version.txt").read_text() == "0.9.13"
