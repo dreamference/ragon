@@ -38,20 +38,26 @@ NOTES = _load("release_notes", ROOT / "scripts" / "release_notes.py")
 SITE = _load("site_static_check", ROOT / "website" / "src" / "site_static_check.py")
 
 
-def _markdown(title: str, rows: list[tuple], note: str) -> str:
-    cells = [[f"[{c[0]}]({c[1]})" if isinstance(c, tuple) else c for c in row] for row in rows]
-    table = ["| Model | Result | Benchmark | Source |", "| --- | --- | --- | --- |"]
-    table += [f"| {' | '.join(row)} |" for row in cells]
+HEAD = ("Model", "Result", "Benchmark", "Source")
+
+
+def _markdown(title: str, rows: list[tuple], note: str, head: tuple = HEAD) -> str:
+    cells = [
+        [f"[{c[0]}]({c[1]})" if isinstance(c, tuple) else c for c in row] for row in [head, *rows]
+    ]
+    table = [f"| {' | '.join(row)} |" for row in cells]
+    table.insert(1, "| --- | --- | --- | --- |")
     return "\n".join([f"## {title}", "", *table, "", note, ""])
 
 
-def _html(title: str, rows: list[tuple], note: str) -> str:
-    cells = [
-        [f'<a href="{c[1]}">{c[0]}</a>' if isinstance(c, tuple) else c for c in row] for row in rows
+def _html(title: str, rows: list[tuple], note: str, head: tuple = HEAD) -> str:
+    names, *cells = [
+        [f'<a href="{c[1]}">{c[0]}</a>' if isinstance(c, tuple) else c for c in row]
+        for row in [head, *rows]
     ]
     # A line break between the tags, as MkDocs writes a table.
     lines = ["<table>", "<thead>", "<tr>"]
-    lines += [f"<th>{name}</th>" for name in ("Model", "Result", "Benchmark", "Source")]
+    lines += [f"<th>{name}</th>" for name in names]
     lines += ["</tr>", "</thead>", "<tbody>"]
     for row in cells:
         lines += ["<tr>", *(f"<td>{cell}</td>" for cell in row), "</tr>"]
@@ -69,11 +75,11 @@ class Publication:
             "notes": "DREAMFERENCE_RELEASE_9.9.9.md",
         }[kind]
 
-    def check(self, *blocks: tuple, lang: str = "en", raw: str = "") -> int:
+    def check(self, *blocks: tuple, lang: str = "en", raw: str = "", before: str = "") -> int:
         page = self.folder / self.name
         page.parent.mkdir(parents=True, exist_ok=True)
         write = _markdown if self.kind == "notes" else _html
-        body = "\n".join(write(*block) for block in blocks) + raw
+        body = before + "\n".join(write(*block) for block in blocks) + raw
         if self.kind == "notes":
             page.write_text(f"# Notes\n\n---\n\n{body}\n---\n", encoding="utf-8")
             return NOTES.main([str(page)])
@@ -125,6 +131,114 @@ def test_a_hosted_row_without_source_or_edition_fails(
     said = "".join(capsys.readouterr())
     assert publication.name in said and "A block" in said and "GPT-5" in said and missing in said
     assert "Claude" not in said and "disclosure" not in said
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        '<input type="hidden" hidden>',
+        '<input type="hidden" hidden/>',
+        '<img src="data:," style="display: none">',
+        "<br hidden>",
+        # Its end tag may be left out, so nobody can say from the tags alone where the hidden text ends.
+        "<p hidden>A hidden line.",
+    ],
+    ids=["input", "closed", "img", "br", "open"],
+)
+@pytest.mark.parametrize("kind", ["docs", "site"])
+def test_a_hidden_element_without_an_end_tag_hides_nothing_after_it(
+    tmp_path: Path, kind: str, hidden: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    publication = Publication(kind, tmp_path)
+    assert publication.check(("Bare block", [OURS, HOSTED], ""), before=hidden) == 1
+    said = "".join(capsys.readouterr())
+    assert publication.name in said
+    if "<p" in hidden:
+        assert "<p>" in said and "never closed" in said
+    else:
+        assert "Bare block" in said and "disclosure" in said
+
+
+@pytest.mark.parametrize("kind", ["docs", "site"])
+def test_a_complete_block_after_a_hidden_void_element_passes(tmp_path: Path, kind: str) -> None:
+    hidden = '<input type="hidden" hidden><div hidden>GPT-5 <input hidden> 62.5 %</div>'
+    assert Publication(kind, tmp_path).check(("B", [HOSTED], DISCLOSURE), before=hidden) == 0
+
+
+ELSEWHERE = "https://elsewhere.example/page"
+
+
+@pytest.mark.parametrize(
+    ("row", "head"),
+    [
+        ((("GPT-5", ELSEWHERE), "62.5 %", EDITION, ""), HEAD),
+        (("GPT-5", "62.5 %", (EDITION, ELSEWHERE), ""), HEAD),
+        (("GPT-5", "62.5 %", EDITION, ""), (*HEAD[:3], ("Source", ELSEWHERE))),
+        (("GPT-5", "62.5 %", EDITION, ""), ("Model", ("Result", ELSEWHERE), *HEAD[2:])),
+        (
+            ("GPT-5", f"62.5 % {EDITION}", ("our guide", ELSEWHERE), ""),
+            (*HEAD[:2], "Notes", HEAD[3]),
+        ),
+        (("GPT-5", "62.5 %", EDITION, ("our guide", ELSEWHERE)), (*HEAD[:3], "Notes")),
+    ],
+    ids=["model", "benchmark", "source-header", "result-header", "notes", "no-source-column"],
+)
+def test_a_link_that_is_not_the_figures_source_does_not_count(
+    publication: Publication, row: tuple, head: tuple, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert publication.check(("A block", [row], DISCLOSURE, head)) == 1
+    said = "".join(capsys.readouterr())
+    assert publication.name in said and "A block" in said and "GPT-5 has no source link" in said
+    assert "disclosure" not in said and "edition" not in said
+
+
+def test_a_source_on_the_figure_itself_counts(publication: Publication) -> None:
+    row = ("GPT-5", ("62.5 %", SOURCE[1]), EDITION, "")
+    assert publication.check(("A block", [row], DISCLOSURE)) == 0
+
+
+@pytest.mark.parametrize(
+    ("words", "code"),
+    [
+        ("GPT-5 reaches 62.5 % on SWE-bench Verified ({the publisher}).", 0),
+        ("GPT-5 reaches 62.5 % on SWE-bench Verified. Source: {the publisher}.", 0),
+        ("{GPT-5} reaches 62.5 % on SWE-bench Verified.", 1),
+        ("Read {our guide} first. GPT-5 reaches 62.5 % on SWE-bench Verified.", 1),
+    ],
+    ids=["beside", "after", "model", "other-sentence"],
+)
+def test_a_sentence_names_the_source_of_its_own_figure(
+    publication: Publication, words: str, code: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    link = r"[\1](%s)" if publication.kind == "notes" else r'<a href="%s">\1</a>'
+    words = re.sub(r"\{(.*?)\}", link % SOURCE[1], words)
+    block = ("Words", [OURS], f"{words} {DISCLOSURE}")
+    assert publication.check(block) == code
+    assert ("no source link" in "".join(capsys.readouterr())) == bool(code)
+
+
+@pytest.mark.parametrize("cell", ["[the publisher][scores]", "[Scores][]", "[scores]"])
+@pytest.mark.parametrize(
+    ("target", "code"), [(SOURCE[1], 0), (f"<{SOURCE[1]}> 'Scores'", 0), ("method.md", 1), ("", 1)]
+)
+def test_a_source_written_as_a_reference_link_counts_when_it_leads_to_the_web(
+    tmp_path: Path, cell: str, target: str, code: int
+) -> None:
+    note = f"{DISCLOSURE}\n\n[scores]: {target}" if target else DISCLOSURE
+    block = ("A block", [("GPT-5", "62.5 %", EDITION, cell)], note)
+    assert Publication("notes", tmp_path).check(block) == code
+
+
+@pytest.mark.parametrize("kind", ["docs", "site"])
+def test_a_translated_source_column_counts(tmp_path: Path, kind: str) -> None:
+    block = ("Vergleich", [HOSTED], GERMAN, ("Modell", "Ergebnis", "Benchmark", "Quelle"))
+    assert Publication(kind, tmp_path).check(block, lang="de") == 0
+
+
+def test_a_change_to_the_shared_rule_starts_the_site_workflow() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
+    paths = workflow.split("    paths:\n", 1)[1].split("  release:\n", 1)[0]
+    assert f'- "{SITE.RELEASE_NOTES.relative_to(ROOT).as_posix()}"' in paths
 
 
 def test_a_ragon_only_comparison_needs_no_disclosure(publication: Publication) -> None:
