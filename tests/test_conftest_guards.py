@@ -1,5 +1,6 @@
 """The suite is offline by construction (AGENTS.md): the guards of conftest.py, tested as rules."""
 
+import asyncio
 import dataclasses
 import os
 import pathlib
@@ -78,8 +79,11 @@ def test_windows_simulation_rejects_posix_import_during_collection(
     assert "ModuleNotFoundError: No module named 'pwd'" in output
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="uses Linux stand-ins for Windows shell lookup")
-def test_windows_bare_bash_mapping_only_applies_to_test_callers(tmp_path, monkeypatch):
+@pytest.fixture
+def windows_bash_lookup(tmp_path, monkeypatch):
+    """The Windows guard on Linux: Git's bash and the one PATH finds each print their own name."""
+    if sys.platform != "linux":
+        pytest.skip("uses Linux stand-ins for Windows shell lookup")
     git_bash = write_python_standin(tmp_path / "git", "bash", 'print("Git bash")')
     native = tmp_path / "native"
     write_python_standin(native, "bash", 'print("normal lookup")')
@@ -89,23 +93,38 @@ def test_windows_bare_bash_mapping_only_applies_to_test_callers(tmp_path, monkey
     monkeypatch.setattr(conftest, "sys", windows)
     monkeypatch.setitem(conftest._WINDOWS_PROGRAMS, "bash", str(git_bash))
 
+
+def _bash_reached_from(filename: str) -> str:
+    """Which bash answers a bare `bash` that code in this file of the repository runs."""
+    source = 'import subprocess\noutput = subprocess.check_output(["bash", "--version"], text=True)'
+    names: dict[str, str] = {}
+    path = pathlib.Path(__file__).resolve().parents[1] / filename
+    exec(compile(source, str(path), "exec"), names)
+    return names["output"].strip()
+
+
+@pytest.mark.usefixtures("windows_bash_lookup")
+def test_windows_bare_bash_mapping_only_applies_to_test_callers():
     test_output = subprocess.check_output(["bash", "--version"], text=True).strip()
     if test_output != "Git bash":
         pytest.fail(f"the test caller did not get Git bash: {test_output!r}")
-    product_filename = (
-        pathlib.Path(__file__).resolve().parents[1] / "dreamference" / "bash_probe.py"
-    )
-    product = {}
-    exec(
-        compile(
-            'import subprocess\noutput = subprocess.check_output(["bash", "--version"], text=True)',
-            str(product_filename),
-            "exec",
-        ),
-        product,
-    )
 
-    assert product["output"].strip() == "normal lookup"
+    assert _bash_reached_from("dreamference/bash_probe.py") == "normal lookup"
+
+
+@pytest.mark.usefixtures("windows_bash_lookup")
+def test_windows_bare_bash_of_a_repository_script_is_git_bash():
+    # scripts/release_asset_plan.py runs `bash -e` inside the test's own process.
+    assert _bash_reached_from("scripts/bash_probe.py") == "Git bash"
+
+
+@pytest.mark.usefixtures("windows_bash_lookup")
+def test_windows_bare_bash_of_a_test_is_git_bash_through_asyncio():
+    async def output() -> bytes:
+        child = await asyncio.create_subprocess_exec("bash", stdout=asyncio.subprocess.PIPE)
+        return (await child.communicate())[0]
+
+    assert asyncio.run(output()).decode().strip() == "Git bash"
 
 
 def _make_fake_checkout_ragon(directory: pathlib.Path) -> pathlib.Path:
