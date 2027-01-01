@@ -487,7 +487,7 @@ class ModelGateClaudeRoute:
         nodes = self.gate.nodes
         if nodes is None:
             return 0, b""
-        asked = nodes.asked_by_gate(wire, (call.subject, call.peer))
+        asked = nodes.asked_by_gate(wire, (call.subject, call.peer), call.headers)
         if asked is None:
             return 0, b""
         try:
