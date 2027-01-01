@@ -130,9 +130,6 @@ def test_the_step_is_shadow_by_default_and_runs_before_every_build() -> None:
     assert "validate" in workflow["jobs"]["build"]["needs"]
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6886: container jobs omit the development release line"
-)
 @pytest.mark.parametrize(
     ("workflow", "event"),
     [

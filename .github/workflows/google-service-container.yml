@@ -2,7 +2,7 @@ name: Google service container
 
 on:
   push:
-    branches: [main, "next/0.9.12"]
+    branches: [main, "next/**"]
   workflow_dispatch:
 
 permissions:

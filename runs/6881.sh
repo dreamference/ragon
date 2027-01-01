@@ -6,7 +6,7 @@ python="${PYTHON:-.venv/bin/python}"
 [ -x "$python" ] || python=python3
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')"
 [ "$platform" != darwin ] || platform=mac
-head="$(git rev-parse HEAD 2>/dev/null || echo "${RAGON_RUN_HEAD:-unknown}")"
+head="$(git rev-parse --verify HEAD 2>/dev/null || echo "${RAGON_RUN_HEAD:-unknown}")"
 result=PASS
 "$python" -m pytest -q -p no:cacheprovider \
     tests/test_desktop_qa_release_tag.py::test_macos_qa_alerts_when_all_installs_are_skipped \
