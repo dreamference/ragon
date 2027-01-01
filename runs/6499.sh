@@ -10,7 +10,8 @@ source "$RUN_REPO/runs/common.bash"
 start_run 6499 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 cd "$fixture"
 cp "$RUN_REPO/ragon-rs/src/worktree.rs" .
-copy_source ragon-rs/{airgapped,automations,automations-sched,log,node-locator,node-package,primary-store,safegit,supervisor,telemetry-store}
+copy_source ragon-rs
+rm "$fixture/source/ragon-rs/Cargo.toml"
 printf 'mod worktree;\n' > lib.rs
 
 # Use the release's real home-directory utilities in the isolated worktree crate.
