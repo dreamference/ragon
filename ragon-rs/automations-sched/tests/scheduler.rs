@@ -3076,11 +3076,16 @@ fn a_due_queue_entry_with_unknown_record_metadata_waits() {
     let mut queued: serde_json::Value = serde_json::from_slice(&std::fs::read(rig.queue_file()).unwrap()).unwrap();
     let id = "run-queued";
     queued[0]["run_id"] = serde_json::json!(id);
+    queued[0]["wait"] = serde_json::json!("Model");
+    queued[0]["next_check_ms"] = serde_json::json!(due + 10_000);
     std::fs::write(rig.queue_file(), queued.to_string()).unwrap();
     let record = rig.store.run_record_path("watch", id);
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&record, &record).unwrap();
-    restart_with_room(&mut rig, due + 20_000);
+    rig.restart();
+    rig.machine.running = 0;
+    let now = due + 20_000;
+    assert!(rig.tick(now).next_wake_ms > now + 1, "an unknown record waits for a retry");
     assert!(rig.machine.started.is_empty());
     assert!(std::fs::read_to_string(rig.queue_file()).unwrap().contains(id));
     std::fs::remove_file(record).unwrap();
