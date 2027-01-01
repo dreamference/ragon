@@ -8,6 +8,7 @@ containers, networks, volumes, services and listeners are small files under $FAK
 """
 
 import errno
+import json
 import os
 import re
 import shutil
@@ -111,6 +112,12 @@ FAKE_CURL = r"""#!/bin/bash
 url=""; for a in "$@"; do case "$a" in *://*) url="$a" ;; esac; done
 hp="${url#*://}"; hp="${hp%%/*}"; port="${hp##*:}"
 [ -e "$FAKE_BOX/up-$port" ] || exit 7
+case "$url" in
+  */v1/chat/completions)
+    for a in "$@"; do case "$a" in @*) cp "${a#@}" "$FAKE_BOX/asked" ;; esac; done
+    [ -z "${FAKE_ASK_RC:-}" ] || exit "$FAKE_ASK_RC"
+    echo '{"choices":[{"message":{"content":"'"${FAKE_ANSWER-391}"'"}}]}'; exit 0 ;;
+esac
 fire models
 [ -n "$FAKE_MODEL_JSON" ] && { echo "$FAKE_MODEL_JSON"; exit 0; }
 echo '{"data":[{"id":"'"${FAKE_MODEL:-m1}"'"}]}'
@@ -463,6 +470,22 @@ def test_a_broken_install_server_start_or_model_list_fails_the_check(box, broken
     out = _run({**env, **broken}, tmp)
     assert out.returncode != 0
     assert "AMD_LINUX_RELEASE_CHECK FAIL" in out.stdout and "install=FAIL(" in out.stdout
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6884: a listed model is never asked anything")
+@pytest.mark.parametrize(
+    "broken",
+    [{"FAKE_ASK_RC": "22"}, {"FAKE_ANSWER": ""}, {"FAKE_ANSWER": "401"}],
+    ids=["refused", "empty", "wrong"],
+)
+def test_a_server_that_lists_the_model_but_cannot_answer_fails_the_check(box, broken):
+    env, _, tmp = box
+    out = _run({**env, **broken}, tmp)
+    assert out.returncode != 0, out.stdout
+    assert "AMD_LINUX_RELEASE_CHECK FAIL" in out.stdout and "install=FAIL(" in out.stdout
+    asked = json.loads((tmp / "boxstate" / "asked").read_text())
+    assert asked["model"] == MODEL and "17 times 23" in asked["messages"][0]["content"]
+    assert _holds(tmp) == NOTHING_LEFT
 
 
 def test_no_install_smoke_requested_fails_unless_explicitly_skipped(box):

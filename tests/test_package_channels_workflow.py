@@ -43,6 +43,106 @@ def test_the_install_check_runs_by_hand_on_clean_hosted_machines_without_secrets
     }
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6884: no release starts the install check")
+def test_a_published_stable_release_is_installed_from_its_channels() -> None:
+    """The release calls the check itself, with the release before it to upgrade from."""
+    triggers = CHANNELS[True]
+    assert set(triggers) == {"workflow_dispatch", "workflow_call"}
+    assert triggers["workflow_call"]["inputs"] == triggers["workflow_dispatch"]["inputs"]
+    release = yaml.safe_load((WORKFLOWS / "release.yml").read_text(encoding="utf-8"))["jobs"]
+    call = release["package-channels"]
+    assert call["uses"] == "./.github/workflows/package-channels.yml"
+    assert call["needs"] == ["release"]
+    assert call["permissions"] == {"contents": "read"} and "secrets" not in call
+    for condition in (
+        "needs.release.result == 'success'",
+        "!inputs.draft",
+        "!inputs.prerelease",
+        "!contains(inputs.version, '-')",
+    ):
+        assert condition in call["if"], condition
+    assert call["with"] == {
+        "version": "${{ inputs.version }}",
+        "previous": "${{ needs.release.outputs.previous }}",
+    }
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6884: no release names the one before it")
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a step of an Ubuntu job")
+@pytest.mark.parametrize(
+    ("published", "previous"),
+    [
+        ("v0.9.12 v0.9.11.1 v0.9.11", "0.9.12"),
+        ("v0.9.13 v0.9.12 v0.9.9", "0.9.12"),  # the job again, after the release is published
+        ("v0.9.14 v0.9.9 v0.9.12.1 v0.9.12", "0.9.12.1"),  # a patch of an older line
+        ("", ""),
+    ],
+)
+def test_the_release_names_the_stable_release_before_it(
+    tmp_path: Path, published: str, previous: str
+) -> None:
+    release = yaml.safe_load((WORKFLOWS / "release.yml").read_text(encoding="utf-8"))
+    job = release["jobs"]["release"]
+    assert job["outputs"] == {"previous": "${{ steps.previous.outputs.version }}"}
+    names = [s.get("id") or s.get("name") for s in job["steps"]]
+    assert names.index("previous") < names.index("Publish GitHub release")
+    (script,) = [s["run"] for s in job["steps"] if s.get("id") == "previous"]
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/bash\n"
+        '[[ "$*" == *"--exclude-drafts --exclude-pre-releases"* ]] || exit 1\n'
+        f"for tag in {published}; do echo $tag; done\n",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    output = tmp_path / "output"
+    subprocess.run(
+        ["bash", "-e", "-c", script],
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "TAG": "v0.9.13",
+            "GITHUB_REPOSITORY": "x/y",
+            "GITHUB_OUTPUT": str(output),
+        },
+        check=True,
+        timeout=60,
+    )
+    assert output.read_text(encoding="utf-8") == f"version={previous}\n"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6884: nothing installs a release with WinGet")
+def test_winget_installs_runs_and_removes_what_the_release_submits() -> None:
+    """The manifests come from the publication's own script, over the sums this job verified."""
+    steps = JOBS["winget"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    assert names[1:] == [
+        "Fetch and verify the signed checksums",
+        "Generate WinGet manifests from the published release",
+        "The manifests use the verified checksums",
+        "Install, run and remove with WinGet",
+    ]
+    assert step("winget", "Fetch and verify") == step("homebrew", "Fetch and verify")
+    release = yaml.safe_load((WORKFLOWS / "release.yml").read_text(encoding="utf-8"))
+    (published,) = [s for s in release["jobs"]["winget"]["steps"] if s.get("name") == names[2]]
+    assert steps[2]["run"] == published["run"]
+    assert step("winget", "The manifests use") == 'cmp SHA256SUMS "sums-$VERSION/SHA256SUMS"'
+    assert not any("continue-on-error" in s or "if" in s for s in steps)
+    script = step("winget", "Install, run")
+    order = [
+        script.index(part)
+        for part in (
+            "winget install --manifest winget-manifests",
+            "resources\\ragon.exe') --version",
+            'throw "expected $env:VERSION',
+            "winget uninstall --manifest winget-manifests",
+            "throw 'Ragon is still there after the uninstall'",
+        )
+    ]
+    assert order == sorted(order)
+    # A program's failure does not stop PowerShell: each call is checked.
+    assert script.count("if ($LASTEXITCODE)") == script.count("winget ") + 1
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the POSIX fetch-and-verify bash step")
 def test_the_sums_are_checked_before_anything_is_generated_from_them(tmp_path: Path) -> None:
     """Run the step with a recorded download whose signature is not one of ours."""
