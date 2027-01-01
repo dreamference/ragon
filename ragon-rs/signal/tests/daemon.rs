@@ -1471,6 +1471,12 @@ async fn a_strangers_tag_is_answered_on_an_answers_only_link_and_a_members_do_it
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(sent_texts(&bridge.log), ["Ragon: The answer is 4."; 3]);
     assert!(requests(&bridge.log).iter().filter(|r| r["method"] == "send").all(|r| r["params"]["groupId"] == "g1"));
+    // Each answer quotes the tag it is for, also the one that waited.
+    let mut quoted: Vec<_> = requests(&bridge.log).iter().filter(|r| r["method"] == "send")
+        .map(|r| (r["params"]["quoteAuthor"].to_string(), r["params"]["quoteTimestamp"].as_u64())).collect();
+    quoted.sort();
+    let (friend, stranger) = (json!("friend").to_string(), json!("stranger").to_string());
+    assert_eq!(quoted, [(friend, Some(now + 1)), (stranger.clone(), Some(now)), (stranger, Some(now + 2))]);
     let mut asked = Vec::new();
     while let Ok(message) = seen.try_recv() {
         asked.push(message);

@@ -30,7 +30,16 @@ pub enum Next {
     /// One line into the group.
     Say(&'static str),
     /// Ask this on a link of its own; `Strangers::done` follows when it ended.
-    Ask { group: String, text: String },
+    Ask { group: String, question: Question },
+}
+
+/// A stranger's question, and the tag that its answer quotes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub text: String,
+    pub sender: String,
+    /// When Signal says that the tag was sent, which is its name there.
+    pub stamp: u64,
 }
 
 pub const BUSY: &str = "I am still busy with earlier messages; ask again in a moment.";
@@ -40,7 +49,7 @@ pub const OVER_LIMIT: &str = "Too many questions in the last hour; ask again lat
 #[derive(Debug, Default)]
 pub struct Strangers {
     /// The groups with a question running, and what waits behind it.
-    running: HashMap<String, VecDeque<String>>,
+    running: HashMap<String, VecDeque<Question>>,
     users: HashMap<String, VecDeque<u64>>,
     groups: HashMap<String, VecDeque<u64>>,
     /// When a group was last told that it is over the limit.
@@ -117,7 +126,7 @@ impl Strangers {
     }
 
     /// A tag that `groups::decide` gave the answers-only role.
-    pub fn message(&mut self, group: &str, sender: &str, text: &str, now: u64) -> Next {
+    pub fn message(&mut self, group: &str, sender: &str, text: &str, stamp: u64, now: u64) -> Next {
         for windows in [&mut self.users, &mut self.groups] {
             windows.retain(|_, window| within(window, now));
         }
@@ -142,19 +151,19 @@ impl Strangers {
         }
         self.users.entry(sender.to_string()).or_default().push_back(now);
         self.groups.entry(group.to_string()).or_default().push_back(now);
-        let text = text.chars().take(INPUT_KEEP).collect();
+        let question = Question { text: text.chars().take(INPUT_KEEP).collect(), sender: sender.to_string(), stamp };
         match self.running.get_mut(group) {
             Some(waiting) if waiting.len() >= WAITING => {
                 self.refused = Some("refused-capacity");
                 Next::Say(BUSY)
             }
             Some(waiting) => {
-                waiting.push_back(text);
+                waiting.push_back(question);
                 Next::Nothing
             }
             None => {
                 self.running.insert(group.to_string(), VecDeque::new());
-                Next::Ask { group: group.to_string(), text }
+                Next::Ask { group: group.to_string(), question }
             }
         }
     }
@@ -193,7 +202,7 @@ impl Strangers {
     /// The group's running question ended: the next one that waits.
     pub fn done(&mut self, group: &str) -> Next {
         match self.running.get_mut(group).map(VecDeque::pop_front) {
-            Some(Some(text)) => Next::Ask { group: group.to_string(), text },
+            Some(Some(question)) => Next::Ask { group: group.to_string(), question },
             _ => {
                 self.running.remove(group);
                 Next::Nothing
@@ -245,71 +254,78 @@ mod tests {
     }
 
 
-    fn ask(group: &str, text: &str) -> Next {
-        Next::Ask { group: group.to_string(), text: text.to_string() }
+    const STAMP: u64 = 77;
+
+    fn say(strangers: &mut Strangers, group: &str, sender: &str, text: &str, now: u64) -> Next {
+        strangers.message(group, sender, text, STAMP, now)
+    }
+
+    fn ask(group: &str, sender: &str, text: &str) -> Next {
+        let question = Question { text: text.to_string(), sender: sender.to_string(), stamp: STAMP };
+        Next::Ask { group: group.to_string(), question }
     }
 
     #[test]
     fn one_question_runs_per_group_and_the_others_wait_in_order() {
         let mut strangers = Strangers::default();
-        assert_eq!(strangers.message("g1", "a", "one", NOW), ask("g1", "one"));
-        assert_eq!(strangers.message("g1", "b", "two", NOW), Next::Nothing);
-        assert_eq!(strangers.message("g2", "a", "other", NOW), ask("g2", "other"), "another group does not wait");
+        assert_eq!(say(&mut strangers, "g1", "a", "one", NOW), ask("g1", "a", "one"));
+        assert_eq!(say(&mut strangers, "g1", "b", "two", NOW), Next::Nothing);
+        assert_eq!(say(&mut strangers, "g2", "a", "other", NOW), ask("g2", "a", "other"), "another group does not wait");
         for n in 1..WAITING {
-            assert_eq!(strangers.message("g1", "b", &format!("more {n}"), NOW), Next::Nothing);
+            assert_eq!(say(&mut strangers, "g1", "b", &format!("more {n}"), NOW), Next::Nothing);
         }
-        assert_eq!(strangers.message("g1", "c", "too many", NOW), Next::Say(BUSY));
-        assert_eq!(strangers.done("g1"), ask("g1", "two"));
+        assert_eq!(say(&mut strangers, "g1", "c", "too many", NOW), Next::Say(BUSY));
+        assert_eq!(strangers.done("g1"), ask("g1", "b", "two"));
         for n in 1..WAITING {
-            assert_eq!(strangers.done("g1"), ask("g1", &format!("more {n}")));
+            assert_eq!(strangers.done("g1"), ask("g1", "b", &format!("more {n}")));
         }
         assert_eq!(strangers.done("g1"), Next::Nothing);
-        assert_eq!(strangers.message("g1", "a", "again", NOW), ask("g1", "again"));
+        assert_eq!(say(&mut strangers, "g1", "a", "again", NOW), ask("g1", "a", "again"));
     }
 
     #[test]
     fn a_person_gets_ten_answers_an_hour_and_the_group_is_told_once() {
         let mut strangers = Strangers::default();
         for n in 0..USER_PER_HOUR as u64 {
-            assert_eq!(strangers.message("g1", "a", "q", NOW + n), ask("g1", "q"));
+            assert_eq!(say(&mut strangers, "g1", "a", "q", NOW + n), ask("g1", "a", "q"));
             strangers.done("g1");
         }
-        assert_eq!(strangers.message("g1", "a", "q", NOW + 20), Next::Say(OVER_LIMIT));
-        assert_eq!(strangers.message("g1", "a", "q", NOW + 21), Next::Nothing);
-        assert_eq!(strangers.message("g2", "a", "q", NOW + 22), Next::Say(OVER_LIMIT), "a person is counted over all groups");
-        assert_eq!(strangers.message("g1", "b", "q", NOW + 23), ask("g1", "q"), "someone else still gets answers");
+        assert_eq!(say(&mut strangers, "g1", "a", "q", NOW + 20), Next::Say(OVER_LIMIT));
+        assert_eq!(say(&mut strangers, "g1", "a", "q", NOW + 21), Next::Nothing);
+        assert_eq!(say(&mut strangers, "g2", "a", "q", NOW + 22), Next::Say(OVER_LIMIT), "a person is counted over all groups");
+        assert_eq!(say(&mut strangers, "g1", "b", "q", NOW + 23), ask("g1", "b", "q"), "someone else still gets answers");
         strangers.done("g1");
-        assert_eq!(strangers.message("g1", "a", "q", NOW + HOUR_MS), ask("g1", "q"), "the first one is an hour old");
+        assert_eq!(say(&mut strangers, "g1", "a", "q", NOW + HOUR_MS), ask("g1", "a", "q"), "the first one is an hour old");
         strangers.done("g1");
-        assert_eq!(strangers.message("g1", "a", "q", NOW + HOUR_MS), Next::Nothing, "told less than an hour ago");
+        assert_eq!(say(&mut strangers, "g1", "a", "q", NOW + HOUR_MS), Next::Nothing, "told less than an hour ago");
     }
 
     #[test]
     fn a_group_gets_sixty_answers_an_hour() {
         let mut strangers = Strangers::default();
         for n in 0..GROUP_PER_HOUR {
-            assert_eq!(strangers.message("g1", &format!("p{n}"), "q", NOW), ask("g1", "q"));
+            assert_eq!(say(&mut strangers, "g1", &format!("p{n}"), "q", NOW), ask("g1", &format!("p{n}"), "q"));
             strangers.done("g1");
         }
-        assert_eq!(strangers.message("g1", "someone", "q", NOW), Next::Say(OVER_LIMIT));
-        assert_eq!(strangers.message("g2", "someone", "q", NOW), ask("g2", "q"));
+        assert_eq!(say(&mut strangers, "g1", "someone", "q", NOW), Next::Say(OVER_LIMIT));
+        assert_eq!(say(&mut strangers, "g2", "someone", "q", NOW), ask("g2", "someone", "q"));
     }
 
     #[test]
     fn a_question_is_cut_at_the_input_limit() {
         let mut strangers = Strangers::default();
-        let Next::Ask { text, .. } = strangers.message("g1", "a", &"é".repeat(INPUT_KEEP + 5), NOW) else { panic!() };
-        assert_eq!(text.chars().count(), INPUT_KEEP);
+        let Next::Ask { question, .. } = say(&mut strangers, "g1", "a", &"é".repeat(INPUT_KEEP + 5), NOW) else { panic!() };
+        assert_eq!(question.text.chars().count(), INPUT_KEEP);
     }
 
     #[test]
     fn a_link_that_broke_off_leaves_no_group_waiting_and_keeps_the_counts() {
         let mut strangers = Strangers::default();
         for _ in 0..USER_PER_HOUR {
-            strangers.message("g1", "a", "q", NOW);
+            say(&mut strangers, "g1", "a", "q", NOW);
             strangers.forget();
         }
-        assert_eq!(strangers.message("g1", "a", "q", NOW), Next::Say(OVER_LIMIT));
-        assert_eq!(strangers.message("g1", "b", "q", NOW), ask("g1", "q"));
+        assert_eq!(say(&mut strangers, "g1", "a", "q", NOW), Next::Say(OVER_LIMIT));
+        assert_eq!(say(&mut strangers, "g1", "b", "q", NOW), ask("g1", "b", "q"));
     }
 }

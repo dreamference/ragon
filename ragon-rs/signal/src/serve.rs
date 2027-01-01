@@ -164,6 +164,7 @@ fn reader_discard(state_dir: &Path) -> (HeldSet, crate::rpc::Discard) {
 /// How a question of someone who may only get answers ended.
 struct Answered {
     group: String,
+    question: strangers::Question,
     /// The thread and its answer.
     result: Result<(String, String), agent::NoAnswer>,
 }
@@ -811,7 +812,7 @@ impl Daemon {
                 match held {
                     Held::Other(params) => self.on_signal(params).await,
                     Held::Tagged { timestamp, .. } if now_ms().saturating_sub(timestamp) > crate::gate::STALE_MS => {}
-                    Held::Tagged { group, sender, role: groups::Role::AnswersOnly, text, .. } => self.on_stranger(&group, &sender, &text).await,
+                    Held::Tagged { group, sender, role: groups::Role::AnswersOnly, text, timestamp } => self.on_stranger(&group, &sender, &text, timestamp).await,
                     // Who is no longer named gets nothing for a tag that was held as a member's.
                     Held::Tagged { group, sender, role: groups::Role::Member, text, timestamp } => {
                         if self.group_authorized(&group, &sender) {
@@ -992,7 +993,7 @@ impl Daemon {
         let decision = groups::decide(&allowed, &mut self.group_memory, linked, self.strangers_on, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
         if let groups::Decision::Turn { group, sender, role, text, .. } = decision {
             if role == groups::Role::AnswersOnly {
-                self.on_stranger(&group, &sender, &text).await;
+                self.on_stranger(&group, &sender, &text, envelope.timestamp).await;
                 return;
             }
             let todo = self.group_turns.message(&group, &sender, &text, envelope.timestamp);
@@ -1010,7 +1011,7 @@ impl Daemon {
 
     /// A tag of someone who may only get answers (GR-9). It never reaches `group_turns` or the
     /// bridge's own link: neither the group's thread nor a named member's later turn holds it (GR-10).
-    async fn on_stranger(&mut self, group: &str, sender: &str, text: &str) {
+    async fn on_stranger(&mut self, group: &str, sender: &str, text: &str, stamp: u64) {
         if !self.answers_allowed(group) {
             return;
         }
@@ -1021,7 +1022,7 @@ impl Daemon {
             }
             return;
         }
-        let next = self.strangers.message(group, sender, text, now);
+        let next = self.strangers.message(group, sender, text, stamp, now);
         if let Some(kind) = self.strangers.refusal_line(group, sender, now) {
             groups::log_refusal(&self.state_dir, kind, group, Some(sender), "answers-only");
         }
@@ -1031,12 +1032,12 @@ impl Daemon {
     async fn next_answer(&mut self, group: &str, next: strangers::Next) {
         match next {
             strangers::Next::Nothing => {}
-            strangers::Next::Say(line) => self.say_in_group(group, None, line).await,
-            strangers::Next::Ask { group, text } => {
+            strangers::Next::Say(line) => self.say_in_group(group, None, line, None).await,
+            strangers::Next::Ask { group, question } => {
                 let (port, cookie) = (self.config.port, self.cookie.clone());
                 self.answering.spawn(async move {
-                    let result = agent::answer(port, &cookie, &text, ANSWER_LIMIT).await;
-                    Answered { group, result }
+                    let result = agent::answer(port, &cookie, &question.text, ANSWER_LIMIT).await;
+                    Answered { group, question, result }
                 });
             }
         }
@@ -1044,16 +1045,17 @@ impl Daemon {
 
     /// A stranger's question ended: its answer goes into the group, if the group still may have one.
     async fn on_answered(&mut self, answered: Result<Answered, tokio::task::JoinError>) {
-        let Ok(Answered { group, result }) = answered else {
+        let Ok(Answered { group, question, result }) = answered else {
             self.strangers.forget();
             return;
         };
+        let tag = Some((question.sender.as_str(), question.stamp));
         match result {
-            Ok((thread, answer)) => self.say_in_group(&group, Some(&thread), answer.trim()).await,
+            Ok((thread, answer)) => self.say_in_group(&group, Some(&thread), answer.trim(), tag).await,
             Err(agent::NoAnswer::Sealed) => {}
             Err(agent::NoAnswer::Failed(error)) => {
                 self.note_error(format!("a question in a Signal group got no answer: {error}"));
-                self.say_in_group(&group, None, "I could not answer that.").await;
+                self.say_in_group(&group, None, "I could not answer that.", tag).await;
             }
         }
         // What waited is dropped with the group or the switch; else the next one is asked.
@@ -1066,15 +1068,15 @@ impl Daemon {
     }
 
     /// Text for someone who is not a named member, with the prefix on every part; `thread` is where
-    /// it came from. Each part asks again whether it may go.
-    async fn say_in_group(&mut self, group: &str, thread: Option<&str>, text: &str) {
+    /// it came from, and the first part quotes `tag`. Each part asks again whether it may go.
+    async fn say_in_group(&mut self, group: &str, thread: Option<&str>, text: &str, mut tag: Option<(&str, u64)>) {
         for part in crate::group_turns::answer_parts(text) {
             if let Some(thread) = thread
                 && agent::thread_airgap(self.config.port, &self.cookie, thread).await != Ok(false)
             {
                 return;
             }
-            if !self.answers_allowed(group) || !self.send_group_part(group, &part, None).await {
+            if !self.answers_allowed(group) || !self.send_group_part(group, &part, tag.take()).await {
                 return;
             }
         }
@@ -1864,14 +1866,14 @@ mod tests {
         // One question runs, a few wait, the next is turned away for room.
         daemon.strangers_on = true;
         for _ in 0..=crate::group_turns::WAITING + 1 {
-            daemon.on_stranger("room", "stranger", "secret words").await;
+            daemon.on_stranger("room", "stranger", "secret words", 1).await;
         }
         assert_eq!(lines("refused-capacity"), 1);
 
         // Past the hourly limit a try is a line too, though the group is told once. These are the
         // sender's ten lines of this hour; what comes after them is in the bug_2955 test.
         for _ in 1..crate::strangers::USER_PER_HOUR {
-            daemon.on_stranger("room", "stranger", "secret words").await;
+            daemon.on_stranger("room", "stranger", "secret words", 1).await;
         }
         assert_eq!(lines("refused-rate-user"), crate::group_turns::WAITING + 1);
         assert_eq!(lines("rate-limit"), 0);
@@ -1923,14 +1925,14 @@ mod tests {
         daemon.strangers_on = true;
         let state = daemon.state_dir.clone();
         for _ in 0..200 {
-            daemon.on_stranger("room", "stranger", "hello").await;
+            daemon.on_stranger("room", "stranger", "hello", 1).await;
         }
         let lines = refusals(&state);
         assert_eq!(lines.iter().filter(|(kind, _)| kind != "rate-limit").count(), strangers::USER_PER_HOUR, "one sender: {} lines", lines.len());
         assert_eq!(lines.iter().filter(|(kind, _)| kind == "rate-limit").count(), 1, "one line stands for the rest");
         // Many senders: the group's own limit holds.
         for n in 0..300 {
-            daemon.on_stranger("room", &format!("other-{n}"), "hello").await;
+            daemon.on_stranger("room", &format!("other-{n}"), "hello", 1).await;
         }
         let lines = refusals(&state);
         assert_eq!(lines.iter().filter(|(kind, _)| kind != "rate-limit").count(), strangers::GROUP_PER_HOUR, "one group: {} lines", lines.len());
