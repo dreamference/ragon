@@ -34,3 +34,6 @@ toml = "0.9.5"
 toml_edit = "0.24.0"
 # Rollouts Codex compressed (`.jsonl.zst`, Phase 0: the same bytes, zstd level 3).
 zstd = "0.13"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

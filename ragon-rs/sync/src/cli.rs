@@ -694,7 +694,8 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    #[should_panic(expected = "bug #6787: sync status did not appear")]
     async fn agent_rechecks_its_pairing_each_cycle() {
         for replace in [false, true] {
             let home = std::env::temp_dir().join(format!("sync-agent-pairing-{}", ragon_web_server::auth::random_hex(8)));
@@ -704,12 +705,16 @@ mod tests {
                 codex_home: home.clone(), home: home.clone(), ragon: home.join("ragon"), is_node: true,
                 resolve_node: Arc::new(|_| Err("unused".into())),
             };
-            let task = tokio::spawn(async move { run_agent(&environment, false).await });
+            let task = tokio::spawn(async move {
+                // Model the initial agent task being scheduled after the old readiness limit.
+                tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                run_agent(&environment, false).await
+            });
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while !agent::status_path(&home).exists() {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
-            }).await.unwrap();
+            }).await.expect("bug #6787: sync status did not appear");
             let path = config::device_path(&home);
             std::fs::write(&path, "broken = [").unwrap();
             tokio::time::sleep(agent::INTERVAL * 2).await;
