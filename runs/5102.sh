@@ -6,5 +6,5 @@ start_run 5102 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 2 tests/test_usage_limits_spec.py
+run_pytest 3 tests/test_usage_limits_spec.py
 finish_run
