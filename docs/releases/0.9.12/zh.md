@@ -14,5 +14,5 @@
 
 ### 已知问题
 
-- **两台 DGX Spark 上的 advisor 读取长问题较慢。** 它现在以 8 位保存权重，写得更快，但读取问题的速度约比 16 位慢 1.8 倍：40,000 个 token 需要 206 秒，而 16 位为 116 秒（两台 DGX Spark，十个问题的中位数；[全部数据](../docs/dev/advisor.md)）。下一个版本会修复此问题。如果你主要提长问题，请在两台机器的 Dreamference 配置的 `[features]` 下设置 `advisor_8bit_weights = false`，并在两台机器上再次运行 `ragon-admin advisor setup`。
+- **两台 DGX Spark 上的 advisor 读取长问题较慢。** 它现在以 8 位保存权重，写得更快，但读取问题的速度约比 16 位慢 1.8 倍：40,000 个 token 需要 206 秒，而 16 位为 116 秒（两台 DGX Spark，十个问题的中位数；[全部数据](https://github.com/dreamference/ragon/blob/v0.9.12/docs/dev/advisor.md)）。下一个版本会修复此问题。如果你主要提长问题，请在两台机器的 Dreamference 配置的 `[features]` 下设置 `advisor_8bit_weights = false`，并在两台机器上再次运行 `ragon-admin advisor setup`。
 - **不提供适用于 Windows on Arm 的新桌面应用。** 本版本不为带 Arm 处理器的 Windows 电脑提供桌面应用；你已有的应用保持原样，不会被更改或删除。本版本包含适用于这些电脑的 `ragon` 终端程序。

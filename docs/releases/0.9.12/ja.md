@@ -14,5 +14,5 @@
 
 ### 既知の問題
 
-- **2 台の DGX Spark 上の advisor は、長い質問を読むのに時間がかかります。** 重みを 8 ビットで保持するようになり、書くのは速くなりましたが、質問を読む速度は 16 ビットより約 1.8 倍遅くなりました。40,000 トークンで 116 秒に対して 206 秒です（2 台の DGX Spark、10 件の質問の中央値。[すべての数値](../docs/dev/advisor.md)）。次のリリースで修正します。長い質問が多い場合は、両方のマシンの Dreamference 設定で `[features]` の下に `advisor_8bit_weights = false` を設定し、両方で `ragon-admin advisor setup` をもう一度実行してください。
+- **2 台の DGX Spark 上の advisor は、長い質問を読むのに時間がかかります。** 重みを 8 ビットで保持するようになり、書くのは速くなりましたが、質問を読む速度は 16 ビットより約 1.8 倍遅くなりました。40,000 トークンで 116 秒に対して 206 秒です（2 台の DGX Spark、10 件の質問の中央値。[すべての数値](https://github.com/dreamference/ragon/blob/v0.9.12/docs/dev/advisor.md)）。次のリリースで修正します。長い質問が多い場合は、両方のマシンの Dreamference 設定で `[features]` の下に `advisor_8bit_weights = false` を設定し、両方で `ragon-admin advisor setup` をもう一度実行してください。
 - **Windows on Arm 向けの新しいデスクトップアプリはありません。** このリリースには、Arm プロセッサーの Windows コンピューター向けのデスクトップアプリはありません。すでにお使いのアプリはそのまま残ります（変更も削除もされません）。これらのコンピューター向けに `ragon` ターミナルプログラムが含まれています。
