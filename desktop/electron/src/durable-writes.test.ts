@@ -50,6 +50,20 @@ function policies(home: string) {
   return { file: path.join(home, "desktop-approval-policies.json"), save: () => held.outgoing(2, "turn/start", { threadId: "t1" }, true) };
 }
 
+/** Moves the window whose place is kept in `file`, and waits until it is saved. */
+function moveWindow(file: string): void {
+  vi.useFakeTimers();
+  const listeners = new Map<string, () => void>();
+  const window = {
+    setBounds: () => {}, maximize: () => {}, isDestroyed: () => false, isMaximized: () => false,
+    getNormalBounds: () => ({ x: 1, y: 2, width: 800, height: 600 }),
+    on: (event: string, listener: () => void) => listeners.set(event, listener),
+  } as unknown as BrowserWindow;
+  track(window, file, { width: 400, height: 300 });
+  listeners.get("move")!();
+  vi.advanceTimersByTime(1000);
+}
+
 describe("a state file is on the disk before it takes its name, and then its name is (#6353)", () => {
   it("preferences", () => {
     const home = folder();
@@ -110,18 +124,9 @@ describe("a state file is on the disk before it takes its name, and then its nam
   });
 
   it("where a window was", () => {
-    vi.useFakeTimers();
     const file = path.join(folder(), "window.json");
-    const listeners = new Map<string, () => void>();
-    const window = {
-      setBounds: () => {}, maximize: () => {}, isDestroyed: () => false, isMaximized: () => false,
-      getNormalBounds: () => ({ x: 1, y: 2, width: 800, height: 600 }),
-      on: (event: string, listener: () => void) => listeners.set(event, listener),
-    } as unknown as BrowserWindow;
-    track(window, file, { width: 400, height: 300 });
     const watch = recordFlushes();
-    listeners.get("move")!();
-    vi.advanceTimersByTime(1000);
+    moveWindow(file);
     watch.expectDurable(file);
   });
 
@@ -130,6 +135,61 @@ describe("a state file is on the disk before it takes its name, and then its nam
     const watch = recordFlushes();
     saveInstallKind(home, "join");
     watch.expectDurable(installKindFile(home));
+  });
+});
+
+describe("a folder made for a state file is on the disk with it (#6353)", () => {
+  it.fails("preferences", () => {
+    const file = path.join(folder(), "new", "home", "prefs.json");
+    const watch = recordFlushes();
+    new Prefs(path.dirname(file)).write({ followUp: "queue" });
+    watch.expectFoldersDurable(written(path.dirname(file), ".json")[0]);
+  });
+
+  it.fails("the personal instructions", () => {
+    const home = path.join(folder(), "new", "home");
+    const watch = recordFlushes();
+    personal(home, "Answer in British English.\n");
+    watch.expectFoldersDurable(path.join(home, "AGENTS.md"));
+  });
+
+  it.fails("a project's environment", async () => {
+    const project = folder();
+    const watch = recordFlushes();
+    await writeEnvironment(project, { name: "Default", setup: "true" });
+    watch.expectFoldersDurable(written(project, ".toml")[0]);
+  });
+
+  it.fails.each(["automation.toml", "ragon.toml"])("an automation's %s", (name) => {
+    const home = folder();
+    const codexHome = path.join(home, ".ragon");
+    fs.mkdirSync(codexHome);
+    const watch = recordFlushes();
+    localAutomationsRequest(codexHome, home, "POST", "/api/automations",
+      { kind: "cron", name: "Daily", prompt: "Report.", status: "PAUSED", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: [home] });
+    watch.expectFoldersDurable(written(codexHome, name)[0]);
+  });
+
+  it.fails.each(["SKILL.md", `${THREAD}.md`])("the kept questions' %s", (name) => {
+    const home = folder();
+    const watch = recordFlushes();
+    enableRecall(home);
+    writeRecall(home, THREAD, 1, "# A question\n");
+    watch.expectFoldersDurable(written(home, name)[0]);
+  });
+
+  it.fails("where a window was", () => {
+    const file = path.join(folder(), "new", "window.json");
+    const watch = recordFlushes();
+    moveWindow(file);
+    watch.expectFoldersDurable(file);
+  });
+
+  it.fails("the kind of install", () => {
+    const home = folder();
+    const watch = recordFlushes();
+    saveInstallKind(home, "join");
+    watch.expectFoldersDurable(installKindFile(home));
   });
 });
 

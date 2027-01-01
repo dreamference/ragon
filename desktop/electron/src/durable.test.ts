@@ -1,13 +1,15 @@
 // What replacing a file keeps of writing over it (durable.ts).
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { replaceFile, replaceFileSync, saveChosenFile } from "./durable";
-import { HISTORY_DIR, enableRecall, pruneRecall } from "./recall";
+import { HISTORY_DIR, enableRecall, pruneRecall, writeRecall } from "./recall";
 import { skipWithoutLinks } from "./symlink-support";
 
 const scratch: string[] = [];
@@ -133,12 +135,129 @@ describe("replacing a file (#6353)", () => {
     expect(fs.readFileSync(file, "utf8")).toBe("old");
   });
 
-  it("a question's copy that a killed app was writing goes with the next clean-up", () => {
+  it.fails.each(["replaceFileSync", "replaceFile"])("%s: is not done when the disk fails under the folder", async (which) => {
+    const file = path.join(folder(), "state.json");
+    const fault = () => Object.assign(new Error("i/o error"), { code: "EIO" });
+    const sync = fs.fsyncSync.bind(fs);
+    vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor) => {
+      if (fs.fstatSync(descriptor).isDirectory()) throw fault();
+      sync(descriptor);
+    });
+    const open = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs.promises, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if ((await handle.stat()).isDirectory()) handle.sync = () => Promise.reject(fault());
+      return handle;
+    });
+    await expect((async () => which === "replaceFile" ? replaceFile(file, "new") : replaceFileSync(file, "new"))()).rejects.toThrow("i/o error");
+  });
+
+  onUnix("is done where the file system cannot sync a folder", () => {
+    const file = path.join(folder(), "state.json");
+    const sync = fs.fsyncSync.bind(fs);
+    vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor) => {
+      if (fs.fstatSync(descriptor).isDirectory()) throw Object.assign(new Error("not for folders"), { code: "EINVAL" });
+      sync(descriptor);
+    });
+    expect(replaceFileSync(file, "new")).toBe(true);
+  });
+
+  // Windows flushes only what was opened for writing. Elsewhere a folder cannot be, so this opens it for reading.
+  onUnix.fails("on Windows the folder is opened for writing and synced after the file has its name", async () => {
+    const dir = folder();
+    const events: string[] = [];
+    const open = fs.openSync.bind(fs);
+    const sync = fs.fsyncSync.bind(fs);
+    const openLater = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs, "openSync").mockImplementation((...args) => open(args[0], args[0] === dir && args[1] === "r+" ? "r" : args[1], args[2]));
+    vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor) => {
+      sync(descriptor);
+      if (fs.fstatSync(descriptor).isDirectory()) events.push(`synced with ${fs.readdirSync(dir)}`);
+    });
+    vi.spyOn(fs.promises, "open").mockImplementation(async (...args) => {
+      const handle = await openLater(args[0], args[0] === dir && args[1] === "r+" ? "r" : args[1], args[2]);
+      if (args[0] === dir) events.push(`synced with ${fs.readdirSync(dir)}`);
+      return handle;
+    });
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      replaceFileSync(path.join(dir, "state"), "new");
+      await replaceFile(path.join(dir, "state"), "newer");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+    expect(events).toEqual(["synced with state", "synced with state"]);
+  });
+});
+
+describe("cleaning up the kept questions while another app writes one (#6353)", () => {
+  const THREAD = "0199a5d2-1111-7222-8333-444455556666";
+  const LONG_AGO = new Date(Date.now() - 48 * 3600 * 1000);
+  /** Another process that has staged a question's copy, and gives it its name once `go` is there. */
+  async function writer(home: string) {
+    const kept = path.join(home, HISTORY_DIR);
+    const file = path.join(kept, `${THREAD}.md`);
+    const go = path.join(home, "go");
+    const script = `
+      import fs from "node:fs";
+      const sync = fs.fsyncSync;
+      fs.fsyncSync = (descriptor) => {
+        sync(descriptor);
+        fs.fsyncSync = sync;
+        fs.writeSync(1, "staged");
+        while (!fs.existsSync(${JSON.stringify(go)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      };
+      const { replaceFileSync } = await import(${JSON.stringify(pathToFileURL(path.join(import.meta.dirname, "durable.ts")).href)});
+      replaceFileSync(${JSON.stringify(file)}, "the whole question");`;
+    const child = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] });
+    let errors = "";
+    child.stderr.on("data", (data) => { errors += data; });
+    const ended = once(child, "exit");
+    await Promise.race([once(child.stdout, "data"), ended]);
+    const staged = fs.readdirSync(kept).find((name) => name.endsWith(".tmp"));
+    if (!staged) throw new Error(`nothing was staged: ${errors}`);
+    return { child, ended, file, staged: path.join(kept, staged), go: () => fs.writeFileSync(go, "") };
+  }
+
+  it.fails("leaves the copy it is writing, however long that takes", async () => {
     const home = folder();
     enableRecall(home);
-    fs.writeFileSync(path.join(home, HISTORY_DIR, ".ragon-write-1.tmp"), "half a question");
+    const other = await writer(home);
+    try {
+      fs.utimesSync(other.staged, LONG_AGO, LONG_AGO);
+      pruneRecall(home, [THREAD]);
+      other.go();
+      expect(await other.ended).toEqual([0, null]);
+      expect(fs.readFileSync(other.file, "utf8")).toBe("the whole question");
+    } finally {
+      other.child.kill("SIGKILL");
+    }
+  });
+
+  it.fails("removes what a killed app left, once no app on another computer can be writing it either", async () => {
+    const home = folder();
+    enableRecall(home);
+    const other = await writer(home);
+    other.child.kill("SIGKILL");
+    await other.ended;
+    pruneRecall(home, []);
+    expect(fs.existsSync(other.staged)).toBe(true);
+    fs.utimesSync(other.staged, LONG_AGO, LONG_AGO);
     pruneRecall(home, []);
     expect(fs.readdirSync(path.join(home, HISTORY_DIR))).toEqual(["index.json"]);
+  });
+
+  it.fails("drops an archived question also when a staging file cannot be removed", () => {
+    const home = folder();
+    enableRecall(home);
+    writeRecall(home, THREAD, 1, "archived");
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    const stuck = path.join(home, HISTORY_DIR, `.ragon-write-${gone}.1.tmp`);
+    fs.mkdirSync(stuck);
+    fs.utimesSync(stuck, LONG_AGO, LONG_AGO);
+    expect(pruneRecall(home, [])).toBe(1);
+    expect(fs.existsSync(path.join(home, HISTORY_DIR, `${THREAD}.md`))).toBe(false);
   });
 });
 

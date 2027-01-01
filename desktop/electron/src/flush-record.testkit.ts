@@ -1,6 +1,6 @@
 // What a power loss leaves of a file that was just written: a rename can reach the disk before the
 // data it names, and is itself on the disk only once its folder is. So a file must be synced, then
-// take its name, and then its folder must be synced.
+// take its name, and then its folder must be synced. A folder made for it is a name in the folder above.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -10,9 +10,17 @@ const real = (file: fs.PathLike) => path.join(fs.realpathSync(path.dirname(Strin
 
 /** Watches from now until `vi.restoreAllMocks`. */
 export function recordFlushes() {
-  const events: { synced?: string; named?: string; from?: string }[] = [];
+  const events: { synced?: string; named?: string; from?: string; made?: string }[] = [];
   const opened = new Map<number, string>();
   const named = (from: fs.PathLike, to: fs.PathLike) => events.push({ named: real(to), from: real(from) });
+  /** Each folder that `mkdir` made: from the one asked for up to the first new one, which it names. */
+  const made = (folder: fs.PathLike, first: string | undefined) => {
+    if (first === undefined) return;
+    const top = fs.realpathSync(first);
+    for (let at = fs.realpathSync(folder); at.length >= top.length; at = path.dirname(at)) events.push({ made: at });
+  };
+  const mkdirSync = fs.mkdirSync.bind(fs);
+  const mkdir = fs.promises.mkdir.bind(fs.promises);
   const openSync = fs.openSync.bind(fs);
   const fsyncSync = fs.fsyncSync.bind(fs);
   const renameSync = fs.renameSync.bind(fs);
@@ -21,6 +29,16 @@ export function recordFlushes() {
   const writeFile = fs.promises.writeFile.bind(fs.promises);
   const rename = fs.promises.rename.bind(fs.promises);
   const link = fs.promises.link.bind(fs.promises);
+  vi.spyOn(fs, "mkdirSync").mockImplementation((folder, options) => {
+    const first = mkdirSync(folder, options);
+    made(folder, first);
+    return first;
+  });
+  vi.spyOn(fs.promises, "mkdir").mockImplementation(async (folder, options) => {
+    const first = await mkdir(folder, options);
+    made(folder, first);
+    return first;
+  });
   vi.spyOn(fs, "openSync").mockImplementation((...args) => {
     const descriptor = openSync(...args);
     opened.set(descriptor, real(args[0]));
@@ -61,6 +79,13 @@ export function recordFlushes() {
     named(from, to);
   });
   return {
+    /** Every folder that was made for `file` is on the disk too. */
+    expectFoldersDurable(file: string): void {
+      const above = events.flatMap(({ made }, at) => made && real(file).startsWith(made + path.sep) ? [{ made, at }] : []);
+      expect(above.length, `folders were made for ${path.basename(file)}`).toBeGreaterThan(0);
+      expect(above.filter(({ made, at }) => !events.slice(at).some((event) => event.synced === path.dirname(made))).map(({ made }) => path.basename(made)),
+        `new folders that a power loss can take with ${path.basename(file)}`).toEqual([]);
+    },
     expectDurable(file: string): void {
       const target = real(file);
       const at = events.map((event) => event.named).lastIndexOf(target);

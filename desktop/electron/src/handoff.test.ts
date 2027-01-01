@@ -248,6 +248,46 @@ describe("cross-computer chat handoff", () => {
     }
   });
 
+  it.fails("has the folders of a received chat's day on the disk too (#6353)", async () => {
+    const { root, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    await send(source.home, source.request, source.id(), subA, file);
+    const watch = recordFlushes();
+    try {
+      const id = await receive(destination.home, destination.request, subB, file);
+      const sessions = path.join(destination.home, "sessions");
+      const history = (fs.readdirSync(sessions, { recursive: true }) as string[]).find((name) => name.endsWith(`-${id}.jsonl`))!;
+      watch.expectFoldersDurable(path.join(sessions, history));
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.skipIf(process.platform === "win32").fails("publishes no chat whose name the disk did not take (#6353)", async () => {
+    const { root, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    await send(source.home, source.request, source.id(), subA, file);
+    const sessions = path.join(destination.home, "sessions");
+    const histories = () => (fs.readdirSync(sessions, { recursive: true }) as string[]).filter((name) => name.endsWith(".jsonl"));
+    const before = histories();
+    const open = fsPromises.open.bind(fsPromises);
+    const fault = vi.spyOn(fsPromises, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (String(args[0]).startsWith(sessions) && histories().length > before.length) {
+        handle.sync = () => Promise.reject(Object.assign(new Error("i/o error"), { code: "EIO" }));
+      }
+      return handle;
+    });
+    try {
+      await expect(receive(destination.home, destination.request, subB, file)).rejects.toMatchObject({ code: "EIO" });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(histories()).toEqual(before);
+  });
+
   it("counts a received chat on its local import day (bug #5809)", async () => {
     const { root, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
