@@ -789,6 +789,10 @@ def test_a_public_phone_reloads_after_a_web_restart_without_a_stale_approval(
     assert opened("count", "stale", at="#approvals .card") == 1
     restart()
     opened("see", "stale", at="#route", text="Disconnected")
+    # The public front keeps its sessions in memory, so a restart requires signing in again.
+    assert opened("go", "stale", to="/phone") == 401
+    opened("go", "stale", to="/")
+    assert opened("signIn", "stale", user="alice", password=PASSWORD) == 200
     opened.attach("stale")
     assert opened("count", "stale", at="#approvals .card") == 0
     assert lines(ran) == []
