@@ -1163,3 +1163,91 @@ async fn the_access_log_expires_without_a_request() {
         }
     }
 }
+
+/// What the stand-in of one of the node's loopback services saw: the head and the body.
+type Calls = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+/// A stand-in service on loopback: `answer` gets each request's head and body.
+async fn service_on(answer: fn(&str, &str) -> (u16, String)) -> (String, Calls) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (addr, calls) = (listener.local_addr().unwrap().to_string(), Calls::default());
+    let log = calls.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let log = log.clone();
+            tokio::spawn(async move {
+                let (mut raw, mut chunk) = (Vec::new(), [0u8; 4096]);
+                let (head, body) = loop {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    raw.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let length = head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()));
+                        if body.len() >= length.unwrap_or(0) {
+                            break (head.to_string(), body.to_string());
+                        }
+                    }
+                    if n == 0 {
+                        return;
+                    }
+                };
+                log.lock().unwrap().push((head.clone(), body.clone()));
+                let (status, body) = answer(&head, &body);
+                let reply = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    (addr, calls)
+}
+
+/// The accounts service as the page's sign-in and its Apps need it: the one account `ann`.
+fn accounts_answer(head: &str, _body: &str) -> (u16, String) {
+    let ok = |body: &str| (200, body.to_string());
+    match head.lines().next().unwrap_or_default().split(' ').take(2).collect::<Vec<_>>()[..] {
+        ["POST", "/oauth/token"] => ok(r#"{"access_token":"ann-access","refresh_token":"ann-refresh"}"#),
+        ["GET", "/oauth/userinfo" | "/ragon/v1/users/me"] => ok(r#"{"user_id":"u1","username":"ann","role":"user"}"#),
+        ["POST", "/oauth/revoke"] => ok("{}"),
+        _ => (404, "{}".to_string()),
+    }
+}
+
+/// A page whose server serves the account `ann` of `accounts`.
+fn page_server(home: &Home, accounts: &str) -> Arc<ragon_web_server::server::Server> {
+    use ragon_web_server::server::{Config, Server};
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let config = Config { accounts_addr: accounts.to_string(), public_names: vec![NAME.to_string()], ..Config::for_test(&home.0, home.0.join(".ragon"), 3100) };
+    std::fs::create_dir_all(&config.state_dir).unwrap();
+    std::fs::write(config.state_dir.join("served-account.json"), r#"{"user_id":"u1"}"#).unwrap();
+    Server::new(config).unwrap()
+}
+
+async fn serving(home: &Home, front: Front) -> Running {
+    public_wiring::start_on(&home.0, front, loopback(), loopback(), Arc::new(|| false), Duration::from_millis(50), Duration::from_millis(25)).await.unwrap().expect("started")
+}
+
+/// A browser signed in through the page: its cookie and its CSRF header.
+async fn signed_in(addr: SocketAddr) -> (String, String) {
+    let answer = tls_raw(addr, post_with("/auth/login", None, "", &format!(r#"{{"username":"ann","password":"{GOOD}"}}"#))).await;
+    let cookie = answer.lines().find_map(|line| line.to_ascii_lowercase().starts_with("set-cookie:").then(|| line[11..].split(';').next().unwrap().trim().to_string()));
+    let cookie = cookie.unwrap_or_else(|| panic!("no session: {answer}"));
+    let answer = tls_raw(addr, get_with("/auth/csrf", Some(&cookie))).await;
+    let token: serde_json::Value = serde_json::from_str(body_of(&answer)).unwrap_or_else(|_| panic!("{answer}"));
+    (cookie, format!("x-ragon-csrf: {}\r\n", token["csrf"].as_str().unwrap()))
+}
+
+/// Bug #4795: the page that the node really serves has to connect an App (PD-66).
+#[tokio::test(flavor = "multi_thread")]
+#[should_panic(expected = "the page did not start the connection")]
+async fn the_page_the_node_serves_connects_an_app() {
+    let home = Home::new();
+    let (accounts, _) = service_on(accounts_answer).await;
+    let running = serving(&home, ragon_web_server::public_front::front(page_server(&home, &accounts), &home.0).unwrap()).await;
+    let addr = running.tls_addr().unwrap();
+    let (cookie, csrf) = signed_in(addr).await;
+    let answer = tls_raw(addr, post_with("/api/apps/connect?app=gmail", Some(&cookie), &csrf, "")).await;
+    running.stop().await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "the page did not start the connection: {answer}");
+}
