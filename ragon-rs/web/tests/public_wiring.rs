@@ -1322,6 +1322,23 @@ async fn the_page_the_node_serves_connects_an_app() {
     page.running.stop().await.unwrap();
 }
 
+/// The whole address, the code as it stands in it and the decoded code give the provider one code.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "bug #4795: a code copied out of the address keeps its percent signs"]
+async fn every_way_to_copy_the_code_gives_the_provider_the_same_one() {
+    let page = apps_page(accounts_answer, false).await;
+    let ann = signed_in(page.addr).await;
+    for pasted in ["http://localhost:8767/?state=state-gmail&code=4%2F0Ab&scope=mail", "4%2F0Ab", "4/0Ab"] {
+        let started = page.connect(&ann, "gmail").await;
+        assert!(started.starts_with("HTTP/1.1 200"), "{started}");
+        let done = page.paste(&ann, "gmail", pasted).await;
+        assert!(done.starts_with("HTTP/1.1 200"), "{pasted}: {done}");
+        let (_, body) = page.google.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(body, r#"{"url":"http://localhost:8767/?state=state-gmail&code=4%2F0Ab"}"#, "{pasted}");
+    }
+    page.running.stop().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_another_session_or_app_started_is_refused_and_stays_usable() {
     let page = apps_page(accounts_answer, false).await;

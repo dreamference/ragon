@@ -14,7 +14,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use ragon_web_server::admin::{AuditSink, Boxed, Directory, Fleet, NodeInfo, RunAnswer, RunRequest, Runner, StepUp, StepUpFail};
-use ragon_web_server::apps_connect::{ConnectService, ConnectState, Failure, Reply};
+use ragon_web_server::apps_connect::{ConnectService, ConnectState, Failure, MAX_PENDING, Reply};
 use ragon_web_server::auth;
 use ragon_web_server::public::{self, ClientAddr, NoSignIn, PublicAuth, PublicConfig, WiringError};
 use ragon_web_server::server::{self, Config, Server};
@@ -599,8 +599,8 @@ async fn oversized_connector_values_are_refused_before_contacting_the_provider()
     for extra in [8192, 20_000] {
         let oversized = Spec::pasted("gmail", &format!("{pasted}&extra={}", "x".repeat(extra)));
         assert_eq!(send(&env, Side::Public, &oversized).await.0, StatusCode::BAD_REQUEST);
+        assert!(env.google.completed.lock().unwrap().is_empty(), "the provider saw a completion of {extra} bytes too many");
     }
-    assert!(env.google.completed.lock().unwrap().is_empty());
     assert_eq!(send(&env, Side::Public, &Spec::pasted("gmail", pasted)).await.0, StatusCode::OK);
 }
 
@@ -770,6 +770,21 @@ async fn the_connect_routes_keep_the_transport_checks_and_are_not_on_the_lan() {
         assert_ne!(send(&env, Side::Lan, &Spec::post(path).cookie(&owner)).await.0, StatusCode::OK, "{path}");
     }
     assert!(env.google.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_full_table_of_waiting_connects_refuses_the_next() {
+    let env = env("apps-full", &[NAME]).await;
+    for i in 0..MAX_PENDING {
+        assert!(env.connect.remember(&format!("session-{i}"), "calendar", "waiting"));
+    }
+    let spec = Spec::post("/api/apps/connect?app=calendar").public_only(PUBLIC_COOKIE);
+    let (status, body, _) = send(&env, Side::Public, &spec).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(!body.contains("url"), "{body}");
+    // The refused start left nothing behind.
+    assert_eq!(send(&env, Side::Public, &Spec::pasted("calendar", "sample")).await.0, StatusCode::BAD_REQUEST);
+    assert!(env.google.completed.lock().unwrap().is_empty());
 }
 
 #[test]

@@ -145,7 +145,8 @@ impl ConnectState {
     }
 
     /// Keeps the `state` of a started request, in place of the one this session had for `app`.
-    fn remember(&self, session: &str, app: &str, state: &str) -> bool {
+    /// Public so that a test of the routes can fill the table.
+    pub fn remember(&self, session: &str, app: &str, state: &str) -> bool {
         let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
         pending.retain(|_, (_, started)| started.elapsed() < STATE_TTL);
         let key = (session.to_string(), app.to_string());
@@ -341,6 +342,22 @@ mod tests {
             assert_eq!(parse_pasted(bad), None, "{bad}");
         }
         assert_eq!(parse_pasted(&format!("http://localhost:8767/?state=s1&code=c1&x={}", "x".repeat(MAX_URI_BYTES))), None);
+    }
+
+    #[test]
+    #[ignore = "bug #4795: a code copied out of the address keeps its percent signs"]
+    fn a_copied_code_is_the_same_however_it_was_copied() {
+        let code = |pasted: &str| parse_pasted(pasted).map(|(_, code)| code);
+        for pasted in ["http://localhost:8767/?state=s1&code=4%2F0A%2Bb&scope=mail", "4%2F0A%2Bb", "4%2f0A%2bb", "4/0A+b"] {
+            assert_eq!(code(pasted).as_deref(), Some("4/0A+b"), "{pasted}");
+        }
+        // Decoded once, and checked after that.
+        assert_eq!(code("a%252Fb").as_deref(), Some("a%2Fb"));
+        for bad in ["a%0Ab", "a%20b", "a%26b", "a%", "a%2", "a%zz", "a%FF", "%"] {
+            assert_eq!(code(bad), None, "{bad}");
+        }
+        assert_eq!(code(&"%61".repeat(MAX_VALUE)), Some("a".repeat(MAX_VALUE)));
+        assert_eq!(code(&"%61".repeat(MAX_VALUE + 1)), None);
     }
 
     #[test]
