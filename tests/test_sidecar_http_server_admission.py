@@ -273,7 +273,8 @@ def _read_all(conn: socket.socket) -> bytes:
 
 
 def test_every_refusal_is_drained_and_none_outlives_its_limit(monkeypatch):
-    """Nothing but the rate of admission bounds the drains, so each of them has to end by itself."""
+    """The twenty workers admitted to drain an upload all release their connections."""
+    monkeypatch.setattr(sidecar_http_server, "MAX_REFUSALS", 20)
     monkeypatch.setattr(sidecar_http_server, "DRAIN_SECONDS", 1.5)
     server, release, serving = _busy_server(monkeypatch)
     drain = server._drain_refusal
@@ -302,7 +303,7 @@ def test_every_refusal_is_drained_and_none_outlives_its_limit(monkeypatch):
     monkeypatch.setattr(server, "_drain_refusal", recording_drain)
     held: list[socket.socket] = []
     try:
-        # More than the sixteen that once had a place; none of them closes its side.
+        # Keep every admitted refusal open until the server closes it.
         for _ in range(20):
             held.append(socket.create_connection(server.server_address, timeout=WAIT_SECONDS))
         assert [_read_all(conn) for conn in held] == [BUSY] * 20
