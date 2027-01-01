@@ -280,7 +280,6 @@ def test_a_copy_that_cannot_be_removed_does_not_change_the_schedules_answer(
         assert backups.set_schedule("day", "04:45")["fields"]["at"] == "04:45"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6831: the clean-up's error replaces the first one")
 def test_a_half_made_copy_that_cannot_be_removed_keeps_the_first_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

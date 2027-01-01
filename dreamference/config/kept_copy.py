@@ -27,16 +27,15 @@ class KeptCopy:
         fd, name = tempfile.mkstemp(
             dir=self._target.parent, prefix=f".{self._target.name}.", suffix=".kept"
         )
-        kept = Path(name)
+        self._kept = Path(name)
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
             if self._there:
-                shutil.copymode(self._target, kept)
+                shutil.copymode(self._target, self._kept)
         except BaseException:
-            kept.unlink(missing_ok=True)
+            self.drop()
             raise
-        self._kept = kept
 
     @classmethod
     def of(cls, wanted: Mapping[Path, bytes | None]) -> dict[Path, "KeptCopy"]:
