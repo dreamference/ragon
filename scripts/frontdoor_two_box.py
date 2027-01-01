@@ -729,8 +729,11 @@ class Suite:
             self.has_position(second, 1)
             self.still_waits(second)
             first.leave()
-            self.until("the second answer once a seat is free", second.began.is_set)
-            self.has_position(second, None)
+            # The door's part is done once the second request has the seat. An engine may take half a
+            # minute to begin its answer, longer than the held ones last (#6943).
+            self.until("the second request's seat", lambda: self.position(second) is None)
+        self.until("the second answer once a seat is free", second.began.is_set)
+        self.has_position(second, None)
 
     def has_position(self, turn: Turn, position: int | None) -> None:
         """Checks the position the door gives a request."""

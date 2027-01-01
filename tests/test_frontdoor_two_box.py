@@ -457,10 +457,6 @@ def test_queue_position_keeps_its_seats_when_answers_end_early(rig, how):
     assert (code, row["result"]) == (suite.GOOD, "pass"), said
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #6943: the held answers must outlast the wait for the second waiter's answer",
-)
 def test_queue_position_passes_when_an_engine_begins_the_second_answer_late(rig):
     """The engine has the second request, but every held answer ends before it says anything.
 
@@ -734,7 +730,7 @@ def places(*positions):
 @pytest.mark.parametrize(
     ("answers", "result"),
     [
-        (places(1, 2, 1, None, 1, None), "unexpected-pass"),
+        (places(1, 2, 1, None, 1, None, None), "unexpected-pass"),
         (places(1, 1, 1, None, 1, None), "fail"),  # the same for everybody who waits
         (places(1, 2, 1, None, 2, None), "fail"),  # it does not move up
         (places(1, 2, 1, 1, 1, None), "fail"),  # one that runs still has a position
@@ -853,6 +849,7 @@ class Ending(Told):
         ("queue-position", "the watch", 1, [None]),  # it runs, so it has no place any more
         ("queue-position", FREED, 1, [1, 2, 1, None, None]),
         ("queue-position", FREED, 2, [1, 2, 1, None, None]),  # the first waiter's own answer
+        ("queue-position", "the second request's seat", 1, [1, 2, 1, None, 1, None]),
         ("queue-when-all-seats-are-taken", FREED, 1, []),  # whose seat did it get?
         ("user-cap", "an answer once the user is below the cap", 1, []),
     ],
