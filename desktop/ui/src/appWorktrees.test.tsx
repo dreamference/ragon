@@ -4237,8 +4237,11 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
         if (outcome === "keeps a local edit") {
           await chooseFollowUp(followUp(), "queue");
           await chooseFollowUp(followUp(), "steer");
-          expect(JSON.parse(localStorage.getItem("ragon.prefs.account.second-account")!).followUp).toBe("steer");
+          const secondKey = "ragon.prefs.account.second-account";
+          expect(JSON.parse(localStorage.getItem(secondKey)!).followUp).toBe("steer");
           expect(localStorage.getItem(firstKey)).toBe(original);
+          // A storage reset can leave the pending migration with only the old entry to read.
+          localStorage.removeItem(secondKey);
         } else if (outcome === "keeps a later account") {
           await refreshAs("third-account");
           expect(opens).toHaveLength(2);
