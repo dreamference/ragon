@@ -124,7 +124,6 @@ def run(issue, tmp_path):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7020: the copy lacks sources or stays in a workspace")
 @pytest.mark.parametrize("issue", ["5805", "5981", "5982", "5983", "5995", "6278", "6281"])
 def test_a_run_script_gives_cargo_a_complete_crate(issue, tmp_path):
     ran = run(issue, tmp_path)
@@ -132,7 +131,6 @@ def test_a_run_script_gives_cargo_a_complete_crate(issue, tmp_path):
     assert re.search(rf"^RUN-RESULT issue={issue} result=PASS ", ran.stdout, re.M), ran.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7020: desktop/shared is not copied")
 def test_the_composer_run_gives_vitest_every_module(tmp_path):
     ran = run("5659", tmp_path)
     assert (tmp_path / "reached").exists(), ran.stdout + ran.stderr

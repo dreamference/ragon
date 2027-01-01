@@ -9,8 +9,10 @@ cd "$RUN_REPO"
     tests/test_node_monitor_status.py::test_monitor_status_fails_closed_without_descriptor_traversal \
     tests/test_node_monitor_status.py::test_the_health_pull_knows_both_refusals_by_the_words_the_nodes_print
 mkdir "$fixture/source"
-tar -cf - --exclude='./Cargo.toml' --exclude=target -C ragon-rs . |
+tar -cf - --exclude=target -C ragon-rs . |
     tar -xf - -C "$fixture/source"
+# Not with --exclude: the tar of a Mac would drop the manifest of every crate.
+rm -- "$fixture/source/Cargo.toml"
 for name in health_pull::tests::a_refusal_that_arrives_as_exit_one_is_told_by_its_words \
     health_pull::tests::a_childs_errors_neither_stall_it_nor_spoil_its_answer \
     health_pull::tests::the_threaded_reader_of_errors_ends_with_the_child \

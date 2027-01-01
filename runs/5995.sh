@@ -3,7 +3,7 @@
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 5995 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
-git -C "$RUN_REPO" archive "$RUN_HEAD" ragon-rs/supervisor ragon-rs/airgapped ragon-rs/log ragon-rs/safegit ragon-rs/node-package ragon-rs/vectors/logging \
+git -C "$RUN_REPO" archive "$RUN_HEAD" ragon-rs/supervisor ragon-rs/airgapped ragon-rs/log ragon-rs/safegit ragon-rs/node-package ragon-rs/telemetry-store ragon-rs/vectors/logging \
     ragon-rs/vectors/advisor/windows-node-memory.json \
     | tar -xf - -C "$fixture"
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
