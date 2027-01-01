@@ -142,7 +142,11 @@ class ForgeMove:
         except ForgeStateError as error:
             return None, str(error)
         except OSError as error:
+            # Looked up before the start, which settles what the undo could not.
+            pending = ForgeBackup.swap_pending()
             ForgeService.systemctl("start", UNIT)
+            if pending:
+                return None, f"{error}; the forge's next start settles the unfinished restore"
             return None, f"{error}; this node's forge is as it was"
         except BaseException:
             # Ctrl-C: the data and the settings of before are back.
@@ -160,10 +164,9 @@ class ForgeMove:
         # Outside the `try`: what it undoes is this restore's swap, never an earlier one's.
         ForgeBackup.settle_swap()
         try:
-            with ForgeBackup.settings_kept():
-                return cls._install_as_record(folder, previous)
+            return cls._install_as_record(folder, previous)
         except BaseException:
-            # After the settings: cut off here, the next start finishes it.
+            # Cut off here, the next start finishes it.
             ForgeBackup.undo_swap()
             raise
 

@@ -115,6 +115,10 @@ SWAP_JOURNAL: Final[str] = "restore-journal.json"
 SWAP_UNDO: Final[str] = "undo"
 SWAP_SET: Final[str] = "set"
 SWAP_BUILDING: Final[str] = "building"
+# Each setting a restore may change, and its copy of before (None: there was no such file).
+SWAP_SETTINGS: Final[str] = "settings"
+# In the secrets folder: those copies, until the restore is finished or undone.
+SETTINGS_KEPT: Final[str] = ".before-restore"
 # A received set while a second copy of the same name takes its place.
 REPLACED: Final[str] = ".replaced-"
 DENYLIST_KEY: Final[str] = "anonymity-denylist"
@@ -1250,6 +1254,7 @@ class ForgeBackup:
             aside = data.with_name(f"data.before-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}")
         try:
             cls._flush_tree(building)
+            settings = cls._keep_settings()
             cls._write_journal(
                 {
                     SWAP_SET: str(folder.absolute()),
@@ -1257,6 +1262,7 @@ class ForgeBackup:
                     "aside": aside.name if aside else None,
                     # Named now: a rollback on a full disk can rename, but not write.
                     SWAP_UNDO: f"data.undone-{time.time_ns()}",
+                    SWAP_SETTINGS: settings,
                 }
             )
             if aside:
@@ -1289,16 +1295,21 @@ class ForgeBackup:
         # A journal that a power cut brings back is settled once more, with the same result.
         with suppress(OSError):
             cls._flush(journal.parent)
+        cls._forget_settings()
+
+    @classmethod
+    def swap_pending(cls) -> bool:
+        """Tell whether a restore or its rollback is still to be settled."""
+        return (ForgeSettings.share_dir() / SWAP_JOURNAL).exists()
 
     @classmethod
     def undo_swap(cls) -> None:
-        """Put the data of before back when `install_data` replaced it and nothing finished that.
+        """Put the data and the settings of before back when `install_data` replaced them.
 
-        The settings of before go back first: an undo that is cut off is finished at the next
-        start, which knows of the data only.
+        Nothing is done when the swap was finished, or not begun.
 
         Raises:
-            OSError: The data could not be moved; the next start tries again.
+            OSError: A folder or a setting could not be put back; the next start tries again.
         """
         with ForgeSettings.state_lock():
             if not (ForgeSettings.share_dir() / SWAP_JOURNAL).exists():
@@ -1320,6 +1331,8 @@ class ForgeBackup:
         try:
             swap = json.loads(journal.read_text(encoding="utf-8"))
             names = [swap["aside"] or "", swap.get(SWAP_UNDO, "")]
+            for path, copy in swap.get(SWAP_SETTINGS, {}).items():
+                names += [path, copy or ""]
             if SWAP_SET in swap or SWAP_UNDO not in swap:
                 names += [swap[SWAP_SET], swap[SWAP_BUILDING]]
             if not all(isinstance(name, str) for name in names):
@@ -1331,7 +1344,7 @@ class ForgeBackup:
         return swap
 
     @classmethod
-    def _write_journal(cls, swap: dict[str, str | None]) -> None:
+    def _write_journal(cls, swap: dict[str, Any]) -> None:
         """Record a pending data move before changing the live directory."""
         journal = ForgeSettings.share_dir() / SWAP_JOURNAL
         written = journal.with_name(f"{SWAP_JOURNAL}.new")
@@ -1347,13 +1360,14 @@ class ForgeBackup:
         cls._flush(journal.parent)
         journal.unlink(missing_ok=True)
         cls._flush(journal.parent)
+        cls._forget_settings()
 
     @classmethod
     def settle_swap(cls) -> None:
         """Finish a restore or rollback interrupted while it swapped the data folder.
 
         A restore installs the staged set if it is still there, or puts the former data back.
-        A rollback puts the former data back. The forge stays stopped until this returns.
+        A rollback puts the former data and settings back. The forge stays stopped until this returns.
 
         Raises:
             OSError: A folder or a secret could not be written; the next call tries again.
@@ -1370,7 +1384,7 @@ class ForgeBackup:
             # A rollback without a restore's journal names no set.
             undo = data.with_name(swap[SWAP_UNDO]) if SWAP_UNDO in swap else None
             if undo and (SWAP_SET not in swap or undo.exists()):
-                cls._finish_rollback(data, undo, aside)
+                cls._finish_rollback(data, undo, aside, swap.get(SWAP_SETTINGS, {}))
                 return
             folder, building = Path(swap[SWAP_SET]), data.with_name(swap[SWAP_BUILDING])
             undone = data.with_name(f"data.undone-{time.time_ns()}")
@@ -1391,7 +1405,7 @@ class ForgeBackup:
 
     @classmethod
     def put_data_back(cls, aside: Path | None) -> None:
-        """Undo `install_data`: remove the set's data and put the data of before in its place.
+        """Undo `install_data`: remove the set's data and put back what was there before.
 
         The journal of `install_data` already names the rollback; only without one is it written.
 
@@ -1403,13 +1417,19 @@ class ForgeBackup:
             if not (ForgeSettings.share_dir() / SWAP_JOURNAL).exists():
                 undone = f"data.undone-{time.time_ns()}"
                 cls._write_journal({SWAP_UNDO: undone, "aside": aside.name if aside else None})
-            cls._finish_rollback(data, data.with_name(cls._read_journal()[SWAP_UNDO]), aside)
+            swap = cls._read_journal()
+            undone = data.with_name(swap[SWAP_UNDO])
+            cls._finish_rollback(data, undone, aside, swap.get(SWAP_SETTINGS, {}))
 
     @classmethod
-    def _finish_rollback(cls, data: Path, undone: Path, aside: Path | None) -> None:
+    def _finish_rollback(
+        cls, data: Path, undone: Path, aside: Path | None, settings: dict[str, str | None]
+    ) -> None:
         """Finish a rollback, keeping its displaced directory until the journal is retired."""
         if not undone.exists():
             data.replace(undone)
+        # On the disk before a setting goes back: without it the next start finishes the restore.
+        cls._flush(data.parent)
         if aside:
             if aside.exists():
                 # Unit installation can recreate a skeleton before startup settles the swap.
@@ -1418,53 +1438,79 @@ class ForgeBackup:
                 aside.replace(data)
             elif not data.is_dir():
                 raise ForgeStateError(f"the former forge data at {aside} is missing")
+        cls._put_settings_back(settings)
         cls._drop_journal()
         shutil.rmtree(undone, ignore_errors=True)
 
     @classmethod
-    @contextmanager
-    def settings_kept(cls) -> Iterator[None]:
-        """Put the forge's settings on this node back when a restore cannot write them all.
+    def _keep_settings(cls) -> dict[str, str | None]:
+        """Copy the settings a restore may change, before anything changes.
 
-        The copies are made before anything changes, so that a full disk does not stop their way
-        back: each is only renamed.
+        A full disk then does not stop their way back: each copy is only renamed.
 
-        Yields:
-            None: While the secrets, the denylist, the state and the config may change.
+        Returns:
+            dict[str, str | None]: Each setting's path and its copy's, or None for a missing file.
         """
         folder = ForgeSettings.secrets_dir()
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        paths = [
+        kept = folder / SETTINGS_KEPT
+        # No journal names these: a restore was cut off before its swap, or after its end.
+        cls._forget_settings()
+        kept.mkdir(mode=0o700)
+        settings: dict[str, str | None] = {}
+        for path in (
             *(ForgeSettings.secret_path(key) for key in SECRET_FILES),
             Path(DENYLIST).expanduser(),
             ForgeSettings.state_path(),
             ForgeSettings.config_path(),
-        ]
-        with tempfile.TemporaryDirectory(prefix=".before-restore-", dir=folder) as kept:
-            copies = {path: Path(kept) / str(index) for index, path in enumerate(paths)}
-            for path, copy in copies.items():
-                if path.exists():
-                    shutil.copy2(path, copy)
-            try:
-                yield
-            except BaseException:
-                for path, copy in copies.items():
-                    cls._put_setting_back(path, copy)
-                raise
+        ):
+            copy = kept / str(len(settings))
+            if path.exists():
+                shutil.copy2(path, copy)
+            settings[str(path)] = str(copy) if copy.exists() else None
+        cls._flush_tree(kept)
+        cls._flush(folder)
+        return settings
 
-    @staticmethod
-    def _put_setting_back(path: Path, copy: Path) -> None:
-        """Put one setting back as it was; one that cannot be put back does not stop the others.
+    @classmethod
+    def _forget_settings(cls) -> None:
+        """Remove the copies of `_keep_settings`; the caller has no more use for them."""
+        shutil.rmtree(ForgeSettings.secrets_dir() / SETTINGS_KEPT, ignore_errors=True)
+
+    @classmethod
+    def _put_settings_back(cls, settings: dict[str, str | None]) -> None:
+        """Put the settings back as they were; one that cannot be does not stop the others.
+
+        A second call finishes what the first one left: a copy that is gone is back in its place.
 
         Args:
-            path: The setting's file.
-            copy: Its copy, missing when the file was missing.
+            settings: As `_keep_settings` returns them.
+
+        Raises:
+            OSError: A setting could not be put back; its copy is still there.
         """
-        with suppress(OSError):
-            if copy.exists():
-                copy.replace(path)
-            else:
-                path.unlink(missing_ok=True)
+        fault: OSError | None = None
+        for name, kept in settings.items():
+            path = Path(name)
+            try:
+                if kept is None:
+                    path.unlink(missing_ok=True)
+                elif Path(kept).exists() and not cls._same_content(Path(kept), path):
+                    Path(kept).replace(path)
+                if path.parent.is_dir():
+                    cls._flush(path.parent)
+            except OSError as error:
+                fault = fault or error
+        if fault:
+            raise fault
+
+    @staticmethod
+    def _same_content(kept: Path, path: Path) -> bool:
+        """Tell whether a setting never changed: it may be in a folder that allows no rename."""
+        try:
+            return path.read_bytes() == kept.read_bytes()
+        except FileNotFoundError:
+            return False
 
     @classmethod
     def host_name(cls) -> str:

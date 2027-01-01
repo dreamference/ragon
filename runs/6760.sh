@@ -8,7 +8,7 @@ if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, toml, rich, argon2, crypto
 fi
 export PYTHONDONTWRITEBYTECODE=1
 cd "$RUN_REPO"
-run_pytest 19 \
+run_pytest 23 \
     tests/test_forge_restore.py::test_interrupted_swap_finishes_move \
     tests/test_forge_restore.py::test_interrupted_swap_restores_former_directory \
     tests/test_forge_restore.py::test_a_swap_that_cannot_be_settled_keeps_the_forge_stopped \
@@ -16,5 +16,7 @@ run_pytest 19 \
     tests/test_forge_restore.py::test_a_restore_that_was_put_back_is_not_finished_later \
     tests/test_forge_restore.py::test_interrupted_rollback_puts_former_data_back_before_start \
     tests/test_forge_restore.py::test_a_rollback_works_on_a_full_disk \
-    tests/test_forge_restore.py::test_a_rollback_that_cannot_write_and_is_cut_off_is_finished
+    tests/test_forge_restore.py::test_a_rollback_that_cannot_write_and_is_cut_off_is_finished \
+    tests/test_forge_restore.py::test_a_rollback_cut_off_among_the_settings_is_finished \
+    tests/test_forge_restore.py::test_a_setting_that_cannot_be_put_back_keeps_the_forge_stopped
 finish_run

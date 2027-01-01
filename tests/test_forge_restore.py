@@ -695,7 +695,6 @@ def fails_late(broken_off, monkeypatch):
     return as_before
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6760: a rollback loses settings")
 @pytest.mark.parametrize("put_back", [0, 1])
 def test_a_rollback_cut_off_among_the_settings_is_finished(
     broken_off, fails_late, monkeypatch, put_back
@@ -726,7 +725,6 @@ def test_a_rollback_cut_off_among_the_settings_is_finished(
     assert broken_off.start() == [{**FORMER, "password": "changed-since"}], "it is done once"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6760: a rollback loses settings")
 @pytest.mark.parametrize("setting", ["owner-password", "state.json"])
 def test_a_setting_that_cannot_be_put_back_keeps_the_forge_stopped(
     broken_off, fails_late, monkeypatch, capsys, setting
