@@ -13,7 +13,9 @@ cd "$RUN_REPO"
 driver=tests/test_remote_acceptance_driver.py
 python3 -m pytest -q \
     "$driver::test_a_job_github_never_started_is_named_with_githubs_reason" \
+    "$driver::test_a_run_without_githubs_own_note_is_not_called_never_started" \
+    "$driver::test_what_the_log_says_comes_before_what_the_jobs_lack" \
     "$driver::test_the_daily_service_forces_the_relay_on_one_day_of_the_week" \
     "$driver::test_a_failed_check_is_reported_with_its_line" | tee "$RUN_EVIDENCE/pytest.log"
-grep -Eq '^4 passed in ' "$RUN_EVIDENCE/pytest.log"
+grep -Eq '^13 passed in ' "$RUN_EVIDENCE/pytest.log"
 finish_run

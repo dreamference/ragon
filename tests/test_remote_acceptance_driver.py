@@ -55,7 +55,8 @@ case "$1 $2" in
     jq -n --arg title "linux $(cat "$state/label")" '[{databaseId: 42, displayTitle: $title}]' | jq -r "$filter" ;;
   "run view")
     if [ "$log" = 1 ]; then
-      if [ -e "$state/early-log.txt" ]; then mv "$state/early-log.txt" "$state/now.txt"; else cp "$state/log.txt" "$state/now.txt"; fi
+      cp "$state/log.txt" "$state/now.txt"
+      [ -e "$state/early-log.txt" ] && mv "$state/early-log.txt" "$state/now.txt"
       sed "s/LABEL/$(cat "$state/label")/" "$state/now.txt"
     else
       jq -r "$filter" "$state/run.json"
@@ -182,7 +183,6 @@ def test_a_job_github_never_started_is_named_with_githubs_reason(
     assert "see the log" not in done.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7185: no steps alone counts as never started")
 @pytest.mark.parametrize(
     ("conclusion", "jobs", "annotations"),
     [
@@ -205,7 +205,6 @@ def test_a_run_without_githubs_own_note_is_not_called_never_started(
     assert "not started" not in done.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7185: the log is not looked at")
 @pytest.mark.parametrize("jobs", [True, False])
 def test_what_the_log_says_comes_before_what_the_jobs_lack(github: Github, jobs: bool) -> None:
     lines = ["ACCEPT FAIL /v1/models answered 000"]
@@ -242,7 +241,6 @@ def test_a_forced_relay_that_carried_the_traffic_is_green(github: Github) -> Non
     assert github.said("notified.txt") == ""
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7187: any line that says relayed yes counts")
 @pytest.mark.parametrize(
     "lines",
     [
@@ -264,7 +262,6 @@ def test_a_forced_relay_needs_the_proof_of_its_own_transfer(
     assert "the relay was forced" in github.said("notified.txt")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7187: the first lines of the log end the wait for it")
 def test_a_log_that_is_not_complete_yet_is_asked_for_again(github: Github) -> None:
     github.answers("success", STEPS, [RELAYED, PROOF, PASSED], early=[RELAYED])
     done = github.check("--notify", "--relay")

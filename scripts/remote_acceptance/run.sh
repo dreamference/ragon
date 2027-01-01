@@ -12,11 +12,13 @@
 # repository secret ACCEPTANCE_BUNDLE and delete the file; dispatch; delete the secret as soon as
 # the job has read it; wait for the run; revoke the runner's peer and check that it is gone. Prints
 # the run's ACCEPT lines (pass/fail and numbers; the workflow masks names, addresses and keys).
-# --relay forces the traffic through the box's relay, and the run is red when it went another way;
+# --relay forces the traffic through the box's relay, and the run is red unless its check step says,
+# with this run's own label, that it saw a transfer go through the relay;
 # --weekly-relay does so on Sundays (UTC) only, so that the daily check proves both ways.
 # With --notify, a failure, and only a failure, goes to the owner (owner-notify). A job that GitHub
 # never started (a limit, a payment) says nothing about remote access: it is reported as "not
-# started" with GitHub's reason, and the exit code is 3.
+# started" with GitHub's reason, and the exit code is 3. Only GitHub's own note on the job counts as
+# that: a cancelled or skipped run, and one whose job data is missing, are failures.
 set -uo pipefail
 
 REPO="dreamference/remote-acceptance"
@@ -148,15 +150,13 @@ if [ "$status" != "completed" ]; then
   sleep 60
 fi
 conclusion=$(gh run view "$run_id" -R "$REPO" --json conclusion --jq .conclusion 2>/dev/null)
-# A job that never got a runner has no step and no log; its reason is an annotation of the job.
-steps=$(gh run view "$run_id" -R "$REPO" --json jobs --jq '[.jobs[]?.steps[]?] | length' 2>/dev/null)
-started=1
-if [ "$conclusion" != "success" ] && [ "$steps" = 0 ]; then started=0; fi
 : > "$work/lines.txt"
-# The log is archived a little after the run completes: retry until its lines are there.
-for _ in $(seq 1 $((started * 12))); do
-  gh run view "$run_id" -R "$REPO" --log 2>/dev/null | grep -oE 'Z ACCEPT (PASS|FAIL|WARN|INFO|RESULT) .*' | cut -c3- > "$work/lines.txt" || true
-  [ -s "$work/lines.txt" ] && break
+# The log is archived a little after the run completes: retry until its last line is there. A step
+# that ended early has no last line; then what there is after the last try counts.
+for _ in $(seq 1 12); do
+  gh run view "$run_id" -R "$REPO" --log 2>/dev/null | grep -oE 'Z ACCEPT (PASS|FAIL|WARN|INFO|RESULT) .*' | cut -c3- > "$work/batch.txt" || true
+  if [ -s "$work/batch.txt" ]; then mv "$work/batch.txt" "$work/lines.txt"; fi
+  grep -q '^ACCEPT RESULT ' "$work/lines.txt" && break
   sleep 10
 done
 cat "$work/lines.txt"
@@ -168,10 +168,20 @@ echo "✅ No runner peer is enrolled."
 others=$(ragon-admin remote peers 2>/dev/null | awk '{ print $1 }' | sort | comm -13 "$work/before.txt" -)
 [ -z "$others" ] || fail "peers enrolled during the run that are not runner peers (not revoked): $others"
 
-if [ "$started" = 0 ]; then
-  job=$(gh run view "$run_id" -R "$REPO" --json jobs --jq '.jobs[0].databaseId // empty' 2>/dev/null)
-  reason=$([ -n "$job" ] && gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' 2>/dev/null | head -n3 | paste -sd ' ' -)
-  stop 3 "not started: ${reason:-GitHub gave no reason} (run $run_id)"
+# never_started: GitHub's own note that the job of this finished, failed run got no runner. It wants
+# a named job without a step, and prints nothing when any of that, or the note, is missing.
+never_started() {
+  local job
+  job=$(gh run view "$run_id" -R "$REPO" --json status,conclusion,jobs \
+    --jq 'select(.status == "completed" and .conclusion == "failure") | select([.jobs[]?.steps[]?] == [])
+      | [.jobs[]? | select(.name and .databaseId and .conclusion == "failure") | .databaseId] | first // empty' 2>/dev/null)
+  [ -n "$job" ] || return 0
+  gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' 2>/dev/null \
+    | grep -E '^The job was not (started because|acquired by Runner) ' | head -n1
+}
+if [ ! -s "$work/lines.txt" ]; then
+  reason=$(never_started)
+  [ -z "$reason" ] || stop 3 "not started: $reason (run $run_id)"
 fi
 if [ "$conclusion" != "success" ]; then
   failed=$(grep -E '^ACCEPT FAIL' "$work/lines.txt" | head -n3 | sed 's/^ACCEPT FAIL //' | paste -sd ';' -)
@@ -182,7 +192,10 @@ if [ "$conclusion" != "success" ]; then
   fi
   fail "run $run_id ${conclusion:-unknown}: ${failed:-see the log of the run}"
 fi
-if [ "$workflow" = linux ] && [ "$relay" = true ] && ! grep -q 'relayed yes' "$work/lines.txt"; then
-  fail "run $run_id: the relay was forced, and the traffic did not go through it"
+if [ "$workflow" = linux ] && [ "$relay" = true ]; then
+  if ! grep -Fxq "ACCEPT PASS relay carried the check of $label" "$work/lines.txt" \
+    || ! grep -Fxq "ACCEPT RESULT pass" "$work/lines.txt"; then
+    fail "run $run_id: the relay was forced, and nothing proves that the traffic went through it"
+  fi
 fi
 echo "✅ Off-LAN acceptance ($workflow) passed, run $run_id."
