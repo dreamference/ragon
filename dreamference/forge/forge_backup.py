@@ -29,7 +29,7 @@ import uuid
 import zlib
 from collections.abc import Iterator
 from contextlib import closing, contextmanager, suppress
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from platform import system
 from typing import IO, Any, Final
 
@@ -95,6 +95,9 @@ ONLY_ADVISORS: Final[str] = (
 )
 DUMP_FAILED: Final[str] = "the dump failed"
 MANIFEST: Final[str] = "manifest.json"
+# In the dump: the database, and `repos/<owner>/<name>.git`, three names deep.
+DUMP_SQL: Final[str] = "forgejo-db.sql"
+REPOSITORY_DEPTH: Final[int] = 3
 # What can break a backup off: a full disk, a busy database, a command that hangs, no node id.
 TAKE_FAULTS: Final = (
     OSError,
@@ -246,8 +249,8 @@ class ForgeBackup:
         Path(cls.local_dir()).chmod(0o700)
         shutil.move(str(produced), folder / "dump.tar.gz")
         database = folder / "forgejo.db"
-        if cls.snapshot_database(data / DATABASE_RELATIVE, database):
-            cls._require_database_repositories(database, set(refs))
+        cls.snapshot_database(data / DATABASE_RELATIVE, database)
+        cls._require_restorable(folder, refs)
         manifest = {"set": name, "node": cls.node_id(), "taken": int(time.time()), "refs": refs}
         secrets = {key: ForgeSettings.read_secret(key) for key in SECRET_FILES}
         # The push hook's denylist goes with the role, so a moved forge checks what this one did.
@@ -876,7 +879,7 @@ class ForgeBackup:
                     archive.extractall(extract, filter="data")
             except (EOFError, zlib.error) as error:
                 raise RuntimeError(f"the dump is truncated or corrupt: {error}") from error
-            sql = extract / "forgejo-db.sql"
+            sql = extract / DUMP_SQL
             if not sql.is_file():
                 raise RuntimeError("the dump holds no database")
             target.mkdir(parents=True, exist_ok=True)
@@ -895,12 +898,7 @@ class ForgeBackup:
             shutil.copy2(ini, target / APP_INI_RELATIVE)
             database = target / DATABASE_RELATIVE
             database.parent.mkdir(parents=True, exist_ok=True)
-            if (folder / "forgejo.db").is_file():
-                shutil.copy2(folder / "forgejo.db", database)
-                if not cls._sound_database(database):
-                    raise RuntimeError("the set's forgejo.db is damaged")
-            else:
-                cls.rebuild_database(sql, database)
+            cls._restore_database(folder, sql, database)
             repositories = {
                 f"{repo.parent.name}/{repo.stem}"
                 for repo in (target / "git" / "repositories").glob("*/*.git")
@@ -910,6 +908,79 @@ class ForgeBackup:
         finally:
             shutil.rmtree(extract, ignore_errors=True)
         return manifest
+
+    @classmethod
+    def _require_restorable(cls, folder: Path, refs: dict[str, dict[str, str]]) -> None:
+        """Refuse a new set whose restore would be refused, before any older set goes.
+
+        The dump, the refs and the snapshot are read one after the other while the forge runs, so
+        the archive itself says which repositories a restore finds. It is read once and only its
+        SQL is unpacked: the repositories of a large forge may not fit on the disk twice.
+
+        Args:
+            folder: The new set, with its dump and the snapshot, if one was made.
+            refs: Every repository's refs, as they go into the manifest.
+
+        Raises:
+            RuntimeError: The dump or its database is damaged, or Git data is missing.
+        """
+        scratch = Path(tempfile.mkdtemp(prefix="forge-check-", dir=ForgeSettings.share_dir()))
+        try:
+            try:
+                with tarfile.open(folder / "dump.tar.gz", "r:gz") as archive:
+                    repositories = cls._read_dump(archive, scratch)
+            except (EOFError, zlib.error, tarfile.ReadError) as error:
+                raise RuntimeError(f"the dump is truncated or corrupt: {error}") from error
+            if not (scratch / DUMP_SQL).is_file():
+                raise RuntimeError("the dump holds no database")
+            database = scratch / "forgejo.db"
+            cls._restore_database(folder, scratch / DUMP_SQL, database)
+            cls._require_database_repositories(database, refs.keys() & repositories)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    @staticmethod
+    def _read_dump(archive: tarfile.TarFile, target: Path) -> set[str]:
+        """Read a dump to its end, unpacking only its SQL.
+
+        Args:
+            archive: The open dump.
+            target: The folder the SQL goes to.
+
+        Returns:
+            set[str]: Every `owner/name` whose Git folder is in the dump.
+        """
+        repositories = set()
+        for member in archive:
+            parts = PurePosixPath(member.name).parts
+            if parts == (DUMP_SQL,):
+                archive.extract(member, target, filter="data")
+            # The folder itself, or anything in it: an archive need not list folders.
+            is_folder = member.isdir() or len(parts) > REPOSITORY_DEPTH
+            if parts[:1] == ("repos",) and len(parts) >= REPOSITORY_DEPTH and is_folder:
+                owner, repo = parts[1:REPOSITORY_DEPTH]
+                if repo.endswith(".git"):
+                    repositories.add(f"{owner}/{repo.removesuffix('.git')}")
+        return repositories
+
+    @classmethod
+    def _restore_database(cls, folder: Path, sql: Path, database: Path) -> None:
+        """Put the database a restore of a set uses in place: its snapshot, else the dump's SQL.
+
+        Args:
+            folder: The set.
+            sql: The dump's `forgejo-db.sql`.
+            database: The SQLite file to create.
+
+        Raises:
+            RuntimeError: The snapshot is damaged, or the SQL did not run.
+        """
+        if (folder / "forgejo.db").is_file():
+            shutil.copy2(folder / "forgejo.db", database)
+            if not cls._sound_database(database):
+                raise RuntimeError("the set's forgejo.db is damaged")
+        else:
+            cls.rebuild_database(sql, database)
 
     @classmethod
     def unistr(cls, text: str | None) -> str | None:
