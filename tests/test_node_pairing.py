@@ -3971,6 +3971,9 @@ class PushTerminal:
             [
                 "setsid",
                 "--ctty",
+                # A child inherits ignored SIGINT from a background test worker.
+                "env",
+                "--default-signal=INT",
                 sys.executable,
                 "-c",
                 code,
@@ -3987,8 +3990,6 @@ class PushTerminal:
             stdout=terminal,
             stderr=terminal,
             env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
-            # Tests started in the background ignore SIGINT, and a child inherits that.
-            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         )
         os.close(terminal)
 
