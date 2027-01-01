@@ -20,7 +20,7 @@ checked owners "$RUN_PYTHON" -m pytest -q \
     tests/test_as_team.py::test_every_tracked_path_has_an_owner_of_its_own_or_from_its_folder
 checked policy "$RUN_PYTHON" -m pytest -q \
     tests/test_dependency_locks.py tests/test_desktop_runner_guards.py
-git archive "$RUN_HEAD" desktop ide/vscode ragon-rs/web/policy.json | tar -xf - -C "$fixture"
+git archive "$RUN_HEAD" | tar -xf - -C "$fixture"
 cd "$fixture/desktop/ui"
 checked ui-install npm ci --ignore-scripts --no-audit --no-fund
 checked ui-build npm run build
