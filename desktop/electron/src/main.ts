@@ -1660,8 +1660,11 @@ export function createMessageHandler({
             if (read.error || !read.result?.config) {
               throw new Error(read.error?.message ?? "could not read the bundle's server configuration");
             }
-            for (const key of Object.keys(read.result.config.mcp_servers ?? {})) {
-              if (key !== name && key.toLowerCase() === name.toLowerCase() && mcpb.BUNDLE_NAME.test(key)) {
+            const root = mcpb.bundlesFolder(home);
+            for (const [key, entry] of Object.entries(read.result.config.mcp_servers ?? {})) {
+              if (key === name || key.toLowerCase() !== name.toLowerCase() || !mcpb.BUNDLE_NAME.test(key)) continue;
+              const cwd = (entry as { cwd?: unknown } | null)?.cwd;
+              if (typeof cwd === "string" && cwd.toLowerCase() === path.join(root, key).toLowerCase()) {
                 edits.push(edit(key, null));
               }
             }
