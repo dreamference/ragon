@@ -69,6 +69,13 @@ def test_locked_speech_decoder_reads_pcm_wav():
     assert samples.tolist() == [0.25] * sample_count
 
 
+def test_locked_decoder_versions_are_compatible():
+    pins = dict(re.findall(r"^([A-Za-z0-9_.-]+)==(\S+)", msb.LOCK.read_text(), re.M))
+    # faster-whisper 1.2.1 passes metadata_errors to av.open; PyAV 19 removed it (#5865).
+    if pins["faster-whisper"] == "1.2.1":
+        assert int(pins["av"].split(".")[0]) < 19
+
+
 def test_links_become_copies(tmp_path):
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "python3.12").write_bytes(b"py")
