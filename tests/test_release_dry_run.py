@@ -1181,3 +1181,38 @@ def test_desktop_accounts_step_installs_only_what_the_real_accounts_gate_needs(
             watchdog.cancel()
             process.kill()
             process.wait()
+
+
+def nightly_proof_jobs() -> set[str]:
+    """Read the whole dependency graph of the nightly report, including suites' checks."""
+    jobs = workflow("release-dry-run.yml")["jobs"]
+    pending = list(jobs["report"]["needs"])
+    required = set()
+    while pending:
+        name = pending.pop()
+        if name in required:
+            continue
+        required.add(name)
+        needs = jobs[name].get("needs", [])
+        pending.extend([needs] if isinstance(needs, str) else needs)
+    return required - {"gate", "build", "suites"}
+
+
+def test_the_candidate_runs_every_nightly_proof_job_before_staging() -> None:
+    candidate = workflow("release-candidate.yml")["jobs"]
+    nightly = workflow("release-dry-run.yml")["jobs"]
+    required = nightly_proof_jobs()
+    assert required <= candidate.keys(), (
+        f"Missing nightly jobs: {sorted(required - candidate.keys())}"
+    )
+    for name in sorted(required):
+        # The candidate has its own identity gate, then runs the same test.
+        skip = {"needs", "if"}
+        assert {k: v for k, v in candidate[name].items() if k not in skip} == {
+            k: v for k, v in nightly[name].items() if k not in skip
+        }
+
+    for name in ("stage", "stage-trial"):
+        needs = set(candidate[name]["needs"])
+        assert "suites" in needs
+        assert required <= needs | set(candidate["suites"]["needs"])
