@@ -36,6 +36,7 @@ if (cd "$root" && HOME="$work/home" PYTHONPATH="$root" "$python" -B -m pytest -q
     tests/test_forge_backup.py::test_backup_keeps_the_previous_set_when_a_repository_is_added_after_the_ref_scan \
     tests/test_forge_backup.py::test_a_repository_still_being_migrated_blocks_neither_backup_nor_restore \
     tests/test_forge_backup.py::test_backup_keeps_the_previous_set_when_the_dump_would_not_restore \
+    tests/test_forge_backup.py::test_backup_keeps_the_previous_set_when_objects_are_unreadable \
     tests/test_forge_backup.py::test_a_backup_takes_every_dump_a_restore_takes \
     tests/test_forge_backup.py::test_a_backup_recovers_packed_objects_without_the_alternate_source \
     tests/test_forge_backup.py::test_a_refused_backup_in_the_second_of_the_last_one_leaves_that_one \
