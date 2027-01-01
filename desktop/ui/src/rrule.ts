@@ -606,7 +606,9 @@ export function previewRrule(options: {
         } else {
           // Below the floor, which slots are kept depends on those before them. The scheduler keeps a
           // slot that is at least the floor after the one before it whatever came earlier: start at
-          // the last such slot before `after`. A rule with none in reach is walked from the anchor.
+          // the last such slot before `after`. When there is no such gap, replay from the anchor
+          // to preserve the phase. The replay before the look-back window does not use its budget.
+          skipped = near;
           let later: { i: number; loc: LocalDateTime } | null = null;
           for (let i = near; i >= 0 && i > near - maxIterations; i--) {
             const loc = slotAt(i);
