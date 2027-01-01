@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=10 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo,git
-# The test is unix-only: it proves the reply contract, not a run on Windows.
+# The board test is unix-only: it proves the reply contract, not a run on Windows.
 set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 export RUN_HEAD="${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}"
@@ -20,7 +20,11 @@ edition = "2024"
 TOML
 (
     cd "$fixture/source/ragon-rs"
-    cargo test -j "${CARGO_BUILD_JOBS:-4}" -p ragon-web-server --lib -- the_board_reads_a_log_the_native_runner_answers
+    cargo test -j "${CARGO_BUILD_JOBS:-4}" -p ragon-web-server --lib -- \
+        the_board_reads_a_log_the_native_runner_answers a_log_read_settles_a_job_whose_program_is_gone
 ) > "$RUN_EVIDENCE/web.log" 2>&1 || { tail -n 25 "$RUN_EVIDENCE/web.log"; exit 1; }
-grep -Fxq "test admin::runtime::tests::the_board_reads_a_log_the_native_runner_answers ... ok" "$RUN_EVIDENCE/web.log"
+for name in runtime::tests::the_board_reads_a_log_the_native_runner_answers \
+    native_runner::tests::a_log_read_settles_a_job_whose_program_is_gone; do
+    grep -Fxq "test admin::$name ... ok" "$RUN_EVIDENCE/web.log"
+done
 finish_run

@@ -29,4 +29,3 @@
 5892 ide/vscode/src/extension.test.ts::open/url opens the address in the browser and answers it (bug #5892)
 5892 ide/vscode/src/extension.test.ts::editor/open opens a project file in this window (bug #5892)
 5892 ide/vscode/src/extension.test.ts::open/editor shows a project folder in this window's Explorer (bug #5892)
-6670 ragon-rs/web/src/admin/native_runner.rs::a_log_read_settles_a_job_whose_program_is_gone

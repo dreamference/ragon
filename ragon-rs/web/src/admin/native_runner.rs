@@ -2955,10 +2955,12 @@ fn job_log_op(home: &Path, request: &Value) -> Value {
         .and_then(Value::as_u64)
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(0);
-    let rec_path = jobs_dir(home).join(format!("{id}.json"));
-    let Some(rec) = read_json_file(&rec_path) else {
+    let Some(rec) = refresh_local_job(home, id) else {
         return refused(NO_JOB_MSG, "no_job");
     };
+    if rec["state"] == "interrupted" {
+        let _ = upsert_index_entry(home, &rec);
+    }
     let all_lines: Vec<String> = std::fs::read_to_string(jobs_dir(home).join(format!("{id}.log")))
         .unwrap_or_default()
         .lines()
@@ -4275,7 +4277,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6670"]
     fn a_log_read_settles_a_job_whose_program_is_gone() {
         let home = tempfile::tempdir().unwrap();
         let process = Running::start(false);
