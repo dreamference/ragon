@@ -1784,7 +1784,6 @@ async fn pair_signal_remove_ends_that_signal_binding_only() {
 }
 
 #[test]
-#[ignore = "bug #7078: Signal removal requests the whole bindings list"]
 async fn pair_signal_remove_reads_bindings_in_pages() {
     let (stub, home) = (stub(&["paged-bindings"]), tempdir("unbind-pages"));
     let (login, out) = run("login", &["--username", "account", "--password-stdin"], &stub, &home, "right\n").await;

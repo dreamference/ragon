@@ -339,6 +339,7 @@
 /tests/test_auth_compat_nightly.py            @dreamference/security
 /runs/4959.sh                                    @dreamference/quality
 /runs/4833.sh                                    @dreamference/quality
+/runs/7078.sh                                    @dreamference/security
 /scripts/as_team.py                             @dreamference/quality
 /scripts/known_bugs.py                         @dreamference/quality
 /scripts/known_bugs_rust.py                    @dreamference/quality

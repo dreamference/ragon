@@ -1299,25 +1299,58 @@ async fn unbind_signal(identity: &str, owner: Option<&str>, gate: &str, codex_ho
             primary.authed_json(method, path, None).await
         }
     };
-    let response = request(reqwest::Method::GET, "/ragon/v1/bindings").await?;
-    let status = response.status();
-    let doc: Value = response.json().await.unwrap_or(Value::Null);
-    let Some(bindings) = doc.get("bindings").and_then(Value::as_array).filter(|_| status.is_success()) else {
-        writeln!(io.out, "{} answered {}. {by_hand}", primary.primary_name(), status.as_u16())?;
-        return Ok(Outcome::done(1));
+    let mut query = reqwest::Url::parse(proven.gate())?;
+    let removal = async {
+        const PAGE_BYTES: usize = 16 * 1024 * 1024;
+        let mut after = None::<String>;
+        loop {
+            query.set_query(Some("limit=1000"));
+            if let Some(after) = &after {
+                query.query_pairs_mut().append_pair("after", after);
+            }
+            let path = format!("/ragon/v1/bindings?{}", query.query().unwrap_or_default());
+            let response = request(reqwest::Method::GET, &path).await?;
+            let status = response.status();
+            let doc: Option<Value> = if status.is_success() {
+                super::read_capped(response, PAGE_BYTES).await.ok().flatten()
+                    .and_then(|body| serde_json::from_slice(&body).ok())
+            } else {
+                None
+            };
+            let Some(bindings) = doc.as_ref().and_then(|doc| doc.get("bindings")?.as_array()) else {
+                writeln!(io.out, "{} answered {}. {by_hand}", primary.primary_name(), status.as_u16())?;
+                return Ok(Outcome::done(1));
+            };
+            let next = match doc.as_ref().and_then(|doc| doc.get("next")) {
+                None => None, // A gate without pagination also omits next.
+                Some(Value::String(next)) if !next.is_empty() && !bindings.is_empty() && after.as_ref() != Some(next) => Some(next),
+                _ => {
+                    writeln!(io.out, "{by_hand}")?;
+                    return Ok(Outcome::done(1));
+                }
+            };
+            for binding in bindings.iter().filter(|b| b["chat_kind"] == SIGNAL_KIND && b["chat_identity"] == identity) {
+                let Some(id) = binding["id"].as_str().map(str::to_string).or_else(|| binding["id"].as_u64().map(|id| id.to_string())) else {
+                    writeln!(io.out, "{by_hand}")?;
+                    return Ok(Outcome::done(1));
+                };
+                let response = request(reqwest::Method::DELETE, &format!("/ragon/v1/bindings/{id}")).await?;
+                if !response.status().is_success() && response.status().as_u16() != 404 {
+                    writeln!(io.out, "{} answered {}. {by_hand}", primary.primary_name(), response.status().as_u16())?;
+                    return Ok(Outcome::done(1));
+                }
+            }
+            let Some(next) = next else { return Ok(Outcome::done(0)) };
+            after = Some(next.clone());
+        }
     };
-    for binding in bindings.iter().filter(|b| b["chat_kind"] == SIGNAL_KIND && b["chat_identity"] == identity) {
-        let Some(id) = binding["id"].as_str().map(str::to_string).or_else(|| binding["id"].as_u64().map(|id| id.to_string())) else {
+    match tokio::time::timeout(super::start_timeout(proven.gate()), removal).await {
+        Ok(outcome) => outcome,
+        Err(_) => {
             writeln!(io.out, "{by_hand}")?;
-            return Ok(Outcome::done(1));
-        };
-        let response = request(reqwest::Method::DELETE, &format!("/ragon/v1/bindings/{id}")).await?;
-        if !response.status().is_success() && response.status().as_u16() != 404 {
-            writeln!(io.out, "{} answered {}. {by_hand}", primary.primary_name(), response.status().as_u16())?;
-            return Ok(Outcome::done(1));
+            Ok(Outcome::done(1))
         }
     }
-    Ok(Outcome::done(0))
 }
 
 /// `ragon pair signal --identity +NUMBER --out FILE`, what `ragon signal setup` runs once the QR
