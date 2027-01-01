@@ -126,6 +126,9 @@ fn diff_names(line: &str, files: &mut HashSet<String>) {
     };
     let splits = || pair.match_indices(" b/").map(|(at, _)| (&pair[..at], &pair[at + 1..]));
     let bare = |path: &str| path.get(2..).unwrap_or_default().to_string();
+    if pair.contains('"') {
+        return files.extend(quoted_names(pair, " ").iter().map(|name| bare(name)));
+    }
     // The two are the same but for a renamed file. Only then can a name that holds ` b/` be read in two ways.
     match splits().find(|(old, new)| old.get(1..) == new.get(1..)) {
         Some((_, new)) => files.extend([bare(new)]),
@@ -138,9 +141,60 @@ fn ledger_names(entry: &str, files: &mut HashSet<String>) {
     files.insert(entry.to_string());
     let Some((state, path)) = entry.split_at_checked(3) else { return };
     if state.ends_with(' ') && state.chars().all(|c| " MADRCTU?!".contains(c)) {
+        if path.contains('"') {
+            return files.extend(quoted_names(path, " -> "));
+        }
         let (old, new) = path.split_once(" -> ").unwrap_or((path, path));
         files.extend([old, new].map(str::to_string));
     }
+}
+
+/// The names in a line of git's in which one at least stands in quotes, as it does with a quote, a backslash or a
+/// control character in it: each as it is, and as git spells it, for an advisor that copies it from the packet.
+fn quoted_names(mut line: &str, between: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    while !line.is_empty() {
+        let rest = if let Some(quoted) = line.strip_prefix('"') {
+            // The ledger is cut at its limit, also inside a name.
+            let Some((name, length)) = unescaped(quoted) else { break };
+            names.extend([name, quoted[..length].to_string()]);
+            quoted.get(length + 1..).unwrap_or_default()
+        } else {
+            // A name without quotes holds none.
+            let (name, rest) = line.split_at(line.find(&format!("{between}\"")).unwrap_or(line.len()));
+            names.push(name.to_string());
+            rest
+        };
+        line = rest.strip_prefix(between).unwrap_or_default();
+    }
+    names
+}
+
+/// The name that git wrote with C's escapes, up to the closing quote, and how long its spelling is. `None` without
+/// that quote.
+fn unescaped(text: &str) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let (mut name, mut at) = (Vec::new(), 0);
+    while *bytes.get(at)? != b'"' {
+        if bytes[at] != b'\\' {
+            name.push(bytes[at]);
+            at += 1;
+            continue;
+        }
+        let octal = text.get(at + 1..at + 4).and_then(|digits| u8::from_str_radix(digits, 8).ok());
+        name.push(octal.unwrap_or(match *bytes.get(at + 1)? {
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            other => other,
+        }));
+        at += if octal.is_some() { 4 } else { 2 };
+    }
+    Some((String::from_utf8_lossy(&name).into_owned(), at))
 }
 
 #[cfg(test)]
@@ -168,6 +222,19 @@ mod tests {
         assert_eq!(read(ledger_names, "src/a.rs"), ["src/a.rs"]);
         assert_eq!(read(ledger_names, " M src/a.rs"), [" M src/a.rs", "src/a.rs"]);
         assert_eq!(read(ledger_names, "R  old.rs -> src/new.rs"), ["R  old.rs -> src/new.rs", "old.rs", "src/new.rs"]);
+    }
+
+    #[test]
+    fn a_name_that_git_escapes_is_read_as_it_is_and_as_it_is_spelled() {
+        assert_eq!(read(diff_names, r#"diff --git "a/ta\tb.rs" "b/ta\tb.rs""#), ["ta\tb.rs", r"ta\tb.rs"]);
+        assert_eq!(read(diff_names, r#"diff --git a/old one.rs "b/qu\"ote.rs""#), ["old one.rs", "qu\"ote.rs", r#"qu\"ote.rs"#]);
+        assert_eq!(read(diff_names, r#"diff --git "a/back\\slash.rs" b/new.rs"#), [r"back\\slash.rs", r"back\slash.rs", "new.rs"]);
+        let ledger = read(ledger_names, r#"R  "my old.rs" -> "src/new\nline\303\251\001.rs""#);
+        for name in ["my old.rs", "src/new\nlineé\u{1}.rs"] {
+            assert!(ledger.contains(&name.to_string()), "{ledger:?}");
+        }
+        assert_eq!(read(ledger_names, r#"?? "src/cut"#), [r#"?? "src/cut"#]);
+        assert_eq!(read(ledger_names, r#"?? "src/cut\"#), [r#"?? "src/cut\"#]);
     }
 
     #[test]

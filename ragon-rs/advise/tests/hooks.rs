@@ -631,6 +631,33 @@ fn revise_on_a_file_in_the_clipped_diff_still_blocks() {
     assert!(value["reason"].as_str().unwrap().contains("middle.txt:12"));
 }
 
+/// Git writes such a name in quotes and with escapes, in the diff and in the lines of its status.
+#[cfg(unix)]
+#[test]
+fn a_finding_on_a_name_that_git_escapes_is_passed_on() {
+    let names = ["ta\tb.rs", "qu\"ote.rs", "back\\slash.rs", "new\nline.rs"];
+    for (file, spelled) in names.into_iter().zip([r"ta\tb.rs", r#"qu\"ote.rs"#, r"back\\slash.rs", r"new\nline.rs"]) {
+        let stub = Stub::start(Mode::Normal, vec![json!({"verdict": "revise", "next_step": "",
+            "findings": [{"file": file, "line": 12, "text": "wrong"}]}).to_string()]);
+        let b = session_box(&stub);
+        git(&b.dir, &["init", "--quiet"]);
+        for name in ["a.txt", file, "z.txt"] {
+            std::fs::write(b.dir.join(name), "original\n").unwrap();
+        }
+        git(&b.dir, &["add", "--", "a.txt", file, "z.txt"]);
+        git(&b.dir, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "base"]);
+        for name in ["a.txt", "z.txt"] {
+            std::fs::write(b.dir.join(name), "changed line\n".repeat(2_000)).unwrap();
+        }
+        std::fs::write(b.dir.join(file), "changed\n").unwrap();
+        let said = hook(&b, Event::Stop, &turn_lines(), false);
+        assert!(!packets(&stub)[0].1.contains(spelled), "the name must be in the cut");
+        assert!(said.is_some_and(|said| said.contains("block")), "in the diff: {file:?}");
+        let ledger = format!("Files changed (git status):\n-  M \"{spelled}\"");
+        assert!(finding_on(file, "src/cli.py", &ledger, false).is_some(), "in the ledger: {file:?}");
+    }
+}
+
 /// The second question quotes the first advice, so a file that only the advice named was shown again.
 #[test]
 fn a_finding_on_a_file_that_the_earlier_advice_named_is_passed_on() {
