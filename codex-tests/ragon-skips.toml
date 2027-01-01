@@ -253,18 +253,6 @@ filter = """
   (binary_id(codex-core::all) & test(=suite::approvals::approval_matrix_covers_group::read_only))
 """
 
-# env-tls: 6 tests
-[[test]]
-reason = """Fail identically on unmodified Codex at rust-v0.158.0 on this machine, so not Ragon's: the native-TLS attempt's error arrives as rustls' `AlertReceived(ProtocolVersion)`, not OpenSSL's `tlsv1 alert protocol version` that the fallback classifier matches, so no rustls retry happens. OpenSSL here is vendored (no libssl-dev). Root cause not established."""
-filter = """
-  (binary_id(codex-http-client) & test(=route_aware_client_pool::tests::request_failures_classify_real_untrusted_certificate_handshakes))
-| (binary_id(codex-http-client) & test(=route_aware_client_pool::tls_fallback_tests::does_not_retry_a_non_replayable_streaming_request))
-| (binary_id(codex-http-client) & test(=route_aware_client_pool::tls_fallback_tests::retries_a_native_tls_failure_after_another_request_caches_rustls))
-| (binary_id(codex-http-client) & test(=route_aware_client_pool::tls_fallback_tests::retries_a_native_tls_protocol_failure_once_with_rustls))
-| (binary_id(codex-http-client) & test(=route_aware_client_pool::tls_fallback_tests::retries_a_tls_protocol_failure_when_request_url_contains_certificate_markers))
-| (binary_id(codex-http-client) & test(=route_aware_client_pool::tls_fallback_tests::successful_rustls_fallback_replays_the_request_and_reuses_the_destination))
-"""
-
 # env-exec-server: 4 tests
 [[test]]
 reason = """Fail identically on unmodified Codex at rust-v0.158.0 on this machine, run one at a time too: the remote exec-server's shell-snapshot capture runs the profile inside the read-only sandbox, which cannot write its capture file (`Read-only file system`). Upstream runs the remote variants in a Docker remote-env shard, and here the sandbox is the system bubblewrap (CODEX_SKIP_BWRAP_BUILD). Ragon does not use a remote exec server."""

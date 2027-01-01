@@ -629,6 +629,9 @@ class CodexTestRunner:
         environment.pop("RUST_BACKTRACE", None)
         environment.pop("DREAMFERENCE_CONFIG_PATH", None)
         environment.pop("CODEX_HOME", None)
+        # With a certificate override Codex chooses rustls, and its TLS tests need the native client.
+        environment.pop("CODEX_CA_CERTIFICATE", None)
+        environment.pop("SSL_CERT_FILE", None)
         # Debian's bash reads .bashrc and not BASH_ENV when it takes itself for sshd's first shell
         # (`SSH_CLIENT` with `SHLVL` below 2): a run started over ssh fails the shell snapshot tests.
         for name in (*SSH_LOGIN_ENVS, *SANDBOX_ENVS):
@@ -724,7 +727,9 @@ class CodexTestRunner:
             skipped_targets.setdefault(entry["package"], set()).add(entry["test"])
         filterset = cls.filterset(skips, user_filter)
         nextest = [
-            "cargo",
+            # Not `cargo nextest`: Cargo exports SSL_CERT_FILE to every subcommand, and the tests would
+            # see the certificate override that `environment` removes.
+            "cargo-nextest",
             "nextest",
             "run",
             "--cargo-profile",

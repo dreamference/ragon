@@ -70,7 +70,7 @@ class HostedFollowupTests(unittest.TestCase):
         config = self.root / "skips.toml"
         pinned_config = (RUNS.parent / "codex-tests/ragon-skips.toml").read_text(encoding="utf-8")
         if mutate:
-            pinned_config = pinned_config.replace("# env-tls:", "# Invalid heading:")
+            pinned_config = pinned_config.replace("# env-exec-server:", "# Invalid heading:")
         config.write_text(pinned_config, encoding="utf-8")
         return subprocess.run(
             [sys.executable, RUNS / "5546.py", self.root, git("rev-parse", "HEAD"), config, self.root],
@@ -81,7 +81,7 @@ class HostedFollowupTests(unittest.TestCase):
         """Inventory the line's environment selectors and a real pinned Rust marker."""
         result = self.audit(mutate=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("16 skip groups and 12 environment selectors", result.stdout)
+        self.assertIn("15 skip groups and 6 environment selectors", result.stdout)
         self.assertIn("integration.rs:1:#[ignore]", (self.root / "rust-markers.txt").read_text())
 
     def test_unnamed_skip_group(self) -> None:

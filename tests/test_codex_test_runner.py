@@ -150,7 +150,6 @@ def test_the_tests_see_an_empty_home_and_no_model_server(tmp_path):
     assert environment["RUSTY_V8_ARCHIVE"] == "a"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5585: cargo hands nextest a certificate override")
 @pytest.mark.skipif(os.name == "nt", reason="the runner uses POSIX flock")
 def test_the_tests_see_no_certificate_override_from_the_shell_or_from_cargo(tmp_path, monkeypatch):
     # A certificate override makes Codex choose rustls where its TLS tests need the native client.
@@ -1424,13 +1423,13 @@ def test_the_typed_command_exits_non_zero_when_one_codex_test_fails(
 
     tools = tmp_path / "tools"
     tools.mkdir()
-    cargo = tools / "cargo"
     code = 100 if failing_test else 0
-    cargo.write_text(
-        f'#!/bin/sh\necho "$*" >> "{tmp_path}/calls"\n[ "$1" = nextest ] && exit {code}\nexit 0\n',
-        encoding="utf-8",
-    )
-    cargo.chmod(0o755)
+    for name in ("cargo", "cargo-nextest"):
+        (tools / name).write_text(
+            f'#!/bin/sh\necho "$*" >> "{tmp_path}/calls"\n[ "$1" = nextest ] && exit {code}\nexit 0\n',
+            encoding="utf-8",
+        )
+        (tools / name).chmod(0o755)
     source = tmp_path / "src"
     (source / "codex-rs").mkdir(parents=True)
     (source / "codex-rs" / "Cargo.toml").write_text(
