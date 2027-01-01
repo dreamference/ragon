@@ -3859,3 +3859,4 @@
 
 /dreamference/chat/secondary_bridge_migration.py @dreamference/nodes
 /runs/6980.sh @dreamference/nodes
+/tests/test_binary_only_installs.py             @dreamference/quality
