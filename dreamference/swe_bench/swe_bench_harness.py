@@ -412,10 +412,12 @@ class SweBenchHarness:
                 ["ps", "--filter", "name=sweb.eval.", "--format", "{{.Names}}"], timeout=20
             )
             for name in listed.stdout.split():
-                if name.endswith(f".{run_id}") and name not in capped:
-                    SweBenchDocker.run(
-                        ["update", "--memory", memory, "--memory-swap", memory, name], timeout=20
-                    )
+                if not name.endswith(f".{run_id}") or name in capped:
+                    continue
+                updated = SweBenchDocker.run(
+                    ["update", "--memory", memory, "--memory-swap", memory, name], timeout=20
+                )
+                if updated.returncode == 0:
                     capped.add(name)
 
     @classmethod
