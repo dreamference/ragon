@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,8 @@ from dreamference.node.node_identity import NodeIdentity
 OWN = "11111111-1111-4111-8111-111111111111"
 PEER = "22222222-2222-4222-8222-222222222222"
 THIRD = "33333333-3333-4333-8333-333333333333"
+NIGHT_SHIFT = "⚠️  Night Shift migration did not complete: ragon-admin night migrate exited with 1."
+NOTICE = "⚠️  ragon-admin node upgrade exited with exit status: 1"
 
 
 @pytest.fixture
@@ -392,3 +395,34 @@ def test_a_failed_update_whose_undo_fails_too_says_that_programs_changed(
     assert failed["fields"]["previousVersion"] == "0.9.10"
     assert failed["fields"]["version"] == "0.9.11"
     assert failed["fields"]["changed"] is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in for ragon is a shell script")
+@pytest.mark.xfail(strict=True, reason="bug #6960: only the last line is kept")
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "ended"),
+    [
+        ("Updated.", f"{NIGHT_SHIFT}\n{NOTICE}", NOTICE),
+        (f"{NIGHT_SHIFT}\n{NOTICE}\nUpdated.", "", "Updated."),
+    ],
+    ids=["the last line is a warning", "the last line is the result"],
+)
+def test_update_run_answers_with_every_warning(
+    stdout: str, stderr: str, ended: str, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (home / "stdout").write_text(f"{stdout}\n", encoding="utf-8")
+    (home / "stderr").write_text(f"{stderr}\n", encoding="utf-8")
+    ragon = home / "ragon"
+    ragon.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = update ] || { echo "ragon 0.9.12"; exit 0; }\n'
+        f'cat "{home}/stdout"; cat "{home}/stderr" >&2\n',
+        encoding="utf-8",
+    )
+    ragon.chmod(0o755)
+    monkeypatch.setattr(Act, "_ragon_executable", staticmethod(lambda: str(ragon)))
+    answer = Act.update_run({})
+    assert answer["ok"] is True, answer
+    assert answer["summary"].endswith(ended)
+    for warning in (NIGHT_SHIFT, NOTICE):
+        assert answer["summary"].count(warning) == 1, answer["summary"]
