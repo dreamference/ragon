@@ -1,6 +1,7 @@
 """A change that fails on a full disk leaves the earlier files in place (tracker #6831)."""
 
 import errno
+import shutil
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -12,7 +13,9 @@ from dreamference.admin.backup_error import BackupError
 from dreamference.admin.backups import SERVICE_UNIT, TIMER_UNIT, AdminBackups
 from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
 from dreamference.admin.fleet_file import APPLY_ORDER, FleetFile
+from dreamference.config.kept_copy import KeptCopy
 from dreamference.node.move_primary import MovePrimary
+from dreamference.node.node_leave import NodeLeave
 
 
 def fill_the_disk(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -145,6 +148,31 @@ def test_a_node_restore_on_a_full_disk_puts_the_files_back(
     assert names(live) == ["node.toml", "primary.key"]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6831: the seal leaves the copies beside the files")
+def test_a_sealed_move_leaves_no_copy_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live = tmp_path / "live"
+    live.mkdir()
+    paths = {"signingKey": live / "jwt.key", "primaryKey": live / "primary.key"}
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(MovePrimary, "paths", classmethod(lambda _cls: paths))
+    monkeypatch.setattr(MovePrimary, "switch_role", staticmethod(lambda: "a service waits"))
+    monkeypatch.setattr(NodeLeave, "end_for_primary", lambda pin: pin.unlink())
+    for path in paths.values():
+        path.write_bytes(b"private")
+        path.chmod(0o600)
+    inputs = {"move": "0123456789abcdef", "files": list(paths)}
+    assert MovePrimary.node_snapshot(inputs)["ok"]
+    folder = MovePrimary.copy_dir(inputs)
+    assert folder.is_dir()
+    assert [kept_bytes(path) for path in paths.values()] == [[b"private"], [b"private"]]
+
+    assert MovePrimary.node_seal(inputs) == {"ok": True, "pending": "a service waits"}
+    assert not folder.exists()
+    assert names(live) == ["jwt.key"]
+
+
 def deny(monkeypatch: pytest.MonkeyPatch, *operations: str) -> None:
     """From now on these `Path` operations on a kept copy fail, as with a file held open."""
     for operation in operations:
@@ -250,3 +278,20 @@ def test_a_copy_that_cannot_be_removed_does_not_change_the_schedules_answer(
             backups.set_schedule("day", "04:45")
     else:
         assert backups.set_schedule("day", "04:45")["fields"]["at"] == "04:45"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6831: the clean-up's error replaces the first one")
+def test_a_half_made_copy_that_cannot_be_removed_keeps_the_first_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = tmp_path / "config.toml"
+    saved.write_bytes(b"before")
+
+    def full(*_args: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(shutil, "copymode", full)
+    deny(monkeypatch, "unlink")
+    with pytest.raises(OSError, match="No space"):
+        KeptCopy(saved)
+    assert saved.read_bytes() == b"before"
