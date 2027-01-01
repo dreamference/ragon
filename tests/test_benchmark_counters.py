@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import http.client
 import json
+import socket
 import subprocess
 import sys
 import threading
@@ -105,8 +106,8 @@ class Engine(BaseHTTPRequestHandler):
                 self.wfile.write(b"%x\r\n%s\r\n0\r\nTrailer: fixture\r\n\r\n" % (len(body), body))
             else:
                 self.reply(body)
-            if release := getattr(self.server, "release", None):
-                release.wait(5)
+        if release := getattr(self.server, "release", None):
+            release.wait(5)
 
     def reply(self, body, status=200):
         self.send_response(status)
@@ -261,16 +262,26 @@ def test_counter_route_refuses_forwarded_requests(node):
 
 
 def test_a_failed_engine_response_counts_once(node):
-    from urllib.error import HTTPError
-
     service, _, engine = node
     engine.fail = True
-    with pytest.raises(HTTPError) as failed:
-        read(service + "/v1/chat/completions", b'{"model":"fixture"}')
-    assert failed.value.code == 503
-    counters = json.loads(read(service + COUNTERS))
-    assert counters["requests_started_total"] == counters["requests_failed_total"] == 1
-    assert counters["requests_succeeded_total"] == 0
+    engine.release = threading.Event()
+    target = urlsplit(service)
+    try:
+        # Keep both sockets open after the framed error. A snapshot can already see its outcome.
+        with socket.create_connection((target.hostname, target.port), timeout=2) as client:
+            client.sendall(
+                b"POST /v1/chat/completions HTTP/1.1\r\nHost: gate\r\n"
+                b'Content-Length: 19\r\n\r\n{"model":"fixture"}'
+            )
+            response = http.client.HTTPResponse(client)
+            response.begin()
+            assert response.status == 503
+            assert response.read() == b'{"error":{}}'
+            counters = json.loads(read(service + COUNTERS))
+            assert counters["requests_started_total"] == counters["requests_failed_total"] == 1
+            assert counters["requests_succeeded_total"] == 0
+    finally:
+        engine.release.set()
 
 
 @pytest.mark.parametrize("restart", [False, True])
