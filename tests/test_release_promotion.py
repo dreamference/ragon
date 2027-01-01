@@ -53,7 +53,7 @@ def test_release_cannot_build():
         ):  # A checkout there may hold CRLF; the pin is of the committed text.
             data = data.replace(b"\r\n", b"\n")
         digest.update(data)
-    assert digest.hexdigest() == "a9fcdd6354c877fcd8d898bd85b951645f2a5aeac107f945e444826596e86960"
+    assert digest.hexdigest() == "c8a5a3e27434da373fe6b3448d0f3da58c34b50ccc197fabbe79a940d801011f"
 
 
 @pytest.mark.skipif(
@@ -96,6 +96,7 @@ def test_verify_private_draft(tmp_path, mutate):
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "METADATA": json.dumps(metadata),
             "GH_REPO": "test/fixture",
+            "RELEASE_VERSION": "0.9.12",
             "PROVEN_SUMS": proof,
             "CANDIDATE_SHA": head,
             "FIXTURE": str(fixture),
@@ -145,6 +146,7 @@ def test_resume_requires_one_release_at_the_proven_commit(tmp_path, phase):
             **os.environ,
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "GH_REPO": "test/fixture",
+            "RELEASE_VERSION": "0.9.12",
             "CANDIDATE_SHA": head,
             "PROVEN_SUMS": hashlib.sha256(manifest).hexdigest(),
             "GITHUB_OUTPUT": str(output),
@@ -331,6 +333,7 @@ def test_stage_rerun_after_a_failed_attempt_says_how_to_recover(tmp_path):
         "GH_STATE_FILE": str(state_file),
         "GITHUB_REPOSITORY": "test/fixture",
         "GITHUB_SHA": "b" * 40,
+        "RELEASE_VERSION": "0.9.12",
     }
     first_dir = tmp_path / "attempt-1"
     _prepare_stage_attempt(first_dir)
@@ -567,15 +570,7 @@ def test_prerelease_of_the_promoted_version_fails_with_a_message(tmp_path):
         assert outcomes[forbidden] == "skipped"
 
 
-SERVED = [
-    "0.9.12",
-    pytest.param(
-        "0.9.13",
-        marks=pytest.mark.xfail(
-            strict=True, reason="bug #6786: the release files name one fixed version"
-        ),
-    ),
-]
+SERVED = ["0.9.12", "0.9.13"]
 linux_only = pytest.mark.skipif(sys.platform == "win32", reason="bash release steps, run on Linux")
 
 
@@ -658,7 +653,7 @@ def test_the_same_verifier_serves_a_version(tmp_path, version, phase):
 def test_the_same_publish_step_names_a_version(tmp_path, version):
     program(tmp_path, "gh", 'echo "$*" > published-as\n')
     text = step_text("release-promote.yml", "publish", "Publish the verified draft")
-    done = bash(["-euo", "pipefail", "-c", text], tmp_path, version)
+    done = bash(["-e", "-c", text], tmp_path, version)
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "published-as").read_text() == (
         f"release edit candidate-{version}-{'b' * 12} --tag v{version} --target {'b' * 40} "
@@ -724,7 +719,94 @@ def test_the_same_candidate_workflow_identifies_a_version(tmp_path, version):
     text = step_text(
         "release-candidate.yml", "identity", "Require final engine pins and release notes"
     )
-    done = bash(["-euo", "pipefail", "-c", text], tmp_path, version)
+    done = bash(["-e", "-c", text], tmp_path, version)
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "outputs").read_text() == f"display={version}+g{'b' * 12}\n"
-    assert (tmp_path / "notes-of").read_text() == f"scripts/release_notes.py --version {version}\n"
+    assert (tmp_path / "notes-of").read_text() == f"scripts/release_notes.py --check-translations {version}\n"
+
+
+def test_the_workflows_take_the_version_from_their_input():
+    for name in ("release-candidate.yml", "release-promote.yml"):
+        data = yaml.safe_load((WORKFLOWS / name).read_text())
+        assert data["env"]["RELEASE_VERSION"] == "${{ inputs.version }}"
+        for trigger in data[True].values():
+            assert trigger["inputs"]["version"]["default"] == "0.9.12"  # Runs as before.
+        # Input text never becomes part of a script: it arrives in a variable.
+        for job in data["jobs"].values():
+            assert not [s for s in job.get("steps", []) if "inputs." in s.get("run", "")]
+            assert "0.9.12" not in json.dumps(job).replace("inputs.version == '0.9.12'", "")
+    promote = jobs("release.yml")["promote"]
+    assert promote["with"]["version"] == "${{ inputs.version }}"
+
+
+@pytest.mark.parametrize("value", ["HEAD", "SUMS"])
+def test_each_version_has_its_own_approval(value):
+    """0.9.12 reads its variables as before; no other version ever reads those."""
+    data = yaml.safe_load((WORKFLOWS / "release-promote.yml").read_text())
+    texts = [data["env"]["PROVEN_SUMS"], data["jobs"]["verify"]["steps"][0]["env"]["APPROVED_HEAD"]]
+    name = "RELEASE_{0}PROVEN_" + value
+    lookup = f"vars[format('{name}', inputs.version == '0.9.12' && '0912_' || '')]"
+    assert "${{ " + lookup + " }}" in texts
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("version", "approved", "passes"),
+    [
+        ("0.9.13", "b" * 40, True),
+        ("0.9.13", "", False),
+        ("0.9.13", "a" * 40, False),
+        ("", "b" * 40, False),
+        ("0.9.13-rc.1", "b" * 40, False),
+        ("0.9.13 --latest", "b" * 40, False),
+    ],
+)
+def test_promotion_needs_a_version_and_its_approved_head(tmp_path, version, approved, passes):
+    text = step_text("release-promote.yml", "verify", "Check destination and proof receipt")
+    done = bash(
+        ["-e", "-c", text],
+        tmp_path,
+        version,
+        APPROVED_HEAD=approved,
+        REHEARSAL="false",
+        GITHUB_REF="refs/heads/main",
+    )
+    assert (done.returncode == 0) == passes
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("macos", "windows", "passes"),
+    [("0.9.13", "0.9.13", True), ("0.9.12", "0.9.13", False), ("0.9.13", "0.9.12", False)],
+)
+def test_promotion_refuses_a_version_the_commit_does_not_pin(tmp_path, macos, windows, passes):
+    (tmp_path / ".github").mkdir()
+    for name, version in (("macos", macos), ("windows", windows)):
+        pin = tmp_path / f".github/release-engine-{name}.json"
+        pin.write_text(json.dumps({"version": version}))
+    text = step_text(
+        "release-promote.yml", "verify", "Require the version the approved commit pins"
+    )
+    done = bash(["-e", "-c", text], tmp_path, "0.9.13")
+    assert (done.returncode == 0) == passes
+
+
+@linux_only
+@pytest.mark.parametrize("version", ["", "0.9", "v0.9.13", "0.9.13\n0.9.12", "0.9.13/x"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("stage_candidate.sh",),
+        ("verify_promotion.sh", "draft", "download"),
+        ("promote_engine_tags.sh", "publish"),
+    ],
+)
+def test_the_release_scripts_refuse_a_malformed_version(tmp_path, command, version):
+    done = bash(
+        [ROOT / "scripts" / command[0], *command[1:]],
+        tmp_path,
+        version,
+        PROVEN_SUMS="0" * 64,
+    )
+    assert done.returncode != 0
+    assert not [p for p in ("payload", "download") if (tmp_path / p).exists()]

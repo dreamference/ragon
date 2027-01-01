@@ -1,0 +1,28 @@
+#!/bin/bash
+# Run script of #6786, its product part: the same release workflows and scripts serve 0.9.12 and a
+# second version. The tests run the real steps and scripts with GitHub and the registry replaced,
+# so nothing is dispatched, drafted or published.
+# est_minutes=1
+# needs=none (python3 with pytest and PyYAML, bash, jq)
+#   bash runs/6786.sh      PYTHON names another interpreter
+set -u
+cd "$(dirname "$0")/.." || exit 1
+platform="$(uname -s | tr '[:upper:]' '[:lower:]')"
+[ "$platform" = darwin ] && platform=mac
+head="$(git rev-parse HEAD 2>/dev/null || echo "${RAGON_RUN_HEAD:-unknown}")"
+result=PASS
+log="$("${PYTHON:-python3}" -m pytest -v -p no:cacheprovider tests/test_release_promotion.py \
+    tests/test_promotion_checksums.py 2>&1)" || result=FAIL
+printf '%s\n' "$log" | tail -n 15
+# By name, so a test that is gone, renamed or skipped cannot pass unnoticed.
+for name in 'test_the_same_verifier_serves_a_version[draft-0.9.13]' \
+    'test_the_same_verifier_serves_a_version[published-0.9.13]' \
+    'test_the_same_publish_step_names_a_version[0.9.13]' \
+    'test_the_same_engine_step_tags_a_version[0.9.13]' \
+    'test_the_same_candidate_workflow_identifies_a_version[0.9.13]' \
+    'test_the_stage_step_misses_no_file_of_the_last_release[0.9.13-None-True]' \
+    'test_promotion_refuses_a_version_the_commit_does_not_pin[0.9.12-0.9.13-False]'; do
+    case "$log" in *"$name PASSED"*) ;; *) echo "not green: $name"; result=FAIL ;; esac
+done
+echo "RUN-RESULT issue=6786 result=$result platform=$platform head=$head needs=none"
+[ "$result" = PASS ]

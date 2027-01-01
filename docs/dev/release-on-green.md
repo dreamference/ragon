@@ -79,9 +79,13 @@ Owner rulings of 2026-12-01:
 - **Release candidates run three nights**, counted from the night after the gates are met (it was five
   to seven). A candidate that fails a gate does not count that night.
 
-## Promoting 0.9.12
+## Promoting a release candidate
 
-Dispatch **Build the 0.9.12 candidate** at the commit intended for release. Its applications
+The steps below are written for 0.9.12, the default of both workflows. For another version, give
+it in the `version` input of both. The engine pins of the commit must name that version. Its
+proven values go into `RELEASE_PROVEN_HEAD` and `RELEASE_PROVEN_SUMS`.
+
+Dispatch **Build a release candidate** at the commit intended for release. Its applications
 show `0.9.12+g<short commit>`. Package names and update channels keep the release number.
 The Mac engine, Spark advisor program and Windows engine zip come from their engine lane's
 staged files. Put the pinned Windows zip in the draft `engine-stage-windows-0.9.12`.
