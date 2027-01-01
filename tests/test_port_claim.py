@@ -18,6 +18,7 @@ from dreamference.advisor import advisor_link_server
 from dreamference.advisor.advisor_http_server import AdvisorHttpServer
 from dreamference.advisor.advisor_link_server import AdvisorLinkServer
 from dreamference.advisor.state import AdvisorState
+from dreamference.chat.siglip_onnx_server import StubSiglipBackend, serve
 from dreamference.config.port_claim import PortClaim
 from dreamference.config.port_taken_error import PortTakenError
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
@@ -247,6 +248,37 @@ def test_a_port_taken_while_the_gate_starts_starts_no_engine(monkeypatch, capsys
         manager.start_server(model=MODEL, background=False)
     assert end.value.code == 1 and PortClaim.advice(8000) in capsys.readouterr().out
     assert ("docker", "run") not in events and [kwargs["gate"] for kwargs in built] == [True]
+
+
+@pytest.fixture
+def no_reverse_dns(monkeypatch, stock_http_server_bind):
+    def fail_lookup(_address):
+        pytest.fail("HTTP listener tried reverse DNS during startup")
+
+    monkeypatch.setattr(socket, "getfqdn", fail_lookup)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7094: Advisor binds via reverse DNS")
+def test_advisor_binds_without_reverse_dns_before_its_companion(no_reverse_dns):
+    observed = []
+
+    def companion(httpd):
+        observed.append(httpd.server_port)
+        assert not accepting(httpd.server_port)
+
+    server = AdvisorHttpServer(Generator(), lambda: True, 0, beside=companion)
+    with contextlib.closing(server.httpd):
+        assert server.httpd.server_name == server.httpd.server_address[0]
+        assert observed == [server.port]
+        assert accepting(server.port)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7094: SigLIP binds via reverse DNS")
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"], ids=["ipv4", "ipv6"])
+def test_siglip_binds_without_reverse_dns(no_reverse_dns, host):
+    with serve(StubSiglipBackend(), host=host, port=0) as server:
+        assert server.server_name == host == server.server_address[0]
+        assert server.server_port == server.server_address[1] > 0
 
 
 def test_a_front_that_serves_goes_on_when_its_new_link_port_is_taken(

@@ -9,6 +9,7 @@ Below: no real `docker` command that changes something, no sudo and no systemd u
 import atexit
 import contextlib
 import functools
+import http.server
 import importlib.abc
 import ipaddress
 import itertools
@@ -4143,6 +4144,15 @@ def _docker_stand_in_where_docker_is_absent(request, monkeypatch):
         monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
 
 
+REAL_HTTP_SERVER_BIND = http.server.HTTPServer.server_bind
+
+
+@pytest.fixture
+def stock_http_server_bind(monkeypatch):
+    """Use the standard-library bind for tests of product DNS behavior."""
+    monkeypatch.setattr(http.server.HTTPServer, "server_bind", REAL_HTTP_SERVER_BIND)
+
+
 def _bind_without_reverse_lookup(self):
     """`HTTPServer.server_bind` without `socket.getfqdn`, which takes 35 s on a Mac for 127.0.0.1."""
     socketserver.TCPServer.server_bind(self)
@@ -4379,8 +4389,6 @@ def pytest_configure(config):
         _bash_and_python3_on_path()
     if sys.platform != "darwin":
         return
-    import http.server
-
     http.server.HTTPServer.server_bind = _bind_without_reverse_lookup
     if config.option.basetemp or hasattr(config, "workerinput"):
         return
