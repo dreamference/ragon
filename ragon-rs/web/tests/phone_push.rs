@@ -384,7 +384,7 @@ impl Node {
         host.status("t1", "active", &[]);
         tokio::time::sleep(Duration::from_secs(1)).await;
         host.status("t1", "idle", &[]);
-        assert_eq!(self.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "turn" }));
+        assert_eq!(self.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "turn", "turn": "turn-of-t1" }));
     }
 
     fn switch(&self, value: &str) {
@@ -593,7 +593,7 @@ async fn a_turn_soon_after_switching_on_again_is_pushed() {
         tokio::time::sleep(Duration::from_secs(1)).await;
         host.status("t1", "idle", &[]);
         println!("a turn {turn_s} s after the switch, the gate after {gate_s} s");
-        assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "turn" }));
+        assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "turn", "turn": "turn-of-t1" }));
     });
     futures::future::join_all(runs).await;
 }
