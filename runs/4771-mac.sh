@@ -25,7 +25,7 @@ for left in '/Library/Application Support/Ragon' /usr/local/lib/ragon "/Library/
     "$HOME/.local/share/dreamference" "$HOME/.local/bin/ragon" "$HOME/.ragon"; do
     [[ ! -e $left && ! -L $left ]] || blocked 'guest where Ragon was never installed'
 done
-! dscl . -read /Users/_ragon >/dev/null 2>&1 || blocked 'guest where Ragon was never installed'
+! id _ragon >/dev/null 2>&1 || blocked 'guest where Ragon was never installed'
 node=http://127.0.0.1:8000
 ! curl --silent --max-time 2 "$node/v1/models" >/dev/null || blocked 'guest with port 8000 free'
 
