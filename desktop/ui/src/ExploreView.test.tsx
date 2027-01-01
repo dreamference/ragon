@@ -100,7 +100,7 @@ const explore = async () => {
 };
 const composer = () => host.querySelector<HTMLTextAreaElement>(".composer textarea")?.value;
 
-it.fails("bug #2087: renders_three_local_explore_screens_and_prefills_chat_with_zero_network", async () => {
+it("renders_three_local_explore_screens_and_prefills_chat_with_zero_network", async () => {
   window.location.hash = "#work";
   root = createRoot(host);
   await act(async () => root.render(<App />));

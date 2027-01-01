@@ -65,6 +65,7 @@ import {
 import { BottomPanel, EnvironmentEditor, appendOutput, type TaskView } from "./BottomPanel";
 import { CommandMenu } from "./CommandMenu";
 import { ExtensionsView, type ExtensionsTab } from "./ExtensionsView";
+import { ExploreView } from "./ExploreView";
 import { GoalRow } from "./GoalRow";
 import { LiveChecklist, TurnChecklist } from "./PlanChecklist";
 import { ReviewPane } from "./ReviewPane";
@@ -780,7 +781,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [findCount, setFindCount] = useState(0);
   const [onTop, setOnTop] = useState(false);
   const [planAvailable, setPlanAvailable] = useState(false);
-  const [extensions, setExtensions] = useAppPage<ExtensionsTab | null>(null, sayRef);
+  const [extensions, setExtensions] = useAppPage<ExtensionsTab | "explore" | null>(null, sayRef);
   const [scheduledOpen, setScheduledOpen] = useAppPage(false, sayRef);
   /** Where an open page draws its own sidebar (PageSide.tsx). */
   const [pageSide, setPageSide] = useState<HTMLElement | null>(null);
@@ -3241,7 +3242,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return;
     }
     setPlaceTick((tick) => tick + 1);
-    places.visit({ view, thread: state.selected, space: scheduledOpen ? "scheduled" : extensions !== null ? "customize" : activityOpen ? "activity" : null });
+    places.visit({ view, thread: state.selected, space: scheduledOpen ? "scheduled" : extensions === "explore" ? "explore" : extensions !== null ? "customize" : activityOpen ? "activity" : null });
   }, [view, state.selected, places, scheduledOpen, extensions, activityOpen]);
 
   /** Back or forward: the view and the thread the window showed. */
@@ -3250,7 +3251,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const front = destination.asks();
     travelling.current = true;
     setScheduledOpen(place.space === "scheduled");
-    setExtensions(place.space === "customize" ? "skills" : null);
+    setExtensions(place.space === "explore" ? "explore" : place.space === "customize" ? "skills" : null);
     setActivityOpen(place.space === "activity");
     putView(front, place.view);
     if (typeof window !== "undefined") window.history.replaceState(null, "", place.view === "work" ? "#work" : "#");
@@ -5254,6 +5255,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setExtensions(space === "customize" ? "skills" : null);
     setSettingsOpen(false);
   };
+  const openExplore = () => { openSpace(null); setExtensions("explore"); };
+  /** Explore's Start chat: a new chat on that side with the words in its composer, after what was typed there. Nothing is sent. */
+  const startFromExplore = (where: View, text: string) => {
+    openSpace(null);
+    const front = destination.asks();
+    showView(front, where);
+    if (where === "ask") newQuestion(front);
+    else newThread(front);
+    setDraftFor(keyOf(where, null), (current) => (current.trim() ? `${current.trimEnd()}\n\n${text}` : text));
+  };
   const goHome = () => {
     openSpace(null);
     setActivitySide(false);
@@ -5274,6 +5285,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const spaces: Space[] = [
     ...(!POPOUT ? [{ id: "activity", label: desktopText("activity"), icon: "activity" as const, open: () => openSpace("activity"), badge: attentionCount }] : []),
     ...(!POPOUT ? [{ id: "askfiles", label: desktopText("filesFromAnswers"), icon: "file" as const, open: () => setAskFilesOpen(true) }] : []),
+    ...(!POPOUT ? [{ id: "explore", label: desktopText("explore"), icon: "search" as const, open: openExplore }] : []),
     ...(!POPOUT && board.on && HOST === "electron" ? [{ id: "board", label: desktopText("messageBoard"), icon: "messageSquare" as const, open: () => setBoardOpen(true) }] : []),
     ...(!POPOUT && synced.status ? [{ id: "synced", label: "Other devices", icon: "monitor" as const, open: () => setSyncedOpen(true), badge: synced.count }] : []),
     ...(HOST === "web" ? [{ id: "repos", label: "Repositories", icon: "gitFork" as const, open: () => openRepos(destination.asks(), selectedRepo) }] : []),
@@ -5333,7 +5345,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       bridge.contextMenu(event.clientX, event.clientY, editable, window.getSelection()?.toString() ?? "").catch(() => {});
     }}>
       <aside className="sidebar" ref={chatsDrawer} tabIndex={-1} aria-label={desktopText("chats")}>
-        {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!settingsOpen && !scheduledOpen && extensions === null && !activityOpen} scheduledActive={!settingsOpen && scheduledOpen} customizeActive={!settingsOpen && !scheduledOpen && extensions !== null}
+        {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!settingsOpen && !scheduledOpen && extensions === null && !activityOpen} scheduledActive={!settingsOpen && scheduledOpen} customizeActive={!settingsOpen && !scheduledOpen && extensions !== null && extensions !== "explore"}
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
           onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={scheduledUnread}
           avatar={POPOUT ? null : (
@@ -6195,7 +6207,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }}
           onSettings={() => setSettingsOpen(true)} onClose={() => { setSearchOpen(false); setSearch(""); }} />
       ) : null}
-      {extensions ? <ExtensionsView sidebar={scheduledOpen ? null : pageSide} thread={selected?.thread.id ?? null} airgapped={airgap?.level === "on"} client={client} listen={listen} cwd={composeRoot} tab={extensions} setTab={setExtensions} onImport={HOST === "electron" ? () => { setSettingsPage("import"); setSettingsOpen(true); } : undefined}
+      {extensions === "explore" ? (
+        <ExploreView sidebar={scheduledOpen ? null : pageSide} client={client} cwd={composeRoot} thread={selected?.thread.id ?? null} onStart={startFromExplore}
+          onFiles={() => { openSpace(null); setAskFilesOpen(true); }} onCustomize={setExtensions} onClose={() => setExtensions(null)} />
+      ) : extensions ? <ExtensionsView onExplore={POPOUT || IN_EDITOR ? undefined : openExplore} sidebar={scheduledOpen ? null : pageSide} thread={selected?.thread.id ?? null} airgapped={airgap?.level === "on"} client={client} listen={listen} cwd={composeRoot} tab={extensions} setTab={setExtensions} onImport={HOST === "electron" ? () => { setSettingsPage("import"); setSettingsOpen(true); } : undefined}
         noteHidden={prefs.skillsNoteHidden} onHideNote={() => updatePrefs({ skillsNoteHidden: true })} onClose={() => { setExtensions(null); setPluginFocus(null); }} notice={notice} focusPlugin={pluginFocus} /> : null}
       {fileSearch !== null && composeRoot ? (
         <FileSearch root={composeRoot} search={searchFiles} initial={fileSearch}

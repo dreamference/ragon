@@ -2615,6 +2615,8 @@
 /runs/5458.sh @dreamference/web
 /desktop/ui/src/ScheduledView.test.tsx @dreamference/desktop
 /desktop/ui/src/ExploreView.test.tsx @dreamference/desktop
+/desktop/ui/src/ExploreView.tsx @dreamference/desktop
+/desktop/ui/src/exploreStarters.ts @dreamference/desktop
 /runs/5649.sh @dreamference/desktop
 /runs/5671.sh @dreamference/desktop
 /runs/2150.sh @dreamference/agent

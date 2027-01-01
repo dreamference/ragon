@@ -104,7 +104,7 @@ function NoSkills() {
   );
 }
 
-export function ExtensionsView(props: { /** The app's place for this page's own sidebar (PageSide.tsx). */ sidebar?: HTMLElement | null; client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; thread?: string | null; embedded?: boolean; /** Opens Settings › Import. */ onImport?: () => void; noteHidden?: boolean; onHideNote?: () => void }) {
+export function ExtensionsView(props: { /** The app's place for this page's own sidebar (PageSide.tsx). */ sidebar?: HTMLElement | null; client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; thread?: string | null; embedded?: boolean; /** Opens Settings › Import. */ onImport?: () => void; /** Opens Explore (ExploreView.tsx). */ onExplore?: () => void; noteHidden?: boolean; onHideNote?: () => void }) {
   const { locale, text: t, line } = useDesktopText();
   const { client, cwd, notice } = props;
   const thread = props.thread ?? null;
@@ -456,6 +456,7 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
       <PageSide host={props.sidebar} title="Customize">
         <button className={`nav-row${inPlugins ? " selected" : ""}`} aria-current={inPlugins ? "page" : undefined} onClick={() => props.setTab("plugins")}><Icon name="plug" />Plugins</button>
         <button className={`nav-row${props.tab === "skills" ? " selected" : ""}`} aria-current={props.tab === "skills" ? "page" : undefined} onClick={() => props.setTab("skills")}><Icon name="terminal" />Skills</button>
+        {props.onExplore ? <button className="nav-row" onClick={props.onExplore}><Icon name="search" />Explore</button> : null}
         <h3 className="section-label">Installed</h3>
         {marketplaces !== null && skills !== null && plugins.length + ownSkills.length === 0 ? <p className="empty no-projects">Nothing is installed</p> : null}
         {plugins.map(({ plugin }) => <PageSideEntry key={plugin.id} icon="plug" name={plugin.name} onClick={() => props.setTab("plugins")} />)}
@@ -468,6 +469,7 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
           <div className="page-tools">
             {props.tab === "plugins" ? <input type="search" aria-label="Search plugins" placeholder="Search plugins" value={search} onChange={(event) => setSearch(event.target.value)} /> : null}
             <button className="icon" aria-label="Refresh" title="Refresh" onClick={load}><Icon name="refresh" size={16} /></button>
+            {props.onExplore ? <button onClick={props.onExplore}>Explore</button> : null}
             {props.onImport ? <button className="icon" aria-label={t("pageImport")} title={t("pageImport")} onClick={props.onImport}><Icon name="archive" size={16} /></button> : null}
             {inPlugins ? (
               <span className="menu-anchor" ref={addRef}>
