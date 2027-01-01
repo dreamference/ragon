@@ -1165,10 +1165,6 @@ def test_a_launch_refuses_while_the_half_still_loads(box):
     assert not launch_during_a_setup(box, refuses)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #5161: admission waits on the setup lock inside turn_off while setup stops services",
-)
 def test_a_launch_refuses_while_the_half_loads_after_a_slow_service_stop(box, monkeypatch):
     """On a loaded host setup still stops services when admission first rechecks the state."""
     units = box.units

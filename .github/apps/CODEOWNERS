@@ -3526,3 +3526,5 @@
 /runs/6941.sh @dreamference/release
 /runs/7019.sh @dreamference/quality
 /runs/7032.ps1 @dreamference/quality
+/runs/6927.sh @dreamference/agent
+/runs/5161.sh @dreamference/nodes

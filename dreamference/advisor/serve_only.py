@@ -105,7 +105,19 @@ class AdvisorServeOnly:
             if registered or self.on(self.root):
                 raise SystemExit(self._refused(NO_SERVER))
             return
-        if self.on(self.root) and self.turn_off():
+        from dreamference.advisor.link_authorization import BUSY
+        from dreamference.advisor.stage_stop_error import StageStopError
+
+        if not self.on(self.root):
+            return
+        try:
+            refused = self.turn_off()
+        except StageStopError as error:
+            if str(error) != BUSY:
+                raise
+            # Setup owns the lock and is responsible for stopping services.
+            raise SystemExit(self._refused(NO_SERVER)) from error
+        if refused:
             raise SystemExit(self._refused(NO_SERVER))
 
     def _refused(self, why: str) -> int:
@@ -320,7 +332,7 @@ class AdvisorServeOnly:
             self.say(f"⚠️  {RECORD_OFF}")
         failed: list[str] = []
         if running:
-            with LinkAuthorization.lock(self.root):
+            with LinkAuthorization.lock(self.root, wait_s=0 if state is None else None):
                 if state is None and not self.on(self.root):
                     return False
                 noted = state or AdvisorState.read(self.root)
