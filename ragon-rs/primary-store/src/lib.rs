@@ -190,7 +190,7 @@ fn lock(home: &Path) -> io::Result<File> {
 
 fn writer_lock(home: &Path) -> io::Result<File> {
     let file = lock(home)?;
-    remove_folder(&home.join(".sign-in-pending"))?;
+    remove_folder(&home.join(PENDING))?;
     return_kept(home)?;
     Ok(file)
 }
@@ -203,6 +203,7 @@ fn remove_folder(path: &Path) -> io::Result<()> {
 }
 
 /// Links that a failed replacement could not put back, beside the record of the sign-in they are of.
+const PENDING: &str = ".sign-in-pending";
 const KEPT: &str = ".sign-in-kept";
 
 /// Put kept links back while their sign-in is still the stored one. Another one never gets them.
@@ -464,7 +465,7 @@ fn publish(
     entry: Option<&Value>,
     move_file: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let pending = home.join(".sign-in-pending");
+    let pending = home.join(PENDING);
     fs::create_dir_all(&pending)?;
     let dir = tempfile::Builder::new()
         .prefix("pair-")
@@ -754,7 +755,7 @@ pub fn renew_bound(home: &Path, expected: &Primary, entry: &Value) -> io::Result
     if !binding.accepts(&old) || credential(&old) != credential(entry) {
         return Err(refused());
     }
-    let pending = home.join(".sign-in-pending");
+    let pending = home.join(PENDING);
     fs::create_dir_all(&pending)?;
     let stage = tempfile::Builder::new()
         .prefix("renew-")
@@ -927,7 +928,11 @@ mod tests {
         let after = authority("second").with_entry(&second).unwrap();
         for filename in ["primary.json", "auth.json"] {
             let result = publish(directory, &after, Some(&second), |src, dst| {
-                assert!(read_file::<Value>(&directory.join("auth.json"))?.is_none());
+                assert_eq!(
+                    read_file::<Value>(&directory.join("auth.json"))?,
+                    Some(first.clone()),
+                    "the old one goes only when the new one takes its place"
+                );
                 if dst.ends_with(filename) {
                     return Err(io::Error::other("fixture"));
                 }
@@ -1383,6 +1388,78 @@ input()
     }
 
     #[test]
+    fn a_waiting_pairing_stays_with_the_account_that_signs_in_again() {
+        let home = tempfile::tempdir().unwrap();
+        let next = json!({"OPENAI_API_KEY":"fixture-two"});
+        let (mut bound, entry) = failed_replacement(home.path(), Some(&next));
+        for _ in 0..2 {
+            // The pairing's folder is still a file.
+            bound = replace(home.path(), Some(&bound), authority("one"), &entry, false).unwrap();
+            assert!(!home.path().join(SYNC_PAIRING).exists());
+        }
+        fs::remove_file(home.path().join("sync")).unwrap();
+        renew_bound(home.path(), &bound, &entry).unwrap();
+        assert_eq!(
+            read_file::<Value>(&home.path().join(SYNC_PAIRING)).unwrap(),
+            Some(json!("device"))
+        );
+        assert!(!home.path().join(KEPT).exists());
+    }
+
+    #[test]
+    fn a_link_that_still_waits_does_not_hold_up_the_others() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path();
+        let entry = json!({"OPENAI_API_KEY":"fixture"});
+        let bound = replace(directory, None, authority("one"), &entry, false).unwrap();
+        put(directory, SYNC_PAIRING, &"device").unwrap();
+        put(directory, DEVICE_COOKIE, &"cookie").unwrap();
+        let after = authority("two").with_entry(&entry).unwrap();
+        publish(directory, &after, Some(&entry), |_, _| {
+            for folder in ["sync", "web"] {
+                fs::remove_dir(directory.join(folder))?;
+                fs::write(directory.join(folder), b"")?;
+            }
+            Err(io::Error::other("the install failed"))
+        })
+        .unwrap_err();
+        for (folder, link) in [("sync", SYNC_PAIRING), ("web", DEVICE_COOKIE)] {
+            fs::remove_file(directory.join(folder)).unwrap();
+            renew_bound(directory, &bound, &entry).unwrap();
+            assert!(directory.join(link).exists(), "{link}");
+        }
+    }
+
+    #[test]
+    fn a_pairing_is_never_without_a_durable_place() {
+        let next = json!({"OPENAI_API_KEY":"fixture-two"});
+        // The place for what cannot be put back is taken when the install fails; or the process ends there.
+        for ends in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let directory = home.path();
+            let entry = json!({"OPENAI_API_KEY":"fixture-one"});
+            let bound = replace(directory, None, authority("one"), &entry, false).unwrap();
+            put(directory, SYNC_PAIRING, &"device").unwrap();
+            if ends {
+                cut_off(directory, authority("two"), Some(&next), "primary.json");
+            } else {
+                let after = authority("two").with_entry(&next).unwrap();
+                publish(directory, &after, Some(&next), |_, _| {
+                    fs::remove_dir(directory.join("sync"))?;
+                    fs::write(directory.join("sync"), b"")?;
+                    let _ = fs::write(directory.join(KEPT), b"");
+                    Err(io::Error::other("the install failed"))
+                })
+                .unwrap_err();
+                fs::remove_file(directory.join("sync")).unwrap();
+                let _ = fs::remove_file(directory.join(KEPT));
+            }
+            renew_bound(directory, &bound, &entry).unwrap();
+            assert!(directory.join(SYNC_PAIRING).exists(), "ends: {ends}");
+        }
+    }
+
+    #[test]
     fn an_old_credential_is_not_put_beside_a_new_record_that_would_take_it_up() {
         let home = tempfile::tempdir().unwrap();
         let directory = home.path();
@@ -1407,5 +1484,263 @@ input()
         });
         assert_eq!(result.unwrap_err().to_string(), "the install failed");
         assert!(!directory.join("auth.json").exists());
+    }
+
+    /// The replacement of `first` by `next` ends without a rollback before `step` is in place.
+    fn cut_off(home: &Path, next: Primary, entry: Option<&Value>, step: &str) {
+        let after = entry.map_or(next.clone(), |entry| next.with_entry(entry).unwrap());
+        let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = publish(home, &after, entry, |src, dst| {
+                assert!(!dst.ends_with(step), "cut off");
+                rename(src, dst)
+            });
+        }));
+        assert!(cut.is_err());
+    }
+
+    #[test]
+    fn a_sign_in_that_is_cut_off_before_the_new_record_keeps_the_old_one() {
+        let first = json!({"OPENAI_API_KEY":"fixture-one"});
+        let second = json!({"OPENAI_API_KEY":"fixture-two"});
+        let home = tempfile::tempdir().unwrap();
+        let old = replace(home.path(), None, authority("one"), &first, false).unwrap();
+        cut_off(home.path(), authority("two"), Some(&second), "primary.json");
+        assert_eq!(read(home.path()).unwrap(), Some((old, first)));
+    }
+
+    /// Old and new sign-ins: another primary, another account of one primary, the same id under another
+    /// authority, the same person again, and a primary that is confirmed without a sign-in.
+    fn replacements() -> Vec<(Value, Primary, Option<Value>)> {
+        let mut other = account("one");
+        let claims = json!({"sub":"another","https://ragon.dev/auth":{"org":"one"}}).to_string();
+        other["tokens"]["id_token"] = json!(format!("e30.{}.fixture", URL_SAFE_NO_PAD.encode(claims)));
+        let mut again = account("one");
+        again["tokens"]["access_token"] = json!("fixture-again");
+        let unvouched = Primary {
+            authority_sha256: "ef".repeat(32),
+            ..authority("one")
+        };
+        let key = |name: &str| json!({"OPENAI_API_KEY":name});
+        vec![
+            (key("fixture-one"), authority("two"), Some(key("fixture-two"))),
+            (account("one"), authority("two"), Some(account("two"))),
+            (account("one"), authority("one"), Some(other)),
+            (account("one"), unvouched, Some(account("one"))),
+            (account("one"), authority("one"), Some(again)),
+            (account("one"), authority("two"), None),
+        ]
+    }
+
+    #[test]
+    fn a_sign_in_that_is_cut_off_at_any_step_keeps_the_old_one() {
+        for (index, (entry, next, new)) in replacements().into_iter().enumerate() {
+            for step in ["primary.json", "auth.json", "before.json"] {
+                if new.is_none() && step == "auth.json" {
+                    continue;
+                }
+                let home = tempfile::tempdir().unwrap();
+                let directory = home.path();
+                let old = replace(directory, None, authority("one"), &entry, false).unwrap();
+                put(directory, SYNC_PAIRING, &"device").unwrap();
+                cut_off(directory, next.clone(), new.as_ref(), step);
+                // Who reads the files themselves never finds the old credential under a record that takes it up.
+                if matches!(index, 2 | 3) && step == "auth.json" {
+                    assert!(!directory.join("auth.json").exists(), "{index}");
+                }
+                assert_eq!(primary(directory).unwrap(), Some(old.clone()), "{index} {step}");
+                assert_eq!(
+                    read(directory).unwrap(),
+                    Some((old.clone(), entry.clone())),
+                    "{index} {step}"
+                );
+                // The files are the old ones again, and the next write brings the pairing back.
+                assert_eq!(read_file(&directory.join("primary.json")).unwrap(), Some(old.clone()));
+                assert_eq!(read_file(&directory.join("auth.json")).unwrap(), Some(entry.clone()));
+                assert!(!directory.join(HISTORY).exists());
+                renew_bound(directory, &old, &entry).unwrap();
+                assert!(directory.join(SYNC_PAIRING).exists(), "{index} {step}");
+                assert!(!directory.join(PENDING).join("before.json").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn a_replacement_that_cannot_be_completed_is_undone() {
+        for (index, (entry, next, new)) in replacements().into_iter().enumerate() {
+            let home = tempfile::tempdir().unwrap();
+            let old = replace(home.path(), None, authority("one"), &entry, false).unwrap();
+            let after = new.as_ref().map_or(next.clone(), |new| next.with_entry(new).unwrap());
+            let result = publish(home.path(), &after, new.as_ref(), |src, dst| {
+                if dst.ends_with("before.json") {
+                    return Err(io::Error::other("the last step failed"));
+                }
+                rename(src, dst)
+            });
+            assert!(result.is_err(), "{index}");
+            assert_eq!(read(home.path()).unwrap(), Some((old, entry)), "{index}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_off_sign_in_reads_as_the_old_one_in_a_read_only_home() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let old = replace(home.path(), None, authority("one"), &account("one"), false).unwrap();
+        cut_off(home.path(), authority("two"), Some(&account("two")), "auth.json");
+        let folders = [home.path().to_owned(), home.path().join(PENDING)];
+        let mode = |bits| {
+            for folder in &folders {
+                fs::set_permissions(folder, fs::Permissions::from_mode(bits)).unwrap();
+            }
+        };
+        mode(0o500);
+        let found = read(home.path());
+        mode(0o700);
+        assert_eq!(found.unwrap(), Some((old, account("one"))));
+    }
+
+    #[test]
+    fn a_cut_off_sign_in_does_not_bring_back_what_was_removed_or_replaced() {
+        let cut = || {
+            let home = tempfile::tempdir().unwrap();
+            let old = replace(home.path(), None, authority("one"), &account("one"), false).unwrap();
+            cut_off(home.path(), authority("two"), Some(&account("two")), "auth.json");
+            (home, old)
+        };
+        let (home, old) = cut();
+        assert!(sign_out(home.path(), &old).unwrap());
+        assert!(read(home.path()).unwrap().is_none());
+        for name in ["primary.json", "auth.json", PENDING, KEPT] {
+            assert!(!home.path().join(name).exists(), "{name}");
+        }
+        // Another program stored another sign-in meanwhile.
+        let (home, _) = cut();
+        let third = authority("three").with_entry(&account("three")).unwrap();
+        put(home.path(), "primary.json", &third).unwrap();
+        put(home.path(), "auth.json", &account("three")).unwrap();
+        assert_eq!(read(home.path()).unwrap(), Some((third, account("three"))));
+    }
+
+    #[test]
+    fn a_pairing_waits_while_a_folder_stands_in_its_place() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path();
+        let entry = json!({"OPENAI_API_KEY":"fixture-one"});
+        let mut bound = replace(directory, None, authority("one"), &entry, false).unwrap();
+        put(directory, SYNC_PAIRING, &"device").unwrap();
+        let next = json!({"OPENAI_API_KEY":"fixture-two"});
+        let after = authority("two").with_entry(&next).unwrap();
+        publish(directory, &after, Some(&next), |_, _| {
+            fs::create_dir(directory.join(SYNC_PAIRING))?;
+            Err(io::Error::other("the install failed"))
+        })
+        .unwrap_err();
+        let waits = || read_file::<Value>(&directory.join(KEPT).join(SYNC_PAIRING)).unwrap();
+        assert_eq!(waits(), Some(json!("device")), "after the rollback");
+        renew_bound(directory, &bound, &entry).unwrap();
+        assert_eq!(waits(), Some(json!("device")), "after a write");
+        bound = replace(directory, Some(&bound), authority("one"), &entry, false).unwrap();
+        assert_eq!(waits(), Some(json!("device")), "after the same account signed in again");
+        fs::remove_dir(directory.join(SYNC_PAIRING)).unwrap();
+        renew_bound(directory, &bound, &entry).unwrap();
+        assert_eq!(read_file(&directory.join(SYNC_PAIRING)).unwrap(), Some(json!("device")));
+        assert!(!directory.join(KEPT).exists());
+    }
+
+    #[test]
+    fn a_pairing_waits_while_a_file_that_is_none_stands_in_its_place() {
+        for blocker in ["", "device = \"cut o", "device = \"d\"\n", "[device]\nsecret = \"s\"\n"] {
+            let home = tempfile::tempdir().unwrap();
+            let directory = home.path();
+            let entry = json!({"OPENAI_API_KEY":"fixture-one"});
+            let mut bound = replace(directory, None, authority("one"), &entry, false).unwrap();
+            let pairing = "device = \"old\"\nsecret = \"fixture\"\n";
+            save_sync_pairing(directory, pairing).unwrap();
+            let next = json!({"OPENAI_API_KEY":"fixture-two"});
+            let after = authority("two").with_entry(&next).unwrap();
+            let fails = || {
+                publish(directory, &after, Some(&next), |_, _| {
+                    fs::write(directory.join(SYNC_PAIRING), blocker)?;
+                    Err(io::Error::other("the install failed"))
+                })
+                .unwrap_err()
+            };
+            let waits = || fs::read_to_string(directory.join(KEPT).join(SYNC_PAIRING)).ok();
+            fails();
+            assert_eq!(waits().as_deref(), Some(pairing), "{blocker:?}: after the rollback");
+            renew_bound(directory, &bound, &entry).unwrap();
+            assert_eq!(waits().as_deref(), Some(pairing), "{blocker:?}: after a write");
+            bound = replace(directory, Some(&bound), authority("one"), &entry, false).unwrap();
+            assert_eq!(waits().as_deref(), Some(pairing), "{blocker:?}: after the same account signed in again");
+            fails();
+            assert_eq!(waits().as_deref(), Some(pairing), "{blocker:?}: after another rollback");
+            fs::remove_file(directory.join(SYNC_PAIRING)).unwrap();
+            renew_bound(directory, &bound, &entry).unwrap();
+            assert_eq!(fs::read_to_string(directory.join(SYNC_PAIRING)).unwrap(), pairing);
+            assert!(!directory.join(KEPT).exists());
+        }
+    }
+
+    #[test]
+    fn a_waiting_link_gives_way_only_to_one_that_its_reader_accepts() {
+        for (link, blockers, newer) in [
+            (SYNC_PAIRING, ["", "device"], "device = \"new\"\nsecret = \"fixture\"\n"),
+            (SERVED_ACCOUNT, ["", "{\"username\":\"fixture\"}"], "{\"user_id\":\"fixture\"}"),
+            (DEVICE_COOKIE, ["", "\n"], "fixture\n"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let directory = home.path();
+            let entry = json!({"OPENAI_API_KEY":"fixture-one"});
+            let bound = replace(directory, None, authority("one"), &entry, false).unwrap();
+            let waiting = directory.join(KEPT).join(link);
+            put(directory, &format!("{KEPT}/primary.json"), &bound).unwrap();
+            private_file::write(&waiting, b"kept").unwrap();
+            for blocker in blockers {
+                private_file::write(&directory.join(link), blocker.as_bytes()).unwrap();
+                renew_bound(directory, &bound, &entry).unwrap();
+                assert!(waiting.is_file(), "{link}: {blocker:?}");
+            }
+            fs::write(directory.join(link), newer).unwrap();
+            renew_bound(directory, &bound, &entry).unwrap();
+            assert_eq!(fs::read_to_string(directory.join(link)).unwrap(), newer);
+            assert!(!directory.join(KEPT).exists(), "{link}");
+        }
+    }
+
+    #[test]
+    fn a_folder_in_the_place_of_a_waiting_pairing_does_not_hold_up_another_sign_in() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path();
+        let entry = json!({"OPENAI_API_KEY":"fixture-one"});
+        let bound = replace(directory, None, authority("one"), &entry, false).unwrap();
+        put(directory, &format!("{KEPT}/primary.json"), &bound).unwrap();
+        put(directory, &format!("{KEPT}/{SYNC_PAIRING}"), &"device").unwrap();
+        fs::create_dir_all(directory.join(SYNC_PAIRING)).unwrap();
+        let next = json!({"OPENAI_API_KEY":"fixture-two"});
+        let saved = replace(directory, Some(&bound), authority("two"), &next, true).unwrap();
+        assert_eq!(read(directory).unwrap(), Some((saved, next)));
+        assert!(!directory.join(KEPT).exists(), "the pairing was of the former sign-in");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_waiting_pairing_that_cannot_be_looked_at_is_not_taken_for_none() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path();
+        let next = json!({"OPENAI_API_KEY":"fixture-two"});
+        let (bound, entry) = failed_replacement(directory, Some(&next));
+        fs::remove_file(directory.join("sync")).unwrap();
+        let folder = directory.join(KEPT).join("sync");
+        let mode = |bits| fs::set_permissions(&folder, fs::Permissions::from_mode(bits)).unwrap();
+        mode(0o000);
+        let written = renew_bound(directory, &bound, &entry);
+        if folder.exists() {
+            mode(0o700);
+        }
+        written.unwrap();
+        renew_bound(directory, &bound, &entry).unwrap();
+        assert_eq!(read_file(&directory.join(SYNC_PAIRING)).unwrap(), Some(json!("device")));
     }
 }
