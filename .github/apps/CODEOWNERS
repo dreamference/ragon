@@ -4006,6 +4006,7 @@
 /tests/test_certificate_registry.py               @dreamference/quality
 /tests/test_certificate_authority_life.py         @dreamference/quality
 /tests/test_certificate_same_key.py               @dreamference/quality
+/tests/test_certificate_restore.py                @dreamference/quality
 /tests/test_certificate_clock_node.py             @dreamference/quality
 /tests/test_certificate_clock_remote.py           @dreamference/quality
 /tests/test_certificate_clock_matrix.py           @dreamference/quality
