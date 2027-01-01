@@ -66,8 +66,8 @@ pub fn budget() -> usize {
 /// An inotify instance over the collections' folders.
 pub struct Watcher {
     fd: libc::c_int,
-    /// Watch descriptor → collection and folder.
-    watches: HashMap<i32, (String, PathBuf)>,
+    /// Watch descriptor → collection name, collection root and watched folder.
+    watches: HashMap<i32, (String, PathBuf, PathBuf)>,
     budget: usize,
     /// Collections with changes not yet asked for: first and last change.
     dirty: HashMap<String, (Instant, Instant)>,
@@ -100,7 +100,7 @@ impl Watcher {
         self.watches.len()
     }
 
-    fn add(&mut self, collection: &str, dir: &Path) -> bool {
+    fn add(&mut self, collection: &str, root: &Path, dir: &Path) -> bool {
         if self.watches.len() >= self.budget {
             self.over_budget += 1;
             return false;
@@ -113,17 +113,23 @@ impl Watcher {
         if wd < 0 {
             return false;
         }
-        self.watches
-            .insert(wd, (collection.to_string(), dir.to_path_buf()));
+        self.watches.insert(
+            wd,
+            (
+                collection.to_string(),
+                root.to_path_buf(),
+                dir.to_path_buf(),
+            ),
+        );
         true
     }
 
     /// Watches `dir` and the folders under it that discovery enters.
-    fn add_tree(&mut self, collection: &str, dir: &Path, home: &Path) {
-        let secret: Vec<PathBuf> = secret_dirs(dir, home);
+    fn add_tree(&mut self, collection: &str, root: &Path, dir: &Path, home: &Path) {
+        let secret = secret_dirs(root, home);
         let mut stack = vec![dir.to_path_buf()];
         while let Some(dir) = stack.pop() {
-            if !self.add(collection, &dir) {
+            if !self.add(collection, root, &dir) {
                 if self.watches.len() >= self.budget {
                     return;
                 }
@@ -158,7 +164,7 @@ impl Watcher {
         let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
         for collection in collections.iter().filter(|c| c.enabled) {
             if let Ok(root) = collection.root.canonicalize() {
-                self.add_tree(&collection.name, &root, &home);
+                self.add_tree(&collection.name, &root, &root, &home);
             }
         }
     }
@@ -187,13 +193,14 @@ impl Watcher {
                 at += header + event.len as usize;
                 if event.mask & libc::IN_Q_OVERFLOW != 0 {
                     // Lost events: every collection is scanned.
-                    let all: Vec<String> = self.watches.values().map(|(c, _)| c.clone()).collect();
+                    let all: Vec<String> =
+                        self.watches.values().map(|(c, _, _)| c.clone()).collect();
                     for collection in all {
                         self.mark(&collection, now);
                     }
                     continue;
                 }
-                let Some((collection, dir)) = self.watches.get(&event.wd).cloned() else {
+                let Some((collection, root, dir)) = self.watches.get(&event.wd).cloned() else {
                     continue;
                 };
                 if event.mask & libc::IN_IGNORED != 0 {
@@ -207,7 +214,7 @@ impl Watcher {
                     }
                     if event.mask & (libc::IN_CREATE | libc::IN_MOVED_TO) != 0 {
                         let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
-                        self.add_tree(&collection, &dir.join(&name), &home);
+                        self.add_tree(&collection, &root, &dir.join(&name), &home);
                     }
                     self.mark(&collection, now);
                 } else if event.mask & libc::IN_DELETE_SELF != 0
@@ -310,7 +317,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #7069"]
     fn a_new_tree_in_a_knowledge_folder_is_watched_whole() {
         // Give the watcher its normal configuration in a separate process, so the other
         // tests do not share this fixture's agent home.
@@ -321,7 +327,6 @@ mod tests {
                 .args([
                     "watch::tests::a_new_tree_in_a_knowledge_folder_is_watched_whole",
                     "--exact",
-                    "--include-ignored",
                     "--nocapture",
                 ])
                 .env("RAGON_TEST_KNOWLEDGE_WATCH_HOME", &home)
