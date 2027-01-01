@@ -21,6 +21,7 @@ type Script = Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync>;
 #[derive(Clone, Default)]
 struct Log {
     requests: Arc<Mutex<Vec<(String, Value)>>>,
+    requested: Arc<tokio::sync::Notify>,
     responses: Arc<Mutex<Vec<(Value, Value)>>>,
     /// The threads `ragon web` says are at `/airgapped on`; "unreadable" makes every answer fail.
     sealed: Arc<Mutex<Vec<String>>>,
@@ -32,6 +33,20 @@ impl Log {
     }
     fn params(&self, method: &str) -> Vec<Value> {
         self.requests.lock().unwrap().iter().filter(|(m, _)| m == method).map(|(_, p)| p.clone()).collect()
+    }
+
+    async fn wait_for(&self, method: &str, count: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let requested = self.requested.notified();
+                tokio::pin!(requested);
+                requested.as_mut().enable();
+                if self.params(method).len() >= count {
+                    return;
+                }
+                requested.await;
+            }
+        }).await.unwrap_or_else(|_| panic!("missing {method} request {count}: {:?}", self.methods()));
     }
 }
 
@@ -83,6 +98,7 @@ fn rig_built(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, tw
             match command {
                 AgentCommand::Request { method, params, reply, .. } => {
                     agent_log.requests.lock().unwrap().push((method.clone(), params.clone()));
+                    agent_log.requested.notify_waiters();
                     let _ = reply.send(script(&method, &params));
                 }
                 AgentCommand::Respond { id, result, sent } => {
@@ -1342,18 +1358,18 @@ async fn a_queued_turn_tells_its_place_once() {
         config.adapter_answer.insert("kakao".to_string(), Duration::from_secs(60));
     });
     rig.inbound.send(text(CHAT, "a queued question")).unwrap();
-    settle().await;
+    rig.log.wait_for("turn/start", 1).await;
     rig.inbound.send(text("kakao:fixture-sender", "another one")).unwrap();
-    settle().await;
+    rig.log.wait_for("turn/start", 2).await;
     for (thread, turn, place) in [("th1", "tu1", 4), ("th1", "tu1", 2), ("th1", "old", 9), ("th2", "tu1", 5)] {
         rig.events.send(placed(thread, turn, Some(place))).unwrap();
     }
     settle().await;
     assert!(notices(&mut rig.telegram).is_empty(), "not before its time");
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
-    let told = notices(&mut rig.telegram);
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].starts_with("Still working (") && told[0].ends_with("): You are number 2 in the queue"), "{told:?}");
+    let Outbound::Notice { text: told, .. } = next_settled(&mut rig.telegram).await else {
+        panic!("missing the queue notice");
+    };
+    assert!(told.starts_with("Still working (") && told.ends_with("): You are number 2 in the queue"), "{told:?}");
     rig.events.send(placed("th1", "tu1", Some(1))).unwrap();
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(notices(&mut rig.telegram).is_empty(), "never a second one");
@@ -1362,9 +1378,9 @@ async fn a_queued_turn_tells_its_place_once() {
     settle().await;
     notices(&mut rig.telegram);
     // Seated in time, or writing: nothing is said.
-    for ends in [placed("th1", "tu1", None), event("item/agentMessage/delta", json!({ "threadId": "th1", "turnId": "tu1", "itemId": "a", "delta": "It is" }))] {
+    for (n, ends) in [placed("th1", "tu1", None), event("item/agentMessage/delta", json!({ "threadId": "th1", "turnId": "tu1", "itemId": "a", "delta": "It is" }))].into_iter().enumerate() {
         rig.inbound.send(text(CHAT, "again")).unwrap();
-        settle().await;
+        rig.log.wait_for("turn/start", n + 3).await;
         rig.events.send(placed("th1", "tu1", Some(3))).unwrap();
         rig.events.send(ends).unwrap();
         tokio::time::sleep(Duration::from_millis(1_100)).await;
@@ -1385,10 +1401,10 @@ async fn queued_final_summary_reports_place_and_keeps_budget() {
         config.place_after = Duration::from_millis(300);
     });
     rig.inbound.send(text(CHAT, "compare these two purifiers")).unwrap();
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    rig.log.wait_for("turn/interrupt", 1).await;
     assert_eq!(rig.log.params("turn/interrupt").len(), 1);
     rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "interrupted", "items": [] } }))).unwrap();
-    settle().await;
+    rig.log.wait_for("turn/start", 2).await;
     assert_eq!(rig.log.params("turn/start").len(), 2, "the final turn");
     notices(&mut rig.telegram);
     rig.events.send(placed("th1", "tu1", Some(3))).unwrap();
@@ -1399,7 +1415,7 @@ async fn queued_final_summary_reports_place_and_keeps_budget() {
     rig.events.send(placed("th1", "tu1", None)).unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(rig.log.params("turn/interrupt").len(), 1, "its own time starts now");
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    rig.log.wait_for("turn/interrupt", 2).await;
     assert_eq!(rig.log.params("turn/interrupt").len(), 2, "and ends");
 }
 
@@ -3420,7 +3436,6 @@ async fn stop_after_new_still_stops_the_running_turn() {
 
 /// The link is down when a turn passes its bound: the interrupt is sent again, once it can be.
 #[tokio::test]
-#[should_panic(expected = "one that failed, one that got through, no more")]
 async fn a_limit_interrupt_that_failed_is_sent_again() {
     let inner = default_script();
     let failed = Arc::new(Mutex::new(false));
@@ -3440,7 +3455,9 @@ async fn a_limit_interrupt_that_failed_is_sent_again() {
         config.recheck_interval = Duration::from_millis(100);
     });
     rig.inbound.send(text(CHAT, "compare these two purifiers")).unwrap();
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    rig.log.wait_for("turn/interrupt", 2).await;
+    // Leave time for the configured 100 ms retry and the hub's 250 ms tick to send an extra one.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     let interrupt = json!({ "threadId": "th1", "turnId": "tu1" });
     assert_eq!(rig.log.params("turn/interrupt"), [interrupt.clone(), interrupt], "one that failed, one that got through, no more");
 }
