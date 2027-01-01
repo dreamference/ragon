@@ -1848,6 +1848,135 @@ async fn an_intent_saved_with_a_compressed_name_still_matches() {
     assert!(!writer.state.kept.contains_key(THREAD), "{:?}", report.errors);
 }
 
+/// Bug #6725: no file moves before the intent is on disk, also in the cycles after the save that failed.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_archive_waits_until_its_intent_is_saved() {
+    let scratch = scratch("archive-unsaved-intent");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    write(&rollout_path(&home, THREAD), &meta_line(THREAD, "cli", "/w"));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle_with_clock(&client, || DAY).await;
+    deleted_elsewhere(&hub, THREAD).await;
+    // A folder in its place: the state cannot be written, whoever runs the test.
+    let state = files_under(&home).into_iter().find(|path| path.ends_with("sync/agent.json")).expect("saved state");
+    let parked = state.with_extension("parked");
+    std::fs::rename(&state, &parked).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    for cycle in 1..=2 {
+        let report = writer.cycle_with_clock(&client, || DAY).await;
+        assert_eq!(calls(&scratch.dir.join("writer-bin")), Vec::<String>::new(), "cycle {cycle} archived without a saved intent");
+        assert!(report.errors.iter().any(|err| err.contains("could not record archive intent")), "cycle {cycle}: {:?}", report.errors);
+        assert!(rollout_path(&home, THREAD).is_file(), "cycle {cycle}");
+    }
+    std::fs::remove_dir(&state).unwrap();
+    std::fs::rename(&parked, &state).unwrap();
+    let report = writer.cycle_with_clock(&client, || DAY).await;
+    assert!(archived_path(&home).is_file(), "{:?}", report.errors);
+    assert!(!writer.state.kept.contains_key(THREAD), "{:?}", report.errors);
+    assert_eq!(calls(&scratch.dir.join("writer-bin")), [format!("archive {THREAD}")]);
+    let restarted = agent(&home, &ragon, Settings::default());
+    let restarted = serde_json::to_value(&restarted.state).unwrap();
+    assert!(restarted["archives"][THREAD]["archived_at"].is_u64(), "the grace period did not survive a restart");
+}
+
+/// Bug #6725: `ragon sync agent` finishes the archive after a restart, and saves that, when it finds no hub at all.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_restarted_agent_that_finds_no_hub_finishes_the_archive() {
+    for once in [true, false] {
+        let tag = format!("archive-no-discovery-{once}");
+        let (scratch, _hub, home, ragon, _client) = stopped_during_archive(&tag, 1, None).await;
+        let environment = ragon_sync::cli::Environment {
+            codex_home: home.clone(),
+            home: scratch.dir.clone(),
+            ragon: ragon.clone(),
+            is_node: false,
+            resolve_node: Arc::new(|_| Err("no node found".to_string())),
+        };
+        let recorded = || {
+            let state = agent(&home, &ragon, Settings::default()).state;
+            assert!(!state.kept.contains_key(THREAD), "{:?}", state.kept);
+            serde_json::to_value(&state).unwrap()["archives"][THREAD]["archived_at"].is_u64()
+        };
+        if once {
+            let code = ragon_sync::cli::run_cli(&["agent".to_string(), "--once".to_string()], environment).await;
+            assert_eq!(code, 1, "no hub is still an error");
+        } else {
+            let running = tokio::spawn(async move { ragon_sync::cli::run_cli(&["agent".to_string()], environment).await });
+            let _ = tokio::time::timeout(Duration::from_secs(10), async {
+                while !recorded() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }).await;
+            assert!(!running.is_finished(), "the agent gave up");
+            running.abort();
+        }
+        assert!(archived_path(&home).is_file(), "once {once}: the archive waited for a hub");
+        assert!(recorded(), "once {once}: the grace period was not saved");
+        assert_eq!(calls(&scratch.dir.join("writer-bin")), [format!("archive {THREAD}"), format!("archive {THREAD}")]);
+    }
+}
+
+/// Bug #6725: a retry archives the family it verified. A subagent that appears while the files are
+/// being read was not verified, so it is not archived.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_retry_archives_only_the_family_it_verified() {
+    let (scratch, _hub, home, ragon, _client) = stopped_during_archive("archive-late-member", 1, None).await;
+    let root = rollout_path(&home, THREAD);
+    // Long enough to be seen while it is read; the intent records it as it is now.
+    let line = said("AgentMessage", &"x".repeat(64 * 1024));
+    let text = format!("{}{}", meta_line(THREAD, "cli", "/w"), line.repeat(1024));
+    std::fs::write(&root, &text).unwrap();
+    let mut chain = sync_store::Chain::new();
+    chain.push(text.as_bytes());
+    let state = files_under(&home).into_iter().find(|path| path.ends_with("sync/agent.json")).expect("saved state");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let name = root.file_name().unwrap().to_str().unwrap();
+    saved["archives"][THREAD]["files"][name] = serde_json::json!([chain.len(), chain.digest()]);
+    std::fs::write(&state, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let child = "01501d9e-35a4-7942-99ae-c3151dc10002";
+    let (late, prepared) = (rollout_path(&home, child), scratch.dir.join("late-member"));
+    write(&prepared, &format!("{}{}", child_meta(child, THREAD), said("UserMessage", "sub")));
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let appears = std::thread::spawn({
+        let late = late.clone();
+        move || {
+            let being_read = || {
+                std::fs::read_dir("/proc/self/fd").unwrap().flatten().any(|fd| {
+                    std::fs::read_link(fd.path()).is_ok_and(|path| path == root)
+                        && std::fs::read_to_string(Path::new("/proc/self/fdinfo").join(fd.file_name())).is_ok_and(|info| {
+                            let at = info.lines().find_map(|line| line.strip_prefix("pos:")).and_then(|at| at.trim().parse::<u64>().ok());
+                            at.is_some_and(|at| (1 << 20..32 << 20).contains(&at))
+                        })
+                })
+            };
+            let started = Instant::now();
+            while !being_read() {
+                if started.elapsed() > Duration::from_secs(30) {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::fs::rename(&prepared, &late).unwrap();
+            true
+        }
+    });
+    let report = writer.cycle_with_clock(&away(&home), || DAY).await;
+    assert!(appears.join().unwrap(), "the rollout was never seen being read: {:?}", report.errors);
+    assert_eq!(
+        calls(&scratch.dir.join("writer-bin")),
+        [format!("archive {THREAD}"), format!("archive {THREAD}")],
+        "a subagent that was not verified was archived"
+    );
+    assert!(late.is_file(), "{:?}", report.errors);
+    assert!(writer.state.kept.contains_key(THREAD), "the changed family is kept: {:?}", report.errors);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn day_three_turn_keeps_the_archive() {
