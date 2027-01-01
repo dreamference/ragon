@@ -34,8 +34,9 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from queue import Empty, Queue
 from typing import Any
 
 import pytest
@@ -748,6 +749,147 @@ def test_a_remembered_phone_subscription_registers_again_after_web_restarts(
         opened("see", at="#notify", text="Stop notifying me")
         assert opened("worker") == {"scope": "/phone", "script": "/phone-sw.js"}
         assert opened("post", at="#notify", to="/api/phone/push", method="DELETE") == 200
+
+
+@pytest.fixture
+def local_push_receiver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Receive only fixture subscriptions in the isolated network namespace."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from tests.enterprise_certificates import make_certificates
+
+    host = "fcm.googleapis.com"
+    assert socket.gethostbyname(host) == "127.0.0.1"
+    ca, cert, key = make_certificates(tmp_path, host)
+    ca_file = tmp_path / "push-ca.pem"
+    ca_file.write_text(ca)
+    monkeypatch.setenv("SSL_CERT_FILE", str(ca_file))
+    receiver = ec.generate_private_key(ec.SECP256R1())
+    public = receiver.public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+    )
+    received: Queue[tuple[str, str | None, bytes]] = Queue()
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            size = int(self.headers["Content-Length"])
+            body = self.rfile.read(size)
+            received.put((self.path, self.headers.get("Content-Encoding"), body))
+            self.send_response(201)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    with ThreadingHTTPServer(("127.0.0.1", 443), Receiver) as server:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            yield received, receiver, public
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+
+class ColdRestartPushMissingError(AssertionError):
+    """The subscription was restored after restart but no approval push arrived."""
+
+
+@pytest.mark.skipif(
+    os.environ.get("RAGON_E2E_LOCAL_PUSH") != "1",
+    reason="requires the isolated loopback push receiver from runs/7147.sh",
+)
+@pytest.mark.parametrize(
+    "start_session_first",
+    [
+        pytest.param(True, id="session-ready"),
+        pytest.param(
+            False,
+            id="cold-restart",
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=ColdRestartPushMissingError,
+                reason="bug #7147 P07: cold restart loses an approval push after re-registration",
+            ),
+        ),
+    ],
+)
+def test_subscribed_phone_receives_live_approvals_and_turns_after_restart(
+    local_push_receiver,
+    restartable_node: tuple[str, Path, str, Callable[[], None]],
+    tmp_path: Path,
+    start_session_first: bool,
+) -> None:
+    base, home, _, restart = restartable_node
+    enable_notifications(home)
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    received, receiver, public = local_push_receiver
+
+    def wait_for_delivery(kind: str) -> str:
+        path, encoding, body = received.get(timeout=15)
+        assert path == "/fcm/send/phone-page-fixture"
+        assert encoding == "aes128gcm"
+        salt, sender, record = body[:16], body[21:86], body[86:]
+        assert body[20] == len(sender) == 65
+
+        def derive(key: bytes, salt: bytes, info: bytes, length: int) -> bytes:
+            return HKDF(algorithm=hashes.SHA256(), length=length, salt=salt, info=info).derive(key)
+
+        shared = receiver.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), sender))
+        auth = base64.urlsafe_b64decode("BTBZMqHH6r4Tts7J_aSIgg==")
+        material = derive(shared, auth, b"WebPush: info\x00" + public + sender, 32)
+        key = derive(material, salt, b"Content-Encoding: aes128gcm\x00", 16)
+        nonce = derive(material, salt, b"Content-Encoding: nonce\x00", 12)
+        plain = AESGCM(key).decrypt(nonce, record, None).rstrip(b"\x00")
+        assert plain[-1:] == b"\x02"
+        payload = json.loads(plain[:-1])
+        thread = payload["thread"]
+        assert isinstance(thread, str) and thread
+        assert payload == {"v": 1, "host": None, "thread": thread, "kind": kind}
+        return thread
+
+    receiver_key = base64.urlsafe_b64encode(public).decode("ascii").rstrip("=")
+    with browser(base, CHROMIUM_CHANNEL="chromium", PHONE_PUSH_RECEIVER_KEY=receiver_key) as opened:
+        opened("open", pushFixture="available")
+        opened("go", to="/")
+        assert opened("signIn", user="alice", password=PASSWORD) == 200
+        opened.attach()
+        assert opened("post", at="#notify", to="/api/phone/push") == 200
+        opened("see", at="#notify", text="Stop notifying me")
+        assert received.empty()
+
+        opened.say(f"run pushfirst: echo first >> {tmp_path / 'delivered.txt'}")
+        opened("see", at="#approvals .card", text="echo first")
+        thread = wait_for_delivery("approval")
+        opened("click", at="#approvals button", text="Approve")
+        opened("see", at="#log", text="ended pushfirst")
+        assert wait_for_delivery("turn") == thread
+        assert received.empty()
+
+        restart()
+        opened("see", at="#route", text="Disconnected")
+        if start_session_first:
+            opened("open", "ready")
+            opened.attach("ready")
+        assert opened("reopenWithSubscription") == 200
+        opened("see", at="#notify", text="Stop notifying me")
+        opened.attach()
+        opened.say(f"run pushsecond: echo second >> {tmp_path / 'delivered.txt'}")
+        opened("see", at="#approvals .card", text="echo second")
+        try:
+            assert wait_for_delivery("approval") == thread
+        except Empty as exc:
+            if start_session_first:
+                raise
+            raise ColdRestartPushMissingError("No approval push after cold restart") from exc
+        assert received.empty()
 
 
 def test_the_public_front_serves_the_phone_page_with_its_risk(

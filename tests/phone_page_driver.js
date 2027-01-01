@@ -52,7 +52,7 @@ const steps = {
     }
     if (pushFixture) {
       await context.grantPermissions(["notifications"], { origin: new URL(env.BASE).origin });
-      await page.addInitScript((fixture) => {
+      await page.addInitScript(({ fixture, receiverKey }) => {
         // Keep Chromium's worker and permissions. Replace only the delivery provider.
         const entry = "fixture.pushSubscription";
         const subscription = (key) => ({
@@ -62,7 +62,7 @@ const steps = {
             endpoint: "https://fcm.googleapis.com/fcm/send/phone-page-fixture",
             keys: {
               // Public fixture key from RFC 8291, Appendix A.
-              p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+              p256dh: receiverKey ?? "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
               auth: "BTBZMqHH6r4Tts7J_aSIgg",
             },
           }),
@@ -82,7 +82,7 @@ const steps = {
           sessionStorage.setItem(entry, JSON.stringify(key));
           return subscription(key);
         };
-      }, pushFixture);
+      }, { fixture: pushFixture, receiverKey: env.PHONE_PUSH_RECEIVER_KEY });
     }
     tabs.set(tab, page);
   },
