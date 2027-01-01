@@ -140,6 +140,10 @@
       "default": false,
       "type": "boolean"
     },
+    "firstStepsCollapsed": {
+      "default": false,
+      "type": "boolean"
+    },
     "skillsNoteHidden": {
       "default": false,
       "type": "boolean"

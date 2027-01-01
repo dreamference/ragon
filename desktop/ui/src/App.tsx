@@ -5501,11 +5501,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           </section>
         ) : null}
         <span className="sidebar-spacer" />
-        {chatsRead && !POPOUT && !prefs.firstStepsHidden && allThreads.length < 5 ? (
-          <FirstSteps onClose={() => updatePrefs({ firstStepsHidden: true })} steps={[
+        {chatsRead && !POPOUT ? (
+          <FirstSteps hidden={prefs.firstStepsHidden} collapsed={prefs.firstStepsCollapsed} settled={allThreads.length >= 5} onCollapse={(firstStepsCollapsed) => updatePrefs({ firstStepsCollapsed })} onClose={() => updatePrefs({ firstStepsHidden: true })} steps={[
+            { id: "node", label: desktopText("stepNode"), done: servedModel !== null || monitor?.state === "ok" || monitor?.state === "degraded", run: () => { setSettingsPage(HOST === "electron" ? "connections" : "general"); setSettingsOpen(true); } },
+            { id: "project", label: desktopText("stepProject"), done: serverProjects.length > 0, run: () => setProjectDialog({ project: null }) },
             { id: "ask", label: desktopText("stepAsk"), done: allThreads.some((thread) => isAskThread(thread, askRoot)), run: () => { const front = destination.asks(); showView(front, "ask"); newQuestion(front); } },
             { id: "work", label: desktopText("stepWork"), done: workThreads.length > 0, run: () => { const front = destination.asks(); showView(front, "work"); newThread(front); } },
-            { id: "project", label: desktopText("stepProject"), done: serverProjects.length > 0, run: () => setProjectDialog({ project: null }) },
           ]} />
         ) : null}
         <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null} advisor={advisor ? advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(state.selected ?? ""), desktopText) : null}>

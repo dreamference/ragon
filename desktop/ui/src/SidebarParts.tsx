@@ -272,16 +272,51 @@ export function RowPreview(props: { title: string; age: string; when: string; pl
 /** One thing to try first, done once the window has seen it. */
 export interface FirstStep { id: string; label: string; done: boolean; run: () => void }
 
-/** The card of a new installation above the sidebar's foot: what to try first, ticked off as it is done. */
-export function FirstSteps(props: { steps: FirstStep[]; onClose: () => void }) {
+/**
+ * The card of a new installation above the sidebar's foot: what to try first, ticked off as it is done.
+ * It folds to its title and progress, is dismissed from its menu, and says once that every step is done:
+ * `onClose` keeps it away from then on. `settled` leaves that last word out, for a window with chats enough.
+ */
+export function FirstSteps(props: { steps: FirstStep[]; onClose: () => void; hidden?: boolean; collapsed?: boolean; onCollapse?: (collapsed: boolean) => void; settled?: boolean }) {
   const { text } = useDesktopText();
+  const [menu, setMenu] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const sawOpen = useRef(false);
+  const ref = useDismiss(menu, () => setMenu(false));
   const done = props.steps.filter((step) => step.done).length;
-  if (done === props.steps.length) return null;
+  const all = done === props.steps.length;
+  useEffect(() => {
+    if (props.hidden) return;
+    if (!all) { sawOpen.current = true; return; }
+    if (sawOpen.current && !props.settled) setFinished(true);
+    props.onClose();
+  }, [all, props.hidden]);
+  if (finished) {
+    return (
+      <section className="first-steps" aria-label={text("firstSteps")}>
+        <header role="status"><Icon name="check" size={14} /><strong>{text("firstStepsComplete")}</strong><button className="icon" aria-label={text("closeFirstSteps")} title={text("close")} onClick={() => setFinished(false)}><Icon name="x" size={14} /></button></header>
+      </section>
+    );
+  }
+  if (props.hidden || all) return null;
+  const collapse = (collapsed: boolean) => { setMenu(false); props.onCollapse?.(collapsed); };
   return (
-    <section className="first-steps" aria-label={text("firstSteps")}>
-      <header><strong>{text("firstSteps")}</strong><span>{text("stepsDone").replace("{done}", String(done)).replace("{total}", String(props.steps.length))}</span><button className="icon" aria-label={text("closeFirstSteps")} title={text("close")} onClick={props.onClose}><Icon name="x" size={14} /></button></header>
-      <span className="meter" aria-hidden="true"><span style={{ width: `${(100 * done) / props.steps.length}%` }} /></span>
-      {props.steps.map((step) => (
+    <section className={`first-steps${props.collapsed ? " collapsed" : ""}`} aria-label={text("firstSteps")}>
+      <header>
+        <strong>{text("firstSteps")}</strong><span className="first-steps-count">{text("stepsDone").replace("{done}", String(done)).replace("{total}", String(props.steps.length))}</span>
+        {props.collapsed ? <button className="icon" aria-label={text("expandFirstSteps")} aria-expanded={false} title={text("expandFirstSteps")} onClick={() => collapse(false)}><Icon name="chevronRight" size={14} /></button> : null}
+        <span className="menu-anchor" ref={ref}>
+          <button className="icon" aria-label={text("firstStepsOptions")} title={text("firstStepsOptions")} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name="more" size={14} /></button>
+          {menu ? (
+            <span className="menu" role="menu" aria-label={text("firstStepsOptions")}>
+              <button role="menuitem" onClick={() => collapse(!props.collapsed)}>{text(props.collapsed ? "expandFirstSteps" : "collapseFirstSteps")}</button>
+              <button role="menuitem" onClick={() => { setMenu(false); props.onClose(); }}>{text("dismissFirstSteps")}</button>
+            </span>
+          ) : null}
+        </span>
+      </header>
+      {props.collapsed ? null : <span className="meter" aria-hidden="true"><span style={{ width: `${(100 * done) / props.steps.length}%` }} /></span>}
+      {props.collapsed ? null : props.steps.map((step) => (
         <button key={step.id} className={`first-step${step.done ? " done" : ""}`} disabled={step.done} onClick={step.run}><span className="first-step-mark" aria-hidden="true">{step.done ? <Icon name="check" size={12} /> : null}</span>{step.label}</button>
       ))}
     </section>

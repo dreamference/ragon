@@ -180,8 +180,9 @@ describe("the sidebar's lists", () => {
     expect(projects().getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector(".no-projects")).toBeNull();
     const steps = host.querySelector(".first-steps")!;
-    expect(steps.querySelector("header span")!.textContent).toBe("1 of 3");
+    expect(steps.querySelector("header span")!.textContent).toBe("2 of 4");
     await act(async () => steps.querySelector<HTMLElement>("header button")!.click());
+    await act(async () => [...steps.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === "Dismiss checklist")!.click());
     expect(host.querySelector(".first-steps")).toBeNull();
     expect(host.querySelector(".nav-line .quick-ask")).not.toBeNull();
   });
@@ -242,7 +243,7 @@ describe("the sidebar's lists", () => {
     expect(recents()).toEqual(both);
   });
 
-  it.fails("bug #2089: first_steps_covers_node_step_collapse_actions_menu_and_progress_marker", async () => {
+  it("first_steps_covers_node_step_collapse_actions_menu_and_progress_marker", async () => {
     const stored: Record<string, unknown> = {};
     const open = async (chats: unknown[]) => {
       desktop(Promise.resolve({ data: chats, nextCursor: null }), stored);
@@ -291,6 +292,20 @@ describe("the sidebar's lists", () => {
     expect(stored.firstStepsHidden).toBe(true);
     await reopen(five);
     expect(card()).toBeNull();
+  });
+
+  it("says once that every First step is done, and keeps the card away from then on", async () => {
+    const close = vi.fn();
+    const steps = (done: boolean) => [{ id: "a", label: "Ask something", done, run: noop }];
+    await show(<FirstSteps steps={steps(false)} onClose={close} />);
+    expect(close).not.toHaveBeenCalled();
+    await show(<FirstSteps steps={steps(true)} onClose={close} />);
+    expect(close).toHaveBeenCalledTimes(1);
+    await show(<FirstSteps steps={steps(true)} onClose={close} hidden />);
+    expect(host.querySelector(".first-steps strong")!.textContent).toBe("All steps done");
+    await act(async () => host.querySelector<HTMLElement>('button[aria-label="Close First steps"]')!.click());
+    expect(host.innerHTML).toBe("");
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it("has no First steps once each was done", async () => {

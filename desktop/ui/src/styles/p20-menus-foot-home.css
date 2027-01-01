@@ -13,6 +13,8 @@
 .first-steps header { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .first-steps header strong { flex: 1; color: var(--text); font-size: 13px; font-weight: 500; }
 .first-steps header .icon { width: 20px; height: 20px; padding: 0; justify-content: center; border-radius: 50%; }
+.first-steps header .menu { top: auto; bottom: calc(100% + 6px); }
+.first-steps.collapsed .first-steps-count { padding: 0 6px; border-radius: 10px; background: var(--hover); }
 .first-steps > .meter { margin: 8px 0 4px; }
 .first-step { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 4px; border: none; background: none; font-size: 13px; text-align: left; }
 .first-step:disabled { opacity: 1; color: var(--faint); }
