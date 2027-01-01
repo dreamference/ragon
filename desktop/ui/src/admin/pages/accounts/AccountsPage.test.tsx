@@ -26,6 +26,8 @@ interface Person { username: string; role: "user" | "admin"; limits: Limits }
 interface State {
   people: Person[]; removed: Array<{ name: string; selector: string }>;
   invites: Array<{ id: string; role: "user" | "admin" }>; groups: Array<{ name: string; members: string[] } & Limits>;
+  /** The node does not answer reads; it refuses changes. */
+  unread?: boolean; refuses?: boolean;
 }
 const person = (username: string, role: "user" | "admin" = "user"): Person => ({ username, role, limits: { sessions: null, tokensPerDay: null } });
 
@@ -34,6 +36,7 @@ function server(state: State) {
   return fakeNode({
     risks: RISKS,
     read(action) {
+      if (state.unread) return undefined;
       if (action === "node.user.list") {
         // As the node answers: the group a person is in, and the limits that count (own, else the group's).
         return {
@@ -51,6 +54,7 @@ function server(state: State) {
       return undefined;
     },
     act(action, inputs): Outcome {
+      if (state.refuses) return { summary: "refused", ok: false, reason: "refused" };
       const name = String(inputs.name ?? "");
       const who = () => state.people.find(p => p.username === name)!;
       if (action === "node.user.remove") {
@@ -225,6 +229,71 @@ describe("Admin Accounts page buttons", () => {
       { action: "node.user.limits", inputs: { name: "bob", tokensPerDay: null } },
     ]);
     expect(state.people.find(p => p.username === "bob")!.limits).toEqual({ sessions: 4, tokensPerDay: null });
+  });
+
+  const bobWithLimits = (): State => ({ ...fresh(), people: [person("root", "admin"), { ...person("bob"), limits: { sessions: 3, tokensPerDay: 5000 } }] });
+  const limitInput = (which: "sessions" | "tokens") => control(`accounts.person-max-${which}`) as HTMLInputElement;
+  const limitInputs = () => [limitInput("sessions").value, limitInput("tokens").value];
+  const alerts = () => Array.from(host.querySelectorAll("[role=alert]")).map(el => el.textContent).join(" ");
+  const bobLimits = (state: State) => state.people.find(p => p.username === "bob")!.limits;
+
+  it.fails("does not send a saved limit again when the list could not be read after the save (bug #6916)", async () => {
+    const state = bobWithLimits();
+    const n = await open(state);
+    await select("bob");
+    await typeInto(limitInput("sessions"), "4");
+    state.unread = true;
+    await pressAndSettle(n, control("accounts.person-save-limits"));
+    expect(alerts()).toContain("refreshing the accounts list failed");
+    expect(bobLimits(state)).toEqual({ sessions: 4, tokensPerDay: 5000 });
+
+    // Another administrator changes the limit this form has saved; then only the other limit is edited here.
+    bobLimits(state).sessions = 5;
+    await typeInto(limitInput("tokens"), "6000");
+    await pressAndSettle(n, control("accounts.person-save-limits"));
+    expect(n.received[1]).toEqual({ action: "node.user.limits", inputs: { name: "bob", tokensPerDay: 6000 } });
+    expect(bobLimits(state)).toEqual({ sessions: 5, tokensPerDay: 6000 });
+    expect(limitInputs()).toEqual(["4", "6000"]);
+
+    // What was saved counts as saved: the value the page read before is an edit again.
+    await typeInto(limitInput("sessions"), "3");
+    await pressAndSettle(n, control("accounts.person-save-limits"));
+    expect(n.received[2]).toEqual({ action: "node.user.limits", inputs: { name: "bob", sessions: 3 } });
+  });
+
+  it.fails("keeps an unsaved limit, and only that one, when another action reads the list again (bug #6916)", async () => {
+    const state = { ...bobWithLimits(), invites: [{ id: "inv1", role: "user" as const }] };
+    const n = await open(state);
+    await select("bob");
+    await typeInto(limitInput("tokens"), "6000");
+    bobLimits(state).sessions = 5;
+    await pressAndSettle(n, control("accounts.revoke-invite.inv1"));
+    expect(limitInputs()).toEqual(["5", "6000"]);
+    await pressAndSettle(n, control("accounts.person-save-limits"));
+    expect(n.received[1]).toEqual({ action: "node.user.limits", inputs: { name: "bob", tokensPerDay: 6000 } });
+    expect(bobLimits(state)).toEqual({ sessions: 5, tokensPerDay: 6000 });
+
+    // Typed but not saved for one person, never shown for another.
+    await typeInto(limitInput("tokens"), "7000");
+    await select("root");
+    expect(limitInputs()).toEqual(["", ""]);
+    await select("bob");
+    expect(limitInputs()).toEqual(["5", "6000"]);
+  });
+
+  it("keeps the typed limits when the save is refused, and sends them again (bug #6916)", async () => {
+    const state = { ...bobWithLimits(), refuses: true };
+    const n = await open(state);
+    await select("bob");
+    await typeInto(limitInput("sessions"), "4");
+    await press(control("accounts.person-save-limits"));
+    for (let turn = 0; turn < 400 && !alerts(); turn++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    expect(n.received).toHaveLength(1);
+    expect(alerts()).not.toBe("");
+    expect(limitInputs()).toEqual(["4", "5000"]);
+    state.refuses = false;
+    await pressAndSettle(n, control("accounts.person-save-limits"));
+    expect(n.received[1]).toEqual({ action: "node.user.limits", inputs: { name: "bob", sessions: 4 } });
   });
 
   it("promotes a person to administrator and demotes an administrator", async () => {
