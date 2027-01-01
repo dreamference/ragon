@@ -10,12 +10,14 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from dreamference.accounts import AccountsAdmin, AccountsStore
+from dreamference.accounts.accounts_remote_io import STATE_LIMIT
 from dreamference.accounts.accounts_store import AccountsError
 from dreamference.accounts.accounts_thread_move import DATABASES, INDEX_FILES, AccountsThreadMove
 
@@ -1384,7 +1386,7 @@ class _Cut(BaseException):
 
 @contextlib.contextmanager
 def _cut_at(number):
-    """Ends at the `number`-th file copied, renamed or removed: that one and all later ones fail."""
+    """Ends at the `number`-th change of a file, folder or database: it and all later ones fail."""
     done = itertools.count(1)
     cut = []
 
@@ -1397,10 +1399,19 @@ def _cut_at(number):
 
         return call
 
+    class Connection(sqlite3.Connection):
+        __exit__ = before(sqlite3.Connection.__exit__)  # a cut commit never reaches the file
+
     with (
         patch.object(shutil, "copy2", before(shutil.copy2)),
         patch.object(Path, "replace", before(Path.replace)),
         patch.object(Path, "unlink", before(Path.unlink)),
+        patch.object(Path, "mkdir", before(Path.mkdir)),
+        patch.object(Path, "rmdir", before(Path.rmdir)),
+        patch.object(Path, "symlink_to", before(Path.symlink_to)),
+        patch.object(Path, "write_text", before(Path.write_text)),
+        patch.object(shutil, "copytree", before(shutil.copytree)),
+        patch.object(sqlite3, "connect", partial(sqlite3.connect, factory=Connection)),
     ):
         yield cut
 
@@ -1486,3 +1497,245 @@ def test_a_rollback_keeps_what_the_owner_wrote_during_the_move(tmp_path):
         AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
     assert AccountsThreadMove._row(home, OWNER_SIGNAL)["title"] == "later edit"
     assert AccountsThreadMove._row(root, THEIR_SIGNAL)
+
+
+@pytest.mark.parametrize("wal", [False, True])
+@pytest.mark.xfail(
+    strict=True, reason="bug #6753: a cut leaves a root database that no next run accepts"
+)
+def test_a_move_cut_off_at_any_write_can_be_undone_or_run_again(tmp_path, wal):
+    threads, seen = [THEIR_SIGNAL, THEIR_OLDER], set()
+    for number in itertools.count(1):
+        base = tmp_path / str(number)
+        base.mkdir()
+        home, root, manifest = _home(base), base / "root", base / "move.json"
+        if wal:
+            _wal(home)
+        AccountsThreadMove.prepare_root(home, root, "7")
+        before, rows = AccountsThreadMove.manifest(home), AccountsThreadMove._parts(home)
+
+        def keep(record, manifest=manifest):
+            AccountsThreadMove.write_manifest(manifest, record)
+
+        with _cut_at(number) as cut, contextlib.suppress(_Cut):
+            AccountsThreadMove.move(home, root, threads, base / "bk", copied=keep)
+        if not cut:
+            break
+        seen.add(manifest.exists())
+        if manifest.exists():
+            record = json.loads(manifest.read_text(encoding="utf-8"))
+            assert AccountsThreadMove.restore(record, manifest) == before, number
+            assert AccountsThreadMove.manifest(root)["threads"] == [], number
+        else:  # nothing was removed yet; the next run completes the copy
+            assert AccountsThreadMove._parts(home) == rows, number
+            assert AccountsThreadMove.manifest(home) == before, number
+            assert AccountsThreadMove.plan(home, root, threads, [])["move"] == threads
+            record = AccountsThreadMove.move(home, root, threads, base / "bk2")
+            assert AccountsThreadMove.restore(record) == before, number
+        assert AccountsThreadMove._parts(home) == rows, number
+    assert seen == {False, True}
+
+
+@pytest.mark.parametrize("wal", [False, True])
+def test_a_restore_cut_off_at_any_write_can_be_run_again(tmp_path, wal):
+    for number in itertools.count(1):
+        base = tmp_path / str(number)
+        base.mkdir()
+        home, root = _home(base), base / "root"
+        if wal:
+            _wal(home)
+        AccountsThreadMove.prepare_root(home, root, "7")
+        before, rows = AccountsThreadMove.manifest(home), AccountsThreadMove._parts(home)
+        record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL, THEIR_OLDER], base / "bk")
+        with _cut_at(number) as cut, contextlib.suppress(_Cut):
+            AccountsThreadMove.restore(record)
+        if cut:
+            assert AccountsThreadMove.restore(record) == before, number
+        assert AccountsThreadMove.manifest(home) == before, number
+        assert AccountsThreadMove._parts(home) == rows, number
+        assert AccountsThreadMove.manifest(root)["threads"] == [], number
+        if not cut:
+            break
+    assert number > 10
+
+
+def _half_removed(base, threads, *, wal):
+    """A killed move: the thread list lost every thread, the other databases and files none."""
+    home, root, manifest = _home(base), base / "root", base / "move.json"
+    if wal:
+        _wal(home)
+    AccountsThreadMove.prepare_root(home, root, "7")
+    before = AccountsThreadMove.manifest(home)
+
+    def die(top, items):
+        AccountsThreadMove._remove_from(top / "state_5.sqlite", list(items))
+        raise _Cut
+
+    with (
+        patch.object(AccountsThreadMove, "_remove", side_effect=die),
+        patch.object(AccountsThreadMove, "_restore_locked", side_effect=_Cut),
+        pytest.raises(_Cut),
+    ):
+        AccountsThreadMove.move(
+            home,
+            root,
+            threads,
+            base / "bk",
+            copied=lambda record: AccountsThreadMove.write_manifest(manifest, record),
+        )
+    return home, root, manifest, before
+
+
+@pytest.mark.parametrize(
+    "wal",
+    [
+        pytest.param(
+            False,
+            marks=pytest.mark.xfail(strict=True, reason="bug #6295: it removes in more commits"),
+        ),
+        True,
+    ],
+)
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_second_run_cut_off_at_any_write_can_be_undone(tmp_path, wal, turned):
+    threads = [THEIR_SIGNAL, THEIR_OLDER]
+    for number in itertools.count(1):
+        base = tmp_path / str(number)
+        base.mkdir()
+        home, root, manifest, before = _half_removed(base, threads, wal=wal)
+        # The person's current conversation, which comes first, may be another one by now.
+        take = threads[::-1] if turned else threads
+        assert AccountsThreadMove.plan(home, root, take, [])["finish"] == take
+        with _cut_at(number) as cut, contextlib.suppress(_Cut):
+            AccountsThreadMove.finish(home, root, take)
+        record = json.loads(manifest.read_text(encoding="utf-8"))
+        assert AccountsThreadMove.restore(record, manifest) == before, number
+        assert AccountsThreadMove.manifest(root)["threads"] == [], number
+        if not cut:
+            break
+    assert number > 10
+
+
+def _edit_hidden_rowid(top, thread):
+    with contextlib.closing(sqlite3.connect(top / "state_5.sqlite")) as db, db:
+        db.execute("UPDATE threads SET rowid=1000 WHERE id=?", (thread,))
+
+
+def _edit_vacuum_mode(top, _thread):
+    with contextlib.closing(sqlite3.connect(top / "state_5.sqlite", isolation_level=None)) as db:
+        db.execute("PRAGMA auto_vacuum=FULL")
+        db.execute("VACUUM")
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [_edit_title, _edit_index, _edit_schema, _edit_type, _edit_hidden_rowid, _edit_vacuum_mode],
+)
+def test_a_second_run_is_not_undone_over_later_work(tmp_path, edit):
+    threads = [THEIR_SIGNAL, THEIR_OLDER]
+    home, root, manifest, _ = _half_removed(tmp_path, threads, wal=False)
+    AccountsThreadMove.finish(home, root, threads)
+    edit(home, OWNER_SIGNAL)
+    kept = AccountsThreadMove._restore_state(home, root)
+    record = json.loads(manifest.read_text(encoding="utf-8"))
+    with pytest.raises(AccountsError, match="was used since the move"):
+        AccountsThreadMove.restore(record, manifest)
+    assert AccountsThreadMove._restore_state(home, root) == kept
+
+
+def _link_out(top, name, outside):
+    """Puts the named file of a home elsewhere, with a link in its place."""
+    outside.mkdir()
+    (top / name).rename(outside / name)
+    (top / name).symlink_to(outside / name)
+    return outside / name
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
+@pytest.mark.parametrize("name", ["state_5.sqlite", "history.jsonl"])
+@pytest.mark.parametrize("side", ["home", "root"])
+@pytest.mark.xfail(strict=True, reason="bug #6295: an edit through a linked file is lost")
+def test_a_restore_keeps_a_linked_file_and_what_was_written_through_it(tmp_path, side, name):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    AccountsThreadMove.move(home, root, [THEIR_OLDER], tmp_path / "bk0")
+    top = home if side == "home" else root
+    outside = _link_out(top, name, tmp_path / "outside")
+    # An earlier release moved threads of a home with such a link.
+    with patch.object(AccountsThreadMove, "_refuse_links", create=True):
+        record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    if not (top / name).is_symlink():  # that move put a file of its own there
+        (top / name).replace(outside)
+        (top / name).symlink_to(outside)
+        record["afterContent"] = AccountsThreadMove._restore_state(home, root)
+    edit = _edit_title if name == "state_5.sqlite" else _edit_index
+    edit(top, OWNER_SIGNAL if side == "home" else THEIR_OLDER)
+    target, kept = (top / name).readlink(), outside.read_bytes()
+    state = AccountsThreadMove._restore_state(home, root)
+    with pytest.raises(AccountsError, match="is a link"):
+        AccountsThreadMove.restore(record)
+    assert (top / name).is_symlink() and (top / name).readlink() == target
+    assert outside.read_bytes() == kept
+    assert AccountsThreadMove._restore_state(home, root) == state
+    assert not (tmp_path / "bk/restore-started").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
+@pytest.mark.parametrize("name", ["state_5.sqlite", "history.jsonl"])
+@pytest.mark.parametrize("side", ["home", "root"])
+@pytest.mark.xfail(strict=True, reason="bug #6295: a linked file cannot be put back")
+def test_a_move_with_a_linked_file_is_refused_before_anything_is_written(tmp_path, side, name):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    AccountsThreadMove.move(home, root, [THEIR_OLDER], tmp_path / "bk0")
+    _link_out(home if side == "home" else root, name, tmp_path / "outside")
+    state = AccountsThreadMove._restore_state(home, root)
+    with pytest.raises(AccountsError, match="is a link"):
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    assert AccountsThreadMove._restore_state(home, root) == state
+    assert not (tmp_path / "bk").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the long names need long paths on Windows")
+@pytest.mark.parametrize("stopped", ["", "rollback", "restore"])
+@pytest.mark.xfail(strict=True, reason="bug #6753: the undo's record has a size limit")
+def test_a_large_history_can_be_put_back(tmp_path, stopped):
+    home, root, manifest = _home(tmp_path), tmp_path / "root", tmp_path / "move.json"
+    folder = home.joinpath("ask", "chat-" + "0" * 16, "a" * 200, "b" * 200)
+    folder.mkdir(parents=True)
+    for number in range(6500):  # long names, so that fewer files pass the limit
+        (folder / f"{number:04d}{'c' * 196}").touch()
+    AccountsThreadMove.prepare_root(home, root, "7")
+    before = AccountsThreadMove.manifest(home)
+
+    def keep(record):
+        AccountsThreadMove.write_manifest(manifest, record)
+
+    replace, sizes = Path.replace, []
+
+    def publish(source, target):  # the first live file goes in after the checkpoint is written
+        if target == home / "history.jsonl" and (tmp_path / "bk/restore-started").exists():
+            sizes.append((tmp_path / "bk/restore-started").stat().st_size)
+            if stopped and len(sizes) == 1:
+                raise _Cut
+        return replace(source, target)
+
+    failed = AccountsError("boom")
+    with patch.object(Path, "replace", publish):
+        if stopped == "restore":
+            AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk", copied=keep)
+            with pytest.raises(_Cut):
+                AccountsThreadMove.restore(json.loads(manifest.read_text(encoding="utf-8")))
+        else:
+            with (
+                patch.object(AccountsThreadMove, "_verify_after", side_effect=failed),
+                pytest.raises(_Cut if stopped else AccountsError) as error,
+            ):
+                AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk", copied=keep)
+            assert stopped or "the owner's home was restored" in str(error.value)
+        if stopped:
+            record = json.loads(manifest.read_text(encoding="utf-8"))
+            assert AccountsThreadMove.restore(record, manifest) == before
+    assert sizes and min(sizes) > STATE_LIMIT
+    assert AccountsThreadMove.manifest(home) == before
+    assert AccountsThreadMove.manifest(root)["threads"] == []
