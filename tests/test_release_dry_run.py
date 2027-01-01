@@ -139,7 +139,6 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
         assert passed[name] == f"${{{{ inputs.{name} }}}}", name
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6903: the release does not request the proofs")
 def test_a_hand_started_release_requests_the_sandbox_and_egress_proofs() -> None:
     build = workflow("release.yml")["jobs"]["build"]
     assert build["uses"] == "./.github/workflows/release-build.yml"
