@@ -119,7 +119,6 @@ async fn the_owners_signal_message_becomes_a_turn_on_the_bound_account_and_the_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "bug #6932"]
 async fn a_made_up_binding_key_gets_the_owner_no_turn() {
     if !enabled() {
         return;

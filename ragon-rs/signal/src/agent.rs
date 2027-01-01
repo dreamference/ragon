@@ -579,7 +579,8 @@ const ROLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Asks for [`NodeRole`]. A 404 is the answer of a single node or a primary whose `ragon web` is from
 /// before this route: a paired node's sends its bridge to the primary (307) or refuses it (403, 503)
-/// before it looks for a route. Every other answer without a role is an error, for it says nothing.
+/// before it looks for a route. Every other answer without a role is an error; what a 401 to every
+/// credential says is for the caller, who knows them all.
 pub async fn node_role(port: u16, cookie: &str) -> Result<NodeRole, String> {
     let auth = credential_line(cookie);
     let request = format!("GET /api/node/role HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n");

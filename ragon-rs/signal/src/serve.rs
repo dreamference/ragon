@@ -546,13 +546,19 @@ fn role_credentials(state_dir: &Path) -> Vec<String> {
     state::load_binding(state_dir).map(|binding| binding.credential()).into_iter().chain(state::load_cookie(state_dir)).collect()
 }
 
-/// The role as `ragon web` tells it, asked without a credential too: a secondary needs none.
+/// The role as `ragon web` tells it, asked without a credential too: a secondary needs none. A 401 to
+/// all of them is, as a 404, the answer of a single node or a primary whose `ragon web` is from before
+/// the role route: it takes a binding key for the phone's socket and the uploads only, and a paired
+/// node's answers a bridge before it looks at the credential.
 async fn told_role(port: u16, credentials: &[String]) -> Result<agent::NodeRole, String> {
-    let first = agent::node_role(port, credentials.first().map_or("", String::as_str)).await;
-    match (&first, credentials.get(1)) {
-        (Err(why), Some(cookie)) if why.contains("401") => agent::node_role(port, cookie).await,
-        _ => first,
+    let refused = |told: &Result<agent::NodeRole, String>| told.as_ref().is_err_and(|why| why.ends_with("(HTTP 401)"));
+    let mut told = agent::node_role(port, credentials.first().map_or("", String::as_str)).await;
+    if refused(&told)
+        && let Some(cookie) = credentials.get(1)
+    {
+        told = agent::node_role(port, cookie).await;
     }
+    if refused(&told) { Ok(agent::NodeRole::Here) } else { told }
 }
 
 /// Why [`run_bridge`] ended without an error.

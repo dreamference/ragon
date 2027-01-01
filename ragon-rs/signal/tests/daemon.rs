@@ -463,7 +463,6 @@ fn save_binding(state: &Path) {
 /// That older `ragon web` takes a binding key for the phone's socket and the uploads only, so a bridge
 /// with such a key gets 401 for the role, with and without a device cookie that is refused too.
 #[tokio::test]
-#[ignore = "bug #6932"]
 async fn a_bridge_whose_older_web_refuses_its_key_for_the_role_connects_to_signal() {
     for cookie in [false, true] {
         let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-older-web-key-{cookie}-{}", std::process::id())));
