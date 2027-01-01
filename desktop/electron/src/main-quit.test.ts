@@ -307,3 +307,31 @@ it("activate shows the hidden full window when a popped-out chat was focused las
   for (const [name, listener] of desktop.heard) if (name === "activate") listener({ preventDefault() {} });
   expect(full.isVisible()).toBe(true);
 });
+
+// The holder that ends the server on Windows ends with the app, and with it what it had still to do (ragon-tracker#6913).
+it.each([["win32", 1], ["linux", 0]] as const)("ends on %s only once the server has (bug #6913)", async (platform, held) => {
+  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+  let ended = () => {};
+  desktop.stop.mockReturnValue(new Promise<void>((resolve) => { ended = resolve; }));
+  const willQuit = () => {
+    const event = { preventDefault: vi.fn() };
+    for (const [name, listener] of desktop.heard) if (name === "will-quit") listener(event);
+    return event.preventDefault.mock.calls.length;
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+  Object.defineProperty(process, "platform", { ...real, value: platform });
+  try {
+    await main({ work: null, audit: null });
+  } finally {
+    Object.defineProperty(process, "platform", real);
+    vi.useRealTimers();
+  }
+  desktop.quit.mockClear();
+  expect(willQuit()).toBe(held);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(desktop.quit).not.toHaveBeenCalled();
+  ended();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(desktop.quit).toHaveBeenCalledTimes(held);
+  expect(willQuit()).toBe(0);
+});

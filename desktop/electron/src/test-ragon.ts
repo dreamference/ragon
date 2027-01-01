@@ -91,7 +91,8 @@ let told = false;
 let [over, freed] = [false, false];
 const freedMark = ${JSON.stringify(log)} + ".freed-" + process.pid;
 const leave = (word) => { if (${job}) fs.writeFileSync(freedMark, ""); fs.writeSync(5, word + "\\n"); process.exit(0); };
-const free = () => { freed = true; if (over) leave("released"); };
+let end = () => {};
+const free = () => { freed = true; if (over) leave("released"); else end(); };
 process.stdin.on("end", free).on("data", (part) => {
   if (told) return free();
   said += part;
@@ -110,6 +111,7 @@ process.stdin.on("end", free).on("data", (part) => {
     require("child_process").spawn(process.execPath, ["-e", end, freedMark, String(child.pid)], { stdio: ["pipe", "ignore", "ignore"], detached: true });
   }
   for (const which of new Set(stdio)) if (which !== "ignore") fs.closeSync(which);
+  if (hold === "server") end = () => child.kill("SIGKILL");
   child.on("error", () => leave("failed 2"));
   child.on("spawn", () => { fs.writeSync(5, "started " + child.pid + "\\n"); if (hold === "free" && !script) leave("released"); });
   child.on("exit", (code) => { fs.writeSync(5, "exit " + code + "\\n"); over = true; if (freed) leave("released"); });

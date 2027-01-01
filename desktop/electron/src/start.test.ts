@@ -113,11 +113,11 @@ describe.skipIf(windows)("a start on Windows", () => {
   const quiet = { line: () => undefined, stderr: () => undefined, exit: () => undefined };
   const failed = (promise: Promise<unknown>) => promise.then(() => undefined, () => undefined);
   const starts: [what: string, start: () => unknown, program: () => string, hold: string, window?: string][] = [
-    ["the app server", () => new ChildProcess({ file: tool, args: [] }, quiet).start(), () => tool, "alone"],
+    ["the app server", () => new ChildProcess({ file: tool, args: [] }, quiet).start(), () => tool, "server"],
     ["an SSH project", () => {
       fs.writeFileSync(path.join(dir, "config.toml"), "[features]\nremote_sessions = true\n");
       return failed(new SshProject(dir, () => undefined, () => undefined).open(`/${bin}/ssh.exe`, "host", "/work"));
-    }, () => `/${bin}/ssh.exe`, "alone"],
+    }, () => `/${bin}/ssh.exe`, "server"],
     ["git", () => failed(git(dir, ["status"])), () => `/${bin}/git.exe`, "tree"],
     ["gh", () => { vi.stubEnv("RAGON_GH", tool); return failed(listPrs(dir, "open")); }, () => tool, "tree"],
     ["ssh -G", () => failed(sshConfigDump(["-G", "host"], dir)), () => `/${bin}/ssh.exe`, "alone"],

@@ -72,7 +72,7 @@ test.skipIf(process.platform === "win32")("starts the app server and the version
     const said: string[] = [];
     const ended = new Promise<void>((resolve) => appServer({ path: file, via: "setting" }, { line: () => undefined, stderr: (line) => said.push(line), exit: () => resolve() }, { restart: null }).start());
     await ended;
-    expect(holder.told()).toMatchObject([{ program: file, hold: "tree", window: "hidden", script: "" }, { program: file, hold: "alone", window: "hidden", script: "" }]);
+    expect(holder.told()).toMatchObject([{ program: file, hold: "tree", window: "hidden", script: "" }, { program: file, hold: "server", window: "hidden", script: "" }]);
     expect(systemProgram("WindowsPowerShell\\v1.0\\powershell.exe").startsWith(holder.root)).toBe(true);
     // The file is gone: neither starts, whatever lies beside it.
     fs.renameSync(file, `${file}.com`);

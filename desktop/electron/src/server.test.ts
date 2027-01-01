@@ -496,7 +496,7 @@ describe("stopping a child", () => {
         expect(exits).toEqual([null]);
         expect(server.running).toBe(false);
       }
-      expect(holder.told().map(({ hold, script }) => [hold, script])).toEqual([["tree", shell.script], ["alone", ""]]);
+      expect(holder.told().map(({ hold, script }) => [hold, script])).toEqual([["tree", shell.script], ["server", ""]]);
     } finally {
       Object.defineProperty(process, "platform", realPlatform);
       for (const server of servers) await server.stop();
