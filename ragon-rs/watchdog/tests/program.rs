@@ -252,9 +252,26 @@ fn the_setup_writes_what_the_sender_accepts_and_nothing_else() {
     assert!(!node.state("ledger").exists());
 }
 
+/// Keep independent runs under this account from using the same fixed status port.
+fn lock_status_port() -> rustix::fd::OwnedFd {
+    use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+
+    let uid = rustix::process::geteuid().as_raw();
+    let path = format!("/tmp/ragon-watchdog-program-3197-{uid}.lock");
+    let lock = open(
+        path.as_str(),
+        OFlags::CREATE | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .unwrap();
+    flock(&lock, FlockOperation::LockExclusive).unwrap();
+    lock
+}
+
 /// One test for every start of the program: they share the page's port.
 #[test]
 fn the_program_alerts_and_serves_its_page_with_no_other_service() {
+    let _port_lock = lock_status_port();
     let node = Node::new();
     node.switch(false, "off");
     let whole = json!({ "sender": node.sender("one"), "recipients": recipients(&["!ada:node"]) });
@@ -330,7 +347,6 @@ fn the_program_alerts_and_serves_its_page_with_no_other_service() {
 
 /// Reproduce two independent program test runs on the same host.
 #[test]
-#[ignore = "bug #5143: concurrent test runs share the status port"]
 fn two_program_test_runs_can_share_a_host() {
     fn program_test() -> Command {
         let mut command = Command::new(std::env::current_exe().unwrap());
