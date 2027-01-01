@@ -2076,6 +2076,8 @@ async fn a_retry_archives_only_the_family_it_verified() {
     );
     assert!(late.is_file(), "{:?}", report.errors);
     assert!(writer.state.kept.contains_key(THREAD), "the changed family is kept: {:?}", report.errors);
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn unchanged_pending_archives_do_not_read_the_whole_family_each_cycle() {
