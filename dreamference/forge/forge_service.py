@@ -616,13 +616,13 @@ class ForgeService:
         Returns:
             int: Only when docker could not be started.
         """
-        if refusal := cls.primary_refusal():
-            print(f"💡 {refusal}")
-            return 0
         from dreamference.forge.forge_backup import ForgeBackup
 
         try:
             ForgeBackup.settle_swap()
+            if refusal := cls.primary_refusal():
+                print(f"💡 {refusal}")
+                return 0
             state = ForgeSettings.decided_state()
             if not state.get("role") and state.get("told_record"):
                 raise ForgeStateError(f"This node's forge waits: {WAITS}.")

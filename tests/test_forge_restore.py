@@ -475,23 +475,9 @@ def broken_off(machine, repositories, monkeypatch):  # noqa: F811
                 os._exit(CUT)
             return write_secret(name, value)
 
-        update_state, set_enabled = ForgeSettings.update_state, ForgeSettings.set_enabled
-
-        def update(cls, **changes):
-            if at == "before the role" and changes.get("role") == "record":
-                os._exit(CUT)
-            return update_state(**changes)
-
-        def enable(cls, enabled):
-            if at == "before enabling" and enabled:
-                os._exit(CUT)
-            return set_enabled(enabled)
-
         with monkeypatch.context() as patch:
             patch.setattr(Path, "replace", rename)
             patch.setattr(ForgeSettings, "write_secret", classmethod(write))
-            patch.setattr(ForgeSettings, "update_state", classmethod(update))
-            patch.setattr(ForgeSettings, "set_enabled", classmethod(enable))
             # A process of its own: an exception would still run the clean-up of a Ctrl-C.
             child = os.fork()
             if not child:
@@ -548,7 +534,22 @@ def test_interrupted_restore_finishes_role_and_config(
     monkeypatch.delenv("DREAMFERENCE_FORGE", raising=False)
     ForgeSettings.update_state(role=former_role)
     ForgeSettings.set_enabled(False)
-    broken_off.cut(at)
+    update_state = ForgeSettings.update_state
+
+    def cut_before_role(cls, **changes):
+        if changes.get("role") == "record":
+            os._exit(CUT)
+        return update_state(**changes)
+
+    def cut_before_enabling(cls, enabled):
+        os._exit(CUT)
+
+    with monkeypatch.context() as patch:
+        if at == "before the role":
+            patch.setattr(ForgeSettings, "update_state", classmethod(cut_before_role))
+        else:
+            patch.setattr(ForgeSettings, "set_enabled", classmethod(cut_before_enabling))
+        broken_off.cut(at)
     assert (broken_off.data / "git" / "repositories" / "owner" / "demo.git").is_dir()
     assert ForgeSettings.role() == (former_role if at == "before the role" else "record")
     assert not ForgeSettings.enabled() and ForgeBackup.swap_pending()

@@ -8,8 +8,9 @@ if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, toml, rich, argon2, crypto
 fi
 export PYTHONDONTWRITEBYTECODE=1
 cd "$RUN_REPO"
-run_pytest 23 \
+run_pytest 27 \
     tests/test_forge_restore.py::test_interrupted_swap_finishes_move \
+    tests/test_forge_restore.py::test_interrupted_restore_finishes_role_and_config \
     tests/test_forge_restore.py::test_interrupted_swap_restores_former_directory \
     tests/test_forge_restore.py::test_a_swap_that_cannot_be_settled_keeps_the_forge_stopped \
     tests/test_forge_restore.py::test_a_second_restore_first_settles_the_one_that_was_broken_off \

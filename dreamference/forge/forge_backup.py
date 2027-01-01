@@ -117,6 +117,7 @@ SWAP_SET: Final[str] = "set"
 SWAP_BUILDING: Final[str] = "building"
 # Each setting a restore may change, and its copy of before (None: there was no such file).
 SWAP_SETTINGS: Final[str] = "settings"
+SWAP_RECORD: Final[str] = "record_state"
 # In the secrets folder: those copies, until the restore is finished or undone.
 SETTINGS_KEPT: Final[str] = ".before-restore"
 # A received set while a second copy of the same name takes its place.
@@ -1245,7 +1246,9 @@ class ForgeBackup:
                 handle.write(secrets[DENYLIST_KEY])
 
     @classmethod
-    def install_data(cls, folder: Path) -> tuple[dict[str, Any] | None, Path | None]:
+    def install_data(
+        cls, folder: Path, *, record_state: dict[str, Any] | None = None
+    ) -> tuple[dict[str, Any] | None, Path | None]:
         """Replace this node's data folder with the set's, moving the current one aside.
 
         The swap can be undone until the caller ends it, with `finish_swap` once the set's role is
@@ -1253,6 +1256,7 @@ class ForgeBackup:
 
         Args:
             folder: The set.
+            record_state: The role changes to replay when resuming an interrupted restore.
 
         Returns:
             tuple[dict[str, Any] | None, Path | None]: The manifest (None on failure) and
@@ -1283,16 +1287,17 @@ class ForgeBackup:
         try:
             cls._flush_tree(building)
             settings = cls._keep_settings()
-            cls._write_journal(
-                {
-                    SWAP_SET: str(folder.absolute()),
-                    SWAP_BUILDING: building.name,
-                    "aside": aside.name if aside else None,
-                    # Named now: a rollback on a full disk can rename, but not write.
-                    SWAP_UNDO: f"data.undone-{time.time_ns()}",
-                    SWAP_SETTINGS: settings,
-                }
-            )
+            swap: dict[str, Any] = {
+                SWAP_SET: str(folder.absolute()),
+                SWAP_BUILDING: building.name,
+                "aside": aside.name if aside else None,
+                # Named now: a rollback on a full disk can rename, but not write.
+                SWAP_UNDO: f"data.undone-{time.time_ns()}",
+                SWAP_SETTINGS: settings,
+            }
+            if record_state is not None:
+                swap[SWAP_RECORD] = record_state
+            cls._write_journal(swap)
             if aside:
                 Path(data).replace(aside)
             Path(building).replace(data)
@@ -1318,6 +1323,14 @@ class ForgeBackup:
         journal = ForgeSettings.share_dir() / SWAP_JOURNAL
         if not journal.exists():
             return
+        swap = cls._read_journal()
+        if SWAP_RECORD in swap:
+            data = ForgeSettings.data_dir()
+            directories = {Path(path).parent for path in swap[SWAP_SETTINGS]}
+            directories.update((ForgeAppIni.path(data).parent, data / "ragon"))
+            for directory in sorted(directories):
+                if directory.is_dir():
+                    cls._flush(directory)
         cls._flush(journal.parent)
         journal.unlink()
         # A journal that a power cut brings back is settled once more, with the same result.
@@ -1363,6 +1376,8 @@ class ForgeBackup:
                 names += [path, copy or ""]
             if SWAP_SET in swap or SWAP_UNDO not in swap:
                 names += [swap[SWAP_SET], swap[SWAP_BUILDING]]
+            if SWAP_RECORD in swap and swap[SWAP_RECORD].get("role") != ROLE_RECORD:
+                raise ValueError("the swap names no forge of record")
             if not all(isinstance(name, str) for name in names):
                 raise TypeError("a name is not a text")
         except (ValueError, KeyError, TypeError, AttributeError) as error:
@@ -1429,6 +1444,13 @@ class ForgeBackup:
                 aside.replace(data)
             if in_place:
                 cls.restore_secrets(folder)
+                if SWAP_RECORD in swap:
+                    from dreamference.forge.forge_move import ForgeMove
+
+                    ForgeAppIni.write(data, cls.host_name(), ROLE_RECORD)
+                    ForgeMove._apply_record_state(swap[SWAP_RECORD], aside)
+                    cls.finish_swap()
+                    return
             cls._drop_journal()
 
     @classmethod

@@ -184,30 +184,37 @@ class ForgeMove:
         Raises:
             OSError: A file could not be written; `ForgeBackup.undo_swap` brings the data back.
         """
-        from dreamference.forge.forge_service import COPY_STOPPED_TOLD, RESTORED_UNDER
+        from dreamference.forge.forge_service import RESTORED_UNDER
         from dreamference.node.node_primary_only import NodePrimaryOnly
 
-        manifest, aside = ForgeBackup.install_data(folder)
+        primary = NodePrimaryOnly.primary()
+        record_state = {
+            "role": ROLE_RECORD,
+            "record_node": None,
+            "record_name": None,
+            "previous_record": previous,
+            "record_address_at_start": None,
+            "became_record_at": int(time.time()),
+            "told_record": None,
+            # A damaged key names no primary; the set's node is the one it was paired with.
+            RESTORED_UNDER: primary if primary is None else primary or previous or "",
+        }
+        manifest, aside = ForgeBackup.install_data(folder, record_state=record_state)
         if manifest is None:
             return None
-        cls.freeze(False)
-        primary = NodePrimaryOnly.primary()
-        ForgeSettings.update_state(
-            role=ROLE_RECORD,
-            record_node=None,
-            record_name=None,
-            previous_record=previous,
-            record_address_at_start=None,
-            became_record_at=int(time.time()),
-            replaced_data=str(aside) if aside else None,
-            told_record=None,
-            # A damaged key names no primary; the set's node is the one it was paired with.
-            **{RESTORED_UNDER: primary if primary is None else primary or previous or ""},
-        )
-        ForgeSettings.set_enabled(True)
-        ForgeSettings.secret_path(COPY_STOPPED_TOLD).unlink(missing_ok=True)
+        cls._apply_record_state(record_state, aside)
         ForgeBackup.finish_swap()
         return manifest
+
+    @classmethod
+    def _apply_record_state(cls, record_state: dict[str, Any], aside: Path | None) -> None:
+        """Apply the role and config of a restore, including after a cut between writes."""
+        from dreamference.forge.forge_service import COPY_STOPPED_TOLD
+
+        cls.freeze(False)
+        ForgeSettings.update_state(**record_state, replaced_data=str(aside) if aside else None)
+        ForgeSettings.set_enabled(True)
+        ForgeSettings.secret_path(COPY_STOPPED_TOLD).unlink(missing_ok=True)
 
     @classmethod
     def _start_restored(cls) -> str:
