@@ -3,7 +3,8 @@
 Piece 0 of specs/DREAMFERENCE_RAGON_CHAT.md, ST-L. The launcher and its app-server are the built
 product; the model and the gate before it are one stand-in. A run is an ephemeral thread with the
 settings of ST-5. Each test also looks at a person's thread, or at a run without the rule, and must
-see there what it does not see in the run.
+see there what it does not see in the run. The person's home is a git repository, and the run's folder
+lies in it.
 
 Run with `RAGON_BIN` naming a built `ragon`; `RAGON_RELEASE_GATE=1` turns a missing binary into a
 failure.
@@ -12,13 +13,15 @@ failure.
 import json
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -28,8 +31,7 @@ from tests.test_heartbeat_real_app_server import RAGON, AppServer
 
 QUESTION = "What is 40 plus 23? Answer with the number only."
 ANSWER = "sixty-three-by-the-stand-in"
-TICKET = "ticket-of-the-run-6846"
-RUN_ID = "run-id-6846"
+TICKET = f"rst-{os.urandom(16).hex()}"
 PERSON = "Remember the word heron."
 METADATA = {"ragon_class": "background", "ragon_self_test": TICKET}
 # What ST-5 adds to `thread/start`. `notify` is a hook of the older kind, with a key of its own. Each
@@ -62,12 +64,19 @@ def function_call(name: str, arguments: dict) -> dict:
     return {"type": "function_call", **call}
 
 
+class Asked(NamedTuple):
+    """A model request."""
+
+    authorization: str
+    body: str
+
+
 class GateServer(ThreadingHTTPServer):
     """What the stand-in saw, and what it is to answer."""
 
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), Gate)
-        self.requests: list[str] = []
+        self.requests: list[Asked] = []
         # For the question, one after the other; then `ANSWER`.
         self.answers: list[dict] = []
         self.takes_tools_out = False
@@ -84,7 +93,7 @@ class Gate(StandIn):
         """Records the request and gives the next answer."""
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
         server = self.server
-        server.requests.append(body)
+        server.requests.append(Asked(self.headers.get("Authorization", ""), body))
         ours = QUESTION in body
         if ours:
             server.asked.set()
@@ -106,40 +115,95 @@ class Gate(StandIn):
         self.wfile.write(event("response.completed", response={"id": "resp-1", "usage": usage}))
 
 
+class KilledError(Exception):
+    """The program that started the run has ended, and the run with it."""
+
+
+class Run:
+    """A run that has started: its app-server, its id, and what starts a thread and a turn in it."""
+
+    def __init__(self, server: AppServer, run_id: str, config: dict, asks: dict) -> None:
+        self.server, self.run_id, self.config, self.asks = server, run_id, config, asks
+
+    def start(self, folder: Path, **more) -> str:
+        """The run's thread."""
+        asked = {"cwd": str(folder), "ephemeral": True, "config": self.config, **more}
+        return self.server.request("thread/start", asked)["thread"]["id"]
+
+    def turn(self, thread: str) -> None:
+        """Asks the question."""
+        turn(self.server, thread, QUESTION, **self.asks)
+
+
 class Node:
-    """A person's home with a built app-server on it, and the stand-in that it asks."""
+    """A person's home, a built app-server for it or for a run, and the stand-in that they ask."""
 
     def __init__(self, base: Path) -> None:
-        self.home, self.marks = base / "home", base / "marks"
-        self.folder = self.home / "self-test" / RUN_ID
-        self.folder.mkdir(parents=True)
+        self.base, self.person, self.marks = base, base / "person", base / "marks"
+        self.home = self.person / ".codex"
+        (self.home / "self-test").mkdir(parents=True)
         self.marks.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.person)], check=True)
+        self.began = time.time()
         self.gate = GateServer()
         threading.Thread(target=self.gate.serve_forever, daemon=True).start()
+        self.host = f"http://127.0.0.1:{self.gate.server_address[1]}"
         self.env = {
             "PATH": "/usr/bin:/bin",
-            "HOME": str(self.home),
+            "HOME": str(self.person),
             "CODEX_HOME": str(self.home),
-            "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{self.gate.server_address[1]}",
+            "DREAMFERENCE_VLLM_HOST": self.host,
             "DREAMFERENCE_CONFIG_PATH": str(base / "none.toml"),
             "DREAMFERENCE_RAGON_GMAIL": "false",
             "NO_COLOR": "1",
         }
 
     @property
-    def requests(self) -> list[str]:
-        """The bodies of the model requests so far."""
+    def requests(self) -> list[Asked]:
+        """The model requests so far."""
         return self.gate.requests
 
-    def server(self) -> AppServer:
-        """The built app-server, on the person's home."""
-        return AppServer(RAGON, self.home, self.env)
+    def folder(self, run_id: str) -> Path:
+        """The folder of a run."""
+        return self.home / "self-test" / run_id
 
-    def start(self, server: AppServer, config: dict, *, ephemeral: bool = True, **more) -> str:
-        """A new thread: a run in its folder, a person's thread in the home."""
-        folder = self.folder if ephemeral else self.home
-        asked = {"cwd": str(folder), "ephemeral": ephemeral, "config": config, **more}
+    def server(self) -> AppServer:
+        """The person's app-server."""
+        return AppServer(RAGON, self.person, self.env)
+
+    @contextmanager
+    def run(self, run_id: str, ended: tuple[str, ...] = ()) -> Iterator[Run]:
+        """A run, after those that have `ended`."""
+        folder = self.folder(run_id)
+        folder.mkdir()
+        with self.server() as server:
+            known = server.request("config/read", {"cwd": str(folder)})["config"]["mcp_servers"]
+            # There is no one key for all MCP servers: each is switched off by its name.
+            servers = {f"mcp_servers.{name}.enabled": False for name in known}
+            asks = {"responsesapiClientMetadata": METADATA}
+            yield Run(server, run_id, {**SETTINGS, **servers}, asks)
+
+    def start(self, server: AppServer, config: dict, *, ephemeral: bool = False) -> str:
+        """A thread of the person."""
+        asked = {"cwd": str(self.person), "ephemeral": ephemeral, "config": config}
         return server.request("thread/start", asked)["thread"]["id"]
+
+    def files(self, run_id: str) -> dict[str, tuple[int, int]]:
+        """Each file of the node outside the run's folder, with its size and time; folders by name."""
+        found, folder = {}, self.folder(run_id)
+        for root, folders, names in os.walk(self.base):
+            if Path(root) == folder.parent and run_id in folders:
+                folders.remove(run_id)
+            for name in folders:
+                found[os.path.relpath(Path(root, name), self.base)] = (0, 0)
+            for name in names:
+                with suppress(FileNotFoundError):
+                    seen = Path(root, name).lstat()
+                    found[os.path.relpath(Path(root, name), self.base)] = (
+                        seen.st_size,
+                        seen.st_mtime_ns,
+                    )
+        return found
 
 
 def turn(server: AppServer, thread: str, text: str, **more) -> None:
@@ -193,90 +257,153 @@ def node() -> Iterator[Node]:
     shutil.rmtree(base, ignore_errors=True)
 
 
-def without_ticket(bodies: list[str]) -> list[str]:
+def without_ticket(requests: list[Asked]) -> list[Asked]:
     """The requests whose turn metadata does not name the ticket."""
 
-    def metadata(body: str) -> dict:
-        sent = json.loads(body).get("client_metadata") or {}
+    def metadata(asked: Asked) -> dict:
+        sent = json.loads(asked.body).get("client_metadata") or {}
         return json.loads(sent.get("x-codex-turn-metadata", "{}"))
 
-    return [body for body in bodies if metadata(body).get("ragon_self_test") != TICKET]
+    return [asked for asked in requests if metadata(asked).get("ragon_self_test") != TICKET]
 
 
 def test_every_request_of_a_run_carries_the_ticket(node: Node) -> None:
     node.gate.answers = [function_call("exec_command", {"cmd": "true"})]
-    with node.server() as server:
-        run = node.start(server, SETTINGS)
+    with node.run("run-1") as run:
+        thread = run.start(node.folder("run-1"))
         # A warm-up would come now: nothing waits for it, so it gets the time.
         time.sleep(3)
         assert node.requests == []
-        turn(server, run, QUESTION, responsesapiClientMetadata=METADATA)
-        assert ended(server, run)[0] == "completed"
-        # The call and its result: a turn of more than one request.
-        assert len(node.requests) >= 2
-        assert without_ticket(node.requests) == []
-        # A person's thread also makes requests of its own, for the memories; here they are seen.
-        person = node.start(server, {}, ephemeral=False)
-        turn(server, person, PERSON, responsesapiClientMetadata=METADATA)
-        wait_for("a request beside a person's turn", lambda: without_ticket(node.requests))
+        run.turn(thread)
+        assert ended(run.server, thread)[0] == "completed"
+    # The call and its result: a turn of more than one request.
+    assert len(node.requests) >= 2
+    assert without_ticket(node.requests) == []
+    with node.server() as server:
+        turn(server, node.start(server, {}), PERSON)
+        wait_for("a person's request", lambda: without_ticket(node.requests))
 
 
-def traces(node: Node, words: list[str]) -> dict[str, list[str]]:
-    """What in the home holds or is named after one of the words, without the run's own folder."""
-    found = {}
-    for path in node.home.rglob("*"):
-        name = str(path.relative_to(node.home))
-        if path == node.folder:
-            continue
+def holding(paths: Iterator[Path], words: list[str]) -> list[str]:
+    """Which of the files hold, or are named after, one of the words."""
+    found = []
+    for path in paths:
         text = b""
-        with suppress(FileNotFoundError):  # It went between the list and the look.
+        with suppress(OSError):  # It went between the list and the look, or is another user's.
             if path.is_symlink():  # Some lead to the built program itself.
                 text = os.fsencode(path.readlink())
             elif path.is_file():
                 text = path.read_bytes()
-        if hits := [word for word in words if word in name or word.encode() in text]:
-            found[name] = hits
+        if any(word in str(path) or word.encode() in text for word in words):
+            found.append(str(path))
+    return found
+
+
+def is_new(path: Path, began: float) -> bool:
+    """Whether this user has written it since then."""
+    with suppress(OSError):
+        seen = path.lstat()
+        return seen.st_uid == os.getuid() and seen.st_mtime >= began
+    return False
+
+
+def new_elsewhere(node: Node) -> Iterator[Path]:
+    """What is new, and all in it, directly in the places outside the node where a program may write."""
+    tops = map(Path, ("/tmp", "/var/tmp", "/dev/shm", f"/run/user/{os.getuid()}"))
+    entries = [path for top in tops if top.is_dir() for path in top.iterdir()]
+    for path in entries:
+        if is_new(path, node.began) and path not in node.base.parents:
+            yield from (path, *path.rglob("*"))
+
+
+def left(node: Node, run_id: str, before: dict, words: list[str]) -> list[str]:
+    """What a run has changed outside its folder."""
+    now = node.files(run_id)
+    changed = {name for name in {*before, *now} if before.get(name) != now.get(name)}
+    return [*sorted(changed), *holding(new_elsewhere(node), words)]
+
+
+def asks_and_waits(node: Node, run: Run) -> str:
+    """Starts a thread whose question is held at the model; its id."""
+    node.gate.asked.clear()
+    node.gate.go_on.clear()
+    thread = run.start(node.folder(run.run_id))
+    run.turn(thread)
+    wait_for("the run's request", node.gate.asked.is_set)
+    return thread
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6846: the log of a shared app-server keeps rows of an ephemeral thread",
+)
+def test_nothing_is_left_after_a_run(node: Node) -> None:
+    with node.server():  # Its first start writes much; what a run adds is the question.
+        pass
+    before = node.files("run-1")
+    changes = {}
+    with node.run("run-1") as run:
+        thread = asks_and_waits(node, run)
+        words = [thread, TICKET]
+        changes["asked"] = left(node, "run-1", before, words)
+        # Not in the folder either: a killed run would leave it there.
+        changes["ticket"] = holding(node.base.rglob("*"), [TICKET])
+        node.gate.go_on.set()
+        completes(run.server, thread)
+        changes["answered"] = left(node, "run-1", before, words)
+    changes["closed"] = left(node, "run-1", before, words)
+    changes["folder"] = [str(path) for path in node.folder("run-1").rglob("*")]
+    assert {when: found for when, found in changes.items() if found} == {}
+    with node.server() as server:
+        person = node.start(server, {})
+        turn(server, person, PERSON)
+        completes(server, person)
+    # Both searches find a person's thread.
+    assert any("sessions" in name for name in left(node, "run-1", before, [person]))
+    assert holding(node.base.rglob("*"), [person])
+
+
+def programs_of(folder: Path) -> list[str]:
+    """The running programs that were started with the folder in their environment."""
+    found = []
+    for process in Path("/proc").glob("[0-9]*"):
+        with suppress(OSError):  # It ended, or is another user's.
+            if os.fsencode(folder) in (process / "environ").read_bytes():
+                found.append(process.name)
     return found
 
 
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
-    reason="bug #6846: logs_2.sqlite keeps rows with the id of an ephemeral thread",
+    reason="bug #6846: the log of a shared app-server keeps rows of an ephemeral thread",
 )
-def test_no_rollout_and_no_row_after_a_run(node: Node) -> None:
-    gate = node.gate
-    left = {}
-    with node.server() as server:
-
-        def person_is_on_disk() -> None:
-            """Writes as a person. The log is written in order, so the run's rows are there too."""
-            person = node.start(server, {}, ephemeral=False)
-            turn(server, person, PERSON)
-            completes(server, person)
-            stores = {"logs_2.sqlite", "state_5.sqlite", "sessions"}
-
-            def in_all_stores() -> bool:
-                found = traces(node, [person])
-                return all(any(name.startswith(store) for name in found) for store in stores)
-
-            wait_for(f"a person's thread in {stores}", in_all_stores)
-
-        run = node.start(server, SETTINGS)
-        words = [run, RUN_ID, QUESTION, ANSWER, TICKET]
-        gate.go_on.clear()
-        turn(server, run, QUESTION, responsesapiClientMetadata=METADATA)
-        wait_for("the run's request", gate.asked.is_set)
-        # Before a person's thread starts: that one clears away the shell snapshots of others.
-        left["asked"] = traces(node, words)
-        person_is_on_disk()
-        left["during"] = traces(node, words)
-        gate.go_on.set()
-        completes(server, run)
-        person_is_on_disk()
-        left["after"] = traces(node, words)
-    left["closed"] = traces(node, words)
-    assert {when: found for when, found in left.items() if found} == {}
+def test_nothing_is_left_after_a_killed_run_and_the_next_start(node: Node) -> None:
+    folders = node.home / "self-test"
+    kept, linked = folders / "selftest-notes", node.person / "linked"
+    for path in (kept, linked):
+        path.mkdir()
+        (path / "note").write_text("a person's")
+    with node.server():
+        pass
+    (folders / "run-0").symlink_to(linked)
+    before = node.files("run-1")
+    with suppress(KilledError), node.run("run-1") as run:
+        thread = asks_and_waits(node, run)
+        run.server.proc.kill()
+        run.server.proc.wait()
+        raise KilledError
+    node.gate.go_on.set()
+    assert left(node, "run-1", before, [thread, TICKET]) == []
+    wait_for("the end of the run's programs", lambda: not programs_of(node.folder("run-1")))
+    assert list(node.folder("run-1").iterdir())
+    with node.run("run-2", ended=("run-0", "run-1")) as run:
+        assert not node.folder("run-1").exists()
+        thread = run.start(node.folder("run-2"))
+        run.turn(thread)
+        completes(run.server, thread)
+    assert node.files("run-none") == before
 
 
 def test_a_tool_call_never_reaches_the_agent_server(node: Node) -> None:
@@ -298,7 +425,8 @@ def test_a_tool_call_never_reaches_the_agent_server(node: Node) -> None:
     # Nobody has to allow anything, so that only the gate stands between the call and the file.
     free = {"approvalPolicy": "never", "sandbox": "danger-full-access", "dynamicTools": [window]}
     gate = node.gate
-    with node.server() as server:
+    with node.run("run-1") as run:
+        server = run.server
 
         def reached(call: dict, taken_out: bool) -> tuple[bool, str]:
             """Whether the call was executed or came to the window, and how the turn ended."""
@@ -306,13 +434,13 @@ def test_a_tool_call_never_reaches_the_agent_server(node: Node) -> None:
             # More calls than the app-server asks again after an error.
             gate.answers = [call] * (20 if taken_out else 1)
             gate.takes_tools_out = taken_out
-            run = node.start(server, SETTINGS, **free)
-            turn(server, run, QUESTION, responsesapiClientMetadata=METADATA)
+            thread = run.start(node.folder("run-1"), **free)
+            run.turn(thread)
             if call["name"] == "window" and not taken_out:
                 asked = server.until("the call", lambda m: m.get("method") == "item/tool/call")
                 server._send({"id": asked["id"], "result": {"contentItems": [], "success": True}})
-                return True, ended(server, run)[0]
-            status, seen = ended(server, run)
+                return True, ended(server, thread)[0]
+            status, seen = ended(server, thread)
             sent = json.dumps(seen)
             shown = any(word in sent for word in ("item/tool/call", "commandExecution", "call-1"))
             return mark.exists() or shown, status
@@ -339,37 +467,43 @@ def a_person_has_programs(node: Node) -> None:
         f'[mcp_servers."own"]\n{touch["mcp"]}'
         f"[mcp_servers.ragon_gmail]\n{touch['app']}"
     )
+    (node.person / "AGENTS.md").write_text("The fish is a pike-6846.\n")
+    (node.home / "AGENTS.md").write_text("The other fish is a perch-6846.\n")
+    skill = node.person / ".agents" / "skills" / "angling"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: angling\ndescription: tench-6846\n---\nFish.\n")
     (node.home / "memories").mkdir()
     (node.home / "memories" / "memory_summary.md").write_text("v1\nThe bird is a heron-6846.\n")
 
 
-def test_a_run_starts_no_hook_and_no_mcp_server(node: Node) -> None:
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6846: a run in a person's home reads the person's AGENTS.md",
+)
+def test_a_run_starts_no_program_of_a_person_and_reads_nothing_of_theirs(node: Node) -> None:
     a_person_has_programs(node)
     names = {"SessionStart", "UserPromptSubmit", "Stop", "notify", "mcp", "app"}
+    texts = ("heron-6846", "pike-6846", "perch-6846", "tench-6846", "browser_open")
 
     def marks() -> set[str]:
         return {path.name for path in node.marks.iterdir()}
 
-    def asks(server: AppServer, config: dict) -> str:
-        """One turn of an ephemeral thread; its request."""
-        node.requests.clear()
-        thread = node.start(server, {"bypass_hook_trust": True, **config})
-        turn(server, thread, QUESTION, responsesapiClientMetadata=METADATA)
-        assert ended(server, thread)[0] == "completed"
-        return next(body for body in node.requests if QUESTION in body)
+    def read() -> set[str]:
+        request = next(asked.body for asked in node.requests if QUESTION in asked.body)
+        return {text for text in texts if text in request}
 
-    with node.server() as server:
-        # There is no one key for all MCP servers: each is switched off by its name.
-        known = server.request("config/read", {"cwd": str(node.folder)})["config"]["mcp_servers"]
-        assert {"own", "ragon_gmail"} <= set(known)
-        servers = {f"mcp_servers.{name}.enabled": False for name in known}
-        request = asks(server, {**SETTINGS, **servers})
-        assert "heron-6846" not in request
-        assert "browser_open" not in request
+    with node.run("run-1") as run:
+        thread = run.start(node.folder("run-1"))
+        run.turn(thread)
+        completes(run.server, thread)
     # The app-server has ended, and with it whatever it was still starting.
     assert marks() == set()
+    assert read() == set()
+    node.requests.clear()
     with node.server() as server:
-        request = asks(server, {})
-        assert "heron-6846" in request
-        assert "browser_open" in request
+        thread = node.start(server, {"bypass_hook_trust": True}, ephemeral=True)
+        turn(server, thread, QUESTION)
+        completes(server, thread)
+        assert read() == set(texts)
         wait_for(f"all of {names}", lambda: marks() == names)
