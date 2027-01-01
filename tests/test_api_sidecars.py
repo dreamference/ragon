@@ -140,13 +140,11 @@ def embedding_folder_alone(tmp_path, code, *args):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7065: the embedding folder imports dreamference")
 def test_the_embedding_folder_imports_without_the_rest_of_ragon(tmp_path):
     ran = embedding_folder_alone(tmp_path, "")
     assert ran.returncode == 0, ran.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7065: the embedding folder imports dreamference")
 def test_the_embedding_folder_alone_names_an_occupied_port(tmp_path):
     with socket.create_server(("127.0.0.1", 0)) as holder:
         port = str(holder.getsockname()[1])

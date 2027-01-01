@@ -1,14 +1,13 @@
 """Turns the texts of a request into embeddings, one text at a time."""
 
 import base64
+import errno
 import select
 import socket
 import struct
 import threading
 from http.server import ThreadingHTTPServer
 from typing import Any
-
-from dreamference.config.port_claim import PortClaim
 
 from . import limits
 from .caller_gone_error import CallerGoneError
@@ -141,7 +140,20 @@ class EmbeddingService:
         """The listening server, not yet serving."""
         handler = type("Handler", (EmbeddingHandler,), {"service": self})
         listener = type("Listener", (ThreadingHTTPServer,), {"request_queue_size": limits.BACKLOG})
-        with PortClaim.named(port):
+        try:
             server = listener((host, port), handler)
+        except OSError as error:
+            if error.errno == errno.EADDRINUSE:
+                target = f"port {port} is already in use" if port else "no free port is left"
+                raise OSError(
+                    error.errno, f"{target}. Stop the program that holds a port, then start again."
+                ) from error
+            # The container mounts this folder alone, as the package `embedding`.
+            if __name__.startswith("dreamference."):
+                from dreamference.config.port_claim import PortClaim
+
+                with PortClaim.named(port):
+                    raise
+            raise
         server.daemon_threads = True
         return server
