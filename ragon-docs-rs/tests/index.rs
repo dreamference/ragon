@@ -1626,6 +1626,81 @@ fn text(answer: &serde_json::Value) -> String {
 }
 
 #[test]
+fn a_remembered_pdf_reports_lookup_errors_without_refetching() {
+    use ragon_docs::{config, pdf_search, store};
+
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let fetch = fake_fetch(&home);
+    let _own = OwnEnv::set(&[
+        ("HOME", home.as_os_str()),
+        ("DREAMFERENCE_CONFIG_PATH", home.join("no-config").as_os_str()),
+        ("XDG_RUNTIME_DIR", home.join("run").as_os_str()),
+        ("DREAMFERENCE_RAGON_AIRGAPPED", "off".as_ref()),
+        ("RAGON_FETCH_BIN", fetch.as_os_str()),
+    ]);
+    let url = "https://example.org/paper.pdf";
+    let source = home.join("web/paper.pdf");
+    std::fs::write(&source, pdf(&["A cached paper."])).unwrap();
+    // Seed the result of indexing, so neither the extractor nor its native libraries are needed.
+    let sha = pdf_search::copy_checked(&source, &home.join("copy.pdf"), 1 << 20).unwrap();
+    let db = config::db_path(&pdf_search::entry_name(&sha));
+    let conn = store::open_rw(&db).unwrap();
+    conn.execute(
+        "INSERT INTO documents(path, kind, size, mtime_ns, pages, status)
+         VALUES (?1, 'pdf', 1, 0, 1, 'ok')",
+        [url],
+    )
+    .unwrap();
+    drop(conn);
+
+    let host: &'static LocalHost = Box::leak(Box::new(LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    }));
+    let missing_worker = home.join("missing-worker");
+    let env_for = |settings: &Settings| {
+        let mut env = env(host, &home, missing_worker.clone());
+        env.settings = settings.clone();
+        Ok(env)
+    };
+    let args = serde_json::json!({ "source": url, "query": "paper" });
+    let settings = Settings::default();
+    let mut pdf = pdf_search::PdfSearch::default();
+    let mut ask = || pdf.call(&args, &home, std::process::id(), &[], &settings, &env_for, None);
+    assert!(ask().unwrap().starts_with("PDF: https://example.org/paper.pdf"));
+    std::fs::remove_file(source).unwrap();
+
+    let conn = store::open_rw(&db).unwrap();
+    conn.execute(
+        "INSERT INTO chunks(doc_id, ord, loc, heading, text) VALUES (1, 0, 'p.1', '', 'A cached paper.')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let worker_error = ask().unwrap_err().downcast::<std::io::Error>().unwrap();
+    assert_eq!(worker_error.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(host.started.lock().unwrap().len(), 1);
+    let conn = store::open_rw(&db).unwrap();
+    conn.execute_batch("DELETE FROM chunks; ALTER TABLE documents RENAME TO saved_documents;")
+        .unwrap();
+    drop(conn);
+    let lookup = ask().unwrap_err();
+    assert!(lookup.to_string().contains("no such table"), "{lookup:#}");
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("ALTER TABLE saved_documents RENAME TO documents;")
+        .unwrap();
+    drop(conn);
+    let recovered = ask();
+    let fetches = std::fs::read_to_string(home.join("fetched.log")).unwrap();
+    assert!(
+        recovered.is_ok() && fetches.lines().eq([url]),
+        "a failed lookup must preserve the remembered URL ({recovered:?}, fetches: {fetches:?})"
+    );
+}
+
+#[test]
 fn pdf_search_finds_the_page_reads_it_back_and_keeps_to_the_session() {
     let Some(_) = pdf_fixture_lib_dir() else {
         eprintln!("skipped: RAGON_DOCS_LIB_DIR does not name PDFium");
@@ -4903,5 +4978,176 @@ fn a_kept_searcher_reopens_a_replaced_database() {
             .unwrap()
             .as_deref(),
         Some("new")
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn a_failed_embed_worker_preserves_the_remembered_pdf() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let fetch = fake_fetch(&home);
+    let _own = OwnEnv::set(&[
+        ("HOME", home.as_os_str()),
+        ("DREAMFERENCE_CONFIG_PATH", home.join("no-config").as_os_str()),
+        ("XDG_RUNTIME_DIR", home.join("run").as_os_str()),
+        ("DREAMFERENCE_RAGON_AIRGAPPED", "off".as_ref()),
+        ("RAGON_FETCH_BIN", fetch.as_os_str()),
+    ]);
+    let url = "https://example.org/paper.pdf";
+    let source = home.join("web/paper.pdf");
+    std::fs::write(&source, pdf(&["A cached paper."])).unwrap();
+    let sha = ragon_docs::pdf_search::copy_checked(&source, &home.join("copy.pdf"), 1 << 20).unwrap();
+    let db = ragon_docs::config::db_path(&ragon_docs::pdf_search::entry_name(&sha));
+    let conn = ragon_docs::store::open_rw(&db).unwrap();
+    conn.execute(
+        "INSERT INTO documents(path, kind, size, mtime_ns, pages, status)
+         VALUES (?1, 'pdf', 1, 0, 1, 'ok')",
+        [url],
+    )
+    .unwrap();
+    drop(conn);
+
+    let worker = home.join("worker");
+    std::fs::write(
+        &worker,
+        "#!/usr/bin/env python3\nimport sqlite3, sys\n\
+         db = sqlite3.connect(sys.argv[sys.argv.index('--db') + 1], isolation_level=None)\n\
+         db.execute(\"UPDATE documents SET status = 'pending'\")\nsys.exit(1)\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let host: &'static LocalHost = Box::leak(Box::new(LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    }));
+    let env_for = |settings: &Settings| {
+        let mut env = env(host, &home, worker.clone());
+        env.settings = settings.clone();
+        Ok(env)
+    };
+    let args = serde_json::json!({ "source": url, "query": "paper" });
+    let settings = Settings::default();
+    let mut pdf = ragon_docs::pdf_search::PdfSearch::default();
+    let mut ask = || pdf.call(&args, &home, std::process::id(), &[], &settings, &env_for, None);
+    assert!(ask().unwrap().starts_with("PDF: "));
+    std::fs::remove_file(source).unwrap();
+
+    let conn = ragon_docs::store::open_rw(&db).unwrap();
+    conn.execute(
+        "INSERT INTO chunks(doc_id, ord, loc, heading, text) VALUES (1, 0, 'p.1', '', 'A cached paper.')",
+        [],
+    )
+    .unwrap();
+    let error = ask().unwrap_err();
+    assert!(error.to_string().starts_with("failed:"), "{error:#}");
+    conn.execute_batch("UPDATE documents SET status = 'ok'; DELETE FROM chunks;")
+        .unwrap();
+    drop(conn);
+    assert!(ask().unwrap().starts_with("PDF: "));
+    let fetches = std::fs::read_to_string(home.join("fetched.log")).unwrap();
+    assert!(fetches.lines().eq([url]), "{fetches:?}");
+}
+
+#[test]
+fn the_prompt_distinguishes_an_unreadable_index_from_a_pending_index() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let collection = ragon_docs::collections::Collection::new("documents", home);
+    let show = || ragon_docs::prompt::block(std::slice::from_ref(&collection), true);
+    assert!(show().contains("documents (being indexed)"));
+    let db = ragon_docs::config::db_path("documents");
+    let conn = ragon_docs::store::open_rw(&db).unwrap();
+    conn.execute_batch("ALTER TABLE documents RENAME TO saved_documents;")
+        .unwrap();
+    drop(conn);
+    let block = show();
+    assert!(block.contains("documents (index unreadable)"), "{block}");
+}
+
+#[test]
+fn search_embeds_before_locking_a_collection() {
+    use ragon_docs::embed::Embed;
+
+    struct WritesDuringEmbedding(PathBuf);
+    impl Embed for WritesDuringEmbedding {
+        fn dim(&self) -> usize {
+            1
+        }
+        fn name(&self) -> &str {
+            "test"
+        }
+        fn embed(&self, _: &str) -> anyhow::Result<Vec<f32>> {
+            let conn = rusqlite::Connection::open(&self.0)?;
+            conn.busy_timeout(Duration::ZERO)?;
+            conn.execute_batch("BEGIN EXCLUSIVE; ROLLBACK;")?;
+            Ok(vec![1.0])
+        }
+    }
+
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let db = ragon_docs::config::db_path("documents");
+    drop(ragon_docs::store::open_rw(&db).unwrap());
+    let mut searcher = Searcher::default();
+    searcher
+        .refresh(&[ragon_docs::collections::Collection::new("documents", home)])
+        .unwrap();
+    searcher
+        .search(
+            "kettle",
+            5,
+            &Filters::default(),
+            Some(&WritesDuringEmbedding(db)),
+            1.0,
+        )
+        .expect("a writer can acquire an exclusive lock during embedding");
+}
+
+#[test]
+fn search_releases_a_collection_before_waiting_for_the_next() {
+    use rusqlite::Connection;
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        static PROBE: RefCell<Option<Connection>> = const { RefCell::new(None) };
+        static EXCLUSIVE: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let first = ragon_docs::config::db_path("first");
+    let second = ragon_docs::config::db_path("second");
+    let probe = ragon_docs::store::open_rw(&first).unwrap();
+    probe.busy_timeout(Duration::ZERO).unwrap();
+    let writer = ragon_docs::store::open_rw(&second).unwrap();
+    let mut searcher = Searcher::default();
+    searcher
+        .refresh(&["first", "second"].map(|name| {
+            ragon_docs::collections::Collection::new(name, home.clone())
+        }))
+        .unwrap();
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    PROBE.with(|slot| slot.replace(Some(probe)));
+    searcher.opened()[1]
+        .conn
+        .busy_handler(Some(|_| {
+            PROBE.with(|slot| {
+                let probe = slot.borrow_mut().take().unwrap();
+                EXCLUSIVE.with(|status| {
+                    status.set(Some(probe.execute_batch("BEGIN EXCLUSIVE; ROLLBACK;").is_ok()));
+                });
+            });
+            false
+        }))
+        .unwrap();
+    let answer = searcher
+        .search("kettle", 5, &Filters::default(), None, 1.0)
+        .unwrap();
+    assert!(answer.notes.iter().any(|note| note.contains("second")));
+    assert_eq!(
+        EXCLUSIVE.with(|status| status.take()),
+        Some(true),
+        "the first database must be available while the second is busy"
     );
 }

@@ -2099,6 +2099,18 @@ mod tests {
         assert!(db.with_extension("db-journal").is_file());
     }
 
+    #[test]
+    fn a_failed_one_document_lookup_is_not_a_missing_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("docs/c.db");
+        let conn = store::open_rw(&db).unwrap();
+        assert!(single_document(&db).unwrap().is_none());
+        conn.execute_batch("ALTER TABLE documents RENAME TO saved_documents;")
+            .unwrap();
+        drop(conn);
+        assert!(single_document(&db).unwrap_err().to_string().contains("no such table"));
+    }
+
     const LOCK_LINE: &str = "1: FLOCK  ADVISORY  WRITE 1234 fd:01:5678 0 EOF\n";
 
     /// Feeds `lock_held_in` a read that shows the lock only from read number `from` (1-based).
