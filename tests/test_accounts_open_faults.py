@@ -35,9 +35,6 @@ def test_another_account_of_the_primarys_machine_goes_on_when_the_primary_is_bac
     assert waiting.ended(20), waiting.text()
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6969: Not signed in. Run ragon login."
-)
 def test_the_status_of_a_node_without_accounts_does_not_ask_for_a_sign_in(stack, claim):
     """`ragon login` cannot sign anybody in there, so the status must not send a person to it."""
     model = stack.enter_context(StandInModel())
