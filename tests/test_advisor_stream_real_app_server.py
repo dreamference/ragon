@@ -38,6 +38,7 @@ from tests.test_automation_run_one_real_app_server import StandIn, event
 from tests.test_heartbeat_real_app_server import RAGON, AppServer
 
 ADVICE = "Check the empty input first."
+PROMPT = "Add the flag."
 METADATA = {"verdict": "revise", "findings": [], "next_step": ""}
 WAIT_S = 30
 
@@ -48,12 +49,18 @@ pytestmark = [
 
 
 class Model(StandIn):
-    """Says that the work is done, which is what the Stop hook asks the pair about."""
+    """Changes a file and says that the work is done: the Stop hook asks the pair about both.
+
+    The Advisor reviews what changed since the turn began, so the change is made when the turn's own
+    request arrives: not before the session, and not for a background thread (tracker #6973).
+    """
 
     def do_POST(self) -> None:  # noqa: N802
         """Answers every request with the same message."""
-        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        self.server.bodies.append(body.decode())  # type: ignore[attr-defined]
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        self.server.bodies.append(body)  # type: ignore[attr-defined]
+        if PROMPT in body:
+            (self.server.work / "a.txt").write_text("after\n")  # type: ignore[attr-defined]
         text = {"type": "output_text", "text": "Done, the flag works.", "annotations": []}
         item = {"type": "message", "id": "msg-1", "role": "assistant", "content": [text]}
         usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
@@ -192,8 +199,8 @@ def set_up(folder: Path, url: str) -> None:
     (folder / "state.json").write_text(json.dumps(state))
 
 
-def changed_repository(work: Path) -> None:
-    """A repository with a change that is not committed: the Stop hook asks about nothing else."""
+def repository(work: Path) -> None:
+    """A repository with one committed file."""
     git = ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@t.t"]
     work.mkdir()
     # None of the account's settings, hooks or GIT_* variables (tracker #4007).
@@ -204,7 +211,6 @@ def changed_repository(work: Path) -> None:
     (work / "a.txt").write_text("before\n")
     run([*git, "add", "."])
     run([*git, "commit", "-qm", "init"])
-    (work / "a.txt").write_text("after\n")
 
 
 def test_the_scratch_repository_ignores_the_account_git_configuration(
@@ -221,20 +227,19 @@ def test_the_scratch_repository_ignores_the_account_git_configuration(
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "account.git"))
 
-    changed_repository(tmp_path / "work")
+    repository(tmp_path / "work")
 
     assert (tmp_path / "work" / ".git").is_dir() and not ran.exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6973: the words of a running consult do not arrive")
 @pytest.mark.parametrize("case", ["on", "stopped", "off"])
 def test_a_window_gets_the_words_of_the_running_consult(base: Path, case: str) -> None:
-    model = serve(Model, bodies=[])
+    model = serve(Model, bodies=[], work=base / "work")
     shown, stopped = threading.Event(), threading.Event()
     pair = serve(Pair, asked=[], shown=shown, stopped=stopped, hold=case == "stopped")
     home, work, config = base / "home", base / "work", base / "dreamference.toml"
     home.mkdir()
-    changed_repository(work)
+    repository(work)
     set_up(base / "setup", f"http://127.0.0.1:{pair.server_address[1]}")
     config.write_text("[features]\nadvisor_stream = true\n" if case != "off" else "")
     env = {
@@ -258,7 +263,7 @@ def test_a_window_gets_the_words_of_the_running_consult(base: Path, case: str) -
 
     with AppServer(RAGON, work, env) as server:
         thread = server.request("thread/start", {"cwd": str(work)})["thread"]["id"]
-        text = [{"type": "text", "text": "Add the flag."}]
+        text = [{"type": "text", "text": PROMPT}]
         turn = server.request("turn/start", {"threadId": thread, "input": text})["turn"]["id"]
         if case != "off":
             first = server.until("the first words", is_seen("advisor/progress", "turn/completed"))
@@ -266,7 +271,8 @@ def test_a_window_gets_the_words_of_the_running_consult(base: Path, case: str) -
             sent = first["params"]
             assert (sent["threadId"], sent["turnId"]) == (thread, turn)
             assert sent["text"] == ADVICE[:9]
-            assert "hook/completed" not in [message.get("method") for message in seen]
+            ended = [m["params"]["run"] for m in seen if m.get("method") == "hook/completed"]
+            assert "stop" not in [run["eventName"] for run in ended]
         if case == "stopped":
             server.request("turn/interrupt", {"threadId": thread, "turnId": turn})
             assert stopped.wait(WAIT_S), "the pair was not told to stop"
@@ -276,8 +282,8 @@ def test_a_window_gets_the_words_of_the_running_consult(base: Path, case: str) -
     progress = [m for m in seen if m.get("method") == "advisor/progress"]
     assert bool(progress) == (case == "on")
     assert pair.asked == [case == "on"]  # type: ignore[attr-defined]
-    # The revise answer went back to the model as a whole.
-    assert ADVICE in model.bodies[-1]  # type: ignore[attr-defined]
+    # The revise answer went back to the model as a whole; a background thread may have asked since.
+    assert any(ADVICE in body for body in model.bodies)  # type: ignore[attr-defined]
 
 
 class ByHand:
@@ -653,12 +659,12 @@ def test_an_answer_written_before_the_skip_or_the_time_limit_counts(
 
 def test_the_terminal_session_shows_the_arriving_advice_in_its_status_line(base: Path) -> None:
     pexpect, pyte = terminal_module("pexpect"), terminal_module("pyte")
-    model = serve(Model, bodies=[])
+    model = serve(Model, bodies=[], work=base / "work")
     shown = threading.Event()
     pair = serve(Pair, asked=[], shown=shown, stopped=threading.Event(), hold=False)
     home, work, config = base / "home", base / "work", base / "dreamference.toml"
     home.mkdir()
-    changed_repository(work)
+    repository(work)
     set_up(base / "setup", f"http://127.0.0.1:{pair.server_address[1]}")
     config.write_text("[features]\nadvisor_stream = true\n")
     (home / "config.toml").write_text(
@@ -694,7 +700,7 @@ def test_the_terminal_session_shows_the_arriving_advice_in_its_status_line(base:
     try:
         assert wait_for("\u203a", 120), text()
         wait_for("never shown", 3)  # feature flags load just after the composer appears
-        child.send("Add the flag.")
+        child.send(PROMPT)
         wait_for("never shown", 1)
         child.send("\r")
         # The pair holds the rest of its answer until `shown`, so only the first words can be on screen.
