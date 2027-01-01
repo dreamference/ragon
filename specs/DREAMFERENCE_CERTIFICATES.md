@@ -26,24 +26,24 @@ Two tables with the same ids. "None" and "nobody" are findings, not gaps in the 
 |---|---|---|---|---|---|
 | C-1 | **Cluster authority**: signs C-2 and C-3, and is what clients pin. Made by the root helper, `dreamference/vllm_server/host_root_helper.py:440` (`ca_init`); the key is readable by root only | itself | 3650 days (`host_root_helper.py:462`) | The same function issues it again **with the same key and name** when fewer than 1000 days are left (`host_root_helper.py:450`). Called from `NodeCertificate.ensure_primary` (`dreamference/node/node_certificate.py:320`) | Yes on nodes: a changed trust text is sent (`node_certificate.py:149`). Clients: see 2.2 |
 | C-2 | **Primary's door**, `primary.pem` | C-1 | 825 days (`host_root_helper.py:580`) | The open door looks every 12 hours (`dreamference/node/cluster_door.py:89`), renews under 60 days (`node_certificate.py:355`) | Yes, `dreamference/node/cluster_tls.py:152` |
-| C-3 | **Node link**, `node.pem` on each paired node | C-1 | 825 days (same line as C-2) | The primary, daily at 05:23 UTC (`dreamference/node/cluster_certificate_timer.py:45`), under 60 days (`node_certificate.py:277`), **over the pairing's SSH**, which does not need the old certificate. Installed by `dreamference/node/node_certificate_receiver.py:158`; on Windows and macOS `ragon-rs/remote-node/src/cluster_certificate.rs:174` | Yes, `cluster_tls.py:99`, `ragon-rs/remote-node/src/cluster_port.rs:45` |
+| C-3 | **Node link**, `node.pem` on each paired node | C-1 | 825 days (same line as C-2) | The primary, daily at 05:23 UTC (`dreamference/node/cluster_certificate_timer.py:45`), under 60 days (`node_certificate.py:277`), **over the pairing's SSH**, which does not need the old certificate. Installed by `dreamference/node/node_certificate_receiver.py:158`; on Windows and macOS `ragon-rs/remote-node/src/cluster_certificate.rs:359` | Yes, `cluster_tls.py:99`, `ragon-rs/remote-node/src/cluster_port.rs:45` |
 | C-4 | **Node authority** ("Ragon node CA"): signs C-5 | itself | 3650 days (`dreamference/vllm_server/model_gate_tls.py:35`, `ragon-rs/web/src/node_tls.rs:31`) | **Nobody.** Made once, never again | No |
 | C-5 | **Node's own HTTPS**: the model gate and the web page on the LAN | C-4 | 825 days (`model_gate_tls.py:36`, `node_tls.rs:32`) | Under 30 days (`model_gate_tls.py:38`, `node_tls.rs:34`), but **only when something starts**: the gate (`dreamference/vllm_server/model_gate.py:610`), `dreamference/node/node_admin_runtime.py:305`, remote setup, or `ragon web` (`ragon-rs/web/src/cli.rs:1503`). No timer | Gate: yes, once staged (`model_gate.py:984`). Web page: no, read once (`ragon-rs/web/src/tls.rs:41`, #5807) |
 | C-6 | **Remote-access authority**: signs C-7 and C-8 | itself | 3650 days (`dreamference/remote/remote_certificate_authority.py:38`, `ragon-rs/remote-node/src/ca.rs:49`) | **Nobody.** `rotate` makes a new key, and every client must join again | No |
 | C-7 | **Control plane**, private form | C-6 | 825 days (`remote_certificate_authority.py:40`, `ca.rs:51`) | **Nobody after setup** (`dreamference/remote/remote_access.py:461`, `ragon-rs/src/remote_setup.rs:273`). Status warns under 30 days (`remote_access.py:965`, `ragon-rs/remote-node/src/status.rs:22`) | No |
 | C-8 | **Relay**, private form | C-6 | 825 days (as C-7) | **Nobody after setup** (`dreamference/remote/remote_relay_certificate.py:281`) | No |
-| C-9 | **Matrix authority**: signs C-10; the phone installs it | itself | 3650 days, inherited from C-6's class (`dreamference/chat/matrix_certificate_authority.py`) | **Nobody** | No |
-| C-10 | **Matrix homeserver** | C-9 | 825 days | Linux: under 60 days, but only when the setup runs again (`dreamference/chat/matrix_homeserver.py:288`). Windows and macOS: the program expects `tls.crt` and `tls.key` (`ragon-rs/chat/src/matrix_node.rs:78`) and **no maker was found** | No: its TLS unit restarts |
+| C-9 | **Matrix authority**: signs C-10; the phone installs it | itself | 3650 days, inherited from C-6's class (`dreamference/chat/matrix_certificate_authority.py:30`) | **Nobody** | No |
+| C-10 | **Matrix homeserver** | C-9 | 825 days, inherited (`remote_certificate_authority.py:40`) | Linux: under 60 days, but only when the setup runs again (`dreamference/chat/matrix_homeserver.py:288`). Windows and macOS: the program expects `tls.crt` and `tls.key` (`ragon-rs/chat/src/matrix_node.rs:78`) and **no maker was found** | No: its TLS unit restarts |
 | C-11 | **Control plane, public form** | public ACME authority | set by the authority, 90 days today | Linux: daily timer, under 30 days (`dreamference/remote/remote_public_certificate.py:483`, `dreamference/remote/remote_settings.py:76`). Windows and macOS: the code is there (`ragon-rs/remote-node/src/public_cert.rs:734`) but **no caller was found** (read, not run) | The control plane restarts; open tunnels carry on |
 | C-12 | **Relay, public form** | public ACME authority | as C-11 | The same daily timer (`remote_relay_certificate.py:294`), then copied to the relay box (`:205`) | On the box, by its install step |
 | C-13 | **Messenger hooks** | public ACME authority | as C-11 | The same daily timer (`dreamference/remote/remote_hooks.py:1463`) | Yes, `ragon-rs/chat/src/hooks.rs:332` |
-| C-14 | **Public page and public door**, and the Forge's public name (#5399) when it gets one | public ACME authority | as C-11 | Every 6 hours (`dreamference/remote/remote_public_web_timer.py:75`), when a third of the life is left (`dreamference/remote/remote_public_web_rules.py:42`) | Yes, `ragon-rs/web/src/public_cert.rs` (`CertStore`) |
+| C-14 | **Public page and public door**, and the Forge's public name (#5399) when it gets one | public ACME authority | as C-11 | Every 6 hours (`dreamference/remote/remote_public_web_timer.py:75`), when a third of the life is left (`dreamference/remote/remote_public_web_rules.py:42`) | Yes, `ragon-rs/web/src/public_cert.rs:197` |
 | C-15 | **Subdomain name service** | whoever runs the service supplies the pair | theirs | The operator. The service reads it once (`ragon-rs/names/src/tls.rs:18`); `docs/dev/names.md:28`: "A renewed certificate needs a restart" | No |
 | C-16 | **Enrolment window**: one pairing | itself | minutes (`dreamference/remote/remote_enrolment.py:117`); Rust `ragon-rs/src/remote_enrol.rs:166` uses the library's dates, 1975 to 4096 | Not needed: a new one for each window | n/a |
 | C-17 | **Desktop app's local address** | itself | 1975 to 4096, in memory (`ragon-rs/web/src/tls.rs:108`) | Not needed: a new one at each start | n/a |
 | C-18 | **Advisor stages** of two nodes | itself | 2020 to 2120 (`dreamference/advisor/stage_hello.py:35`) | Not needed: only the key is compared | n/a |
 | C-19 | **Backup opener**: what a backup is encrypted to | itself | 36500 days (`dreamference/admin/backup_authority.py:32`) | Not needed: made again with each passphrase | n/a |
-| C-20 | **Sandbox network proxy's authority** (Codex) | itself | the library's dates; lives in the process (`codex-rs/network-proxy/src/certs.rs:784`) | Not needed: a new one at each start | n/a |
+| C-20 | **Sandbox network proxy's authority** (Codex) | itself | the library's dates; lives in the process (`codex-rs/network-proxy/src/certs.rs:784` at the pinned Codex 064c6b8c) | Not needed: a new one at each start | n/a |
 | C-21 | **Sandbox network proxy, one for each host** (Codex) | C-20 | as C-20 (`certs.rs:222`) | Not needed | n/a |
 
 Two things that are not certificates and follow the same law:
@@ -59,14 +59,14 @@ Two things that are not certificates and follow the same law:
 
 | Id | Who must trust a new one | The user today, when it is not renewed | Clock test today | Missing |
 |---|---|---|---|---|
-| C-1 | Nodes: sent to them. The launcher: `~/.ragon/nodes/<id>/ca.pem`, compared **as text** (`ragon-rs/src/auth/pin.rs:135`, `:354`; `dreamference/node/node_admin_runtime.py:397`), and a sign-in is bound to the SHA-256 of its text (`ragon-rs/src/auth/prove.rs:89`, `:110`). So the same authority with new dates reads as a replaced primary (#7209; read, not run). Outside our reach: files a user exported, environment lines, browsers and system stores that hold the old copy | The client asks whether to trust the primary again | `tests/test_cluster_certificates.py:681` covers what it signed, not clients | 30 years; comparison by key; a client test |
+| C-1 | Nodes: sent to them. The launcher: `~/.ragon/nodes/<id>/ca.pem`, compared **as text** (`ragon-rs/src/auth/pin.rs:135`, `:354`; `dreamference/node/node_admin_runtime.py:397`), and a sign-in is bound to the SHA-256 of its text (`ragon-rs/src/auth/prove.rs:89`, `:110`). So the same authority with new dates reads as a replaced primary (#7209; read, not run). Outside our reach: files a user exported and environment lines (`desktop/ui/src/admin/pages/nodes/authority/trust-lines.json:3`, `dreamference/accounts/accounts_admin.py:632`), and user stores (`pin.rs:623`, `desktop/electron/windows/installer.nsi:165`) | The client asks whether to trust the primary again | `tests/test_cluster_certificates.py:681` covers what it signed, not clients | 30 years; comparison by key; a client test |
 | C-2 | Nobody: C-1 is trusted | Door does not open | none | the test |
 | C-3 | Nobody | That node's link stops; `ragon-admin node certificates` names it | `tests/test_cluster_certificates.py:726` covers renewal when due, not after the end | the test past the end |
-| C-4 | Clients that pin it, user trust stores, the Forge's container | Tools that check an authority's own end refuse the node | none | renewal, 30 years (owner, §7.1), the test |
+| C-4 | Clients that pin it, user trust stores (`pin.rs:623`), the Forge's container (`dreamference/forge/forge_oauth_client.py:56`) | Tools that check an authority's own end refuse the node | none | renewal, 30 years (owner, §7.1), the test |
 | C-5 | Nobody: C-4 is trusted | A node that runs for more than 825 days without a restart of the gate serves an ended certificate | `ragon-rs/web/src/node_tls.rs:288` covers "due", not a running node | a daily run, live reload of the page |
-| C-6 | Every remote client's system store, written when it joined | No remote client connects | none | renewal with the same key, the test |
+| C-6 | Every remote client's system store, written when it joined (`dreamference/remote/remote_join_script.py:126`, `dreamference/remote/remote_node_peer.py:152`, `ragon-rs/src/remote_ca_entry.rs:91`) | No remote client connects | none | renewal with the same key, the test |
 | C-7, C-8 | Nobody: C-6 is trusted | Remote access stops after 825 days | none | a daily run |
-| C-9 | The phone, by hand | Element on the phone refuses the server | none | renewal with the same key |
+| C-9 | The phone, by hand: it is given `ca.crt` (`matrix_certificate_authority.py`) | Element on the phone refuses the server | none | renewal with the same key |
 | C-10 | Nobody | The same | none | a daily run; a maker on Windows and macOS |
 | C-11, C-12, C-13 | Nobody: public authority | Remote access, relay or webhooks stop | none past the end; renewal itself is tested against a test authority (`tests/test_remote_public_certificate.py:1095`) | the warnings of §3.5; the Windows and macOS caller |
 | C-14 | Nobody | The page keeps serving the ended certificate and says so (PUBLIC_WEB PW-24) | `tests/test_remote_public_web_certificate.py:363` covers serving and the notice, `:396` the recovery | the schedule of §3.5 |
@@ -119,27 +119,29 @@ Each names its test (`CT-n`, §3.8).
 - **CR-10. A member whose primary renewed** gets the new trust text at the next daily run. Until then the old one still works, because the key is the same. [CT-2]
 - **CR-11. Two at once.** One lock for each certificate's folder, shared by the Python and the Rust maker: both use `.local/share/dreamference/tls`, and today only the Rust one takes the lock (`node_tls.rs:66`). The second one reads again after it has the lock and does nothing if the work is done. [CT-8]
 - **CR-12. Half-written.** Key and certificate change as one: both are written beside the old ones, flushed, checked against each other, and then put in place. A stop at any point leaves a pair that fits. At the next look, a pair that does not fit counts as due. [CT-9]
-- **CR-13. Full disk.** A renewal that cannot write leaves the certificate in use untouched, counts as failed (CR-19) and is tried again at the next look. A node that has a working certificate never goes back to serving without one because a renewal failed (`model_gate.py:984` has that path today). [CT-9]
+- **CR-13. Full disk.** A renewal that cannot write leaves the certificate in use untouched, counts as failed (CR-19) and is tried again at the next look. A node that has a working certificate never goes back to serving without one because a renewal failed (`model_gate.py:984` removes the staged pair today). Clients do not follow it to plain HTTP (AUTH §6), so they are cut off. [CT-9]
 - **CR-14. Wrong clock.** A certificate starts one day before it is made (C-1 to C-3 do). One whose start is in the future is due. If the clock reads earlier than the build date of the program, nothing is renewed and the warning names the clock, not the certificate. [CT-10]
 - **CR-15. Restored backup.** After a restore every certificate in §2.1 is looked at before its service opens, and one that is ended, due or does not fit its authority is made again. Age is read from the certificate, never from the file's date: a restore gives old files a new date. [CT-11]
 - **CR-16. Old versions in the cluster.** A node or client of an older version keeps working with a renewed certificate. Clients up to the version before CR-17 ask their user once if an authority is issued again; so issuing one again early (way B of §6) has that price while such clients are in use. [CT-12]
 
 ### 3.3 Pinned certificates
 
-- **CR-17. An authority is its key.** A client that holds a pin compares name and public key and checks that the new certificate is signed with that key. If all three hold, it stores the new text and asks nothing. Another key is a replaced primary, and the client asks, as today. The same rule holds everywhere a pin is compared: `pin.rs`, `ragon-rs/src/auth/prove.rs`, `ragon-rs/src/auth/mod.rs`, `node_admin_runtime.py:397` (#7209). A sign-in that is bound to the old text's SHA-256 is bound again to the new one in the same step, so nobody signs in again. The short fingerprint a user sees is taken from the certificate and changes with it; the client says nothing about that, and Admin shows the new one (§7.1, Q-9). [CT-2]
-- **CR-18. Copies we wrote, we replace.** Where Ragon put an authority into a user's or system's trust store, the client puts the new one there. Where that needs an administrator's password, or where the user copied the file (a phone, another tool), the warning of §3.5 names the place, starting one year before the old copy ends. [CT-13]
+- **CR-17. An authority is its key.** A client that holds a pin compares name and public key and checks that the new certificate is signed with that key. Everything else in it must be equal too: that it is an authority, its path length, the names it is limited to, its key usage. Only the dates and the serial number may differ. A copy with a wider permission is another authority, whoever signed it; the remote-access authority is limited to its own names, and that limit must not be lost this way. If all of this holds, the client stores the new text and asks nothing. Another key is a replaced primary, and the client asks, as today. The same rule holds everywhere a pin is compared: `pin.rs`, `ragon-rs/src/auth/prove.rs`, `ragon-rs/src/auth/mod.rs`, `node_admin_runtime.py:397` (#7209). A sign-in that is bound to the old text's SHA-256 is bound again to the new one in the same step, so nobody signs in again. The short fingerprint a user sees is taken from the certificate and changes with it; the client says nothing about that, and Admin shows the new one (§7.1, Q-9). [CT-2]
+- **CR-18. Copies we wrote, we replace.** Where Ragon put an authority into a user's or system's trust store, the client puts the new one there, after the same comparison as in CR-17. Where that needs an administrator's password, or where the user copied the file (a phone, another tool), the warning of §3.5 names the place, starting one year before the old copy ends. [CT-13]
 
 ### 3.4 No network, and air-gapped
 
-- **CR-28.** C-1 to C-10 need no internet and renew in air-gapped mode as always. C-11 to C-14 need their authority. In air-gapped mode no order is sent; the public entrances are closed in that mode, and Admin says that the certificate will be renewed when the mode is switched off. Without network each look tries again. [CT-14]
+- **CR-28. Private ones always, public ones as far as the mode allows.** C-1 to C-10 need no internet and renew in air-gapped mode as always. C-11 to C-14 need their authority; without network each look tries again and CR-20 warns. In air-gapped mode:
+  - **The page (C-14)** sends no order, as today (`dreamference/remote/remote_public_web_certificate.py:88`), and its public listener is closed (PUBLIC_WEB PW-55). Admin says that the certificate is renewed when the mode is switched off. When it is, renewal comes before the listener opens.
+  - **Remote access and hooks (C-11 to C-13)** stay open in that mode: "`/airgapped on` does nothing to the tunnel" (REMOTE_ACCESS line 173). Their renewal does not look at the mode today, so it goes on. Whether that is right is Q-10. [CT-14]
 
 ### 3.5 The warning
 
 - **CR-19. A failed renewal is tried again the same day.** For a public certificate the second order is a fresh one, without the `replaces` hint. [CT-15]
-- **CR-20. Who is told, and when.** If that fails too, Admin and the phone bridges say so once a day from 21 days before the end, and once an hour in the last 3 days. After a success the warning goes away by itself. [CT-15]
+- **CR-20. Who is told, and when.** If that fails too, Admin and the phone bridges say so once a day from 21 days before the end, and once an hour in the last 3 days. After the end it says once a day that the service has stopped (or, for the page, that it serves an ended certificate), as PW-24 does. After a success the warning goes away by itself. [CT-15]
 - **CR-21. What it says.** Which service stops, on which day, why renewal failed, and what happens next by itself. If a person can help, the one thing to do. Example: "Remote access stops on 14 March. The certificate authority cannot be reached. Ragon tries again every day; check this machine's internet connection." [CT-15]
 - **CR-22. Through the product.** The warning uses the node's notice store, which Admin and the bridges read (#6898), not a program that may not be there. [CT-15]
-- **CR-23. Status lists all of them.** `ragon-admin` status and the Admin page show each certificate of §2.1 that has an end, with its end and its last failure. Today's list has five (`dreamference/remote/remote_certificate_inventory.py:21`). [CT-16]
+- **CR-23. Status lists all of them.** ADMIN_UI RQ-56.1 already asks for "every certificate with expiry and fingerprint". Every means each certificate of §2.1 that has an end, with its last failure; `ragon-admin` prints the same list. Today's list has five (`dreamference/remote/remote_certificate_inventory.py:21`). [CT-16]
 
 ### 3.6 The management token (T-1)
 
@@ -162,13 +164,13 @@ A **clock test** passes a later time to the maker or to the check; it never chan
 
 | Test | File | Shows |
 |---|---|---|
-| CT-1 | `tests/test_cluster_authority_life.py` | 30 years; issued again with the same key; what it signs never ends later |
-| CT-2 | `ragon-rs/src/auth/pin.rs::a_reissued_authority_with_the_same_key_is_no_change`, `tests/test_authority_same_key.py` | Same key and name: no question, new text stored. Same name, other key: question. An old leaf verifies under the new text |
+| CT-1 | `tests/test_certificate_authority_life.py` | 30 years; issued again with the same key; what it signs never ends later |
+| CT-2 | `ragon-rs/src/auth/pin.rs::a_reissued_authority_with_the_same_key_is_no_change`, `tests/test_certificate_same_key.py` | Same key and name: no question, new text stored. Same name, other key: question. An old leaf verifies under the new text |
 | CT-3 | `tests/test_certificate_clock_node.py` (C-5), `_remote.py` (C-6 to C-8), `_matrix.py` (C-9, C-10), `_public.py` (C-11 to C-14), and a test in `ragon-rs/web/src/node_tls.rs` and `ragon-rs/remote-node/src/ca.rs` | Clock past the end, daily run, a connection works |
-| CT-4 | `tests/test_remote_daily_run.py` | Remote access without a public name has the timer |
+| CT-4 | `tests/test_certificate_remote_run.py` | Remote access without a public name has the timer |
 | CT-5 | `tests/test_certificate_live_reload.py`, `ragon-rs/web/src/tls.rs` | A connection opened before the change still answers; a new one sees the new certificate |
 | CT-6 | `tests/test_certificate_after_2049.py` and its run script | `openssl`, Python, rustls, the desktop app and macOS 12.3 read an end in 2057 |
-| CT-7 | `tests/test_cluster_certificate_clock.py` | Node off for 900 days, then primary off for 900 days: linked again with no command |
+| CT-7 | `tests/test_certificate_clock_cluster.py` | Node off for 900 days, then primary off for 900 days: linked again with no command |
 | CT-8 | `tests/test_certificate_two_at_once.py`, `ragon-rs/web/src/node_tls.rs` | Python and Rust start together: one certificate, both use it |
 | CT-9 | `tests/test_certificate_interrupted.py` (C-5), then one case for each other row in step 18 | A stop after each write, and a disk that refuses each write: the old pair still serves |
 | CT-10 | `tests/test_certificate_wrong_clock.py` | Clock far ahead and then right again; clock before the build date |
@@ -178,7 +180,7 @@ A **clock test** passes a later time to the maker or to the check; it never chan
 | CT-14 | `tests/test_certificate_airgapped.py` | No order is sent; private ones renew |
 | CT-15 | `tests/test_certificate_warning.py` | With a stand-in authority that refuses: second order, 21 days, 3 days, success clears it |
 | CT-16 | `tests/test_remote_certificate_inventory.py` | The list equals the registry's rows that have an end |
-| CT-17 | `tests/test_remote_token_clock.py`, `ragon-rs/remote-node/src/management.rs` | Renewed at 90 days; full disk keeps the old token; ended token recovered |
+| CT-17 | `tests/test_certificate_clock_token.py`, `ragon-rs/remote-node/src/management.rs` | Renewed at 90 days; full disk keeps the old token; ended token recovered |
 | CT-18 | `tests/test_certificate_endless.py` and one test beside each Rust maker | Opens 40 years ahead |
 | CT-19 | `tests/test_certificate_registry.py` | §4 |
 
@@ -232,21 +234,21 @@ Each lands alone with its tests. Size: S under 150 lines, M under 500, L more. "
 
 | Step | What | Requirements | Files | Tests | Size | After |
 |---|---|---|---|---|---|---|
-| 1 | Registry and its test, with `owed` entries | §4 | `tests/certificates/`, `tests/test_certificate_registry.py`, one CODEOWNERS pattern for `tests/test_certificate_*.py` | CT-19 | M | - |
+| 1 | Registry and its test, with `owed` entries | §4 | `tests/certificates/`, `tests/test_certificate_registry.py`, the CODEOWNERS lines for every new file of this list (`tests/certificates/`, `tests/test_certificate_*.py`, `dreamference/node/certificate_*.py`), so that no later step edits it | CT-19 | M | - |
 | 2 | Pins compare keys, launcher (#7209) | CR-17, CR-18 | `ragon-rs/src/auth/pin.rs`, `prove.rs`, `mod.rs` | CT-2, CT-13 | M | - |
-| 3 | Pins compare keys, node | CR-17 | `node_admin_runtime.py`, one shared comparison in `dreamference/node/authority_identity.py` | CT-2 | S | - |
+| 3 | Pins compare keys, node | CR-17 | `node_admin_runtime.py`, one shared comparison in `dreamference/node/certificate_identity.py` (new) | CT-2 | S | - |
 | 4 | Cluster authority 30 years for new clusters; nothing outlives it | CR-1 to CR-3 | `host_root_helper.py` | CT-1 | S | - |
 | 5 | Door and link past their end; clock argument | CR-4, CR-8 to CR-10, CR-14 | `node_certificate.py`, `node_certificate_receiver.py`, `cluster_door.py` | CT-7, CT-10 | M | - |
 | 6 | Node authority and its certificate, Python: lock, pair as one, same key again, keep what works | CR-2, CR-3, CR-11 to CR-14 | `model_gate_tls.py`, `model_gate.py` | CT-8, CT-9 | M | - |
 | 7 | The same in Rust, with a look every 12 hours inside `ragon web` | CR-2, CR-4, CR-11, CR-12 | `ragon-rs/web/src/node_tls.rs`, `cli.rs` | CT-3, CT-8 | M | 6, #5807 |
-| 8 | One daily run on each Linux node for C-5 and C-10, with `ragon-admin certificates renew` | CR-4, CR-28 | `dreamference/node/certificate_run.py`, `certificate_run_timer.py` (new), the command's table | CT-3, CT-14 | M | 6 |
+| 8 | One daily run on each Linux node for C-5 and C-10, with `ragon-admin certificates renew` | CR-4, CR-28 | `dreamference/node/certificate_run.py`, `certificate_run_timer.py` (new), `dreamference/cli/dreamference_cli_controller.py`, `specs/DREAMFERENCE_CLI.md` | CT-3, CT-14 | M | 6 |
 | 9 | Remote access, Linux: C-6 again with the same key, C-7 and C-8 in the daily run, run without a public name | CR-2, CR-4, CR-5, CR-18 | `remote_certificate_authority.py`, `remote_relay_certificate.py`, `remote_access.py` | CT-3, CT-4 | M | #4893, #5708 |
 | 10 | Remote access, Windows and macOS: the same, and a caller for the public renewal | CR-2, CR-4, CR-5, CR-18 | `ragon-rs/remote-node/src/ca.rs`, `public_cert_task.rs`, `status.rs`, `ragon-rs/src/remote_setup.rs` | CT-3, CT-4 | L | #4893 |
 | 11 | Matrix: authority again with the same key, leaf in the daily run, a maker on Windows and macOS | CR-2, CR-4 | `matrix_certificate_authority.py`, `matrix_homeserver.py`, `ragon-rs/chat/src/matrix_node.rs` | CT-3 | M | 8, 9, #6898 |
 | 12 | Token: end from the control plane, write before delete, recovery. Starts with the proof that recovery can work | CR-24 to CR-27 | `remote_control_plane.py`, `remote_access.py`, `ragon-rs/remote-node/src/management.rs` | CT-17 | M | 9 |
 | 13 | One warning for all: schedule, text, notice store; the page's 14 days as the owner decides | CR-19 to CR-22 | `dreamference/node/certificate_notice.py` (new), `cluster_certificate_timer.py`, `remote_public_certificate.py`, `remote_public_web_rules.py`, `remote_public_web_timer.py` | CT-15 | M | 5, 8, #5708, #6898 |
 | 14 | Name service reads a new pair without a restart | CR-6 | `ragon-rs/names/src/tls.rs`, `main.rs`, `docs/dev/names.md` | CT-5 | S | - |
-| 15 | Status and Admin list every certificate | CR-23 | `remote_certificate_inventory.py`, the Admin page's table | CT-16 | M | 9, 11, 13 |
+| 15 | Status and Admin list every certificate | CR-23 | `remote_certificate_inventory.py`, `ragon-rs/remote-node/src/inventory.rs`, `dreamference/admin/runner.py` | CT-16 | M | 9, 11, 13 |
 | 16 | Endless ones set their own dates; dates after 2049 | CR-7, CR-29 | `ragon-rs/src/remote_enrol.rs`, `ragon-rs/web/src/tls.rs`, tests for the rest | CT-6, CT-18 | S | #5807 |
 | 17 | After a restore every certificate is looked at before its service opens | CR-15 | `dreamference/admin/backups.py`, `backup_authority.py` | CT-11 | S | 6, 8, 9, 11, 12 |
 | 18 | The gate: old versions and interruption across the product; the `owed` list removed; user guide | CR-12, CR-13, CR-16, §4 | tests, `docs/` | CT-9, CT-12, CT-19 | M | all |
@@ -284,6 +286,7 @@ Nothing here is resolved. Each has a recommendation where there is one.
 | Q-7 | Do certificates that cannot end in use need a test? The law says each certificate | A small one, as in §3.7 |
 | Q-8 | The phone must install a new Matrix authority by hand once its old copy ends, and so must tools that hold an exported file. "No user is asked to act" cannot hold there. Accept a warning one year before? | Yes |
 | Q-9 | The short fingerprint that a user confirms once is taken from the certificate, so it changes when the same authority is issued again, although nothing is wrong. Keep it, or take it from the key? | Keep it. The client compares keys; the text a user confirmed is not asked about again |
+| Q-10 | In air-gapped mode remote access stays open. May its public certificates be renewed in that mode, as they are today, although that is a call to the internet? | Yes, for as long as the tunnel itself stays open in that mode |
 
 ### 7.2 Differences from other specs
 
@@ -307,5 +310,6 @@ Nothing here is resolved. Each has a recommendation where there is one.
 | D-16 | MONITORING (lines 247 to 249): the node's CA is a warning "within 60 days" and critical "within 14 days"; issued and public certificates "within 21 days" and "within 7 days". Line 474: "at 20 days it is in the digest only" | 21 days daily and 3 days hourly, for each of them; at 20 days it is a message, not only a line in the digest (Q-6) |
 | D-17 | FLEET_MONITORING (5.6): critical "within 7 days of expiry, or expired", warning "within 14 days" | As D-16 |
 | D-18 | ADMIN_UI (line 63): "certificate expiring within 14 days" | As D-16 |
-| D-19 | FRONTDOOR R35: "The primary issues the node's certificate at pairing."; R39: "Pairing also issues the certificate." | Kept. New: the primary also renews it, and nobody pairs again because of an ended certificate |
-| D-20 | FRONTDOOR R37: "The certificate authority's key is on the primary in a file that only root can read. It is part of the backup." | Kept. New: after a restore old certificates are made again before the services open (CR-15) |
+| D-19 | REMOTE_ACCESS (lines 22 and 55): "The node makes a private CA once"; "made once by `remote setup`" | Issued again with the same key, name and limits before its end (CR-2, CR-17). `--narrow-ca` and `rotate`, which make another one, are not changed |
+| D-20 | FRONTDOOR R35: "The primary issues the node's certificate at pairing."; R39: "Pairing also issues the certificate." | Kept. New: the primary also renews it, and nobody pairs again because of an ended certificate |
+| D-21 | FRONTDOOR R37: "The certificate authority's key is on the primary in a file that only root can read. It is part of the backup." | Kept. New: after a restore old certificates are made again before the services open (CR-15) |
