@@ -236,11 +236,13 @@ impl FileSink {
                 return Ok(true);
             }
             // Asked before the previous log is compressed: a handle that keeps the live one in place can
-            // stay open for long (tracker #6601).
+            // stay open for long. Ours stays until the live one has its new name, so that no such handle
+            // can come in between (tracker #6601).
             #[cfg(windows)]
-            if held_in_place(&current) {
-                return Ok(false);
-            }
+            let _held = match hold(&current) {
+                Err(error) if refused(&error) => return Ok(false),
+                held => held.ok(),
+            };
             let plain = self.numbered(1, false);
             let has_plain = plain.try_exists()?;
             if has_plain {
@@ -249,7 +251,7 @@ impl FileSink {
             }
             if let Err(error) = fs::rename(&current, &plain) {
                 if has_plain {
-                    fs::remove_file(&pending)?;
+                    let _ = fs::remove_file(&pending);
                 }
                 #[cfg(windows)]
                 if refused(&error) {
@@ -296,12 +298,13 @@ fn refused(error: &io::Error) -> bool {
     matches!(error.raw_os_error().map(|code| code as u32), Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED))
 }
 
-/// Whether another handle keeps `file` from being renamed: a rename opens it for the same access.
+/// Opens `file` for the access a rename needs. This is refused while another handle does not share it, and
+/// while it is open Windows refuses every new handle that does not.
 #[cfg(windows)]
-fn held_in_place(file: &Path) -> bool {
+fn hold(file: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::DELETE;
-    OpenOptions::new().access_mode(DELETE).open(file).is_err_and(|error| refused(&error))
+    OpenOptions::new().access_mode(DELETE).open(file)
 }
 
 fn make_dir(dir: &Path) -> io::Result<()> {

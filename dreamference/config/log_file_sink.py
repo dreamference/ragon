@@ -30,8 +30,11 @@ TELEMETRY_RECORD_MAX_BYTES: Final[int] = 4 * 1024
 REOPEN_CHECK_S: Final[float] = 1.0
 WINDOWS_OS_NAME: Final[str] = "nt"
 WIN_APPEND_ACCESS: Final[int] = 0x00100004
+WIN_DELETE_ACCESS: Final[int] = 0x00010000
 WIN_SHARE_ALL: Final[int] = 0x07
+WIN_OPEN_EXISTING: Final[int] = 3
 WIN_OPEN_ALWAYS: Final[int] = 4
+WIN_REFUSED: Final[tuple[int, int]] = (5, 32)  # access denied, sharing violation
 WIN_ATTR_NORMAL: Final[int] = 0x80
 
 
@@ -121,8 +124,9 @@ class LogFileSink:
         self._fd: int | None = None
         self._identity: tuple[int, int] | None = None
         self._checked = 0.0
+        self._rotation_tried: float | None = None
 
-    def _open_windows(self) -> int:
+    def _open_windows(self, access: int = WIN_APPEND_ACCESS, mode: int = WIN_OPEN_ALWAYS) -> int:
         from ctypes import wintypes
 
         assert msvcrt is not None
@@ -140,17 +144,18 @@ class LogFileSink:
         k32.CreateFileW.restype = wintypes.HANDLE
         handle = k32.CreateFileW(
             str(self.path),
-            WIN_APPEND_ACCESS,
+            access,
             WIN_SHARE_ALL,
             None,
-            WIN_OPEN_ALWAYS,
+            mode,
             WIN_ATTR_NORMAL,
             None,
         )
         invalid = ctypes.c_void_p(-1).value
         if not handle or handle == invalid:
-            last_err = ctypes.get_last_error  # type: ignore[attr-defined]
-            raise OSError(last_err(), f"CreateFileW failed: {self.path}")
+            code = ctypes.get_last_error()  # type: ignore[attr-defined]
+            kind = PermissionError if code in WIN_REFUSED else OSError
+            raise kind(code, f"CreateFileW failed: {self.path}")
         open_osf = msvcrt.open_osfhandle  # type: ignore[attr-defined]
         return int(open_osf(handle, os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0)))
 
@@ -201,8 +206,13 @@ class LogFileSink:
         self._checked = now if self._fd is not None else self._checked
         assert self._fd is not None
         os.write(self._fd, (line + "\n").encode("utf-8", "replace"))
-        if os.fstat(self._fd).st_size >= self.max_bytes:
-            self.rotate()
+        # A rotation that was delayed is tried again after a second, not at every line.
+        tried = self._rotation_tried
+        waits = tried is not None and 0 <= now - tried < REOPEN_CHECK_S
+        if os.fstat(self._fd).st_size >= self.max_bytes and not waits:
+            self._rotation_tried = now
+            if self.rotate():
+                self._rotation_tried = None
 
     def _own(self, suffix: str) -> Path:
         return self.directory / f"{self.component}.{suffix}"
@@ -216,7 +226,8 @@ class LogFileSink:
     def rotate(self) -> bool:
         """Rotate under the lock; return whether this process did it.
 
-        False too while the new archive cannot be put in place: it is kept and tried again.
+        False too while the live file cannot be moved, which a reader on Windows can cause, and while
+        the new archive cannot be put in place: it is kept and tried again.
         """
         lock_fd = os.open(self.directory / f"{self.component}.lock", os.O_RDWR | os.O_CREAT, 0o600)
         with os.fdopen(lock_fd, "r+b") as lock:
@@ -232,7 +243,11 @@ class LogFileSink:
                     return False
                 if os.name == WINDOWS_OS_NAME:
                     self.close()
-                self._shift()
+                try:
+                    self._shift()
+                except PermissionError:
+                    self._open()
+                    return False
                 self._open()
                 return not self._own("rotation.pending").exists()
             finally:
@@ -244,6 +259,18 @@ class LogFileSink:
                 self._own(f"{number}.log.gz").replace(self._own(f"{number + 1}.log.gz"))
 
     def _stage_and_move_live(self, pending: Path) -> None:
+        if os.name != WINDOWS_OS_NAME or not self._own("1.log").exists():
+            self._stage_and_rename(pending)
+            return
+        # Opened as a rename does, before the previous log is compressed, and kept until the live one has
+        # its new name: a reader that does not share this is refused meanwhile (tracker #6601).
+        held = self._open_windows(WIN_DELETE_ACCESS, WIN_OPEN_EXISTING)
+        try:
+            self._stage_and_rename(pending)
+        finally:
+            os.close(held)
+
+    def _stage_and_rename(self, pending: Path) -> None:
         plain = self._own("1.log")
         temporary = self._own("2.log.gz.tmp")
         has_plain = plain.exists()
@@ -259,7 +286,8 @@ class LogFileSink:
             self.path.replace(plain)
         except OSError:
             if has_plain:
-                pending.unlink()
+                with suppress(OSError):
+                    pending.unlink()
             raise
 
     def _shift(self) -> None:
