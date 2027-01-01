@@ -175,3 +175,101 @@ it("reads the offer with care", () => {
   expect(parseRollbackOffer({ rollback: { ...kept, model_loads: undefined } })!.modelLoads).toBe(true);
   expect(versionNames({ id: "a", version: "1" }, { id: "b", version: "1" })).toEqual(["a", "b"]);
 });
+
+type Sent = { type: string; action?: string; inputs?: unknown; stepUp?: string };
+
+/** The whole Updates page over the real transport: `answers` are the primary's to each `admin/run`. */
+async function updates(...answers: [number, unknown][]) {
+  const ids = ["update.check", "update.run", "update.restart", "update.roll", "update.rollback", "update.full"];
+  const actions = Object.fromEntries(ids.map(id => [id, POLICY.adminActions.actions[id]]));
+  const sent: Sent[] = [];
+  const transport = await connectAdmin(async msg => {
+    const asked = msg as Sent;
+    if (asked.type === "admin/nodes") return { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }, { id: "m", name: "Second" }] } };
+    if (asked.type === "admin/catalogue") return { status: 200, body: { actions } };
+    if (asked.type === "admin/pick") return { status: 200, body: { items: ["n", "m"] } };
+    if (asked.type === "admin/stepUp") return { status: 200, body: { token: "token" } };
+    if (asked.type !== "admin/run") return { status: 200, body: {} };
+    sent.push(asked);
+    const [status, body] = answers.shift() ?? [500, {}];
+    return { status, body };
+  }, true);
+  await act(async () => root.render(
+    <AdminPage area="updates" node={transport.nodes[0]} transport={transport} session={admin} openJob={openJob} />));
+  return () => sent.map(({ action, inputs }) => ({ action, inputs }));
+}
+
+/** The primary's answer to an action that it ran or started. */
+const done = (result: { summary: string; job?: string }) => ({ ok: true, result, ...(result.job && { job: result.job }) });
+const submitOf = (action: string) => host.querySelector(`button[data-admin-control="${action}"]`);
+const form = (action: string) => submitOf(action)!.closest("section")!;
+const press = (action: string) => click(submitOf(action));
+const answered = (action: string, role = "status") => [...form(action).querySelectorAll(`[role="${role}"]`)].map(line => line.textContent).join("\n");
+const confirmDialog = () => click(document.querySelector("dialog .dialog-buttons button:last-child"));
+
+async function choose(action: string, value: string) {
+  const field = form(action).querySelector("select")!;
+  await act(async () => {
+    field.value = value;
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+it("looks for an update at once and applies it only after the question (#6909)", async () => {
+  const sent = await updates([200, done({ summary: "Release 0.9.13 available (installed 0.9.12)." })], [200, done({ summary: "Started.", job: "j1" })]);
+  await press("update.check");
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(answered("update.check")).toBe("Release 0.9.13 available (installed 0.9.12).");
+
+  await press("update.run");
+  expect(document.querySelector("dialog")!.textContent).toContain(en.disconnect("Primary"));
+  await click(inDialog(en.cancel));
+  expect(sent()).toEqual([{ action: "update.check", inputs: {} }]);
+
+  await press("update.run");
+  await confirmDialog();
+  expect(sent().slice(1)).toEqual([{ action: "update.run", inputs: {} }]);
+  expect(openJob).toHaveBeenCalledExactlyOnceWith("j1");
+});
+
+it.each(["server", "web", "bridges"])("restarts the %s group that was chosen and no other (#6909)", async which => {
+  const sent = await updates([200, done({ summary: "Started.", job: "j2" })]);
+  await press("update.restart");
+  expect(answered("update.restart", "alert")).toContain(en.fieldCheck);
+  expect(document.querySelector("dialog")).toBeNull();
+  await choose("update.restart", which);
+  await press("update.restart");
+  await confirmDialog();
+  expect(sent()).toEqual([{ action: "update.restart", inputs: { which } }]);
+  expect(openJob).toHaveBeenCalledExactlyOnceWith("j2");
+});
+
+it("rolls an update out to the node that was chosen, after the question (#6909)", async () => {
+  const sent = await updates([200, done({ summary: "Started.", job: "j3" })]);
+  const choices = [...form("update.roll").querySelectorAll<HTMLLabelElement>("fieldset label")];
+  expect(choices).toHaveLength(2);
+  await click(choices.find(choice => choice.textContent!.includes("Second"))!.querySelector("input"));
+  await press("update.roll");
+  expect(sent()).toEqual([]);
+  await confirmDialog();
+  expect(sent()).toEqual([{ action: "update.roll", inputs: { nodes: ["m"] } }]);
+  expect(openJob).toHaveBeenCalledExactlyOnceWith("j3");
+});
+
+it("says what to type for a full update (#6909)", async () => {
+  await updates([200, done({ summary: "ragon-admin node provision --all" })]);
+  await click(form("update.full").querySelector('input[type="checkbox"]'));
+  await press("update.full");
+  expect(answered("update.full")).toBe("ragon-admin node provision --all");
+});
+
+it.each([
+  ["the node refused", [200, { ok: false, result: { ok: false, refused: "busy", summary: "An update is running on this node." } }]],
+  ["the request failed", [500, {}]],
+] as const)("keeps an update that %s on the page as not done (#6909)", async (_name, answer) => {
+  await updates([...answer] as [number, unknown]);
+  await press("update.run");
+  await confirmDialog();
+  expect(answered("update.run", "alert")).toBe(`${en.failed} ${en.notDone}`);
+  expect(openJob).not.toHaveBeenCalled();
+});
