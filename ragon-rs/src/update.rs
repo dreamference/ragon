@@ -1206,7 +1206,6 @@ pub async fn run() -> anyhow::Result<()> {
         && let Some(home) = ragon_node_locator::home_dir()
     {
         run_blocking("the running services were not looked at", move || {
-            crate::update_services::name_other_copies(&install_dir);
             crate::update_services::restart_replaced(&home, &install_dir);
             Ok(())
         })

@@ -610,7 +610,7 @@ def test_ragon_update_names_the_command_when_it_cannot_look(
 
 @pytest.mark.parametrize(
     ("unit", "arguments"),
-    [(WEB, "web serve --lan --port 8088"), (CHAT, "chat serve"), (SYNC, "sync serve")],
+    [(WEB, "web serve --lan --port 8088"), (CHAT, "chat serve"), (SYNC, "sync agent")],
 )
 def test_ragon_update_names_a_service_of_another_copy(
     updated_units: UserUnits, monkeypatch: pytest.MonkeyPatch, unit: str, arguments: str

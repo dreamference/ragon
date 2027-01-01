@@ -3182,8 +3182,7 @@ restart_services() {
         case "$RUNS" in
             unknown) unasked="$unasked $unit" ;;
             other)
-                case "$unit" in ragon-sync.service) entry="sync enable" ;; ragon-chat.service) entry="chat start" ;; *) entry="web start" ;; esac
-                service_step todo "$unit runs $PROGRAM, which this install did not replace: \`$INSTALL_DIR/bin/ragon $entry\` starts it on this version (with the options it had)" ;;
+                service_step todo "$unit runs $PROGRAM, which this install did not replace. Inspect the existing unit with \`systemctl --user cat $unit\`. Change only the executable in its effective ExecStart to $INSTALL_DIR/bin/ragon, keeping its arguments and the other unit settings. Then run \`systemctl --user daemon-reload\` and \`systemctl --user restart $unit\`" ;;
             old)
                 # From a terminal in the web page this script would end with the service.
                 if [ "$locked" = 0 ] || grep -q "/$unit" /proc/self/cgroup 2>/dev/null; then
@@ -3219,18 +3218,7 @@ restart_services() {
     { exec 7>&-; } 2>/dev/null || true
     return 0
 }
-# What runs a copy of its own takes an administrator: it is only named, and only when that copy differs.
-name_system_services() {
-    local copies="${RAGON_SYSTEM_PROGRAMS:-/usr/local/lib/ragon}"
-    differs() { [ -f "$copies/$1" ] && [ -f "$INSTALL_DIR/bin/$1" ] && ! cmp -s "$copies/$1" "$INSTALL_DIR/bin/$1"; }
-    if differs ragon-signal; then
-        service_step todo "the Signal bridge has a copy of its own, which is another version: \`ragon signal setup --refresh\` (sudo)"
-    fi
-    if differs ragon-primary-watchdog; then
-        service_step todo "the primary's watchdog has a copy of its own, which is another version: \`sudo $INSTALL_DIR/bin/ragon-primary-watchdog install\`"
-    fi
-}
-if [ "$os" = "unknown-linux-gnu" ]; then name_system_services; restart_services; fi
+if [ "$os" = "unknown-linux-gnu" ]; then restart_services; fi
 
 FAILED=0
 say ""

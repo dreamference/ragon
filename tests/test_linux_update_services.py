@@ -44,6 +44,7 @@ class _Machine(UserUnits):
         self.system_programs.mkdir()
         self.env = {
             "PATH": f"{self.real_bin}:{self.home / 'fakebin'}:/usr/bin:/bin",
+            "RAGON_SYSTEM_PROGRAMS": str(self.system_programs),
         }
         self.bundle = _node_bundle(tmp_path / "bundle", "9.9.9")
 
@@ -124,7 +125,7 @@ def test_the_installer_leaves_a_stopped_service_stopped(machine: _Machine) -> No
 
 @pytest.mark.parametrize(
     ("unit", "arguments"),
-    [(WEB, "web serve --lan --port 8088"), (CHAT, "chat serve"), (SYNC, "sync serve")],
+    [(WEB, "web serve --lan --port 8088"), (CHAT, "chat serve"), (SYNC, "sync agent")],
 )
 def test_the_installer_names_a_service_of_another_copy(
     machine: _Machine, tmp_path: Path, unit: str, arguments: str
@@ -193,7 +194,6 @@ def test_user_service_update_omits_system_service_setup_advice(
     machine = _Machine(tmp_path)
     for name in copied:
         (machine.system_programs / name).write_text("the version before\n", encoding="utf-8")
-    machine.env["RAGON_SYSTEM_PROGRAMS"] = str(machine.system_programs)
     result = machine.install()
     assert result.returncode == 0, result.stdout + result.stderr
     assert "ragon signal setup --refresh" not in result.stdout

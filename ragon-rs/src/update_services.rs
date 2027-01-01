@@ -10,8 +10,6 @@ use std::time::Duration;
 
 /// In the order in which they start again.
 const UNITS: [&str; 3] = ["ragon-web.service", "ragon-chat.service", "ragon-sync.service"];
-/// The folder of the copies that services of other accounts run.
-const COPIES: &str = "/usr/local/lib/ragon";
 /// systemd calls a service that ends at once started too: it is up when it is the same process then.
 const SETTLE: Duration = Duration::from_secs(3);
 
@@ -104,13 +102,12 @@ pub fn restart_replaced(home: &Path, install_dir: &Path) {
             Runs::Old if lock.is_ok() && !within.contains(&format!("/{unit}")) => old.push(unit),
             Runs::Old | Runs::Unknown => unasked.push(unit),
             Runs::Other(program) => {
-                let start = match unit {
-                    "ragon-sync.service" => "sync enable",
-                    "ragon-chat.service" => "chat start",
-                    _ => "web start",
-                };
                 println!(
-                    "👉 {unit} runs {}, which this update did not replace: `{} {start}` starts it on this version (with the options it had)",
+                    "👉 {unit} runs {}, which this update did not replace. \
+                     Inspect the existing unit with `systemctl --user cat {unit}`. \
+                     Change only the executable in its effective ExecStart to {}, \
+                     keeping its arguments and the other unit settings. \
+                     Then run `systemctl --user daemon-reload` and `systemctl --user restart {unit}`.",
                     program.display(),
                     installed.display()
                 );
@@ -151,20 +148,5 @@ pub fn restart_replaced(home: &Path, install_dir: &Path) {
     if !down.is_empty() {
         let down = down.join(" ");
         eprintln!("⚠️  The update is installed, but these services did not start again on it: {down}. Run `systemctl --user restart {down}`; `systemctl --user status {down}` says why");
-    }
-}
-
-/// Names the command for each service whose copy of a program is another version: that takes sudo.
-pub fn name_other_copies(install_dir: &Path) {
-    let differs = |name: &str| match (std::fs::read(Path::new(COPIES).join(name)), std::fs::read(install_dir.join(name))) {
-        (Ok(copy), Ok(installed)) => copy != installed,
-        _ => false,
-    };
-    if differs(crate::update::SIGNAL_COMMAND) {
-        println!("👉 The Signal bridge has a copy of its own, which is another version: `ragon signal setup --refresh` (sudo)");
-    }
-    if differs(crate::update::WATCHDOG_COMMAND) {
-        let program = install_dir.join(crate::update::WATCHDOG_COMMAND);
-        println!("👉 The primary's watchdog has a copy of its own, which is another version: `sudo {} install`", program.display());
     }
 }
