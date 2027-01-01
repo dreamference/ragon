@@ -4787,10 +4787,15 @@ fn find_clean_browser(
     os: crate::status::Os,
     node: bool,
 ) -> io::Result<PathBuf> {
-    candidates.into_iter().find(|candidate| candidate.is_file()).ok_or_else(|| {
+    let found = candidates.into_iter().find(|candidate| candidate.is_file()).ok_or_else(|| {
         let (_, hint) = crate::status::clean_browser_guidance(os, node);
         io::Error::new(io::ErrorKind::NotFound, format!("no Chromium-family browser found; {hint}"))
-    })
+    })?;
+    // `browser install` leaves a link; macOS 12 does not start a browser through one.
+    match os {
+        crate::status::Os::Macos => std::fs::canonicalize(found),
+        _ => Ok(found),
+    }
 }
 
 #[test]
@@ -4808,7 +4813,6 @@ fn the_browser_tool_reports_install_guidance_when_no_browser_exists() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #6958"]
 fn a_mac_starts_the_linked_browser_by_the_path_the_link_leads_to() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
