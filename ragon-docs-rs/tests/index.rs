@@ -1,7 +1,8 @@
 //! End to end, without systemd or bwrap: discovery, extraction by the real worker, chunking,
 //! the test embedder, search, read, the prompt block and the MCP server, over a scratch home.
 //! The host runs each scope's command directly; nothing here reaches the user's systemd, home or
-//! network. PDF cases run when `RAGON_DOCS_LIB_DIR` names a directory with `libpdfium.so`.
+//! network. PDF cases use `RAGON_DOCS_LIB_DIR` to find `libpdfium.so`. The release gate
+//! requires PDFium; a normal developer run can omit it.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -96,8 +97,16 @@ fn lib_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
+fn pdf_fixture_lib_dir() -> Option<PathBuf> {
+    let dir = lib_dir();
+    assert!(
+        dir.is_some() || std::env::var("RAGON_RELEASE_GATE").as_deref() != Ok("1"),
+        "RAGON_DOCS_LIB_DIR is required for PDF fixtures at the release gate"
+    );
+    dir
+}
+
 #[test]
-#[ignore = "bug #4574/#4080: the PDF extraction test passes without PDFium at the release gate"]
 fn the_release_gate_rejects_missing_pdfium() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -183,7 +192,7 @@ fn pdf_pages(pages: &[&[&str]], title: Option<&str>) -> Vec<u8> {
 
 #[test]
 fn pdf_extracts_text_and_flags_only_the_image_page_for_ocr() {
-    let Some(lib_dir) = lib_dir() else {
+    let Some(lib_dir) = pdf_fixture_lib_dir() else {
         eprintln!("skipped: RAGON_DOCS_LIB_DIR is unset");
         return;
     };
@@ -364,7 +373,7 @@ fn a_collection_is_indexed_searched_read_and_kept_current() {
     .unwrap();
     std::fs::write(docs_root.join("setup.iso"), b"never opened").unwrap();
     std::fs::write(docs_root.join("id_rsa.txt"), b"-----BEGIN KEY-----").unwrap();
-    let with_pdf = lib_dir().is_some();
+    let with_pdf = pdf_fixture_lib_dir().is_some();
     if with_pdf {
         std::fs::write(
             docs_root.join("report.pdf"),
@@ -641,7 +650,7 @@ fn office_files_pages_mail_and_tables_are_indexed_searched_and_read() {
     .unwrap();
     std::fs::write(root.join("page.html"), "<html><head><title>T</title></head><body><nav>Home</nav><h1>Volcanoes</h1><p>Basaltic lava flows quietly.</p><h2>Eruptions</h2><p>Plinian eruptions eject pumice high into the stratosphere.</p></body></html>").unwrap();
     let mbox = "From a@x Tue Mar  4 09:30:00 2025\nFrom: Maria <maria@kestrel.example>\nSubject: Shipment held\n\nThe gripper parts are stuck in Rotterdam customs.\n\nFrom b@x Wed Mar  5 09:30:00 2025\nFrom: Ops <ops@kestrel.example>\nSubject: Price list\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/plain\n\nNew prices attached.\n--b\nContent-Type: text/csv\nContent-Disposition: attachment; filename=prices.csv\n\nModel,Price\nRX-40,1490 EUR\n--b--\n";
-    let with_pdf = lib_dir().is_some();
+    let with_pdf = pdf_fixture_lib_dir().is_some();
     let mut mbox = mbox.to_string();
     if with_pdf {
         // A PDF attachment goes through PDFium like a PDF file.
@@ -1068,7 +1077,7 @@ fn scanned_pages_and_images_are_read_by_ocr_once_and_again_when_they_change() {
     };
     std::fs::write(root.join("receipt.png"), png(200)).unwrap();
     std::fs::write(root.join("fake.jpg"), b"not a jpeg").unwrap();
-    let with_pdf = lib_dir().is_some();
+    let with_pdf = pdf_fixture_lib_dir().is_some();
     if with_pdf {
         std::fs::write(
             root.join("contract.pdf"),
@@ -1618,7 +1627,7 @@ fn text(answer: &serde_json::Value) -> String {
 
 #[test]
 fn pdf_search_finds_the_page_reads_it_back_and_keeps_to_the_session() {
-    let Some(_) = lib_dir() else {
+    let Some(_) = pdf_fixture_lib_dir() else {
         eprintln!("skipped: RAGON_DOCS_LIB_DIR does not name PDFium");
         return;
     };
@@ -1850,7 +1859,7 @@ fn pdf_search_finds_the_page_reads_it_back_and_keeps_to_the_session() {
 
 #[test]
 fn a_pdf_over_the_page_cap_is_indexed_from_the_start_and_says_so() {
-    let Some(_) = lib_dir() else { return };
+    let Some(_) = pdf_fixture_lib_dir() else { return };
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home) = scratch_home();
     let pages: Vec<Vec<String>> = (1..=5)
@@ -1889,7 +1898,7 @@ fn a_pdf_over_the_page_cap_is_indexed_from_the_start_and_says_so() {
 
 #[test]
 fn pdf_search_returns_six_passages_unless_asked_and_never_more_than_twelve() {
-    let Some(_) = lib_dir() else { return };
+    let Some(_) = pdf_fixture_lib_dir() else { return };
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home) = scratch_home();
     // Pages of about 400 words, so each page is a passage of its own.
@@ -1947,7 +1956,10 @@ fn pdf_search_returns_six_passages_unless_asked_and_never_more_than_twelve() {
 /// An Arabic line that detection cuts into words comes out with its last word first.
 #[test]
 fn an_arabic_line_detected_in_pieces_is_read_from_the_right() {
-    let (Some(_), Some(_)) = (lib_dir(), std::env::var_os("RAGON_DOCS_OCR_DIR")) else {
+    let (Some(_), Some(_)) = (
+        pdf_fixture_lib_dir(),
+        std::env::var_os("RAGON_DOCS_OCR_DIR"),
+    ) else {
         eprintln!("skipped: RAGON_DOCS_LIB_DIR and RAGON_DOCS_OCR_DIR do not name the OCR runtime");
         return;
     };
@@ -2040,7 +2052,7 @@ fn a_lock_on_another_file_system_is_not_held() {
 
 #[test]
 fn pdf_search_waits_for_the_embedding_no_longer_than_docs_pdf_wait_s() {
-    let Some(_) = lib_dir() else {
+    let Some(_) = pdf_fixture_lib_dir() else {
         eprintln!("skipped: RAGON_DOCS_LIB_DIR does not name PDFium");
         return;
     };
@@ -2326,7 +2338,7 @@ fn the_cache_is_evicted_by_age_and_size_and_spares_what_is_in_use() {
 
 #[test]
 fn extract_prints_pages_and_names_the_scans_without_a_scope() {
-    let Some(_) = lib_dir() else { return };
+    let Some(_) = pdf_fixture_lib_dir() else { return };
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home) = scratch_home();
     std::fs::write(
@@ -3338,7 +3350,7 @@ fn read_page_lines_and_at_print_that_part() {
         .map(|i| format!("row{i:02} of the log\n"))
         .collect();
     let mut files = vec![("log.txt", note(&lines)), ("inbox.mbox", note(mail))];
-    let with_pdf = lib_dir().is_some();
+    let with_pdf = pdf_fixture_lib_dir().is_some();
     if with_pdf {
         files.push((
             "report.pdf",
