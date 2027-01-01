@@ -109,16 +109,12 @@ pub(crate) fn require_own_profile(executable: &Path) -> io::Result<()> {
 
 fn require_unforced(executable: &Path, is_forced: impl Fn(&str) -> bool) -> io::Result<()> {
     if policy_domain(executable).is_some_and(|domain| is_forced(&domain)) {
-        return Err(other_profile());
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "This Mac's administrator set the browser's profile folder (the policy UserDataDir), so the clean browser cannot use its own",
+        ));
     }
     Ok(())
-}
-
-pub(crate) fn other_profile() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "This Mac's administrator set the browser's profile folder (the policy UserDataDir), so features.browser_airgap_layers cannot turn off its background traffic",
-    )
 }
 
 #[cfg(test)]

@@ -246,9 +246,7 @@ impl CleanBrowser {
             ));
         }
         #[cfg(target_os = "macos")]
-        if suppress_background {
-            crate::managed_mac::require_own_profile(executable)?;
-        }
+        crate::managed_mac::require_own_profile(executable)?;
         let profile = Profile::acquire(codex_home, true)?.expect("profile creation requested");
         let directory = profile.prepare(suppress_background)?;
         let switches = Switches { suppress_background, contained };
@@ -352,9 +350,7 @@ impl CleanBrowser {
             ))
         })?;
         #[cfg(target_os = "macos")]
-        if suppress_background {
-            browser.verify_profile(directory)?;
-        }
+        browser.verify_profile(directory)?;
         if suppress_background {
             browser.verify_translation_policy(deadline)?;
         }
@@ -447,7 +443,10 @@ impl CleanBrowser {
         let pid = self.child.as_ref().expect("child remains owned until shutdown").id();
         match rustix::fs::readlinkat(directory, "SingletonLock", Vec::new()) {
             Ok(owner) if owner.to_bytes().ends_with(format!("-{pid}").as_bytes()) => Ok(()),
-            Ok(_) | Err(Errno::NOENT) => Err(crate::managed_mac::other_profile()),
+            Ok(_) | Err(Errno::NOENT) => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "The browser did not open the profile folder prepared for it: this Mac's administrator set another one (the policy UserDataDir), or RAGON_BROWSER_EXECUTABLE names a headless shell or a script that does not `exec` the browser",
+            )),
             Err(error) => Err(error.into()),
         }
     }
@@ -1408,7 +1407,6 @@ IFS= read -r -d '' request <&3
 
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore = "bug #5396"]
     fn a_browser_in_another_profile_is_refused_with_the_airgap_layers_off() {
         let scratch = Scratch::new();
         let executable = scratch.executable(
