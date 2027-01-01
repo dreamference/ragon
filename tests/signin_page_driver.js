@@ -47,6 +47,22 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
     }
     await page.waitForFunction(() => document.getElementById("message").textContent.trim() !== "", null, { timeout: 8000 });
     out.message = (await text(page, "#message")).trim();
+  } else if (action === "device-company") {
+    // The terminal's code page, opened by a person who has only the company account.
+    await page.goto(env.BASE + "/device?user_code=" + encodeURIComponent(env.USER_CODE));
+    await page.waitForSelector("#do-company", { state: "visible", timeout: 10000 });
+    await page.click("#do-company");
+    await page.waitForSelector("#first-name", { state: "visible", timeout: 15000 });
+    await page.fill("#first-name", env.FIRST_NAME);
+    await page.click("#do-first");
+    await page.waitForSelector("#user-code", { state: "visible", timeout: 15000 });
+    out.code = await page.inputValue("#user-code");
+    await page.press("#user-code", "Enter"); // first press checks the request
+    await page.waitForFunction(() => document.getElementById("request-info").textContent.trim() !== "", null, { timeout: 8000 });
+    out.requestInfo = await text(page, "#request-info");
+    await page.press("#user-code", "Enter"); // second press approves
+    await page.waitForFunction(() => document.getElementById("message").textContent.trim() !== "", null, { timeout: 8000 });
+    out.message = (await text(page, "#message")).trim();
   } else if (action === "company" || action === "link") {
     // The browser goes straight to the provider (a real HTTP server of the test, set as the
     // authorization endpoint) and is sent back to the web callback by it; nothing is intercepted.

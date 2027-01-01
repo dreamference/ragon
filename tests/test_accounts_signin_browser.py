@@ -40,15 +40,20 @@ DRIVER = Path(__file__).with_name("signin_page_driver.js")
 START_TIMEOUT_S = 30.0
 
 
-def _start(claim, tmp_path, users):
+def _accounts(tmp_path):
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=lambda _l: None)
+    signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
+    return AccountsOauth(store, signer, log=lambda _l: None)
+
+
+def _start(claim, tmp_path, users, oauth=None):
     assert GATE, (
         "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
     )
-    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=lambda _l: None)
-    signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
+    oauth = oauth or _accounts(tmp_path)
+    store = oauth.store
     for name in users:
         store.create_user(name, PASSWORD)
-    oauth = AccountsOauth(store, signer, log=lambda _l: None)
     service = AccountsService.server(oauth, port=0)
     threading.Thread(target=service.serve_forever, daemon=True).start()
     home = tmp_path / "home"
@@ -62,20 +67,21 @@ def _start(claim, tmp_path, users):
     port = claim()
     accounts_url = f"http://127.0.0.1:{service.server_address[1]}"
     env = dict(os.environ, HOME=str(home), RAGON_ACCOUNTS_URL=accounts_url)
-    web = subprocess.Popen(
-        [
-            RAGON,
-            "web",
-            "serve",
-            "--port",
-            str(port),
-            "--accounts-port",
-            str(service.server_address[1]),
-        ],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    with (tmp_path / "web.log").open("wb") as log:
+        web = subprocess.Popen(
+            [
+                RAGON,
+                "web",
+                "serve",
+                "--port",
+                str(port),
+                "--accounts-port",
+                str(service.server_address[1]),
+            ],
+            env=env,
+            stdout=log,
+            stderr=log,
+        )
     base = f"http://127.0.0.1:{port}"
     # Waits for the event, the web server's answer, not for a time, on the monotonic clock: a step
     # of the wall clock ended a `time.time()` deadline with nothing listening, and the stack was

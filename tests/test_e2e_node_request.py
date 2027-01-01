@@ -92,11 +92,11 @@ async def _shut(server):
 
 
 @contextmanager
-def _gate(state, accounts_port):
+def _gate(state, accounts_port, engine_port=1):
     loop = asyncio.new_event_loop()
     service = ModelGateService(
         (LOOPBACK, 0),
-        (LOOPBACK, 1),
+        (LOOPBACK, engine_port),
         str(state),
         accounts=(LOOPBACK, accounts_port),
         tls_dir=str(state / "tls"),

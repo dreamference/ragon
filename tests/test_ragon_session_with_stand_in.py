@@ -113,30 +113,16 @@ def test_a_start_through_a_link_uses_the_helper_beside_the_real_program(ragon, m
     assert set(started.read_text(encoding="utf-8").splitlines()) == {str(helper)}
 
 
-class Session:
-    """The built terminal session on a pseudo terminal, typed into as its user does."""
+class Terminal:
+    """The built `ragon` on a pseudo terminal, its screen drawn by pyte, typed into as its user does."""
 
-    def __init__(
-        self, ragon: str, model: StandInModel, root: Path, *args: str, config: str = CONFIG
-    ) -> None:
-        pexpect = pytest.importorskip("pexpect")
+    def __init__(self, ragon: str, folder: Path, env: dict[str, str], *args: str) -> None:
+        self._pexpect = pytest.importorskip("pexpect")
         pyte = pytest.importorskip("pyte")
-        project, _, env = ragon_home(root, config)
-        # The home and the seals are where no sandboxed command can write, so `off` is trusted.
-        for folder in ("tmp", "run"):
-            (root / folder).mkdir(mode=0o700, exist_ok=True)
-        env.update(
-            DREAMFERENCE_VLLM_HOST=model.url,
-            TMPDIR=str(root / "tmp"),
-            XDG_RUNTIME_DIR=str(root / "run"),
-        )
-        self.model = model
-        self.user_config = root / "home" / ".config" / "dreamference" / "config.toml"
-        self._pexpect = pexpect
         self._screen = pyte.Screen(200, 60)
         self._stream = pyte.ByteStream(self._screen)
-        self.child = pexpect.spawn(
-            ragon, list(args), cwd=str(project), env=env, dimensions=(60, 200)
+        self.child = self._pexpect.spawn(
+            ragon, list(args), cwd=str(folder), env=env, dimensions=(60, 200)
         )
 
     def text(self) -> str:
@@ -145,8 +131,12 @@ class Session:
     def wait_for(self, predicate: Callable[[], bool], what: str, timeout: float = 90) -> None:
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            with contextlib.suppress(self._pexpect.TIMEOUT):
+            try:
                 self._stream.feed(self.child.read_nonblocking(65536, timeout=0.2))
+            except self._pexpect.TIMEOUT:
+                pass
+            except self._pexpect.EOF:
+                pytest.fail(f"ragon ended before {what}:\n{self.text()}")
             if predicate():
                 return
         pytest.fail(f"no {what}:\n{self.text()}")
@@ -162,6 +152,26 @@ class Session:
         self.child.send(line)
         self.pause(1)
         self.child.send("\r")
+
+
+class Session(Terminal):
+    """The built terminal session with a scripted model."""
+
+    def __init__(
+        self, ragon: str, model: StandInModel, root: Path, *args: str, config: str = CONFIG
+    ) -> None:
+        project, _, env = ragon_home(root, config)
+        # The home and the seals are where no sandboxed command can write, so `off` is trusted.
+        for folder in ("tmp", "run"):
+            (root / folder).mkdir(mode=0o700, exist_ok=True)
+        env.update(
+            DREAMFERENCE_VLLM_HOST=model.url,
+            TMPDIR=str(root / "tmp"),
+            XDG_RUNTIME_DIR=str(root / "run"),
+        )
+        self.model = model
+        self.user_config = root / "home" / ".config" / "dreamference" / "config.toml"
+        super().__init__(ragon, project, env, *args)
 
     def command(self, name: str) -> str:
         """Has the agent run one command that asks the stand-in for `/probe/<name>`."""

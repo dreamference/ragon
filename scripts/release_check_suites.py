@@ -137,6 +137,13 @@ SUITES: tuple[Suite, ...] = (
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
+    # The four terminal rows of the first sign-in (specs/DREAMFERENCE_AUTH.md section 18.1).
+    Suite(
+        "first-sign-in-terminal",
+        ("tests/test_first_sign_in_terminal.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
     Suite(
         "web-user-service",
         ("tests/test_web_user_service.py",),
