@@ -42,8 +42,28 @@ pub fn turn_owner(codex_home: &std::path::Path, thread_id: &str, turn_id: &str) 
     if thread_id.is_empty() || turn_id.is_empty() {
         return TurnOwner::Person;
     }
+    let store = ragon_automations::AutomationStore::new(codex_home);
+    owner_in(&heartbeat_runs(&store, thread_id), turn_id)
+}
+
+/// Asks who owns a turn before interrupting it. Recheck a person's claim under the store lock:
+/// a handover may still take that claim back. `None` tells the caller to wait for the writer.
+pub fn turn_owner_for_interrupt(codex_home: &std::path::Path, thread_id: &str, turn_id: &str) -> Option<TurnOwner> {
+    if thread_id.is_empty() || turn_id.is_empty() {
+        return Some(TurnOwner::Person);
+    }
+    let store = ragon_automations::AutomationStore::new(codex_home);
+    let runs = heartbeat_runs(&store, thread_id);
+    let owner = owner_in(&runs, turn_id);
+    if owner == TurnOwner::Person && runs.iter().any(|run| run.turn_id.is_none()) {
+        return store.try_read_locked(|| owner_in(&heartbeat_runs(&store, thread_id), turn_id));
+    }
+    Some(owner)
+}
+
+fn owner_in(runs: &[ragon_automations::RunRecord], turn_id: &str) -> TurnOwner {
     let mut owner = TurnOwner::Person;
-    for run in heartbeat_runs(&ragon_automations::AutomationStore::new(codex_home), thread_id) {
+    for run in runs {
         match run.turn_id.as_deref() {
             Some(turn) if turn == turn_id => return TurnOwner::Heartbeat,
             None if !run.person_turns.contains_key(turn_id) => owner = TurnOwner::Undecided,

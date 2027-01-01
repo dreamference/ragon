@@ -1967,7 +1967,7 @@ pub(crate) struct FileLock {
 }
 
 impl AutomationStore {
-    pub(crate) fn acquire_lock(&self) -> Result<FileLock> {
+    fn open_lock_file(&self) -> Result<fs::File> {
         let lock_path = self.lock_path();
         if let Some(parent) = lock_path.parent() {
             create_private_dir_all(parent)?;
@@ -1979,9 +1979,21 @@ impl AutomationStore {
             use std::os::unix::fs::OpenOptionsExt;
             open.mode(0o600);
         }
-        let file = open.open(&lock_path)?;
+        Ok(open.open(&lock_path)?)
+    }
+
+    pub(crate) fn acquire_lock(&self) -> Result<FileLock> {
+        let file = self.open_lock_file()?;
         file.lock()?;
         Ok(FileLock { file })
+    }
+
+    /// Reads a settled store snapshot if no writer holds the lock.
+    pub fn try_read_locked<T>(&self, read: impl FnOnce() -> T) -> Option<T> {
+        let file = self.open_lock_file().ok()?;
+        file.try_lock_shared().ok()?;
+        let _lock = FileLock { file };
+        Some(read())
     }
 }
 

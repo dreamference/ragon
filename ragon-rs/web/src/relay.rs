@@ -370,14 +370,14 @@ fn turn_owner(server: &Server, thread: &str, turn: &str) -> TurnOwner {
 async fn is_heartbeat_turn(server: &Server, thread: &str, turn: &str, wanted: impl Fn() -> bool) -> bool {
     let deadline = tokio::time::Instant::now() + OWNER_WAIT;
     loop {
-        match turn_owner(server, thread, turn) {
-            TurnOwner::Heartbeat => return true,
-            TurnOwner::Person => return false,
-            TurnOwner::Undecided if !wanted() => return true,
-            TurnOwner::Undecided => {}
-        }
-        if tokio::time::Instant::now() >= deadline {
-            ragon_automations_sched::claim_turn_for_person(&server.config.codex_home, thread, turn);
+        match ragon_automations_sched::turn_owner_for_interrupt(&server.config.codex_home, thread, turn) {
+            Some(TurnOwner::Heartbeat) => return true,
+            Some(TurnOwner::Person) => return false,
+            Some(TurnOwner::Undecided) | None if !wanted() => return true,
+            Some(TurnOwner::Undecided) if tokio::time::Instant::now() >= deadline => {
+                ragon_automations_sched::claim_turn_for_person(&server.config.codex_home, thread, turn);
+            }
+            Some(TurnOwner::Undecided) | None => {}
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -2090,7 +2090,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #4545: a closing tab can see an uncommitted handover"]
     async fn a_closing_tab_does_not_interrupt_a_heartbeat_during_a_failed_handover() {
         let (server, store) = heartbeat_server("hb-failed-handover");
         undecided_run(&store);
