@@ -510,8 +510,8 @@ def test_a_new_pin_does_not_take_over_what_the_old_one_proved(at_door, closed, m
     kept = AccountsSecondary.machine_ca_path(own)
     kept.parent.mkdir(parents=True)
     kept.write_text("of a pin that was deleted")
-    name = AccountsSecondary.name_path(own)
-    name.write_text("https://old.example:8000")
+    stale = AccountsSecondary.name_path(own)
+    stale.write_text("https://old.example:8000")
     monkeypatch.setattr(AccountsMigrate, "register_node_key", classmethod(lambda cls, *_args: None))
     monkeypatch.setattr(AccountsMigrate, "advertise", classmethod(lambda cls: None))
     monkeypatch.setattr(AccountsMigrate, "follow_role", classmethod(lambda cls: None))
@@ -527,7 +527,7 @@ def test_a_new_pin_does_not_take_over_what_the_old_one_proved(at_door, closed, m
             monkeypatch.setattr(NodeSettings, name, classmethod(lambda cls, value=value: value))
         assert NodeAdminRuntime.push_follow(io.StringIO(json.dumps(sent)))
     assert AccountsSecondary.ca_path(own).is_file() and not kept.exists()
-    assert not name.exists(), "the DNS name of an earlier pairing (#5516)"
+    assert not stale.exists(), "the DNS name of an earlier pairing (#5516)"
 
 
 @pytest.fixture
