@@ -181,9 +181,6 @@ it("renders_three_local_explore_screens_and_prefills_chat_with_zero_network", as
 it("opens all three Explore screens from the drawer of a narrow window, where the rail is not shown", async () => {
   // 800 x 860 at 125 % text is 640 wide: no rail, and the chats are in a drawer.
   vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("max-width"), media: query, addEventListener: () => {}, removeEventListener: () => {} }) as unknown as MediaQueryList);
-  const styles = readFileSync("src/styles/p20-menus-foot-home.css", "utf8");
-  expect(styles).toMatch(/@media \(max-width: 760px\) \{[^@]*\.rail \{ display: none; \}[^@]*\.nav-row\.explore-entry \{ display: flex; \}/);
-  expect(styles).toMatch(/^\.nav-row\.explore-entry \{ display: none; \}/m);
   for (const side of ["#ask", "#work"]) {
     window.location.hash = side;
     root = createRoot(host);
@@ -205,4 +202,8 @@ it("opens all three Explore screens from the drawer of a narrow window, where th
     expect(button(page(), "Compare two options")).toBeUndefined();
     if (side === "#ask") act(() => root.unmount());
   }
+  // The entry is shown exactly where the rail is not.
+  const styles = readFileSync("src/styles/p20-menus-foot-home.css", "utf8");
+  expect(styles).toMatch(/@media \(max-width: 760px\) \{[^@]*\.rail \{ display: none; \}[^@]*\.nav-row\.explore-entry \{ display: flex; \}/);
+  expect(styles).toMatch(/^\.nav-row\.explore-entry \{ display: none; \}/m);
 }, 30_000);
