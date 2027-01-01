@@ -1469,6 +1469,28 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Tracker #6828: a cancel is in the record a moment before its stop file, and here the worker looks at
+    /// the record in between, right before its command: the job still says that it was cancelled.
+    #[test]
+    fn a_job_cancelled_during_its_setup_says_that_it_was_cancelled() {
+        let root = std::env::temp_dir().join(format!("rsj-cancelled-setup-{}", std::process::id()));
+        let id = "20261231-0000-006";
+        let store = queued_job(&root, id, r#""setup":"exit 0""#);
+        let (seen, log) = (store.clone(), store.job_dir(id).unwrap().join(OUTPUT_LOG));
+        let level = move || {
+            if std::fs::read_to_string(&log).is_ok_and(|text| text.contains("--- setup:")) {
+                seen.update(id, |r| r.set("status", Value::str("cancelled"))).unwrap();
+            }
+            Ok(false)
+        };
+        execute(&store, id, &Sandbox::None, &mut Permit::new(Some(Box::new(level))));
+        let record = store.read(id).unwrap();
+        assert_eq!(jobs::status_of(&record), "cancelled", "{record:?}");
+        assert_eq!(record.get("note").and_then(Value::as_str), Some("the job was cancelled"), "{record:?}");
+        assert!(!store.job_dir(id).unwrap().join(TREE_DIR).exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Tracker #6830: the changes could not be committed and the record cannot be read: the worktree is
     /// their only copy.
     #[test]
