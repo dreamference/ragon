@@ -188,6 +188,8 @@ struct ReplyDelivery {
 struct Daemon {
     state_dir: PathBuf,
     runtime_dir: Option<PathBuf>,
+    /// The last try to write the status failed, which the log has.
+    status_unwritten: std::sync::atomic::AtomicBool,
     config: Config,
     /// The credential sent to `ragon web`: the binding's `Bearer …`, or the device cookie.
     cookie: String,
@@ -408,6 +410,7 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
     let daemon = Daemon {
         state_dir: start.state_dir.to_path_buf(),
         runtime_dir: start.runtime_dir.map(Path::to_path_buf),
+        status_unwritten: Default::default(),
         config: start.config,
         cookie: start.cookie,
         fallback_cookie: start.fallback_cookie,
@@ -2013,7 +2016,15 @@ impl Daemon {
             "signalCliVersion": self.config.signal_cli_version,
             "updatedMs": now_ms(),
         });
-        let _ = state::write_status(runtime, &status);
+        // Said once until it can be written again: this runs every few seconds.
+        match state::write_status(runtime, &status) {
+            Ok(()) => self.status_unwritten.store(false, std::sync::atomic::Ordering::Relaxed),
+            Err(err) => {
+                if !self.status_unwritten.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    eprintln!("ragon-signal: could not write its status, so `ragon signal status` shows an old one: {}", ragon_log::log_reason(&err.to_string()));
+                }
+            }
+        }
     }
 }
 
@@ -2377,6 +2388,7 @@ mod tests {
         Daemon {
             state_dir: state.to_path_buf(),
             runtime_dir: None,
+            status_unwritten: Default::default(),
             config: config.clone(),
             cookie: "ragon_device=test".to_string(),
             fallback_cookie: None,

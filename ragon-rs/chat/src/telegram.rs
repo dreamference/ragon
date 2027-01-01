@@ -83,6 +83,23 @@ impl ApiError {
             || lower.contains("thread not found")
             || lower.contains("message_thread_invalid")
     }
+
+    /// For the log: what kind of refusal it is, then Telegram's own words as `log_reason` leaves them.
+    /// About a message it could not read it quotes the message, so there the kind is all.
+    fn for_log(&self) -> String {
+        let kind = if self.retry_after.is_some() {
+            "rate limit"
+        } else if self.missing_method {
+            "unknown method"
+        } else if self.is_topic_gone() {
+            "topic gone"
+        } else if self.description.contains("can't parse") {
+            return "[unreadable format]".to_string();
+        } else {
+            "refused"
+        };
+        format!("[{kind}] {}", ragon_log::log_reason(&self.description))
+    }
 }
 
 impl std::fmt::Display for ApiError {
@@ -840,7 +857,7 @@ impl Poller {
                     } else {
                         self.set_status(RuntimeState::Retrying);
                     }
-                    eprintln!("ragon chat: Telegram: {err}; retrying in {}s", backoff.as_secs());
+                    eprintln!("ragon chat: Telegram: {}; retrying in {}s", err.for_log(), backoff.as_secs());
                     tokio::select! {
                         () = tokio::time::sleep(backoff) => {}
                         () = wait_for_stop(&mut self.stop) => {
@@ -1343,11 +1360,11 @@ impl Renderer {
                     if err.missing_method {
                         self.state.lock().await.rich_unsupported = true;
                     }
-                    eprintln!("ragon chat: Telegram refused a rich message ({err}); sending it as HTML");
+                    eprintln!("ragon chat: Telegram refused a rich message ({}); sending it as HTML", err.for_log());
                     return Some(false);
                 }
                 Err(err) => {
-                    eprintln!("ragon chat: Telegram refused part of a rich answer: {err}");
+                    eprintln!("ragon chat: Telegram refused part of a rich answer: {}", err.for_log());
                     missed = true;
                 }
             }
@@ -1458,7 +1475,7 @@ impl Renderer {
                 let mut missed = false;
                 for part in render::split(&markdown, MESSAGE_LIMIT) {
                     if let Err(err) = self.send_markdown(chat_id, topic, &part).await? {
-                        eprintln!("ragon chat: Telegram refused an answer: {err}");
+                        eprintln!("ragon chat: Telegram refused an answer: {}", err.for_log());
                         missed = true;
                     }
                 }
@@ -1473,7 +1490,7 @@ impl Renderer {
                     let params = in_topic(json!({ "chat_id": chat_id, "text": part }), topic);
                     let sent = if about_the_gap { self.api.call("sendMessage", params).await } else { self.conversation("sendMessage", params).await? };
                     if let Err(err) = sent {
-                        eprintln!("ragon chat: Telegram refused a notice: {err}");
+                        eprintln!("ragon chat: Telegram refused a notice: {}", err.for_log());
                     }
                 }
             }
@@ -1600,9 +1617,13 @@ async fn set_up(
         Ok(me) => me,
         Err(err) => return Some(Err(err)),
     };
-    let _ = api.call_while("setMyCommands", commands(mini_app_url.is_some()), open).await?;
+    if let Err(err) = api.call_while("setMyCommands", commands(mini_app_url.is_some()), open).await? {
+        eprintln!("ragon chat: Telegram refused the commands: {}", err.for_log());
+    }
     for user in paired_users(dir, accounts) {
-        let _ = api.call_while("setChatMenuButton", menu_button(user, mini_app_url), open).await?;
+        if let Err(err) = api.call_while("setChatMenuButton", menu_button(user, mini_app_url), open).await? {
+            eprintln!("ragon chat: Telegram refused the menu button: {}", err.for_log());
+        }
     }
     Some(Ok(Me {
         username: me.get("username").and_then(Value::as_str).unwrap_or_default().to_string(),
@@ -1664,11 +1685,11 @@ pub async fn start_supervised(
             (RuntimeState::Answering(me.username.clone()), Some(me.username), me.topics && options.topics)
         }
         Some(Err(err)) if err.description.contains("Unauthorized") => {
-            eprintln!("ragon chat: Telegram refused the bot token ({err}); run `ragon chat telegram setup` again.");
+            eprintln!("ragon chat: Telegram refused the bot token ({}); run `ragon chat telegram setup` again.", err.for_log());
             (RuntimeState::Unauthorized, None, false)
         }
         Some(Err(err)) => {
-            eprintln!("ragon chat: Telegram is not answering yet ({err}); retrying.");
+            eprintln!("ragon chat: Telegram is not answering yet ({}); retrying.", err.for_log());
             (RuntimeState::Retrying, None, false)
         }
     };

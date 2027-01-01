@@ -309,7 +309,7 @@ struct Session {
 
 /// The log's line for a message that `ragon web` refused.
 fn refused_message(error: &str) -> String {
-    format!("ragon chat: ragon web refused a message: {error}")
+    format!("ragon chat: ragon web refused a message: {}", ragon_log::log_reason(error))
 }
 
 enum Frame {
