@@ -449,8 +449,6 @@ impl PromptSource for TabPrompts<'_> {
 /// after the option terminator. It cannot select a command, a URL to fetch, or a result count.
 pub(crate) async fn answer_search(ragon: &Path, params: &serde_json::Value, active: Option<&str>, sealed: bool) -> serde_json::Value {
     use serde_json::json;
-    use std::process::Stdio;
-    use tokio::io::AsyncReadExt;
 
     let refused = || json!({"success": false, "contentItems": []});
     let args = &params["arguments"];
@@ -462,6 +460,15 @@ pub(crate) async fn answer_search(ragon: &Path, params: &serde_json::Value, acti
         return refused();
     }
     let program = ragon.with_file_name(format!("ragon-search{}", std::env::consts::EXE_SUFFIX));
+    search_rows(program, query, std::time::Duration::from_secs(12)).await.unwrap_or_else(|_| refused())
+}
+
+/// Runs the search program once and returns its rows as the tool's answer, or why there is none.
+async fn search_rows(program: PathBuf, query: &str, limit: std::time::Duration) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
     let search = async {
         let mut child = tokio::process::Command::from(ragon_safegit::programs::given(program).ok()?.into_program().ok()?)
             .args(["--json", "-n", "3", "--", query]).stdin(Stdio::null())
@@ -475,7 +482,7 @@ pub(crate) async fn answer_search(ragon: &Path, params: &serde_json::Value, acti
         let rows = result.get("results")?.as_array()?;
         (rows.len() <= 3).then(|| json!({"success":true, "contentItems":[{"type":"inputText","text":json!(rows).to_string()}]}))
     };
-    tokio::time::timeout(std::time::Duration::from_secs(12), search).await.ok().flatten().unwrap_or_else(refused)
+    tokio::time::timeout(limit, search).await.ok().flatten().ok_or_else(String::new)
 }
 
 #[cfg(test)]
@@ -511,6 +518,41 @@ if [ "$5" = large ]; then head -c 17000 /dev/zero; else echo '{"results":[]}'; f
         assert!(marker.is_file());
         params["arguments"]["query"] = json!("large");
         assert_eq!(answer_search(&program, &params, Some("turn"), false).await["success"], false);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "bug #7135"]
+    async fn a_search_without_an_answer_says_why() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("search-reason");
+        let program = dir.join("ragon-search");
+        std::fs::write(&program, r#"#!/bin/sh
+case "$5" in
+slow) exec sleep 30 ;;
+refused) echo "the search index is not set up" >&2; exit 3 ;;
+noisy) head -c 200000 /dev/zero >&2; exit 4 ;;
+large) head -c 17000 /dev/zero ;;
+words) echo "not JSON" ;;
+*) echo '{"results":[]}' ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let limit = std::time::Duration::from_secs(5);
+        assert!(search_rows(program.clone(), "example", limit).await.is_ok());
+        let refused = search_rows(program.clone(), "refused", limit).await.unwrap_err();
+        assert!(refused.contains("exit status: 3") && refused.contains("the search index is not set up"), "{refused:?}");
+        let noisy = search_rows(program.clone(), "noisy", limit).await.unwrap_err();
+        assert!(noisy.contains("exit status: 4") && noisy.len() < 8192, "{}", noisy.len());
+        let slow = search_rows(program.clone(), "slow", std::time::Duration::from_millis(300)).await.unwrap_err();
+        assert!(slow.contains("no answer in time"), "{slow:?}");
+        let large = search_rows(program.clone(), "large", limit).await.unwrap_err();
+        assert!(large.contains("too long"), "{large:?}");
+        let words = search_rows(program.clone(), "words", limit).await.unwrap_err();
+        assert!(words.contains("no search result"), "{words:?}");
+        let missing = search_rows(dir.join("absent"), "example", limit).await.unwrap_err();
+        assert!(missing.contains("could not be started"), "{missing:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -2291,7 +2291,7 @@ fn phone_lines(state: &Path, port: u16, health: Option<&Value>) -> String {
     format!("The phone page is on: http://127.0.0.1:{port}/phone\n{reach}\nCloud tasks go to {gate} with this node's sign-in: run `ragon login` here once.")
 }
 
-async fn ask_command(args: &[String], state: &Path) -> i32 {
+pub(crate) async fn ask_command(args: &[String], state: &Path) -> i32 {
     let mut port = running_port(state);
     let mut words = Vec::new();
     let mut rest = args.iter();

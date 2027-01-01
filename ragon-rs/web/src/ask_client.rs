@@ -521,6 +521,68 @@ mod tests {
         assert_eq!(interrupt["params"], json!({"threadId": "test-thread", "turnId": "test-turn"}));
     }
 
+    /// Serves one `ragon web ask`: its sign-in, then a thread whose only turn says "Half an" and ends as `turn`.
+    async fn serve_one_ask(listener: &tokio::net::TcpListener, turn: &Value) {
+        let (mut login, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(login.read_u8().await.unwrap());
+        }
+        login.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: fixture=ok\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+        drop(login);
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        while let Some(Ok(Message::Text(frame))) = ws.next().await {
+            let sent: Value = serde_json::from_str(frame.as_str()).unwrap();
+            let mut frames = vec![json!({"answer": sent["call"]})];
+            let mut say = |payload: Value| frames.push(json!({"event": {"channel": "work://message", "payload": payload}}));
+            let asked = &sent["message"]["message"];
+            match asked["method"].as_str() {
+                Some("initialize") => say(json!({"id": asked["id"], "result": {}})),
+                Some("thread/start") => say(json!({"id": asked["id"], "result": {"thread": {"id": "test-thread"}}})),
+                Some("turn/start") => {
+                    say(json!({"id": asked["id"], "result": {"turn": {"id": "test-turn"}}}));
+                    say(json!({"method": "item/agentMessage/delta", "params": {"threadId": "test-thread", "delta": "Half an"}}));
+                    say(json!({"method": "turn/completed", "params": {"threadId": "test-thread", "turn": turn}}));
+                }
+                _ => {}
+            }
+            for frame in frames {
+                // The client may leave as soon as it has read the turn's end.
+                if ws.send(Message::Text(frame.to_string().into())).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "bug #7135"]
+    async fn an_ask_whose_turn_did_not_complete_fails() {
+        let state = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let args = ["--port".to_string(), port.to_string(), "A question".to_string()];
+        for (turn, said, code) in [
+            (json!({"id": "test-turn", "status": "completed"}), Ok("Half an"), 0),
+            (json!({"id": "test-turn", "status": "interrupted"}), Err("stopped"), 1),
+            (json!({"id": "test-turn", "status": "failed", "error": {"message": "the model is out of reach"}}), Err("the model is out of reach"), 1),
+            (json!({"id": "test-turn", "status": "failed"}), Err("failed"), 1),
+        ] {
+            let both = async {
+                let (_, answer) = tokio::join!(serve_one_ask(&listener, &turn), ask(state.path(), port, "A question", Duration::from_secs(5)));
+                let (_, ended) = tokio::join!(serve_one_ask(&listener, &turn), crate::cli::ask_command(&args, state.path()));
+                (answer, ended)
+            };
+            let (answer, ended) = tokio::time::timeout(Duration::from_secs(20), both).await.expect("the fixture must finish");
+            match said {
+                Ok(text) => assert_eq!(answer.as_deref(), Ok(text), "{turn}"),
+                Err(why) => assert!(answer.as_ref().is_err_and(|err| err.contains(why)), "{turn}: {answer:?}"),
+            }
+            assert_eq!(ended, code, "{turn}");
+        }
+    }
+
     #[test]
     fn saved_from_reads_every_field() {
         let saved = saved_from(r#"{"path":"a/b.png","text":"hello","vision":true}"#).unwrap();
