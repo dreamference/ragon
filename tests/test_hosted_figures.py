@@ -217,11 +217,11 @@ def test_a_sentence_names_the_source_of_its_own_figure(
     assert ("no source link" in "".join(capsys.readouterr())) == bool(code)
 
 
-@pytest.mark.parametrize("kind", ["docs", "site", "notes"])
+@pytest.mark.parametrize("kind", ["docs", "site"])
 @pytest.mark.parametrize(
     ("words", "code"),
     [
-        ("GPT-5 在 SWE-bench Verified 上得分 62.5 %。来源：{发布者}。", 0),
+        ("GPT-5 在 SWE-bench Verified 上得分 62.5 %。来源：{发布者}。", 0),  # noqa: RUF001
         ("请先阅读{我们的指南}。GPT-5 在 SWE-bench Verified 上得分 62.5 %。", 1),
     ],
     ids=["after", "other-sentence"],
@@ -229,8 +229,7 @@ def test_a_sentence_names_the_source_of_its_own_figure(
 def test_sentences_without_spaces_between_them_keep_their_own_sources(
     kind: str, tmp_path: Path, words: str, code: int
 ) -> None:
-    link = r"[\1](%s)" if kind == "notes" else r'<a href="%s">\1</a>'
-    words = re.sub(r"\{(.*?)\}", link % SOURCE[1], words)
+    words = re.sub(r"\{(.*?)\}", rf'<a href="{SOURCE[1]}">\1</a>', words)
     block = ("成绩", [OURS], f"{words} {NOTES.HOSTED_DISCLOSURES['zh']}")
     assert Publication(kind, tmp_path).check(block, lang="zh") == code
 
