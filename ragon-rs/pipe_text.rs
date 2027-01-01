@@ -425,6 +425,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_first_utf16_line_waits_across_every_byte_split() {
+        let text = "这上\r\n";
+        let wide = utf16(text);
+        for at in 1..wide.len() {
+            assert_eq!(read(&[&wide[..at], &wide[at..]]), ["", text, ""], "split at {at}");
+        }
+    }
+
     /// Plain lines before and after UTF-16 stay lines of their own, whatever their length.
     #[test]
     fn plain_lines_beside_utf16_are_not_drawn_into_it() {
@@ -494,6 +503,15 @@ mod tests {
         }
         // 437, the American console page, has a cent sign where 850 has this letter.
         assert_eq!(read_in((850, 1252), &[b"Sm\x9Brrebr\x9Bd\r\n"]).concat(), "Smørrebrød\r\n");
+    }
+
+    #[test]
+    fn a_child_selected_oem_page_outside_the_two_candidates_is_unknown() {
+        // E3 is Ò in CP850 and π in CP437. A pipe carries no page number, so the same bytes
+        // get the guessed system OEM decoding even if the child chose the other OEM page.
+        let line = b"\xE3\r\n";
+        assert_eq!(read_in((850, 1252), &[line]).concat(), "Ò\r\n");
+        assert_eq!(read_in((437, 1252), &[line]).concat(), "π\r\n");
     }
 
     /// Needs a Western region, as the test that runs `cmd.exe` does.
