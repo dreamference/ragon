@@ -18,6 +18,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { WRITE_FILE, environments, readEnvironment, writeEnvironment } from "./environments";
 import * as gitModule from "./git";
 import { gitEnv, gitProgram } from "./git";
+import * as platform from "./platform";
 import { samePath } from "./platform";
 import { Tasks, type TaskEvent } from "./tasks";
 import * as userFs from "./userfs";
@@ -702,8 +703,8 @@ describe("managed worktrees", () => {
     expect(realGit).not.toBeNull();
     const shim = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-remove-git-"));
     const intercepted = path.join(shim, "intercepted");
-    // Match Windows: the shim has a script extension and is not found as bare git on PATH.
-    nodeScript(shim, process.platform === "win32" ? "git" : "git.cmd", `
+    // Use a script extension on Linux too, so bare Git lookup cannot find the fixture by accident.
+    const standIn = nodeScript(shim, process.platform === "win32" ? "git" : "git.cmd", `
       const args = process.argv.slice(2);
       if (args.includes("worktree") && args.includes("remove") && args.includes("--force")) {
         // The checkout was moved aside: git gets its place there.
@@ -717,12 +718,15 @@ describe("managed worktrees", () => {
       });
       process.exitCode = result.status ?? 1;
     `);
-    vi.stubEnv("PATH", `${shim}${path.delimiter}${process.env.PATH}`);
+    const programOnPath = platform.programOnPath;
+    const lookup = vi.spyOn(platform, "programOnPath").mockImplementation((name, ...args) =>
+      name === "git" ? standIn : programOnPath(name, ...args),
+    );
     try {
       await expect(worktree.remove(source, checkout, root, "thread-1", agentHome)).rejects.toThrow("simulated interrupted worktree removal");
       expect(fs.readFileSync(intercepted, "utf8")).toBe("removed");
     } finally {
-      vi.unstubAllEnvs();
+      lookup.mockRestore();
       fs.rmSync(shim, { recursive: true, force: true });
     }
     expect(fs.existsSync(tracked)).toBe(false);
@@ -745,8 +749,8 @@ describe("managed worktrees", () => {
     expect(fs.readFileSync(path.join(restored.root, "new.txt"), "utf8")).toBe("kept addition\n");
   }
 
-  it.fails("restores the intact snapshot after an interrupted worktree removal (#6188, #7052)", () => restoreInterruptedRemoval(false), 30_000);
-  it.fails("retries removal with staged work already in the saved snapshot and refuses later index-only work (#5949, #7052)", () => restoreInterruptedRemoval(true), 30_000);
+  it("restores the intact snapshot after an interrupted worktree removal (#6188, #7052)", () => restoreInterruptedRemoval(false), 30_000);
+  it("retries removal with staged work already in the saved snapshot and refuses later index-only work (#5949, #7052)", () => restoreInterruptedRemoval(true), 30_000);
 
   it("identifies a checkout interrupted after Git registered it (#5989)", async () => {
     const { source, root } = repo();
