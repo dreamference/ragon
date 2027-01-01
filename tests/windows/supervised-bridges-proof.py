@@ -49,9 +49,10 @@ def refused(root: Path) -> bool:
     return any(said in path.read_text(encoding="utf-8", errors="replace") for path in logs)
 
 
-def probe(tools: Path, ragon: Path, root: Path, broken: bool) -> None:
-    programs, state, descriptors, home = (root / n for n in ("bin", "node", "descriptors", "home"))
-    for folder in (programs, state, descriptors, home / "codex"):
+def lay_out(tools: Path, ragon: Path, root: Path, broken: bool) -> None:
+    """The programs and the shipped descriptors in the new folder."""
+    programs, descriptors = root / "bin", root / "descriptors"
+    for folder in (programs, root / "node", descriptors, root / "home/codex"):
         folder.mkdir(parents=True)
     # The descriptors name the programs as Windows does, and the supervisor looks for them beside itself.
     suffix = ".exe" if os.name == "nt" else ""
@@ -65,6 +66,47 @@ def probe(tools: Path, ragon: Path, root: Path, broken: bool) -> None:
         descriptor = json.loads(path.read_text(encoding="utf-8"))
         descriptor["args"][descriptor["args"].index(TAKEN)] = REFUSED
         path.write_text(json.dumps(descriptor), encoding="utf-8")
+
+
+def running(state: Path, ports: dict[str, int]) -> set[str]:
+    """The supervisor's own word too: an answer on the port alone may be another program's."""
+    try:
+        status = (state / "sidecars.txt").read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return {
+        name
+        for name, port in ports.items()
+        if f"({name}): running, port {port}" in status and answers(port)
+    }
+
+
+def watch(node: subprocess.Popen, root: Path, ports: dict[str, int], broken: bool) -> set[str]:
+    answered: set[str] = set()
+    until = time.monotonic() + 90
+    while time.monotonic() < until:
+        if node.poll() is not None:
+            raise SystemExit(f"FAIL the supervisor ended with {node.returncode}")
+        answered |= running(root / "node", ports)
+        if answered == {SIGNAL, TELEGRAM} or (broken and SIGNAL in answered and refused(root)):
+            break
+        time.sleep(0.25)
+    return answered
+
+
+def stop(node: subprocess.Popen, state: Path) -> None:
+    (state / "stop").touch()
+    try:
+        node.wait(timeout=45)
+    except subprocess.TimeoutExpired:
+        node.kill()
+        node.wait(timeout=5)
+        raise
+
+
+def probe(tools: Path, ragon: Path, root: Path, broken: bool) -> None:
+    lay_out(tools, ragon, root, broken)
+    programs, state, home = root / "bin", root / "node", root / "home"
     engine, *free = free_ports(3)
     ports = dict(zip((SIGNAL, TELEGRAM), free, strict=True))
     settings = {name: {"enabled": True, "ports": {"http": port}} for name, port in ports.items()}
@@ -77,41 +119,20 @@ def probe(tools: Path, ragon: Path, root: Path, broken: bool) -> None:
         DREAMFERENCE_CONFIG_PATH=str(home / "config.toml"),
     )
     command = [programs / "ragon-supervisor.exe", "server", "run", "--state-dir", state]
-    command += ["--port", str(engine), "--sidecars-dir", descriptors]
+    command += ["--port", str(engine), "--sidecars-dir", root / "descriptors"]
     command += ["--", programs / "ragon-standin-engine.exe", "--port", str(engine)]
-    answered: set[str] = set()
     with (root / "supervisor.log").open("wb") as log:
         node = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
-            until = time.monotonic() + 90
-            while time.monotonic() < until:
-                if node.poll() is not None:
-                    raise SystemExit(f"FAIL the supervisor ended with {node.returncode}")
-                # Its own word too: an answer on the port alone may be another program's.
-                with contextlib.suppress(OSError):
-                    status = (state / "sidecars.txt").read_text(encoding="utf-8")
-                    answered |= {
-                        name
-                        for name, port in ports.items()
-                        if f"({name}): running, port {port}" in status and answers(port)
-                    }
-                if TELEGRAM in answered and SIGNAL in answered:
-                    break
-                if broken and SIGNAL in answered and refused(root):
-                    break
-                time.sleep(0.25)
+            answered = watch(node, root, ports, broken)
         finally:
-            (state / "stop").touch()
-            try:
-                node.wait(timeout=45)
-            except subprocess.TimeoutExpired:
-                node.kill()
-                node.wait(timeout=5)
-                raise
+            stop(node, state)
     said = f"answered: {', '.join(sorted(answered)) or 'none'}"
     if broken:
         if answered != {SIGNAL} or not refused(root):
-            raise SystemExit(f"FAIL with {REFUSED} Telegram alone must fail, by its refusal; {said}")
+            raise SystemExit(
+                f"FAIL with {REFUSED} Telegram alone must fail, by its refusal; {said}"
+            )
         print(f"PASS with {REFUSED} the Telegram bridge alone is refused")
     else:
         if answered != {SIGNAL, TELEGRAM}:
