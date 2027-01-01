@@ -546,6 +546,52 @@ fn accept_and_unsure_do_not_block() {
 }
 
 #[test]
+#[ignore = "bug #6174"]
+fn revise_on_a_ledger_file_still_blocks() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let b = session_box(&stub);
+
+    let result = hook(&b, Event::Stop, &turn_lines(), false);
+    let sent = packets(&stub);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].1.contains("ledger: src/parser.py changed"));
+
+    let block = result.expect("a revise finding on the ledger-only file must block");
+    let value: Value = serde_json::from_str(&block).unwrap();
+    assert_eq!(value["decision"], "block");
+    assert!(value["reason"].as_str().unwrap().contains("src/parser.py:12"));
+}
+
+#[test]
+#[ignore = "bug #6174"]
+fn revise_on_a_file_in_the_clipped_diff_still_blocks() {
+    let file = "middle.txt";
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.replace("src/parser.py", file)]);
+    let b = session_box(&stub);
+    git(&b.dir, &["init", "--quiet"]);
+    for name in ["first.txt", file, "tail.txt"] {
+        std::fs::write(b.dir.join(name), "original\n").unwrap();
+    }
+    git(&b.dir, &["add", "--", "first.txt", file, "tail.txt"]);
+    git(&b.dir, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "base"]);
+    for name in ["first.txt", "tail.txt"] {
+        std::fs::write(b.dir.join(name), "changed line\n".repeat(2_000)).unwrap();
+    }
+    std::fs::write(b.dir.join(file), "changed\n").unwrap();
+
+    let result = hook(&b, Event::Stop, &turn_lines(), false);
+    let sent = packets(&stub);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].1.contains("characters cut"));
+    assert!(!sent[0].1.contains(file));
+
+    let block = result.expect("a revise finding on a file in the clipped diff must block");
+    let value: Value = serde_json::from_str(&block).unwrap();
+    assert_eq!(value["decision"], "block");
+    assert!(value["reason"].as_str().unwrap().contains("middle.txt:12"));
+}
+
+#[test]
 fn a_revise_that_asks_for_unrelated_work_is_dropped() {
     let stub = Stub::start(Mode::Normal, vec![ADVICE.replace("src/parser.py", "docs/unrelated.md")]);
     let b = session_box(&stub);
