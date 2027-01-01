@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import re
+import sqlite3
 
 import pytest
 from PIL import Image
@@ -235,6 +236,44 @@ def test_a_new_image_is_flushed_before_its_row_is_recorded(tmp_path, monkeypatch
     file_id = store.persist("http://img.example/a.jpg", _jpeg("red"), "a", 1)
     size = pathlib.Path(store.path(file_id)).stat().st_size
     assert (size, 0) in flushed
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5966: orphaned JPEGs are not counted")
+def test_garbage_collection_counts_a_jpeg_left_by_a_failed_insert(tmp_path):
+    store = ImageStore(str(tmp_path))
+    store._db.execute("PRAGMA query_only=ON")
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        store.persist("https://img.example/orphan.jpg", _jpeg("red"), "orphan", None)
+    (orphan,) = pathlib.Path(store.images_dir).glob("*.jpg")
+    store._db.close()
+
+    restarted = ImageStore(str(tmp_path))
+    assert restarted.lookup_id(orphan.stem) is None
+    assert restarted.collect_garbage(max_bytes=0) == 1
+    assert not orphan.exists()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5966: failed unlinks are counted as freed")
+def test_garbage_collection_keeps_a_failed_unlink_in_the_volume(tmp_path, monkeypatch):
+    store = ImageStore(str(tmp_path))
+    old = store.persist("https://img.example/old.jpg", _jpeg("red"), "old", None)
+    fresh = store.persist("https://img.example/fresh.jpg", _jpeg("blue"), "fresh", None)
+    blocked = pathlib.Path(store.path(old))
+    other = pathlib.Path(store.path(fresh))
+    unlink = pathlib.Path.unlink
+
+    def unlink_except_old(path, *args, **kwargs):
+        if path == blocked:
+            raise PermissionError("test fixture denies this unlink")
+        return unlink(path, *args, **kwargs)
+
+    store._db.execute("UPDATE images SET created=0 WHERE file_id=?", (old,))
+    store._db.commit()
+    monkeypatch.setattr(pathlib.Path, "unlink", unlink_except_old)
+    assert store.collect_garbage(max_bytes=other.stat().st_size) == 1
+    assert blocked.is_file()
+    assert store.lookup_id(old) is not None
+    assert not other.exists()
 
 
 def test_garbage_collection_removes_expired_images_and_trims_to_the_volume_cap(tmp_path):
