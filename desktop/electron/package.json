@@ -9,6 +9,7 @@
   "main": ".vite/build/early-bootstrap.cjs",
   "desktopName": "ragon.desktop",
   "scripts": {
+    "postinstall": "node -e \"if (!process.env.ELECTRON_SKIP_BINARY_DOWNLOAD && !process.env.ELECTRON_OVERRIDE_DIST_PATH && process.env.NODE_ENV !== 'production') require('./node_modules/electron/install.js')\"",
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
     "test:bundles": "vitest run -c vitest.bundles.config.ts",
