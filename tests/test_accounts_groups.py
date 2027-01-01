@@ -192,3 +192,8 @@ def test_forget_removed_says_when_the_file_cannot_be_written(groups, monkeypatch
     assert groups.forget_removed("bo") == ""
     monkeypatch.setattr(AccountsGroups, "_save", full_disk)
     assert "groups.json" in groups.forget_removed("ann")
+
+
+def test_forget_removed_says_nothing_and_writes_nothing_without_a_file(groups, tmp_path):
+    assert groups.forget_removed("ann") == ""
+    assert list(tmp_path.iterdir()) == []

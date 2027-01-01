@@ -9,6 +9,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -226,6 +227,26 @@ def test_remove_succeeds_and_says_so_with_damaged_groups(stack):
     assert "later account called bob" in answer["message"]
     assert not alive(stack, "bob")
     assert groups.read_text(encoding="utf-8") == "{"
+
+
+def test_remove_succeeds_and_says_so_when_groups_cannot_be_looked_up(stack, monkeypatch):
+    groups = stack["path"] / GROUPS_FILE
+    AccountsGroups(groups).set_group("research", ["bob"])
+    before = groups.read_bytes()
+    real_stat = Path.stat
+
+    def refused(self, **options):
+        if self == groups:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_stat(self, **options)
+
+    monkeypatch.setattr(Path, "stat", refused)
+    status, answer = act(stack, "remove", "bob", token(stack))
+    assert status == 200, answer
+    assert "groups.json" in answer["message"]
+    assert "later account called bob" in answer["message"]
+    assert not alive(stack, "bob")
+    assert groups.read_bytes() == before
 
 
 def test_an_admin_called_me_is_an_account_like_any_other(stack):
