@@ -4,6 +4,8 @@
 
 #[path = "../../telemetry-store/tests/support/writer.rs"]
 mod telemetry_store;
+#[path = "../../airgapped/tests/support/quiet_folder.rs"]
+mod quiet_folder;
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -3377,6 +3379,45 @@ async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_na
     assert!(spans[11..].iter().all(|s| s["outcome"] == "disconnected"), "{spans:?}");
 }
 
+/// Runs `test` alone in a process whose home, temporary folder and own folder are in `home`, and which has
+/// no air-gap level from the environment.
+#[cfg(unix)]
+fn passes_at_home(test: &str, home: &Path) {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    for (key, folder) in [
+        ("HOME", ""),
+        ("CODEX_HOME", ".ragon"),
+        ("XDG_CONFIG_HOME", ".config"),
+        ("XDG_DATA_HOME", ".local/share"),
+        ("XDG_STATE_HOME", ".local/state"),
+        ("XDG_RUNTIME_DIR", "run"),
+        ("TMPDIR", "tmp"),
+    ] {
+        std::fs::create_dir_all(home.join(folder)).unwrap();
+        child.env(key, home.join(folder));
+    }
+    let child = child
+        .args(["--exact", test, "--include-ignored", "--nocapture"])
+        .env_remove(ragon_airgapped::ENV_VAR)
+        .env_remove("DREAMFERENCE_CONFIG_PATH")
+        .current_dir(home)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success() && out.contains("1 passed"), "{out}{}", String::from_utf8_lossy(&child.stderr));
+}
+
+/// #6560: whatever other programs do in the temporary folder, and without a pause.
+#[cfg(unix)]
+#[test]
+fn a_busy_temporary_folder_keeps_no_page_turn_from_its_mark() {
+    let busy = scratch("busy");
+    let home = busy.dir.join("home");
+    quiet_folder::beside_a_busy_program(&busy.dir, || {
+        passes_at_home("only_a_turn_in_a_known_folder_without_the_air_gap_says_that_it_may_leave", &home);
+    });
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
 async fn only_a_turn_in_a_known_folder_without_the_air_gap_says_that_it_may_leave() {
@@ -3390,12 +3431,10 @@ async fn only_a_turn_in_a_known_folder_without_the_air_gap_says_that_it_may_leav
     std::fs::create_dir_all(&folder).unwrap();
     let level = |level: &str| std::fs::write(folder.join("dreamference.toml"), format!("ragon_airgapped = \"{level}\"\n")).unwrap();
     level("off");
-    // The machine that runs the test may be air-gapped itself; then no turn may leave.
-    let open = ragon_airgapped::Open::now(&["thr-1"], &[&folder]).is_some();
 
     // Nobody told the tab where the thread works; then it hears it; then the folder is air-gapped.
     let mut before = 0;
-    for (id, may_leave) in [(5, false), (6, open), (7, false)] {
+    for (id, may_leave) in [(5, false), (6, true), (7, false)] {
         if id == 7 {
             level("on");
         }
