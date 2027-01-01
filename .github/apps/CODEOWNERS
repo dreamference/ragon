@@ -4086,3 +4086,6 @@
 /runs/6859.sh                                    @dreamference/messengers
 /tests/test_messenger_signal.py                  @dreamference/quality
 /tests/test_messenger_discord_round_trip.py      @dreamference/quality
+/tests/messenger_matrix.py                       @dreamference/quality
+/tests/test_messenger_matrix_homeserver.py       @dreamference/quality
+/tests/test_release_build_discord_matrix_gate.py @dreamference/quality
