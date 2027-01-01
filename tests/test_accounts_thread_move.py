@@ -1193,6 +1193,46 @@ def test_archived_signal_threads_move_or_are_listed_as_uncertain(tmp_path):
     assert (home / theirs).is_file() and not (root / theirs).exists()
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6773: compressed rollouts are silently omitted")
+def test_admin_reports_an_uninspected_compressed_rollout(tmp_path, capsys):
+    home = _home(tmp_path)
+    rollout = home / _archive(home, UNNAMED_SIGNAL)
+    compressed = rollout.with_suffix(".jsonl.zst")
+    # Zstandard frame containing a session_meta record for UNNAMED_SIGNAL.
+    archive = bytes.fromhex(
+        "28b52ffd0458b50200b285121790376d5d3982a24552491c6cfc3f3756ac"
+        "f5224f4e62384392b8b83cb8957a0ed98c345de241a42e0efc1fd47f41fd"
+        "7f1de0361368c44c9c16c7192ebe640a8454dc356bb3318e642403002001"
+        "99ad4e007ae74e563f"
+    )
+    compressed.write_bytes(archive)
+    rollout.unlink()
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=[].append)
+    store.create_user("root", "pw")
+    store.create_user("recipient", "pw")
+    take = _conversation(tmp_path / "take.json", THEIR_SIGNAL)
+    keep = _conversation(tmp_path / "keep.json", OWNER_SIGNAL)
+    root, manifest = tmp_path / "root", tmp_path / "move.json"
+    parser = argparse.ArgumentParser()
+    AccountsAdmin.add_parser(parser.add_subparsers(dest="node_command"))
+    args = [
+        "user", "move-threads", "recipient", "--home", str(home), "--take", str(take),
+        "--keep", str(keep), "--root", str(root), "--manifest", str(manifest),
+        "--backup", str(tmp_path / "backup"),
+    ]  # fmt: skip
+
+    assert AccountsAdmin.run(parser.parse_args(args), store) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["moved"] == [THEIR_SIGNAL]
+    assert compressed.read_bytes() == archive
+    relative = compressed.relative_to(home).as_posix()
+    assert not (root / relative).exists()
+    assert summary.get("uninspected_rollouts") == [relative]
+    assert json.loads(manifest.read_text(encoding="utf-8"))["plan"]["uninspected_rollouts"] == [
+        relative
+    ]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
 def test_move_refuses_a_redirected_archive_in_the_root(tmp_path):
     home, root = _home(tmp_path), tmp_path / "root"
