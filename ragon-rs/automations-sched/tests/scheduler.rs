@@ -2565,7 +2565,6 @@ fn tick_blocked_then_free(rig: &mut Rig) {
 
 // Bug #2682: a request the API accepted keeps its id until its end is written, and so does the one behind it.
 #[test]
-#[ignore = "bug #2682"]
 fn a_run_now_that_cannot_run_any_more_is_kept_until_its_end_is_written() {
     for (case, reason) in [("deleted", "this automation is gone"), ("moved", "this automation runs on another machine"), ("invalid", "invalid file:")] {
         let mut rig = rig(HOURLY);
@@ -2605,7 +2604,6 @@ fn a_run_now_that_cannot_run_any_more_is_kept_until_its_end_is_written() {
 }
 
 #[test]
-#[ignore = "bug #2682"]
 fn a_second_run_now_whose_skip_cannot_be_written_loses_neither_itself_nor_the_one_behind_it() {
     let mut rig = rig(HOURLY);
     create(&rig.store, "other", AutomationKind::Cron, HOURLY, T0, None);
@@ -2621,7 +2619,6 @@ fn a_second_run_now_whose_skip_cannot_be_written_loses_neither_itself_nor_the_on
 }
 
 #[test]
-#[ignore = "bug #2682"]
 fn a_second_run_now_of_a_deleted_automation_gets_its_record_too() {
     let mut rig = rig(HOURLY);
     rig.machine.running = 1;
@@ -2639,7 +2636,6 @@ fn a_second_run_now_of_a_deleted_automation_gets_its_record_too() {
 
 // An automation in the trash took its records along: a request for it has no place for a record and ends at once.
 #[test]
-#[ignore = "bug #2682"]
 fn a_run_now_of_an_automation_in_the_trash_does_not_stay_in_the_queue() {
     let mut rig = rig(HOURLY);
     create(&rig.store, "other", AutomationKind::Cron, HOURLY, T0, None);
@@ -2658,7 +2654,6 @@ fn a_run_now_of_an_automation_in_the_trash_does_not_stay_in_the_queue() {
 }
 
 #[test]
-#[ignore = "bug #2682"]
 fn an_end_that_waits_to_be_written_survives_a_restart_and_the_administrators_switch() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + MIN);
@@ -2676,7 +2671,6 @@ fn an_end_that_waits_to_be_written_survives_a_restart_and_the_administrators_swi
 }
 
 #[test]
-#[ignore = "bug #2682"]
 fn a_failed_start_whose_end_cannot_be_written_is_not_left_starting() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + MIN);
