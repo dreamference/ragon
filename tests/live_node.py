@@ -61,8 +61,18 @@ print(json.dumps({"id": node_id, "gate": str(gate), "ca": str(tls / "ca.pem")}))
 def short_folder(stack):
     """A folder for the homes of one test: a socket in a home has 107 bytes for its whole path."""
     folder = Path(tempfile.mkdtemp(prefix="ln", dir="/tmp"))
-    stack.callback(shutil.rmtree, folder, ignore_errors=True)
+    stack.callback(remove, folder)
     return folder
+
+
+def remove(folder):
+    """Removes a home for good: a helper that `ragon` left behind may make its folder once more."""
+    quiet = end = time.monotonic()
+    while time.monotonic() < min(quiet + 1, end + 15):
+        if folder.exists():
+            shutil.rmtree(folder, ignore_errors=True)
+            quiet = time.monotonic()
+        time.sleep(0.05)
 
 
 class LiveNode:
