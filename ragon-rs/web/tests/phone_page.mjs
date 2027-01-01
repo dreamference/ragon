@@ -268,7 +268,7 @@ for (const method of ["item/permissions/requestApproval", "item/tool/requestUser
 }
 // Notifications from a background page, and the tap back to the exact thread.
 const phone = (over) => ({ permission: "default", answer: "granted", stored: new Map(), shown: [], ...over });
-const completed = (thread, status = "completed") => ({ method: "turn/completed", params: { threadId: thread, turn: { status } } });
+const completed = (thread, status = "completed", id) => ({ method: "turn/completed", params: { threadId: thread, turn: { status, id } } });
 const resumed = (p) => p.socket.sent.filter((f) => f.message.message?.method === "thread/resume").map((f) => f.message.message.params.threadId);
 {
   const browser = phone();
@@ -484,7 +484,7 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
         return new Response(JSON.stringify(node[1]), { status: node[0] });
       },
       self: { addEventListener: (name, h) => { handlers[name] = h; }, registration: { showNotification: async (title, o) => done.push(["show", title, o]) }, clients: {
-        matchAll: async () => windows.map(([url, visibilityState, live]) => ({ url, visibilityState, postMessage: (m, ports) => (live ? live.browserMessage(m, ports) : done.push(["post", url, m.host, m.thread])), focus: async () => done.push(["focus", url]) })),
+        matchAll: async () => windows.map(([url, visibilityState, live]) => ({ url, visibilityState, postMessage: (m, ports) => (typeof live === "function" ? live(m, ports) : live ? live.browserMessage(m, ports) : done.push(["post", url, m.host, m.thread])), focus: async () => done.push(["focus", url]) })),
         openWindow: async (url) => done.push(["open", url]),
       } } });
     handlers[kind]({ ...event, waitUntil: (p) => { waited = p; } });
@@ -524,13 +524,12 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
     await flush(); await flush();
     return [p, [["https://h/phone" + hash, "visible", p]]];
   };
-  const turn = { ...event, kind: "turn" };
+  const turn = { ...event, kind: "turn", turn: "u1" };
   async function a_page_that_has_the_event_suppresses_the_push() {
     const [p, windows] = await watching();
     p.socket.emit(approval("w1", "t2"));
-    assert.equal(shown(await push(event, windows)).length, 0, "the page has the approval");
     assert.equal(shown(await push(turn, windows)).length, 1, "an approval card is not a finished turn");
-    p.socket.emit(completed("t2"));
+    p.socket.emit(completed("t2", "completed", "u1"));
     assert.equal(shown(await push(turn, windows)).length, 0, "the page saw the turn end");
     assert.equal(shown(await push(turn, windows)).length, 1, "one end of a turn answers one push");
     assert.equal(shown(await push({ ...event, thread: "t1" }, windows)).length, 1, "another thread");
@@ -539,22 +538,48 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
   await a_page_that_has_the_event_suppresses_the_push();
   async function an_old_turn_does_not_answer_a_later_push() {
     const [p, windows] = await watching();
-    p.socket.emit(completed("t2"));
+    p.socket.emit(completed("t2", "completed", "u1"));
     p.context.Date = { now: () => Date.now() + 120000 };
     assert.equal(shown(await push(turn, windows)).length, 1);
   }
   await an_old_turn_does_not_answer_a_later_push();
   async function a_page_with_a_closed_socket_does_not_suppress() {
     const [p, windows] = await watching();
-    p.socket.emit(approval("c1", "t2"));
+    p.socket.emit(completed("t2", "completed", "u1"));
     p.socket.close();
-    assert.equal(shown(await push(event, windows)).length, 1);
+    assert.equal(shown(await push(turn, windows)).length, 1);
   }
   await a_page_with_a_closed_socket_does_not_suppress();
   async function a_page_that_does_not_answer_does_not_suppress() {
-    assert.equal(shown(await push(event, [["https://h/phone", "visible"]])).length, 1);
+    assert.equal(shown(await push(turn, [["https://h/phone", "visible"]])).length, 1);
   }
   await a_page_that_does_not_answer_does_not_suppress();
+  // The page knows approval A; the push is about B, which has not reached it. A push names no approval.
+  async function another_approval_of_the_thread_does_not_suppress() {
+    const [p, windows] = await watching();
+    p.socket.emit(approval("A", "t2"));
+    assert.equal(shown(await push(event, windows)).length, 1);
+  }
+  await another_approval_of_the_thread_does_not_suppress();
+  async function another_turn_within_the_minute_does_not_suppress() {
+    const [p, windows] = await watching();
+    p.socket.emit(completed("t2", "completed", "u1"));
+    assert.equal(shown(await push({ ...turn, turn: "u2" }, windows)).length, 1, "the page has not heard the second turn end");
+    assert.equal(shown(await push({ ...turn, turn: undefined }, windows)).length, 1, "a push that names no turn");
+    // The pushes come in the other order, and the second message had its items cut off.
+    p.socket.emit({ method: "turn/completed", params: { threadId: "t2", truncated: 9, turnId: "u2" } });
+    assert.equal(shown(await push({ ...turn, turn: "u2" }, windows)).length, 0, "the second turn");
+    assert.equal(shown(await push(turn, windows)).length, 0, "the first turn, pushed late");
+  }
+  await another_turn_within_the_minute_does_not_suppress();
+  async function a_send_that_throws_does_not_suppress() {
+    const [p, windows] = await watching();
+    const gone = ["https://h/phone", "visible", () => { throw new Error("the client is gone"); }];
+    assert.equal(shown(await push(turn, [gone])).length, 1);
+    p.socket.emit(completed("t2", "completed", "u1"));
+    assert.equal(shown(await push(turn, [gone, ...windows])).length, 0, "the other page still answers");
+  }
+  await a_send_that_throws_does_not_suppress();
   for (const node of [[401, {}], [403, {}], [404, {}], [200, { allowed: false }], [200, {}]]) {
     assert.equal(shown(await push(event, [], node)).length, 0, "refused: " + JSON.stringify(node));
   }
