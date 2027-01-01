@@ -21,7 +21,7 @@ out=$(cargo test --manifest-path "$scratch/ragon-rs/automations-sched/Cargo.toml
     discard_still_removes_a_worktree_whose_submodule_was_never_checked_out 2>&1)
 status=$?
 printf '%s\n' "$out"
-if [[ $status == 0 ]] && grep -q '^test result: ok\. 6 passed;' <<<"$out"; then
+if [[ $status == 0 ]] && grep -q '^test result: ok\. 7 passed;' <<<"$out"; then
     result=PASS
     exit 0
 fi

@@ -1316,6 +1316,46 @@ fn discard_still_removes_a_worktree_whose_submodule_was_never_checked_out() {
     }
 }
 
+/// A link is removed, never what it points to, so the repository it leads to is no reason to refuse.
+#[ignore = "bug #5390"]
+#[test]
+fn discard_still_removes_a_worktree_with_links_to_the_folders_of_a_bare_repository() {
+    // Each folder has the names of a bare repository, in an ignored folder; git knows none of them.
+    let cases: [(&str, &[&str], &[&str]); 4] = [
+        ("run-link-1", &["Objects"], &["Head"]),
+        ("run-link-2", &["objects", "refs"], &[]),
+        ("run-link-3", &["refs"], &["HEAD", "objects/a.txt"]),
+        ("run-link-4", &["objects"], &["refs/b.txt"]),
+    ];
+    let mut refused = Vec::new();
+    for (run, links, files) in cases {
+        let (rig, work, _repo, wt) = run_with_submodule(run);
+        let store = work.path().join("store.git");
+        let upstream = work.path().join("upstream");
+        git_cmd(work.path(), &["clone", "-q", "--bare", "--no-hardlinks", upstream.to_str().unwrap(), "store.git"]);
+        git_cmd(&store, &["repack", "-a", "-d", "-q"]);
+        let commit = git_cmd(&store, &["rev-parse", "HEAD"]);
+        let plain = wt.join("build/plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        for file in files {
+            let file = plain.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "ordinary\n").unwrap();
+        }
+        for link in links {
+            link_dir(&store.join(link.to_ascii_lowercase()), &plain.join(link));
+        }
+
+        let out = call(&rig, "POST", &format!("/api/automations/runs/{run}/discard"), &[], Value::Null);
+        if out.status != 200 || wt.exists() {
+            refused.push((run, out.status, out.body));
+        }
+        assert_eq!(git_cmd(&store, &["rev-parse", "HEAD"]), commit);
+        git_cmd(&store, &["fsck", "--strict"]);
+    }
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
 #[test]
 fn discard_keeps_a_branch_tip_that_differs_from_the_worktree_head() {
     let (rig, _work, repo, wt) = managed_rig("run-4");
