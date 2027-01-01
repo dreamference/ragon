@@ -61,10 +61,46 @@ impl Item {
             .any(|word| command.contains(word))
     }
 
+    /// Whether this is what a person asked for, and not one of Codex's own messages with the user role.
+    pub(crate) fn is_task(&self) -> bool {
+        matches!(self, Item::User(text) if !runtime_context(text))
+    }
+
     /// What identifies "the same command": its text, with the whitespace between its words folded.
     pub fn key(&self) -> Option<String> {
         let Item::Command { command, .. } = self else { return None };
         Some(fold_spaces(command).unwrap_or_else(|| command.split_whitespace().collect::<Vec<_>>().join(" ")))
+    }
+}
+
+/// The rollout records these system-supplied fragments with the user role. Match whole
+/// wrapped fragments, including multipart context, so prose mentioning a tag remains a task.
+fn runtime_context(mut text: &str) -> bool {
+    const WRAPPERS: &[(&str, &str)] = &[
+        ("# AGENTS.md instructions", "</INSTRUCTIONS>"),
+        ("<user_instructions>", "</user_instructions>"),
+        ("<environment_context>", "</environment_context>"),
+        ("<skill>", "</skill>"),
+        ("<codex_hook_prompt ", "</codex_hook_prompt>"),
+        ("<codex_hook_prompt>", "</codex_hook_prompt>"),
+        ("<subagent_notification>", "</subagent_notification>"),
+        ("<turn_aborted>", "</turn_aborted>"),
+        ("<user_shell_command>", "</user_shell_command>"),
+        ("<codex_internal_context ", "</codex_internal_context>"),
+        ("<goal_context>", "</goal_context>"),
+    ];
+    loop {
+        text = text.trim();
+        let Some(rest) = WRAPPERS
+            .iter()
+            .find_map(|&(open, close)| text.strip_prefix(open)?.split_once(close).map(|(_, rest)| rest))
+        else {
+            return false;
+        };
+        if rest.trim().is_empty() {
+            return true;
+        }
+        text = rest;
     }
 }
 
@@ -270,7 +306,14 @@ pub fn parse(text: &str) -> Rollout {
     rollout
 }
 
-/// Index of the turn's first item: the last user message (0 when there is none).
+/// Index of the turn's first item: the last task (0 when there is none).
 pub fn turn_start(items: &[Item]) -> usize {
+    items.iter().rposition(Item::is_task).unwrap_or(0)
+}
+
+/// Index of the newest message with the user role, a task or Codex's own. A turn that was sent back is
+/// remembered by it: Codex can begin a turn with a message of its own (it goes on with a goal), and that
+/// turn has a review of its own.
+pub(crate) fn newest_message(items: &[Item]) -> usize {
     items.iter().rposition(|item| matches!(item, Item::User(_))).unwrap_or(0)
 }

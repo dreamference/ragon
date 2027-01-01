@@ -1,5 +1,5 @@
 //! When to consult: the rules over the rollout (spec 3.2 and 3.3, rulings 74 and 78).
-use crate::rollout::{Item, Rollout, turn_start};
+use crate::rollout::{Item, Rollout, newest_message, turn_start};
 use crate::store::State;
 
 /// Only short, single lookup questions qualify for low effort. Reviews, diagnosis,
@@ -82,15 +82,14 @@ pub fn verdict(items: &[Item], state: &State, stop_hook_active: bool, diff_chang
     if stop_hook_active {
         return Err("stop_hook_active: the turn was already continued once");
     }
-    let turn = turn_start(items);
-    if state.blocked_turns.contains(&turn) {
+    if state.blocked_turns.contains(&newest_message(items)) {
         return Err("this turn was already blocked once");
     }
     let patched = items.iter().skip(state.consult_at).any(|item| matches!(item, Item::Patch { refused: false, .. }));
     if !(patched || diff_changed) {
         return Err("no file changed since the last consult");
     }
-    let in_turn = &items[turn.min(items.len())..];
+    let in_turn = &items[turn_start(items).min(items.len())..];
     let tested = in_turn.iter().any(Item::is_test_command);
     let completion = in_turn.iter().rev().find_map(|item| match item {
         Item::Assistant(text) => Some(reads_as_completion(text)),

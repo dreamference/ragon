@@ -1106,7 +1106,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             }
         }
         if blocked {
-            saved.blocked_turns.push(rollout::turn_start(items));
+            saved.blocked_turns.push(rollout::newest_message(items));
         }
         let Consult::Stuck { key, .. } = &consult_kind else { return };
         let slot = crate::store::slot(key);

@@ -1,7 +1,7 @@
 //! What the advisor is sent (ruling 62: the summary, the patch and the test output), in the spec's
 //! fixed order so a second consult can reuse the first one's prefix: system prompt; every user
-//! message verbatim; the session's items in order, long outputs clipped to start and end; the ledger;
-//! the diff, capped; the question.
+//! message verbatim; the session's items in order (Codex's own messages among them), long texts
+//! clipped to start and end; the ledger; the diff, capped; the question.
 use crate::rollout::Item;
 
 pub const SYSTEM_PROMPT: &str = "You advise a coding model that is working on a user's task. You see what the user asked, what the coder did, its test output and its diff. Reply with ONE JSON object and nothing else: {\"verdict\": \"accept\" | \"revise\" | \"unsure\", \"findings\": [{\"file\": \"path\", \"line\": 1, \"text\": \"...\"}], \"next_step\": \"one concrete step\"}. At most 700 tokens. Speak only about the user's task and the files in the diff; never ask for unrelated work. Your findings are checked by the coder, who may reject them.";
@@ -45,7 +45,8 @@ pub fn clip(text: &str, max: usize) -> String {
 
 fn render(item: &Item, clip_to: usize) -> String {
     match item {
-        Item::User(_) => String::new(),
+        // Codex's own: a task has its place in the section above.
+        Item::User(text) => format!("context: {}", clip(text, clip_to)),
         Item::Assistant(text) => format!("assistant: {}", clip(text, clip_to.max(400))),
         Item::Patch { text, .. } => format!("patch:\n{}", clip(text, clip_to)),
         Item::Command { command, output, .. } => {
@@ -70,7 +71,9 @@ pub fn build(input: &Inputs) -> Option<String> {
     let mut users = String::new();
     let mut number = 0;
     for item in input.items {
-        if let Item::User(text) = item {
+        if let Item::User(text) = item
+            && item.is_task()
+        {
             if number != 0 {
                 users.push('\n');
             }
@@ -83,7 +86,7 @@ pub fn build(input: &Inputs) -> Option<String> {
     }
     let fixed = assemble(&users, &[], input.ledger, input.diff, input.question);
     let budget = input.cap_chars.checked_sub(fixed.chars().count())?;
-    let rest = || input.items.iter().filter(|i| !matches!(i, Item::User(_)));
+    let rest = || input.items.iter().filter(|item| !item.is_task());
     for clip_to in [2_000usize, 800, 300, 100, 0] {
         if let Some(rendered) = render_within(rest().map(|item| render(item, clip_to)), budget, false) {
             return Some(assemble(&users, &rendered, input.ledger, input.diff, input.question));
@@ -154,37 +157,6 @@ pub fn stuck_question(key: &str, prior: Option<&str>, short: bool) -> String {
     }
 }
 
-/// The rollout records these system-supplied fragments with the user role. Match whole
-/// wrapped fragments, including multipart context, so prose mentioning a tag remains a task.
-fn runtime_context(mut text: &str) -> bool {
-    const WRAPPERS: &[(&str, &str)] = &[
-        ("# AGENTS.md instructions", "</INSTRUCTIONS>"),
-        ("<user_instructions>", "</user_instructions>"),
-        ("<environment_context>", "</environment_context>"),
-        ("<skill>", "</skill>"),
-        ("<codex_hook_prompt ", "</codex_hook_prompt>"),
-        ("<codex_hook_prompt>", "</codex_hook_prompt>"),
-        ("<subagent_notification>", "</subagent_notification>"),
-        ("<turn_aborted>", "</turn_aborted>"),
-        ("<user_shell_command>", "</user_shell_command>"),
-        ("<codex_internal_context ", "</codex_internal_context>"),
-        ("<goal_context>", "</goal_context>"),
-    ];
-    loop {
-        text = text.trim();
-        let Some(rest) = WRAPPERS
-            .iter()
-            .find_map(|&(open, close)| text.strip_prefix(open)?.split_once(close).map(|(_, rest)| rest))
-        else {
-            return false;
-        };
-        if rest.trim().is_empty() {
-            return true;
-        }
-        text = rest;
-    }
-}
-
 /// Keep the last actual task and its last four steps. Reserve the question verbatim and a
 /// useful excerpt of every nonempty field before sharing the remaining bytes.
 pub fn short(system: &str, items: &[Item], question: &str) -> Result<String, &'static str> {
@@ -205,11 +177,11 @@ pub fn short(system: &str, items: &[Item], question: &str) -> Result<String, &'s
     let mut steps = Vec::new();
     for item in items.iter().rev() {
         match item {
-            Item::User(text) if runtime_context(text) => continue,
-            Item::User(text) => {
+            Item::User(text) if item.is_task() => {
                 task = text;
                 break;
             }
+            Item::User(_) => continue,
             step if steps.len() < 4 => steps.push(short_step(step, SHORT_CAP_BYTES)),
             _ => {}
         }

@@ -80,7 +80,6 @@ fn turn_start_is_the_last_user_message_or_zero() {
 }
 
 #[test]
-#[ignore = "bug #6172"]
 fn turn_start_skips_runtime_context() {
     let task = "Make the parser accept empty input.";
     let mut items = vec![
@@ -105,6 +104,28 @@ fn turn_start_skips_runtime_context() {
         (0, Ok(Consult::Verdict), true),
         "runtime context moved the turn past its test or crowded the real task out of the packet",
     );
+}
+
+/// The packet over its cap: Codex's own messages are clipped as outputs are, the task is not.
+#[test]
+fn runtime_context_stays_in_the_packet_as_clipped_context() {
+    let goal = format!("<codex_internal_context source=\"user_goal\">keep the old error text {}</codex_internal_context>", "x".repeat(5_000));
+    let items = [Item::User("Fix the parser.".into()), Item::User(goal), Item::Assistant("Done.".into())];
+    let packet = build(&Inputs { items: &items, ledger: "", diff: "", question: "Q", cap_chars: 2_000 }).expect("the task fits");
+    assert!(packet.starts_with("## User messages\n[1] Fix the parser.\n\n## Session\ncontext: <codex_internal_context"), "{packet}");
+    assert!(packet.contains("keep the old error text") && packet.contains("characters cut"), "{packet}");
+}
+
+/// Codex goes on with a goal by itself: that turn begins with its own message, not with a task.
+#[test]
+fn a_turn_that_codex_began_itself_is_reviewed_after_the_one_before_was_sent_back() {
+    let own = |text: &str| Item::User(format!("<{text}>go on</{text}>"));
+    let mut items = edited_turn("All done.");
+    let state = State { blocked_turns: vec![0], consult_at: 3, ..State::default() };
+    assert!(verdict(&items, &state, false, true).is_err(), "sent back once already");
+    items.extend([own("codex_hook_prompt"), Item::Assistant("Fixed.".into()), own("goal_context")]);
+    items.extend(edited_turn("The next part is done.").split_off(1));
+    assert_eq!(verdict(&items, &state, false, true), Ok(Consult::Verdict));
 }
 
 #[test]
