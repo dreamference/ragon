@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -4025,6 +4026,30 @@ class PushTerminal:
             self.process.kill()
             self.process.wait(timeout=10)
         os.close(self.master)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="reads /proc and uses setsid --ctty"
+)
+@pytest.mark.xfail(strict=True, reason="bug #5174: the push inherits an ignored SIGINT")
+def test_the_push_terminal_can_be_interrupted_when_the_tests_ignore_sigint(monkeypatch, tmp_path):
+    """A run started in the background ignores SIGINT; the push it starts must still receive it."""
+    command = tmp_path / "python"
+    command.write_text("#!/bin/sh\nexec grep '^SigIgn:' /proc/self/status\n")
+    command.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(command))
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        terminal = PushTerminal(1)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    try:
+        assert terminal.finish() == 0, terminal.screen
+    finally:
+        terminal.close()
+    [(name, mask)] = [line.split() for line in terminal.screen.splitlines()]
+    assert name == "SigIgn:"
+    assert not int(mask, 16) & 1 << (signal.SIGINT - 1), "the push ignores SIGINT"
 
 
 @pytest.fixture
