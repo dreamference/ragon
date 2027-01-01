@@ -1313,7 +1313,7 @@ def _send_candidate_journey(host, port, proxy):
 @pytest.mark.skipif(sys.platform != "linux", reason="the candidate gate runs on Linux")
 @pytest.mark.parametrize("swapped", [False, True])
 def test_candidate_gate_checks_the_socket_that_served_the_journey(tmp_path, monkeypatch, swapped):
-    run, home = make_run(tmp_path, monkeypatch)
+    run, _ = make_run(tmp_path, monkeypatch)
     program = Path(sys.executable).resolve()
     monkeypatch.setenv("RAGON_RELEASE_GATE", "1")
     monkeypatch.setenv("RAGON_E2E_RAGON", str(program))
@@ -1352,15 +1352,14 @@ def test_candidate_gate_checks_the_socket_that_served_the_journey(tmp_path, monk
             if swapped:
                 replacement.kill()
                 replacement.wait()
+                start()
 
     try:
         # Even another instance of the same executable has no launch record for this fixture.
-        began = subprocess.check_output(
-            ["ps", "-o", "lstart=", "-p", str(candidate.pid)], text=True
-        )
-        home.with_name(f"{home.name}.pid").write_text(json.dumps([candidate.pid, began.strip()]))
+        stat = Path(f"/proc/{candidate.pid}/stat").read_text()
+        began = stat.rsplit(")", 1)[1].split()[19]
         monkeypatch.setattr(RUN["Driver"], "attempt", attempt)
-        run.use(run.seeded)
+        run.use(run.seeded | {"browser_server": f"{candidate.pid}:{began}"})
         command = {"id": "41", "variant": "plain"}
         if swapped:
             with pytest.raises(

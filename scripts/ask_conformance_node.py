@@ -54,6 +54,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 
+from ask_candidate_browser import start_tick  # noqa: E402
+
 import ask_conformance_evidence as evidence  # noqa: E402 (lives with the tests)
 import ask_conformance_seed as seeding  # noqa: E402
 import ask_conformance_stage_a as stage_a  # noqa: E402
@@ -505,6 +507,8 @@ def rebuild(options: argparse.Namespace) -> dict[str, str]:
             raise
     server = start(home, options.serve, options.log, admin)
     try:
+        if os.environ.get("RAGON_RELEASE_GATE") == "1":
+            values["browser_server"] = f"{server.pid}:{start_tick(Path('/proc') / str(server.pid))}"
         wait_until_up(server, options.url, options.wait)
         password, admin = values["$step_up_password"], values["$admin_user"]
         token = sign_in(server, options.url, f"{evidence.PREFIX}{READER}", password)

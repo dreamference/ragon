@@ -5,13 +5,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import ipaddress
-import json
 import os
 import select
 import socket
 import socketserver
 import struct
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -41,32 +39,33 @@ def endpoint(encoded: str) -> tuple[str, int]:
     ), int(port, 16)
 
 
+def start_tick(process: Path) -> str:
+    """Read the Linux start time in clock ticks, after the process name."""
+    return (process / "stat").read_text().rsplit(")", 1)[1].split()[19]
+
+
 class Candidate:
     """The process recorded by the disposable fixture's reset command."""
 
-    def __init__(self, binary: Path, home: Path) -> None:
-        pid, started = json.loads(home.with_name(f"{home.name}.pid").read_text())
+    def __init__(self, binary: Path, launch: str) -> None:
+        pid, self.start_tick = launch.split(":")
         self.process = Path("/proc") / str(int(pid))
-        self.start_tick = self.tick()
-        launch = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(pid)], text=True)
-        executable = self.process / "exe"
-        with executable.open("rb") as running, binary.open("rb") as packaged:
+        with (self.process / "exe").open("rb") as running, binary.open("rb") as packaged:
             self.executable = os.fstat(running.fileno())
             matches = (
                 hashlib.file_digest(running, "sha256").digest()
                 == hashlib.file_digest(packaged, "sha256").digest()
             )
-        if not started or launch.strip() != started or not matches or not self.still_launched():
+        if not matches or not self.still_launched():
             raise ValueError("the reset did not launch the candidate executable")
-
-    def tick(self) -> str:
-        """The process birth time, including on an exec in place."""
-        return (self.process / "stat").read_text().rsplit(")", 1)[1].split()[19]
 
     def still_launched(self) -> bool:
         """Check the same process and executable across ownership observations."""
         executable = (self.process / "exe").stat()
-        return self.tick() == self.start_tick and (executable.st_dev, executable.st_ino) == (
+        return start_tick(self.process) == self.start_tick and (
+            executable.st_dev,
+            executable.st_ino,
+        ) == (
             self.executable.st_dev,
             self.executable.st_ino,
         )

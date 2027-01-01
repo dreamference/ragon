@@ -335,9 +335,9 @@ class Run:
         if os.environ.get("RAGON_RELEASE_GATE") == "1":
             try:
                 self.candidate = candidate_browser.Candidate(
-                    Path(os.environ["RAGON_E2E_RAGON"]), self.options.home
+                    Path(os.environ["RAGON_E2E_RAGON"]), values["browser_server"]
                 )
-            except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+            except (OSError, KeyError, ValueError) as error:
                 raise ModeMismatchError(
                     "the reset must record the launched candidate process"
                 ) from error
