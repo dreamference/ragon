@@ -4062,3 +4062,5 @@
 /desktop/electron/src/real-app-session.test.ts @dreamference/desktop
 /runs/7278.sh @dreamference/desktop
 /codex-tests/patches/0104-tests-windows-pipe-text.patch @dreamference/agent
+/codex-patches/0104-windows-pipe-text.patch @dreamference/agent
+/runs/6424.ps1 @dreamference/agent

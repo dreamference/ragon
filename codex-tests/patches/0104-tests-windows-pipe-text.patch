@@ -10,7 +10,7 @@ diff --git a/codex-rs/core/tests/suite/windows_pipe_text.rs b/codex-rs/core/test
 new file mode 100644
 --- /dev/null
 +++ b/codex-rs/core/tests/suite/windows_pipe_text.rs
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,147 @@
 +//! What `cmd.exe` writes to a pipe arrives as text, whatever code page it writes in (tracker #6424).
 +use anyhow::Context;
 +use anyhow::Result;
@@ -38,7 +38,6 @@ new file mode 100644
 +
 +/// One test with its cases in turn: `chcp` stays for the next command where the console is shared.
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+#[ignore = "bug #6424"]
 +async fn cmd_pipe_output_is_text_in_every_code_page() -> Result<()> {
 +    let server = start_mock_server().await;
 +    let test = test_codex().build(&server).await?;

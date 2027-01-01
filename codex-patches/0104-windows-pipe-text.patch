@@ -1,0 +1,29 @@
+diff --git a/codex-rs/core/src/unified_exec/mod.rs b/codex-rs/core/src/unified_exec/mod.rs
+--- a/codex-rs/core/src/unified_exec/mod.rs
++++ b/codex-rs/core/src/unified_exec/mod.rs
+@@ -52,4 +52,7 @@ mod errors;
+ mod head_tail_buffer;
+ mod oneshot;
++#[cfg(windows)]
++#[path = "../../../ragon/pipe_text.rs"]
++mod pipe_text;
+ mod process;
+ mod process_manager;
+diff --git a/codex-rs/core/src/unified_exec/process_manager.rs b/codex-rs/core/src/unified_exec/process_manager.rs
+--- a/codex-rs/core/src/unified_exec/process_manager.rs
++++ b/codex-rs/core/src/unified_exec/process_manager.rs
+@@ -1431,4 +1431,14 @@ impl UnifiedExecProcessManager {
+         let spawned =
+             spawn_result.map_err(|err| UnifiedExecError::create_process(err.to_string()))?;
++        #[cfg(windows)]
++        let spawned = if tty {
++            spawned
++        } else {
++            codex_utils_pty::SpawnedPty {
++                stdout_rx: super::pipe_text::decoded(spawned.stdout_rx),
++                stderr_rx: super::pipe_text::decoded(spawned.stderr_rx),
++                ..spawned
++            }
++        };
+         UnifiedExecProcess::from_spawned(spawned, request.sandbox, spawn_lifecycle).await
+     }
