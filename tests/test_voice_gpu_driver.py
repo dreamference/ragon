@@ -101,7 +101,7 @@ def build_driver(work, *extra_sources):
     (work / "driver.cpp").write_text(DRIVER)
     out = work / "driver"
     command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-pthread", f"-I{work}", f"-I{VOICE}"]
-    command += ['-DCPU_MODULE="cpu"', '-DVULKAN_MODULE="vulkan"', "-o", str(out)]
+    command += ["-DNOMINMAX", '-DCPU_MODULE="cpu"', '-DVULKAN_MODULE="vulkan"', "-o", str(out)]
     command += [str(work / "driver.cpp"), str(VOICE / "inference.cpp"), *map(str, extra_sources)]
     build = subprocess.run(command, capture_output=True, text=True)
     assert build.returncode == 0, build.stderr
@@ -113,7 +113,6 @@ def exe(tmp_path_factory):
     return build_driver(tmp_path_factory.mktemp("voice_driver"))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5246: the voice fixture omits NOMINMAX")
 def test_voice_fixture_compiles_with_windows_minmax(tmp_path):
     probe = tmp_path / "windows_minmax.cpp"
     probe.write_text(

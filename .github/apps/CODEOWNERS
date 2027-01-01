@@ -93,6 +93,7 @@
 /runs/5175.sh @dreamference/release
 /runs/6630.sh @dreamference/quality
 /runs/6629.sh @dreamference/quality
+/runs/5246.sh @dreamference/web
 /runs/5493.sh @dreamference/agent
 /runs/6029.sh                                   @dreamference/release
 /runs/6966.sh @dreamference/release
