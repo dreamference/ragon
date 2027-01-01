@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { startStub, type Stub } from "../e2e/real-stub";
 import { ChildProcess } from "../../shared/server";
@@ -157,6 +157,20 @@ describe.skipIf(!ragon)("the browser mention with several app-servers in one hom
       const dir = path.join(home, "browser");
       expect(fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.startsWith("app-server.")) : []).toEqual([]);
     }
+  }), 180_000);
+
+  // bug #4708: the fixture must wait for the real child to close before removing its home.
+  it.fails("waits for the desktop child to close during cleanup", () => inHome(true, async () => {
+    const window = await desktop();
+    const stop = vi.spyOn(window.server, "stop");
+    const closing = window.close();
+    const childClosed = stop.mock.results[0].value as Promise<void>;
+    let closed = false;
+    void childClosed.then(() => { closed = true; });
+    await closing;
+    const closedWhenCleanupReturned = closed;
+    await childClosed;
+    expect(closedWhenCleanupReturned).toBe(true);
   }), 180_000);
 
   it("stays with the first window when an editor starts a server after it", () => inHome(true, async (work) => {
