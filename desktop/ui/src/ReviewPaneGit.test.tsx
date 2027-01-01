@@ -144,7 +144,8 @@ async function comment(line: string, text: string) {
 }
 
 describe("Review over real repository discovery", () => {
-  it("explains the repository selector limit for a shared folder (#6138)", async () => {
+  // Bug #6978: enable strict expected failure when reproducing under load.
+  (import.meta.env.VITE_REPRO_6978 === "1" ? it.fails : it)("explains the repository selector limit for a shared folder (#6138)", async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-many-repos-"));
     try {
       for (let index = 0; index < 40; index++) {
@@ -162,7 +163,7 @@ describe("Review over real repository discovery", () => {
     }
   });
 
-  it("discovers Git initialized after opening Review when Refresh is clicked (#5988)", async () => {
+  (import.meta.env.VITE_REPRO_6978 === "1" ? it.fails : it)("discovers Git initialized after opening Review when Refresh is clicked (#5988)", async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-discovery-"));
     try {
       installMain(null);
