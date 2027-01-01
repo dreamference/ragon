@@ -3087,6 +3087,32 @@ def test_a_jobs_environment_is_built_once_per_lock_file_content_and_bound_read_o
     )
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6288: setup outputs in the worktree are lost on reuse")
+def test_setup_output_in_the_worktree_is_there_for_the_second_job(job_node):
+    from dreamference.node import NodeJob
+
+    repo = NodeJob.repo_path("calc-0123456789")
+    (repo / "info" / "exclude").write_text("local-deps/\n", encoding="utf-8")
+    setup = "mkdir local-deps && printf ready > local-deps/ready"
+    outcomes = []
+    for job_id in ("20151002-1300-aaa", "20151002-1301-bbb"):
+        job = NodeJob.submit(
+            job_request(
+                id=job_id,
+                commit=job_node["commit"],
+                command=["bash", "-c", "test -f local-deps/ready"],
+                setup=setup,
+            ),
+            "/x",
+        )
+        code = NodeJob.execute(job["id"])
+        record = NodeJob.read(job["id"])
+        outcomes.append((code, record["note"]))
+
+    message = "the environment's setup command changed the worktree; build into $RAGON_ENV"
+    assert outcomes == [(1, message), (1, message)]
+
+
 def test_a_changed_lock_file_or_setup_command_is_a_new_environment(tmp_path):
     from dreamference.node import NodeJob
 
