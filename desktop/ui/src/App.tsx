@@ -458,7 +458,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [known]);
   const accountIsRef = useRef<(key: string | null) => void>(() => {});
   const webPrefsScope = useRef<WebPrefsScope>(null);
-  const selectWebPrefs = useRef<(scope: WebPrefsScope) => void>(() => {});
+  const webPrefsMigration = useRef<AbortController | null>(null);
+  const selectWebPrefs = useRef<(scope: WebPrefsScope, migrate?: boolean) => Promise<void> | void>(() => {});
+  useEffect(() => () => webPrefsMigration.current?.abort(), []);
   const publicPage = HOST === "web" && document.documentElement.dataset.publicSession === "1";
   const publicUser = publicPage ? document.documentElement.dataset.publicAccount : null;
   const readAccount = useCallback(async (refresh = false) => {
@@ -478,17 +480,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         if (seq !== accountRead.current) return;
         const owner = await webWindowOwner(next);
         if (seq !== accountRead.current) return;
-        confirmedNow.current = owner === null ? null : { owner };
-        accountIsRef.current(next === "refused" ? "" : owner);
-        setWebAccount(next);
         // `undefined` is the browser's own store, `null` is "not known yet": nothing is read or written.
         let scope: WebPrefsScope = null;
         if (publicPage) scope = publicUser ?? null;
-        else if (next === null) scope = (await webBrowserOnly()) ? undefined : null;
-        else if (next !== "refused") scope = next.signedIn ? next.user : next.accounts === false && next.local ? undefined : null;
-        if (scope !== webPrefsScope.current) await claimOldPrefs(scope);
+        else if (next === null) {
+          if (typeof webPrefsScope.current === "string") selectWebPrefs.current(null);
+          scope = (await webBrowserOnly()) ? undefined : null;
+        } else if (next !== "refused") scope = next.signedIn ? next.user : next.accounts === false && next.local ? undefined : null;
         if (seq !== accountRead.current) return;
-        selectWebPrefs.current(scope);
+        const migration = selectWebPrefs.current(scope, true);
+        confirmedNow.current = owner === null ? null : { owner };
+        accountIsRef.current(next === "refused" ? "" : owner);
+        setWebAccount(next);
+        await migration;
+        if (seq !== accountRead.current) return;
       }
       accountRetry.current.failed = 0;
       window.clearTimeout(accountRetry.current.timer);
@@ -995,12 +1000,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [front, setFront] = useState<{ id: string; tick: number } | null>(null);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
-  selectWebPrefs.current = (scope) => {
+  selectWebPrefs.current = (scope, migrate) => {
     if (scope === webPrefsScope.current) return;
+    webPrefsMigration.current?.abort();
+    webPrefsMigration.current = null;
     webPrefsScope.current = scope;
     const next = readWebPrefs(scope);
     prefsRef.current = next;
     setPrefs(next);
+    if (!migrate || typeof scope !== "string") return;
+    const migration = new AbortController();
+    webPrefsMigration.current = migration;
+    return claimOldPrefs(scope, migration.signal).then(() => {
+      if (migration.signal.aborted || webPrefsScope.current !== scope || prefsRef.current !== next) return;
+      const migrated = readWebPrefs(scope);
+      prefsRef.current = migrated;
+      setPrefs(migrated);
+    });
   };
   // Listeners besides the store, for the window's own small jobs (a generated commit message).
   const listeners = useRef(new Set<(notification: ServerNotification) => void>());

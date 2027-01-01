@@ -250,40 +250,68 @@ export function themeStorageKey(): string {
  * process of the origin; nothing is copied, and the account reads the old entry until it saves its own. Without IndexedDB no
  * account gets it, and a sign-in does not wait for one that never answers.
  */
-export function claimOldPrefs(scope: WebPrefsScope): Promise<void> {
-  if (typeof scope !== "string") return Promise.resolve();
+export function claimOldPrefs(scope: WebPrefsScope, signal?: AbortSignal): Promise<void> {
+  if (typeof scope !== "string" || signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
-    setTimeout(resolve, 3000);
+    let finished = false;
+    let transaction: IDBTransaction | undefined;
+    const finish = () => {
+      finished = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      resolve();
+    };
+    const cancel = () => {
+      finish();
+      try {
+        transaction?.abort();
+      } catch {
+        // The transaction may already have committed.
+      }
+    };
+    const timer = setTimeout(cancel, 3000);
+    signal?.addEventListener("abort", cancel, { once: true });
     try {
       const opening = indexedDB.open(STORAGE_KEY, 1);
       opening.onupgradeneeded = () => { opening.result.createObjectStore("claim"); };
-      opening.onerror = () => resolve();
+      opening.onerror = finish;
       opening.onsuccess = () => {
         const database = opening.result;
-        const transaction = database.transaction("claim", "readwrite");
-        const claim = transaction.objectStore("claim");
-        const held = claim.get("owner");
-        let owner = scope;
-        held.onsuccess = () => {
-          if (typeof held.result === "string") owner = held.result;
-          else claim.put(scope, "owner");
-        };
-        const end = () => {
+        if (finished) {
           database.close();
-          resolve();
-        };
-        transaction.onabort = end;
-        transaction.oncomplete = () => {
-          try {
-            localStorage.setItem(OWNER_KEY, owner);
-          } catch {
-            // Blocked or full storage: the next sign-in notes it.
-          }
-          end();
-        };
+          return;
+        }
+        try {
+          transaction = database.transaction("claim", "readwrite");
+          const claim = transaction.objectStore("claim");
+          const held = claim.get("owner");
+          let owner = scope;
+          held.onsuccess = () => {
+            if (typeof held.result === "string") owner = held.result;
+            else claim.put(scope, "owner");
+          };
+          const end = () => {
+            database.close();
+            finish();
+          };
+          transaction.onabort = end;
+          transaction.oncomplete = () => {
+            if (!finished) {
+              try {
+                localStorage.setItem(OWNER_KEY, owner);
+              } catch {
+                // Blocked or full storage: the next sign-in notes it.
+              }
+            }
+            end();
+          };
+        } catch {
+          database.close();
+          cancel();
+        }
       };
     } catch {
-      resolve();
+      finish();
     }
   });
 }
@@ -315,16 +343,17 @@ export async function loadPrefs(scope?: WebPrefsScope): Promise<Prefs> {
 export async function savePrefs(current: Prefs, values: Partial<Prefs>, scope?: WebPrefsScope): Promise<Prefs> {
   if (bridge.host() !== "web") return sanitize(await bridge.writePrefs(values as Record<string, unknown>, values.worktreeThreads ? current.worktreeThreads : undefined));
   const key = webPrefsKey(scope);
+  if (key === null) return { ...current, ...values };
   let base = current;
   try {
-    const stored = key === null ? null : localStorage.getItem(key);
+    const stored = localStorage.getItem(key);
     if (stored !== null) base = sanitize(JSON.parse(stored));
   } catch {
     // An unreadable store leaves the current page's preferences as the base.
   }
   const next = { ...base, ...values };
   try {
-    if (key !== null) localStorage.setItem(key, JSON.stringify(next));
+    localStorage.setItem(key, JSON.stringify(next));
   } catch {
     // A private window or blocked storage: the choice holds for this page only.
   }
