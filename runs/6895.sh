@@ -21,6 +21,7 @@ proof=(
     tests/test_release_check_suites.py::test_the_release_requires_the_real_engine_web_proof_of_its_own_candidate
     tests/test_ask_conformance_run.py::test_candidate_gate_refuses_a_second_unmonitored_origin
     tests/test_ask_conformance_run.py::test_candidate_gate_checks_the_socket_that_served_the_journey
+    tests/test_ask_conformance_run.py::test_candidate_gate_refuses_a_listener_the_live_candidate_does_not_hold
 )
 if [[ ${1:-} != --attribution ]]; then
     proof+=(tests/test_web_ask_browser_gated.py::test_the_admin_receipt_counts_only_when_the_candidate_served_the_node)
