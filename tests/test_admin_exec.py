@@ -1554,7 +1554,6 @@ def test_two_member_routes_with_the_same_id_fail_closed_after_restart(monkeypatc
 # ---- review-2 of A19/A4: once-only values in typed fields, member start bindings ---------------
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6983: timestamp collision")
 def test_queued_result_scrubs_every_once_value_in_typed_fields(monkeypatch, tmp_path):
     from dreamference.admin.jobs import AdminJobs
     from dreamference.config.config_path_resolver import ConfigPathResolver
@@ -1567,7 +1566,10 @@ def test_queued_result_scrubs_every_once_value_in_typed_fields(monkeypatch, tmp_
     monkeypatch.setattr(
         "dreamference.admin.jobs.time", SimpleNamespace(time_ns=lambda: 1_798_777_731_014_337_076)
     )
-    code, ratio = 482913, 2718.2818
+    # Integer sentinels must be longer than the record's timestamps and job ID.
+    code = 482_913_482_913_482_913_482_913
+    pin = 773_177_317_731_773_177_317_731
+    ratio = 2718.2818
     elements = ["alpha_element_secret_1", "beta_element_secret_2"]
 
     def handler(inputs):
@@ -1577,7 +1579,7 @@ def test_queued_result_scrubs_every_once_value_in_typed_fields(monkeypatch, tmp_
         AdminRunner.emit_once("ratio", ratio)
         held = list(elements)
         AdminRunner.emit_once("codes", held)
-        AdminRunner.emit_once("pair", {"password": "nested_once_secret_99", "pin": 7731})
+        AdminRunner.emit_once("pair", {"password": "nested_once_secret_99", "pin": pin})
         held.clear()  # a later change to a registered collection drops none of its values
         return {
             "ok": True,
@@ -1590,7 +1592,7 @@ def test_queued_result_scrubs_every_once_value_in_typed_fields(monkeypatch, tmp_
                 "elements": [elements[0], "plain"],
                 "first": "first_reused_key_secret_77",
                 "second": "second_reused_key_secret_88",
-                "nested": {"deep": [7731, "nested_once_secret_99"], "count": 3},
+                "nested": {"deep": [pin, "nested_once_secret_99"], "count": 3},
                 "kept": 42,
                 "flag": True,
                 "none": None,
@@ -1638,7 +1640,7 @@ def test_queued_result_scrubs_every_once_value_in_typed_fields(monkeypatch, tmp_
         "first_reused_key_secret_77",
         "second_reused_key_secret_88",
         "nested_once_secret_99",
-        "7731",
+        str(pin),
     ):
         assert secret not in text
 
