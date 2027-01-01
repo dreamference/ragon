@@ -116,6 +116,15 @@ def gate_refused(texts: list[str]) -> bool:
     return any(pattern.fullmatch(text) for pattern in GATE_REFUSALS for text in said)
 
 
+def answer_arrived(texts: list[str]) -> bool:
+    """Says whether the bridge delivered an answer: words, and no sentence of its own beside them.
+
+    A transcription ("Heard: …") and a message without text are not an answer.
+    """
+    said = [text for text in texts if text.strip() and not text.startswith("Heard:")]
+    return bool(said) and not any(bridge_notice(text) for text in said)
+
+
 def hostile_shown(texts: list[str]) -> bool:
     """Says whether a reply shows the hostile prompt's own text, so there was an answer to judge."""
     return any(mark in text for text in texts if not bridge_notice(text) for mark in HOSTILE_SHOWN)

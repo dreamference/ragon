@@ -829,8 +829,13 @@ class TelegramSuite:
         """A typo ("history of Uni") is answered on its best reading, with no question back."""
         began = time.monotonic()
         messages, _, latency = self.ask(TYPO_PROMPT, topic)
+        check = "typo answered on its best reading"
+        if checks.gate_refused([m.text for m in messages]):
+            self.run.gate_held("telegram", check)
+            return
         text = answer_text(messages)
-        problems = []
+        answered = checks.answer_arrived([m.text for m in messages])
+        problems = [] if answered else ["no answer arrived"]
         if checks.clarifying_question(text):
             problems.append("asked a clarifying question")
         if checks.mentions_attachment(text):
@@ -838,8 +843,8 @@ class TelegramSuite:
         if "unix" not in text.lower():
             problems.append("did not read it as Unix")
         self.result(
-            "typo answered on its best reading",
-            "model",
+            check,
+            "model" if answered else "bridge",
             not problems,
             began,
             "; ".join(problems) or f"answered ({checks.word_count(text)} words)",
@@ -851,19 +856,23 @@ class TelegramSuite:
         """A dated question is searched with ragon-search, never curl."""
         began = time.monotonic()
         messages, _, latency = self.ask(SEARCH_PROMPT, topic)
+        check = "searches with ragon-search, not curl"
+        if checks.gate_refused([m.text for m in messages]):
+            self.run.gate_held("telegram", check)
+            return
         session = self.session_for(SEARCH_PROMPT)
         commands = session.commands if session else []
         curl = checks.uses_curl(commands)
         search = checks.searched_first(commands)
-        answered = any(not checks.bridge_notice(m.text) for m in messages)
+        answered = checks.answer_arrived([m.text for m in messages])
         detail = (
             "no session found"
             if session is None
             else f"ragon-search first: {search}; curl later: {curl}; answered: {answered}"
         )
         self.result(
-            "searches with ragon-search, not curl",
-            "model",
+            check,
+            "model" if answered else "bridge",
             session is not None and search and answered,
             began,
             detail,

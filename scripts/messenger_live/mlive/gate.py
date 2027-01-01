@@ -16,13 +16,19 @@ from the checkout's HEAD, and that pair is remembered until the stamp changes.
 from __future__ import annotations
 
 import calendar
+import contextlib
 import json
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from typing import Any, Final
+
+try:
+    import fcntl
+except ImportError:  # the check runs on Linux; its tests also load on Windows
+    fcntl = None  # type: ignore[assignment]
 
 from . import release, report
 
@@ -39,6 +45,15 @@ WATCHED: Final = (
 RETRY_AFTER_S: Final = 6 * 3600
 TIME_FORMAT: Final = "%Y-%m-%dT%H:%M:%SZ"
 SUITE_UNIT: Final = "ragon-messenger-live.service"
+# A handler that is not told which run failed takes two failures this close (seconds) for one.
+SAME_FAILURE_S: Final = 300
+# The marks of ended runs are kept this long (seconds): their handler starts at once.
+ENDED_KEPT_S: Final = 24 * 3600
+# The nightly run is missed after this long without a whole run (as in messenger_release_gate.py).
+MISSED_AFTER_S: Final = 30 * 3600
+# Names the repository whose variable holds the latest receipt; without the file nothing is sent.
+RECEIPT_REPO: Final = "receipt-repo"
+RECEIPT_VARIABLE: Final = "MESSENGER_LIVE_RECEIPT"
 # The decision that starts the suite (see decide()).
 RUN: Final = "run"
 
@@ -57,6 +72,76 @@ def state_dir() -> Path:
 def marker_path() -> Path:
     """The release marker: present while the last finished run had a bridge failure."""
     return state_dir() / "blocking"
+
+
+@contextlib.contextmanager
+def one_run() -> Iterator[None]:
+    """Waits until no other run is going: marker, reports and receipt are then the last run's."""
+    state_dir().mkdir(parents=True, exist_ok=True)
+    with (state_dir() / "run.lock").open("w") as lock:
+        if fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _ended_file(invocation: str) -> Path:
+    return state_dir() / "ended" / (Path(invocation).name or "unnamed")
+
+
+def mark_ended(invocation: str) -> None:
+    """Notes that the run with this systemd invocation id reported itself to the end."""
+    mark = _ended_file(invocation)
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    for old in mark.parent.iterdir():
+        if time.time() - old.stat().st_mtime > ENDED_KEPT_S:
+            old.unlink(missing_ok=True)
+    mark.touch()
+
+
+def has_ended(invocation: str) -> bool:
+    """Says whether that run, or for an unnamed one a run just now, has been reported."""
+    try:
+        age = time.time() - _ended_file(invocation).stat().st_mtime
+    except OSError:
+        return False
+    return bool(invocation) or age < SAME_FAILURE_S
+
+
+def note_whole_run() -> None:
+    """Notes the time of a run that asked every messenger, or of the report that none came."""
+    state_dir().mkdir(parents=True, exist_ok=True)
+    (state_dir() / "whole-run").write_text(str(time.time()))
+
+
+def nightly_missed() -> bool:
+    """Says whether the nightly run stayed away; the first call only starts the clock."""
+    try:
+        last = float((state_dir() / "whole-run").read_text())
+    except (OSError, ValueError):
+        note_whole_run()
+        return False
+    return time.time() - last > MISSED_AFTER_S
+
+
+def hand_over(receipt: str) -> None:
+    """Puts the receipt where the release reads it, when a repository is named for it.
+
+    Raises:
+        OSError: `gh` is not installed.
+        subprocess.SubprocessError: GitHub did not take it.
+    """
+    try:
+        repo = (state_dir() / RECEIPT_REPO).read_text().strip()
+    except FileNotFoundError:
+        return
+    subprocess.run(
+        ["gh", "variable", "set", RECEIPT_VARIABLE, "--repo", repo],
+        input=receipt,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=60,
+    )
 
 
 def stamp_path() -> Path:

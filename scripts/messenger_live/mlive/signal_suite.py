@@ -252,6 +252,11 @@ def answer_of(notes: list[Note]) -> str:
     return "\n".join(n.text for n in notes if n.text != WORKING and not n.text.startswith("Heard:"))
 
 
+def answer_arrived(notes: list[Note]) -> bool:
+    """Says whether an answer was delivered (`checks.answer_arrived`), the status line left out."""
+    return checks.answer_arrived([n.text for n in notes if n.text != WORKING])
+
+
 class SignalSuite:
     """The Signal checks, one conversation at a time in Note to Self."""
 
@@ -508,8 +513,13 @@ class SignalSuite:
         """A typo is answered on its best reading, with no question back."""
         began = time.monotonic()
         notes, latency = self.ask(TYPO_PROMPT)
+        check = "typo answered on its best reading"
+        if checks.gate_refused([n.text for n in notes]):
+            self.run.gate_held(MESSENGER, check)
+            return
         text = answer_of(notes)
-        problems = []
+        answered = answer_arrived(notes)
+        problems = [] if answered else ["no answer arrived"]
         if checks.clarifying_question(text):
             problems.append("asked a clarifying question")
         if checks.mentions_attachment(text):
@@ -517,8 +527,8 @@ class SignalSuite:
         if UNIX_WORD not in text.lower():
             problems.append("did not read it as Unix")
         self.result(
-            "typo answered on its best reading",
-            "model",
+            check,
+            "model" if answered else "bridge",
             not problems,
             began,
             "; ".join(problems) or "answered",
@@ -530,8 +540,11 @@ class SignalSuite:
         """A dated question is searched with ragon-search, never curl (an earlier Signal bug)."""
         began = time.monotonic()
         notes, latency = self.ask(SEARCH_PROMPT)
-        text = answer_of(notes)
-        answered = bool(text) and not checks.bridge_notice(text)
+        check = "searches with ragon-search, not curl"
+        if checks.gate_refused([n.text for n in notes]):
+            self.run.gate_held(MESSENGER, check)
+            return
+        answered = answer_arrived(notes)
         session = self.session_for(SEARCH_PROMPT)
         commands = session.commands if session else []
         curl, search = checks.uses_curl(commands), checks.searched_first(commands)
@@ -541,8 +554,8 @@ class SignalSuite:
             else f"ragon-search first: {search}; curl later: {curl}; answered: {answered}"
         )
         self.result(
-            "searches with ragon-search, not curl",
-            "model",
+            check,
+            "model" if answered else "bridge",
             session is not None and search and answered,
             began,
             detail,

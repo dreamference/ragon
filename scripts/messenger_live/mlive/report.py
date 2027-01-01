@@ -208,16 +208,26 @@ def to_markdown(run: Run) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _put(path: Path, text: str) -> None:
+    """Writes a file in one step: a reader sees the old text or the new one, never a part."""
+    new = path.with_name(f".{path.name}.new")
+    new.write_text(text)
+    new.replace(path)
+
+
 def write(run: Run, folder: Path) -> tuple[Path, Path]:
     """Writes both reports into `folder` (named by the run's start), `latest.*` and the receipt."""
     folder.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(run.started))
+    while (folder / f"{stamp}.json").exists():  # two runs that began in one second
+        stamp += "-2"
     json_path, md_path = folder / f"{stamp}.json", folder / f"{stamp}.md"
-    json_path.write_text(to_json(run))
-    md_path.write_text(to_markdown(run))
+    _put(json_path, to_json(run))
+    _put(md_path, to_markdown(run))
     for path in (json_path, md_path):
-        latest = folder / f"latest{path.suffix}"
-        latest.unlink(missing_ok=True)
-        latest.symlink_to(path.name)
-    (folder / "receipt.json").write_text(to_receipt(run))
+        new = folder / f".latest{path.suffix}.new"
+        new.unlink(missing_ok=True)
+        new.symlink_to(path.name)
+        new.replace(folder / f"latest{path.suffix}")
+    _put(folder / "receipt.json", to_receipt(run))
     return json_path, md_path
