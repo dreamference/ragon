@@ -9,6 +9,7 @@ import { PassThrough } from "node:stream";
 import type { BrowserWindow } from "electron";
 import { afterEach, expect, it, vi } from "vitest";
 import { startProgram } from "../../shared/leader";
+import { systemProgram } from "../../shared/programs";
 import { runProgram } from "../../shared/server";
 import { binName } from "../e2e/node-bin";
 import { AdminForwarder, type AdminTransport } from "./admin-forward";
@@ -1364,10 +1365,14 @@ const cases = {
     return [{}, value(home)];
   },
   "dialog/save-text": ({ file }) => {
-    desktop.execFile.mockImplementation((program: string, args: string[], done: (error: null) => void) => {
-      expect([program, args[0], args[1]]).toEqual(["/bin/cp", "-p", file]);
-      fs.copyFileSync(args[1], args[2]);
-      done(null);
+    desktop.execFile.mockImplementation((program: string, args: string[], ...rest: unknown[]) => {
+      if (process.platform === "win32") {
+        expect([program, (rest[0] as { env: NodeJS.ProcessEnv }).env.RAGON_LIST_FROM]).toEqual([systemProgram("WindowsPowerShell\\v1.0\\powershell.exe"), path.toNamespacedPath(file)]);
+      } else {
+        expect([program, args[0], args[1]]).toEqual(["/bin/cp", "-p", file]);
+        fs.copyFileSync(args[1], args[2]);
+      }
+      (rest.at(-1) as ExecCallback)(null, "", "");
     });
     desktop.saveDialog.mockResolvedValue({ canceled: false, filePath: file });
     return [{ name: document, text: "exported" }, value(file, () => expect(fs.readFileSync(file, "utf8")).toBe("exported"))];

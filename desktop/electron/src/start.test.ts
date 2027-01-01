@@ -323,8 +323,8 @@ it("is asked of Node in one place", () => {
   const starters = ["desktop/electron/src", "desktop/shared", "ide/vscode/src"].flatMap((folder) => (fs.readdirSync(path.join(root, folder), { recursive: true }) as string[])
     .map((name) => `${folder}/${name.replaceAll(path.sep, "/")}`)
     .filter((name) => /\.[cm]?[jt]sx?$/.test(name) && !/\.(?:test|testkit)\.|\/test-[^/]*$/.test(name) && asks.test(fs.readFileSync(path.join(root, name), "utf8"))));
-  // automations: the lock's helpers, durable: cp, never on Windows, file-edit: cp on macOS only, git: xcode-select, office: bubblewrap, worktree-use: the lock's helpers on Linux, none of them on Windows; server: `execFile` elsewhere.
-  expect(starters.sort()).toEqual(["desktop/electron/src/automations.ts", "desktop/electron/src/durable.ts", "desktop/electron/src/file-edit.ts", "desktop/electron/src/git.ts", "desktop/electron/src/office.ts", "desktop/electron/src/worktree-use.ts", "desktop/shared/leader.ts", "desktop/shared/server.ts"]);
+  // automations: the lock's helpers, chosen-file: cp, never on Windows, file-edit: cp on macOS only, git: xcode-select, office: bubblewrap, worktree-use: the lock's helpers on Linux, none of them on Windows; server: `execFile` elsewhere.
+  expect(starters.sort()).toEqual(["desktop/electron/src/automations.ts", "desktop/electron/src/chosen-file.ts", "desktop/electron/src/file-edit.ts", "desktop/electron/src/git.ts", "desktop/electron/src/office.ts", "desktop/electron/src/worktree-use.ts", "desktop/shared/leader.ts", "desktop/shared/server.ts"]);
 });
 
 /** Linux: the programs whose working folder is `folder`. */

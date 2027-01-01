@@ -3421,6 +3421,7 @@
 /runs/5971.sh @dreamference/nodes
 /runs/6795.sh @dreamference/nodes
 /desktop/electron/src/flush-record.testkit.ts @dreamference/desktop
+/desktop/electron/src/chosen-file.ts @dreamference/desktop
 /desktop/electron/src/durable-writes.test.ts @dreamference/desktop
 /desktop/electron/src/durable.ts @dreamference/desktop
 /desktop/electron/src/durable.test.ts @dreamference/desktop

@@ -40,7 +40,7 @@ import { requirementsNotice } from "./ask";
 import { codexHome, findAdminTool, findRagon, levelWithoutRagon, noRagon, oldHomeNotice, remoteSessionsEnabled } from "./bridge";
 import { desktopFileEdit, FileEdits } from "./file-edit";
 import { officePreview } from "./office";
-import { saveChosenFile } from "./durable";
+import { saveChosenFile } from "./chosen-file";
 import { findEditors, openCommand, openOrReveal, terminalCommand, type Editor } from "./editors";
 import { environments, writeEnvironment } from "./environments";
 import * as git from "./git";

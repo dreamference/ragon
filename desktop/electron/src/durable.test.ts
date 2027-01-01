@@ -10,7 +10,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { systemProgram } from "../../shared/programs";
 import * as server from "../../shared/server";
-import { makeFolder, makeFolderSync, replaceFile, replaceFileSync, saveChosenFile } from "./durable";
+import { saveChosenFile } from "./chosen-file";
+import { makeFolder, makeFolderSync, replaceFile, replaceFileSync } from "./durable";
 import { openFoldersAsHere } from "./flush-record.testkit";
 import { HISTORY_DIR, enableRecall, pruneRecall, writeRecall } from "./recall";
 import { skipWithoutLinks } from "./symlink-support";
