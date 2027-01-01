@@ -4544,8 +4544,8 @@ mod tests {
         }
     }
 
-    /// Tracker #4977: only a start that was cut off is started under its own ID. A job with a row, or one
-    /// whose record cannot be read, keeps its files.
+    /// Tracker #4977: a durable row or a process marker preserves a request's binding even when
+    /// the job record cannot be recovered.
     #[test]
     fn jobs_4977_a_start_never_takes_the_place_of_a_job_that_ran() {
         let node = "11111111-1111-4111-8111-111111111111";
@@ -4554,22 +4554,32 @@ mod tests {
             "requestKey": key, "admin": { "id": "u1", "username": "sample" } });
         let row = json!({ "id": job, "node": node, "action": "diag.bundle", "admin": { "id": "u1", "username": "sample" },
             "started": "2026-12-01T00:00:00Z", "ended": null, "state": "running" });
-        for rows in [json!([row]), json!([])] {
+        for (rows, has_marker) in [(json!([row]), false), (json!([]), true)] {
             let home = temp_home("keeps-its-files");
             let bound = json!({ &key: { "node": node, "action": "diag.bundle", "job": job } });
             atomic_write_json(&receipts_path(&home), &bound).unwrap();
             atomic_write_json(&index_path(&home), &rows).unwrap();
-            let files = ["json", "pid"].map(|kind| jobs_dir(&home).join(format!("{job}.{kind}")));
-            for file in &files {
-                std::fs::write(file, "{").unwrap();
+            let dir = jobs_dir(&home);
+            let record = dir.join(format!("{job}.json"));
+            let marker = dir.join(format!("{job}.pid"));
+            std::fs::write(&record, "{").unwrap();
+            if has_marker {
+                std::fs::write(&marker, "1").unwrap();
             }
+            let stores = || [index_path(&home), receipts_path(&home)].map(|path| std::fs::read(path).unwrap());
+            let before = stores();
             let answer = run_one(&home, &start);
-            for file in &files {
-                assert_eq!(std::fs::read_to_string(file).unwrap(), "{", "bug #4977: {} was written over: {answer}", file.display());
+            assert_eq!(answer, refused(BUSY_UNREADABLE_MSG, "ownership"), "bug #4977: rows={rows}, marker={has_marker}");
+            assert_eq!(stores(), before, "the index and request binding must stay unchanged");
+            assert_eq!(std::fs::read(&record).unwrap(), b"{");
+            if has_marker {
+                assert_eq!(std::fs::read(&marker).unwrap(), b"1");
             }
-            assert_ne!(answer["job"], job, "{answer}");
-            let kept: Vec<Value> = load_index(&home).into_iter().filter(|entry| entry["id"] == job).collect();
-            assert_eq!(json!(kept), rows);
+            let records = std::fs::read_dir(&dir).unwrap().filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name().into_string().unwrap();
+                name.len() == 21 && name.ends_with(".json")
+            });
+            assert_eq!(records.count(), 1, "the retry must leave only the original job");
             let _ = std::fs::remove_dir_all(&home);
         }
     }
