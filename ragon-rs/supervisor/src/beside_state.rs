@@ -28,7 +28,8 @@
 //! | an update while the service is at work, is absent, or in a state that is not known or cannot be read | refused before any folder and any rule of the firewall (`sidecar_run::prepare_step`): what the service has open cannot be made anew beside it |
 //! | what is said | that a folder is closed, and what was taken over or shut for it, only once the last look was through |
 //! | the folder is gone, and one `<folder>.old-<number>` that holds nothing but its `source` lies beside one `<folder>.new-<number>` of the same run | a run was cut off while it compared the two: `source` is put back, and the copy goes (`put_back`) |
-//! | the folder is there, and beside it one `<folder>.old-<number>`, with nothing in it and the `<folder>.new-<number>` of the same run, or with that one in it as `copy` | the clean-up after such a run was cut off: both go |
+//! | the folder is there, and beside it one `<folder>.old-<number>`, with nothing in it and the `<folder>.new-<number>` of the same run, or with that one in it as `copy`, or alone with nothing in it | the clean-up after such a run was cut off: they go |
+//! | another run is at work on the sidecars' folders | refused before any folder: what it set aside looks like what a run that was cut off left (`cli::hold_folders`). An update that is undone holds them until the service has started |
 //! | any other `<folder>.new-<number>`, `<folder>.old-<number>` | left by a run that was cut off: refused until somebody looked at it, as what the node kept may be in there. One of an account that is no administrator is passed over and never used |
 //!
 //! The node's own folder is made anew too (`renew_root`), with what is in it moved over, and so are the
@@ -608,7 +609,7 @@ fn put_back(place: &Path, trust: &Trust, on: &impl Computer) -> Result<Option<St
     let as_left = match new {
         Some(_) if in_place => holds.is_empty(),
         Some(_) => holds == [source.clone()] && is_there(&source)? && source.is_dir(),
-        None => holds == [copy.clone()],
+        None => holds.is_empty() || holds == [copy.clone()],
     };
     if !as_left {
         return Ok(None);
@@ -628,8 +629,10 @@ fn put_back(place: &Path, trust: &Trust, on: &impl Computer) -> Result<Option<St
     if let Some(new) = new {
         on.rename(new, &copy)?;
     }
-    // Not all of `old`: a run that is still at work may have set the folder aside in there by now.
-    on.remove(&copy)?;
+    // Not all of `old`: what somebody put in there by now is not deleted.
+    if is_there(&copy)? {
+        on.remove(&copy)?;
+    }
     on.remove_empty(old)?;
     let what = if in_place {
         "what an install or an update that did not finish had left beside it was deleted"
@@ -2386,7 +2389,7 @@ mod tests {
                 assert_eq!(std::fs::read_to_string(at(&node, place)).unwrap(), "kept");
             }
             let beside = std::fs::read_dir(&node.base).unwrap().count();
-            assert_eq!(beside, 2, "something is left beside the folder");
+            assert_eq!(beside, 3, "something is left beside the folder");
         }
     }
 

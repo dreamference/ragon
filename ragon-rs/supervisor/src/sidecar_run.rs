@@ -1314,11 +1314,13 @@ pub(crate) fn reach_of_update(name: &str, state: Result<Option<&str>, String>) -
 /// account, SYSTEM and Administrators (a bridge keeps its keys there); switched-off ones too, so one
 /// switched on later finds its folder ready. Run by the elevated install, before the service ever ran:
 /// what an existing folder holds is looked at too. Returns the folders made, with what is to be said of each.
+/// Not while another run is at work on them ([`crate::cli::hold_folders`]).
 pub fn make_first_private_dirs(
     state_dir: &Path,
     plans: &[Plan],
     account: &str,
 ) -> Result<Vec<OwnFolder>, String> {
+    let _held = crate::cli::hold_folders(state_dir)?;
     private_dirs(state_dir, plans, account, Reach::All, private_dir)
 }
 
@@ -1342,8 +1344,8 @@ fn private_dir(dir: &Path, _account: &str, _reach: Reach) -> Result<Vec<String>,
 
 /// Puts back what an update that was cut off had set aside of the folders of the sidecars that `dir`
 /// describes ([`crate::beside_state`], `put_back`), before the service `name` starts and they are made
-/// again without what was in them. Elsewhere than on Windows no update sets one aside. Returns what
-/// there is to say.
+/// again without what was in them. Elsewhere than on Windows no update sets one aside. The caller has
+/// [`crate::cli::hold_folders`] and keeps it until the service has started. Returns what there is to say.
 ///
 /// # Errors
 /// The descriptors, the service's account or a folder cannot be read, or one cannot be put back.
@@ -1752,7 +1754,8 @@ pub fn one_line(text: &str) -> String {
 /// by its name after the run). `account` is the installed service's account, `None` when it is not
 /// installed. Returns the lines to print; an error is one line naming the sidecar (or the rule,
 /// whose name holds the sidecar's id) and what failed. A service that is not known to be stopped
-/// is refused before anything is made. A descriptor the loader refuses is left out
+/// is refused before anything is made, and so is another run on the same folders
+/// ([`crate::cli::hold_folders`]). A descriptor the loader refuses is left out
 /// here as it is at every start: it is never started, so it needs neither folder nor rule.
 pub fn prepare_step(
     name: &str,
@@ -1769,6 +1772,9 @@ pub fn prepare_step(
         Ok(None) => return Err(format!("service {name} is not installed: run {} first", crate::cli::install_advice(name))),
         Err(e) => return Err(one_line(&format!("service {name}: its account cannot be read: {e}"))),
     };
+    // Before the look at the service and until the last folder is made: an update that is undone holds
+    // them until the service runs, so a service seen stopped here is not being started.
+    let _held = crate::cli::hold_folders(state_dir).map_err(|e| one_line(&format!("{e}; nothing was changed")))?;
     let reach = || reach_of_update(name, state(name)).map_err(|e| one_line(&e));
     // Before any folder and any rule, and also where no sidecar has a folder.
     reach().map_err(|e| format!("{e}; nothing was changed"))?;

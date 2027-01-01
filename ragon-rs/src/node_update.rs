@@ -336,6 +336,8 @@ fn recover_swap(install: &NodeInstall, host: &dyn NodeHost) -> anyhow::Result<()
         }
         anyhow::ensure!(install.ragon().is_file(), "the old node launcher is missing");
         host.models_back()?;
+        // Until the end of this: no preparation begins before the service runs.
+        let _held = host.hold_sidecars().context("the old version was not started")?;
         if failed.try_exists()? {
             host.sidecar_restore()?;
             std::fs::remove_dir_all(&failed)?;
@@ -595,7 +597,8 @@ fn swap_stopped(
             // Before `failed` goes: a restored tree from before the sidecars has no command that
             // removes the rules the failed one made, so the failed one's ragon does it. When that
             // fails, `failed` stays for the retry the error names.
-            let rules = host.sidecar_restore();
+            let held = host.hold_sidecars();
+            let rules = held.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")).and_then(|_| host.sidecar_restore());
             let rules_restored = rules.is_ok();
             let (error, start) = match rules {
                 Ok(()) => {
@@ -615,6 +618,7 @@ fn swap_stopped(
                 }
             };
             let restarted = start && host.start_healthy().is_ok();
+            drop(held);
             if models_restored && rules_restored {
                 clear_settled_rollback();
             }
@@ -805,6 +809,10 @@ impl NodeHost for CommandHost<'_> {
         succeeded(self.server(&args)?).with_context(|| {
             format!("{} server {} (from an elevated shell) prepares them", self.install.ragon().display(), args.join(" "))
         })
+    }
+
+    fn hold_sidecars(&self) -> anyhow::Result<Option<ragon_supervisor::cli::StateLock>> {
+        ragon_supervisor::cli::hold_folders(&self.install.state_dir).map(Some).map_err(anyhow::Error::msg)
     }
 
     fn sidecar_restore(&self) -> anyhow::Result<()> {

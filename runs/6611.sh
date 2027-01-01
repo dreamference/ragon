@@ -23,7 +23,8 @@ for name in rule_the_one_folder_that_a_cut_off_run_had_set_aside_is_put_back \
     rule_the_clean_up_after_a_cut_off_run_is_finished_by_the_next_one \
     rule_an_update_undone_after_a_cut_off_run_puts_the_folder_back_or_stops_before_the_start \
     rule_the_clean_up_after_a_cut_off_run_never_deletes_what_another_run_sets_aside_meanwhile \
-    rule_what_looks_like_a_cut_off_run_and_is_still_at_work_fails_and_loses_nothing; do
+    rule_a_run_that_is_still_at_work_is_not_taken_for_a_cut_off_run \
+    rule_no_run_begins_while_an_undone_update_starts_the_node_after_a_cut_off_run; do
     grep -Fxq "test beside_state::tests::$name ... ok" "$RUN_EVIDENCE/6611.log"
 done
 finish_run
