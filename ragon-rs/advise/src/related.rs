@@ -35,6 +35,12 @@ pub(crate) fn related(answer: &mut Answer, shown: &Shown) {
         // A displayed patch directive has one path field, which may contain spaces.
         let directive = ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "]
             .iter().find_map(|prefix| line.strip_prefix(*prefix));
+        // A diff that a command printed names its files in its header lines.
+        if line.starts_with("diff --git ") {
+            diff_names(line, &mut files);
+        } else if let Some(path) = line.strip_prefix("--- a/").or_else(|| line.strip_prefix("+++ b/")) {
+            files.insert(path.trim_end_matches('\t').to_owned());
+        }
         if let Some(path) = directive {
             files.insert(path.to_owned());
         } else if !line.strip_prefix("[... ").and_then(|rest| rest.strip_suffix(" characters cut ...]"))
