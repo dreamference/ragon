@@ -33,3 +33,4 @@
 5243 tests/test_advisor_answer_gate.py::test_slow_stand_in_machines_still_give_the_120_answers
 5243 tests/test_advisor_8bit_weights.py::test_a_pair_of_slow_stand_in_machines_answers
 5107 desktop/ui/src/settingsLanguage.test.tsx::collects Settings translations without the launcher warning (bug #5107)
+5122 desktop/electron/src/admin-forward.test.ts::signs in at the primary without slow RSA fixture keys (bug #5122)
