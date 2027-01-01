@@ -181,6 +181,10 @@ def _installer_environment(
     systemctl = fake_bin / "systemctl"
     systemctl.write_text(
         '#!/bin/sh\n[ "$1" = --user ] || exit 99\ncase "$2" in\n'
+        '  show) [ "$3" = "--property=MainPID,UnitFileState" ] '
+        '&& [ "$4" = "ragon-automations.service" ] && [ -n "${FIXTURE_SCHEDULER_PID:-}" ] '
+        "|| exit 99;\n"
+        '        printf "MainPID=%s\\nUnitFileState=enabled\\n" "$FIXTURE_SCHEDULER_PID";;\n'
         "  is-enabled) echo enabled;;\n"
         "  disable|enable|daemon-reload) :;;\n"
         "  *) exit 99;;\nesac\n",
@@ -239,7 +243,8 @@ def _check_migration_and_undo(
     assert timer.is_file()
     assert recurring.read_bytes() == original
 
-    with _live_scheduler_standin(codex_home):
+    with _live_scheduler_standin(codex_home), pytest.MonkeyPatch.context() as scheduler_env:
+        scheduler_env.setenv("FIXTURE_SCHEDULER_PID", str(os.getpid()))
         updated = _run_admin("update.run")
         assert updated["ok"], updated
         assert not timer.exists()
@@ -268,9 +273,6 @@ def _rollback_node(node_id: str) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux node installer and Night Shift timer")
-@pytest.mark.xfail(
-    strict=True, reason="bug #6945: the stand-in systemd does not identify the live scheduler"
-)
 def test_linux_node_update_migrates_from_the_installed_venv_and_can_roll_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
