@@ -878,6 +878,20 @@ class NightShiftRunner:
         return getattr(run, "lane_host", None) or default
 
     @classmethod
+    def lane_load(cls, host: str, *, local: bool) -> tuple[float | None, str]:
+        """Read the combined running and queued load from the local or peer probe."""
+        if local:
+            metrics = cls.host.metrics(host)
+            return (
+                metrics["running"] if metrics is not None else None,
+                "the model server's /metrics does not answer",
+            )
+        status = cls.host.node_status(host) or {}
+        running, queued = status.get("running_requests"), status.get("queued_requests")
+        load = running + queued if running is not None and queued is not None else None
+        return load, "the model server's load status is unavailable"
+
+    @classmethod
     def start_blocker(
         cls,
         vllm_host: str,
@@ -914,18 +928,9 @@ class NightShiftRunner:
             and cls.host.interactive_ragon_pids(ragon_bin)
         ):
             return "a Ragon session is open"
-        if local:
-            metrics = cls.host.metrics(vllm_host)
-            if metrics is None:
-                return "the model server's /metrics does not answer"
-            load = metrics["running"]
-        else:
-            status = cls.host.node_status(vllm_host) or {}
-            running = status.get("running_requests")
-            queued = status.get("queued_requests")
-            if running is None or queued is None:
-                return "the model server's load status is unavailable"
-            load = running + queued
+        load, missing = cls.lane_load(vllm_host, local=local)
+        if load is None:
+            return missing
         ours = sum(
             1 for _, run in active if run.in_model and cls.lane_of(run, vllm_host) == vllm_host
         )
