@@ -682,8 +682,8 @@ def test_the_authority_outlives_what_it_signed(tmp_path, port, nodes, authority)
     """Its own certificate is issued again with the same key, so nothing it signed stops."""
     old = (authority.ca / "ca.pem").read_bytes()
     text = authority.script.read_text()
-    assert "-checkend 86400000 " in text
-    authority.script.write_text(text.replace("-checkend 86400000 ", "-checkend 900000000 "))
+    assert "-enddate '1000 days'" in text
+    authority.script.write_text(text.replace("-enddate '1000 days'", "-enddate '40 years'"))
     ClusterAuthority.ensure()
     assert (authority.ca / "ca.pem").read_bytes() != old
     assert port.call(ClusterTls.primary_client_context()) == (b"served", "accepted")

@@ -427,6 +427,22 @@ keyUsage = critical,keyCertSign,cRLSign
 subjectKeyIdentifier = hash
 RAGON_CA_END
 }
+ca_date() {
+    # A date openssl prints ("notAfter=Jan  1 00:00:00 2060 GMT") as digits that can be compared,
+    # like `date +%Y%m%d%H%M%S`; nothing when there is none.
+    openssl "$1" -in "$2" -noout "$3" 2> /dev/null | awk -F '[= :]+' 'NF == 8 {
+        month = (index("JanFebMarAprMayJunJulAugSepOctNovDec", $2) + 2) / 3
+        printf "%04d%02d%02d%02d%02d%02d", $7, month, $3, $4, $5, $6 }'
+}
+ca_due() {
+    # Whether $2 cannot be read, ends within $5 or starts in the future, which a clock that was
+    # wrong leaves behind. By `date` and not `-checkend`, so that one clock decides everything.
+    start=$(ca_date "$1" "$2" "$3")
+    end=$(ca_date "$1" "$2" "$4")
+    [ -n "$start" ] && [ -n "$end" ] || return 0
+    [ "$start" -gt "$(date -u +%Y%m%d%H%M%S)" ] \
+        || [ "$end" -lt "$(date -u -d "$5" +%Y%m%d%H%M%S)" ]
+}
 ca_crl() {
     # Its end is far away on purpose: an outdated list would refuse every connection, and a new
     # one is pushed at each revocation, not fetched.
@@ -446,8 +462,14 @@ ca_init() {
         mv -f key.new ca.key
     fi
     # Issued again with the same key and name while it still outlives every certificate it signs,
-    # so what it signed stays valid.
-    if [ ! -s ca.pem ] || ! openssl x509 -checkend 86400000 -noout -in ca.pem > /dev/null 2>&1; then
+    # so what it signed stays valid. Not when its key was copied: root says so with the file
+    # ca.copied (`sudo touch @CLUSTER_CA_DIR@/ca.copied`), and a new authority is then a person's.
+    if [ -e ca.copied ] && [ -s ca.pem ]; then
+        ! ca_due x509 ca.pem -startdate -enddate '0 days' \
+            || die "the authority has ended, or is not valid yet, and is not issued again: its key is marked as copied"
+        ! ca_due x509 ca.pem -startdate -enddate '1000 days' \
+            || echo "ragon-node-root: the authority ends soon and is not issued again: its key is marked as copied" >&2
+    elif ca_due x509 ca.pem -startdate -enddate '1000 days'; then
         id=$(openssl pkey -in ca.key -pubout -outform DER | sha256sum | cut -c1-16)
         # `req -x509` cannot set the start, so the authority signs its own request, with a
         # throwaway database: its own certificate is not one of those it can revoke.
@@ -459,11 +481,12 @@ ca_init() {
         ca_openssl ca -selfsign -batch -notext -config "$work/self.conf" -keyfile ca.key \
             -in "$work/ca.csr" -extensions authority -out "$work/ca.pem" \
             -startdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
-            -enddate "$(date -u -d '3650 days' +%Y%m%d%H%M%SZ)"
+            -enddate "$(date -u -d '30 years' +%Y%m%d%H%M%SZ)"
         cp "$work/ca.pem" ca.new
         mv -f ca.new ca.pem
     fi
-    [ -s crl.pem ] || ca_crl
+    # Long before its end, also when nobody was removed: past it every connection is refused.
+    ! ca_due crl crl.pem -lastupdate -nextupdate '1000 days' || ca_crl
     [ ! -s revoke.due ] || ca_revoke "$(cat revoke.due)"
 }
 # The authority in a backup (FRONTDOOR R37). The backup is made by the primary's service, which
@@ -545,7 +568,7 @@ ca_import() {
     if [ -e ca.key ] || [ -e ca.pem ]; then
         aside=replaced.$(date +%s).$$
         mkdir "$aside"
-        for name in ca.pem ca.key index.txt index.txt.attr crlnumber crl.pem backup.pem issued; do
+        for name in ca.pem ca.key index.txt index.txt.attr crlnumber crl.pem backup.pem ca.copied issued; do
             [ ! -e "$name" ] || mv "$name" "$aside/"
         done
     fi
@@ -561,12 +584,30 @@ ca_import_finish() {
     done
     rmdir import.due
 }
+ca_public() {
+    # One key has several forms (compressed, explicit curve); this is the same text for all.
+    openssl ec -pubin -conv_form uncompressed -param_enc named_curve 2> /dev/null
+}
 ca_sign() {
     head -c 16384 > "$work/request"
     openssl req -in "$work/request" -noout -verify > /dev/null 2>&1 \
         || die "refused: not a certificate request"
     openssl req -in "$work/request" -noout -text 2> /dev/null | grep -q 'NIST CURVE: P-256$' \
         || die "refused: the request's key is not EC P-256"
+    # A key whose certificate was revoked may be in other hands. By key, not by name: a node that
+    # was removed may be added again, and makes a new one.
+    public=$(openssl req -in "$work/request" -noout -pubkey | ca_public) && [ -n "$public" ] \
+        || die "refused: the request's key cannot be read"
+    awk -F '\t' '$1 == "R" { print $4 }' index.txt > "$work/revoked"
+    while read -r serial; do
+        held=$(openssl x509 -in "issued/$serial.pem" -noout -pubkey | ca_public) && [ -n "$held" ] \
+            || die "a revoked certificate is missing; restore @CLUSTER_CA_DIR@ from the backup"
+        [ "$held" != "$public" ] || die "refused: this key's certificate was revoked; make a new key"
+    done < "$work/revoked"
+    # Nothing ends later than the authority that signed it.
+    end=$(date -u -d '825 days' +%Y%m%d%H%M%S)
+    last=$(ca_date x509 ca.pem -enddate)
+    [ "$end" -le "$last" ] || end=$last
     {
         echo "basicConstraints = critical,CA:FALSE"
         echo "keyUsage = critical,digitalSignature"
@@ -577,7 +618,7 @@ ca_sign() {
     ca_openssl ca -batch -notext -config "$work/conf" -in "$work/request" -subj "$1" \
         -extfile "$work/profile" -out "$work/certificate" \
         -startdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
-        -enddate "$(date -u -d '825 days' +%Y%m%d%H%M%SZ)"
+        -enddate "${end}Z"
     cat "$work/certificate"
 }
 ca_revoke() {
