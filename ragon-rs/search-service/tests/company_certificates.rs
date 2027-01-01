@@ -19,18 +19,8 @@ fn a_provider_is_asked_through_a_proxy_whose_certificate_the_computer_trusts() {
         let proxy = signer.inspecting_proxy("application/json", b"[\"handbook\"]");
         // SAFETY: no other thread of this process reads the environment: a proxy's never does.
         unsafe {
-            for name in [
-                "NO_PROXY",
-                "no_proxy",
-                "HTTPS_PROXY",
-                "SSL_CERT_DIR",
-                "RAGON_AIRGAPPED",
-            ] {
-                std::env::remove_var(name);
-            }
             std::env::set_var("DREAMFERENCE_CONFIG_PATH", &config);
-            std::env::set_var("https_proxy", &proxy);
-            std::env::set_var("SSL_CERT_FILE", company.list(&folder));
+            company::set_environment(&proxy, &company.list(&folder));
         }
         let ctx = EngineCtx::new(Default::default()).unwrap();
         let reply = tokio::runtime::Builder::new_current_thread()

@@ -7,6 +7,7 @@ use std::io::Read;
 use std::io::Write;
 use std::net::TcpListener;
 use std::net::TcpStream;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +21,35 @@ use rustls::pki_types::PrivateKeyDer;
 
 /// Not a name that resolves: a request that gets here went through the proxy.
 pub const SITE: &str = "docs.company-test.invalid";
+
+/// The environment of a program on the company's network, whatever the shell of the test has set:
+/// its proxy, and `authorities` as the computer's own list. Never airgapped.
+///
+/// # Safety
+/// No other thread of this process may read the environment.
+#[allow(dead_code)] // Not every program's tests call it.
+pub unsafe fn set_environment(proxy: &str, authorities: &Path) {
+    unsafe {
+        for name in [
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "no_proxy",
+            "SSL_CERT_DIR",
+            "RAGON_AIRGAPPED",
+            "CODEX_THREAD_ID",
+            "CODEX_SESSION_ID",
+        ] {
+            std::env::remove_var(name);
+        }
+        std::env::set_var("DREAMFERENCE_RAGON_AIRGAPPED", "off");
+        std::env::set_var("https_proxy", proxy);
+        std::env::set_var("SSL_CERT_FILE", authorities);
+    }
+}
 
 pub struct Company {
     authority: CertifiedIssuer<'static, KeyPair>,
