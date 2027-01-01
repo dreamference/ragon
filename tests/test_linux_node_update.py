@@ -268,6 +268,9 @@ def _rollback_node(node_id: str) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux node installer and Night Shift timer")
+@pytest.mark.xfail(
+    strict=True, reason="bug #6945: the stand-in systemd does not identify the live scheduler"
+)
 def test_linux_node_update_migrates_from_the_installed_venv_and_can_roll_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
