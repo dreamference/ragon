@@ -7,5 +7,5 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 5571 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 prepare_run_python || exit 1
 cd "$RUN_REPO"
-run_pytest 45 tests/test_hosted_figures.py
+run_pytest 109 tests/test_hosted_figures.py
 finish_run
