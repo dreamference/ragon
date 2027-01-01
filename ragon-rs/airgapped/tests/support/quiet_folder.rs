@@ -4,13 +4,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
-/// A folder for a test's own one, where no other program disturbs a look. On Linux that is the root of a
-/// disk, which cannot move, so what comes and goes in it does not count. Elsewhere, and on a Linux without
-/// such a disk, it is a folder that programs use less than the temporary one.
+/// A folder for a test's own one, where no other program disturbs a look. On Linux and Windows that is the
+/// root of a disk, which cannot move, so what comes and goes in it does not count. Elsewhere, and where
+/// there is no such disk to write on, it is a folder that programs use less than the temporary one.
 #[allow(dead_code)]
 pub(crate) fn quiet_base() -> PathBuf {
     if cfg!(windows) {
-        return std::env::temp_dir();
+        let temporary = std::env::temp_dir();
+        let root = temporary.ancestors().last().unwrap_or(&temporary);
+        let probe = root.join(format!("rt-{}", std::process::id()));
+        let writable = std::fs::create_dir(&probe).is_ok() && std::fs::remove_dir(&probe).is_ok();
+        return if writable { root.to_path_buf() } else { temporary };
     }
     let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
     let usable = |line: &str| {
