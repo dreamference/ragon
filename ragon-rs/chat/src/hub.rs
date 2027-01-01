@@ -4935,7 +4935,12 @@ impl Hub {
     /// Answers the server's request on the link that asked, never on one the chat was paired to since.
     fn respond(pending: &Pending, result: Value) {
         if let Some(agent) = pending.link.as_ref().and_then(LinkId::handle) {
-            agent.respond(pending.request.clone(), result);
+            let sent = agent.respond_confirmed(pending.request.clone(), result);
+            // The link of an earlier pairing ends with its last handle: not before `ragon web` has the answer.
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(30), sent).await;
+                drop(agent);
+            });
         }
     }
 
