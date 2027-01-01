@@ -1581,6 +1581,38 @@ mod tests {
         }
     }
 
+    /// #6931: what comes and goes in a folder above, as in the temporary folder that the tests beside
+    /// this one share, holds the look at the level up for a moment; that is no level that is on.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6931"]
+    fn desktop_installer_waits_while_a_folder_above_the_project_is_busy() {
+        crate::airgapped::note_launch_level(crate::airgapped::Level::Off);
+        let above = tempfile::tempdir().unwrap();
+        let project = above.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let argv = [project.display().to_string()];
+        assert_eq!(may_fetch(&argv), Ok(()), "before");
+
+        let (started, busy) = std::sync::mpsc::channel();
+        let asked = std::thread::scope(|scope| {
+            for name in ["one", "two"] {
+                let (started, beside) = (started.clone(), above.path().join(name));
+                scope.spawn(move || {
+                    let until = std::time::Instant::now() + Duration::from_millis(500);
+                    started.send(()).unwrap();
+                    while std::time::Instant::now() < until {
+                        std::fs::write(&beside, "").unwrap();
+                        std::fs::remove_file(&beside).unwrap();
+                    }
+                });
+            }
+            busy.iter().take(2).for_each(drop);
+            may_fetch(&argv)
+        });
+        assert_eq!(asked, Ok(()), "the level is off all the time");
+    }
+
     /// The level of new sessions still decides too, and so does the folder that is opened.
     #[cfg(unix)]
     #[test]
