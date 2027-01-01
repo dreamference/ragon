@@ -3919,6 +3919,24 @@ esac
         }
     }
 
+    /// Tracker #6144: `netbird up` on the connection that stayed would ignore the key and exit 0.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6144"]
+    fn the_primarys_join_stops_when_its_old_connection_does_not_end() {
+        for (fault, reason) in [("stuck", "service is not up"), ("deaf", "netbird status")] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join(fault), "").unwrap();
+            let why = primary_join_with(root.path(), THIS_NODE).expect_err("the key was never used");
+            for part in ["netbird down", reason, "ragon node remote setup"] {
+                assert!(why.contains(part), "{fault}: no {part}: {why}");
+            }
+            let calls = calls(root.path());
+            assert!(calls.contains("down") && !calls.contains("up "), "{fault}: the key is not spent: {calls}");
+            assert!(!root.path().join("node-setup-key").exists(), "{fault}: the key is not written");
+        }
+    }
+
     /// A leave or another join could change NetBird between the check and the record of it.
     #[cfg(unix)]
     #[test]
