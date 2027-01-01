@@ -463,7 +463,7 @@ def test_a_node_whose_account_was_reserved_is_told_what_its_admin_has_to_do(monk
     answer = {"username": "ragon-node-0f8e1c52", "created": False}
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: NODE))
     monkeypatch.setattr(AccountsSecondary, "ask", lambda *_args: (200, answer))
-    AccountsMigrate.register_node_key({"address": "192.0.2.1"}, NODE)
+    AccountsMigrate.register_node_key({"address": "primary.example"}, NODE)
     said = capsys.readouterr().out
     assert ServiceKey.read() is None and "No service key" in said
     assert "`ragon-admin node request`" in said and "`ragon-admin node approve`" in said

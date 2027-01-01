@@ -1171,6 +1171,161 @@ def test_a_service_key_is_kept_when_the_last_step_here_fails(completion_pair, mo
     assert key is not None and pair.service.store.verify_key(key) is not None
 
 
+def _complete_on_the_secondary(pair, monkeypatch, *, answered=lambda: None, resume=False):
+    """Whether the secondary finishes; `answered` runs on it as the primary's last answer arrives."""
+    monkeypatch.setattr(NodePairing, "verify_approved_peer", lambda *_: True)
+    monkeypatch.setattr(NodeServe, "admin_executable", lambda: A_RAGON_ADMIN)
+
+    def post(path, fields):
+        with _node_home(monkeypatch, pair.primary_home):
+            result = _request(pair.service, path, dict(fields))
+        if path == PAIRING_COMPLETE_PATH:
+            assert "service_key" in result[1], "the primary gave no key"
+            answered()
+        return result
+
+    completion = PairingCompletion(pair.primary_id, post)
+    if resume:
+        return completion.resume()
+    names = ("receipt", "public_key", "host_key", "ssh_user")
+    return completion.complete(
+        request_id=pair.fields["id"], **{name: pair.fields[name] for name in names}
+    )
+
+
+def _kept_keys():
+    """Every file of this node's settings that holds a service key."""
+    folder = NodeSettings.path().parent
+    return [file.name for file in folder.iterdir() if b"sk-ragon-" in file.read_bytes()]
+
+
+@pytest.mark.parametrize(
+    "moment",
+    [
+        pytest.param(
+            "answer",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="bug #6457: the key is kept before the pairing is confirmed",
+            ),
+        ),
+        "confirmation",
+    ],
+)
+@pytest.mark.parametrize("migrated", [True, False], ids=["follows", "alone"])
+def test_a_primary_chosen_during_the_completion_never_gets_the_former_ones_service_key(
+    migrated, moment, completion_pair, monkeypatch
+):
+    pair, other = completion_pair, "99999999-9999-4999-8999-999999999999"
+    if migrated:
+        _migrated(pair, monkeypatch)
+    _approve(pair)
+    follow = NodeAdminRuntime.follow_authorized_primary
+
+    def switch():
+        NodeAdminRuntime.choose_primary(other)
+
+    def switch_then_follow(*args, **kwargs):
+        switch()
+        return follow(*args, **kwargs)
+
+    with _node_home(monkeypatch, pair.secondary_home):
+        if moment == "confirmation":
+            monkeypatch.setattr(NodeAdminRuntime, "follow_authorized_primary", switch_then_follow)
+        answered = switch if moment == "answer" else lambda: None
+        assert not _complete_on_the_secondary(pair, monkeypatch, answered=answered)
+        assert NodeSettings.pinned_primary() == other
+        assert ServiceKey.read() is None and _kept_keys() == []
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6457: the key is kept before the pairing is confirmed")
+def test_a_completion_whose_ssh_key_is_gone_for_good_leaves_no_service_key(
+    completion_pair, monkeypatch
+):
+    pair = completion_pair
+    _migrated(pair, monkeypatch)
+    _approve(pair)
+    with _node_home(monkeypatch, pair.secondary_home):
+        assert not _complete_on_the_secondary(
+            pair, monkeypatch, answered=lambda: NodeServe.authorized_keys().write_text("")
+        )
+        assert not NodeAdminRuntime.followed()
+        assert ServiceKey.read() is None and _kept_keys() == []
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["again", "resumed"])
+@pytest.mark.xfail(strict=True, reason="bug #6457: the key is kept before the pairing is confirmed")
+def test_a_service_key_is_used_only_once_the_pairing_is_confirmed(
+    resume, completion_pair, monkeypatch
+):
+    pair = completion_pair
+    _migrated(pair, monkeypatch)
+    _approve(pair)
+    with _node_home(monkeypatch, pair.secondary_home):
+        with monkeypatch.context() as failing:
+            failing.setattr(NodeServe, "finish_pairing", lambda _key: False)
+            assert not _complete_on_the_secondary(pair, failing)
+        assert ServiceKey.read() is None, "the pairing is not confirmed"
+        assert _kept_keys() == ["pairing-completion.json"]
+        assert only_its_user_reads(NodeSettings.path().with_name("pairing-completion.json"))
+        assert _complete_on_the_secondary(pair, monkeypatch, resume=resume)
+        key = ServiceKey.read()
+        assert key is not None and _kept_keys() == ["service-key"]
+    assert pair.service.store.verify_key(key) is not None
+
+
+def _mint_and_revoke_elsewhere(store, name):
+    """Another program mints this account's key and takes it back; False when the store is taken."""
+    with closing(sqlite3.connect(store.path, timeout=0)) as other:
+        try:
+            with other:
+                other.execute(
+                    "INSERT INTO keys (key_hash, user_id, key_name, created, revoked)"
+                    " SELECT 'elsewhere', user_id, 'node', 1, 2 FROM users WHERE username = ?",
+                    (name,),
+                )
+        except sqlite3.OperationalError as error:
+            assert "locked" in str(error)
+            return False
+    return True
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6457: the look and the new key are two steps")
+def test_a_first_service_key_is_looked_up_and_made_in_one_step(completion_pair, monkeypatch):
+    store, node = completion_pair.service.store, completion_pair.secondary_id
+    name = store.ensure_service_account(node)["username"]
+    insert, got_in = store._insert_key, []
+
+    def insert_late(*args):
+        got_in.append(_mint_and_revoke_elsewhere(store, name))
+        return insert(*args)
+
+    monkeypatch.setattr(store, "_insert_key", insert_late)
+    key = store.first_node_key(node)
+    assert got_in == [False], "a key was made and revoked between the look and the new key"
+    assert store.verify_key(key)["username"] == name
+    store.revoke_key(name, "node")
+    assert store.first_node_key(node) is None
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6457: the look and the new key are two steps")
+def test_a_node_that_registers_gets_no_key_beside_an_earlier_one(completion_pair, monkeypatch):
+    store = completion_pair.service.store
+    node = "88888888-8888-4888-8888-888888888888"
+    ensure, got_in = store.ensure_service_account, []
+
+    def ensure_late(node_id):
+        account = ensure(node_id)
+        if not got_in:
+            got_in.append(_mint_and_revoke_elsewhere(store, account["username"]))
+        return account
+
+    monkeypatch.setattr(store, "ensure_service_account", ensure_late)
+    status, answer = _request(completion_pair.service, NODES_PATH, {"node_id": node})
+    assert status == 201 and got_in == [True]
+    assert "key" not in answer
+
+
 def test_a_migrated_secondary_paired_the_old_way_gets_its_key_once_its_old_pairing_is_removed(
     completion_pair, monkeypatch
 ):

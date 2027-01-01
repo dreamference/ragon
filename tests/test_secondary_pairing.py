@@ -572,6 +572,36 @@ def test_an_expired_request_for_a_service_key_leaves_the_node_with_its_primary(
     assert NodeSettings.pinned_primary() == PRIMARY_ID
 
 
+@pytest.mark.parametrize(
+    "keyed",
+    [
+        pytest.param(
+            False,
+            marks=pytest.mark.xfail(strict=True, reason="bug #6457: SSH access counts as the key"),
+        ),
+        True,
+    ],
+    ids=["no-key", "key"],
+)
+def test_an_expired_request_for_a_service_key_is_no_success_without_the_key(
+    keyed, secondary, monkeypatch, capsys
+):
+    """#6457: the primary's SSH key was here before the request, so it does not prove the answer."""
+    _at_a_terminal(monkeypatch)
+    record, primary_key, call, _ = _used(secondary, missing=True)
+    _hold(primary_key, "full", follows=True)
+    dataclasses.replace(record, followed_before=True).save()
+    if keyed:
+        ServiceKey.write("sk-ragon-held")
+    monkeypatch.setattr(
+        SecondaryPairing, "_connect", lambda *_: PrimaryLink(PRIMARY_ID, FINGERPRINT, call)
+    )
+    code, said = SecondaryPairing.run(), capsys.readouterr().out
+    assert (code, "now a member" in said) == ((0, True) if keyed else (1, False)), said
+    assert ("That request expired." in said) is not keyed
+    assert NodeSettings.pinned_primary() == PRIMARY_ID and NodeServe.lets_in(PRIMARY_ID)
+
+
 @pytest.mark.parametrize("keyed", [False, True], ids=["no-key", "key"])
 def test_a_secondary_asks_only_its_own_primary_and_only_without_a_service_key(
     keyed, secondary, monkeypatch, capsys
