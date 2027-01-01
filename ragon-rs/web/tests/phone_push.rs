@@ -686,7 +686,6 @@ async fn a_listener_that_ends_during_a_slow_host_lookup_is_replaced_soon() {
 
 /// The connection ends during the quick looks, just before a look that is then slow.
 #[tokio::test]
-#[ignore = "bug #7201"]
 async fn a_listener_that_ends_before_a_slow_host_lookup_is_replaced_soon() {
     let node = Node::listening().await;
     let before = node.world.asked_hosts.load(Ordering::SeqCst);
@@ -701,7 +700,6 @@ async fn a_listener_that_ends_before_a_slow_host_lookup_is_replaced_soon() {
 
 /// The connection ends between two regular looks, and a browser that subscribes brings on a slow one.
 #[tokio::test]
-#[ignore = "bug #7201"]
 async fn a_listener_that_ends_before_a_browser_subscribes_is_replaced_soon() {
     let node = Node::settled().await;
     let (release, held) = oneshot::channel();

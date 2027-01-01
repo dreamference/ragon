@@ -537,6 +537,8 @@ pub(crate) async fn listen(server: Arc<Server>) {
         ended.notified().await;
         tokio::time::sleep(SOON).await;
     };
+    // Kept from one look to the next: a wait that began before a look has already used up its notice.
+    let mut losing = Box::pin(lost());
     'watch: loop {
         let on = wanted();
         if on && !was_on {
@@ -565,7 +567,8 @@ pub(crate) async fn listen(server: Arc<Server>) {
                 tokio::select! {
                     linked = &mut asked => break linked.unwrap_or_else(|err| Err(err.to_string())),
                     () = &mut switched => continue 'watch,
-                    () = lost() => {
+                    () = &mut losing => {
+                        losing.set(lost());
                         if !wanted() || server.push.devices().is_empty() {
                             continue 'watch;
                         }
@@ -609,7 +612,7 @@ pub(crate) async fn listen(server: Arc<Server>) {
         let pace = if soon_from.is_some_and(|at| at.elapsed() < SOON_FOR) { SOON } else { LOOK_EVERY };
         tokio::select! {
             _ = tokio::time::sleep(pace) => {}
-            () = lost() => {}
+            () = &mut losing => losing.set(lost()),
             () = &mut switched => {}
             _ = server.push.changed.notified() => {}
         }
