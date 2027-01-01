@@ -1594,6 +1594,25 @@ mod codex_env_tests {
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "bug #6964"]
+    async fn another_local_accounts_wait_uses_the_pin_of_its_unavailable_primary() {
+        let home = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let gate = format!("https://localhost:{port}");
+        let primary = "primary-id";
+        let pem = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap().cert.pem();
+        assert_eq!(trust_pinned_ca(&gate, home.path()).await.unwrap(), None);
+        pin::meet(home.path(), "localhost", primary, &pem).unwrap();
+
+        let ca = trust_pinned_ca(&gate, home.path()).await.unwrap();
+
+        assert_eq!(ca, Some(pin::path_at(home.path(), primary, &gate)));
+        assert_eq!(crate::proxy::trust_at(&gate).unwrap().pem, pem.as_bytes());
+    }
+
     /// Tracker #1868: as `a_saved_address_with_a_path_is_asked_below_it` of the scheduler.
     #[test]
     async fn a_machine_is_asked_who_it_is_below_the_path_of_its_address_and_gets_no_password() {
