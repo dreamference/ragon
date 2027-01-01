@@ -7,6 +7,7 @@ with it is served), the docker command line is the narrow one, and the verdict n
 """
 
 import shutil
+import socket
 import ssl
 from pathlib import Path
 
@@ -69,6 +70,22 @@ def test_the_stand_in_primary_is_trusted_only_through_its_ca(tmp_path):
 
             time.sleep(0.05)
         assert primary.methods == ["initialize"]
+    finally:
+        primary.close()
+
+
+def test_the_server_certificate_passes_the_strict_check(tmp_path):
+    """Python 3.13 checks this way by default. LibreSSL adds no key identifiers by itself."""
+    t1.make_certificates(tmp_path)
+    primary = t1.Primary(tmp_path)
+    context = ssl.create_default_context(cafile=str(tmp_path / "ca.pem"))
+    context.verify_flags |= ssl.VERIFY_X509_STRICT
+    try:
+        with (
+            socket.create_connection(("127.0.0.1", primary.port), timeout=10) as raw,
+            context.wrap_socket(raw, server_hostname="localhost") as link,
+        ):
+            assert link.getpeercert()
     finally:
         primary.close()
 

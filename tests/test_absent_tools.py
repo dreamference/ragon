@@ -96,7 +96,10 @@ LIBRESSL_ADDEXT_CASES: Final[list[str]] = [
 def test_https_image_and_stand_in_primary_tests_handle_libressl_without_addext(
     tmp_path: Path,
 ) -> None:
-    """macOS 12.3 puts LibreSSL 2.8.3 first on PATH, whose `openssl req` has no `-addext`."""
+    """LibreSSL 2.8.3, the `openssl` of macOS 12.3, has no `req -addext`.
+
+    It also refuses the curve as a `-pkeyopt`, and signs with SHA-1 unless it is asked for more.
+    """
     real = shutil.which("openssl")
     if real is None:
         pytest.skip("needs openssl")
@@ -105,9 +108,16 @@ def test_https_image_and_stand_in_primary_tests_handle_libressl_without_addext(
     wrapper = bin_dir / "openssl"
     wrapper.write_text(
         "#!/bin/sh\n"
+        "sign= digest=\n"
         'for word in "$@"; do\n'
-        '    if [ "$word" = -addext ]; then echo "unknown option -addext" >&2; exit 1; fi\n'
+        "    case $word in\n"
+        '        -addext) echo "unknown option -addext" >&2; exit 1 ;;\n'
+        '        ec_paramgen_curve:*) echo "parameter error" >&2; exit 1 ;;\n'
+        "        -req|-x509) sign=1 ;;\n"
+        "        -sha256) digest=1 ;;\n"
+        "    esac\n"
         "done\n"
+        '[ ! "$sign" ] || [ "$digest" ] || set -- "$@" -sha1\n'
         f'exec {shlex.quote(real)} "$@"\n',
         encoding="utf-8",
     )
