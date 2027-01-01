@@ -33,3 +33,32 @@ def test_a_run_in_an_ide_has_a_result_only_from_what_the_plug_in_sent(tmp_path):
     (fixture / "sent").write_text(accepted)
     code, last = result()
     assert code == 0 and last.startswith(passed) and last.endswith("part=ide")
+
+
+def test_invalid_ide_setup_emits_a_failed_receipt():
+    done = subprocess.run(
+        ["bash", SCRIPT, "ide"], capture_output=True, text=True, check=False, timeout=60
+    )
+    assert done.returncode == 1
+    assert done.stdout.splitlines()[-1].startswith("RUN-RESULT issue=4950 result=FAIL ")
+
+
+def test_the_ide_receipt_can_require_a_decline(tmp_path):
+    fixture = tmp_path / "fixture"
+
+    def run() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", SCRIPT, "ide", fixture, "decline"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+
+    assert run().returncode == 1
+    (fixture / "sent").write_text('{"id":7,"result":{"decision":"accept"}}\n')
+    assert run().returncode == 1
+    (fixture / "sent").write_text('{"id":7,"result":{"decision":"decline"}}\n')
+    done = run()
+    assert done.returncode == 0
+    assert done.stdout.splitlines()[-1].startswith("RUN-RESULT issue=4950 result=PASS ")
