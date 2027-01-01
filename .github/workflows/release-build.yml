@@ -655,6 +655,9 @@ jobs:
           python -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
           app="desktop/electron/out/Ragon-linux-$(node -p process.arch)/Ragon"
           python scripts/desktop_signin_release_check.py --app "$app" --version "$RAGON_VERSION"
+          for row in desktop-password-linux desktop-company-linux; do
+            python scripts/desktop_first_signin_check.py "$row" --app "$app"
+          done
       - name: Packaged Admin against a disposable web primary
         working-directory: desktop/electron
         env:

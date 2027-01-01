@@ -821,6 +821,13 @@ def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
         'python scripts/desktop_signin_release_check.py --app "$app" --version "$RAGON_VERSION"'
         in steps["Packaged desktop sign-in"]["run"].splitlines()
     )
+    # Tracker #6889: each first sign-in the app offers, by its row in DREAMFERENCE_AUTH.md section 18.1.
+    signin = steps["Packaged desktop sign-in"]["run"]
+    assert (
+        "for row in desktop-password-linux desktop-company-linux; do\n"
+        '  python scripts/desktop_first_signin_check.py "$row" --app "$app"\n'
+        "done"
+    ) in signin
     artifact = next(
         step
         for step in desktop["steps"]

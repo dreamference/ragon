@@ -27,6 +27,8 @@ export default defineConfig({
     ...(process.env.RAGON_DOCS_PICTURES ? [] : [/docs-pictures\.e2e\.ts$/]),
     // Admin entry has its own step with a disposable primary.
     ...(process.env.RAGON_GATE_ADMIN_CASE ? [] : [/admin-entry\.e2e\.ts$/]),
+    // A first sign-in needs the primary that scripts/desktop_first_signin_check.py starts.
+    ...(process.env.RAGON_GATE_FIRST_SIGNIN ? [] : [/gate-first-signin\.e2e\.ts$/]),
   ],
   outputDir: "results",
   timeout: 120_000,

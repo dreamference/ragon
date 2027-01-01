@@ -72,8 +72,8 @@ def spec_results(suites: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         yield from spec_results(suite.get("suites", []))
 
 
-async def run_spec(env: dict[str, str], password: str) -> bool:
-    """Require the E7 spec to execute and report an actual pass."""
+async def run_spec(env: dict[str, str], password: str, spec: str = "gate-signin.e2e.ts") -> bool:
+    """Require the one test of `spec` to execute and report an actual pass."""
     run = await asyncio.create_subprocess_exec(
         *DISPLAY,
         "node",
@@ -81,7 +81,7 @@ async def run_spec(env: dict[str, str], password: str) -> bool:
         "test",
         "-c",
         "e2e/playwright.config.ts",
-        "gate-signin.e2e.ts",
+        spec,
         "--forbid-only",
         "--reporter=json",
         cwd=ELECTRON,
