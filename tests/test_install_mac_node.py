@@ -301,6 +301,31 @@ def dry_run(tmp_path, release_server, **env):
     )
 
 
+@pytest.mark.parametrize("terminal_input", [None, "1\n"], ids=["pipe", "terminal"])
+@pytest.mark.xfail(
+    strict=True,
+    raises=(subprocess.TimeoutExpired, pytest.fail.Exception),
+    reason="bug #5208: the installer fixture can exhaust its watchdog during startup",
+)
+def test_mac_install_fixture_allows_slow_startup(
+    tmp_path, release_server, charge_child_startup, terminal_input
+):
+    installer = str(base.KEYS["installer"])
+    charge_child_startup(120, lambda args: args[:2] == ["bash", installer])
+    result = run_install(
+        tmp_path,
+        release_server(binaries()),
+        "--role",
+        "node",
+        "--dry-run",
+        uname_s="Darwin",
+        uname_m="arm64",
+        env_extra=prepare(tmp_path),
+        terminal_input=terminal_input,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_a_dry_run_on_an_m5_checks_prints_every_step_and_changes_nothing(tmp_path, release_server):
     result = dry_run(tmp_path, release_server)
     assert result.returncode == 0, result.stdout + result.stderr

@@ -18,6 +18,7 @@ import shutil
 import socket
 import socketserver
 import stat
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
@@ -170,6 +171,32 @@ def _wake_event_loops_without_send() -> None:
 
 
 _wake_event_loops_without_send()
+
+
+@pytest.fixture
+def charge_child_startup(monkeypatch):
+    """Deduct simulated scheduling time from a real child's first communication deadline."""
+    popen = subprocess.Popen
+
+    def charge(seconds, matches):
+        def start(*args, **kwargs):
+            child = popen(*args, **kwargs)
+            if matches(child.args):
+                communicate = child.communicate
+
+                def communicate_after_startup(*data, timeout=None, **options):
+                    if timeout is not None:
+                        if timeout <= seconds:
+                            raise subprocess.TimeoutExpired(child.args, timeout)
+                        timeout -= seconds
+                    return communicate(*data, timeout=timeout, **options)
+
+                monkeypatch.setattr(child, "communicate", communicate_after_startup)
+            return child
+
+        monkeypatch.setattr(subprocess, "Popen", start)
+
+    return charge
 
 
 @pytest.fixture
