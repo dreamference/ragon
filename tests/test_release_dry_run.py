@@ -98,6 +98,7 @@ def test_workflow_conditions_use_the_caller_event() -> None:
 def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> None:
     jobs = workflow("release.yml")["jobs"]
     assert set(jobs) == {
+        "reject-promoted-prerelease",
         "promote",
         "validate",
         "mac-clients",
