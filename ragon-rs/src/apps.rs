@@ -34,6 +34,10 @@ const FORWARDED_ENV: &[&str] = &[
 /// `ragon apps …` from a shell (or from Codex, for `serve`). Returns the exit code.
 pub fn run_cli(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
+        Some("-h" | "--help") => {
+            println!("usage: ragon apps [list | serve gmail|drive|calendar]");
+            0
+        },
         Some("serve") => match args.get(1).and_then(|name| App::parse(name)) {
             Some(app) => ragon_apps::mcp::serve(app),
             None => {

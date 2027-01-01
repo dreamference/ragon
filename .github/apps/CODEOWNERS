@@ -117,6 +117,8 @@
 /runs/7063.sh @dreamference/release
 /runs/6947.sh @dreamference/agent
 /runs/5673.sh @dreamference/agent
+/runs/6108.sh @dreamference/agent
+/runs/5908.sh @dreamference/agent
 /runs/5493.sh @dreamference/agent
 /runs/5975.sh @dreamference/agent
 /runs/6961.sh @dreamference/desktop

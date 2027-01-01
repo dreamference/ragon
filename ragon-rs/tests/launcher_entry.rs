@@ -296,7 +296,6 @@ fn help_uses_the_launcher_commands_own_usage() {
 }
 
 #[test]
-#[ignore = "bug #5908: launcher subcommands reject their help flags"]
 fn apps_refine_and_sidecars_show_command_help() {
     for command in ["apps", "refine", "sidecars"] {
         for flag in ["--help", "-h"] {

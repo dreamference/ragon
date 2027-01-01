@@ -770,6 +770,10 @@ fn prune(dir: &Path) {
 /// `ragon refine [status]` and `ragon refine hook`.
 pub fn run_cli(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
+        Some("-h" | "--help") => {
+            println!("usage: ragon refine [status | hook]");
+            0
+        },
         Some("hook") => hook(),
         None | Some("status") => {
             let state = if enabled_now() { "on" } else { "off" };

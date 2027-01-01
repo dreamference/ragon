@@ -25,7 +25,7 @@ fn options(args: &[String]) -> Result<BTreeMap<String, String>, String> {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    let (verb, rest) = args.split_first().ok_or(USAGE)?;
+    let (verb, rest) = args.split_first().ok_or_else(|| format!("usage: {USAGE}"))?;
     let o = options(rest)?;
     let need = |k: &str| o.get(k).map(String::as_str).ok_or_else(|| format!("{verb} needs --{k}"));
     let path = |k: &str| need(k).map(PathBuf::from);
@@ -108,10 +108,14 @@ fn described(bin: &Path) -> Result<(Vec<String>, u64), String> {
     Ok((found.into_iter().map(|d| d.id).collect(), limit))
 }
 
-const USAGE: &str = "usage: <pack|verify|stage|apply-models|commit-models|rollback-models|health> --flag value ...";
+const USAGE: &str = "<pack|verify|stage|apply-models|commit-models|rollback-models|health> --flag value ...";
 
 /// Runs one command; `program` names the caller in error lines. Returns the process exit code.
 pub fn main(program: &str, args: &[String]) -> i32 {
+    if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
+        println!("usage: {program} {USAGE}");
+        return 0;
+    }
     match run(args) {
         Ok(()) => 0,
         Err(e) => {
