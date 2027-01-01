@@ -11,7 +11,7 @@ diff --git a/codex-rs/app-server/tests/common/test_app_server.rs b/codex-rs/app-
 diff --git a/codex-rs/app-server/tests/suite/v2/thread_resume.rs b/codex-rs/app-server/tests/suite/v2/thread_resume.rs
 --- a/codex-rs/app-server/tests/suite/v2/thread_resume.rs
 +++ b/codex-rs/app-server/tests/suite/v2/thread_resume.rs
-@@ -4660,2 +4660,183 @@ async fn thread_resume_and_read_interrupt_incomplete_rollout_turn_when_thread_is
+@@ -4660,2 +4660,220 @@ async fn thread_resume_and_read_interrupt_incomplete_rollout_turn_when_thread_is
  
 +enum ReplyEnd {
 +    Crash,
@@ -22,26 +22,51 @@ diff --git a/codex-rs/app-server/tests/suite/v2/thread_resume.rs b/codex-rs/app-
 +
 +#[tokio::test]
 +async fn resume_after_crash_retains_visible_assistant_prefix() -> Result<()> {
-+    assert_reopened_reply(ReplyEnd::Crash, "A visible reply.").await
++    assert_reopened_reply(ThreadHistoryMode::Paginated, ReplyEnd::Crash, "A visible reply.").await
 +}
 +
 +#[tokio::test]
 +async fn resume_after_immediate_crash_retains_every_shown_piece_and_continues() -> Result<()> {
-+    assert_reopened_reply(ReplyEnd::CrashAtOnce, "A visible reply.").await
++    assert_reopened_reply(ThreadHistoryMode::Paginated, ReplyEnd::CrashAtOnce, "A visible reply.").await
 +}
 +
 +#[tokio::test]
 +async fn reopening_after_stop_retains_visible_assistant_prefix() -> Result<()> {
-+    assert_reopened_reply(ReplyEnd::Stop, "A visible reply.").await
++    assert_reopened_reply(ThreadHistoryMode::Paginated, ReplyEnd::Stop, "A visible reply.").await
 +}
 +
 +#[tokio::test]
 +async fn completed_reply_replaces_its_checkpoint() -> Result<()> {
-+    assert_reopened_reply(ReplyEnd::Completion, "A visible reply, completed.").await
++    assert_reopened_reply(ThreadHistoryMode::Paginated, ReplyEnd::Completion, "A visible reply, completed.").await
++}
++
++#[tokio::test]
++#[ignore = "bug #7255: legacy history drops the visible reply on restart"]
++async fn resume_legacy_after_crash_retains_visible_reply_without_replaying_it() -> Result<()> {
++    assert_reopened_reply(
++        ThreadHistoryMode::Legacy,
++        ReplyEnd::CrashAtOnce,
++        "A visible reply.",
++    )
++    .await
++}
++
++#[tokio::test]
++async fn completed_legacy_reply_appears_once() -> Result<()> {
++    assert_reopened_reply(
++        ThreadHistoryMode::Legacy,
++        ReplyEnd::Completion,
++        "A visible reply, completed.",
++    )
++    .await
 +}
 +
 +/// Streams a reply in two deltas, ends it, kills the server and reads the thread with a new one.
-+async fn assert_reopened_reply(end: ReplyEnd, expected: &str) -> Result<()> {
++async fn assert_reopened_reply(
++    history_mode: ThreadHistoryMode,
++    end: ReplyEnd,
++    expected: &str,
++) -> Result<()> {
 +    let completed = matches!(end, ReplyEnd::Completion);
 +    let follow_up = matches!(end, ReplyEnd::CrashAtOnce);
 +    let (complete, completion_gate) = tokio::sync::oneshot::channel();
@@ -84,7 +109,7 @@ diff --git a/codex-rs/app-server/tests/suite/v2/thread_resume.rs b/codex-rs/app-
 +        .await?;
 +    let request = mcp
 +        .send_thread_start_request_with_auto_env(ThreadStartParams {
-+            history_mode: Some(ThreadHistoryMode::Paginated),
++            history_mode: Some(history_mode),
 +            ..Default::default()
 +        })
 +        .await?;
@@ -168,7 +193,13 @@ diff --git a/codex-rs/app-server/tests/suite/v2/thread_resume.rs b/codex-rs/app-
 +            _ => None,
 +        })
 +        .collect();
-+    assert_eq!(replies, vec![(item_id, expected)]);
++    assert_eq!(
++        replies.iter().map(|(_, text)| *text).collect::<Vec<_>>(),
++        vec![expected],
++    );
++    if history_mode == ThreadHistoryMode::Paginated || !completed {
++        assert_eq!(replies[0].0, item_id);
++    }
 +
 +    if follow_up {
 +        let request = reopened
@@ -177,8 +208,9 @@ diff --git a/codex-rs/app-server/tests/suite/v2/thread_resume.rs b/codex-rs/app-
 +                ..Default::default()
 +            })
 +            .await?;
-+        let _: ThreadResumeResponse =
++        let resumed: ThreadResumeResponse =
 +            timeout(DEFAULT_READ_TIMEOUT, reopened.read_response(request)).await??;
++        assert_eq!(resumed.history_mode, history_mode);
 +        let next = reopened
 +            .start_turn_and_wait_for_completion(TurnStartParams {
 +                thread_id: thread.id,
@@ -190,6 +222,11 @@ diff --git a/codex-rs/app-server/tests/suite/v2/thread_resume.rs b/codex-rs/app-
 +            })
 +            .await?;
 +        assert_eq!(next.turn.status, TurnStatus::Completed);
++        let requests = server.requests().await;
++        let follow_up = requests.last().expect("follow-up model request");
++        let body = std::str::from_utf8(follow_up)?;
++        assert!(body.contains("Go on"));
++        assert!(!body.contains(expected), "partial reply reached the model");
 +    }
 +    Ok(())
 +}
