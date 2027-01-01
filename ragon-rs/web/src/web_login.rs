@@ -967,6 +967,38 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn a_framed_answer_is_usable_while_the_connection_stays_open() {
+        async fn receive(framing: &'static str) -> Result<Result<(u16, Value), String>, tokio::time::error::Elapsed> {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let peer = tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let body = r#"{"state":"ready"}"#;
+                let answer = if framing == "length" {
+                    format!("Content-Length: {}\r\n\r\n{body}", body.len())
+                } else {
+                    format!("Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len())
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\n{answer}").as_bytes()).await.unwrap();
+                std::future::pending::<()>().await;
+            });
+            let received = tokio::time::timeout(Duration::from_secs(2), call(&addr, "GET", "/", &[], None)).await;
+            peer.abort();
+            received
+        }
+
+        let (length, chunked) = tokio::join!(receive("length"), receive("chunked"));
+        let expected = Ok((200, json!({"state": "ready"})));
+        assert_eq!((length.ok(), chunked.ok()), (Some(expected.clone()), Some(expected)));
+    }
+
     /// Tracker #4351. Not on Windows: there a reset also takes what the reader has not read yet.
     #[cfg(unix)]
     #[tokio::test]
