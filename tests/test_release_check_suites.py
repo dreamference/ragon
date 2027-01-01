@@ -909,9 +909,33 @@ def test_admin_primary_home_fits_the_door_socket(tmp_path: Path) -> None:
     if len(os.fsencode(socket_path)) > 107:
         raise AdminDoorPathTooLongError(f"{socket_path} exceeds the 107-byte Unix socket limit")
     assert outer_home.is_dir()
-    assert any(
-        args[i : i + 3] == ["--bind", str(outer_home), str(inner_home)] for i in range(len(args))
+    bound = [
+        i
+        for i in range(len(args))
+        if args[i : i + 3] == ["--bind", str(outer_home), str(inner_home)]
+    ]
+    assert bound
+    # the namespace's own /tmp must be mounted first, or it hides the bind
+    assert bound[0] > args.index("/tmp")
+    # and the inside half must take the home it is given: record the one its first program gets
+    python = runner / "venv" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/sh\nprintf "%s" "$HOME" > "$RUNNER_TEMP/primary-home"\nexit 1\n')
+    python.chmod(0o755)
+    given = runner / "given-home"
+    subprocess.run(
+        ["bash", str(_provisioned_machine(runner)), "admin-inside", case, kind, base, str(given)],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(runner),
+            "RUNNER_TEMP": str(runner),
+            "RAGON_E2E_RAGON": _fake_binary(runner, "1.2.3"),
+        },
+        capture_output=True,
+        check=False,
+        timeout=60,
     )
+    assert (runner / "primary-home").read_text() == str(given)
 
 
 def _gate_address(gate: subprocess.Popen[str]) -> str:
