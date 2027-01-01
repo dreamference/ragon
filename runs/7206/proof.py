@@ -676,17 +676,21 @@ def pat(result):
     return "Token " + result["plain_token"]
 
 
-def require_rejected(fixture, client, auth):
+def require_rejected(fixture, client, auth, expected):
     """Verify that the old PAT can no longer read the peer list."""
     status, _ = fixture.api(client, "GET", "/api/peers", token=auth)
-    require(status == 401, f"{client} stale management token returned HTTP {status}, expected 401")
+    require(
+        status == expected,
+        f"{client} stale management token returned HTTP {status}, expected {expected}",
+    )
 
 
 def recover(fixture, case, stale, sender, expected, fallback):
     """Prove password-only recovery and peer continuity through both transports."""
     outcomes = []
+    stale_status = 401 if case == "expired" else 404
     for client in ("Python", "Rust"):
-        require_rejected(fixture, client, stale)
+        require_rejected(fixture, client, stale, stale_status)
         password = RemoteSettings.path("owner-password").read_text().strip()
         jwt = pkce(fixture, client, password)
         denial = "authorization callback denied access"
@@ -707,7 +711,7 @@ def recover(fixture, case, stale, sender, expected, fallback):
         if denial:
             peers_reachable(fixture, client, fallback, sender, expected)
             print(
-                f"{case} {client}: old HTTP 401; password grant rejected; "
+                f"{case} {client}: old HTTP {stale_status}; password grant rejected; "
                 f"{denial}; same joined peer reachable",
                 flush=True,
             )
@@ -718,7 +722,7 @@ def recover(fixture, case, stale, sender, expected, fallback):
         require(lifetime == timedelta(days=365), "new PAT did not receive a 365-day lifetime")
         peers_reachable(fixture, client, pat(new), sender, expected)
         print(
-            f"{case} {client}: old HTTP 401; password grant rejected; "
+            f"{case} {client}: old HTTP {stale_status}; password grant rejected; "
             "PKCE and new PAT HTTP 200; same joined peer reachable",
             flush=True,
         )
@@ -808,7 +812,7 @@ def run(fixture):  # noqa: PLR0915
     shutil.copytree(backup / "data", fixture.server / "data")
     RemoteSettings.write_private("admin-token", (backup / "admin-token").read_text())
     fixture.start_control()
-    require_rejected(fixture, "Python", pat(later))
+    require_rejected(fixture, "Python", pat(later), 404)
     restored = "Token " + RemoteSettings.path("admin-token").read_text().strip()
     outcomes.append(recover(fixture, "restored", restored, sender, expected, admin))
     return all(outcomes)
