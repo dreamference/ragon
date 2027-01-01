@@ -288,7 +288,7 @@ def test_a_set_keeps_its_refs_and_private_secrets_bundles_small_repositories_and
 
     head = {"refs/heads/main": "a" * 40}
     refs = {"o/small": head, "o/big": head, "o/empty": {}}
-    _, written = stub_dump(monkeypatch, [refs, refs])
+    _, written = stub_dump(monkeypatch, [refs, refs, refs])
     local = ForgeBackup.local_dir()
     older, other = local / "forge-20151001-000000", local / "notes"
     older.mkdir(parents=True)
