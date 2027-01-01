@@ -7,7 +7,8 @@ start_run 6295 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 require_linux
 prepare_run_python
 cd "$RUN_REPO"
-run_pytest 53 \
+run_pytest 55 \
+    tests/test_accounts_thread_move.py::test_a_killed_move_is_undone_past_what_sqlite_left_beside_a_database \
     tests/test_accounts_thread_move.py::test_retry_after_database_replacement_preserves_later_work \
     tests/test_accounts_thread_move.py::test_legacy_restore_preserves_recipient_edit \
     tests/test_accounts_thread_move.py::test_stopped_restore_preserves_hidden_rowid \

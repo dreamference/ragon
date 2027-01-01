@@ -510,14 +510,24 @@ class AccountsThreadMove:
 
     @classmethod
     def _recover_journals(cls, top: Path) -> None:
+        """Lets SQLite take back or finish what a killed process left beside a database."""
         for path in cls._databases(top):
-            if not Path(str(path) + "-journal").exists():
+            if not any(Path(str(path) + suffix).exists() for suffix in ("-journal", "-wal")):
                 continue
             try:
                 with contextlib.closing(cls._open(path)) as db:
-                    db.execute("SELECT COUNT(*) FROM sqlite_schema").fetchone()
+                    cls._recover_journal(db)
             except sqlite3.Error as error:
                 raise AccountsError(f"SQLite could not recover {path}: {error}") from error
+
+    @classmethod
+    def _recover_journal(cls, db: sqlite3.Connection) -> None:
+        db.execute("SELECT COUNT(*) FROM sqlite_schema").fetchone()
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if db.execute("PRAGMA journal_mode").fetchone() == ("delete",):
+            # SQLite leaves a journal it has no use for; this change of mode removes it.
+            db.execute("PRAGMA journal_mode=TRUNCATE").fetchone()
+            db.execute("PRAGMA journal_mode=DELETE").fetchone()
 
     @classmethod
     def _verify_checkpoint(

@@ -1292,7 +1292,6 @@ os._exit(9)
     assert AccountsThreadMove.manifest(home) == before
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6295: a leftover of SQLite's own refuses the restore")
 @pytest.mark.parametrize("left", ["-wal", "-journal"])
 def test_a_killed_move_is_undone_past_what_sqlite_left_beside_a_database(tmp_path, left):
     home, store, before, _, restore = _killed_move(tmp_path, 1, wal=left == "-wal")
