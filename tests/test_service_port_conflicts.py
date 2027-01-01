@@ -589,13 +589,29 @@ def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
         assert str(port) in capsys.readouterr().out
 
 
+class LateGateBindScopeError(AssertionError):
+    """The late holder does not bind where the gate probes."""
+
+
+def _bind_late_gate_holder(holder, port):
+    from dreamference.vllm_server.model_gate import ModelGate
+
+    gate_address = ModelGate.public_address()
+    holder.bind((LOCAL, port))
+    holder.listen()
+    bound_address = holder.getsockname()[0]
+    if bound_address != gate_address:
+        raise LateGateBindScopeError(
+            f"late holder binds {bound_address}, gate probes {gate_address}"
+        )
+
+
 def _run_with_gate_start_failure(port, late_holder, containers, enabled, active, command, **_):
     status, stdout, stderr = 0, "", ""
     if command[:3] == ["docker", "rm", "-f"]:
         containers.discard(command[3])
         if late_holder is not None and command[3] == f"dreamference-vllm-{port}":
-            late_holder.bind((LOCAL, port))
-            late_holder.listen()
+            _bind_late_gate_holder(late_holder, port)
     elif command[:2] == ["docker", "run"] and "--listen" in command:
         status, stderr = 1, "gate start failed"
     elif command[:2] == ["docker", "run"]:
@@ -614,7 +630,19 @@ def _run_with_gate_start_failure(port, late_holder, containers, enabled, active,
     return subprocess.CompletedProcess(command, status, stdout, stderr)
 
 
-@pytest.mark.parametrize("late_bind", [True, False], ids=["late-bind", "engine-fallback"])
+@pytest.mark.parametrize(
+    "late_bind",
+    [
+        pytest.param(
+            True,
+            id="late-bind",
+            marks=pytest.mark.xfail(
+                strict=True, raises=LateGateBindScopeError, reason="bug #7065: wrong bind scope"
+            ),
+        ),
+        pytest.param(False, id="engine-fallback"),
+    ],
+)
 def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(
     tmp_path, monkeypatch, capsys, late_bind
 ):
