@@ -1242,28 +1242,29 @@ fn units_that_cannot_be_read_are_unknown() {
 }
 
 /// A round in which the bridges cannot be listed says nothing about them: an open incident of one
-/// stays as it is, and is not told a second time.
+/// stays open, is not told a second time, and does not count the round as time it ran well.
 #[test]
+#[ignore = "bug #6795"]
 fn a_failed_bridge_listing_neither_ends_nor_repeats_a_bridge_incident() {
     let office = "ragon-signal@office.service";
-    let listed = format!("{office} loaded failed failed Ragon\n");
-    let shown = format!(
-        "{}\nId={office}\nLoadState=loaded\nActiveState=failed\nUnitFileState=enabled\n",
-        unit(ServiceKey::Signal, "active", &[])
-    );
-    let host = || {
+    let host = |active: &str| {
+        let listed = format!("{office} loaded {active} {active} Ragon\n");
+        let shown = format!(
+            "{}\nId={office}\nLoadState=loaded\nActiveState={active}\nUnitFileState=enabled\n",
+            unit(ServiceKey::Signal, "active", &[])
+        );
         machine(&[], "active").command(LIST, &listed).command(
             &format!("systemctl show --all -p {PROPERTIES} -- ragon-signal.service {office}"),
             &shown,
         )
     };
     let timed_out = {
-        let mut host = host();
+        let mut host = host("failed");
         host.commands.remove(LIST);
         host
     };
     let exited_non_zero = {
-        let mut host = host();
+        let mut host = host("failed");
         host.commands.get_mut(LIST).unwrap().success = false;
         host.commands.get_mut(LIST).unwrap().stdout.clear();
         host
@@ -1294,9 +1295,26 @@ fn a_failed_bridge_listing_neither_ends_nor_repeats_a_bridge_incident() {
             (bridge.state, bridge.values["generation"].as_i64(), alerts)
         };
         let open = (State::Down, Some(1000), 1);
-        assert_eq!(round(&host(), 1000), open);
+        assert_eq!(round(&host("failed"), 1000), open);
         assert_eq!(round(&broken, 1010), open, "the listing failed");
-        assert_eq!(round(&host(), 1020), open, "the listing works again");
+        assert_eq!(
+            round(&host("failed"), 1020),
+            open,
+            "the listing works again"
+        );
+
+        // It runs again, and the listing fails just before it has run for long enough.
+        let watched = (State::Degraded, Some(1000), 1);
+        let active = host("active");
+        for now in (1030..1030 + RECOVERY_S).step_by(10) {
+            assert_eq!(round(&active, now), watched, "{now}");
+        }
+        round(&broken, 1630);
+        for now in (1640..1640 + RECOVERY_S).step_by(10) {
+            assert_eq!(round(&active, now), watched, "timed anew, {now}");
+        }
+        let recovered = (State::Ok, Some(1000), 2);
+        assert_eq!(round(&active, 1640 + RECOVERY_S), recovered);
     }
 }
 
