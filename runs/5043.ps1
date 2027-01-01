@@ -1,13 +1,14 @@
 # est_minutes=75 needs=clean-install platform=windows scope=platform-specific
-# Kit: manifest.json (prior_version, version, optional release_repo), bin/ragon.exe and signed prior-assets/.
+# Kit: manifest.json (prior_version, version, optional release_repo), a candidate launcher and signed prior-assets/.
 # RUN_PRIOR_ASSETS, RUN_PRIOR_VERSION and RUN_CANDIDATE_VERSION override these defaults. RAGON_RELEASE_REPO can select
 # the authorized release channel that serves the candidate to the real installed updater.
 . (Join-Path $env:RUN_REPO 'runs/windows-replay.ps1')
+. (Join-Path $env:RUN_REPO 'runs/common.ps1')
 
 Invoke-Replay 5043 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=clean-install' {
     Assert-WindowsGuest
     $kit = Get-WindowsKit
-    $candidate = Require-RunFile (Join-Path $kit 'bin/ragon.exe') 'candidate launcher is missing'
+    $candidate = Get-KitLauncher $kit
     $manifest = Get-Content -LiteralPath (Join-Path $kit 'manifest.json') -Raw | ConvertFrom-Json -AsHashtable
     if (!$env:RUN_PRIOR_ASSETS) { $env:RUN_PRIOR_ASSETS = Join-Path $kit 'prior-assets' }
     if (!$env:RUN_PRIOR_VERSION) { $env:RUN_PRIOR_VERSION = $manifest['prior_version'] }
