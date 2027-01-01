@@ -13,12 +13,12 @@ export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 export_codex
 # The web crate alone, outside the workspace of the checkout.
 rm "$fixture/source/ragon-rs/Cargo.toml"
-(cd "$fixture/source" && cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --lib mac_without_a_primary) 2>&1 |
-    tee "$RUN_EVIDENCE/mac-sign-in.log"
 for test in a_mac_without_a_primary_offers_no_sign_in a_mac_without_a_primary_refuses_every_way_to_sign_in \
     the_public_listener_of_a_mac_without_a_primary_offers_no_sign_in \
     the_desktop_app_reaches_the_automations_of_a_mac_without_a_primary the_commands_of_a_mac_without_a_primary_name_no_account; do
-    expect_cargo_pass "$RUN_EVIDENCE/mac-sign-in.log" "cli::tests::$test"
+    (cd "$fixture/source" && cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --lib "cli::tests::$test" -- --exact) 2>&1 |
+        tee "$RUN_EVIDENCE/$test.log"
+    expect_cargo_pass "$RUN_EVIDENCE/$test.log" "cli::tests::$test"
 done
 login=auth::commands::login::tests::a_mac_without_a_primary_says_that_it_keeps_no_accounts
 (cd "$fixture/src/codex-rs" && cargo test --release -p ragon-launcher --lib -j 4 --target-dir "$fixture/target" "$login" -- --exact) 2>&1 |
